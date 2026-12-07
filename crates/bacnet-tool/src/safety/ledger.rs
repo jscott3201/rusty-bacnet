@@ -4,9 +4,23 @@
 //! launch to list.
 //!
 //! An entry is written before its request goes out (state `sending`), so
-//! even a kill mid-request leaves a record. Repeated writes to one slot or
-//! property keep the first pre-image; a write that puts back the pre-image
+//! even a kill mid-request leaves a record. One writer's repeated writes to
+//! one slot or property keep the first pre-image; a write that puts it back
 //! (relinquishing a slot that was empty, say) closes the entry.
+//!
+//! Each writer keeps its own entries per target (#2988): the person at the
+//! TUI, and each MCP principal (every agent one OS user runs shares that
+//! user's principal). Every call that records or asks whose an entry is
+//! names its writer ([`Origin`]); an entry is a writer's only when its
+//! origin is that writer's exactly, so one with a front end or principal no
+//! writer here has is nobody's (a file naming the TUI with a principal, or
+//! MCP without one, is refused on load). A write never merges into another
+//! writer's entry, nor into its own once another writer's change came after
+//! that entry (it starts a fresh one), so one writer's revert puts back only
+//! what that writer changed, and a slot another writer commanded is never
+//! counted as ours. A revert waits while an entry for the same target was
+//! written after its own ([`Ledger::newer`]), naming another writer's
+//! ([`Ledger::later`]).
 //!
 //! An entry keeps the address its write went to and the device's instance
 //! (#2560): a revert goes back to that address, so two devices sharing an
@@ -119,14 +133,20 @@ pub struct Entry {
     /// from the highest down.
     #[serde(default)]
     pub seq: u64,
-    /// The front end and principal of its latest write.
+    /// The writer whose entry it is: every write merged into it was theirs
+    /// (#2988).
     #[serde(flatten)]
     pub origin: Origin,
 }
 
-/// Who wrote an entry: the front end, and for MCP the principal (on stdio,
-/// the OS user running the server). Entries written before #2068 are the
-/// TUI's, with no principal; the file leaves both out for the TUI.
+/// Who wrote an entry: the front end, and for MCP the principal (the OS
+/// user running the server, on stdio or attached to the TUI). The TUI's
+/// person has no principal; the file leaves both out for the TUI.
+///
+/// Two origins are one writer only when they are equal: an entry whose
+/// front end or principal no writer here has (a later release's front end,
+/// an MCP entry without a principal) is nobody's, never taken for the
+/// TUI's or an agent's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin {
     /// The front end.
@@ -138,6 +158,11 @@ pub struct Origin {
 }
 
 impl Origin {
+    /// The person at the TUI.
+    pub fn tui() -> Self {
+        Self::default()
+    }
+
     /// The MCP server, for `principal`.
     pub fn mcp(principal: impl Into<String>) -> Self {
         Self {
@@ -145,6 +170,78 @@ impl Origin {
             principal: Some(principal.into()),
         }
     }
+
+    /// True for the person at the TUI, exactly: a TUI entry that names a
+    /// principal isn't one this release writes, and is nobody's.
+    pub fn is_tui(&self) -> bool {
+        *self == Self::tui()
+    }
+
+    /// The rule for writers this origin breaks, if it breaks one (#2988):
+    /// the TUI names no principal, MCP names one, and a principal or a
+    /// front end's name is 1 to 256 bytes with no control character. The
+    /// ledger refuses a file or a save with an entry by such an origin
+    /// ([`Fault::Writer`]), so a front end checks its writer before it
+    /// starts.
+    pub fn broken_rule(&self) -> Option<&'static str> {
+        check::broken_rule(self)
+    }
+
+    /// True for a writer this release has: the person at the TUI, or an
+    /// MCP principal that names someone (an empty one is no one's).
+    pub fn known(&self) -> bool {
+        self.is_tui()
+            || (self.front_end == FrontEnd::Mcp
+                && self.principal.as_ref().is_some_and(|p| !p.is_empty()))
+    }
+
+    /// The mark an entry carries in a list, beside its target: `None` for
+    /// the person at the TUI, else the front end and the principal, each
+    /// cut and quoted as in [`who`](Self::who), such as `mcp: "ops"`.
+    pub fn mark(&self) -> Option<String> {
+        if self.is_tui() {
+            return None;
+        }
+        let front_end = match self.front_end {
+            FrontEnd::Mcp => "mcp".to_string(),
+            ref other => shown(other.name()),
+        };
+        Some(match &self.principal {
+            Some(principal) => format!("{front_end}: {}", shown(principal)),
+            None => front_end,
+        })
+    }
+
+    /// The writer in a message: `the person at the TUI`, or the front end
+    /// and the principal, each quoted as a shown string is
+    /// ([`bacnet_ops::quoted`]) and the principal cut to its first
+    /// [`WHO_CHARS`] characters, since the file may hold any text there.
+    pub fn who(&self) -> String {
+        if self.is_tui() {
+            return "the person at the TUI".into();
+        }
+        let front_end = match self.front_end {
+            FrontEnd::Mcp => "MCP".to_string(),
+            ref other => format!("front end {}", shown(other.name())),
+        };
+        match &self.principal {
+            Some(principal) => format!("{front_end} principal {}", shown(principal)),
+            None => format!("{front_end} with no principal"),
+        }
+    }
+}
+
+/// The most characters of a principal or front end name [`Origin::who`]
+/// and [`Origin::mark`] show.
+pub const WHO_CHARS: usize = 40;
+
+/// `text` from the file, cut to [`WHO_CHARS`] characters (a mark says it
+/// was) and quoted as a shown string is ([`bacnet_ops::quoted`]), so no
+/// text it holds reads as the words or marks around it.
+fn shown(text: &str) -> String {
+    let cut: String = text.chars().take(WHO_CHARS).collect();
+    let more = if cut.len() < text.len() { "…" } else { "" };
+    format!("{}{more}", bacnet_ops::quoted::quote(&cut))
 }
 
 impl Entry {
@@ -235,6 +332,30 @@ impl Entry {
                 )
     }
 
+    /// True when `writer` wrote it: its origin is `writer`'s exactly, and
+    /// `writer` is one this release has ([`Origin::known`]), so an origin
+    /// nobody here writes as owns nothing.
+    pub fn by(&self, writer: &Origin) -> bool {
+        self.origin == *writer && writer.known()
+    }
+
+    /// True when a revert of one of the two could put back what the other
+    /// wrote: the same device instance, object, property and priority (or
+    /// none), at the same index or one of them whole. Addresses aren't
+    /// compared, so a device sharing the instance counts too, and a revert
+    /// never guesses that two entries are apart.
+    fn overlaps(&self, other: &Entry) -> bool {
+        (self.device, self.object_type, self.instance, self.property)
+            == (
+                other.device,
+                other.object_type,
+                other.instance,
+                other.property,
+            )
+            && self.priority == other.priority
+            && (self.index == other.index || self.index.is_none() || other.index.is_none())
+    }
+
     /// The device is back at the pre-image.
     fn undone(&self) -> bool {
         match &self.before {
@@ -256,13 +377,18 @@ struct LedgerFile {
     entries: Vec<Entry>,
 }
 
-/// The ledger and its file.
+/// The position of the newest of `found` (positions and entries), in the
+/// revert order: by sequence number, then by id.
+fn newest<'a>(found: impl Iterator<Item = (usize, &'a Entry)>) -> Option<usize> {
+    found.max_by_key(|(_, e)| (e.seq, e.id)).map(|(i, _)| i)
+}
+
+/// The ledger and its file. It has no writer of its own: each call that
+/// records a write or asks whose a slot is names the writer (#2988).
 #[derive(Debug)]
 pub struct Ledger {
     path: PathBuf,
     entries: Vec<Entry>,
-    /// Who the entries [`Ledger::begin`] records are written by.
-    origin: Origin,
 }
 
 impl Ledger {
@@ -278,18 +404,7 @@ impl Ledger {
             })?,
             None => Vec::new(),
         };
-        Ok(Self {
-            path,
-            entries,
-            origin: Origin::default(),
-        })
-    }
-
-    /// The ledger, with the entries it records marked as `origin`'s (the
-    /// TUI's otherwise).
-    pub fn written_by(mut self, origin: Origin) -> Self {
-        self.origin = origin;
-        self
+        Ok(Self { path, entries })
     }
 
     /// The entries, oldest first.
@@ -306,56 +421,116 @@ impl Ledger {
             .any(|e| e.address.is_none() && e.device == instance)
     }
 
-    /// This writer's whole-property entry for the property `spec` names, if
-    /// any. Another writer's doesn't cover this one's element writes, nor
-    /// fold them (#2968): each keeps its own entry, so neither's revert puts
-    /// back the other's change unseen.
-    fn whole_entry(&mut self, spec: &WriteSpec, place: Place) -> Option<&mut Entry> {
-        let origin = &self.origin;
-        self.entries
-            .iter_mut()
-            .find(|e| e.index.is_none() && e.same_property(spec, place) && e.origin == *origin)
+    /// The position of `writer`'s newest whole-property entry for the
+    /// property `spec` names, if any. Another writer's doesn't cover this
+    /// one's element writes, nor fold them (#2968): each keeps its own
+    /// entry, so neither's revert puts back the other's change unseen.
+    fn whole(&self, spec: &WriteSpec, place: Place, writer: &Origin) -> Option<usize> {
+        let whole = |e: &Entry| e.index.is_none() && e.same_property(spec, place) && e.by(writer);
+        newest(self.entries.iter().enumerate().filter(|(_, e)| whole(e)))
     }
 
-    /// The entry for `spec`'s target at `priority`, if any: one kept at its
-    /// address first, so a later write goes on with the entry its last write
-    /// made; an entry without an address only when none is (see
-    /// [`begin`](Self::begin)).
-    fn target(&self, spec: &WriteSpec, priority: Option<u8>, place: Place) -> Option<usize> {
+    /// The position of `writer`'s newest entry for `spec`'s target at
+    /// `priority`, if any: one kept at its address first, so a later write
+    /// goes on with the entry its last write made; an entry without an
+    /// address only when none is (see [`begin`](Self::begin)). Another
+    /// writer's entry for the target is never it (#2988).
+    fn target(
+        &self,
+        spec: &WriteSpec,
+        priority: Option<u8>,
+        place: Place,
+        writer: &Origin,
+    ) -> Option<usize> {
         let at = |addressed: bool| {
-            self.entries.iter().position(|e| {
-                e.address.is_some() == addressed && e.same_target(spec, priority, place)
-            })
+            newest(self.entries.iter().enumerate().filter(|(_, e)| {
+                e.address.is_some() == addressed
+                    && e.by(writer)
+                    && e.same_target(spec, priority, place)
+            }))
         };
         at(true).or_else(|| at(false))
     }
 
     /// True when the slot `spec` names at `priority` still holds what
-    /// this ledger wrote there: `current` is the slot's encoded value now.
-    /// A slot someone has since overwritten is theirs, not ours. Entries
-    /// are placed as [`begin`](Self::begin) places them.
+    /// `writer` wrote there: `current` is the slot's encoded value now, and
+    /// `writer`'s entry that wrote it has no entry written after it for the
+    /// slot. A slot someone has since overwritten is theirs, and so is one
+    /// another writer of this ledger commanded (#2988): relinquishing it is
+    /// relinquishing another commander's slot. Entries are placed as
+    /// [`begin`](Self::begin) places them.
     pub(crate) fn owns(
         &self,
         spec: &WriteSpec,
         priority: Option<u8>,
         current: &[u8],
         place: Place,
+        writer: &Origin,
     ) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| entry.same_target(spec, priority, place) && entry.written.bytes == current)
+        self.entries.iter().any(|entry| {
+            entry.by(writer)
+                && entry.same_target(spec, priority, place)
+                && entry.written.bytes == current
+                && self.newer(entry).is_none()
+        })
     }
 
-    /// Record `planned` as sending, merging into an entry for the same
-    /// target (whose first pre-image stays). Returns the entry's id, or
-    /// [`COVERED`] when nothing is recorded.
+    /// The newest entry, by any writer, that a revert of `entry` could
+    /// undo and that was written after it: the target overlaps (as for
+    /// [`later`](Self::later)) and it comes later in the revert order.
+    /// `entry` reverts only once that one is gone, so reverts go newest
+    /// first (#2988).
+    pub fn newer(&self, entry: &Entry) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .filter(|other| (other.seq, other.id) > (entry.seq, entry.id))
+            .filter(|other| other.overlaps(entry))
+            .max_by_key(|other| (other.seq, other.id))
+    }
+
+    /// The newest entry by another writer than `entry`'s that a revert of
+    /// `entry` could undo: one for the same target (the same device, object,
+    /// property and priority, and the same element or either one whole, at
+    /// any address) written after `entry`'s latest write. Putting `entry`'s
+    /// old value back would put back what was there before that write too,
+    /// so the revert waits until that entry is reverted (#2988).
+    ///
+    /// Two entries of an origin no writer here has are each another's: one
+    /// writer is never assumed where none can be named. Later is later in
+    /// the revert order: by sequence number, then by id.
+    pub fn later(&self, entry: &Entry) -> Option<&Entry> {
+        let same = |other: &Entry| other.origin == entry.origin && entry.origin.known();
+        self.entries
+            .iter()
+            .filter(|other| (other.seq, other.id) > (entry.seq, entry.id) && !same(other))
+            .filter(|other| other.overlaps(entry))
+            .max_by_key(|other| (other.seq, other.id))
+    }
+
+    /// Record `planned` as sending by `writer`, merging into `writer`'s
+    /// newest entry for the same target (whose first pre-image stays).
+    /// Returns the entry's id, or [`COVERED`] when nothing is recorded.
+    ///
+    /// Each writer keeps its own entries (#2988): a write to a target
+    /// another writer has an entry for gets an entry of its own, whose
+    /// pre-image is what the other writer left there, so each revert puts
+    /// back only what its writer changed. A writer's write goes on with its
+    /// own entry only while no other writer's entry that overlaps it came
+    /// after it ([`later`](Self::later)), nor any entry at another address
+    /// (one device written at two addresses); otherwise it starts a fresh
+    /// entry from what is there now, so a writer may hold several entries
+    /// for one target, another change between each two. Reverting newest
+    /// first then unwinds them in turn, and the older one waits.
     ///
     /// Element and whole-property writes to one array (#1801): a whole
     /// write folds the element entries before it into one entry whose
     /// pre-image is the original array, and an element write to an array
-    /// with a whole entry records nothing, since that entry's pre-image
-    /// already puts the element back. Both only within one writer's
-    /// entries (#2968): another front end's or principal's stay apart.
+    /// whose newest entry by this writer is a whole one records nothing,
+    /// since that entry's pre-image already puts the element back. Both
+    /// only within one writer's entries (#2968), and only up to another
+    /// writer's change: an element entry another entry came after isn't
+    /// folded, and a whole entry another writer's entry came after covers
+    /// nothing more.
     ///
     /// Addresses are kept and compared in their local form (`place.own`).
     /// An entry written before #2560 has no address. It merges with this
@@ -368,38 +543,74 @@ impl Ledger {
     /// reverting newest first ends with it. Otherwise the two are kept
     /// apart.
     #[doc(hidden)]
-    pub fn begin(&mut self, planned: &Planned, run: &str, at: &str, place: Place) -> u64 {
+    pub fn begin(
+        &mut self,
+        planned: &Planned,
+        run: &str,
+        at: &str,
+        place: Place,
+        writer: &Origin,
+    ) -> u64 {
         let (spec, priority) = (&planned.spec, planned.priority);
         let address = spec.address.clone().localized(place.own);
         let seq = self.entries.iter().map(|e| e.seq).max().unwrap_or(0) + 1;
-        if priority.is_none() && spec.index.is_some() && self.whole_entry(spec, place).is_some() {
-            return COVERED;
-        }
-        if let Some(i) = self.target(spec, priority, place) {
+        let whole_write = priority.is_none() && spec.index.is_none();
+        let element = |e: &Entry| e.index.is_some() && e.same_property(spec, place) && e.by(writer);
+        // The writer's newest entry this write would go on with: its own
+        // for the target, or for an element the whole array's when that is
+        // newer. Not once another writer's entry came after it (#2988), nor
+        // an entry of any writer's at another address (the writer's own
+        // there, written since): going on would put this entry above it in
+        // the revert order, whose revert then finds this write, not its own.
+        let own = self.target(spec, priority, place, writer);
+        let whole = (priority.is_none() && spec.index.is_some())
+            .then(|| self.whole(spec, place, writer))
+            .flatten();
+        let key = |i: usize| (self.entries[i].seq, self.entries[i].id);
+        let elsewhere = |i: usize| {
+            let entry = &self.entries[i];
+            self.entries.iter().any(|other| {
+                (other.seq, other.id) > (entry.seq, entry.id)
+                    && other.overlaps(entry)
+                    && other.address != entry.address
+            })
+        };
+        let going_on = [own, whole]
+            .into_iter()
+            .flatten()
+            .max_by_key(|&i| key(i))
+            .filter(|&i| self.later(&self.entries[i]).is_none() && !elsewhere(i));
+        if let Some(i) = going_on {
+            if Some(i) == whole {
+                return COVERED;
+            }
+            let after = key(i);
             let entry = &mut self.entries[i];
             entry.written = planned.value.clone();
             entry.address = Some(address);
             entry.state = State::Sending;
             entry.seq = seq;
-            entry.origin = self.origin.clone();
-            return entry.id;
+            let id = entry.id;
+            // The writer's element writes since its whole entry, which no
+            // other writer's entry came after, are written over now.
+            if whole_write {
+                self.entries
+                    .retain(|e| !(element(e) && (e.seq, e.id) > after));
+            }
+            return id;
         }
         let id = self.entries.iter().map(|e| e.id).max().map_or(1, |n| n + 1);
         let spec = &planned.spec;
         let mut before = planned.before.clone();
-        if priority.is_none() && spec.index.is_none() {
-            let origin = self.origin.clone();
-            let element =
-                |e: &Entry| e.index.is_some() && e.same_property(spec, place) && e.origin == origin;
-            let elements: Vec<Entry> = self
-                .entries
-                .iter()
-                .filter(|e| element(e))
-                .cloned()
-                .collect();
+        if whole_write {
+            // Only those no entry came after: another writer's change
+            // over one stays below this entry, with that entry.
+            let folds = |e: &Entry| element(e) && self.newer(e).is_none();
+            let elements: Vec<Entry> = self.entries.iter().filter(|e| folds(e)).cloned().collect();
             if !elements.is_empty() {
                 before = fold::original(before.as_ref(), &elements);
-                self.entries.retain(|e| !element(e));
+                let gone: Vec<u64> = elements.iter().map(|e| e.id).collect();
+                self.entries.retain(|e| !gone.contains(&e.id));
             }
         }
         self.entries.push(Entry {
@@ -419,26 +630,32 @@ impl Ledger {
             state: State::Sending,
             kept: false,
             seq,
-            origin: self.origin.clone(),
+            origin: writer.clone(),
         });
         id
     }
 
-    /// An element write that [`begin`](Self::begin) left to this writer's
-    /// whole entry ([`COVERED`]) was applied: fold its value into what that
-    /// entry says was written, so a revert's read first finds the array as
-    /// this ledger left it (#2968), and close the entry once the array is
-    /// back as it was, as a write that restores a target does. One that
-    /// doesn't fold (a resize) leaves the entry as it was, and its revert
-    /// then reports the array changed.
+    /// An element write by `writer` that [`begin`](Self::begin) left to
+    /// that writer's whole entry ([`COVERED`]) was applied: fold its value
+    /// into what that entry says was written, so a revert's read first finds
+    /// the array as this ledger left it (#2968), and close the entry once
+    /// the array is back as it was, as a write that restores a target does.
+    /// One that doesn't fold (a resize) leaves the entry as it was, and its
+    /// revert then reports the array changed.
+    ///
+    /// Its place in the revert order stays: [`begin`](Self::begin) leaves
+    /// a write to it only while no other writer's entry came after it, and
+    /// the writer's own element entries after it, for other elements,
+    /// revert first, before its read finds the array as it wrote it.
     #[doc(hidden)]
-    pub fn covered(&mut self, planned: &Planned, place: Place) {
+    pub fn covered(&mut self, planned: &Planned, place: Place, writer: &Origin) {
         let Some(index) = planned.spec.index else {
             return;
         };
-        let Some(whole) = self.whole_entry(&planned.spec, place) else {
+        let Some(at) = self.whole(&planned.spec, place, writer) else {
             return;
         };
+        let whole = &mut self.entries[at];
         let Some(written) = fold::written(whole, index, &planned.value) else {
             return;
         };
@@ -591,282 +808,16 @@ mod load_tests;
 mod hostile_tests;
 
 #[cfg(test)]
-mod tests {
-    use bacnet_types::primitives::PropertyValue;
+mod tests;
 
-    use super::super::{Effect, Gate, Occupancy, Tier};
-    use super::*;
+#[cfg(test)]
+mod writer_tests;
 
-    fn stored(value: f32) -> Stored {
-        let mut buf = bytes::BytesMut::new();
-        bacnet_encoding::primitives::encode_property_value(&mut buf, &PropertyValue::Real(value))
-            .unwrap();
-        Stored {
-            bytes: buf.to_vec(),
-            text: value.to_string(),
-        }
-    }
+#[cfg(test)]
+mod model_tests;
 
-    fn planned(value: Stored, before: Option<Stored>) -> Planned {
-        Planned {
-            spec: WriteSpec {
-                address: DeviceAddress::local(&[10, 0, 0, 100, 0xBA, 0xC0]).unwrap(),
-                device: 100,
-                object: ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap(),
-                property: PropertyIdentifier::PRESENT_VALUE,
-                index: None,
-                value: None,
-                priority: Some(8),
-            },
-            priority: Some(8),
-            value,
-            commandable: true,
-            before,
-            occupancy: Occupancy::Empty,
-            effect: Effect::NotPresentValue,
-            out_of_service: None,
-            notes: Vec::new(),
-            gate: Gate::Allowed(Tier::T2),
-            why: None,
-        }
-    }
+#[cfg(test)]
+mod writer_load_tests;
 
-    #[test]
-    fn writes_merge_keep_the_first_pre_image_and_close_on_relinquish() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut ledger = Ledger::open(dir.path()).unwrap();
-        let backup = ledger.entries().to_vec();
-        let id = ledger.begin(&planned(stored(42.0), None), "run-a", "t", Place::default());
-        ledger.finish(id, Some(true), &backup);
-        let backup = ledger.entries().to_vec();
-        let again = ledger.begin(
-            &planned(stored(43.0), Some(stored(42.0))),
-            "run-a",
-            "t",
-            Place::default(),
-        );
-        assert_eq!(again, id, "merged");
-        ledger.finish(again, Some(true), &backup);
-        assert_eq!(ledger.entries()[0].before, None, "the first pre-image");
-        assert_eq!(ledger.entries()[0].undo(), Some(Stored::null()));
-        ledger.save().unwrap();
-        let reloaded = Ledger::open(dir.path()).unwrap();
-        assert_eq!(reloaded.entries(), ledger.entries());
-        // A refused write leaves the entry as it was.
-        let backup = ledger.entries().to_vec();
-        let id = ledger.begin(&planned(stored(44.0), None), "run-a", "t", Place::default());
-        ledger.finish(id, Some(false), &backup);
-        assert_eq!(ledger.entries(), backup.as_slice());
-        // Relinquishing the slot puts back its pre-image (NULL).
-        let id = ledger.begin(
-            &planned(Stored::null(), Some(stored(43.0))),
-            "run-a",
-            "t",
-            Place::default(),
-        );
-        ledger.finish(id, Some(true), &backup);
-        assert!(ledger.entries().is_empty());
-    }
-
-    fn texts(values: &[&str]) -> Stored {
-        let mut buf = bytes::BytesMut::new();
-        for value in values {
-            let value = PropertyValue::CharacterString((*value).into());
-            bacnet_encoding::primitives::encode_property_value(&mut buf, &value).unwrap();
-        }
-        Stored {
-            bytes: buf.to_vec(),
-            text: values.join(", "),
-        }
-    }
-
-    /// A non-commandable write to MSV:1's State_Text, at `index` or whole.
-    fn state_text(index: Option<u32>, value: &[&str], before: Option<&[&str]>) -> Planned {
-        let mut planned = planned(texts(value), before.map(texts));
-        planned.spec.object = ObjectIdentifier::new(ObjectType::MULTI_STATE_VALUE, 1).unwrap();
-        planned.spec.property = PropertyIdentifier::STATE_TEXT;
-        planned.spec.index = index;
-        planned.spec.priority = None;
-        (planned.priority, planned.commandable) = (None, false);
-        planned
-    }
-
-    /// The reviewer's sequence on [S1, S2, S3]: `[2]` = A, then the whole
-    /// array, then `[2]` = B. One entry is left, and it holds the original;
-    /// once `[2]` = B is applied, it says the array now reads [X, B, Z]
-    /// (#2968). A resize doesn't fold.
-    #[test]
-    fn element_and_whole_writes_to_one_array_revert_to_the_original() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut ledger = Ledger::open(dir.path()).unwrap();
-        let t1 = ledger.begin(
-            &state_text(Some(2), &["A"], Some(&["S2"])),
-            "r",
-            "t",
-            Place::default(),
-        );
-        ledger.finish(t1, Some(true), &[]);
-        let whole = state_text(None, &["X", "Y", "Z"], Some(&["S1", "A", "S3"]));
-        let t2 = ledger.begin(&whole, "r", "t", Place::default());
-        ledger.finish(t2, Some(true), &[]);
-        let element = state_text(Some(2), &["B"], Some(&["Y"]));
-        let t3 = ledger.begin(&element, "r", "t", Place::default());
-        assert_eq!(t3, COVERED, "the whole entry covers it");
-        ledger.finish(t3, Some(true), &[]);
-        let [entry] = ledger.entries() else {
-            panic!("{:?}", ledger.entries());
-        };
-        assert_eq!(entry.index, None);
-        assert_eq!(
-            entry.undo().unwrap().bytes,
-            texts(&["S1", "S2", "S3"]).bytes
-        );
-        assert_eq!(entry.written.bytes, texts(&["X", "Y", "Z"]).bytes);
-        ledger.covered(&element, Place::default());
-        let written = &ledger.entries()[0].written;
-        assert_eq!(written.bytes, texts(&["X", "B", "Z"]).bytes);
-        let resize = state_text(Some(0), &["B"], None);
-        ledger.covered(&resize, Place::default());
-        let entry = &ledger.entries()[0];
-        assert_eq!(entry.written.bytes, texts(&["X", "B", "Z"]).bytes);
-        assert_eq!(
-            entry.undo().unwrap().bytes,
-            texts(&["S1", "S2", "S3"]).bytes
-        );
-    }
-
-    /// Another writer's element write over an agent's whole entry is its
-    /// own entry, and isn't folded into the agent's (#2968): the agent's
-    /// entry still says it wrote [X, Y, Z], so its revert reads the array
-    /// changed. The agent's whole write after a person's element write
-    /// doesn't take the person's entry in either; one writer's own element
-    /// write is covered and folded, and closes the entry once the array is
-    /// back as it was.
-    #[test]
-    fn element_and_whole_writes_fold_only_within_one_writer() {
-        let dir = tempfile::tempdir().unwrap();
-        let agent = Origin::mcp("agent");
-        let mut ledger = Ledger::open(dir.path()).unwrap().written_by(agent.clone());
-        let whole = state_text(None, &["X", "Y", "Z"], Some(&["S1", "S2", "S3"]));
-        let w = ledger.begin(&whole, "r", "t", Place::default());
-        ledger.finish(w, Some(true), &[]);
-        let mut ledger = ledger.written_by(Origin::default());
-        let element = state_text(Some(2), &["B"], Some(&["Y"]));
-        let e = ledger.begin(&element, "r", "t", Place::default());
-        assert_ne!(e, COVERED, "a person's element write is recorded");
-        ledger.finish(e, Some(true), &[]);
-        ledger.covered(&element, Place::default());
-        let [theirs, ours] = ledger.entries() else {
-            panic!("{:?}", ledger.entries());
-        };
-        assert_eq!((theirs.id, &theirs.origin), (w, &agent));
-        assert_eq!(theirs.written.bytes, texts(&["X", "Y", "Z"]).bytes);
-        assert_eq!((ours.id, ours.index), (e, Some(2)));
-        assert_eq!(ours.origin, Origin::default());
-
-        // The other way: a person's element entry, then an agent's whole.
-        let dir = tempfile::tempdir().unwrap();
-        let mut ledger = Ledger::open(dir.path()).unwrap();
-        let element = state_text(Some(2), &["A"], Some(&["S2"]));
-        let e = ledger.begin(&element, "r", "t", Place::default());
-        ledger.finish(e, Some(true), &[]);
-        let mut ledger = ledger.written_by(agent.clone());
-        let whole = state_text(None, &["X", "Y", "Z"], Some(&["S1", "A", "S3"]));
-        let w = ledger.begin(&whole, "r", "t", Place::default());
-        ledger.finish(w, Some(true), &[]);
-        let [kept, agents] = ledger.entries() else {
-            panic!("{:?}", ledger.entries());
-        };
-        assert_eq!((kept.id, kept.index), (e, Some(2)), "the person's stays");
-        let before = &agents.before.as_ref().unwrap().bytes;
-        assert_eq!(before, &texts(&["S1", "A", "S3"]).bytes, "not folded");
-
-        // One writer's own: covered, folded, and closed once undone.
-        let middle = state_text(Some(2), &["A"], Some(&["Y"]));
-        let head = state_text(Some(1), &["S1"], Some(&["X"]));
-        let tail = state_text(Some(3), &["S3"], Some(&["Z"]));
-        for planned in [middle, head, tail] {
-            let id = ledger.begin(&planned, "r", "t", Place::default());
-            assert_eq!(id, COVERED);
-            ledger.finish(id, Some(true), &[]);
-            ledger.covered(&planned, Place::default());
-        }
-        let left: Vec<u64> = ledger.entries().iter().map(|e| e.id).collect();
-        assert_eq!(left, [e], "the agent's entry closed: [S1, A, S3] again");
-    }
-
-    /// A refused whole write gives back the element entries it folded; an
-    /// element whose old value is unknown leaves the original unknown.
-    #[test]
-    fn a_refused_whole_write_unfolds_and_an_unknown_element_stays_unknown() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut ledger = Ledger::open(dir.path()).unwrap();
-        let t1 = ledger.begin(
-            &state_text(Some(2), &["A"], Some(&["S2"])),
-            "r",
-            "t",
-            Place::default(),
-        );
-        ledger.finish(t1, Some(true), &[]);
-        let backup = ledger.entries().to_vec();
-        let whole = state_text(None, &["X", "Y", "Z"], Some(&["S1", "A", "S3"]));
-        let t2 = ledger.begin(&whole, "r", "t", Place::default());
-        assert_eq!(ledger.entries().len(), 1, "folded");
-        ledger.finish(t2, Some(false), &backup);
-        assert_eq!(ledger.entries(), backup.as_slice());
-
-        let resize = state_text(Some(0), &["4"], None);
-        let t0 = ledger.begin(&resize, "r", "t", Place::default());
-        ledger.finish(t0, Some(true), &[]);
-        let t2 = ledger.begin(&whole, "r", "t", Place::default());
-        ledger.finish(t2, Some(true), &[]);
-        let [entry] = ledger.entries() else {
-            panic!("{:?}", ledger.entries());
-        };
-        assert_eq!(entry.undo(), None, "a resize was among them");
-    }
-
-    #[test]
-    fn an_unanswered_write_stays_as_unknown() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut ledger = Ledger::open(dir.path()).unwrap();
-        let id = ledger.begin(&planned(stored(42.0), None), "run-a", "t", Place::default());
-        assert_eq!(ledger.entries()[0].state, State::Sending);
-        ledger.finish(id, None, &[]);
-        assert_eq!(ledger.entries()[0].state, State::Unknown);
-    }
-
-    #[test]
-    fn a_slot_is_ours_only_while_it_holds_what_we_wrote() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut ledger = Ledger::open(dir.path()).unwrap();
-        let ours = planned(stored(42.0), None);
-        let id = ledger.begin(&ours, "run-a", "t", Place::default());
-        ledger.finish(id, Some(true), &[]);
-        assert!(ledger.owns(&ours.spec, Some(8), &stored(42.0).bytes, Place::default()));
-        assert!(
-            !ledger.owns(&ours.spec, Some(8), &stored(50.0).bytes, Place::default()),
-            "someone overwrote it"
-        );
-        assert!(!ledger.owns(&ours.spec, Some(9), &stored(42.0).bytes, Place::default()));
-    }
-
-    #[test]
-    fn revert_order_follows_the_latest_write_and_abandoned_sends_settle() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut ledger = Ledger::open(dir.path()).unwrap();
-        let first = ledger.begin(&planned(stored(1.0), None), "run-a", "t", Place::default());
-        let mut other = planned(stored(2.0), None);
-        other.priority = Some(9);
-        let second = ledger.begin(&other, "run-a", "t", Place::default());
-        // Writing the first target again makes it the newest.
-        ledger.begin(&planned(stored(3.0), None), "run-a", "t", Place::default());
-        let order: Vec<u64> = ledger.newest_first().iter().map(|e| e.id).collect();
-        assert_eq!(order, [first, second]);
-        // Whoever holds the lock settles every send left without a writer,
-        // its own run's included (#2068).
-        let settled = ledger.settle_abandoned();
-        assert_eq!(settled.len(), 2);
-        assert!(ledger.entries().iter().all(|e| e.state == State::Unknown));
-    }
-}
+#[cfg(test)]
+mod address_writer_tests;

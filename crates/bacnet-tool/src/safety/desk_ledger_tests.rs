@@ -7,7 +7,7 @@ use bacnet_types::enums::ConfirmedServiceChoice;
 use serde_json::json;
 
 use super::*;
-use crate::safety::ledger::{FILE, MAX_ENTRIES, Refusal};
+use crate::safety::ledger::{FILE, MAX_ENTRIES, Refusal, VERSION};
 
 /// AO:1 of device 7 at A commanded at priority 12, as an earlier write left
 /// it, with `priority` in its place.
@@ -38,7 +38,7 @@ fn no_write(lab: &Lab) -> bool {
 async fn a_refused_ledger_is_left_as_it_is_and_nothing_is_reverted_from_it() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
-    let text = json!({ "version": 1, "entries": [commanded(17)] }).to_string();
+    let text = json!({ "version": VERSION, "entries": [commanded(17)] }).to_string();
     std::fs::write(&path, &text).unwrap();
     let lab = lab().await;
     lab.client.add_device(DEVICE, &A).await.unwrap();
@@ -134,7 +134,7 @@ async fn a_full_ledger_records_no_new_write() {
             entry
         })
         .collect();
-    let file = json!({ "version": 1, "entries": entries });
+    let file = json!({ "version": VERSION, "entries": entries });
     std::fs::write(dir.path().join(FILE), file.to_string()).unwrap();
     let lab = lab().await;
     lab.client.add_device(DEVICE, &A).await.unwrap();

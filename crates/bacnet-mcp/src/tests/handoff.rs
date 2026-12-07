@@ -159,14 +159,13 @@ async fn a_panicking_write_task_settles_its_entry() {
         why: None,
     };
     let work = async move {
-        let mut ledger = Ledger::open(&path)
-            .unwrap()
-            .written_by(Origin::mcp("tester"));
+        let mut ledger = Ledger::open(&path).unwrap();
         ledger.begin(
             &item,
             run_id(),
             "t",
             bacnet_tool::safety::ledger::Place::default(),
+            &Origin::mcp("tester"),
         );
         ledger.save().unwrap();
         panic!("the write task panics after recording its entry");

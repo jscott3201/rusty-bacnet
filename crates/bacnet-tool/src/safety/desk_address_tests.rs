@@ -450,11 +450,12 @@ async fn a_write_with_no_route_is_not_sent() {
     assert!(lab.sent.is_empty(), "nothing went out");
 }
 
-/// A ledger as a release before #2560 saved it: an entry with the device's
-/// instance and no address, field for field as that release's `Entry`
-/// serialised (an empty slot written at 12).
+/// An entry as a release before #2560 saved it: the device's instance and
+/// no address, field for field as that release's `Entry` serialised (an
+/// empty slot written at 12). Those releases wrote format 1, which is
+/// refused with entries now (#2988); format 2 still reads such an entry.
 const LEDGER_BEFORE_ADDRESSES: &str = r#"{
-  "version": 1,
+  "version": 2,
   "entries": [
     {
       "id": 1,
@@ -604,6 +605,9 @@ mod undo;
 
 #[path = "desk_ledger_tests.rs"]
 mod ledger_file;
+
+#[path = "desk_writer_tests.rs"]
+mod writers;
 
 /// A write to a station at an address the one-station mark lifts (#2738)
 /// goes through its router to the network and MAC the address names: the

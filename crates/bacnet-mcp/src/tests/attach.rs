@@ -171,6 +171,41 @@ fn tool_names(reply: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A principal the write ledger can't name is refused before the listener
+/// binds, naming the rule (#2988); the stdio server refuses it too.
+#[tokio::test(start_paused = true)]
+async fn a_principal_the_ledger_cant_name_is_refused_at_start() {
+    let lab = lab().await;
+    let dir = private_dir();
+    let offered = writes_offered(dir.path());
+    let rule = "whose rule is that a principal is 1 to 256 bytes with no control character";
+    let listener = Listener::bind(
+        lab.client(),
+        offered.clone(),
+        "ops\u{7}",
+        workspace(dir.path()),
+        SessionRuntime::Callers,
+        None,
+    )
+    .await;
+    let why = listener.expect_err("refused").to_string();
+    assert!(why.contains(rule), "{why}");
+    // Not bound: no socket file on Unix; on Windows the pipe's name needs a
+    // salt only a bound listener writes, so naming it fails.
+    #[cfg(unix)]
+    assert!(!socket_path(dir.path()).unwrap().exists(), "not bound");
+    #[cfg(windows)]
+    assert!(socket_path(dir.path()).is_err(), "not bound");
+    assert!(!attach::listening(dir.path()), "no lock held");
+    let refused = McpServer::new(Some(lab.client()), offered, "").map(|_| ());
+    let why = refused.expect_err("refused").to_string();
+    assert!(
+        why.starts_with("MCP principal \"\" can't be named"),
+        "{why}"
+    );
+    assert!(why.contains(rule), "{why}");
+}
+
 /// Acceptance: an agent attached through the bridge surveys the lab on
 /// the shared client, so its reads show on the client's rate meter; the
 /// tool list has no write tool though the profile offers writes; the

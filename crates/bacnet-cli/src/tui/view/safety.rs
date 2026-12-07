@@ -8,6 +8,7 @@ use bacnet_tool::safety::{Stored, text};
 use bacnet_types::enums::EnableDisable;
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 
@@ -18,7 +19,7 @@ use crate::tui::safety::audit::Secret;
 use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::manage::{Action, DccTime, MAX_PASSWORD, Request};
 use crate::tui::safety::revert::Revert;
-use crate::tui::safety::{Change, Effect, FrontEnd, Gate, Occupancy, Outcome, Planned, Tier};
+use crate::tui::safety::{Change, Effect, Gate, Occupancy, Outcome, Planned, Tier};
 
 /// Draw `modal` over the screen.
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, theme: &Theme) {
@@ -419,20 +420,15 @@ fn result(outcomes: &[(String, Outcome)], theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
-/// Who wrote `entry`, as ` [mcp: name]`, or nothing for the TUI: the
-/// file's text, cleaned and cut short like a device's (#2985).
+/// Who wrote `entry`, as ` [mcp: "name"]`, or nothing for the person here
+/// (exactly, #2988): the file's text cut short and quoted
+/// ([`Origin::mark`](bacnet_tool::safety::ledger::Origin::mark)), so a
+/// principal never reads as a second mark.
 fn written_by(entry: &Entry) -> String {
-    match (&entry.origin.front_end, &entry.origin.principal) {
-        (FrontEnd::Tui, _) => String::new(),
-        (front_end, Some(principal)) => {
-            format!(
-                " [{}: {}]",
-                value_text(front_end.name()),
-                value_text(principal)
-            )
-        }
-        (front_end, None) => format!(" [{}]", value_text(front_end.name())),
-    }
+    entry
+        .origin
+        .mark()
+        .map_or_else(String::new, |mark| format!(" [{mark}]"))
 }
 
 /// One entry of the ledger: its target, the value written and the one
@@ -450,8 +446,9 @@ fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
         (false, true) => " [kept, earlier run]",
         (false, false) => " [earlier run]",
     };
-    // Another front end's change (an MCP agent's, #2068), named with its
-    // principal: the TUI reverts it like its own.
+    // Another writer's change (an MCP agent's, #2068), named with its
+    // principal: the TUI reverts it in an armed session, and only that
+    // writer's change (#2988).
     let by = written_by(entry);
     Line::from(vec![
         Span::raw(entry.label()),
@@ -466,7 +463,7 @@ fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
 fn ledger(app: &App, notice: Option<&str>, confirm: bool, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(notice) = notice {
-        lines.push(Line::styled(notice.to_string(), theme.warn()));
+        lines.extend(text_lines(notice, theme.warn()));
     }
     if let Some(refused) = &app.safety.refused {
         // The reason first, then the file on its own line, wrapped: a
@@ -521,11 +518,18 @@ fn exit_guard(app: &App, error: Option<&str>, theme: &Theme) -> Vec<Line<'static
     }
     lines.push(Line::raw(""));
     if let Some(error) = error {
-        lines.push(Line::styled(error.to_string(), theme.danger()));
+        lines.extend(text_lines(error, theme.danger()));
     }
     lines.push(Line::styled(
         "r revert all, then quit | k keep them, log it, quit | Esc cancel",
         theme.accent(),
     ));
     lines
+}
+
+/// A notice as lines, one per line of its text (a revert's left entries
+/// each have one, #2988), each cleaned as a device's text is.
+fn text_lines(text: &str, style: Style) -> impl Iterator<Item = Line<'static>> {
+    text.split('\n')
+        .map(move |line| Line::styled(super::sanitize(line), style))
 }

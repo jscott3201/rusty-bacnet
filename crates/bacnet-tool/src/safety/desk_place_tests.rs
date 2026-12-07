@@ -10,7 +10,7 @@ use bytes::Bytes;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::safety::ledger::FILE;
+use crate::safety::ledger::{FILE, VERSION};
 
 const NULL: &[u8] = &[0x00];
 const FOUR: &[u8] = &[0x44, 0x40, 0x80, 0, 0];
@@ -68,7 +68,7 @@ fn hold(lab: &Lab, mac: &[u8], value: &[u8]) {
 /// A workspace whose ledger holds `entries`.
 fn workspace(entries: &[Value]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let file = json!({ "version": 1, "entries": entries });
+    let file = json!({ "version": VERSION, "entries": entries });
     std::fs::write(dir.path().join(FILE), file.to_string()).unwrap();
     dir
 }

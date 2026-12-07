@@ -24,10 +24,11 @@ pub(crate) fn tier(entry: &Entry) -> Option<(Tier, Option<&'static str>)> {
     })
 }
 
-/// An entry the ledger's `y` reverts with no armed session: one written
-/// here whose revert is T1, or one with nothing to put back.
+/// An entry the ledger's `y` reverts with no armed session: the person's
+/// here, exactly (a TUI origin with a principal, which a load refuses, is
+/// nobody's, #2988), whose revert is T1, or one with nothing to put back.
 pub(crate) fn light(entry: &Entry) -> bool {
-    tier(entry).is_none_or(|(tier, _)| tier == Tier::T1 && entry.origin.front_end.is_tui())
+    tier(entry).is_none_or(|(tier, _)| tier == Tier::T1 && entry.origin.is_tui())
 }
 
 /// One device's entries in a revert-all, confirmed together.
@@ -132,25 +133,29 @@ impl Revert {
 
 #[cfg(test)]
 mod tests {
+    use bacnet_types::enums::ObjectType;
     use serde_json::json;
 
     use super::*;
 
     /// AO:1's Present_Value at `priority` on `device`, written over an
-    /// empty slot by `front_end`, as the `seq`th write.
+    /// empty slot by `front_end` (an agent's with a principal), as the
+    /// `seq`th write.
     fn entry(id: u64, (device, priority): (u32, u8), front_end: &str) -> Entry {
         serde_json::from_value(json!({
             "id": id, "run": "r", "at": "t", "device": device, "address": "10.0.0.2:47808",
             "object_type": 1, "instance": 1, "property": 85, "priority": priority,
             "commandable": true, "before": null,
             "written": { "bytes": "4440a00000", "text": "5" }, "state": "applied",
-            "seq": id, "front_end": front_end, "principal": "someone",
+            "seq": id, "front_end": front_end,
+            "principal": (front_end != "tui").then_some("someone"),
         }))
         .unwrap()
     }
 
     /// A person's own T1 entries are light; an agent's T1, or any T2 or
-    /// T3, isn't, and one with nothing to put back is.
+    /// T3, isn't, and one with nothing to put back is. A TUI entry with a
+    /// principal is nobody's, so not the person's (#2988).
     #[test]
     fn only_a_persons_own_t1_reverts_are_light() {
         assert!(light(&entry(1, (5, 12), "tui")));
@@ -161,6 +166,44 @@ mod tests {
         unknown.commandable = false;
         unknown.priority = None;
         assert!(light(&unknown), "nothing to put back");
+        let mut named = entry(1, (5, 12), "tui");
+        named.origin.principal = Some("someone".into());
+        assert!(!light(&named), "a TUI origin with a principal");
+    }
+
+    /// One device instance at two addresses is two groups, each confirmed
+    /// at its own address, the newest's first.
+    #[test]
+    fn one_instance_at_two_addresses_is_two_groups() {
+        let mut moved = entry(2, (5, 8), "tui");
+        moved.address = Some("10.0.0.3:47808".parse().unwrap());
+        let ledger = [entry(1, (5, 8), "tui"), moved.clone()];
+        let Step::Confirm(first) = Revert::of(&ledger) else {
+            panic!("a group to confirm");
+        };
+        assert_eq!(first.group.address, moved.address);
+        assert_eq!(first.group.entries, [moved]);
+        let Step::Confirm(second) = first.next() else {
+            panic!("the other address");
+        };
+        assert_eq!(second.group.address, ledger[0].address);
+        assert!(matches!(second.next(), Step::Send(all) if all.len() == 2));
+    }
+
+    /// Two entries of one tier with different reasons: the group gives the
+    /// newest's reason.
+    #[test]
+    fn a_tie_keeps_the_newest_entrys_reason() {
+        let safety = entry(2, (5, 1), "tui");
+        let mut door = entry(1, (5, 12), "tui");
+        door.object_type = ObjectType::ACCESS_DOOR.to_raw();
+        let (newest, older) = (tier(&safety).unwrap(), tier(&door).unwrap());
+        assert_eq!((newest.0, older.0), (Tier::T3, Tier::T3));
+        assert_ne!(newest.1, older.1, "two reasons");
+        let Step::Confirm(revert) = Revert::of(&[door, safety]) else {
+            panic!("a group to confirm");
+        };
+        assert_eq!(revert.group.tier, newest);
     }
 
     /// Every entry light: sent at once. Otherwise one group per device,

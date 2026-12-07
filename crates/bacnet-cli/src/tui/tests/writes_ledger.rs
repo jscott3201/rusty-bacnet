@@ -15,14 +15,14 @@ use super::writes::*;
 use super::*;
 use crate::tui::app::safety::Modal;
 use crate::tui::profile::Safety;
-use crate::tui::safety::ledger::{Entry, Ledger, State};
+use crate::tui::safety::ledger::{Entry, Ledger, State, VERSION};
 use crate::tui::safety::{Outcome, SafetyCommand, SafetyEvent, Stored};
 use crate::tui::worker::write::STALE;
 use crate::tui::worker::{EVENT_CHANNEL_CAPACITY, EventSink};
 
 /// A ledger file holding `entries`, as an earlier run left it.
 pub(super) fn leave_ledger(dir: &Path, entries: &[Entry]) {
-    let file = serde_json::json!({ "version": 1, "entries": entries });
+    let file = serde_json::json!({ "version": VERSION, "entries": entries });
     std::fs::write(dir.join("ledger.json"), file.to_string()).unwrap();
 }
 
@@ -123,6 +123,33 @@ async fn the_worker_refuses_a_batch_naming_one_property_twice() {
         2,
         "names its targets"
     );
+    site.stop().await;
+}
+
+/// A batch with an element and the whole of one array is refused before
+/// anything is written, in either order (#2988): one ledger entry would
+/// take both before the device answered either.
+#[tokio::test(start_paused = true)]
+async fn a_batch_with_an_element_and_its_whole_array_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut site = lab(dir.path(), Safety::default(), Server::lab(100, LAB)).await;
+    arm(&mut site).await;
+    let how = "multi-state-value 1 state-text appears as an element and as the whole array";
+    for line in [
+        "writem 100 msv:1 state-text[2] \"Q\" msv:1 state-text \"A\"",
+        "writem 100 msv:1 state-text \"A\" msv:1 state-text[2] \"Q\"",
+    ] {
+        site.press(KeyCode::Char(':')).await;
+        super::type_text(&mut site.app, line);
+        site.press(KeyCode::Enter).await;
+        site.pump_events_until(|event| {
+            matches!(event, WorkerEvent::Safety(SafetyEvent::Refused { reason, .. })
+                if reason.contains(how))
+        })
+        .await;
+    }
+    assert_eq!(writes_sent(&site), 0);
+    assert!(site.app.safety.ledger.is_empty());
     site.stop().await;
 }
 

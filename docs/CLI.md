@@ -1389,8 +1389,29 @@ exports it masked.
 
 **Ledger.** Every change still in effect is kept with its pre-image in
 `ledger.json`, saved before each request goes out and after each answer, so it
-outlives a crash. A slot counts as ours only while it still holds what we
-wrote; one someone has overwritten since is treated as another commander's.
+outlives a crash. Each writer keeps its own entries (#2988): the person at
+the TUI, and each AI agent by the OS user who ran its
+[`bacnet mcp serve`](#mcp-server) (every agent one OS user runs is one
+writer); one-shot commands keep none. A writer's next write to a target goes
+on in its entry, keeping the first old value, until another writer changes
+that target or the writer writes it at another address of the device; a
+write after that is a new entry, whose old value is what was there then. A
+slot counts as ours only while our newest entry for it holds
+it and it still holds what we wrote; another writer's slot, or one someone
+has overwritten since, is treated as another commander's. A ledger written
+by 0.16 or earlier, whose entries may each hold two writers' changes, is
+refused while it holds entries: revert them with the release that wrote it,
+or move the file aside. So is a file whose entries name a writer no release
+writes (the TUI with an OS user, MCP without one, or a name over 256 bytes
+or with a control character); an entry naming a front end this release
+doesn't know loads as no writer's. An entry that can't be reverted (its old
+value unknown, or its target changed since) holds back every older entry
+for the same target. To let them go, delete it from `ledger.json` while no
+TUI or MCP server has the workspace open (one still running saves its own
+copy over the file, so the deletion may be lost; that is safe, since each
+revert reads its target first): the ledger then forgets that
+change, so put its target back by hand if it needs it, and each older
+entry's revert still reads its target first.
 `u` lists the ledger, and `R` reverts everything (below), latest write first:
 our slots are relinquished, or given back the value another commander had
 there; other properties (Out_Of_Service included) get their old value back. A
@@ -1398,7 +1419,9 @@ write to one array element (`state-text[2]`) keeps that element's old value and
 reverts just that element; if the element couldn't be read before the write,
 revert leaves the entry and says the old value is unknown. Writing index 0 (the
 array's length) is a resize, which is never reverted. Element and whole writes
-to one array revert to the array as it was before the first of them. Each
+one writer makes to one array, up to another writer's change to it, revert
+to the array as it was before the first of them; the other writer's writes,
+and the first writer's after them, are entries of their own. Each
 entry keeps the address its write went to, and a revert goes back there, so
 two devices sharing an instance keep their entries apart (#2560): after a
 restart a device on this network is written to at once, with no Who-Is, and
@@ -1408,21 +1431,42 @@ looked for by that instance first, as before. Each revert reads its slot or
 property first (#2968): one that holds neither our write nor the old value
 (another writer changed it, or the device keeps the value otherwise than it was
 written) is left, with the entry, and the revert says so; a fresh write puts
-the old value back. A revert is a write, at the tier of the write that puts
-the old value back: when every entry is your own and T1, `R` then `y` reverts
+the old value back. An entry another writer has written over since (their
+later entry for the same slot, or for an overlapping part of the same array)
+is left before that read, with nothing sent, and the revert names them:
+putting the old value back would undo their change too, so theirs is
+reverted first. An older entry of a writer's own with a newer one for the
+same target (made after another writer's change, or at another address) is
+left the same way until the newer one is reverted, so reverting newest
+first unwinds each change in turn, and no revert puts back a value from
+before a change the ledger recorded since without saying so. A one-shot
+command's write and another BACnet client's are not in the ledger: only the
+read before each revert catches them, and only while the target still
+holds their value. A revert is a write, at the tier of the write that puts the
+old value back (a priority 6 entry reverts at T3, whatever the profile
+says): when every entry is your own and T1, `R` then `y` reverts
 them, armed or not; otherwise the session must be armed, and each device's
 entries are confirmed together at the tier of the strongest (Enter, `y`, or
-the device instance typed) before anything is sent. Reverting needs a
-connection. Quitting with entries in the
+the device instance typed) before anything is sent; one device found at two
+addresses is confirmed once for each. Reverting needs a connection. The
+result names each entry left and why, and an entry that changed after it
+was confirmed is left too (#2988). Quitting with entries in the
 ledger, or with a write session request still out, opens the exit guard: `r`
 reverts all, through the same confirmations, and quits, `k` keeps them, records that in the audit log and quits
 (also when passive or disconnected), Esc cancels. Entries left by an earlier
 run, whether kept or left by a crash, are listed when the next session on the
 profile starts; one a crash cut off mid-request is recorded as unknown. Changes
 an AI agent made through [`bacnet mcp serve`](#mcp-server) on the same profile
-are in the same ledger, marked `[mcp: NAME]` with the OS user who ran the
-server; reverting them needs an armed session and each device's confirmation,
-whatever their tier.
+are in the same ledger, marked `[mcp: "NAME"]` with the OS user who ran the
+server, quoted and cut to 40 characters; reverting them needs an armed
+session and each device's confirmation, whatever their tier. That tier is
+the undo's: relinquishing an agent's slot at 9 to 16 is T1 here, though a
+write of your own relinquishing it is T2 (another commander's slot), since
+the revert sends only once the slot still holds what the agent's entry
+wrote and no later entry is over it, so it takes back that one change. An
+entry naming a front end this release doesn't know is marked with what it
+names, quoted, such as `["NAME"]`, belongs to no writer, and is reverted the
+same way.
 
 **Audit log.** `audit.jsonl` in the workspace gets one JSON object a line,
 flushed and synced: UTC time, OS user, host, the front end (`front_end`:

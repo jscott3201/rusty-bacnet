@@ -16,7 +16,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use bacnet_tool::safety::ledger::{Entry, Ledger};
+use bacnet_tool::safety::ledger::{Entry, Ledger, Origin};
 use bacnet_tool::safety::{FrontEnd, Outcome, Unsent, revert_address, tiers};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
@@ -201,9 +201,9 @@ async fn audit_skipped(
     }
 }
 
-/// An entry this principal wrote through MCP.
-pub(super) fn ours(entry: &Entry, principal: &str) -> bool {
-    entry.origin.front_end == FrontEnd::Mcp && entry.origin.principal.as_deref() == Some(principal)
+/// An entry this principal wrote through MCP: its writer exactly (#2988).
+pub(crate) fn ours(entry: &Entry, principal: &str) -> bool {
+    entry.by(&Origin::mcp(principal))
 }
 
 /// Run one `bacnet_revert` call: the first, or on stdio the retry with the
