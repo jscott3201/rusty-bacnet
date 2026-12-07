@@ -10,6 +10,7 @@ use std::time::Duration;
 pub mod alarm;
 pub mod lab;
 pub mod paused;
+pub mod profile;
 pub mod relay;
 #[cfg(feature = "sc-tls")]
 pub mod sc;

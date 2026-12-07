@@ -31,9 +31,10 @@ fn by(entry: &Value, id: u64, front_end: &str, principal: Option<&str>) -> Value
 }
 
 /// A writer no release writes as is refused: the TUI with a principal,
-/// MCP without one or with an empty one, and a principal or front end
-/// name that is empty, over 256 bytes or holds a control character. A
-/// later release's front end loads, its entries nobody's.
+/// MCP or the one-shot CLI (#2979) without one or with an empty one, and a
+/// principal or front end name that is empty, over 256 bytes or holds a
+/// control character. A later release's front end loads, its entries
+/// nobody's.
 #[test]
 fn a_writer_no_release_writes_as_is_refused() {
     let long = "a".repeat(257);
@@ -41,6 +42,9 @@ fn a_writer_no_release_writes_as_is_refused() {
         ("tui", Some("someone")),
         ("mcp", None),
         ("mcp", Some("")),
+        ("cli", None),
+        ("cli", Some("")),
+        ("cli", Some("ops\u{1b}[2J")),
         ("mcp", Some("ops\u{7}")),
         ("mcp", Some("ops\nx")),
         ("mcp", Some(long.as_str())),
@@ -62,6 +66,7 @@ fn a_writer_no_release_writes_as_is_refused() {
     for (front_end, principal) in [
         ("mcp", Some(most.as_str())),
         ("mcp", Some("ops ünïcode")),
+        ("cli", Some("ops")),
         ("later", Some("agent")),
         ("later", None),
     ] {
@@ -69,7 +74,8 @@ fn a_writer_no_release_writes_as_is_refused() {
         file["entries"][0] = by(&file["entries"][0], 1, front_end, principal);
         let ledger = loads(&file);
         let known = ledger.entries()[0].origin.known();
-        assert_eq!(known, front_end == "mcp", "{front_end:?} {principal:?}");
+        let ours = ["mcp", "cli"].contains(&front_end);
+        assert_eq!(known, ours, "{front_end:?} {principal:?}");
     }
 }
 

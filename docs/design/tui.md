@@ -309,7 +309,11 @@ start afresh, and capture restarts only on an explicit operator action.
 
 The project README asks for authorization before use on a network. The
 one-shot CLI guards writes with `--allow-write`, and DCC and reinitialize
-also with `--yes` or a typed confirmation (#972). The one-shots and the TUI
+also with `--yes` or a typed confirmation (#972). One-shot `write` and
+`writem` run on a profile through the TUI's planner, tiers, ledger and audit
+log, as the CLI's own writer (`FrontEnd::Cli`, the OS user), so the TUI on
+that profile lists and reverts them; above T1 they need a typed confirmation
+at a terminal or `--accept-tier` off one (#2979). The one-shots and the TUI
 take a command's class (read, write or device management) from one
 table, `bacnet_tool::class` (`crates/bacnet-tool/src/class.rs`); `Level::permits` maps the TUI's levels onto it.
 
