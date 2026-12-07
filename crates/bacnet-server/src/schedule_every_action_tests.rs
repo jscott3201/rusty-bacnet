@@ -20,7 +20,7 @@ use bacnet_types::protocol_revision::ProtocolRevision;
 
 use super::tests::SettableClock;
 use super::*;
-use crate::server::BACnetServer;
+use crate::server::{BACnetServer, ServerConfig};
 
 #[path = "schedule_every_action_cases_tests.rs"]
 mod cases;
@@ -243,22 +243,28 @@ async fn the_running_servers_pass_writes_every_action_under_true_only() {
     for every in [false, true] {
         let writes = Arc::new(AtomicUsize::new(0));
         let (identity, db) = device(every, &writes);
-        let mut server = BACnetServer::generic_builder()
-            .device(identity)
-            .database(db)
-            .transport(TestTransport::new())
-            .build()
+        // Clockless, so the machine's own time never reaches the Schedule:
+        // a start with the system clock let the task's first pass run on
+        // it, which on a Monday from 08:00 UTC already wrote the 08:00
+        // value and hid the write this test counts.
+        let config = ServerConfig {
+            device: identity,
+            ..ServerConfig::default()
+        };
+        let mut server = BACnetServer::start_clockless(config, db, TestTransport::new())
             .await
             .unwrap();
+        // The task's first pass runs here and, with no clock, writes nothing.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
         let clock = SettableClock::at(2026, 9, 14, 7, 0);
-        // Start installs the system clock; the Schedule task's first pass
-        // runs once the test yields, with this one in its place.
         server
             .database()
             .write()
             .await
             .set_clock_reader(Some(clock.clone()));
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        // The next pass, at 07:00, writes the default.
+        tokio::time::sleep(Duration::from_secs(60)).await;
         let mut counted = vec![writes.load(Ordering::SeqCst)];
         for (hour, minute) in [(8, 0), (12, 0), (12, 1), (10, 0)] {
             set(&clock, hour, minute);
