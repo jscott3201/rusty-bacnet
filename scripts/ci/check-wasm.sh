@@ -64,6 +64,8 @@ checks=(
   "bacnet-bip-codec heapless"
   "bacnet-bip-codec bytes,heapless"
   "bacnet-bip-core -"
+  "bacnet-sc-codec -"
+  "bacnet-sc-codec test-support"
   "bacnet-router-core -"
   "bacnet-router-core bip"
   "bacnet-router-core mstp"

@@ -43,6 +43,10 @@ definition of each: the borrowed NPDU view (`Npdu::decode`,
 `BACnetAddress::MAX_MAC_LEN`, and `bacnet-encoding`'s owned `Npdu` decodes and
 encodes through its view. The Tokio MS/TP and B/IP transports
 run on the MS/TP and B/IP cores, and `BACnetRouter` on the router core.
+`bacnet-sc-codec`, the BACnet/SC message codec, is `no_std` too but needs an
+allocator; it takes `bacnet-types` for the error codes, and the BACnet/SC
+transport and hub in `bacnet-transport` read and write every message
+through it ([bacnet-sc-codec](#bacnet-sc-codec)).
 
 The website's [Run on a microcontroller](../website/src/content/docs/start/embedded.md)
 page says which of these crates each product needs, with the sizes the
@@ -195,6 +199,41 @@ crate as `codec`. `no_std`, no allocator and no dependencies by default.
   and a BVLC-Result with an undefined code.
 - **Features**, none on by default and none needing `std`: `alloc`,
   `bytes` and `heapless` each add a `BvllSink` for that buffer type.
+
+---
+
+## bacnet-sc-codec
+
+The BVLC message format of BACnet/SC (Annex AB.2), and nothing above it:
+WebSockets, TLS, connection state and timers are `bacnet-transport`'s, which
+re-exports the message API as `bacnet_transport::sc_frame`. `no_std` with a
+global allocator; it depends on `bacnet-types` and `bytes`, and has no
+feature an application turns on.
+
+- **`ScMessage`** is one message: its `ScFunction`, message ID, optional
+  originating and destination `Vmac`, destination and data options
+  (`ScOption`) and payload (`Bytes`). It owns all of them.
+- **`decode_sc_message(octets)`** reads one from any octets without
+  panicking; an error names the offset of what it refused. A list holds at
+  most 64 options. **`encode_sc_message(buf, message)`** appends one to a
+  `BytesMut`.
+- **`ScFunction`** keeps a code it doesn't know as `Unknown(code)`.
+- **`decode_sc_bvlc_result(message)`** reads a BVLC-Result's payload into
+  `ScBvlcResult::Ack` or `Nak` (error class, code and details).
+- **VMACs.** `BROADCAST_VMAC`, `UNKNOWN_VMAC`, `is_broadcast_vmac` and
+  `is_valid_random48_vmac`; the WebSocket subprotocol names are
+  `BACNET_SC_HUB_SUBPROTOCOL` and `BACNET_SC_DIRECT_SUBPROTOCOL`.
+- **Admission checks.** The checks the transport's node and hub run on a
+  decoded message before acting on it are in a hidden `admission`
+  module. It is not a stable API: it is reshaped with the BACnet/SC node
+  core (#2995), and the transport does not re-export it.
+- **Option data.** An option's data is at most 65,535 octets, which is
+  what its length field states. `decode_sc_message` never yields more;
+  `encode_sc_message` does not check an option the caller built, and
+  writes a malformed message for a longer one.
+- **Allocation.** Decoding copies the payload and each option's data, and
+  a NAK's error details into a `String`; encoding grows the caller's
+  buffer; the admission checks allocate only for a NAK.
 
 ---
 

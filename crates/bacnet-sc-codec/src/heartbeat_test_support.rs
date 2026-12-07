@@ -1,6 +1,18 @@
 //! Independent wire fixtures shared by both receive-path regression suites.
 
-pub(crate) struct InvalidControl {
+// Test fixtures: they index their own literals, as the crate root lets tests.
+#![allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+pub struct InvalidControl {
     pub name: &'static str,
     pub wire: Vec<u8>,
     pub nak: Option<Vec<u8>>,
@@ -37,7 +49,7 @@ fn case(
     }
 }
 
-pub(crate) fn invalid_heartbeats(local: [u8; 6]) -> Vec<InvalidControl> {
+pub fn invalid_heartbeats(local: [u8; 6]) -> Vec<InvalidControl> {
     let mut cases = vec![
         case("explicit source", 8, &[0x22; 6], Some([0x22; 6]), 0, 0x50),
         case("local destination", 4, &local, None, 0, 0x50).without_node_reply(),
@@ -123,7 +135,7 @@ pub(crate) fn invalid_heartbeats(local: [u8; 6]) -> Vec<InvalidControl> {
     cases
 }
 
-pub(crate) fn invalid_disconnects(local: [u8; 6]) -> Vec<InvalidControl> {
+pub fn invalid_disconnects(local: [u8; 6]) -> Vec<InvalidControl> {
     let mut cases = invalid_heartbeats(local);
     // Literal recipient expectations for all source/destination combinations.
     for (source, destination, hub_reply) in [
