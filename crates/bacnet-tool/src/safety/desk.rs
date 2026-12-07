@@ -68,31 +68,46 @@ pub const OVERTAKEN: &str = "changed by someone else since";
 /// Why revert leaves `entry` while `later`, another writer's entry for its
 /// target written after it, is in the ledger: the old value would put back
 /// what was there before that writer's change too. Nothing is sent, not
-/// even a read.
+/// even a read. The ledger matches entries by device instance, not
+/// address, so the message names that entry's own target and address.
 fn overtaken(later: &Entry) -> String {
     format!(
-        "{OVERTAKEN}: {} wrote this target after this change (ledger entry {}); putting the old \
-         value back would undo their change too, so nothing was sent and the entry stays until \
+        "{OVERTAKEN}: {} wrote {} {} after this change (ledger entry {}); putting the old value \
+         back would undo their change too, so nothing was sent and the entry stays until \
          theirs is reverted",
         later.origin.who(),
+        later.label(),
+        written_at(later),
         later.id
     )
 }
 
-/// The start of why revert leaves an entry that a later entry of its own
-/// writer for the same target stands in the way of: reverts go newest
-/// first (#2988). That entry follows ([`Ledger::newer`]).
-pub const NEWER_FIRST: &str = "a later change to this target is still in effect";
+/// The start of why revert leaves an entry that a later entry for the same
+/// device instance, object and property stands in the way of, its own
+/// writer's or anyone's: reverts go newest first (#2988). That entry, its
+/// target and its address follow ([`Ledger::newer`]).
+pub const NEWER_FIRST: &str =
+    "a later change for the same device instance, object and property is still in effect";
 
-/// Why revert leaves `entry` while `newer`, its own writer's entry for its
-/// target written after it, is in the ledger. Nothing is sent, not even a
-/// read.
+/// Why revert leaves `entry` while `newer`, an entry over its target
+/// written after it, is in the ledger. Nothing is sent, not even a read.
 fn newer_first(newer: &Entry) -> String {
     format!(
-        "{NEWER_FIRST} (ledger entry {}); putting this change's old value back would undo it \
-         too, so nothing was sent and the entry stays until that one is reverted",
-        newer.id
+        "{NEWER_FIRST}: ledger entry {}, {} {}; putting this change's old value back would undo \
+         it too, so nothing was sent and the entry stays until that one is reverted",
+        newer.id,
+        newer.label(),
+        written_at(newer)
     )
+}
+
+/// Where `entry` was written, for a message: at its address, or by its
+/// device instance alone for an entry kept without one.
+fn written_at(entry: &Entry) -> String {
+    match &entry.address {
+        Some(address) => format!("at {address}"),
+        None => "by device instance alone".into(),
+    }
 }
 
 /// Why a request isn't sent once the caller has gone.

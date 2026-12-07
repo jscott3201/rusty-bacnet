@@ -46,8 +46,12 @@ async fn an_agents_revert_waits_for_a_persons_later_write() {
         assert_eq!(result["applied"], json!(false), "{reply}");
         let why = result["outcome"]["why"].as_str().unwrap();
         assert!(why.starts_with(OVERTAKEN), "{why}");
+        let ledger = Ledger::open(dir.path()).unwrap();
+        let entry = ledger.entries().iter().find(|e| e.id == theirs).unwrap();
         let named = format!(
-            "the person at the TUI wrote this target after this change (ledger entry {theirs})"
+            "the person at the TUI wrote {} at {} after this change (ledger entry {theirs})",
+            entry.label(),
+            entry.address.as_ref().unwrap()
         );
         assert!(why.contains(&named), "{why}");
     }
@@ -199,6 +203,30 @@ async fn device_texts(lab: &Lab, now: &[&str]) {
         .unwrap();
 }
 
+/// A batch with an element and the whole of one array is refused before
+/// anything is written, in either order (#2988): one ledger entry would
+/// take both before the device answered either, so a refusal of one
+/// could leave the other applied with no entry.
+#[tokio::test(start_paused = true)]
+async fn a_batch_with_an_element_and_its_whole_array_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::start(writes(dir.path(), ArmMode::Elicit)).await;
+    lab.agent.initialize().await;
+    let element = json!({ "object": "msv:1", "property": "state-text[2]", "value": "\"Q\"" });
+    let whole = json!({ "object": "msv:1", "property": "state-text", "value": "\"A\"" });
+    let how = "multi-state-value 1 state-text appears as an element and as the whole array";
+    for writes in [[&element, &whole], [&whole, &element]] {
+        let batch = json!({ "device": LAB, "batch": true, "writes": writes });
+        let reply = call(&mut lab, "bacnet_write", batch, json!({})).await;
+        assert_eq!(reply["isError"], json!(true), "{reply}");
+        let message = reply["structuredContent"]["message"].as_str().unwrap();
+        assert!(message.contains(how), "{reply}");
+    }
+    let ledger = Ledger::open(dir.path()).unwrap();
+    assert!(ledger.entries().is_empty(), "nothing recorded");
+    lab.stop().await;
+}
+
 /// The agent's revert of entry `id` alone, left with nothing sent: why.
 async fn left(lab: &mut Lab, id: u64) -> String {
     let reply = revert(lab, json!({ "entries": [id] })).await;
@@ -263,6 +291,7 @@ async fn an_agents_element_write_after_the_persons_is_an_entry_of_its_own() {
     let why = left(&mut lab, whole).await;
     assert!(why.starts_with(OVERTAKEN), "{why}");
     assert!(why.contains(&format!("(ledger entry {theirs})")), "{why}");
+    assert!(why.contains("state-text[1] at "), "{why}");
 
     // The person's revert, as it leaves the ledger and the device.
     let mut ledger = Ledger::open(dir.path()).unwrap();
@@ -272,7 +301,8 @@ async fn an_agents_element_write_after_the_persons_is_an_entry_of_its_own() {
     // Still out of order: the agent's own `[2]` comes first.
     let why = left(&mut lab, whole).await;
     assert!(why.starts_with(NEWER_FIRST), "{why}");
-    assert!(why.contains(&format!("(ledger entry {})", own.id)), "{why}");
+    let named = format!("ledger entry {}, {} at ", own.id, own.label());
+    assert!(why.contains(&named), "{why}");
     assert_eq!(lab.sends().len(), before, "nothing sent");
 
     let reply = revert(&mut lab, json!({ "all": true })).await;

@@ -205,8 +205,16 @@ async fn an_entry_from_before_addresses_merges_only_where_its_instance_is() {
         lab.sent.clear();
         let reverted = desk.revert(&lab.client, &lab.rate, &Armed, old_only).await;
         let first = crate::safety::desk::NEWER_FIRST;
+        // It names that entry and its address: by instance alone, the two
+        // may be other devices.
+        let named = format!(
+            "{first}: ledger entry {}, {} at {}",
+            new.id,
+            new.label(),
+            at(&A)
+        );
         assert!(
-            matches!(&reverted[0].1, Outcome::NotSent(text) if text.starts_with(first)),
+            matches!(&reverted[0].1, Outcome::NotSent(text) if text.starts_with(&named)),
             "{reverted:?}"
         );
         assert!(lab.sent.is_empty(), "nothing sent");

@@ -54,7 +54,9 @@ async fn a_revert_waits_for_another_writers_later_change() {
     };
     assert!(why.starts_with(OVERTAKEN), "{why}");
     let named = format!(
-        "MCP principal \"agent\" wrote this target after this change (ledger entry {})",
+        "MCP principal \"agent\" wrote {} at {} after this change (ledger entry {})",
+        theirs.label(),
+        theirs.address.as_ref().unwrap(),
         theirs.id
     );
     assert!(why.contains(&named), "{why}");

@@ -177,6 +177,16 @@ impl Origin {
         *self == Self::tui()
     }
 
+    /// The rule for writers this origin breaks, if it breaks one (#2988):
+    /// the TUI names no principal, MCP names one, and a principal or a
+    /// front end's name is 1 to 256 bytes with no control character. The
+    /// ledger refuses a file or a save with an entry by such an origin
+    /// ([`Fault::Writer`]), so a front end checks its writer before it
+    /// starts.
+    pub fn broken_rule(&self) -> Option<&'static str> {
+        check::broken_rule(self)
+    }
+
     /// True for a writer this release has: the person at the TUI, or an
     /// MCP principal that names someone (an empty one is no one's).
     pub fn known(&self) -> bool {
@@ -506,9 +516,10 @@ impl Ledger {
     /// pre-image is what the other writer left there, so each revert puts
     /// back only what its writer changed. A writer's write goes on with its
     /// own entry only while no other writer's entry that overlaps it came
-    /// after it ([`later`](Self::later)); otherwise it starts a fresh entry
-    /// from what is there now, so a writer may hold several entries for one
-    /// target, another writer's change between each two. Reverting newest
+    /// after it ([`later`](Self::later)), nor any entry at another address
+    /// (one device written at two addresses); otherwise it starts a fresh
+    /// entry from what is there now, so a writer may hold several entries
+    /// for one target, another change between each two. Reverting newest
     /// first then unwinds them in turn, and the older one waits.
     ///
     /// Element and whole-property writes to one array (#1801): a whole
@@ -547,17 +558,28 @@ impl Ledger {
         let element = |e: &Entry| e.index.is_some() && e.same_property(spec, place) && e.by(writer);
         // The writer's newest entry this write would go on with: its own
         // for the target, or for an element the whole array's when that is
-        // newer. Not once another writer's entry came after it (#2988).
+        // newer. Not once another writer's entry came after it (#2988), nor
+        // an entry of any writer's at another address (the writer's own
+        // there, written since): going on would put this entry above it in
+        // the revert order, whose revert then finds this write, not its own.
         let own = self.target(spec, priority, place, writer);
         let whole = (priority.is_none() && spec.index.is_some())
             .then(|| self.whole(spec, place, writer))
             .flatten();
         let key = |i: usize| (self.entries[i].seq, self.entries[i].id);
+        let elsewhere = |i: usize| {
+            let entry = &self.entries[i];
+            self.entries.iter().any(|other| {
+                (other.seq, other.id) > (entry.seq, entry.id)
+                    && other.overlaps(entry)
+                    && other.address != entry.address
+            })
+        };
         let going_on = [own, whole]
             .into_iter()
             .flatten()
             .max_by_key(|&i| key(i))
-            .filter(|&i| self.later(&self.entries[i]).is_none());
+            .filter(|&i| self.later(&self.entries[i]).is_none() && !elsewhere(i));
         if let Some(i) = going_on {
             if Some(i) == whole {
                 return COVERED;
@@ -796,3 +818,6 @@ mod model_tests;
 
 #[cfg(test)]
 mod writer_load_tests;
+
+#[cfg(test)]
+mod address_writer_tests;

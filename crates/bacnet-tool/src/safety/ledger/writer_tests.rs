@@ -38,6 +38,34 @@ pub(super) fn empty() -> Ledger {
     }
 }
 
+/// The invariant `begin` keeps (#2988), which a file need not (a person
+/// may delete a stuck entry): two entries of one writer for one target
+/// (the device and address, object, property, index and priority) have
+/// between them, in the revert order, an entry over them by another writer
+/// or at another address. The first pair that doesn't, by id.
+pub(super) fn twice(entries: &[Entry]) -> Option<(u64, u64)> {
+    let mut order: Vec<&Entry> = entries.iter().collect();
+    order.sort_by_key(|e| (e.seq, e.id));
+    let target = |e: &Entry| {
+        let object = (e.device, e.object_type, e.instance, e.property);
+        (e.address.clone(), object, e.index, e.priority)
+    };
+    for (i, first) in order.iter().enumerate() {
+        let same = |e: &&Entry| e.by(&first.origin) && target(e) == target(first);
+        let Some(gap) = order[i + 1..].iter().position(same) else {
+            continue;
+        };
+        let between = &order[i + 1..i + 1 + gap];
+        let apart = between
+            .iter()
+            .any(|e| e.overlaps(first) && (e.origin != first.origin || e.address != first.address));
+        if !apart {
+            return Some((first.id, order[i + 1 + gap].id));
+        }
+    }
+    None
+}
+
 /// AO:1's Present_Value set to `value` (none: relinquished) at `priority`,
 /// over `before` (none: an empty slot).
 pub(super) fn at(priority: u8, value: Option<f32>, before: Option<f32>) -> Planned {

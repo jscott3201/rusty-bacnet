@@ -4,25 +4,35 @@
 //! revert never puts back a value from before another writer's change
 //! still in effect: one that would is refused first, naming that writer.
 //! Reverting everything newest first then leaves the device as it began.
+//! Writes go to the device at either of two addresses (a second route to
+//! it), and one run in three also has element writes whose old value
+//! couldn't be read: their entries never revert, so at the end a person
+//! deletes each entry that stays from the file, and the reverts under it
+//! are then left to the read-first check.
 //!
 //! The model keeps, for each place in the device (the array's two elements
-//! and the slot), the changes in effect there, oldest first: each write
-//! adds one, and a write that puts back what was there before its
-//! writer's run of changes takes that run away, as the ledger closes the
-//! entry. A revert by one writer may take away only that writer's latest
-//! changes, and must leave what is there under them.
+//! and the slot), the changes made there, oldest first: each write adds
+//! one. A revert by one writer may take away only that writer's latest
+//! changes, and any run of another writer's over them that left the place
+//! as it found it (a put-back, whose entry the ledger closes), and must
+//! leave what is there under them.
 
 use bacnet_ops::format::decode_all;
 use bacnet_types::primitives::PropertyValue;
 
 use super::tests::{state_text, stored, texts};
-use super::writer_tests::{agent, at, empty, person};
+use super::writer_tests::{agent, at, empty, person, twice};
 use super::*;
 
 /// The places in the device: the array's elements 1 and 2, and slot 12.
 const PLACES: usize = 3;
 const SLOT: usize = 2;
 const BASE: [&str; PLACES] = ["S1", "S2", "NULL"];
+
+/// The device's second address: the same device by another route.
+fn second() -> DeviceAddress {
+    DeviceAddress::local(&[10, 0, 0, 101, 0xBA, 0xC0]).unwrap()
+}
 
 /// A change in effect at a place: its writer and the value it left.
 type Change = (usize, String);
@@ -39,6 +49,35 @@ struct Seen {
     waited_for_another: u32,
     waited_for_own: u32,
     refused_writes: u32,
+    /// A write at one address over the writer's own entry at the other.
+    two_addresses: u32,
+    /// An element put back under the writer's whole entry, which closed it.
+    closed_by_cover: u32,
+    /// An entry left because its old value is unknown.
+    unknown_left: u32,
+    /// An entry left because its target, read first, had changed.
+    read_refused: u32,
+    /// An entry the person deleted from the file.
+    forgotten: u32,
+}
+
+impl Seen {
+    fn add(&mut self, run: &Seen) {
+        self.covered += run.covered;
+        self.fresh_after_another += run.fresh_after_another;
+        self.folded += run.folded;
+        self.took_in += run.took_in;
+        self.closed += run.closed;
+        self.reverted += run.reverted;
+        self.waited_for_another += run.waited_for_another;
+        self.waited_for_own += run.waited_for_own;
+        self.refused_writes += run.refused_writes;
+        self.two_addresses += run.two_addresses;
+        self.closed_by_cover += run.closed_by_cover;
+        self.unknown_left += run.unknown_left;
+        self.read_refused += run.read_refused;
+        self.forgotten += run.forgotten;
+    }
 }
 
 struct Model {
@@ -50,6 +89,10 @@ struct Model {
     rng: u64,
     steps: Vec<String>,
     seen: Seen,
+    /// Element writes may have an unknown old value.
+    rough: bool,
+    /// A person deleted an entry from the file.
+    forgot: bool,
 }
 
 impl Model {
@@ -63,6 +106,8 @@ impl Model {
             rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
             steps: Vec::new(),
             seen: Seen::default(),
+            rough: seed.is_multiple_of(3),
+            forgot: false,
         }
     }
 
@@ -86,18 +131,21 @@ impl Model {
     /// One random step.
     fn step(&mut self) {
         let w = usize::try_from(self.roll(3)).unwrap();
-        match self.roll(20) {
+        match self.roll(22) {
             0..=4 => {
                 let i = usize::try_from(self.roll(2)).unwrap();
                 let value = format!("v{}", self.fresh());
-                let item = element(i, &value, &self.device[i]);
-                self.write(w, &item, &[(i, value)], true);
+                let mut item = element(i, &value, &self.device[i]);
+                if self.rough && self.roll(4) == 0 {
+                    item.before = None;
+                }
+                self.write(w, item, &[(i, value)], true);
             }
             5..=7 => {
                 let values = [self.fresh(), self.fresh()].map(|n| format!("v{n}"));
                 let item = whole(&values, [&self.device[0], &self.device[1]]);
                 let changes = [(0, values[0].clone()), (1, values[1].clone())];
-                self.write(w, &item, &changes, true);
+                self.write(w, item, &changes, true);
             }
             8..=10 => {
                 let value = self.fresh().to_string();
@@ -118,7 +166,14 @@ impl Model {
                     1 => whole(&values, [&self.device[0], &self.device[1]]),
                     _ => at(12, Some(1.5), self.device[SLOT].parse().ok()),
                 };
-                self.write(w, &item, &[], false);
+                self.write(w, item, &[], false);
+            }
+            14 | 15 => {
+                // Put an element back as it was before this writer's run.
+                let i = usize::try_from(self.roll(2)).unwrap();
+                let under = self.under(i, self.run(i, w));
+                let item = element(i, &under, &self.device[i]);
+                self.write(w, item, &[(i, under)], true);
             }
             _ => {
                 let count = self.ledger.entries().len() as u64;
@@ -132,6 +187,19 @@ impl Model {
         self.apart();
     }
 
+    /// Revert everything newest first; an entry that stays is deleted from
+    /// the file, as a person would, and the next one is reverted.
+    fn revert_all(&mut self) {
+        while let Some(entry) = self.ledger.newest_first().into_iter().next() {
+            if !self.revert(&entry, true) {
+                self.steps.push(format!("forget {}", entry.id));
+                self.ledger.remove(entry.id);
+                self.forgot = true;
+                self.seen.forgotten += 1;
+            }
+        }
+    }
+
     /// Writer `w`'s slot write of `value` (none: a relinquish).
     fn slot(&mut self, w: usize, value: Option<String>, applied: bool) {
         let number = |text: &str| text.parse::<f32>().ok();
@@ -141,17 +209,32 @@ impl Model {
             number(&self.device[SLOT]),
         );
         let value = value.unwrap_or_else(|| "NULL".into());
-        self.write(w, &item, &[(SLOT, value)], applied);
+        self.write(w, item, &[(SLOT, value)], applied);
     }
 
-    /// Writer `w`'s write of `item`, which leaves `changes` when applied,
-    /// recorded as the desk records it.
-    fn write(&mut self, w: usize, item: &Planned, changes: &[(usize, String)], applied: bool) {
+    /// `item` at the device's second address one time in four.
+    fn placed(&mut self, mut item: Planned) -> Planned {
+        if self.roll(4) == 0 {
+            item.spec.address = second();
+        }
+        item
+    }
+
+    /// Writer `w`'s write of `item` (at either address), which leaves
+    /// `changes` when applied, recorded as the desk records it.
+    fn write(&mut self, w: usize, item: Planned, changes: &[(usize, String)], applied: bool) {
+        let item = &self.placed(item);
         let writer = self.writers[w].clone();
-        self.steps.push(format!("{w} writes {changes:?}"));
+        let at_second = item.spec.address == second();
+        let step = format!("{w} writes {changes:?} (second address: {at_second})");
+        self.steps.push(step);
         let backup = self.ledger.entries().to_vec();
         let mine = |e: &Entry| e.by(&writer) && e.overlaps_planned(item);
         let had_own = backup.iter().any(mine);
+        let elsewhere = |e: &Entry| mine(e) && e.address.as_ref() != Some(&item.spec.address);
+        if applied && backup.iter().any(elsewhere) {
+            self.seen.two_addresses += 1;
+        }
         let id = self.ledger.begin(item, "r", "t", Place::default(), &writer);
         if !applied {
             self.seen.refused_writes += 1;
@@ -179,18 +262,14 @@ impl Model {
         }
         for (place, value) in changes {
             self.device[*place] = value.clone();
-            // A write that leaves what was under the writer's run (or what
-            // is there, with no run) changes nothing: its entry closes.
-            let run = self.run(*place, w);
-            if self.under(*place, run) == *value {
-                let keep = self.changes[*place].len() - run;
-                self.changes[*place].truncate(keep);
-            } else {
-                self.changes[*place].push((w, value.clone()));
-            }
+            self.changes[*place].push((w, value.clone()));
         }
         if id == COVERED {
+            let count = self.ledger.entries().len();
             self.ledger.covered(item, Place::default(), &writer);
+            if self.ledger.entries().len() < count {
+                self.seen.closed_by_cover += 1;
+            }
         } else {
             self.ledger.finish(id, Some(true), &backup);
             if self.ledger.entries().iter().all(|e| e.id != id) {
@@ -205,6 +284,40 @@ impl Model {
         changes.take_while(|(by, _)| *by == w).count()
     }
 
+    /// The changes at `place` a revert by writer `w` must leave in place,
+    /// each with its position in [`changes`](Self::changes): all of them
+    /// but a write of the value already there, by anyone, and each run of
+    /// another writer's that left the place as it found it (a put-back,
+    /// whose entry the ledger closed), since no change of theirs is then
+    /// in effect. Taking one out can join the runs around it into one that
+    /// did too, so this goes on until none is left; `w`'s own runs stay,
+    /// since its other entries may still put back what they wrote.
+    fn standing(&self, place: usize, w: usize) -> Vec<(usize, usize, String)> {
+        let changes = self.changes[place].iter().enumerate();
+        let mut left: Vec<(usize, usize, String)> = changes
+            .map(|(at, (by, value))| (at, *by, value.clone()))
+            .collect();
+        loop {
+            let under = |i: usize| i.checked_sub(1).map_or(BASE[place], |i| left[i].2.as_str());
+            let mut cut = (0..left.len())
+                .find(|&i| left[i].2 == under(i))
+                .map(|i| i..i + 1);
+            let mut start = 0;
+            while cut.is_none() && start < left.len() {
+                let by = left[start].1;
+                let run = left[start..].iter().take_while(|c| c.1 == by).count();
+                if by != w && left[start + run - 1].2 == under(start) {
+                    cut = Some(start..start + run);
+                }
+                start += run;
+            }
+            match cut {
+                Some(run) => drop(left.drain(run)),
+                None => return left,
+            }
+        }
+    }
+
     /// What `place` holds under its latest `depth` changes.
     fn under(&self, place: usize, depth: usize) -> String {
         let changes = &self.changes[place];
@@ -215,35 +328,49 @@ impl Model {
     }
 
     /// Revert `entry` as the desk does: wait for an entry after it, naming
-    /// another writer's first; else read its target and put the old value
-    /// back. `all` is the newest-first revert of everything, which never
-    /// waits.
-    fn revert(&mut self, entry: &Entry, all: bool) {
+    /// another writer's first; else leave it when its old value is unknown,
+    /// or read its target and put the old value back. `all` is the
+    /// newest-first revert of everything, which never waits. True when it
+    /// reverted.
+    fn revert(&mut self, entry: &Entry, all: bool) -> bool {
         let w = self.writer(&entry.origin);
         self.steps.push(format!("revert {} (writer {w})", entry.id));
         if let Some(later) = self.ledger.later(entry) {
             assert!(!all, "newest first waited: {}", self.trail());
             assert_ne!(later.origin, entry.origin, "{}", self.trail());
             self.seen.waited_for_another += 1;
-            return;
+            return false;
         }
         if let Some(newer) = self.ledger.newer(entry) {
             assert!(!all, "newest first waited: {}", self.trail());
             assert_eq!(newer.origin, entry.origin, "{}", self.trail());
             self.seen.waited_for_own += 1;
-            return;
+            return false;
         }
+        let Some(undo) = entry.undo() else {
+            let trail = self.trail();
+            assert!(self.rough, "the model knows every old value: {trail}");
+            self.seen.unknown_left += 1;
+            return false;
+        };
         let places = places(entry);
         let now = self.encoded(entry, &places);
         // An entry nothing came after holds what the device does: the read
-        // never refuses here.
-        assert_eq!(now, entry.written.bytes, "the read: {}", self.trail());
-        let undo = entry.undo().expect("the model knows every old value");
+        // refuses only once a person has deleted an entry over it.
+        if now != entry.written.bytes {
+            assert!(self.forgot, "the read: {}", self.trail());
+            self.seen.read_refused += 1;
+            return false;
+        }
         let values = decoded(&undo, entry.commandable);
         assert_eq!(values.len(), places.len(), "{}", self.trail());
         for (place, value) in places.into_iter().zip(values) {
-            let run = self.run(place, w);
-            let Some(depth) = (0..=run).find(|&depth| self.under(place, depth) == value) else {
+            // Only through `w`'s latest run of what stands.
+            let standing = self.standing(place, w);
+            let run = standing.iter().rev().take_while(|c| c.1 == w).count();
+            let top = |depth: usize| standing.len().checked_sub(depth + 1);
+            let under = |depth: usize| top(depth).map_or(BASE[place], |i| standing[i].2.as_str());
+            let Some(depth) = (0..=run).find(|&depth| under(depth) == value) else {
                 panic!(
                     "the revert of entry {} put back {value} at {place}, from before another \
                      writer's change {:?}: {}",
@@ -252,12 +379,18 @@ impl Model {
                     self.trail()
                 );
             };
-            let keep = self.changes[place].len() - depth;
+            // From the lowest of `w`'s changes it took away: what stands
+            // under that, a run taken out above included, stays.
+            let keep = match depth {
+                0 => self.changes[place].len(),
+                depth => standing[standing.len() - depth].0,
+            };
             self.changes[place].truncate(keep);
             self.device[place] = value;
         }
         self.ledger.remove(entry.id);
         self.seen.reverted += 1;
+        true
     }
 
     fn writer(&self, origin: &Origin) -> usize {
@@ -273,42 +406,16 @@ impl Model {
         texts(&values).bytes
     }
 
-    /// Two entries of one writer for one target have another writer's
-    /// entry that overlaps them between them: one writer's writes merge
-    /// until another's comes after.
+    /// Two entries of one writer for one target have an entry over them by
+    /// another writer, or at the other address, between them: one writer's
+    /// writes merge until another change comes after ([`twice`]). And the
+    /// file's own check, which a save makes too, takes the entries.
     fn apart(&self) {
-        let mut entries = self.ledger.entries().to_vec();
-        entries.sort_by_key(|e| (e.seq, e.id));
-        for (i, first) in entries.iter().enumerate() {
-            let same = |e: &Entry| {
-                e.origin == first.origin
-                    && (
-                        e.address.clone(),
-                        e.object_type,
-                        e.instance,
-                        e.property,
-                        e.index,
-                    ) == (
-                        first.address.clone(),
-                        first.object_type,
-                        first.instance,
-                        first.property,
-                        first.index,
-                    )
-                    && e.priority == first.priority
-            };
-            let Some(gap) = entries[i + 1..].iter().position(same) else {
-                continue;
-            };
-            let between = &entries[i + 1..i + 1 + gap];
-            let other = between
-                .iter()
-                .any(|e| e.origin != first.origin && e.overlaps(first));
-            assert!(other, "two entries with nothing between: {}", self.trail());
-        }
-        // And the file's own check, which a save makes too, agrees.
+        let pair = twice(self.ledger.entries());
+        let trail = self.trail();
+        assert_eq!(pair, None, "two entries with nothing between: {trail}");
         let checked = super::check::entries(self.ledger.entries());
-        assert_eq!(checked, Ok(()), "{}", self.trail());
+        assert_eq!(checked, Ok(()), "{trail}");
     }
 }
 
@@ -365,6 +472,7 @@ impl Entry {
 
 /// Random runs of up to 40 steps by the person and two agents, each then
 /// reverted newest first; every revert on the way is checked as above.
+/// Unless a person deleted an entry, the device ends as it began.
 #[test]
 fn reverts_never_undo_another_writers_change() {
     let mut total = Seen::default();
@@ -374,23 +482,12 @@ fn reverts_never_undo_another_writers_change() {
         for _ in 0..steps {
             model.step();
         }
-        while let Some(entry) = model.ledger.newest_first().into_iter().next() {
-            model.revert(&entry, true);
+        model.revert_all();
+        if !model.forgot {
+            let base = BASE.map(String::from);
+            assert_eq!(model.device, base, "{}", model.trail());
         }
-        let base = BASE.map(String::from);
-        assert_eq!(model.device, base, "{}", model.trail());
-        let left: Vec<usize> = model.changes.iter().map(Vec::len).collect();
-        assert_eq!(left, [0; PLACES], "{}", model.trail());
-        let seen = &model.seen;
-        total.covered += seen.covered;
-        total.fresh_after_another += seen.fresh_after_another;
-        total.folded += seen.folded;
-        total.took_in += seen.took_in;
-        total.closed += seen.closed;
-        total.reverted += seen.reverted;
-        total.waited_for_another += seen.waited_for_another;
-        total.waited_for_own += seen.waited_for_own;
-        total.refused_writes += seen.refused_writes;
+        total.add(&model.seen);
     }
     let each = [
         total.covered,
@@ -400,12 +497,21 @@ fn reverts_never_undo_another_writers_change() {
         total.reverted,
         total.waited_for_another,
         total.refused_writes,
+        total.two_addresses,
+        total.unknown_left,
+        total.forgotten,
     ];
     assert!(each.iter().all(|&n| n > 1_000), "{total:?}");
     // A writer's own newer entry over an older one with nobody's between
     // takes a whole entry, another writer's element after it, the
     // writer's own element and that other one reverted: rare, but taken.
     // So does a whole write that goes on with its entry over the writer's
-    // own element entries since.
+    // own element entries since, an element put back that closes the
+    // writer's whole entry, and a read that finds an entry's target
+    // changed once a person deleted the entry over it.
     assert!(total.waited_for_own > 0 && total.took_in > 0, "{total:?}");
+    assert!(
+        total.closed_by_cover > 0 && total.read_refused > 0,
+        "{total:?}"
+    );
 }

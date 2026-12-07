@@ -394,12 +394,18 @@ recorded with an unknown pre-image. Each writer keeps its own entries
 (#2988): the person at the TUI (`Origin::tui`, exactly) and each MCP
 principal; an unknown front end's origin is nobody's, so it is never joined,
 never ours and never the same writer as another entry (a file with the TUI
-and a principal, or MCP without one, is refused on load, as is one holding
-two entries of one writer for one target with no other writer's between).
+and a principal, or MCP without one, is refused on load, and an MCP server
+whose principal the ledger can't name doesn't start).
 A writer's write goes on in its newest entry for the target only while no
-other writer's overlapping entry came after that entry (`Ledger::later`);
-otherwise it is a new entry whose pre-image is what is there now, so one
-writer may hold several entries for a target, each above another writer's.
+other writer's overlapping entry came after that entry (`Ledger::later`),
+nor any entry at another address of the device; otherwise it is a new entry
+whose pre-image is what is there now, so one writer may hold several
+entries for a target, each above another writer's or another address's.
+That two entries of one writer for one target always have such an entry
+between them is an invariant `begin` keeps and the tests assert (the model
+test and `writer_tests::twice`), not a load check: a person may delete a
+stuck entry from the file, and the pair left then still reverts newest
+first.
 Element and whole writes one writer makes to one array share one record of
 the original while no other writer comes between: a whole write folds the
 writer's element entries that nothing came after (`Ledger::newer`) into one
@@ -421,7 +427,9 @@ of an entry another writer has a later overlapping entry over
 element or a whole array, at any address) is left before its read, nothing
 sent, naming that writer and entry; an entry with a newer overlapping entry
 of its own writer's (`Ledger::newer`) is left the same way, naming that
-entry (`desk::NEWER_FIRST`), so only newest-first order reverts, and each
+entry, its target and its address (`desk::NEWER_FIRST`; both checks match
+by device instance, so the entry named may be another device sharing the
+instance), so only newest-first order reverts, and each
 step unwinds one change; the read-first check below catches the
 rest. The file's format is 2; a format 1 file (0.16 and earlier, one entry
 per target whoever wrote it) loads only when empty. Revert-all, newest

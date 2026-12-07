@@ -565,13 +565,16 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
 (entries marked `front_end: mcp` with the principal) and audit log. Each
 writer keeps its own ledger entries (#2988): a principal's writes to a
 target join that principal's entry, never the person's at the TUI or
-another principal's, until another writer changes that target; a write
-after that is a new entry whose old value is what was there then. A slot
+another principal's, until another writer changes that target or the
+principal writes it at another address of the device; a write after that
+is a new entry whose old value is what was there then. A slot
 whose newest entry is another writer's is another commander's, so
 relinquishing it is rated as such (T2 or above).
 
 The principal is the OS user that runs the server (`USER`, then
-`USERNAME`; an empty one counts as unset, then `local-user`), so every
+`USERNAME`; an empty one counts as unset, then `local-user`; one over 256
+bytes or with a control character, which the ledger can't name, stops the
+server and the TUI's listener from starting, saying why), so every
 agent one OS user runs is one writer: several stdio servers, and every
 session attached to the TUI's listener, share one principal. One such agent
 can revert another's change with no "changed by someone else" check, as its
@@ -712,9 +715,14 @@ so it takes back that one change and nothing another commander did.
   its outcome naming that writer and their entry: putting the old value
   back would undo their change too. So is an older entry of the agent's
   own while its newer entry for the same target (one made after another
-  writer's change) is still in effect, its outcome naming that entry
-  ("a later change to this target is still in effect"): latest write
-  first, each change unwinds in turn. A plan grant's budget is spent before
+  writer's change, or at another address) is still in effect, its outcome
+  naming that entry, its target and its address ("a later change for the
+  same device instance, object and property is still in effect"): latest
+  write first, each change unwinds in turn. An entry that can't be
+  reverted (its old value unknown, or its target changed since) holds back
+  every older entry for its target; deleting it from `ledger.json`, while
+  no server or TUI has the workspace open, lets them go, and that change
+  is then forgotten, to be put back by hand if it needs it. A plan grant's budget is spent before
   that read, so an entry left this way still counts against it. The
   result names each entry's outcome, how many were `reverted` and how
   many are `left`. An entry not approved is listed under `skipped` with a
@@ -741,9 +749,8 @@ so it takes back that one change and nothing another commander did.
   used twice, an entry whose target, priority or values no write
   records, an entry naming a writer no release writes (the TUI with a
   principal, MCP without one, a principal or front end name that is
-  empty, over 256 bytes or holds a control character), or two entries of
-  one writer for one target with no other writer's entry between them)
-  is refused whole and left as it is; an entry naming a front end this
+  empty, over 256 bytes or holds a control character) is refused whole
+  and left as it is; an entry naming a front end this
   release doesn't know loads, as no writer's. That includes a ledger
   written by 0.16 or earlier while it holds entries, since one entry
   there may hold two writers' changes: revert them with the release that

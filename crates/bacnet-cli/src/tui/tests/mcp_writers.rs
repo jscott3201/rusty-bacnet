@@ -56,10 +56,7 @@ async fn an_agents_revert_waits_for_the_persons_later_write() {
     assert_eq!(result["applied"], json!(false), "{answer}");
     let why = result["outcome"]["why"].as_str().unwrap();
     assert!(why.starts_with(OVERTAKEN), "{why}");
-    assert!(
-        why.contains("the person at the TUI wrote this target"),
-        "{why}"
-    );
+    assert!(why.contains("the person at the TUI wrote device "), "{why}");
     assert_eq!(writes_sent(&site), before, "nothing sent");
     assert_eq!(
         slot(&site, 8).await,
@@ -123,7 +120,7 @@ async fn revert_all_says_why_each_entry_is_left() {
     assert!(person.ends_with(CHANGED), "{person}");
     assert!(agent.contains(OVERTAKEN), "{agent}");
     assert!(
-        agent.contains("the person at the TUI wrote this target"),
+        agent.contains("the person at the TUI wrote device "),
         "{agent}"
     );
     // On screen, each on a row of its own.

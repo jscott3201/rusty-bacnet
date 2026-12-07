@@ -287,7 +287,9 @@ impl Listener {
     /// runtime, which must outlive the listener: the client's low-level client
     /// and transport run on it.
     ///
-    /// Refused when another listener holds the workspace's lock. On Unix,
+    /// Refused when the write ledger can't name `principal`
+    /// ([`Origin::broken_rule`](bacnet_tool::safety::ledger::Origin::broken_rule)),
+    /// or when another listener holds the workspace's lock. On Unix,
     /// the workspace must be this user's own directory, not a symbolic
     /// link, and a looser mode than 0700 is narrowed; refused too when the
     /// socket path is too long, a symbolic link or some other file, or
@@ -339,6 +341,9 @@ impl Listener {
         policy
             .validate()
             .map_err(|e| format!("the MCP policy: {e}"))?;
+        if let Some(why) = crate::server::principal_refused(&principal) {
+            return Err(why.into());
+        }
         let preflight = platform::preflight(&workspace.dir)?;
         // Taken before the socket path is touched: holding it, any socket
         // there is a stale one.

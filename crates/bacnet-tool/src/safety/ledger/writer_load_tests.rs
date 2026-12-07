@@ -1,9 +1,10 @@
 //! What a ledger file may say of its writers (#2988): who an entry's
-//! writer is, and which entries one writer may hold for one target.
+//! writer is, and that entries of one writer for one target with nothing
+//! between them still load.
 
 use serde_json::{Value, json};
 
-use super::load_tests::{fault, refused, saved};
+use super::load_tests::{fault, saved};
 use super::*;
 
 /// `file` loaded.
@@ -52,7 +53,8 @@ fn a_writer_no_release_writes_as_is_refused() {
             "{front_end:?} {principal:?}: {why:?}"
         );
         assert!(
-            why.to_string().starts_with("its writer can't be: "),
+            why.to_string()
+                .starts_with("its writer breaks the rule that "),
             "{why}"
         );
     }
@@ -71,49 +73,18 @@ fn a_writer_no_release_writes_as_is_refused() {
     }
 }
 
-/// Two entries of one writer for one target need another writer's entry
-/// for it between them: the person's slot entry written twice with
-/// nothing between, or with only an agent's entry for another slot, is
-/// refused, naming both; with the agent's entry for the slot between, it
-/// loads. Two entries of a later release's front end are nobody's, and
-/// load.
+/// Two entries of one writer for one target with nothing between them,
+/// which `begin` never leaves but a person deleting a stuck entry from the
+/// file can (#2988), load, save and revert newest first: the person's
+/// slot entry twice, with nothing between or only an agent's entry for
+/// another slot, and the agent's `[1]` twice with only the person's `[2]`
+/// between. The older waits for the newer ([`Ledger::newer`]), so nothing
+/// locks the ledger.
 #[test]
-fn one_writers_two_entries_for_a_target_need_another_writers_between() {
+fn one_writers_adjacent_entries_load_save_and_revert_newest_first() {
     let base = saved();
     let first = base["entries"][0].clone();
     let other_slot = base["entries"][1].clone();
-    let again = by(&first, 9, "tui", None);
-    let twice = |between: Option<Value>| {
-        let mut file = base.clone();
-        let entries = file["entries"].as_array_mut().unwrap();
-        entries.extend(between);
-        entries.push(again.clone());
-        file
-    };
-    let expect = Refusal::Entry {
-        id: 9,
-        fault: Fault::Twice(1),
-    };
-    assert_eq!(refused(&twice(None)), expect);
-    let elsewhere = by(&other_slot, 5, "mcp", Some("agent"));
-    assert_eq!(refused(&twice(Some(elsewhere))), expect);
-    let message = expect.to_string();
-    assert!(message.starts_with("entry 9: its writer's entry 1 is for the same target"));
-    let agents = by(&first, 5, "mcp", Some("agent"));
-    assert_eq!(loads(&twice(Some(agents))).entries().len(), 6);
-
-    let mut file = base.clone();
-    let entries = file["entries"].as_array_mut().unwrap();
-    entries[0] = by(&first, 1, "later", None);
-    entries.push(by(&first, 9, "later", None));
-    assert_eq!(loads(&file).entries().len(), 5, "nobody's");
-}
-
-/// Elements: the agent's `[1]` twice needs another writer's `[1]` or
-/// whole write between, not one to `[2]`.
-#[test]
-fn an_elements_two_entries_need_another_writers_over_it_between() {
-    let base = saved();
     let whole = base["entries"][2].clone();
     let element = |id: u64, index: u32, front_end: &str, principal: Option<&str>| {
         let mut entry = by(&whole, id, front_end, principal);
@@ -123,24 +94,48 @@ fn an_elements_two_entries_need_another_writers_over_it_between() {
         entry["before"] = serde_json::to_value(&one.before).unwrap();
         entry
     };
-    let with = |between: Value| {
+    let slot_twice = |between: Option<Value>| {
         let mut file = base.clone();
         let entries = file["entries"].as_array_mut().unwrap();
-        entries.push(element(20, 1, "mcp", Some("agent")));
-        entries.push(between);
-        entries.push(element(22, 1, "mcp", Some("agent")));
-        file
+        entries.extend(between);
+        entries.push(by(&first, 9, "tui", None));
+        (file, 1, 9)
     };
-    let other_element = with(element(21, 2, "tui", None));
-    let expect = Fault::Twice(20);
-    assert_eq!(
-        refused(&other_element),
-        Refusal::Entry {
-            id: 22,
-            fault: expect
-        }
-    );
-    assert_eq!(loads(&with(element(21, 1, "tui", None))).entries().len(), 7);
-    let persons_whole = by(&whole, 21, "tui", None);
-    assert_eq!(loads(&with(persons_whole)).entries().len(), 7);
+    let mut element_twice = base.clone();
+    let entries = element_twice["entries"].as_array_mut().unwrap();
+    entries.push(element(20, 1, "mcp", Some("agent")));
+    entries.push(element(21, 2, "tui", None));
+    entries.push(element(22, 1, "mcp", Some("agent")));
+    let elsewhere = by(&other_slot, 5, "mcp", Some("agent"));
+    for (file, older, newer) in [
+        slot_twice(None),
+        slot_twice(Some(elsewhere)),
+        (element_twice, 20, 22),
+    ] {
+        let pair = Some((older, newer));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(super::load_tests::file(dir.path()), file.to_string()).unwrap();
+        let mut ledger = Ledger::open(dir.path()).expect("loads");
+        let entries = ledger.entries();
+        assert_eq!(super::writer_tests::twice(entries), pair);
+        let entry = |id: u64| entries.iter().find(|e| e.id == id).unwrap().clone();
+        let (older, newer) = (entry(older), entry(newer));
+        assert_eq!(ledger.newer(&older).map(|e| e.id), Some(newer.id));
+        assert_eq!(ledger.later(&older).map(|e| e.id), None);
+        assert_eq!(ledger.newest_first()[0].id, newer.id);
+        ledger.save().expect("saves");
+        ledger.remove(newer.id);
+        assert_eq!(ledger.newer(&older).map(|e| e.id), None);
+        ledger.save().expect("saves");
+        assert_eq!(
+            Ledger::open(dir.path()).unwrap().entries(),
+            ledger.entries()
+        );
+    }
+
+    let mut file = base.clone();
+    let entries = file["entries"].as_array_mut().unwrap();
+    entries[0] = by(&first, 1, "later", None);
+    entries.push(by(&first, 9, "later", None));
+    assert_eq!(loads(&file).entries().len(), 5, "nobody's");
 }

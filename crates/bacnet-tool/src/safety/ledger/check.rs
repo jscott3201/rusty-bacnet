@@ -8,8 +8,8 @@
 //! larger than [`MAX_FILE`], not the ledger's JSON (cut short, followed by
 //! anything, a field missing, unknown or of the wrong type, an address that
 //! doesn't parse), another format than [`VERSION`], more than [`MAX_ENTRIES`]
-//! entries, an id used twice, an entry no write could have left, or two of
-//! one writer's that one write would have joined ([`Fault`]). A refused file is left as it is and nothing is reverted from
+//! entries, an id used twice, or an entry no write could have left
+//! ([`Fault`]). A refused file is left as it is and nothing is reverted from
 //! it. Nothing is written over it either: a desk that can't open its ledger
 //! records no write, so it sends none, and the file waits for a person to
 //! repair it or move it aside.
@@ -27,7 +27,7 @@
 //! releases wrote format 1, which is read now only when it holds no entry
 //! ([`VERSION`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::OpenOptions;
 use std::io::Read;
@@ -49,7 +49,7 @@ use super::{COVERED, Entry, LedgerFile, Origin, State};
 ///
 /// Format 2 (#2988) keeps each writer's entries apart, so an entry's old
 /// value is what its own writer replaced; one writer holds a second entry
-/// for a target only after another writer's change to it. Format 1, which every
+/// for a target only after another change to it. Format 1, which every
 /// release up to 0.16 wrote, merged one writer's write into another's entry
 /// and gave it to the later writer, so its entries can't be told apart from
 /// such merges: a format 1 file with entries is refused
@@ -266,12 +266,9 @@ pub enum Fault {
     Before(String),
     /// Its writer is one no release writes as (#2988): the TUI with a
     /// principal, MCP without one, or a principal or front end name that
-    /// is empty, longer than 256 bytes or holds a control character.
+    /// is empty, longer than 256 bytes or holds a control character. The
+    /// rule it breaks ([`Origin::broken_rule`]).
     Writer(&'static str),
-    /// Its writer has an earlier entry for the same target with no other
-    /// writer's entry for it in between (#2988): one write would have
-    /// gone on with the other.
-    Twice(u64),
 }
 
 impl fmt::Display for Fault {
@@ -294,12 +291,7 @@ impl fmt::Display for Fault {
             Self::Resize => f.write_str("a resize (element 0) has no old value to put back"),
             Self::Written(error) => write!(f, "the value written doesn't decode: {error}"),
             Self::Before(error) => write!(f, "the old value doesn't decode: {error}"),
-            Self::Writer(why) => write!(f, "its writer can't be: {why}"),
-            Self::Twice(earlier) => write!(
-                f,
-                "its writer's entry {earlier} is for the same target with no other writer's \
-                 entry between them, so one write would have gone on with the other"
-            ),
+            Self::Writer(rule) => write!(f, "its writer breaks the rule that {rule}"),
         }
     }
 }
@@ -515,8 +507,13 @@ pub(super) fn shown(entry: &mut Entry) {
 }
 
 /// Why `entries` aren't a ledger's, if they aren't: too many, an id used
-/// twice, an entry no write could have left, or two entries of one writer
-/// that one write would have joined ([`apart`]).
+/// twice, or an entry no write could have left.
+///
+/// Two entries of one writer for one target with nothing between them in
+/// the revert order, which [`Ledger::begin`](super::Ledger::begin) never
+/// leaves, are not refused (#2988): such a pair still reverts newest first,
+/// and deleting a stuck entry from the file can leave one, which must not
+/// lock the whole ledger. The tests hold `begin` to it instead.
 pub(super) fn entries(entries: &[Entry]) -> Result<(), Refusal> {
     if entries.len() > MAX_ENTRIES {
         return Err(Refusal::TooMany(entries.len()));
@@ -528,117 +525,33 @@ pub(super) fn entries(entries: &[Entry]) -> Result<(), Refusal> {
             return Err(Refusal::Duplicate(one.id));
         }
     }
-    apart(entries)
-}
-
-/// The two latest of a run of entries by distinct writers, each with its
-/// place in the revert order.
-#[derive(Default)]
-struct Latest<'a> {
-    first: Option<(Who<'a>, usize)>,
-    second: Option<(Who<'a>, usize)>,
-}
-
-/// A writer as the checks compare them: front end name and principal.
-type Who<'a> = (&'a str, Option<&'a str>);
-
-impl<'a> Latest<'a> {
-    fn add(&mut self, who: Who<'a>, at: usize) {
-        match self.first {
-            Some((first, _)) if first == who => self.first = Some((who, at)),
-            _ => (self.second, self.first) = (self.first, Some((who, at))),
-        }
-    }
-
-    /// True when a writer other than `who` added one after `since`.
-    fn other_since(&self, who: Who<'a>, since: usize) -> bool {
-        [self.first, self.second]
-            .into_iter()
-            .flatten()
-            .any(|(by, at)| by != who && at > since)
-    }
-}
-
-/// Two entries of one writer this release has for the same target (the
-/// same device and address, object, property, index and priority) need an
-/// entry by another writer between them in the revert order that a revert
-/// of either could undo (#2988): [`Ledger::begin`](super::Ledger::begin)
-/// goes on with a writer's entry until another writer's comes after it.
-/// One array (or slot) at a time, in the revert order, keeping for each
-/// element, for whole writes and for the array as a whole the two latest
-/// writers.
-fn apart(entries: &[Entry]) -> Result<(), Refusal> {
-    let array = |e: &Entry| (e.device, e.object_type, e.instance, e.property, e.priority);
-    let mut order: Vec<&Entry> = entries.iter().collect();
-    order.sort_by_key(|e| (array(e), e.seq, e.id));
-    for group in order.chunk_by(|a, b| array(a) == array(b)) {
-        apart_in(group)?;
-    }
-    Ok(())
-}
-
-/// [`apart`] for the entries of one array, in the revert order.
-fn apart_in(group: &[&Entry]) -> Result<(), Refusal> {
-    let (mut any, mut whole) = (Latest::default(), Latest::default());
-    let mut elements: HashMap<u32, Latest> = HashMap::new();
-    // Each writer's latest entry for each target: where it is in the
-    // order, and its id.
-    type Target<'a> = (Who<'a>, Option<&'a DeviceAddress>, Option<u32>);
-    let mut last: HashMap<Target, (usize, u64)> = HashMap::new();
-    for (at, entry) in group.iter().enumerate() {
-        let origin = &entry.origin;
-        let who = (origin.front_end.name(), origin.principal.as_deref());
-        let target = (who, entry.address.as_ref(), entry.index);
-        if origin.known()
-            && let Some(&(since, earlier)) = last.get(&target)
-        {
-            let crossed = match entry.index {
-                Some(index) => {
-                    whole.other_since(who, since)
-                        || elements
-                            .get(&index)
-                            .is_some_and(|l| l.other_since(who, since))
-                }
-                None => any.other_since(who, since),
-            };
-            if !crossed {
-                let (id, fault) = (entry.id, Fault::Twice(earlier));
-                return Err(Refusal::Entry { id, fault });
-            }
-        }
-        last.insert(target, (at, entry.id));
-        any.add(who, at);
-        match entry.index {
-            Some(index) => elements.entry(index).or_default().add(who, at),
-            None => whole.add(who, at),
-        }
-    }
     Ok(())
 }
 
 /// The most bytes of a principal or a front end's name an entry holds.
 const MAX_NAME: usize = 256;
 
-/// Why no release writes as `origin`, if none does. A later release's
-/// front end loads, as nobody's ([`Origin::known`]); the TUI with a
-/// principal, MCP without one and a name no OS user or front end has are
-/// refused, never taken for some writer.
-fn writer(origin: &Origin) -> Result<(), Fault> {
+/// The rule for writers `origin` breaks, if it breaks one: no release
+/// writes as it. A later release's front end loads, as nobody's
+/// ([`Origin::known`]); the TUI with a principal, MCP without one and a
+/// name no OS user or front end has are refused, never taken for some
+/// writer.
+pub(super) fn broken_rule(origin: &Origin) -> Option<&'static str> {
     let named = |text: &str| {
         !text.is_empty() && text.len() <= MAX_NAME && !text.chars().any(char::is_control)
     };
     let principal = origin.principal.as_deref();
     match (&origin.front_end, principal) {
-        (FrontEnd::Tui, None) => Ok(()),
-        (FrontEnd::Tui, Some(_)) => Err(Fault::Writer("the TUI's entries name no principal")),
-        (FrontEnd::Mcp, None) => Err(Fault::Writer("an MCP entry names its principal")),
-        (FrontEnd::Other(name), _) if !named(name) => Err(Fault::Writer(
-            "a front end's name is 1 to 256 bytes with no control character",
-        )),
-        (_, Some(principal)) if !named(principal) => Err(Fault::Writer(
-            "a principal is 1 to 256 bytes with no control character",
-        )),
-        _ => Ok(()),
+        (FrontEnd::Tui, None) => None,
+        (FrontEnd::Tui, Some(_)) => Some("the TUI's entries name no principal"),
+        (FrontEnd::Mcp, None) => Some("an MCP entry names its principal"),
+        (FrontEnd::Other(name), _) if !named(name) => {
+            Some("a front end's name is 1 to 256 bytes with no control character")
+        }
+        (_, Some(principal)) if !named(principal) => {
+            Some("a principal is 1 to 256 bytes with no control character")
+        }
+        _ => None,
     }
 }
 
@@ -688,7 +601,7 @@ pub(super) fn entry(entry: &Entry) -> Result<(), Fault> {
     if let Some(before) = &entry.before {
         tagged(&before.bytes).map_err(Fault::Before)?;
     }
-    writer(&entry.origin)
+    broken_rule(&entry.origin).map_or(Ok(()), |rule| Err(Fault::Writer(rule)))
 }
 
 /// Why `bytes` aren't a run of tagged values a ledger keeps, if they

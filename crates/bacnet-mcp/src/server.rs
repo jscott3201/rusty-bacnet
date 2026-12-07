@@ -17,6 +17,7 @@ use std::time::Duration;
 use bacnet_ops::Client;
 use bacnet_ops::limits::TokenBucket;
 use bacnet_ops::watch::hub::{Hub, WatchOptions};
+use bacnet_tool::safety::ledger::Origin;
 use bacnet_transport::port::TransportPort;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, GetPromptRequestParams, GetPromptResponse,
@@ -175,6 +176,19 @@ impl std::fmt::Display for ServeError {
 
 impl std::error::Error for ServeError {}
 
+/// Why a server can't serve as `principal`, if it can't (#2988): the write
+/// ledger refuses an entry naming a principal that breaks a writer rule
+/// (empty, over 256 bytes or holding a control character), so every write
+/// would fail when its entry is saved. Such a server isn't started.
+pub(crate) fn principal_refused(principal: &str) -> Option<String> {
+    let origin = Origin::mcp(principal);
+    let rule = origin.broken_rule()?;
+    Some(format!(
+        "{} can't be named in the write ledger, whose rule is that {rule}",
+        origin.who()
+    ))
+}
+
 impl<T: TransportPort + 'static> McpServer<T> {
     /// A server over `client` for `principal` (on stdio, the process's OS
     /// user), under `policy`. `client` is `None` in passive mode, which
@@ -184,17 +198,22 @@ impl<T: TransportPort + 'static> McpServer<T> {
     /// [`Policy::request_limits`], so the policy's rates hold. With an
     /// client it starts the watch hub, so it must be called inside a Tokio
     /// runtime. A policy that doesn't validate ([`Policy::validate`]) is
-    /// refused.
+    /// refused, and so is a principal the write ledger can't name
+    /// ([`Origin::broken_rule`]).
     pub fn new(
         client: Option<Client<T>>,
         policy: Policy,
         principal: impl Into<String>,
     ) -> Result<Self, ServeError> {
+        let principal = principal.into();
+        if let Some(why) = principal_refused(&principal) {
+            return Err(ServeError(why));
+        }
         let shared = Shared::new(client.as_ref(), &policy)?;
         Ok(Self::build(
             client,
             policy,
-            principal.into(),
+            principal,
             shared,
             (None, None, None),
         ))

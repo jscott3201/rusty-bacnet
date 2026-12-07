@@ -1394,17 +1394,22 @@ the TUI, and each AI agent by the OS user who ran its
 [`bacnet mcp serve`](#mcp-server) (every agent one OS user runs is one
 writer); one-shot commands keep none. A writer's next write to a target goes
 on in its entry, keeping the first old value, until another writer changes
-that target; a write after that is a new entry, whose old value is what was
-there then. A slot counts as ours only while our newest entry for it holds
+that target or the writer writes it at another address of the device; a
+write after that is a new entry, whose old value is what was there then. A
+slot counts as ours only while our newest entry for it holds
 it and it still holds what we wrote; another writer's slot, or one someone
 has overwritten since, is treated as another commander's. A ledger written
 by 0.16 or earlier, whose entries may each hold two writers' changes, is
 refused while it holds entries: revert them with the release that wrote it,
 or move the file aside. So is a file whose entries name a writer no release
 writes (the TUI with an OS user, MCP without one, or a name over 256 bytes
-or with a control character), or hold two entries of one writer for one
-target with no other writer's change between them; an entry naming a
-front end this release doesn't know loads as no writer's.
+or with a control character); an entry naming a front end this release
+doesn't know loads as no writer's. An entry that can't be reverted (its old
+value unknown, or its target changed since) holds back every older entry
+for the same target. To let them go, delete it from `ledger.json` while no
+TUI or MCP server has the workspace open: the ledger then forgets that
+change, so put its target back by hand if it needs it, and each older
+entry's revert still reads its target first.
 `u` lists the ledger, and `R` reverts everything (below), latest write first:
 our slots are relinquished, or given back the value another commander had
 there; other properties (Out_Of_Service included) get their old value back. A
@@ -1412,8 +1417,9 @@ write to one array element (`state-text[2]`) keeps that element's old value and
 reverts just that element; if the element couldn't be read before the write,
 revert leaves the entry and says the old value is unknown. Writing index 0 (the
 array's length) is a resize, which is never reverted. Element and whole writes
-one writer makes to one array revert to the array as it was before the first
-of them; another writer's writes to it are entries of their own. Each
+one writer makes to one array, up to another writer's change to it, revert
+to the array as it was before the first of them; the other writer's writes,
+and the first writer's after them, are entries of their own. Each
 entry keeps the address its write went to, and a revert goes back there, so
 two devices sharing an instance keep their entries apart (#2560): after a
 restart a device on this network is written to at once, with no Who-Is, and
@@ -1428,10 +1434,13 @@ later entry for the same slot, or for an overlapping part of the same array)
 is left before that read, with nothing sent, and the revert names them:
 putting the old value back would undo their change too, so theirs is
 reverted first. An older entry of a writer's own with a newer one for the
-same target (made after another writer's change) is left the same way until
-the newer one is reverted, so reverting newest first unwinds each change in
-turn and no order puts back a value from before another writer's change
-without saying so. A revert is a write, at the tier of the write that puts the
+same target (made after another writer's change, or at another address) is
+left the same way until the newer one is reverted, so reverting newest
+first unwinds each change in turn, and no revert puts back a value from
+before a change the ledger recorded since without saying so. A one-shot
+command's write and another BACnet client's are not in the ledger: only the
+read before each revert catches them, and only while the target still
+holds their value. A revert is a write, at the tier of the write that puts the
 old value back (a priority 6 entry reverts at T3, whatever the profile
 says): when every entry is your own and T1, `R` then `y` reverts
 them, armed or not; otherwise the session must be armed, and each device's

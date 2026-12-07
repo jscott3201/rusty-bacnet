@@ -1,7 +1,7 @@
 ---
 section: Added
 ---
-- **Rust API:** `bacnet_tool::safety::ledger::Fault::Writer` and
-  `Fault::Twice` refuse a ledger file naming a writer no release writes, or
-  holding two entries of one writer that one write would have joined
-  (#2988).
+- **Rust API:** `bacnet_tool::safety::ledger::Fault::Writer` refuses a
+  ledger file naming a writer no release writes, and
+  `Origin::broken_rule` names the rule an origin breaks; `McpServer::new`
+  and `Listener::bind` refuse such a principal before starting (#2988).

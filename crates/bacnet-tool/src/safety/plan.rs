@@ -223,25 +223,34 @@ pub(crate) fn overall(items: &[Planned], batch: bool) -> (Gate, Option<&'static 
     (Gate::Allowed(tier), why)
 }
 
-/// The first (object, property, index) a batch names twice. A
+/// Why a batch names one target twice, if it does: the same (object,
+/// property, index), or an element and the whole of one array. A
 /// WritePropertyMultiple error names its first failed write by that
 /// triple alone, with no priority, so a repeat would make the failed write
-/// ambiguous and could leave an applied one untracked.
+/// ambiguous and could leave an applied one untracked. An element and its
+/// whole array would share one ledger entry before the device answers
+/// either (#2988): a refusal of one could leave the other applied with no
+/// entry, or an entry whose revert finds neither value.
 pub(crate) fn repeated_target(specs: &[&WriteSpec]) -> Option<String> {
+    let why = |spec: &WriteSpec, how: &str| {
+        let object = bacnet_ops::label::object_label(spec.object);
+        let property = bacnet_ops::label::kebab(spec.property);
+        format!("a batch writes each property once; {object} {property} {how}")
+    };
     specs.iter().enumerate().find_map(|(i, spec)| {
-        specs[..i]
+        let same = |e: &&&WriteSpec| (e.object, e.property) == (spec.object, spec.property);
+        let earlier: Vec<Option<u32>> = specs[..i].iter().filter(same).map(|e| e.index).collect();
+        if earlier.contains(&spec.index) {
+            Some(why(spec, "appears twice"))
+        } else if earlier
             .iter()
-            .any(|earlier| {
-                (earlier.object, earlier.property, earlier.index)
-                    == (spec.object, spec.property, spec.index)
-            })
-            .then(|| {
-                format!(
-                    "a batch writes each property once; {} {} appears twice",
-                    bacnet_ops::label::object_label(spec.object),
-                    bacnet_ops::label::kebab(spec.property)
-                )
-            })
+            .any(|index| index.is_none() != spec.index.is_none())
+        {
+            let how = "appears as an element and as the whole array: write them one at a time";
+            Some(why(spec, how))
+        } else {
+            None
+        }
     })
 }
 
@@ -477,3 +486,7 @@ fn plan(
 #[cfg(test)]
 #[path = "plan_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "plan_batch_tests.rs"]
+mod batch_tests;
