@@ -11480,6 +11480,12 @@ class EndpointStatus(TypedDict):
     """APDUs the server's queue refused, never waited for, as the client's
     are counted: a confirmed request counted here went unanswered, and its
     requester's retry is its recovery."""
+    server_seat_unclaimed_cov_notifications: int
+    """Confirmed COV notifications of either form that came while no client
+    was attached, which the server acknowledged in the client's place and
+    dropped (#3029). One that doesn't decode draws the Reject a client
+    gives it and isn't counted. A segmented one counts once, though each
+    segment counts in ``server_seat_apdus``."""
 
 class ReadRangeResult(TypedDict):
     object_id: ObjectIdentifier

@@ -445,9 +445,9 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     ///
     /// The server is the one a transport of its own gives, with the same
     /// services, policies and counters. It answers what the node hands it:
-    /// every request but a ConfirmedCOVNotification, which is a seated
-    /// client's, the answers to its own requests, and a requester's Abort or
-    /// Segment-ACK. What differs:
+    /// every request but a confirmed COV notification of either form, which
+    /// is a seated client's, the answers to its own requests, and a
+    /// requester's Abort or Segment-ACK. What differs:
     ///
     /// - the node has the one owner of the local network number, so the
     ///   server answers no What-Is-Network-Number and takes the number the
@@ -471,6 +471,15 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     ///   I-Have and both COV notifications beside the server's services.
     ///   Segmentation_Supported is the identity's, which the server follows,
     ///   as the endpoint's session has its client do too;
+    /// - on a node with a client role, a ConfirmedCOVNotification or
+    ///   ConfirmedCOVNotificationMultiple that comes while no client is
+    ///   attached reaches the server, which answers it as a client with its
+    ///   default policy would (#3029): one that decodes is acknowledged with
+    ///   a Simple-ACK, counted in the seat's
+    ///   [`unclaimed_cov_notifications`](bacnet_endpoint_core::seat::ServerSeatCounters::unclaimed_cov_notifications)
+    ///   and dropped, and one that doesn't draws the client's Reject. A
+    ///   server with no client role beside it rejects both services as ones
+    ///   it doesn't execute (UNRECOGNIZED_SERVICE);
     /// - target Audit routes its recipient by the number the node publishes.
     ///
     /// Fails, before it changes anything, on a builder that had a transport
@@ -727,6 +736,11 @@ mod tests;
 #[cfg(test)]
 #[path = "server_seat_node_tests.rs"]
 mod node_tests;
+
+/// A confirmed COV notification no client on the node took (#3029).
+#[cfg(test)]
+#[path = "server_seat_cov_tests.rs"]
+mod cov_tests;
 
 /// The server's share of the node's invoke IDs beside its client (#2617).
 #[cfg(test)]

@@ -19,7 +19,10 @@ pub struct NodeCounters {
     /// What the client's seat was handed, and what it dropped because the
     /// client had left its queue full.
     pub client_seat: ClientSeatCounters,
-    /// What the server's seat was handed, and what it dropped because the
-    /// server had left its queue full. All zero on a silent client.
+    /// What the server's seat was handed, what it dropped because the
+    /// server had left its queue full, and the confirmed COV notifications
+    /// the server acknowledged and dropped while no client was attached
+    /// ([`ServerSeatCounters::unclaimed_cov_notifications`], #3029). All
+    /// zero on a silent client.
     pub server_seat: ServerSeatCounters,
 }

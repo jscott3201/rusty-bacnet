@@ -143,7 +143,10 @@ timeout and retries stay the session's. When the Device receives segments, the
 session's client also reassembles a segmented COV notification of either form
 (#2646) with the full server's receiver, acknowledging as the full server
 does, all with the server bit set, and answers the whole notification as one
-that came in one APDU. A segmented ConfirmedEventNotification is the full
+that came in one APDU. While no client is attached, the full server
+reassembles it instead and answers it in the client's place, counting it once
+in `ServerSeatCounters::unclaimed_cov_notifications` (#3029). A segmented
+ConfirmedEventNotification is the full
 server's to reassemble and answer; once it is whole the server hands it to the
 session's client, which publishes it to `event_notifications()` once per
 transmission and answers nothing, as with one that came in one APDU (#2743).
