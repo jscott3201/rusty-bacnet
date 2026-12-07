@@ -48,7 +48,7 @@ enum DefaultServer {
 
 /// A node's settings once every check that needs no I/O has passed.
 pub(crate) struct Prepared {
-    settings: NodeSettings,
+    settings: Box<NodeSettings>,
     default_server: DefaultServer,
     /// The MACs of the identity's BACnet/SC ports, for a BACnet/SC link.
     sc_ports: Vec<MacAddr>,
@@ -301,7 +301,7 @@ impl NodeSettings {
 /// given, and the rest.
 pub(crate) type Parts<L> = (
     L,
-    Option<ServerBuilder<<L as LinkSpec>::Transport>>,
+    Option<Box<ServerBuilder<<L as LinkSpec>::Transport>>>,
     Prepared,
 );
 
@@ -316,6 +316,7 @@ impl<L: LinkSpec> NodeBuilder<L> {
 
     /// [`prepare`](Self::prepare), with an endpoint builder's own wording
     /// of a refusal, `extra`, made before the identity meets the link.
+    #[inline(never)]
     pub(crate) fn prepare_with(
         self,
         extra: impl FnOnce(&NodeSettings) -> Result<(), Error>,
@@ -325,7 +326,7 @@ impl<L: LinkSpec> NodeBuilder<L> {
             mut settings,
             server,
         } = self;
-        let facts = server.as_ref().map(ServerBuilder::node_facts);
+        let facts = server.as_deref().map(ServerBuilder::node_facts);
         match settings.check(&link, facts.as_ref(), || extra(&settings)) {
             Ok(sc_ports) => {
                 let prepared = Prepared {
@@ -397,11 +398,12 @@ impl Prepared {
     /// here, against what only the opened link tells (a prebuilt
     /// transport's own address and kind, the links behind a router's
     /// application port), while the database is still the caller's.
+    #[inline(never)]
     pub(crate) fn finish<T: TransportPort + 'static>(
         self,
         transport: T,
         handles: LinkHandles,
-        server: Option<ServerBuilder<T>>,
+        server: Option<Box<ServerBuilder<T>>>,
     ) -> Result<Node<T>, StartError> {
         let Self {
             settings,
@@ -409,6 +411,7 @@ impl Prepared {
             bip,
             sc_ports: _,
         } = self;
+        let settings = *settings;
         let config = SessionConfig {
             queue_capacity: settings.queue_capacity,
             requests: settings.requests,
@@ -439,11 +442,13 @@ impl Prepared {
         }
         node.registered_network_port = settings.registered_network_port;
         node.source_audit_reporter = settings.source_audit_reporter;
-        node.server_builder = server.or_else(|| match default_server {
-            DefaultServer::None => None,
-            DefaultServer::Standalone => Some(BACnetServer::generic_builder()),
-            DefaultServer::ReadOnly => Some(read_only_server()),
-        });
+        node.server_builder = server
+            .map(|builder| *builder)
+            .or_else(|| match default_server {
+                DefaultServer::None => None,
+                DefaultServer::Standalone => Some(BACnetServer::generic_builder()),
+                DefaultServer::ReadOnly => Some(read_only_server()),
+            });
         Ok(node)
     }
 }

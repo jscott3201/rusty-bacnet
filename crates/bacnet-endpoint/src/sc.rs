@@ -80,7 +80,7 @@ pub struct ScEndpointBuilder {
     /// The node's settings, as [`NodeBuilder`] takes them (#2617), with
     /// the session's role. The link is made at the build, which is given
     /// the socket or the hubs.
-    settings: NodeSettings,
+    settings: Box<NodeSettings>,
     vmac: Vmac,
     device_uuid: [u8; 16],
     heartbeat_interval_ms: u64,
@@ -96,7 +96,7 @@ impl ScEndpointBuilder {
     /// `device_uuid` must not be all-zero (checked at every build).
     pub fn new(vmac: Vmac, device_uuid: [u8; 16]) -> Self {
         Self {
-            settings: NodeSettings::legacy(SessionRole::Both),
+            settings: Box::new(NodeSettings::legacy(SessionRole::Both)),
             vmac,
             device_uuid,
             heartbeat_interval_ms: 30_000,

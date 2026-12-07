@@ -106,7 +106,7 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
         Self {
             node: NodeBuilder::with_settings(
                 MstpLink::new(serial, this_station),
-                NodeSettings::legacy(SessionRole::Both),
+                Box::new(NodeSettings::legacy(SessionRole::Both)),
             ),
         }
     }

@@ -78,7 +78,7 @@ impl BipEndpointBuilder {
         Self {
             node: NodeBuilder::with_settings(
                 BipLink::new(interface, port, broadcast_address),
-                NodeSettings::legacy(SessionRole::Both),
+                Box::new(NodeSettings::legacy(SessionRole::Both)),
             ),
         }
     }

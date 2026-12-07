@@ -134,8 +134,13 @@ impl NodeSettings {
 #[must_use = "a builder does nothing until build() or start()"]
 pub struct NodeBuilder<L: LinkSpec> {
     pub(crate) link: L,
-    pub(crate) settings: NodeSettings,
-    pub(crate) server: Option<ServerBuilder<L::Transport>>,
+    // Boxed, as is the server's builder: a builder is moved by each setter,
+    // and the frames of those moves land in whichever future builds the
+    // node. Unboxed, they grew a caller's `poll` frame past what the
+    // instruction count rows allow (#2617: +17 per request in a future
+    // that only held two nodes, all of it stack probing).
+    pub(crate) settings: Box<NodeSettings>,
+    pub(crate) server: Option<Box<ServerBuilder<L::Transport>>>,
 }
 
 impl Node {
@@ -147,7 +152,7 @@ impl Node {
     pub fn builder<L: LinkSpec>(link: L) -> NodeBuilder<L> {
         NodeBuilder {
             link,
-            settings: NodeSettings::new(),
+            settings: Box::new(NodeSettings::new()),
             server: None,
         }
     }
@@ -155,7 +160,7 @@ impl Node {
 
 impl<L: LinkSpec> NodeBuilder<L> {
     /// A builder with `settings` over `link`, for the endpoint builders.
-    pub(crate) fn with_settings(link: L, settings: NodeSettings) -> Self {
+    pub(crate) fn with_settings(link: L, settings: Box<NodeSettings>) -> Self {
         Self {
             link,
             settings,
@@ -243,7 +248,7 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// Call [`map_transport`](Self::map_transport) first: a server builder
     /// is typed by the transport it will run on.
     pub fn server(mut self, builder: ServerBuilder<L::Transport>) -> Self {
-        self.server = Some(builder);
+        self.server = Some(Box::new(builder));
         self
     }
 

@@ -457,3 +457,34 @@ async fn a_mapped_transport_carries_the_server_and_the_handles() {
     node.stop().await.unwrap();
     assert!(node.frames(4).is_none(), "stopped");
 }
+
+/// The sizes the instruction count rows depend on (`perf-counts.yml`, the
+/// node rows), so that a change that grows them fails here before CI.
+///
+/// A future that holds a node, or builds one, pays for their size in its
+/// own `poll`: #2617's step 5a first raised every node row by 16 to 17
+/// instructions per request, all of it in the harness's outer future,
+/// whose stack frame had grown from 13.7 kB to 21 kB with the builder's
+/// settings moved through it by value (two more pages for the prologue to
+/// probe on each poll). The builder now keeps its settings and the
+/// server's builder boxed.
+///
+/// - `Node<BipTransport>`: 4272 bytes, as `EndpointSession<BipTransport>`
+///   was on dev before the step (1ec38e052).
+/// - `NodeBuilder<BipLink>` and `BipEndpointBuilder`: 304 bytes at
+///   most, the link spec and two pointers.
+///
+/// Measured on aarch64 macOS, where the gates run; other targets lay the
+/// runtime's types out differently.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_node_and_its_builder_stay_the_size_the_count_rows_were_measured_at() {
+    use bacnet_transport::bip::BipTransport;
+    use bacnet_transport::link::BipLink;
+    let node = size_of::<Node<BipTransport>>();
+    let builder = size_of::<NodeBuilder<BipLink>>();
+    let wrapper = size_of::<crate::bip::BipEndpointBuilder>();
+    assert!(node <= 4272, "Node<BipTransport> is {node} bytes");
+    assert!(builder <= 304, "NodeBuilder<BipLink> is {builder} bytes");
+    assert!(wrapper <= 304, "BipEndpointBuilder is {wrapper} bytes");
+}

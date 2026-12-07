@@ -494,7 +494,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// ```
     pub fn new(transport: T, role: SessionRole, config: SessionConfig) -> Result<Self, Error> {
         use bacnet_transport::link::Prebuilt;
-        let mut settings = NodeSettings::legacy(role);
+        let mut settings = Box::new(NodeSettings::legacy(role));
         settings.queue_capacity = config.queue_capacity;
         settings.requests = config.requests;
         settings.max_apdu_length = Some(config.max_apdu_length);
