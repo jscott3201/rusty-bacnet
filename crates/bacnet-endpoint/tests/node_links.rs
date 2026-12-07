@@ -49,22 +49,36 @@ async fn a_bip_node_starts_and_frees_its_port_when_dropped() {
     bound.expect("the dropped node still holds its port");
 }
 
-/// On B/IPv6 a node with a Device takes the VMAC of its Device instance,
-/// and a silent client, which has none, a random one.
+/// On B/IPv6 a node with a Device takes the VMAC of its Device instance.
 #[tokio::test]
-async fn a_bip6_node_takes_its_instances_vmac_and_a_silent_one_a_random_vmac() {
-    let link = || Bip6Link::new(Ipv6Addr::LOCALHOST, 0);
-    let mut node = Node::builder(link()).device(identity(77)).start().await;
+async fn a_bip6_node_takes_its_instances_vmac() {
+    let mut node = Node::builder(Bip6Link::new(Ipv6Addr::LOCALHOST, 0))
+        .device(identity(77))
+        .start()
+        .await;
     let node = node.as_mut().unwrap();
     assert!(node.link().frame_tap.is_some() && node.link().bip.is_none());
     let expected = vmac_from_device_instance(77).unwrap();
     let vmac = node.client().unwrap().local_mac().to_vec();
     assert_eq!(vmac, expected.octets());
     node.stop().await.unwrap();
+}
 
+/// On B/IPv6 a silent client, which has no Device instance, takes a random
+/// VMAC. A random VMAC must pass the multicast collision probe at start
+/// (U.5), which Linux loopback can't carry (the send fails with
+/// ENETUNREACH), so this runs elsewhere; `link_spec_tests` checks on every
+/// platform that a silent node leaves the transport no instance.
+#[cfg(not(target_os = "linux"))]
+#[tokio::test]
+async fn a_silent_bip6_node_takes_a_random_vmac() {
     let mut silent = Vec::new();
     for _ in 0..2 {
-        let mut node = Node::builder(link()).silent_client().start().await.unwrap();
+        let mut node = Node::builder(Bip6Link::new(Ipv6Addr::LOCALHOST, 0))
+            .silent_client()
+            .start()
+            .await
+            .unwrap();
         assert!(node.server().is_none());
         let vmac = node.client().unwrap().local_mac().to_vec();
         assert_eq!(vmac.len(), 3);
