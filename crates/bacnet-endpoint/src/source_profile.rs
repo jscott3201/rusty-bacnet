@@ -5,25 +5,6 @@ use bacnet_objects::property_metadata::has_property;
 /// and whether that address is marked one station (#2738).
 pub(crate) type RoutedBindings = Vec<(ObjectIdentifier, u16, bacnet_types::MacAddr, bool)>;
 
-/// Check a builder's link bindings against the node's own `local` MAC, and
-/// its routed ones, before any I/O, as [`EndpointSession::start`] will
-/// (#2357, #2371).
-pub(crate) fn check_link_bindings(
-    bindings: &[(ObjectIdentifier, bacnet_types::MacAddr)],
-    routed: &[(ObjectIdentifier, u16, bacnet_types::MacAddr, bool)],
-    local: &[u8],
-) -> Result<(), Error> {
-    crate::source_audit::recipient::SourceRoutes::for_link(
-        bindings,
-        crate::source_audit::recipient::SourceLink::Other {
-            local: bacnet_types::MacAddr::from_slice(local),
-            groups: bacnet_transport::port::GroupDestinations::unknown(),
-        },
-    )?
-    .bind_routed(routed)
-    .map(drop)
-}
-
 impl<T: TransportPort + 'static> EndpointSession<T> {
     /// Write the active source profile's Device Audit recipient as a trusted local operation.
     ///
@@ -232,25 +213,12 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self
     }
 
-    /// Hand a builder's link and routed bindings to the session.
-    pub(crate) fn with_source_audit_device_bindings(
-        mut self,
-        bindings: Vec<(ObjectIdentifier, bacnet_types::MacAddr)>,
-        routed: RoutedBindings,
-    ) -> Self {
-        for (device, mac) in bindings {
-            self = self.with_source_audit_device_binding(device, mac);
-        }
-        for (device, network, mac, one_station) in routed {
-            self = self.with_routed_binding(device, network, mac, one_station);
-        }
-        self
-    }
-
     /// The routes the selected source Reporter delivers by, checked against
     /// the link the session will start: IPv4 B/IP's broadcast endpoint, or
     /// any other link's own MAC and group rule (#2357).
-    fn prepare_source_routes(&self) -> Result<crate::source_audit::recipient::SourceRoutes, Error> {
+    pub(super) fn prepare_source_routes(
+        &self,
+    ) -> Result<crate::source_audit::recipient::SourceRoutes, Error> {
         use crate::source_audit::recipient::{SourceLink, SourceRoutes};
         // A link that gives no unicast facts offers source Audit nothing.
         let no_link = || Error::unsupported("source Audit requires the session's link");

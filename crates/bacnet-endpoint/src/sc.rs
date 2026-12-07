@@ -35,15 +35,21 @@ over a `TlsWebSocket` connected to a local constrained-TLS `ScHub` for RB-16 pro
 use std::time::Duration;
 
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_server::server::{__endpoint_start_refused as start_refused, StartError};
-use bacnet_transport::link::{LinkNode, OpenLink, ScSocketLink};
+use bacnet_server::server::StartError;
+#[cfg(test)]
+use bacnet_transport::link::LinkNode;
+#[cfg(feature = "sc-tls")]
+use bacnet_transport::link::LinkSpec;
+use bacnet_transport::link::ScSocketLink;
 use bacnet_transport::sc::{ScReconnectConfig, ScTransport};
 use bacnet_transport::sc_frame::Vmac;
 use bacnet_types::MacAddr;
-use bacnet_types::error::{Error, Refusal};
+use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
-use crate::session::{EndpointSession, SessionConfig, SessionRole};
+#[cfg(test)]
+use crate::session::SessionConfig;
+use crate::session::{EndpointSession, NodeBuilder, NodeSettings, SessionRole};
 
 /// Concrete SC endpoint builder (Loopback WebSocket for unit composition).
 ///
@@ -67,19 +73,19 @@ use crate::session::{EndpointSession, SessionConfig, SessionRole};
 /// assert!(ScEndpointBuilder::new([0x02; 6], [0x11; 16]).validate_only().is_ok());
 /// assert!(ScEndpointBuilder::new([0; 6], [0x11; 16]).validate_only().is_err());
 /// ```
+///
+/// It forwards to [`NodeBuilder`] over an [`ScSocketLink`] or an
+/// `ScHubLink` and goes once its callers have moved there (#2617).
 pub struct ScEndpointBuilder {
-    role: SessionRole,
-    session: SessionConfig,
-    database: Option<ObjectDatabase>,
-    device_storage_path: Option<std::path::PathBuf>,
-    identity: Option<crate::identity::DeviceIdentity>,
+    /// The node's settings, as [`NodeBuilder`] takes them (#2617), with
+    /// the session's role. The link is made at the build, which is given
+    /// the socket or the hubs.
+    settings: NodeSettings,
     vmac: Vmac,
     device_uuid: [u8; 16],
     heartbeat_interval_ms: u64,
     heartbeat_timeout_ms: u64,
     reconnect: Option<ScReconnectConfig>,
-    source_audit_bindings: Vec<(ObjectIdentifier, MacAddr)>,
-    source_audit_routed: crate::session::RoutedBindings,
 }
 
 impl ScEndpointBuilder {
@@ -90,18 +96,12 @@ impl ScEndpointBuilder {
     /// `device_uuid` must not be all-zero (checked at every build).
     pub fn new(vmac: Vmac, device_uuid: [u8; 16]) -> Self {
         Self {
-            role: SessionRole::Both,
-            session: SessionConfig::default(),
-            database: None,
-            device_storage_path: None,
-            identity: None,
+            settings: NodeSettings::legacy(SessionRole::Both),
             vmac,
             device_uuid,
             heartbeat_interval_ms: 30_000,
             heartbeat_timeout_ms: 60_000,
             reconnect: None,
-            source_audit_bindings: Vec::new(),
-            source_audit_routed: Vec::new(),
         }
     }
 
@@ -112,7 +112,8 @@ impl ScEndpointBuilder {
     /// repeated or non-Device identifier. Route data only: provision the recipient on
     /// the Device itself.
     pub fn source_audit_device_binding(mut self, device: ObjectIdentifier, vmac: Vmac) -> Self {
-        self.source_audit_bindings
+        self.settings
+            .bindings
             .push((device, MacAddr::from_slice(&vmac)));
         self
     }
@@ -129,7 +130,7 @@ impl ScEndpointBuilder {
         network: u16,
         mac: MacAddr,
     ) -> Self {
-        self.source_audit_routed.push((device, network, mac, false));
+        self.settings.routed.push((device, network, mac, false));
         self
     }
 
@@ -142,30 +143,30 @@ impl ScEndpointBuilder {
         network: u16,
         mac: MacAddr,
     ) -> Self {
-        self.source_audit_routed.push((device, network, mac, true));
+        self.settings.routed.push((device, network, mac, true));
         self
     }
 
     /// Selects the composed roles (default [`Both`](SessionRole::Both)).
     pub fn role(mut self, role: SessionRole) -> Self {
-        self.role = role;
+        self.settings.legacy_role = Some(role);
         self
     }
 
     /// Sets the bounded queue capacity for every ingress/egress queue.
     pub fn queue_capacity(mut self, capacity: usize) -> Self {
-        self.session.queue_capacity = capacity;
+        self.settings.queue_capacity = capacity;
         self
     }
 
     /// Least time between the client role's confirmed requests to one
     /// destination (default 0: no pacing). See
-    /// [`SessionConfig::requests`]; more than an hour fails
+    /// [`SessionConfig::requests`](crate::session::SessionConfig::requests); more than an hour fails
     /// [`build_loopback_session`](Self::build_loopback_session),
     /// `build_hub_session` and `connect_hub_session`, before any dial.
     pub fn min_request_interval_ms(mut self, ms: u64) -> Self {
-        self.session.requests = self
-            .session
+        self.settings.requests = self
+            .settings
             .requests
             .with_min_request_interval(std::time::Duration::from_millis(ms));
         self
@@ -176,7 +177,7 @@ impl ScEndpointBuilder {
     /// Build it from the same identity passed to
     /// [`device`](Self::device) so I-Am vs ReadProperty agree.
     pub fn database(mut self, db: ObjectDatabase) -> Self {
-        self.database = Some(db);
+        self.settings.database = Some(db);
         self
     }
 
@@ -184,8 +185,7 @@ impl ScEndpointBuilder {
     /// at `path` (#2730), a relative one resolved against the current
     /// directory here; see [`EndpointSession::with_device_storage_path`].
     pub fn device_storage_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        let path = path.into();
-        self.device_storage_path = Some(std::path::absolute(&path).unwrap_or(path));
+        self.settings.set_device_storage_path(path.into());
         self
     }
 
@@ -198,7 +198,7 @@ impl ScEndpointBuilder {
     /// database is preserved and its selected Device must match. The builder
     /// uses the caller-supplied UUID and does not generate or persist one.
     pub fn device(mut self, identity: crate::identity::DeviceIdentity) -> Self {
-        self.identity = Some(identity);
+        self.settings.identity = Some(identity);
         self
     }
 
@@ -222,52 +222,6 @@ impl ScEndpointBuilder {
         self
     }
 
-    fn validate(&self) -> Result<(), Error> {
-        if self.vmac == [0; 6] || self.vmac == bacnet_transport::sc_frame::BROADCAST_VMAC {
-            return Err(Error::invalid_config(
-                "SC endpoint builder: vmac must not be zero or broadcast",
-            ));
-        }
-        if self.device_uuid == [0; 16] {
-            return Err(Error::invalid_config(
-                "SC endpoint builder: device_uuid is required and must not be all zero",
-            ));
-        }
-        if let Some(config) = &self.reconnect {
-            config.validate()?;
-        }
-        // The session's own checks, so a bad queue capacity or pacing
-        // interval fails before connect_hub_session dials.
-        self.session.validate()?;
-        crate::session::check_link_bindings(
-            &self.source_audit_bindings,
-            &self.source_audit_routed,
-            &self.vmac,
-        )?;
-        // Heartbeat timing mirrors `ScTransport` startup validation range
-        // (Annex AB.6.3, 3..300s interval, timeout > interval): validated
-        // here without hub I/O so misconfiguration fails fast at composition
-        // time. Duplicated (not imported) to keep the transport seam narrow.
-        if !(3_000..=300_000).contains(&self.heartbeat_interval_ms) {
-            return Err(Error::InvalidConfig(
-                Refusal::new(
-                    "SC endpoint builder: heartbeat interval must be 3000..=300000 ms, got {} ms",
-                )
-                .with_value(self.heartbeat_interval_ms),
-            ));
-        }
-        if self.heartbeat_timeout_ms <= self.heartbeat_interval_ms {
-            return Err(Error::InvalidConfig(
-                Refusal::new(
-                    "SC endpoint builder: heartbeat timeout must exceed interval, \
-                     got interval={} ms timeout={} ms",
-                )
-                .with_values(self.heartbeat_interval_ms, self.heartbeat_timeout_ms),
-            ));
-        }
-        Ok(())
-    }
-
     /// Validates concrete SC configuration without hub I/O.
     ///
     /// Checks VMAC reservation, UUID presence, heartbeat range, reconnect
@@ -276,8 +230,11 @@ impl ScEndpointBuilder {
     /// builder's UUID and VMAC (#2852), as every build does. Returns
     /// [`Error::InvalidConfig`] on the first violation, before any dial.
     pub fn validate_only(&self) -> Result<(), Error> {
-        self.validate()?;
-        self.check_identity().map(drop)
+        // Any socket: the checks read only the link's settings.
+        let link = self.link_over(bacnet_transport::sc::LoopbackWebSocket::pair().0);
+        self.settings
+            .check(&link, None, || self.check_identity().map(drop))
+            .map(drop)
     }
 
     /// Builds an unstarted Loopback-SC session for unit composition.
@@ -291,19 +248,11 @@ impl ScEndpointBuilder {
     /// back the database [`database`](Self::database) gave, as given
     /// ([`StartError`], #2766).
     pub fn build_loopback_session(
-        mut self,
+        self,
         ws: bacnet_transport::sc::LoopbackWebSocket,
     ) -> Result<EndpointSession<ScTransport<bacnet_transport::sc::LoopbackWebSocket>>, StartError>
     {
-        let ports = match self.validate().and_then(|()| self.check_identity()) {
-            Ok(ports) => ports,
-            Err(error) => return Err(self.refused(error)),
-        };
-        let node = self.link_node(&ports);
-        match self.socket_link(ws).open_now(node) {
-            Ok(open) => self.compose(open, std::convert::identity),
-            Err(error) => Err(self.refused(error)),
-        }
+        self.build_over(ws, std::convert::identity)
     }
 
     /// Builds an unstarted real-hub SC session over constrained TLS (RB-16).
@@ -330,19 +279,11 @@ impl ScEndpointBuilder {
     #[cfg(feature = "sc-tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
     pub fn build_hub_session(
-        mut self,
+        self,
         ws: bacnet_transport::sc_tls::TlsWebSocket,
     ) -> Result<EndpointSession<ScTransport<bacnet_transport::sc_tls::TlsWebSocket>>, StartError>
     {
-        let ports = match self.validate().and_then(|()| self.check_identity()) {
-            Ok(ports) => ports,
-            Err(error) => return Err(self.refused(error)),
-        };
-        let node = self.link_node(&ports);
-        match self.socket_link(ws).open_now(node) {
-            Ok(open) => self.compose(open, std::convert::identity),
-            Err(error) => Err(self.refused(error)),
-        }
+        self.build_over(ws, std::convert::identity)
     }
 
     /// Dials the hubs `hubs` names and builds an unstarted session over the
@@ -407,11 +348,6 @@ impl ScEndpointBuilder {
         hubs: bacnet_transport::sc::ScHubDialer,
         wrap: impl FnOnce(ScTransport<bacnet_transport::sc_tls::TlsWebSocket>) -> U,
     ) -> Result<EndpointSession<U>, StartError> {
-        let ports = match self.validate().and_then(|()| self.check_identity()) {
-            Ok(ports) => ports,
-            Err(error) => return Err(self.refused(error)),
-        };
-        let node = self.link_node(&ports);
         let mut link = bacnet_transport::link::ScHubLink::new(hubs, self.vmac, self.device_uuid)
             .heartbeat(
                 Duration::from_millis(self.heartbeat_interval_ms),
@@ -420,51 +356,39 @@ impl ScEndpointBuilder {
         if let Some(config) = self.reconnect.take() {
             link = link.reconnect(config);
         }
-        match Box::pin(bacnet_transport::link::LinkSpec::open(link, node)).await {
-            Ok(open) => self.compose(open, wrap),
-            Err(error) => Err(self.refused(error)),
+        let (vmac, device_uuid) = (self.vmac, self.device_uuid);
+        let (link, _server, prepared) = NodeBuilder::with_settings(link, self.settings)
+            .prepare_with(|settings| identity_ports(settings, vmac, device_uuid).map(drop))?;
+        let opening = link.open(prepared.link_node());
+        match Box::pin(opening).await {
+            Ok(open) => {
+                let (transport, handles) = crate::session::open_parts(open);
+                prepared.finish(wrap(transport), handles, None)
+            }
+            Err(error) => Err(prepared.refused(error)),
         }
     }
 
     /// A composed identity must carry this builder's device UUID and this
     /// builder's VMAC on every BACnet/SC port it declares (#2852). Gives
     /// those ports' MACs, which the link is told
-    /// ([`link_node`](Self::link_node)) and checks again. The session's
+    /// (`link_node`) and checks again. The session's
     /// start makes the VMAC check once more, for an identity given to the
     /// session after the build.
     fn check_identity(&self) -> Result<Vec<MacAddr>, Error> {
-        let Some(identity) = self.identity.as_ref() else {
-            return Ok(Vec::new());
-        };
-        // UUID must always agree when both are present (durable-caller-owned).
-        if identity.device_uuid() != [0; 16] && identity.device_uuid() != self.device_uuid {
-            return Err(Error::invalid_config(
-                "SC endpoint: identity device UUID must equal builder device_uuid",
-            ));
-        }
-        let ports = identity.network_ports();
-        bacnet_objects::device_identity::check_sc_link_ports(ports, Some(&self.vmac))?;
-        Ok(bacnet_objects::device_identity::sc_link_ports(ports)?
-            .map(|port| port.mac.clone())
-            .collect())
+        identity_ports(&self.settings, self.vmac, self.device_uuid)
     }
 
-    /// A build refused for `error`, handing back the database (#2766).
-    fn refused(&mut self, error: Error) -> StartError {
-        start_refused(error, self.database.take())
-    }
-
-    /// This builder's link settings over a socket the caller connected, as
-    /// the link spec that builds the transport ([`ScSocketLink`], #2928):
-    /// this node's VMAC and UUID, the heartbeat timing and the reconnect
-    /// configuration.
-    fn socket_link<W: bacnet_transport::sc::WebSocketPort>(&mut self, ws: W) -> ScSocketLink<W> {
+    /// This builder's link settings over a socket, as the link spec that
+    /// builds the transport ([`ScSocketLink`], #2928): this node's VMAC and
+    /// UUID, the heartbeat timing and the reconnect configuration.
+    fn link_over<W: bacnet_transport::sc::WebSocketPort>(&self, ws: W) -> ScSocketLink<W> {
         let link = ScSocketLink::new(ws, self.vmac, self.device_uuid).heartbeat(
             Duration::from_millis(self.heartbeat_interval_ms),
             Duration::from_millis(self.heartbeat_timeout_ms),
         );
-        match self.reconnect.take() {
-            Some(config) => link.reconnect(config),
+        match &self.reconnect {
+            Some(config) => link.reconnect(config.clone()),
             None => link,
         }
     }
@@ -475,8 +399,9 @@ impl ScEndpointBuilder {
     /// two checks.
     ///
     /// [`check_identity`]: Self::check_identity
+    #[cfg(test)]
     fn link_node<'a>(&self, sc_ports: &'a [MacAddr]) -> LinkNode<'a> {
-        match &self.identity {
+        match &self.settings.identity {
             Some(identity) => LinkNode::device(identity.instance())
                 .with_device_uuid(identity.device_uuid())
                 .with_sc_port_macs(sc_ports),
@@ -484,38 +409,53 @@ impl ScEndpointBuilder {
         }
     }
 
-    /// Composes the session over an opened link as `wrap` wraps its
-    /// transport, keeping the transport's link monitor.
-    fn compose<
-        W: bacnet_transport::sc::WebSocketPort,
-        U: bacnet_transport::port::TransportPort + 'static,
-    >(
-        mut self,
-        open: OpenLink<ScTransport<W>>,
+    /// Builds the session over the socket `ws`, which the caller connected,
+    /// with its one SC transport passed through `wrap`.
+    fn build_over<W: bacnet_transport::sc::WebSocketPort, U>(
+        self,
+        ws: W,
         wrap: impl FnOnce(ScTransport<W>) -> U,
-    ) -> Result<EndpointSession<U>, StartError> {
-        let link = open.handles.sc;
-        // `validate` checked the session settings before any dial.
-        let mut endpoint =
-            match EndpointSession::new(wrap(open.transport), self.role, self.session.clone()) {
-                Ok(endpoint) => endpoint,
-                Err(error) => return Err(self.refused(error)),
-            };
-        endpoint.sc_link = link;
-        if let Some(db) = self.database.take() {
-            endpoint = endpoint.with_database(db);
+    ) -> Result<EndpointSession<U>, StartError>
+    where
+        U: bacnet_transport::port::TransportPort + 'static,
+    {
+        let link = self.link_over(ws);
+        let (vmac, device_uuid) = (self.vmac, self.device_uuid);
+        let (link, _server, prepared) = NodeBuilder::with_settings(link, self.settings)
+            .prepare_with(|settings| identity_ports(settings, vmac, device_uuid).map(drop))?;
+        match link.open_now(prepared.link_node()) {
+            Ok(open) => {
+                let (transport, handles) = crate::session::open_parts(open);
+                prepared.finish(wrap(transport), handles, None)
+            }
+            Err(error) => Err(prepared.refused(error)),
         }
-        if let Some(path) = self.device_storage_path.take() {
-            endpoint = endpoint.with_device_storage_path(path);
-        }
-        if let Some(id) = self.identity.take() {
-            endpoint = endpoint.device(id);
-        }
-        Ok(endpoint.with_source_audit_device_bindings(
-            std::mem::take(&mut self.source_audit_bindings),
-            std::mem::take(&mut self.source_audit_routed),
-        ))
     }
+}
+
+/// The SC endpoint builder's own wording of the identity rule (#2852), which
+/// [`NodeBuilder`]'s checks make again in the link's words: the identity of
+/// `settings` must carry `device_uuid`, and `vmac` on every BACnet/SC port
+/// it declares. Gives those ports' MACs.
+fn identity_ports(
+    settings: &NodeSettings,
+    vmac: Vmac,
+    device_uuid: [u8; 16],
+) -> Result<Vec<MacAddr>, Error> {
+    let Some(identity) = settings.identity.as_ref() else {
+        return Ok(Vec::new());
+    };
+    // UUID must always agree when both are present (durable-caller-owned).
+    if identity.device_uuid() != [0; 16] && identity.device_uuid() != device_uuid {
+        return Err(Error::invalid_config(
+            "SC endpoint: identity device UUID must equal builder device_uuid",
+        ));
+    }
+    let ports = identity.network_ports();
+    bacnet_objects::device_identity::check_sc_link_ports(ports, Some(&vmac))?;
+    Ok(bacnet_objects::device_identity::sc_link_ports(ports)?
+        .map(|port| port.mac.clone())
+        .collect())
 }
 
 #[cfg(test)]

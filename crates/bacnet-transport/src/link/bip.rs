@@ -4,6 +4,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
 
 use bacnet_types::MacAddr;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::error::Error;
 
 use super::{BipHandles, LinkHandles, LinkNode, LinkSpec, OpenLink};
@@ -171,6 +172,10 @@ impl LinkSpec for BipLink {
     /// The broadcast address at the link's port: a binding may not name it.
     fn binding_reference(&self) -> Option<SocketAddrV4> {
         Some(SocketAddrV4::new(self.broadcast_address, self.port))
+    }
+
+    fn data_link(&self) -> Option<DataLink> {
+        Some(DataLink::Bip)
     }
 
     fn peer_mac(peer: &SocketAddrV4) -> MacAddr {
