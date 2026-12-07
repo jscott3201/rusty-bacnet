@@ -172,11 +172,21 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         server = await self.started()
         try:
             await self.peer_writes(server, (P.DESCRIPTION, LOBBY))
-            # A directory where the save writes its temporary file.
-            os.mkdir(f"{self.path}.tmp")
-            with self.assertRaises(BacnetProtocolError) as raised:
-                await self.peer_writes(
-                    server, (P.DESCRIPTION, PropertyValue.character_string("Atrium")))
+            before = self.path.read_bytes()
+            # A file where the save's directory was, the directory moved
+            # aside, makes the save fail; the directory goes back after.
+            directory = self.path.parent
+            aside = directory.with_name(f"{directory.name}.aside")
+            directory.rename(aside)
+            directory.write_bytes(b"in the way")
+            try:
+                with self.assertRaises(BacnetProtocolError) as raised:
+                    await self.peer_writes(
+                        server, (P.DESCRIPTION, PropertyValue.character_string("Atrium")))
+            finally:
+                directory.unlink()
+                aside.rename(directory)
+            self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(raised.exception.error_class, ErrorClass.DEVICE.to_raw())
             self.assertEqual(raised.exception.error_code,
                              ErrorCode.OPERATIONAL_PROBLEM.to_raw())

@@ -37,7 +37,6 @@
 //! write, so it is never written over.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use bacnet_ops::DeviceAddress;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
@@ -58,8 +57,6 @@ pub const FILE: &str = "ledger.json";
 /// What [`Ledger::begin`] returns for an element write that a whole-property
 /// entry already covers: no entry, so settling it changes nothing.
 pub(crate) const COVERED: u64 = 0;
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// How [`Ledger::begin`] and the ledger's slot check place a write's
 /// device among the entries (#2560).
@@ -790,13 +787,7 @@ impl Ledger {
 
     /// Publish `text` as the file.
     fn publish(&self, text: &str) -> Result<(), String> {
-        let directory = self.path.parent().unwrap_or(Path::new("."));
-        let temp = directory.join(format!(
-            ".ledger-{}-{}.tmp",
-            std::process::id(),
-            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-        ));
-        super::file::publish(&temp, &self.path, text, false)
+        super::file::publish(&self.path, text, false)
             .map_err(|e| format!("cannot save {}: {e}", self.path.display()))
     }
 }

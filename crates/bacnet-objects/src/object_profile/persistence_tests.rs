@@ -247,11 +247,16 @@ fn exact_persisted_size_cap_succeeds_and_over_cap_never_replaces_old_file() {
 fn refused_file_save_leaves_previous_snapshot_and_memory_only_has_no_byte_cap() {
     let case = FileCase::new();
     case.store.save(oid(), &snapshot("old")).unwrap();
-    // A directory at the backend's temporary path makes file creation fail.
-    let temporary = case.store.path().with_file_name("tags.bin.tmp");
-    std::fs::create_dir(&temporary).unwrap();
+    // A file where the file's directory was, the directory moved aside,
+    // makes the save fail; the directory goes back after.
+    let aside = case.directory.with_extension("aside");
+    std::fs::rename(&case.directory, &aside).unwrap();
+    std::fs::write(&case.directory, b"in the way").unwrap();
     assert!(case.store.save(oid(), &snapshot("new")).is_err());
+    std::fs::remove_file(&case.directory).unwrap();
+    std::fs::rename(&aside, &case.directory).unwrap();
     assert_eq!(case.store.load(oid()).unwrap(), Some(snapshot("old")));
+    assert_eq!(std::fs::read_dir(&case.directory).unwrap().count(), 1);
     let mut memory = ProfileState::default();
     memory.provision(profile("configured")).unwrap();
     // Stay within the existing per-tag decoder sanity limit while the

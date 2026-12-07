@@ -13735,8 +13735,10 @@ The file is a `FileTagsPersistence` (`RBNTAG01` to `RBNTAG03`; see
 
 - A missing file, or missing directories, starts the Device with nothing
   kept; the first save creates them.
-- Each save writes `<path>.tmp`, synchronizes it and renames it over the
-  file, so a failed save leaves the previous file whole.
+- Each save writes a hidden temporary file beside it (`.<name>.<pid>.<n>.tmp`,
+  created new, never through a link), synchronizes it and renames it over the
+  file (`bacnet_types::durable::publish`), so a failed save leaves the
+  previous file whole and no temporary file.
 - A file that can't be read, is damaged, was saved for another Device or by
   a newer release fails the build (in Python, `start()` raises
   `BacnetError` before it takes the registrations), with an error that

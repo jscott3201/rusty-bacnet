@@ -3,9 +3,6 @@
 use super::Profile;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 /// The config root also contains every profile workspace.
 #[derive(Debug, Clone)]
@@ -130,12 +127,7 @@ impl Store {
         let directory = path.parent().expect("profile path has a parent");
         fs::create_dir_all(directory)
             .map_err(|e| format!("cannot create profiles directory: {e}"))?;
-        let temp = directory.join(format!(
-            ".profile-{}-{}.tmp",
-            std::process::id(),
-            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-        ));
-        match publish(&temp, &path, &text, create) {
+        match publish(&path, &text, create) {
             Ok(()) => Ok(()),
             // An earlier save of this very profile went in place, and only
             // its directory sync failed: it is there already, and saved
@@ -230,26 +222,15 @@ pub(super) mod tests {
         assert_eq!(store.load("site").unwrap(), profile);
     }
 
-    #[test]
-    fn failed_temporary_creation_preserves_both_prior_profile_and_unowned_file() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("site.toml");
-        let temp = root.path().join(".occupied.tmp");
-        fs::write(&path, "previous profile").unwrap();
-        fs::write(&temp, "another writer").unwrap();
-        assert!(publish(&temp, &path, "replacement", false).is_err());
-        assert_eq!(fs::read_to_string(path).unwrap(), "previous profile");
-        assert_eq!(fs::read_to_string(temp).unwrap(), "another writer");
-    }
-
+    /// A creation over a profile that is there fails, leaves it as it
+    /// was, and leaves no temporary file.
     #[test]
     fn failed_publication_preserves_the_existing_target_and_cleans_its_temp() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("site.toml");
-        let temp = root.path().join(".new.tmp");
         fs::write(&path, "previous profile").unwrap();
-        assert!(publish(&temp, &path, "replacement", true).is_err());
+        assert!(publish(&path, "replacement", true).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "previous profile");
-        assert!(!temp.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
     }
 }
