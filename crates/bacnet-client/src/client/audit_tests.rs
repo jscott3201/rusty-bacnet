@@ -95,7 +95,7 @@ async fn confirmed_audit_notification_sends_exact_typed_payload_and_accepts_simp
         LoopbackTransport::pair(client_mac, remote_mac.clone());
     let mut remote_network = NetworkLayer::new(remote_transport);
     let mut remote_rx = remote_network.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -156,7 +156,7 @@ async fn unconfirmed_audit_notification_sends_exact_typed_payload_without_respon
         LoopbackTransport::pair(client_mac, remote_mac.clone());
     let mut remote_network = NetworkLayer::new(remote_transport);
     let mut remote_rx = remote_network.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -199,7 +199,7 @@ async fn audit_log_query_sends_exact_typed_payload_and_decodes_complex_ack() {
         LoopbackTransport::pair(client_mac, remote_mac.clone());
     let mut remote_network = NetworkLayer::new(remote_transport);
     let mut remote_rx = remote_network.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -299,7 +299,7 @@ async fn audit_log_query_rejects_malformed_trailing_and_missing_ack_service_data
         LoopbackTransport::pair(client_mac, remote_mac.clone());
     let mut remote_network = NetworkLayer::new(remote_transport);
     let mut remote_rx = remote_network.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -364,7 +364,7 @@ async fn audit_helpers_return_encode_errors_without_emitting_a_frame() {
         LoopbackTransport::pair(client_mac, remote_mac.clone());
     let mut remote_network = NetworkLayer::new(remote_transport);
     let mut remote_rx = remote_network.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await

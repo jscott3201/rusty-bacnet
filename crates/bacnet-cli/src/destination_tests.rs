@@ -115,7 +115,7 @@ fn by_instance(instance: u32) -> Destination {
 }
 
 async fn stop<C: TransportPort + 'static>(
-    mut client: BACnetClient<C>,
+    client: BACnetClient<C>,
     mut server: BACnetServer<LoopbackTransport>,
 ) {
     client.stop().await.unwrap();

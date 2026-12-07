@@ -140,7 +140,7 @@ async fn a_normal_or_foreign_b_ipv6_endpoint_serves_its_network_port() {
         let entry = &endpoint.identity.as_ref().unwrap().network_ports()[0];
         assert_eq!((entry.udp_port, entry.mac.as_slice()), (bound, &VMAC[..]));
 
-        let mut client = client(bound).await;
+        let client = client(bound).await;
         let mode = u32::from(foreign);
         for (property, expected) in [
             (P::NETWORK_TYPE, PropertyValue::Enumerated(9)),

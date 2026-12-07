@@ -31,7 +31,7 @@ async fn bbmd_own_i_am_reaches_bdt_peer_device_and_foreign_device() {
     // A device on a remote subnet hears what its BBMD rebroadcasts there: a
     // Forwarded-NPDU carrying the originator's address. Listing this client in
     // the BDT as a unicast (two-hop) peer delivers exactly that frame to it.
-    let mut client = make_client().await;
+    let client = make_client().await;
     let (client_ip, client_port) = decode_bip_mac(client.local_mac()).unwrap();
     let foreign = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
 

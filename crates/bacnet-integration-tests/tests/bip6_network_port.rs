@@ -192,7 +192,7 @@ async fn a_normal_b_ipv6_server_registers_its_network_port() {
     .await;
     let bound = server.transport().unwrap().local_address().unwrap().port();
     assert_ne!(bound, 0);
-    let mut client = client(&server).await;
+    let client = client(&server).await;
     assert_ipv6_rows(&client, bound, 0).await;
     let listed = property_list(&client).await;
     assert!(!listed.contains(&P::FD_BBMD_ADDRESS));
@@ -240,7 +240,7 @@ async fn a_foreign_b_ipv6_server_serves_its_bbmd_and_lifetime() {
     let mut server = server(transport).await;
     assert_eq!(registration(&bbmd).await, 300);
     let bound = server.transport().unwrap().local_address().unwrap().port();
-    let mut client = client(&server).await;
+    let client = client(&server).await;
     assert_ipv6_rows(&client, bound, 1).await;
     let address = read(&client, P::FD_BBMD_ADDRESS).await;
     let expected = BACnetHostNPort::from_socket_addr(
@@ -287,7 +287,7 @@ async fn activate_changes_moves_a_b_ipv6_foreign_registration() {
     });
     let mut server = server_with(transport, true).await;
     assert_eq!(registration(&old).await, 300);
-    let mut client = client(&server).await;
+    let client = client(&server).await;
     let mut address = BytesMut::new();
     encode_host_n_port(
         &mut address,

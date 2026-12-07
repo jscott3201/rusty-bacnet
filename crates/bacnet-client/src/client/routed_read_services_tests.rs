@@ -198,7 +198,7 @@ fn assert_record(records: LogRecords) {
 
 #[tokio::test(start_paused = true)]
 async fn routed_event_information_preserves_cursor_and_decodes_the_ack() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     for cursor in [None, Some(log())] {
         let to = client.resolve_device(INSTANCE).await.unwrap();
         let (result, ()) = tokio::join!(client.get_event_information(&to, cursor), async {
@@ -224,7 +224,7 @@ async fn routed_event_information_preserves_cursor_and_decodes_the_ack() {
 
 #[tokio::test(start_paused = true)]
 async fn routed_read_range_preserves_strict_lenient_and_decode_failures() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     let expected = request();
     let to = client.resolve_device(INSTANCE).await.unwrap();
     let (result, ()) = tokio::join!(
@@ -295,7 +295,7 @@ async fn routed_read_range_preserves_strict_lenient_and_decode_failures() {
 /// Counts and data must keep the page's route even if discovery changes mid-page.
 #[tokio::test(start_paused = true)]
 async fn routed_log_page_uses_one_route_snapshot_for_counts_and_range() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     let to = client.resolve_device(INSTANCE).await.unwrap();
     let (result, ()) = tokio::join!(
         client.read_log_page(&to, log(), LogCursor::Oldest, 1),
@@ -361,7 +361,7 @@ async fn reply_count(peer: &Peer, request: &ConfirmedRequest, property: Property
 
 #[tokio::test(start_paused = true)]
 async fn read_service_device_methods_keep_local_devices_direct() {
-    let (mut client, mut peer) = site(false).await;
+    let (client, mut peer) = site(false).await;
     let to = client.resolve_device(INSTANCE).await.unwrap();
     let (result, ()) = tokio::join!(client.get_event_information(&to, None), async {
         let request = peer
@@ -423,7 +423,7 @@ async fn read_service_device_methods_keep_local_devices_direct() {
 
 #[tokio::test(start_paused = true)]
 async fn missing_read_service_device_and_invalid_page_fail_without_traffic() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     // An instance the table doesn't hold has no station, so nothing is sent:
     // the device can't be placed, named as the call named it (#1833).
     let missing = client.resolve_device(INSTANCE + 1).await.unwrap_err();
@@ -469,7 +469,7 @@ async fn summaries_route_when_the_device_is_routed_and_decode() {
         notification_class_filter: Some(4),
     };
     for routed in [true, false] {
-        let (mut client, mut peer) = site(routed).await;
+        let (client, mut peer) = site(routed).await;
         let to = client.resolve_device(INSTANCE).await.unwrap();
         let (result, ()) = tokio::join!(client.get_alarm_summary(&to), async {
             let request = peer

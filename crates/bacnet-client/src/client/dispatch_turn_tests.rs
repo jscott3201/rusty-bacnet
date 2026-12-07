@@ -240,7 +240,7 @@ fn flood(peer: LoopbackTransport, invoke_id: u8) -> tokio::task::JoinHandle<()> 
 #[tokio::test]
 async fn a_cleanup_is_processed_while_apdus_keep_arriving() {
     let (client_transport, peer) = LoopbackTransport::pair(&CLIENT_MAC[..], &PEER_MAC[..]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -276,7 +276,7 @@ async fn a_cleanup_is_processed_while_apdus_keep_arriving() {
 #[tokio::test(start_paused = true)]
 async fn the_device_purge_runs_while_apdus_keep_arriving() {
     let (client_transport, peer) = LoopbackTransport::pair(&CLIENT_MAC[..], &PEER_MAC[..]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -324,19 +324,14 @@ async fn the_device_purge_runs_while_apdus_keep_arriving() {
 #[tokio::test]
 async fn stopping_or_dropping_the_client_ends_the_device_purge() {
     let (client_transport, _peer) = LoopbackTransport::pair(&CLIENT_MAC[..], &PEER_MAC[..]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
         .unwrap();
-    let purge = client
-        .device_purge_task
-        .as_ref()
-        .expect("the client starts a purge task")
-        .abort_handle();
+    let purge = client.owned_tasks().purge.abort.clone();
     client.stop().await.unwrap();
     assert!(purge.is_finished(), "stop() joins the purge task");
-    assert!(client.device_purge_task.is_none());
 
     let (client_transport, _peer) = LoopbackTransport::pair(&CLIENT_MAC[..], &PEER_MAC[..]);
     let client = BACnetClient::generic_builder()
@@ -344,11 +339,7 @@ async fn stopping_or_dropping_the_client_ends_the_device_purge() {
         .build()
         .await
         .unwrap();
-    let purge = client
-        .device_purge_task
-        .as_ref()
-        .expect("the client starts a purge task")
-        .abort_handle();
+    let purge = client.owned_tasks().purge.abort.clone();
     drop(client);
     timeout(Duration::from_secs(1), async {
         while !purge.is_finished() {
@@ -402,13 +393,13 @@ fn controls_are_read_only_once_the_ingress_sequence_moves_or_at_its_maximum() {
 #[tokio::test]
 async fn the_device_purge_ends_with_the_dispatch_loop() {
     let (client_transport, peer) = LoopbackTransport::pair(&CLIENT_MAC[..], &PEER_MAC[..]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
         .unwrap();
-    let dispatch = client.dispatch_task.as_ref().unwrap().abort_handle();
-    let purge = client.device_purge_task.as_ref().unwrap().abort_handle();
+    let dispatch = client.owned_tasks().dispatch.abort.clone();
+    let purge = client.owned_tasks().purge.abort.clone();
     // With the peer gone the receive queue closes, and the loop ends.
     drop(peer);
     timeout(Duration::from_secs(1), async {

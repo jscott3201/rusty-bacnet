@@ -367,7 +367,7 @@ async fn the_network_worker_reports_a_bip6_foreign_device() {
     let SocketAddr::V6(bbmd) = silent.local_addr().unwrap() else {
         panic!("bound on ::1");
     };
-    let mut client = BACnetClient::bip6_builder()
+    let client = BACnetClient::bip6_builder()
         .interface(Ipv6Addr::LOCALHOST)
         .port(0)
         .device_instance(4321)

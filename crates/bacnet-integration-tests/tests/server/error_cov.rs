@@ -13,7 +13,7 @@ async fn read_nonexistent_object_returns_unknown_object_error() {
     use bacnet_types::error::Error;
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let fake_oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 999).unwrap();
@@ -54,7 +54,7 @@ async fn read_nonexistent_property_returns_unknown_property_error() {
     use bacnet_types::error::Error;
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let ai_oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
@@ -96,7 +96,7 @@ async fn write_read_only_property_returns_write_access_denied() {
     use bacnet_types::error::Error;
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let ai_oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
@@ -145,7 +145,7 @@ async fn write_invalid_value_type_returns_invalid_data_type() {
     use bacnet_types::error::Error;
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let bv_oid = ObjectIdentifier::new(ObjectType::BINARY_VALUE, 1).unwrap();
@@ -216,7 +216,7 @@ async fn cov_subscribe_then_cancel() {
         .unwrap();
     let server_mac = server.local_mac().to_vec();
 
-    let mut client = make_client().await;
+    let client = make_client().await;
     let mut cov_rx = client.cov_notifications();
 
     let ao_oid = ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap();

@@ -460,7 +460,7 @@ pub(crate) async fn stop(
     let Some(low) = client.into_low_level() else {
         panic!("the test holds the only client");
     };
-    let Ok(mut low) = Arc::try_unwrap(low) else {
+    let Ok(low) = Arc::try_unwrap(low) else {
         panic!("the client holds the only low-level client");
     };
     low.stop().await.unwrap();

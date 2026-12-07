@@ -19,7 +19,7 @@ async fn over_long_routed_path_macs_fail_before_registration_or_emission() {
                 .with_apdu_retries(0),
             ..ClientConfig::default()
         };
-        let mut client = BACnetClient::start(config, transport).await.unwrap();
+        let client = BACnetClient::start(config, transport).await.unwrap();
         let result = client
             .confirmed_request(
                 &Station::routed(&router, DNET, &[3; 6]),

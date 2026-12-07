@@ -43,7 +43,7 @@ async fn local_write_fires_cov_notification() {
         .unwrap();
     let server_mac = server.local_mac().to_vec();
 
-    let mut client = make_client().await;
+    let client = make_client().await;
     let mut cov_rx = client.cov_notifications();
 
     // 1. Subscribe to COV on AO:1 (unconfirmed, 300s lifetime).

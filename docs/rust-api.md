@@ -15561,7 +15561,7 @@ let tls_config = bacnet_transport::sc_tls::ScNodeTlsConfig::from_pem_files(
     "site-ca.pem", "node.pem", "node.key",
 )?;
 // Use a persistent nonzero client_uuid, distinct from hub_uuid and every other peer.
-let mut client = BACnetClient::sc_builder()
+let client = BACnetClient::sc_builder()
     .hub_url(&format!("wss://127.0.0.1:{}", hub_addr.port()))
     .tls_config(tls_config)
     .vmac([0, 1, 2, 3, 4, 5])

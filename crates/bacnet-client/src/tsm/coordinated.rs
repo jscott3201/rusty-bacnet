@@ -57,6 +57,8 @@ pub(crate) enum CoordinatedRegistrationError {
     /// runs each through a copy that registers with
     /// `Tsm::register_diverted`.
     Diverted,
+    /// The client has stopped, or is stopping (#2637).
+    Stopped,
     Reserve(ReserveError),
     DuplicateInvokeId,
 }
@@ -74,6 +76,7 @@ impl fmt::Display for CoordinatedRegistrationError {
             Self::Diverted => {
                 formatter.write_str("the node's source Audit carries out this request")
             }
+            Self::Stopped => formatter.write_str(STOPPED),
             // A standalone client's share is the whole pool; a node with a
             // server role keeps that role's reserve out of it (#2617).
             Self::Reserve(ReserveError::Exhausted) => formatter
@@ -85,6 +88,10 @@ impl fmt::Display for CoordinatedRegistrationError {
         }
     }
 }
+
+/// Why a stopped client refuses a confirmed request (#2637): it doesn't
+/// start again, so [`Lifecycle::Closed`](bacnet_types::error::Lifecycle::Closed).
+const STOPPED: &str = "the client stopped: a stopped client does not start again";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CoordinatedCompletion {
@@ -126,6 +133,7 @@ impl From<CoordinatedRegistrationError> for bacnet_types::error::Error {
             CoordinatedRegistrationError::Diverted => {
                 "the node's source Audit carries out this request"
             }
+            CoordinatedRegistrationError::Stopped => STOPPED,
             CoordinatedRegistrationError::Reserve(ReserveError::Exhausted) => {
                 "invoke IDs exhausted: none free in the client's share of the pool"
             }
@@ -141,6 +149,7 @@ impl From<CoordinatedRegistrationError> for bacnet_types::error::Error {
         });
         match error {
             CoordinatedRegistrationError::CoordinatorUnavailable
+            | CoordinatedRegistrationError::Stopped
             | CoordinatedRegistrationError::Reserve(ReserveError::StatePoisoned) => {
                 Self::State(Lifecycle::Closed, refusal)
             }
@@ -170,6 +179,7 @@ impl Tsm {
             leasing: Some(Arc::clone(&coordinator)),
             restricted: false,
             diverted: false,
+            stopped: false,
             request_reassembly: None,
             coordinator: Some(coordinator),
         }
@@ -199,30 +209,33 @@ impl Tsm {
     /// The coordinator to lease from, or `None` while anything stops
     /// leasing.
     fn leasable(&self) -> Option<Arc<OutboundTransactionCoordinator>> {
-        if self.restricted || self.diverted {
+        if self.restricted || self.diverted || self.stopped {
             None
         } else {
             self.coordinator.clone()
         }
     }
 
-    /// Why a registration found `leasing` empty: a closed seat, the node's
-    /// DeviceCommunicationControl, or the client's diversion to its node's
-    /// source Audit, in that order.
+    /// Why a registration found `leasing` empty: a closed seat, the
+    /// client's stop, the node's DeviceCommunicationControl, or the
+    /// client's diversion to its node's source Audit, in that order. A
+    /// seated client's stop closes its seat as it ends, so from then on it
+    /// is refused as any closed seat is (#2637).
     #[cold]
     fn refusal(&self) -> CoordinatedRegistrationError {
-        match (&self.coordinator, self.restricted) {
-            (None, _) => CoordinatedRegistrationError::CoordinatorUnavailable,
-            (Some(_), true) => CoordinatedRegistrationError::InitiationRestricted,
-            (Some(_), false) => CoordinatedRegistrationError::Diverted,
+        match (&self.coordinator, self.stopped, self.restricted) {
+            (None, _, _) => CoordinatedRegistrationError::CoordinatorUnavailable,
+            (Some(_), true, _) => CoordinatedRegistrationError::Stopped,
+            (Some(_), false, true) => CoordinatedRegistrationError::InitiationRestricted,
+            (Some(_), false, false) => CoordinatedRegistrationError::Diverted,
         }
     }
 
     /// [`Self::register_coordinated_transaction_with_progress`] through the
     /// coordinator itself, while registrations are diverted: the request a
     /// node runs for its audited client (#2617). Refused, as every other
-    /// registration is, while the node restricts initiation and once the
-    /// seat has closed.
+    /// registration is, while the node restricts initiation, once the seat
+    /// has closed and once the client stopped.
     pub(crate) fn register_diverted(
         &mut self,
         destination_mac: MacAddr,
@@ -230,7 +243,7 @@ impl Tsm {
         service_choice: ConfirmedServiceChoice,
         segmented: bool,
     ) -> Result<(u8, TransactionRegistration), CoordinatedRegistrationError> {
-        let coordinator = match (&self.coordinator, self.restricted) {
+        let coordinator = match (&self.coordinator, self.restricted || self.stopped) {
             (Some(coordinator), false) => coordinator,
             _ => return Err(self.refusal()),
         };
@@ -586,6 +599,16 @@ impl Tsm {
         }
     }
 
+    /// The client is stopping (#2637): every open transaction ends now and
+    /// gives its invoke ID back, and every later registration is refused at
+    /// once. A request still sending its frame may yet put it on the wire.
+    /// The coordinator stays, so a seat's close still finds it to let go of.
+    pub(crate) fn stop_client(&mut self) {
+        self.stopped = true;
+        self.leasing = None;
+        self.cancel_all_transactions();
+    }
+
     /// End every open transaction and let go of the coordinator, so each
     /// later registration is refused at once: the seat this TSM's client
     /// ran on has closed (#2617).
@@ -593,8 +616,11 @@ impl Tsm {
         self.cancel_all_transactions();
         self.coordinator = None;
         self.leasing = None;
-        // The node has stopped: so does the reassembly task (#2646).
-        self.request_reassembly = None;
+        // The node has stopped: so does the reassembly task (#2646). Its
+        // join stays, for the client's stop to wait on (#2637).
+        if let Some(reassembly) = &self.request_reassembly {
+            reassembly.abort();
+        }
     }
 
     /// The coordinator's count of active leases. It panics once the seat has

@@ -52,7 +52,7 @@ async fn sc_client_builder_sends_configured_vmac_and_device_uuid() {
         ws_hub
     });
 
-    let mut client = BACnetClient::sc_builder()
+    let client = BACnetClient::sc_builder()
         .vmac(client_vmac)
         .device_uuid(device_uuid)
         .build_with_websocket_for_test(ws_client)

@@ -470,7 +470,7 @@ async fn running_server_serves_audit_log_buffer_and_later_records() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

@@ -105,14 +105,14 @@ pub(super) async fn send_routed_response<T: TransportPort>(
 
 #[tokio::test]
 async fn client_start_stop() {
-    let mut client = make_client().await;
+    let client = make_client().await;
     assert!(!client.local_mac().is_empty());
     client.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn client_stop_releases_bip_socket_before_drop() {
-    let mut client = make_client().await;
+    let client = make_client().await;
     let local_mac = client.local_mac().to_vec();
     let port = u16::from_be_bytes([local_mac[4], local_mac[5]]);
 
@@ -126,7 +126,7 @@ async fn client_stop_releases_bip_socket_before_drop() {
                 .build()
                 .await
             {
-                Ok(mut replacement) => {
+                Ok(replacement) => {
                     replacement.stop().await.unwrap();
                     break;
                 }
@@ -141,11 +141,7 @@ async fn client_stop_releases_bip_socket_before_drop() {
 #[tokio::test]
 async fn client_drop_aborts_dispatch_task() {
     let client = make_client().await;
-    let abort_handle = client
-        .dispatch_task
-        .as_ref()
-        .expect("client starts a dispatch task")
-        .abort_handle();
+    let abort_handle = client.owned_tasks().dispatch.abort.clone();
 
     assert!(!abort_handle.is_finished());
     drop(client);
@@ -175,7 +171,7 @@ async fn client_drop_releases_bip_socket() {
                 .build()
                 .await
             {
-                Ok(mut replacement) => {
+                Ok(replacement) => {
                     replacement.stop().await.unwrap();
                     break;
                 }
@@ -211,7 +207,7 @@ async fn client_drop_releases_sc_transport_socket() {
 
 #[tokio::test(start_paused = true)]
 async fn device_table_purge_runs_without_inbound_apdu() {
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     tokio::task::yield_now().await;
     tokio::task::yield_now().await;
@@ -253,7 +249,7 @@ async fn client_rejects_invalid_max_apdu_length() {
 
 #[tokio::test]
 async fn confirmed_request_simple_ack() {
-    let mut client_a = make_client().await;
+    let client_a = make_client().await;
 
     let transport_b = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     let mut net_b = NetworkLayer::new(transport_b);
@@ -306,7 +302,7 @@ async fn confirmed_request_does_not_wrap_discovered_max_apdu_length() {
         LoopbackTransport::pair(client_mac, remote_mac.clone());
     let mut remote_network = NetworkLayer::new(remote_transport);
     let mut remote_rx = remote_network.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .build()
         .await
@@ -359,7 +355,7 @@ async fn confirmed_request_does_not_wrap_discovered_max_apdu_length() {
 
 #[tokio::test]
 async fn confirmed_request_complex_ack() {
-    let mut client_a = make_client().await;
+    let client_a = make_client().await;
 
     let transport_b = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     let mut net_b = NetworkLayer::new(transport_b);
@@ -406,7 +402,7 @@ async fn confirmed_request_complex_ack() {
 
 #[tokio::test]
 async fn confirmed_request_timeout() {
-    let mut client = make_client().await;
+    let client = make_client().await;
     let fake_mac = vec![10, 99, 99, 99, 0xBA, 0xC0];
     let result = client
         .confirmed_request(&fake_mac, ConfirmedServiceChoice::READ_PROPERTY, &[0x01])
@@ -418,7 +414,7 @@ async fn confirmed_request_timeout() {
 
 #[tokio::test]
 async fn segmented_complex_ack_reassembly() {
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let transport_b = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     let mut net_b = NetworkLayer::new(transport_b);
@@ -495,7 +491,7 @@ async fn segmented_complex_ack_reassembly() {
 
 #[tokio::test]
 async fn segmented_confirmed_request_sends_segments() {
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(5000)
@@ -587,7 +583,7 @@ async fn segmented_confirmed_request_sends_segments() {
 
 #[tokio::test]
 async fn segmented_request_with_complex_ack_response() {
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(5000)
@@ -679,7 +675,7 @@ async fn routed_segmented_request_uses_routed_tsm_key() {
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .max_apdu_length(50)
@@ -772,7 +768,7 @@ async fn routed_segmented_request_uses_routed_tsm_key() {
 
 #[tokio::test]
 async fn segment_overflow_guard() {
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(2000)

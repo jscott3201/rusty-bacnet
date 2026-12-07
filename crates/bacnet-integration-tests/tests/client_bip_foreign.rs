@@ -66,7 +66,7 @@ async fn bip_foreign_builder_discovers_device_through_bbmd_after_observed_regist
     let mut bbmd_input = bbmd.start().await.unwrap();
     let bbmd_mac = bbmd.local_mac().to_vec();
     let bbmd_port = u16::from_be_bytes([bbmd_mac[4], bbmd_mac[5]]);
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .mode(BipMode::Foreign(ForeignDeviceConfig {

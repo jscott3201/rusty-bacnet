@@ -354,7 +354,7 @@ impl BipClientBuilder {
     /// use std::net::Ipv4Addr;
     /// # async fn example() -> Result<(), bacnet_types::error::Error> {
     /// let group = BipMulticast::new(Ipv4Addr::new(239, 255, 66, 1))?;
-    /// let mut client = BACnetClient::bip_builder()
+    /// let client = BACnetClient::bip_builder()
     ///     .interface(Ipv4Addr::new(192, 0, 2, 20))
     ///     .multicast(Some(group))
     ///     .build()
@@ -379,7 +379,7 @@ impl BipClientBuilder {
     /// use bacnet_transport::bip::{BipMode, ForeignDeviceConfig};
     /// use std::{net::Ipv4Addr, time::Duration};
     /// # async fn example() -> Result<(), bacnet_types::error::Error> {
-    /// let mut client = BACnetClient::bip_builder()
+    /// let client = BACnetClient::bip_builder()
     ///     .port(0)
     ///     .mode(BipMode::Foreign(ForeignDeviceConfig {
     ///         bbmd: (Ipv4Addr::new(192, 0, 2, 10), 47808).into(),
@@ -639,10 +639,10 @@ pub struct BACnetClient<T: TransportPort = AnyTransport> {
     /// The routing-table query's state (#2612), behind one pointer to keep
     /// the client small.
     routing_query: Arc<routing_table::RoutingQueries>,
-    dispatch_task: Option<JoinHandle<()>>,
-    network_number_task: Option<JoinHandle<()>>,
-    /// Purges devices not heard from; see `lifecycle::spawn_device_purge`.
-    device_purge_task: Option<JoinHandle<()>>,
+    /// The tasks the client owns, which its stop and its drop end; `None`
+    /// in the copy that runs an audited request, which owns none. Behind
+    /// one pointer, as the request path never reads it (#2637).
+    tasks: Option<Box<lifecycle::OwnedTasks>>,
     /// Owner-qualified channels feeding SegmentACKs to in-flight segmented sends.
     ///
     /// Dispatch may hold [`Self::tsm`] while acquiring this lock so phase
@@ -1138,7 +1138,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///     baud_rate: 76_800,
     ///     ..MstpConfig::default()
     /// };
-    /// let mut client = BACnetClient::generic_builder()
+    /// let client = BACnetClient::generic_builder()
     ///     .transport(MstpTransport::new(serial, config))
     ///     .build()
     ///     .await?;

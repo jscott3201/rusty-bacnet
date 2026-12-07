@@ -283,7 +283,7 @@ async fn alarm_summary_within_budget_segmented_bip_roundtrip() {
             .build()
             .await
             .unwrap();
-        let mut client = BACnetClient::bip_builder()
+        let client = BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .max_apdu_length(50)

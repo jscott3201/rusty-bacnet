@@ -167,7 +167,7 @@ async fn a_client_stop_between_strikes_moves_nothing() {
     let site = struck().await;
     let before = site.sent.len();
     let Site { client, sent, .. } = site;
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("a task kept the client");
     };
     client.stop().await.unwrap();

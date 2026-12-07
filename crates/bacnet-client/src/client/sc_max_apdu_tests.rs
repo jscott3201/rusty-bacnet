@@ -133,7 +133,7 @@ async fn client_segments_known_device_requests_to_live_transport_limit() {
     let (client_transport, _) = limited_transport(client_inner, 478);
     let mut peer_rx = peer_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(5000)
         .build()
@@ -236,7 +236,7 @@ async fn client_routed_unsegmented_request_accounts_for_npdu_overhead_bucket() {
     let (client_transport, _) = limited_transport(client_inner, 1024);
     let mut router_rx = router_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(5000)
         .build()
@@ -322,7 +322,7 @@ async fn client_max_apdu_length_reflects_sc_failover_transport_limit() {
         primary_hub
     });
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(sc_transport)
         .apdu_timeout_ms(5000)
         .build()
@@ -449,7 +449,7 @@ async fn limited_client(
 async fn client_follows_a_rising_transport_limit_up_to_the_configured_maximum() {
     // (configured, raised limit, advertised and segment APDU size after)
     for (configured, raised, expected) in [(1476, 1024, 1024), (480, 1476, 480)] {
-        let (mut client, limit, peer, mut peer_rx) = limited_client(configured, 206).await;
+        let (client, limit, peer, mut peer_rx) = limited_client(configured, 206).await;
         assert_eq!(client.max_apdu_length(), 206);
         limit.set_egress_limit(raised);
         assert_eq!(client.max_apdu_length(), expected);
@@ -471,7 +471,7 @@ async fn client_follows_a_rising_transport_limit_up_to_the_configured_maximum() 
 /// A limit that falls after start still lowers both, as before #2086.
 #[tokio::test(start_paused = true)]
 async fn client_follows_a_falling_transport_limit() {
-    let (mut client, limit, peer, mut peer_rx) = limited_client(1476, 1476).await;
+    let (client, limit, peer, mut peer_rx) = limited_client(1476, 1476).await;
     assert_eq!(client.max_apdu_length(), 1476);
     let seen = write_to_unknown_peer(&client, &peer, &mut peer_rx, 900).await;
     assert_eq!(seen.len(), 1);

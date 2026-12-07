@@ -51,7 +51,7 @@ async fn audit_reporter_create_delete_reach_real_log_over_udp() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

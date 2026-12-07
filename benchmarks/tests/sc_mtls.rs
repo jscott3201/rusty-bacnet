@@ -140,7 +140,7 @@ async fn sc_mtls_helpers_distinct_devices_read_property() {
     let client_transport = make_sc_transport_mtls(&url, &certs, [0x22; 6])
         .await
         .with_device_uuid([2; 16]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(1000)
         .apdu_retries(0)

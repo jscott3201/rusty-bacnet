@@ -72,7 +72,7 @@ async fn batch(
 #[tokio::test]
 async fn batch_empty_default_and_positive_complete() {
     let (transport, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await
@@ -96,7 +96,7 @@ async fn batch_empty_default_and_positive_complete() {
 async fn batch_limit_and_drop_release_all_active_leases() {
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut received = peer.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await

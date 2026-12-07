@@ -28,7 +28,7 @@ fn handed_back(refused: StartError) -> (Error, ObjectDatabase) {
 
 /// A peer on `wire` reads every one of `objects` from the node.
 async fn reads_every_object(wire: &Wire, objects: &[ObjectIdentifier]) {
-    let mut peer = peer(wire).await;
+    let peer = peer(wire).await;
     for &oid in objects {
         let read = peer
             .read_property(&Wire::mac(NODE), oid, PropertyIdentifier::OBJECT_NAME, None)

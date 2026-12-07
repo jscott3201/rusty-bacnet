@@ -72,7 +72,7 @@ pub async fn drive<T: TransportPort + 'static>(
         Load::Requests(n) => (None, n),
     };
     let mut handles = Vec::new();
-    for (mut client, before) in prepared {
+    for (client, before) in prepared {
         let mac = server_mac.clone();
         handles.push(tokio::spawn(async move {
             let mut recorder = LatencyRecorder::new();

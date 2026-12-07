@@ -306,7 +306,7 @@ async fn started() -> (
 
 #[tokio::test]
 async fn audit_query_both_choices_times_all_three_filters() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 7);
 
     // By-target over device(2): records 1 (success), 2 (failure), 4 (failure).
@@ -360,7 +360,7 @@ async fn audit_query_both_choices_times_all_three_filters() {
 
 #[tokio::test]
 async fn audit_query_empty_results_and_requested_count_boundaries() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 7);
 
     // No retained record matches: honest empty page.
@@ -459,7 +459,7 @@ async fn audit_query_empty_results_and_requested_count_boundaries() {
 
 #[tokio::test]
 async fn audit_query_continuation_has_no_omission_or_duplication() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 7);
     let parameters = || by_target(device(2), BACnetSuccessFilter::ALL);
 
@@ -497,7 +497,7 @@ async fn audit_query_continuation_has_no_omission_or_duplication() {
 
 #[tokio::test]
 async fn audit_query_u64_cursor_pages_identities_above_u32() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 9);
     let base = u64::from(u32::MAX) + 1;
     let parameters = || by_target(device(2), BACnetSuccessFilter::ALL);
@@ -546,7 +546,7 @@ async fn audit_query_u64_cursor_pages_identities_above_u32() {
 
 #[tokio::test]
 async fn audit_query_matches_address_recipient_and_unknown_audit_log_errors() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 7);
 
     // Record 3 targets an Address recipient: it matches through the optional
@@ -622,7 +622,7 @@ async fn audit_query_matches_address_recipient_and_unknown_audit_log_errors() {
 
 #[tokio::test]
 async fn audit_query_reassembles_segmented_ack_under_small_max_apdu() {
-    let (server, mut client, server_mac) = started().await;
+    let (server, client, server_mac) = started().await;
     let log = oid(ObjectType::AUDIT_LOG, 8);
 
     // 40 padded records (~15 KiB ACK) far exceed the 480-octet max-APDU, so

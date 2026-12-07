@@ -84,7 +84,7 @@ async fn a_forwarded_answer_naming_the_device_never_completes_its_read() {
     let device = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let stranger = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let device_address = v4(&device);
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .broadcast_address(Ipv4Addr::LOCALHOST)
