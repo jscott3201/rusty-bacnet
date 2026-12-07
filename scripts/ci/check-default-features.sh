@@ -62,6 +62,18 @@ for crate in bacnet-types bacnet-encoding bacnet-services; do
   cargo_for doc -p "$crate" --no-default-features --no-deps --locked --document-private-items
 done
 
+# bacnet-bip-core's `alloc` feature (#2995): the B/IPv6 neighbour state,
+# which no default-feature build compiles and the workspace lints only
+# through bacnet-transport's `ipv6`. All targets, so its tests build alone;
+# the only dev-dependency, proptest, has no C build.
+echo "==> bacnet-bip-core (alloc$label)"
+cargo_for clippy -p bacnet-bip-core --all-targets --features alloc --locked -- -D warnings
+cargo_for doc -p bacnet-bip-core --features alloc --no-deps --locked --document-private-items
+# And its test-support feature, which only bacnet-transport's tests turn on.
+echo "==> bacnet-bip-core (test-support$label)"
+cargo_for clippy -p bacnet-bip-core --all-targets --features test-support --locked -- -D warnings
+cargo_for doc -p bacnet-bip-core --features test-support --no-deps --locked --document-private-items
+
 # bacnet-objects with alloc and without std (#1615). It has no build without
 # alloc: the database boxes every object. `alloc` alone has every capability
 # feature off (#2215); then each one off alone, the others on. All targets,

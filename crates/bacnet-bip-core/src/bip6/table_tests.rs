@@ -2,20 +2,18 @@
 //! who counts against which share, who may be evicted, and what a forwarded
 //! message's carried address is worth.
 
-use std::net::{Ipv6Addr, SocketAddrV6};
-use std::time::Duration;
+use core::net::{Ipv6Addr, SocketAddrV6};
 
-use tokio::time::Instant;
+use bacnet_time::{Duration, Instant};
 
 use super::binding_tests::{NPDU, WAIT, bound, counters};
 use super::binding_tests::{OTHER, OWN, PEER, PORT, addr, claimant, local_ip, nth, on_file, secs};
-use super::link::OnLink;
-use super::resolve::{MAX_CHALLENGES_PER_CLAIMANT, Neighbours, RESOLUTION_TIMEOUT, Route};
-use super::resolve_counters::ResolutionCounts;
-use super::vmac_table::{
+use super::neighbours::{MAX_CHALLENGES_PER_CLAIMANT, RESOLUTION_TIMEOUT};
+use super::table::{
     BINDING_WINDOW, Evictions, Heard, Learn, MAX_PER_ADDRESS, MAX_PER_PREFIX,
-    MAX_VMAC_TABLE_ENTRIES, VmacTable,
+    MAX_VMAC_TABLE_ENTRIES, OnLink, VmacTable,
 };
+use super::testing::{Host as Neighbours, ResolutionCounts, Route, T0};
 
 /// A table for a node on `2001:db8::/64`, the link of [`on_file`] and
 /// [`claimant`].
@@ -52,7 +50,7 @@ fn fill(table: &mut VmacTable, at: Instant) -> (usize, usize) {
 /// carried address was repeated. The other way round nothing moves.
 #[test]
 fn a_datagram_from_the_peer_takes_a_binding_known_only_from_a_forwarded_message() {
-    let t0 = Instant::now();
+    let t0 = T0;
     for heard in [Heard::Direct, Heard::Group] {
         let mut table = table();
         assert_eq!(
@@ -88,7 +86,7 @@ fn a_datagram_from_the_peer_takes_a_binding_known_only_from_a_forwarded_message(
 /// stale binding defended, nor keep the peer from being the next evicted.
 #[test]
 fn a_carried_address_never_extends_a_binding_s_defence() {
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut table = table();
     table.learn(PEER, on_file(), Heard::Direct, t0);
     let late = t0 + BINDING_WINDOW - secs(1);
@@ -133,7 +131,7 @@ fn a_carried_address_never_extends_a_binding_s_defence() {
 /// longer defended; a peer elsewhere stays.
 #[test]
 fn a_flood_from_one_address_cannot_evict_a_peer_heard_directly() {
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut table = table();
     table.learn(PEER, on_file(), Heard::Direct, t0);
     let flooder = |port: usize| SocketAddrV6::new(*claimant().ip(), 1024 + port as u16, 0, 0);
@@ -174,7 +172,7 @@ fn a_flood_from_one_address_cannot_evict_a_peer_heard_directly() {
 /// the interface's prefix, count one by one.
 #[test]
 fn an_off_link_prefix_shares_one_count_and_on_link_addresses_count_singly() {
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut table = table();
     table.learn(PEER, on_file(), Heard::Direct, t0);
     let mut bound = 0;
@@ -220,7 +218,7 @@ fn an_off_link_prefix_shares_one_count_and_on_link_addresses_count_singly() {
 /// window has run out it may go, the one heard directly longest ago first.
 #[test]
 fn a_newcomer_never_evicts_a_peer_inside_its_defence_window() {
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut table = table();
     table.learn(PEER, on_file(), Heard::Direct, t0);
     let (first, _) = fill(&mut table, t0 + secs(1));
@@ -273,7 +271,7 @@ fn a_newcomer_never_evicts_a_peer_inside_its_defence_window() {
 /// other carried entries.
 #[test]
 fn a_full_table_drops_carried_peers_first_and_carried_addresses_evict_no_direct_peer() {
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut table = table();
     let carried = 2;
     for n in 0..carried {
@@ -309,7 +307,7 @@ fn a_full_table_drops_carried_peers_first_and_carried_addresses_evict_no_direct_
     assert_eq!(table.lookup(OTHER), None);
     table.learn(third, addr(0x77), Heard::Direct, later);
     let fourth = nth(60_001);
-    let old = t0 + BINDING_WINDOW * 2;
+    let old = t0 + BINDING_WINDOW.saturating_mul(2);
     for at in [later, old] {
         assert_eq!(
             table.learn(fourth, addr(0x78), Heard::Carried, at),
@@ -329,7 +327,7 @@ fn a_full_table_drops_carried_peers_first_and_carried_addresses_evict_no_direct_
 #[test]
 fn a_peer_refused_for_want_of_room_still_completes_a_resolution() {
     let counts = ResolutionCounts::default();
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut state = Neighbours::default();
     state.table.set_own(Some(OWN));
     fill(&mut state.table, t0);
@@ -360,7 +358,7 @@ fn a_peer_refused_for_want_of_room_still_completes_a_resolution() {
 #[test]
 fn one_claimant_cannot_hold_more_than_its_share_of_the_checks() {
     let counts = ResolutionCounts::default();
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut state = bound(t0, &counts);
     let peers = MAX_CHALLENGES_PER_CLAIMANT + 4;
     for n in 0..peers {
@@ -406,7 +404,7 @@ fn one_claimant_cannot_hold_more_than_its_share_of_the_checks() {
 #[test]
 fn a_binding_cannot_move_to_a_source_that_holds_its_share() {
     let counts = ResolutionCounts::default();
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut state = bound(t0, &counts);
     let at = t0 + secs(5);
     assert!(
@@ -440,7 +438,7 @@ fn a_binding_cannot_move_to_a_source_that_holds_its_share() {
 #[test]
 fn an_answer_from_a_source_over_its_share_completes_a_resolution() {
     let counts = ResolutionCounts::default();
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut state = bound(t0, &counts);
     let port = |n: usize| SocketAddrV6::new(*claimant().ip(), 1024 + n as u16, 0, 0);
     for n in 0..MAX_PER_ADDRESS {
@@ -461,7 +459,7 @@ fn an_answer_from_a_source_over_its_share_completes_a_resolution() {
 /// under them: peers counted by other prefixes are not carried over.
 #[test]
 fn setting_the_link_prefixes_empties_the_table() {
-    let t0 = Instant::now();
+    let t0 = T0;
     let mut table = table();
     table.learn(PEER, on_file(), Heard::Direct, t0);
     table.learn(OTHER, remote(1, 1), Heard::Carried, t0);

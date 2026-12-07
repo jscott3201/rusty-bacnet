@@ -6,6 +6,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bacnet_bip_core::bip6::Counters;
+
 /// The send side's resolution counts since the transport was created. The
 /// totals survive stop and restart. Each field is read on its own, so a
 /// snapshot taken while sends run need not add up across fields.
@@ -167,93 +169,95 @@ fn add(counter: &AtomicU64, n: u64) {
 }
 
 impl ResolutionCounts {
-    pub(super) fn started(&self) {
-        add(&self.resolutions_started, 1);
-    }
-    pub(super) fn resolved(&self) {
-        add(&self.resolutions_resolved, 1);
-    }
-    pub(super) fn timed_out(&self) {
-        add(&self.resolutions_timed_out, 1);
-    }
-    pub(super) fn refused(&self) {
-        add(&self.resolutions_refused, 1);
+    /// Add what the neighbour state counted since its counts were last
+    /// taken. The requests sent for it and the probe's counts are added
+    /// here, by the code that sends and probes.
+    pub(super) fn add(&self, counted: Counters) {
+        // Nearly every send and learn counts nothing.
+        if counted == Counters::default() {
+            return;
+        }
+        add(
+            &self.resolutions_started,
+            u64::from(counted.resolutions_started),
+        );
+        add(
+            &self.resolutions_resolved,
+            u64::from(counted.resolutions_resolved),
+        );
+        add(
+            &self.resolutions_timed_out,
+            u64::from(counted.resolutions_timed_out),
+        );
+        add(
+            &self.resolutions_refused,
+            u64::from(counted.resolutions_refused),
+        );
+        add(
+            &self.sends_unreachable,
+            u64::from(counted.sends_unreachable),
+        );
+        add(&self.sends_over_limit, u64::from(counted.sends_over_limit));
+        add(&self.queued_dropped, u64::from(counted.queued_dropped));
+        add(&self.virtual_resolved, u64::from(counted.virtual_resolved));
+        add(
+            &self.virtual_timed_out,
+            u64::from(counted.virtual_timed_out),
+        );
+        add(&self.virtual_refused, u64::from(counted.virtual_refused));
+        add(
+            &self.revalidations_failed,
+            u64::from(counted.revalidations_failed),
+        );
+        add(
+            &self.binding_conflicts,
+            u64::from(counted.binding_conflicts),
+        );
+        add(
+            &self.binding_challenges_started,
+            u64::from(counted.binding_challenges_started),
+        );
+        add(
+            &self.binding_challenges_limited,
+            u64::from(counted.binding_challenges_limited),
+        );
+        add(
+            &self.binding_challenges_limited_per_claimant,
+            u64::from(counted.binding_challenges_limited_per_claimant),
+        );
+        add(&self.bindings_moved, u64::from(counted.bindings_moved));
+        add(
+            &self.carried_addresses_refused,
+            u64::from(counted.carried_addresses_refused),
+        );
+        add(&self.peers_evicted, u64::from(counted.peers_evicted));
+        add(
+            &self.peers_evicted_per_source,
+            u64::from(counted.peers_evicted_per_source),
+        );
+        add(&self.peers_refused, u64::from(counted.peers_refused));
+        add(
+            &self.peers_refused_per_source,
+            u64::from(counted.peers_refused_per_source),
+        );
     }
     pub(super) fn address_resolution_sent(&self) {
         add(&self.address_resolutions_sent, 1);
     }
-    pub(super) fn unreachable(&self) {
-        add(&self.sends_unreachable, 1);
-    }
-    pub(super) fn over_limit(&self) {
-        add(&self.sends_over_limit, 1);
-    }
-    pub(super) fn queued_dropped(&self, n: usize) {
-        add(&self.queued_dropped, n as u64);
-    }
     pub(super) fn virtual_sent(&self) {
         add(&self.virtual_resolutions_sent, 1);
-    }
-    pub(super) fn virtual_resolved(&self) {
-        add(&self.virtual_resolved, 1);
-    }
-    pub(super) fn virtual_timed_out(&self) {
-        add(&self.virtual_timed_out, 1);
-    }
-    pub(super) fn virtual_refused(&self) {
-        add(&self.virtual_refused, 1);
     }
     pub(super) fn revalidation_sent(&self) {
         add(&self.revalidations_sent, 1);
     }
-    pub(super) fn revalidation_failed(&self) {
-        add(&self.revalidations_failed, 1);
-    }
-    pub(super) fn binding_conflict(&self) {
-        add(&self.binding_conflicts, 1);
-    }
-    pub(super) fn challenge_started(&self) {
-        add(&self.binding_challenges_started, 1);
-    }
-    pub(super) fn challenge_limited(&self) {
-        add(&self.binding_challenges_limited, 1);
-    }
-    pub(super) fn challenge_limited_per_claimant(&self) {
-        add(&self.binding_challenges_limited_per_claimant, 1);
-    }
     pub(super) fn challenge_query_sent(&self) {
         add(&self.binding_challenge_queries_sent, 1);
-    }
-    pub(super) fn binding_moved(&self) {
-        add(&self.bindings_moved, 1);
-    }
-    pub(super) fn carried_refused(&self) {
-        add(&self.carried_addresses_refused, 1);
     }
     pub(super) fn probe_collision(&self) {
         add(&self.probe_collisions, 1);
     }
     pub(super) fn probe_off_link(&self) {
         add(&self.probe_off_link_ignored, 1);
-    }
-    /// Count the peers the table dropped to make room, and take the tally.
-    pub(super) fn evicted(&self, evictions: &mut super::vmac_table::Evictions) {
-        // Nearly every learn evicts nobody.
-        if *evictions == super::vmac_table::Evictions::default() {
-            return;
-        }
-        let evictions = std::mem::take(evictions);
-        add(&self.peers_evicted, evictions.full);
-        add(&self.peers_evicted_per_source, evictions.per_source);
-    }
-    /// Count a new peer refused for want of room, by the bound that
-    /// refused it.
-    pub(super) fn peer_refused(&self, refused: super::vmac_table::Learn) {
-        if refused == super::vmac_table::Learn::SourceFull {
-            add(&self.peers_refused_per_source, 1);
-        } else {
-            add(&self.peers_refused, 1);
-        }
     }
 
     /// The counts so far.

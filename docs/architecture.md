@@ -22,7 +22,7 @@ Foundations
   bacnet-mstp-core      MS/TP master state machine (no_std; by default no allocator)
   bacnet-bip-codec      B/IP and B/IPv6 BVLL codec (no_std; by default no allocator, no deps)
   bacnet-bip-core       B/IP behaviour: a sans-IO node engine, BBMD tables and forwarding
-                        (no_std; no allocator)
+                        (no_std; no allocator); `alloc` adds a B/IPv6 node's neighbour state
   bacnet-router-core    Router behaviour (Clause 6): a sans-IO routing engine over
                         bacnet-npdu's view, network-layer messages, the routing table and route
                         discovery; B/IP and MS/TP port glue behind features (no_std; no

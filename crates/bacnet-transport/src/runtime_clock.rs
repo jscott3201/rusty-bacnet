@@ -14,6 +14,18 @@ pub(crate) fn tokio_clock() -> HostClock {
     HostClock::new(now()).reading(now)
 }
 
+/// Tokio's time on the cores' timeline with this call at the timeline's
+/// middle, so instants before it map exactly too.
+///
+/// The B/IPv6 resolver runs on it: its tests on real sockets move the times
+/// the neighbour state recorded minutes into the past, which a timeline
+/// that starts at zero now has no room for.
+#[cfg(feature = "ipv6")]
+pub(crate) fn tokio_clock_centred() -> HostClock {
+    let now = || tokio::time::Instant::now().into_std();
+    HostClock::centred(now()).reading(now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

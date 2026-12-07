@@ -1,137 +1,76 @@
-//! BACnet/IPv6 VMACs: deriving and generating this node's (H.7.2), and the
-//! table that maps its peers' VMACs to their B/IPv6 addresses (U.5).
+//! The table that maps a B/IPv6 node's peers' VMACs to their B/IPv6
+//! addresses (U.5), and the VMACs it recently found unreachable.
 //!
 //! The table is plain state, driven with explicit instants, so that
-//! [`Neighbours`](super::resolve::Neighbours) can keep it and its pending
-//! resolutions under one lock, and tests can step through time.
+//! [`Neighbours`](super::Neighbours) keeps it beside its pending
+//! resolutions, and tests step through time.
 
-use std::collections::{BTreeMap, HashMap};
-use std::net::{Ipv6Addr, SocketAddrV6};
-use std::time::Duration;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use core::net::{Ipv6Addr, SocketAddrV6};
 
-use bacnet_types::bip6_vmac::{VmacHex, device_instance_vmac};
-use bacnet_types::error::{Error, Refusal};
-use tokio::time::Instant;
+use bacnet_time::{Duration, Instant};
 
 use super::Bip6Vmac;
-use super::link::OnLink;
+
+/// The prefixes that are on a node's link: those of every address its
+/// interface has. A source inside one, or a link-local one, reached the
+/// node without crossing a router (#2971).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OnLink(Vec<(Ipv6Addr, u8)>);
+
+impl OnLink {
+    /// The on-link prefixes `prefixes`, each an address and how many of its
+    /// leading bits count.
+    pub fn new(prefixes: impl IntoIterator<Item = (Ipv6Addr, u8)>) -> Self {
+        Self(prefixes.into_iter().collect())
+    }
+
+    /// Whether `source` is on the link: link-local, or inside one of the
+    /// interface's prefixes.
+    #[must_use]
+    pub fn contains(&self, source: Ipv6Addr) -> bool {
+        let inside = |(address, length): &(Ipv6Addr, u8)| {
+            let mask = u128::MAX
+                .checked_shl(128 - u32::from(*length).min(128))
+                .unwrap_or(0);
+            (source.to_bits() ^ address.to_bits()) & mask == 0
+        };
+        source.is_unicast_link_local() || self.0.iter().any(inside)
+    }
+}
 
 /// Most peers the table maps. A new peer past this replaces another, if
-/// one may give way ([`VmacTable::make_room`]).
-pub(super) const MAX_VMAC_TABLE_ENTRIES: usize = 4096;
+/// one may give way: never a defended peer.
+pub const MAX_VMAC_TABLE_ENTRIES: usize = 4096;
 /// Most peers the table maps at one IPv6 address on this node's link,
 /// whatever their ports. One B/IPv6 node has one address and port, so only
 /// a host that runs several nodes comes near it (#2971).
-pub(super) const MAX_PER_ADDRESS: usize = 16;
+pub const MAX_PER_ADDRESS: usize = 16;
 /// Most peers the table maps in one /64 off this node's link: a quarter of
 /// the table, which leaves room for a large remote subnet behind a BBMD and
 /// keeps one such prefix from holding the rest (#2971).
-pub(super) const MAX_PER_PREFIX: usize = MAX_VMAC_TABLE_ENTRIES / 4;
+pub const MAX_PER_PREFIX: usize = MAX_VMAC_TABLE_ENTRIES / 4;
 /// How long after a datagram from a peer's address last named it that
 /// binding is defended: nothing evicts it, and a datagram to a group under
 /// its VMAC from another address doesn't move it (#2837). It is
 /// [`REVALIDATE_AFTER`]: once a peer has been quiet that long, a send
 /// checks it anyway.
-pub(super) const BINDING_WINDOW: Duration = REVALIDATE_AFTER;
+pub const BINDING_WINDOW: Duration = REVALIDATE_AFTER;
 /// The least time between two checks of one contested binding, so a stream
 /// of forged claims draws at most one round of queries per VMAC in it.
-pub(super) const CHALLENGE_HOLDOFF: Duration = Duration::from_secs(10);
+pub const CHALLENGE_HOLDOFF: Duration = Duration::from_secs(10);
 /// How long a VMAC whose resolution failed fails a send at once.
-pub(super) const UNREACHABLE_FOR: Duration = Duration::from_secs(10);
+pub const UNREACHABLE_FOR: Duration = Duration::from_secs(10);
 /// Most VMACs held as unreachable; the oldest goes first.
-pub(super) const MAX_UNREACHABLE: usize = 256;
+pub const MAX_UNREACHABLE: usize = 256;
 /// How long a peer may stay silent before a send to it asks again whether
 /// it is still there, and the least time between two such checks.
-pub(super) const REVALIDATE_AFTER: Duration = Duration::from_secs(300);
-/// The VMAC that device instance `instance` gives a B/IPv6 node, as
-/// [`device_instance_vmac`] derives it (H.7.2). Fails for an instance above
-/// 4194303.
-///
-/// ```
-/// use bacnet_transport::bip6::{vmac_from_device_instance, Bip6Vmac};
-///
-/// assert_eq!(vmac_from_device_instance(1234)?, Bip6Vmac::new([0x00, 0x04, 0xD2]));
-/// assert!(vmac_from_device_instance(4_194_304).is_err());
-/// # Ok::<(), bacnet_types::error::Error>(())
-/// ```
-pub fn vmac_from_device_instance(instance: u32) -> Result<Bip6Vmac, Error> {
-    device_instance_vmac(instance)
-        .map(Bip6Vmac::new)
-        .ok_or(Error::invalid_argument(
-            "BACnet Device instance must be in 0..=4194303",
-        ))
-}
-
-/// What starts a B/IPv6 VMAC written as text: see [`parse_vmac_text`].
-pub const VMAC_TEXT_PREFIX: &str = "bip6:";
-
-/// Read a B/IPv6 VMAC written as text, the way the CLI and the Python
-/// bindings name a B/IPv6 node: `bip6:` and a device instance in decimal,
-/// 0 to 4194303, whose VMAC it is (H.7.2), or `bip6:0x` (or `0X`) and six hex
-/// digits for any VMAC, such as a random one. [`format_vmac_text`] writes
-/// the hex form, which this reads back.
-///
-/// Fails with [`Error::InvalidArgument`] for an instance past 4194303 and
-/// for any other text it can't read; the message says what to write.
-///
-/// ```
-/// use bacnet_transport::bip6::{format_vmac_text, parse_vmac_text, Bip6Vmac};
-///
-/// let vmac = parse_vmac_text("bip6:1234")?;
-/// assert_eq!(vmac, Bip6Vmac::new([0x00, 0x04, 0xD2]));
-/// assert_eq!(parse_vmac_text("bip6:0x0004d2")?, vmac);
-/// assert_eq!(format_vmac_text(vmac), "bip6:0x0004D2");
-/// assert!(parse_vmac_text("bip6:4194304").is_err());
-/// assert!(parse_vmac_text("00:04:d2").is_err());
-/// # Ok::<(), bacnet_types::error::Error>(())
-/// ```
-pub fn parse_vmac_text(text: &str) -> Result<Bip6Vmac, Error> {
-    let malformed = || {
-        Error::InvalidArgument(Refusal::text(format!(
-            "'{text}' is not a B/IPv6 VMAC: write bip6:<device instance 0..=4194303> \
-             or bip6:0x<6 hex digits>"
-        )))
-    };
-    let body = text.strip_prefix(VMAC_TEXT_PREFIX).ok_or_else(malformed)?;
-    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(malformed());
-        }
-        let value = u32::from_str_radix(hex, 16).map_err(|_| malformed())?;
-        let [_, high, middle, low] = value.to_be_bytes();
-        return Ok(Bip6Vmac::new([high, middle, low]));
-    }
-    if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(malformed());
-    }
-    // More digits than a u32 holds are out of range like any instance past
-    // 4194303.
-    let instance = body.parse::<u32>().unwrap_or(u32::MAX);
-    vmac_from_device_instance(instance).map_err(|_| {
-        Error::InvalidArgument(Refusal::text(format!(
-            "B/IPv6 device instance must be in 0..=4194303, not {body}"
-        )))
-    })
-}
-
-/// A B/IPv6 VMAC as text, `bip6:0x0004D2`, which [`parse_vmac_text`] reads
-/// back.
-pub fn format_vmac_text(vmac: Bip6Vmac) -> String {
-    format!("{VMAC_TEXT_PREFIX}{}", VmacHex(vmac.octets()))
-}
-
-/// Generate a Random Device Instance VMAC for collision resolution (Clause H.7.2).
-pub fn generate_random_vmac() -> Result<Bip6Vmac, Error> {
-    let mut vmac = [0u8; 3];
-    getrandom::fill(&mut vmac)
-        .map_err(|e| crate::io_context::entropy(e, "failed to generate Random Instance VMAC"))?;
-    vmac[0] = (vmac[0] & 0x3F) | 0x40;
-    Ok(Bip6Vmac::new(vmac))
-}
+pub const REVALIDATE_AFTER: Duration = Duration::from_secs(300);
 
 /// How the table heard of a peer's address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Heard {
+pub enum Heard {
     /// From a datagram the peer sent this node from that address, by
     /// unicast.
     Direct,
@@ -144,9 +83,9 @@ pub(super) enum Heard {
     Carried,
 }
 
-/// What [`VmacTable::learn`] did with a peer's address.
+/// What [`Neighbours::learn`](super::Neighbours::learn) did with a peer's address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Learn {
+pub enum Learn {
     /// The table maps the VMAC to the address: a new peer, or one heard
     /// again where it was.
     Bound,
@@ -171,7 +110,8 @@ pub(super) enum Learn {
 
 impl Learn {
     /// Whether the table now maps the VMAC to the address.
-    pub(super) fn is_bound(self) -> bool {
+    #[must_use]
+    pub fn is_bound(self) -> bool {
         matches!(self, Self::Bound | Self::Moved)
     }
 }
@@ -184,8 +124,8 @@ impl Learn {
 type Rank = (bool, u64);
 
 /// Whose share of the table a peer's address counts against (#2971).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Source {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Source {
     /// A whole address on this node's link: link-local, or inside one of
     /// the interface's prefixes. Its ports share [`MAX_PER_ADDRESS`].
     Address(Ipv6Addr),
@@ -238,11 +178,11 @@ impl Entry {
 
 /// Peers the table dropped to make room, for the caller to count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Evictions {
+pub(crate) struct Evictions {
     /// For [`MAX_VMAC_TABLE_ENTRIES`].
-    pub(super) full: u64,
+    pub(crate) full: u64,
     /// For [`MAX_PER_ADDRESS`] or [`MAX_PER_PREFIX`].
-    pub(super) per_source: u64,
+    pub(crate) per_source: u64,
 }
 
 /// The peers' VMACs and addresses, and the VMACs recently found
@@ -254,32 +194,32 @@ pub(super) struct Evictions {
 /// datagram to this node moves a binding its holder ever spoke for, and a
 /// forwarded message never moves one.
 #[derive(Debug, Default)]
-pub(super) struct VmacTable {
+pub(crate) struct VmacTable {
     /// This node's own VMAC, which is never learned.
     own: Option<Bip6Vmac>,
     /// The prefixes on this node's link, which decide how a peer's address
     /// is counted ([`Source`]). Empty until a start sets it: then only
     /// link-local addresses count singly.
     on_link: OnLink,
-    entries: HashMap<Bip6Vmac, Entry>,
+    entries: BTreeMap<Bip6Vmac, Entry>,
     /// Which VMAC owns each exact address: one at a time.
-    owners: HashMap<SocketAddrV6, Bip6Vmac>,
+    owners: BTreeMap<SocketAddrV6, Bip6Vmac>,
     /// The peers of each [`Source`] in eviction order, at most its cap.
-    by_source: HashMap<Source, BTreeMap<Rank, Bip6Vmac>>,
+    by_source: BTreeMap<Source, BTreeMap<Rank, Bip6Vmac>>,
     /// Every peer by [`Rank`], so the next to evict is the first: no scan of
     /// the table under the lock every send takes (#2971).
     order: BTreeMap<Rank, Bip6Vmac>,
     /// The last stamp a [`Rank`] took.
     stamp: u64,
     /// VMACs whose resolution failed, and when they were marked.
-    unreachable: HashMap<Bip6Vmac, Instant>,
+    unreachable: BTreeMap<Bip6Vmac, Instant>,
     /// Peers dropped to make room since the caller last took the count.
-    pub(super) evictions: Evictions,
+    pub(crate) evictions: Evictions,
 }
 
 impl VmacTable {
     /// Set this node's own VMAC, which the table then refuses to learn.
-    pub(super) fn set_own(&mut self, own: Option<Bip6Vmac>) {
+    pub(crate) fn set_own(&mut self, own: Option<Bip6Vmac>) {
         self.own = own;
         if let Some(own) = own {
             self.forget(own);
@@ -289,7 +229,7 @@ impl VmacTable {
     /// Set the prefixes on this node's link, as a start does. The table
     /// forgets its peers: their shares were counted by the old prefixes,
     /// and a stopped transport holds none anyway.
-    pub(super) fn set_on_link(&mut self, on_link: OnLink) {
+    pub(crate) fn set_on_link(&mut self, on_link: OnLink) {
         self.on_link = on_link;
         self.entries.clear();
         self.owners.clear();
@@ -298,7 +238,7 @@ impl VmacTable {
     }
 
     /// Forget every peer, and every VMAC held as unreachable.
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.owners.clear();
         self.by_source.clear();
@@ -307,7 +247,7 @@ impl VmacTable {
     }
 
     /// Whose share `ip` counts against.
-    pub(super) fn source(&self, ip: Ipv6Addr) -> Source {
+    pub(crate) fn source(&self, ip: Ipv6Addr) -> Source {
         if self.on_link.contains(ip) {
             Source::Address(ip)
         } else {
@@ -345,7 +285,7 @@ impl VmacTable {
     ///
     /// A new peer needs room ([`Self::make_room`]), and is refused without
     /// it ([`Learn::SourceFull`], [`Learn::Full`]).
-    pub(super) fn learn(
+    pub(crate) fn learn(
         &mut self,
         vmac: Bip6Vmac,
         addr: SocketAddrV6,
@@ -407,7 +347,7 @@ impl VmacTable {
     /// check of the new binding, so the next claim waits out
     /// [`CHALLENGE_HOLDOFF`]. Says what became of it: the VMAC is bound
     /// there, or the new address has no room and the VMAC is forgotten.
-    pub(super) fn rebind(&mut self, vmac: Bip6Vmac, addr: SocketAddrV6, now: Instant) -> Learn {
+    pub(crate) fn rebind(&mut self, vmac: Bip6Vmac, addr: SocketAddrV6, now: Instant) -> Learn {
         self.forget(vmac);
         let learned = self.learn(vmac, addr, Heard::Direct, now);
         if learned.is_bound()
@@ -524,7 +464,7 @@ impl VmacTable {
     }
 
     /// Drop `vmac`'s entry, if there is one.
-    pub(super) fn forget(&mut self, vmac: Bip6Vmac) {
+    pub(crate) fn forget(&mut self, vmac: Bip6Vmac) {
         let Some(entry) = self.entries.remove(&vmac) else {
             return;
         };
@@ -542,14 +482,14 @@ impl VmacTable {
     }
 
     /// Where `vmac` is, if the table knows.
-    pub(super) fn lookup(&self, vmac: Bip6Vmac) -> Option<SocketAddrV6> {
+    pub(crate) fn lookup(&self, vmac: Bip6Vmac) -> Option<SocketAddrV6> {
         self.entries.get(&vmac).map(|entry| entry.addr)
     }
 
     /// The one VMAC the table maps to `peer`'s IP address and port, if
     /// exactly one: a scope ID in `peer` must match too. Two VMACs at the
     /// same link-local address on different interfaces answer none.
-    pub(super) fn by_address(&self, peer: SocketAddrV6) -> Option<Bip6Vmac> {
+    pub(crate) fn by_address(&self, peer: SocketAddrV6) -> Option<Bip6Vmac> {
         let peers = self.by_source.get(&self.source(*peer.ip()))?;
         let mut matches = peers.values().filter(|vmac| {
             self.entries.get(vmac).is_some_and(|entry| {
@@ -567,7 +507,7 @@ impl VmacTable {
     /// check started within that time, or a claim to its VMAC from another
     /// address was refused and no check started within
     /// [`CHALLENGE_HOLDOFF`]. Saying yes records the check.
-    pub(super) fn revalidation_due(&mut self, vmac: Bip6Vmac, now: Instant) -> bool {
+    pub(crate) fn revalidation_due(&mut self, vmac: Bip6Vmac, now: Instant) -> bool {
         let Some(entry) = self.entries.get_mut(&vmac) else {
             return false;
         };
@@ -590,7 +530,7 @@ impl VmacTable {
     /// Whether a challenge of `vmac`'s address on file may start at `now`:
     /// none, and no other check of it, started within
     /// [`CHALLENGE_HOLDOFF`]. Saying yes records the challenge.
-    pub(super) fn challenge_due(&mut self, vmac: Bip6Vmac, now: Instant) -> bool {
+    pub(crate) fn challenge_due(&mut self, vmac: Bip6Vmac, now: Instant) -> bool {
         let Some(entry) = self.entries.get_mut(&vmac) else {
             return false;
         };
@@ -605,7 +545,7 @@ impl VmacTable {
     }
 
     /// Whether `vmac` failed to resolve within [`UNREACHABLE_FOR`] of `now`.
-    pub(super) fn is_unreachable(&mut self, vmac: Bip6Vmac, now: Instant) -> bool {
+    pub(crate) fn is_unreachable(&mut self, vmac: Bip6Vmac, now: Instant) -> bool {
         match self.unreachable.get(&vmac) {
             Some(at) if now.saturating_duration_since(*at) < UNREACHABLE_FOR => true,
             Some(_) => {
@@ -618,7 +558,7 @@ impl VmacTable {
 
     /// Hold `vmac` as unreachable from `now`, evicting the oldest such VMAC
     /// when [`MAX_UNREACHABLE`] are held already.
-    pub(super) fn mark_unreachable(&mut self, vmac: Bip6Vmac, now: Instant) {
+    pub(crate) fn mark_unreachable(&mut self, vmac: Bip6Vmac, now: Instant) {
         if !self.unreachable.contains_key(&vmac) && self.unreachable.len() >= MAX_UNREACHABLE {
             let oldest = self
                 .unreachable
@@ -634,8 +574,8 @@ impl VmacTable {
 
     /// Move every time the table keeps `by` into the past, as if that long
     /// had gone by, so a test on real sockets needn't wait it out.
-    #[cfg(test)]
-    pub(super) fn backdate(&mut self, by: Duration) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn backdate(&mut self, by: Duration) {
         let back = |at: &mut Instant| *at = at.checked_sub(by).unwrap_or(*at);
         for entry in self.entries.values_mut() {
             back(&mut entry.heard);
@@ -646,21 +586,20 @@ impl VmacTable {
     }
 
     /// How many peers the table maps.
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// How many VMACs the table holds as unreachable.
     #[cfg(test)]
-    pub(super) fn unreachable_len(&self) -> usize {
+    pub(crate) fn unreachable_len(&self) -> usize {
         self.unreachable.len()
     }
 
     /// Whether every index agrees with the entries: one owner, one place in
     /// its source's order and one place in the table's per peer.
     #[cfg(test)]
-    pub(super) fn is_consistent(&self) -> bool {
+    pub(crate) fn is_consistent(&self) -> bool {
         let listed: usize = self.by_source.values().map(BTreeMap::len).sum();
         self.owners.len() == self.entries.len()
             && self.order.len() == self.entries.len()

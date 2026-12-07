@@ -66,7 +66,8 @@ windows-sys = { version = "0.61", features = [
 
 [features]
 default = []
-ipv6 = []
+# The B/IPv6 neighbour state is bacnet-bip-core's `bip6` module.
+ipv6 = ["bacnet-bip-core/alloc"]
 sc-tls = [
     "dep:tokio-tungstenite",
     "dep:tokio-rustls",
@@ -90,6 +91,8 @@ test-support = []
 proptest.workspace = true
 # The codec's wire fixtures, for the node and hub receive-path tests.
 bacnet-sc-codec = { workspace = true, features = ["test-support"] }
+# `bip6::Neighbours::backdate`, for the B/IPv6 tests on real sockets.
+bacnet-bip-core = { workspace = true, features = ["test-support"] }
 # The tests' certificates (#2917); rcgen itself only for the certificate
 # inspection tests' hand-made extensions and the hub's doc examples.
 bacnet-test-pki.workspace = true
