@@ -436,6 +436,19 @@ fn written_by(entry: &Entry) -> String {
 /// and cleaned and cut short here, #2985), and where it stands.
 fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
     let undo = entry.undo().map_or("?".into(), |u| value_text(&u.text));
+    Line::from(vec![
+        Span::raw(entry.label()),
+        Span::raw(format!(
+            ": {} (undo: {undo})",
+            value_text(&entry.written.text)
+        )),
+        Span::styled(marks(app, entry), theme.warn()),
+    ])
+}
+
+/// Where an entry stands, after its label: unanswered, from an earlier
+/// run, and whose it is.
+fn marks(app: &App, entry: &Entry) -> String {
     let state = match entry.state {
         State::Applied => "",
         State::Sending => " [sending]",
@@ -450,20 +463,63 @@ fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
     // principal: the TUI reverts it in an armed session, and only that
     // writer's change (#2988).
     let by = written_by(entry);
-    Line::from(vec![
-        Span::raw(entry.label()),
-        Span::raw(format!(
-            ": {} (undo: {undo})",
-            value_text(&entry.written.text)
-        )),
-        Span::styled(format!("{state}{origin}{by}"), theme.warn()),
-    ])
+    format!("{state}{origin}{by}")
+}
+
+/// How many changes the ledger's light `y` lists before it counts the
+/// rest (#3021), so a long ledger never pushes its keys out of the dialog.
+const LIGHT_LISTED: usize = 5;
+
+/// What the ledger's light `y` sends, with no armed session (#3021): the
+/// changes newest first, as they are reverted, each with its target, the
+/// value it wrote (which its target must still hold) and the value its
+/// revert sends; the first [`LIGHT_LISTED`], then a count of the rest.
+/// The values are the formatter's text from their bytes, cleaned and cut
+/// as every dialog's are, so a value a hand-edited file holds shows as
+/// what goes out.
+fn light_revert(app: &App, theme: &Theme) -> Vec<Line<'static>> {
+    let entries = &app.safety.ledger;
+    let mut newest: Vec<&Entry> = entries.iter().collect();
+    newest.sort_by_key(|e| std::cmp::Reverse(e.seq));
+    let mut lines = vec![Line::raw(format!(
+        "Revert {} change(s), newest first, each read first. Each sends:",
+        entries.len()
+    ))];
+    for entry in newest.iter().take(LIGHT_LISTED) {
+        let undo = entry.undo();
+        let sends = undo.as_ref().map_or_else(
+            || "nothing (its old value is unknown)".into(),
+            |u| value_text(&u.text),
+        );
+        let wrote = value_text(&entry.written.text);
+        lines.push(Line::from(vec![
+            Span::styled(entry.label(), theme.accent()),
+            Span::styled(marks(app, entry), theme.warn()),
+        ]));
+        lines.push(Line::raw(format!("  wrote {wrote}; sends {sends}")));
+        lines.extend(undo.and_then(|undo| unshown(&entry.written, &undo, theme)));
+    }
+    let more = entries.len().saturating_sub(LIGHT_LISTED);
+    if more > 0 {
+        lines.push(Line::styled(
+            format!("...and {more} older change(s); Esc, then u, lists them all."),
+            theme.dim(),
+        ));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled("y reverts them all | Esc no", theme.warn()));
+    lines
 }
 
 fn ledger(app: &App, notice: Option<&str>, confirm: bool, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(notice) = notice {
         lines.extend(text_lines(notice, theme.warn()));
+    }
+    // R asked: what the light `y` sends, bounded, in place of the list.
+    if confirm {
+        lines.extend(light_revert(app, theme));
+        return lines;
     }
     if let Some(refused) = &app.safety.refused {
         // The reason first, then the file on its own line, wrapped: a
@@ -485,20 +541,10 @@ fn ledger(app: &App, notice: Option<&str>, confirm: bool, theme: &Theme) -> Vec<
         lines.push(entry_line(app, entry, theme));
     }
     lines.push(Line::raw(""));
-    if confirm {
-        lines.push(Line::styled(
-            format!(
-                "Revert {} change(s), newest first? y yes | Esc no",
-                app.safety.ledger.len()
-            ),
-            theme.warn(),
-        ));
-    } else {
-        lines.push(Line::styled(
-            "R revert all (relinquish our slots, restore old values) | Esc close",
-            theme.dim(),
-        ));
-    }
+    lines.push(Line::styled(
+        "R revert all (relinquish our slots, restore old values) | Esc close",
+        theme.dim(),
+    ));
     lines
 }
 

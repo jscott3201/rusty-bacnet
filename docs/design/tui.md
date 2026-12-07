@@ -441,7 +441,10 @@ first, relinquishes our slots (or gives back another commander's value we
 overwrote) and rewrites old property values; it needs a connection. Each
 entry's revert is the write that puts its old value back, at that write's
 tier (`plan::undo_gate`, #2968; `tui::safety::revert`): when every entry is
-the TUI's own and T1, the ledger's `y` reverts them, armed or not; otherwise
+the TUI's own and T1, the ledger's `y` reverts them, armed or not, under a
+dialog listing the five newest (target, value written, value the revert
+sends; values through the shared formatter and `sanitize`) and a count of
+the rest (#3021); otherwise
 revert-all needs an armed session and opens the confirmation dialog once per
 device and address, at the tier of that group's strongest entry (Enter, `y`,
 or the device instance typed; a priority 6 entry is T3 whatever the

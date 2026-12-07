@@ -1522,7 +1522,9 @@ read before each revert catches it, and only while the target still
 holds its value. A revert is a write, at the tier of the write that puts the
 old value back (a priority 6 entry reverts at T3, whatever the profile
 says): when every entry is your own and T1, `R` then `y` reverts
-them, armed or not; otherwise the session must be armed, and each device's
+them, armed or not, and the dialog lists the five newest first (each
+target, the value written and the value its revert sends) and counts the
+rest (#3021); otherwise the session must be armed, and each device's
 entries are confirmed together at the tier of the strongest (Enter, `y`, or
 the device instance typed) before anything is sent; one device found at two
 addresses is confirmed once for each. Reverting needs a connection. The

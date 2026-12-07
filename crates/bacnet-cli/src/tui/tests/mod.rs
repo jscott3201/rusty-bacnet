@@ -156,6 +156,7 @@ mod writes_by_name;
 mod writes_indexed;
 mod writes_ledger;
 mod writes_ledger_refused;
+mod writes_light;
 mod writes_outcomes;
 mod writes_revert;
 mod writes_tiers;
