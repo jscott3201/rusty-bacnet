@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use bacnet_tool::safety::ledger::FILE;
+use bacnet_tool::safety::ledger::{FILE, VERSION};
 use bacnet_types::primitives::PropertyValue;
 use serde_json::{Value, json};
 
@@ -86,7 +86,7 @@ async fn a_ledger_spoiled_before_the_retry_refuses_it() {
     ours(&lab, dir.path(), &[(12, 42.5)]).await;
     let first = call(&mut lab, "bacnet_write", one(json!(2), 16), json!({})).await;
     assert_eq!(first["resultType"], json!("input_required"), "{first}");
-    let bytes = spoil(dir.path(), |f| f["version"] = json!(2));
+    let bytes = spoil(dir.path(), |f| f["version"] = json!(VERSION + 1));
     let before = lab.sends().len();
     let reply = call(
         &mut lab,
@@ -95,7 +95,7 @@ async fn a_ledger_spoiled_before_the_retry_refuses_it() {
         answered(&first["requestState"], "accept", true),
     )
     .await;
-    refused(dir.path(), &reply, "format 2");
+    refused(dir.path(), &reply, &format!("format {}", VERSION + 1));
     assert_eq!(lab.sends().len(), before, "nothing sent");
     assert_eq!(slot(&lab, 16).await, PropertyValue::Null);
     assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), bytes);

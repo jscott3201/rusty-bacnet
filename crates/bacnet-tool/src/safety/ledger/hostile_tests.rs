@@ -297,15 +297,17 @@ fn loads(file: &Value) -> bool {
 fn a_fold_of_a_long_array_is_shown_cut() {
     let dir = tempfile::tempdir().unwrap();
     let mut ledger = Ledger::open(dir.path()).unwrap();
-    let place = Place::default();
+    let (place, agent) = (Place::default(), Origin::mcp("agent"));
     let first = state_text(Some(2), &["A"], Some(&["S2"]));
-    let id = ledger.begin(&first, "r", "t", place);
+    let id = ledger.begin(&first, "r", "t", place, &agent);
     ledger.finish(id, Some(true), &[]);
     let long: Vec<String> = (0..300).map(|n| format!("state {n:03}")).collect();
     let long: Vec<&str> = long.iter().map(String::as_str).collect();
-    let id = ledger.begin(&state_text(None, &long, Some(&long)), "r", "t", place);
+    let whole = state_text(None, &long, Some(&long));
+    let id = ledger.begin(&whole, "r", "t", place, &agent);
     ledger.finish(id, Some(true), &[]);
-    ledger.covered(&state_text(Some(2), &["B"], Some(&[long[1]])), place);
+    let element = state_text(Some(2), &["B"], Some(&[long[1]]));
+    ledger.covered(&element, place, &agent);
     let [entry] = ledger.entries() else {
         panic!("{:?}", ledger.entries());
     };

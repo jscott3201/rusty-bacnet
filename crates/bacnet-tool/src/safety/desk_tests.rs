@@ -140,6 +140,7 @@ async fn an_interrupted_write_settles_as_unknown() {
             run_id(),
             "t",
             Place::default(),
+            &Origin::tui(),
         );
         ledger.save().unwrap();
     }
@@ -172,6 +173,7 @@ fn an_unknown_front_end_still_loads() {
             "r",
             "t",
             Place::default(),
+            &Origin::tui(),
         );
         ledger.save().unwrap();
     }

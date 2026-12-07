@@ -113,13 +113,15 @@ fn pics_non_bip_application_profiles_exclude_ipv4_rows() {
         (P::CHANGES_PENDING, false, false),
         (P::PROPERTY_LIST, false, false),
     ];
-    for kind in [
-        bacnet_types::enums::NetworkType::ETHERNET,
-        bacnet_types::enums::NetworkType::VIRTUAL,
+    let non_bip = |kind| {
+        NetworkPortObject::new_non_bip(0, "non-B/IP", kind, 0, Default::default(), 1476).unwrap()
+    };
+    // A BACnet/SC port serves the same rows until it has its own (#2852).
+    for object in [
+        non_bip(bacnet_types::enums::NetworkType::ETHERNET),
+        non_bip(bacnet_types::enums::NetworkType::VIRTUAL),
+        NetworkPortObject::new_sc(0, "SC", 0, [2; 6], 1476).unwrap(),
     ] {
-        let object =
-            NetworkPortObject::new_non_bip(0, "non-B/IP", kind, 0, Default::default(), 1476)
-                .unwrap();
         let mut db = ObjectDatabase::new();
         db.add(Box::new(object)).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())

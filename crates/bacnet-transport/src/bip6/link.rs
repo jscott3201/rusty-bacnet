@@ -3,6 +3,8 @@
 use std::io;
 use std::net::Ipv6Addr;
 
+pub(super) use bacnet_bip_core::bip6::OnLink;
+
 with_getifaddrs! {
     mod getifaddrs;
 }
@@ -13,33 +15,6 @@ mod windows;
 pub(super) struct SelectedLink {
     pub address: Ipv6Addr,
     pub index: u32,
-}
-
-/// The prefixes that are on the selected link: those of every address the
-/// OS reports for its interface. A source inside one, or a link-local one,
-/// reached this node without crossing a router (#2971).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct OnLink(Vec<(Ipv6Addr, u8)>);
-
-impl OnLink {
-    /// The on-link prefixes `prefixes`, each an address and how many of its
-    /// leading bits count.
-    #[cfg(test)]
-    pub(in crate::bip6) fn new(prefixes: impl IntoIterator<Item = (Ipv6Addr, u8)>) -> Self {
-        Self(prefixes.into_iter().collect())
-    }
-
-    /// Whether `source` is on the link: link-local, or inside one of the
-    /// interface's prefixes.
-    pub(super) fn contains(&self, source: Ipv6Addr) -> bool {
-        let inside = |(address, length): &(Ipv6Addr, u8)| {
-            let mask = u128::MAX
-                .checked_shl(128 - u32::from(*length).min(128))
-                .unwrap_or(0);
-            (source.to_bits() ^ address.to_bits()) & mask == 0
-        };
-        source.is_unicast_link_local() || self.0.iter().any(inside)
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,7 +41,7 @@ impl SelectedLink {
 
 /// The prefixes of every address on `link`'s interface that is up.
 fn on_link(link: SelectedLink, candidates: &[Candidate]) -> OnLink {
-    OnLink(
+    OnLink::new(
         candidates
             .iter()
             .filter(|candidate| candidate.up && candidate.link.index == link.index)
@@ -83,8 +58,7 @@ fn on_link(link: SelectedLink, candidates: &[Candidate]) -> OnLink {
                     length => length,
                 };
                 Some((candidate.link.address, length))
-            })
-            .collect(),
+            }),
     )
 }
 

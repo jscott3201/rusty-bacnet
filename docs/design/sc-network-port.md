@@ -219,9 +219,10 @@ identity checks and #2975 cannot tell the two apart
 
 Decided (§10.1): below 24 the SC port reads one fixed proprietary value
 of ours, **64**, named as a constant beside the SC port; from 24 it reads
-SECURE_CONNECT. `new_non_bip` stops taking VIRTUAL for SC ports;
-VIRTUAL then means loopback only. This lands first, with the identity
-helper (§9, PR 0).
+SECURE_CONNECT. SC ports are built with `new_sc`, no longer with
+`new_non_bip` and VIRTUAL; VIRTUAL, the type of a virtual network
+(Clause H.2), is then left to the stack's loopback ports. This lands
+first, with the identity helper (§9, PR 0).
 
 ### 4.2 Rows by claim, and `tell_claim`
 
@@ -962,19 +963,36 @@ requests trusts the hub with that identity.
 
 ### 7.1 One helper
 
-Both identity checks (`transport/link/sc.rs:84-107`,
-`endpoint/sc.rs:427-453`) call one helper in `bacnet-objects`, beside
-`NetworkPortEntry`, that says which declared ports belong to an SC link.
-An entry built as an SC port (the SC profile of §4.2) always does, at
-every claim. A hand-built entry does when its raw type is SECURE_CONNECT
-or 64 and its MAC has six octets. VIRTUAL leaves the set with the type
-change of §4.1 and means loopback only. A hand-built VIRTUAL entry with a
-six-octet MAC on a device with an SC link is refused at start, naming
-the entry: it is almost certainly an SC port declared the old way, and
-the identity check would otherwise skip it without a word. The tests the
-#2852 comment lists come with it: a SECURE_CONNECT port with another
-VMAC (refused), one with the same VMAC (accepted), and a VIRTUAL port
-with a loopback MAC (not compared).
+One helper in `bacnet-objects`, beside `NetworkPortEntry`, says which
+declared ports belong to an SC link (`sc_link_ports`), and a second holds
+them to the link's VMAC (`check_sc_link_ports`). An entry built as an SC
+port (the SC profile of §4.2) always belongs, at every claim. A
+hand-built entry does when its raw type is SECURE_CONNECT or 64 and its
+MAC has six octets. VIRTUAL, the type of a virtual network (Clause H.2),
+which this stack gives its loopback ports, leaves the set with the type
+change of §4.1. A hand-built VIRTUAL entry with a six-octet MAC on a
+device with an SC link is refused at start, naming the entry: it is
+almost certainly an SC port declared the old way, and the identity check
+would otherwise skip it without a word. The tests the #2852 comment
+lists come with it: a SECURE_CONNECT port with another VMAC (refused),
+one with the same VMAC (accepted), and a VIRTUAL port with a loopback
+MAC (not compared).
+
+As built (PR 0): the transport cannot depend on `bacnet-objects`, so the
+link spec (`transport/link/sc.rs`, `check_node`) does not call the helper.
+The endpoint and the server run it: the SC endpoint builder and the SC
+server builder before they dial, an endpoint session's start against the
+VMAC it was configured with, before its link starts, and a server's own
+start against its transport's VMAC, before the transport starts. A
+server seated on a running link (an endpoint session's, or a seat built
+by hand) compares no VMAC, since the link may have drawn another after a
+duplicate refusal, and only refuses the six-octet VIRTUAL entry. The SC endpoint
+builder hands the link the MACs of the ports the helper chose
+(`LinkNode::with_sc_port_macs`), and the link compares each with its own
+VMAC. Beside a router's SC port the device's own link is not SC and the
+router port's VMAC is not known at start, so only the VIRTUAL refusal is
+made there. Ports of a database the application supplies are not checked
+until PR 1 registers SC ports from the database.
 
 ### 7.2 Two candidate ports declared
 
@@ -1029,7 +1047,7 @@ same registration.
 | PR | Content | Size | Tests |
 |---|---|---|---|
 | **0. Type and identity** | The proprietary type 64 below 24 in place of VIRTUAL for SC ports (§4.1); the identity helper (§7.1) used by both checks; the start refusal of a six-octet VIRTUAL entry beside an SC link | S, about 300 lines with tests | The three helper cases of the #2852 comment; two candidates that disagree (refused); a loopback VIRTUAL port not compared; a six-octet VIRTUAL entry on an SC device refused at start; Network_Type 64 at 22 and 23 |
-| **1. Rows and claim gating** | The SC profile on `NetworkPortEntry`; the SC port object with the rows of §3.1 and the direct and accept-URI rows of §3.2; claim-aware type and rows (§4.2); the object's refusal of claim 24 (§4.3); presence conditions; `ScPortStatus` with the connector state fed from `ScLinkMonitor::connection_status()`; registration and publication for SC in the server and endpoint; the Files created at publication, at claim 24 only (an SC server at 23 or lower that already has a File at a default instance keeps starting), refusing every write; the `disconnect_wait` setting; Device_UUID tie (§7.3); Python and PICS of §8 | M-L, about 1,100 lines with tests | Required rows per claim (22, 23, 24) and kind; the claim round trip; claim 24 refused for a database holding an SC port, on an SC and on a B/IP device; no Files below 24, and a File already at a default instance does not stop a start at 23; the Files hold the link's public PEM and refuse writes; the connector state follows a live link |
+| **1. Rows and claim gating** | The SC profile on `NetworkPortEntry`; the SC port object with the rows of §3.1 and the direct and accept-URI rows of §3.2; claim-aware type and rows (§4.2); the object's refusal of claim 24 (§4.3); presence conditions; `ScPortStatus` with the connector state fed from `ScLinkMonitor::connection_status()`; registration and publication for SC in the server and endpoint; the Files created at publication, at claim 24 only (an SC server at 23 or lower that already has a File at a default instance keeps starting), refusing every write; the `disconnect_wait` setting; Device_UUID tie (§7.3); Python and PICS of §8; the port's MAC_Address once the link has drawn a new VMAC (a hub that refuses a duplicate makes the node pick a random one, so the declared VMAC goes stale; PR 0 checks the identity against the configured VMAC only, before the link starts) | M-L, about 1,100 lines with tests | Required rows per claim (22, 23, 24) and kind; the claim round trip; claim 24 refused for a database holding an SC port, on an SC and on a B/IP device; no Files below 24, and a File already at a default instance does not stop a start at 23; the Files hold the link's public PEM and refuse writes; the connector state follows a live link |
 | **2. Status feed** | The constructed types and BACnetHealth with their codecs; the recorder (§5.2); timestamps (§5.4); hub and direct records with bounded URIs (§5.7); the failed-request rings in the hub and the listener (§5.3); the lent hub; bacnet-ops decoders | L, about 1,500 lines; can split into 2a (types, recorder, hub and direct records) and 2b (lent hub, failed requests) | Codec round trips against hand-built octets; records across connect, failover, restore and give-up; failed-request overwrite rule; bounds under a flood; an over-long ACK URI shown empty; never-started values; timestamps unspecified without a clock |
 | **3. Writable settings** | `authorize_sc_port_change` with its context and kinds (§6.3); the change token and the refusals at the target (§6.4); pending values and the activation order (§6.5); certificate storage (§6.6); File writes, slots and rollover, lent-hub refusal (§6.7); the signing request (§6.8); Command with VALIDATE_CHANGES and Command_Validation_Result (§6.9); audit and logs (§6.10); a re-openable listener and discovery; the SC port API; client commands; the claim-24 conditions of §4.3 in place of the refusal | XL, about 2,500 lines; splits into 3a (policy, token, enable rows, Command, and the `Activate` decision with the generation rule of §6.5, since 3a's pending enable rows and the application's staged changes must not activate on a peer's password alone), 3b (storage, certificate files, validation, the rest of activation) and 3c (signing request, conditions for claim 24, client commands) | Deny by default for every kind, with no policy and with a permissive one; object-made writes refused (Command, Channel, Schedule, Timer); `file_configuration_mut`, `get_mut`, `add` over and `remove` of a certificate File refused; `activate_network_port_changes` leaves the SC port pending; the target re-check refuses a token for another target; a write granted between a password-only request's ahead pass and its guard is not activated (refused for want of a decision); a generation moved during the save refuses and rolls storage back; refused activation changes nothing on any port; a handler refusal after the save rolls storage back; a lost directory sync fails the save; a refused write and a failed activation leave the connection, the Files and the storage unchanged; each validation verdict; a certificate without the client authentication usage refused; the hub-chain refusal through the new configuration's verifier (name check and pins), and the unchecked case with no chain held; the rollover in both slot layouts; a session from before a trust change is not resumed, and a handshake that finishes after the sweep is closed; the reply arrives before the reconnect; a failed save refuses activation; a stored state that fails its checks refuses start (two certificates in one PEM, an unknown format version, an accept enable with no listener); a stored state that passes wins over the builder's; the start refusals' texts; the signing request's public key equals rustls's byte for byte and its signature verifies, for every key type; audit records; claim 24 on SC starts with storage |
 

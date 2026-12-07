@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bacnet_client::client::BACnetClient;
-use bacnet_endpoint::identity::DeviceIdentity;
+use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry};
 use bacnet_endpoint::sc::ScEndpointBuilder;
 use bacnet_endpoint::session::EndpointSession;
 use bacnet_test_pki::{Ca, Leaf, Spec};
@@ -20,7 +20,9 @@ use bacnet_transport::sc::{
 };
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
-use bacnet_types::enums::{ObjectType, PropertyIdentifier, Segmentation, ServiceSupported};
+use bacnet_types::enums::{
+    NetworkType, ObjectType, PropertyIdentifier, Segmentation, ServiceSupported,
+};
 use bacnet_types::primitives::ObjectIdentifier;
 use rustls::pki_types::CertificateDer;
 use tokio::sync::broadcast;
@@ -506,6 +508,46 @@ async fn sc_hub_settings_are_checked_before_any_dial() {
         .err()
         .expect("another identity is refused");
     assert!(error.to_string().contains("must equal builder"), "{error}");
+    // A port declared VIRTUAL with a VMAC-sized MAC, and a second SC port
+    // naming another node beside the link's own (#2852).
+    let declared = |port: NetworkPortEntry| identity(vmac).with_network_port(port).unwrap();
+    let old = NetworkPortEntry {
+        network_type: NetworkType::VIRTUAL.to_raw(),
+        ..NetworkPortEntry::sc(3, 77, vmac)
+    };
+    let error = builder()
+        .device(declared(old))
+        .connect_hub_session(hubs())
+        .await
+        .err()
+        .expect("a six-octet VIRTUAL port is refused");
+    assert!(
+        error.to_string().contains("Network Port 3 is VIRTUAL"),
+        "{error}"
+    );
+    let error = builder()
+        .device(declared(NetworkPortEntry::sc(3, 77, [0x09; 6])))
+        .connect_hub_session(hubs())
+        .await
+        .err()
+        .expect("a second SC port with another VMAC is refused");
+    assert!(
+        error
+            .to_string()
+            .contains("Network Port 3 is a BACnet/SC port whose VMAC is not the link's"),
+        "{error}"
+    );
+    // validate_only makes the same checks.
+    let error = builder()
+        .device(declared(NetworkPortEntry::sc(3, 77, [0x09; 6])))
+        .validate_only()
+        .expect_err("validate_only refuses a second SC port with another VMAC");
+    assert!(
+        error
+            .to_string()
+            .contains("Network Port 3 is a BACnet/SC port whose VMAC is not the link's"),
+        "{error}"
+    );
     // The session's own settings too, which only starting a session checked.
     let session_errors = [
         (builder().queue_capacity(0), "queue capacity"),

@@ -562,7 +562,29 @@ profile allows. `mcp_writes = "elicit"` lists `bacnet_write` and
 `bacnet_revert` (`readOnlyHint: false`, `destructiveHint: true`) and needs
 the profile's workspace, which holds the ledger and audit log the TUI uses.
 Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
-(entries marked `front_end: mcp` with the principal) and audit log.
+(entries marked `front_end: mcp` with the principal) and audit log. Each
+writer keeps its own ledger entries (#2988): a principal's writes to a
+target join that principal's entry, never the person's at the TUI or
+another principal's, until another writer changes that target or the
+principal writes it at another address of the device; a write after that
+is a new entry whose old value is what was there then. A slot
+whose newest entry is another writer's is another commander's, so
+relinquishing it is rated as such (T2 or above).
+
+The principal is the OS user that runs the server (`USER`, then
+`USERNAME`; an empty one counts as unset, then `local-user`; one over 256
+bytes or with a control character, which the ledger can't name, stops the
+server and the TUI's listener from starting, saying why), so every
+agent one OS user runs is one writer: several stdio servers, and every
+session attached to the TUI's listener, share one principal. One such agent
+can revert another's change with no "changed by someone else" check, as its
+own; run agents that must not undo each other's changes as different OS
+users. The TUI, in turn, rates its revert of an agent's slot entry as the
+undo of that write: relinquishing a slot at 9 to 16 is T1 there (in an
+armed session, confirmed for each device), though a write of the person's
+own relinquishing that slot is T2. The revert sends only once the slot
+still holds what the agent's entry wrote and no later entry is over it,
+so it takes back that one change and nothing another commander did.
 
 - **`bacnet_write`**: `device`, `writes` (1 to 20: `object`, `property`
   with an optional `[index]` (`present-value` when left out), `value`,
@@ -686,7 +708,23 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   through the desk, which reads each slot or property first and leaves an
   entry whose target no longer holds the value written (nor the old one):
   putting the old value back would overwrite what it holds now (a fresh
-  write does it, at its own tier). A plan grant's budget is spent before
+  write does it, at its own tier). Before that read, an entry another
+  writer has written over since (the person at the TUI or another
+  principal, with a later entry of theirs for the same slot or an
+  overlapping part of the same array, #2988) is left with nothing sent,
+  its outcome naming that writer and their entry: putting the old value
+  back would undo their change too. So is an older entry of the agent's
+  own while its newer entry for the same target (one made after another
+  writer's change, or at another address) is still in effect, its outcome
+  naming that entry, its target and its address ("a later change for the
+  same device instance, object and property is still in effect"): latest
+  write first, each change unwinds in turn. An entry that can't be
+  reverted (its old value unknown, or its target changed since) holds back
+  every older entry for its target; deleting it from `ledger.json`, while
+  no server or TUI has the workspace open, lets them go, and that change
+  is then forgotten, to be put back by hand if it needs it. A server or
+  TUI still running saves its own copy over the file, so the deletion may
+  be lost; that is safe, since each revert reads its target first. A plan grant's budget is spent before
   that read, so an entry left this way still counts against it. The
   result names each entry's outcome, how many were `reverted` and how
   many are `left`. An entry not approved is listed under `skipped` with a
@@ -710,8 +748,15 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
 - **A ledger file that can't be used** (#2985). The ledger is read as
   untrusted input: a file this release couldn't have written (not a
   regular file, over 32 MiB, another format, over 10,000 entries, an id
-  used twice, or an entry whose target, priority or values no write
-  records) is refused whole and left as it is. Every write and revert is
+  used twice, an entry whose target, priority or values no write
+  records, an entry naming a writer no release writes (the TUI with a
+  principal, MCP without one, a principal or front end name that is
+  empty, over 256 bytes or holds a control character) is refused whole
+  and left as it is; an entry naming a front end this
+  release doesn't know loads, as no writer's. That includes a ledger
+  written by 0.16 or earlier while it holds entries, since one entry
+  there may hold two writers' changes: revert them with the release that
+  wrote it (an empty one loads, and is saved in this format). Every write and revert is
   then refused (`ledger-refused`, or `ledger-unreadable` when the file
   can't be read; the message names the file and why) with nothing read or
   sent, and `bacnet://ledger` lists no entries. When the reason names an
@@ -759,7 +804,10 @@ Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
   count to trust, and `bacnet://session` shows why. While a server runs,
   the count it has seen is a floor, so a count file put back from a
   backup can't hand writes out again. A plan that ends between a call's
-  check and its write is refused (`plan-spent`). `bacnet mcp
+  check and its task is refused there (`plan-spent`, audited, nothing
+  sent): a write answers it as an error result (`refused`), while a
+  revert answers a result body that lists each entry under `skipped` with
+  that reason, left in the ledger. `bacnet mcp
   serve` warns when writes are offered with `mcp_arm = "never"` and no
   plan, since every write is then refused (`not-armed`).
   Offering writes, letting the client arm, or adding or changing a plan
@@ -1308,7 +1356,7 @@ stderr; when the TUI ends the session it exits cleanly.
 - `crates/bacnet-cli`: the `[mcp]` table, authorization and its
   revocation, the write policy and plan grant from the table, and the stdio
   hygiene test against the real binary. The TUI lists an MCP entry from the
-  shared ledger marked `[mcp: user]` (`tui/tests/writes_app.rs`).
+  shared ledger marked `[mcp: "user"]` (`tui/tests/writes_app.rs`).
 - `crates/bacnet-mcp/src/tests/writes.rs` and `plan.rs` (#2068): the write
   tools absent with `never` and listed with `elicit`; a T1 write previewed,
   confirmed, sent, ledgered, audited and reverted; T2, T3 and priority 6

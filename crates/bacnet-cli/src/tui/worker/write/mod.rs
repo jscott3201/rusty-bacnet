@@ -81,8 +81,9 @@ async fn placed<T: TransportPort + 'static>(
     }
 }
 
+pub(crate) use bacnet_tool::safety::desk::STALE;
 #[cfg(test)]
-pub(crate) use bacnet_tool::safety::desk::{STALE, UNKNOWN_PRE_IMAGE};
+pub(crate) use bacnet_tool::safety::desk::UNKNOWN_PRE_IMAGE;
 
 /// What the write session needs from the session's settings.
 #[derive(Debug, Clone)]
@@ -478,8 +479,14 @@ impl<'a> Runner<'a> {
             SafetyCommand::Declined {
                 change: Change::Revert(revert),
             } => {
-                let ids: Vec<u64> = revert.group.entries.iter().map(|e| e.id).collect();
-                let fields = json!({ "revert": ids, "tier": revert.gate().name() });
+                // Every entry of the revert-all is declined: those of the
+                // devices confirmed before this one and after it too (#2988).
+                let after = revert.rest.iter().flat_map(|group| &group.entries);
+                let all = revert.confirmed.iter().chain(&revert.group.entries);
+                let ids: Vec<u64> = all.chain(after).map(|e| e.id).collect();
+                let device = revert.group.device;
+                let fields =
+                    json!({ "revert": ids, "device": device, "tier": revert.gate().name() });
                 self.desk
                     .record(&self.caller(sink), "declined", fields)
                     .await;
@@ -579,13 +586,29 @@ impl<'a> Runner<'a> {
                     sink,
                     missing: None,
                 };
-                // Only what was confirmed, as it was shown (#2968).
+                // Only what was confirmed, as it was shown (#2968). One the
+                // ledger has changed since is left, audited and reported as
+                // stale, as an agent's is (#2988).
+                let held = self.desk.entries();
+                let stale: Vec<&Entry> = entries.iter().filter(|e| !held.contains(e)).collect();
+                if !stale.is_empty() {
+                    let ids: Vec<u64> = stale.iter().map(|e| e.id).collect();
+                    let detail = "the entries confirmed have changed";
+                    let fields = json!({ "why": "stale", "detail": detail, "revert": ids });
+                    self.desk.record(&caller, "declined", fields).await;
+                }
+                let mut left: Vec<(String, Outcome)> = stale
+                    .iter()
+                    .map(|e| (e.label(), Outcome::NotSent(STALE.into())))
+                    .collect();
                 let confirmed = |e: &Entry| entries.contains(e);
-                self.desk.revert(client, rate, &caller, confirmed).await;
-                let left = self.desk.entries();
-                let failed = left.len();
-                tell(sink, SafetyEvent::Ledger(left)).await;
-                tell(sink, SafetyEvent::Reverted { req, failed }).await;
+                let done = self.desk.revert(client, rate, &caller, confirmed).await;
+                let unsent = done.into_iter().filter(|(_, o)| o.applied() != Some(true));
+                left.extend(unsent.map(|(entry, outcome)| (entry.label(), outcome)));
+                let ledger = self.desk.entries();
+                let failed = ledger.len();
+                tell(sink, SafetyEvent::Ledger(ledger)).await;
+                tell(sink, SafetyEvent::Reverted { req, failed, left }).await;
             }
             SafetyCommand::Keep => {
                 let labels: Vec<String> = self.desk.entries().iter().map(Entry::label).collect();

@@ -18,12 +18,14 @@
 //! its size before each save, and a write it couldn't record so is refused
 //! before it is sent. The file this release writes is one it loads.
 //!
-//! Two allowances keep an older release's file: an old value a device
-//! returned for a property with no slot that isn't a well-formed value
-//! (but is a run of tags) loads as unknown, so that entry can't be
-//! reverted but the rest can; and nothing the file says about a value is
-//! shown: each value's text is made again from its bytes, so what a
-//! person or agent approves is what would be sent.
+//! Two allowances, made for the files releases before #2985 wrote, still
+//! hold: an old value a device returned for a property with no slot that
+//! isn't a well-formed value (but is a run of tags) loads as unknown, so
+//! that entry can't be reverted but the rest can; and nothing the file says
+//! about a value is shown: each value's text is made again from its bytes,
+//! so what a person or agent approves is what would be sent. Those
+//! releases wrote format 1, which is read now only when it holds no entry
+//! ([`VERSION`]).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -43,14 +45,25 @@ use serde_json::error::Category;
 use super::super::{FrontEnd, Stored, text};
 use super::{COVERED, Entry, LedgerFile, Origin, State};
 
-/// The ledger's format: the only one this release reads, and the one it
-/// writes. Every release so far has written it.
+/// The ledger's format: the one this release reads and writes.
+///
+/// Format 2 (#2988) keeps each writer's entries apart, so an entry's old
+/// value is what its own writer replaced; one writer holds a second entry
+/// for a target only after another change to it. Format 1, which every
+/// release up to 0.16 wrote, merged one writer's write into another's entry
+/// and gave it to the later writer, so its entries can't be told apart from
+/// such merges: a format 1 file with entries is refused
+/// ([`Refusal::Version`]), and one with none, which holds nothing to read
+/// otherwise, loads as an empty ledger.
 ///
 /// A later release that writes a key this one doesn't know (in the file,
 /// an entry or a value) must raise it: this release refuses an unknown key
 /// as malformed (#2985), and only a file of another version is refused
 /// for its format, which is read before anything else.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+
+/// The format of ledgers up to 0.16, read only when it holds no entries.
+const MERGED: u32 = 1;
 
 /// The most entries a ledger keeps, each a change still in effect. A write
 /// that would record more is refused (revert some first), and a file with
@@ -164,7 +177,8 @@ pub enum Refusal {
         /// Its column, from 1.
         column: usize,
     },
-    /// A format other than [`VERSION`].
+    /// A format other than [`VERSION`]: a later release's, or format 1
+    /// with entries, which may each hold two writers' changes.
     Version(u32),
     /// More than [`MAX_ENTRIES`] entries.
     TooMany(usize),
@@ -193,6 +207,12 @@ impl fmt::Display for Refusal {
             Self::Malformed { what, line, column } => {
                 write!(f, "not a ledger: {what} at line {line}, column {column}")
             }
+            Self::Version(MERGED) => write!(
+                f,
+                "format {MERGED}, written by bacnet 0.16 or earlier, whose entries may each hold \
+                 two writers' changes; this release reads format {VERSION}: revert them with the \
+                 release that wrote the file"
+            ),
             Self::Version(version) => {
                 write!(f, "format {version}; this release reads format {VERSION}")
             }
@@ -244,6 +264,11 @@ pub enum Fault {
     /// write to a slot), or isn't a run of tags at all: the encoder's word
     /// on it, cut short.
     Before(String),
+    /// Its writer is one no release writes as (#2988): the TUI with a
+    /// principal, MCP without one, or a principal or front end name that
+    /// is empty, longer than 256 bytes or holds a control character. The
+    /// rule it breaks ([`Origin::broken_rule`]).
+    Writer(&'static str),
 }
 
 impl fmt::Display for Fault {
@@ -266,6 +291,7 @@ impl fmt::Display for Fault {
             Self::Resize => f.write_str("a resize (element 0) has no old value to put back"),
             Self::Written(error) => write!(f, "the value written doesn't decode: {error}"),
             Self::Before(error) => write!(f, "the old value doesn't decode: {error}"),
+            Self::Writer(rule) => write!(f, "its writer breaks the rule that {rule}"),
         }
     }
 }
@@ -365,16 +391,20 @@ pub(super) fn bounded(file: impl Read, size: u64) -> std::io::Result<Result<Vec<
 
 /// The entries of `text`, a ledger file's, or why it is refused. The
 /// format is read first, so a later release's file is refused for its
-/// format, whatever its entries look like. A slot-less entry's old value
-/// that isn't a well-formed value, but is a run of tags, loads as unknown
-/// ([`unknown_old_value`]); then each value's text is made from its bytes
-/// ([`shown`]).
+/// format, whatever its entries look like; a format 1 file is read only
+/// as far as whether it holds any entry ([`merged`]). A slot-less entry's
+/// old value that isn't a well-formed value, but is a run of tags, loads as
+/// unknown ([`unknown_old_value`]); then each value's text is made from its
+/// bytes ([`shown`]).
 pub(super) fn parse(text: &str) -> Result<Vec<Entry>, Refusal> {
     #[derive(Deserialize)]
     struct Format {
         version: u32,
     }
     let format: Format = serde_json::from_str(text).map_err(malformed)?;
+    if format.version == MERGED {
+        return merged(text);
+    }
     if format.version != VERSION {
         return Err(Refusal::Version(format.version));
     }
@@ -387,6 +417,25 @@ pub(super) fn parse(text: &str) -> Result<Vec<Entry>, Refusal> {
         shown(entry);
     }
     Ok(file.entries)
+}
+
+/// A format 1 file (#2988): no entries when it holds none, the file's two
+/// keys and nothing else, and refused for its format otherwise, its entries
+/// unread. Such an entry may hold one writer's old value under another
+/// writer's name, which format 2 can't say, so none is taken in.
+fn merged(text: &str) -> Result<Vec<Entry>, Refusal> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Merged {
+        #[serde(rename = "version")]
+        _version: u32,
+        entries: Vec<serde::de::IgnoredAny>,
+    }
+    let file: Merged = serde_json::from_str(text).map_err(malformed)?;
+    match file.entries.is_empty() {
+        true => Ok(Vec::new()),
+        false => Err(Refusal::Version(MERGED)),
+    }
 }
 
 /// The parser's error as a refusal: its kind, line and column, and none of
@@ -459,6 +508,12 @@ pub(super) fn shown(entry: &mut Entry) {
 
 /// Why `entries` aren't a ledger's, if they aren't: too many, an id used
 /// twice, or an entry no write could have left.
+///
+/// Two entries of one writer for one target with nothing between them in
+/// the revert order, which [`Ledger::begin`](super::Ledger::begin) never
+/// leaves, are not refused (#2988): such a pair still reverts newest first,
+/// and deleting a stuck entry from the file can leave one, which must not
+/// lock the whole ledger. The tests hold `begin` to it instead.
 pub(super) fn entries(entries: &[Entry]) -> Result<(), Refusal> {
     if entries.len() > MAX_ENTRIES {
         return Err(Refusal::TooMany(entries.len()));
@@ -471,6 +526,33 @@ pub(super) fn entries(entries: &[Entry]) -> Result<(), Refusal> {
         }
     }
     Ok(())
+}
+
+/// The most bytes of a principal or a front end's name an entry holds.
+const MAX_NAME: usize = 256;
+
+/// The rule for writers `origin` breaks, if it breaks one: no release
+/// writes as it. A later release's front end loads, as nobody's
+/// ([`Origin::known`]); the TUI with a principal, MCP without one and a
+/// name no OS user or front end has are refused, never taken for some
+/// writer.
+pub(super) fn broken_rule(origin: &Origin) -> Option<&'static str> {
+    let named = |text: &str| {
+        !text.is_empty() && text.len() <= MAX_NAME && !text.chars().any(char::is_control)
+    };
+    let principal = origin.principal.as_deref();
+    match (&origin.front_end, principal) {
+        (FrontEnd::Tui, None) => None,
+        (FrontEnd::Tui, Some(_)) => Some("the TUI's entries name no principal"),
+        (FrontEnd::Mcp, None) => Some("an MCP entry names its principal"),
+        (FrontEnd::Other(name), _) if !named(name) => {
+            Some("a front end's name is 1 to 256 bytes with no control character")
+        }
+        (_, Some(principal)) if !named(principal) => {
+            Some("a principal is 1 to 256 bytes with no control character")
+        }
+        _ => None,
+    }
 }
 
 /// Why no write could have left `entry`, if none could. The target is
@@ -519,7 +601,7 @@ pub(super) fn entry(entry: &Entry) -> Result<(), Fault> {
     if let Some(before) = &entry.before {
         tagged(&before.bytes).map_err(Fault::Before)?;
     }
-    Ok(())
+    broken_rule(&entry.origin).map_or(Ok(()), |rule| Err(Fault::Writer(rule)))
 }
 
 /// Why `bytes` aren't a run of tagged values a ledger keeps, if they

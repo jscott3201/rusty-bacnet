@@ -218,11 +218,18 @@ pub(crate) fn local(args: &TransportArgs) -> (&'static str, String) {
 }
 
 /// The one principal of a stdio server, and of the TUI's attached
-/// sessions: the OS user running it.
+/// sessions: the OS user running it. An empty `USER` is unset (#2988): an
+/// empty principal is no one's, so its writes couldn't be recorded.
 pub(crate) fn principal() -> String {
-    std::env::var("USER")
-        .or_else(|_| std::env::var("USERNAME"))
-        .unwrap_or_else(|_| "local-user".into())
+    principal_from(|name| std::env::var(name).ok())
+}
+
+/// [`principal`] from the variables `var` reads.
+fn principal_from(var: impl Fn(&str) -> Option<String>) -> String {
+    ["USER", "USERNAME"]
+        .into_iter()
+        .find_map(|name| var(name).filter(|user| !user.is_empty()))
+        .unwrap_or_else(|| "local-user".into())
 }
 
 /// Why a profile can't serve MCP yet.

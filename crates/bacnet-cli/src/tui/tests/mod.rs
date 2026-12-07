@@ -88,6 +88,8 @@ mod mcp_approve_keys;
 mod mcp_approve_revert;
 #[cfg(feature = "mcp")]
 mod mcp_attach;
+#[cfg(feature = "mcp")]
+mod mcp_writers;
 mod mstp_join_audit;
 mod mstp_layout;
 mod mstp_monitor;

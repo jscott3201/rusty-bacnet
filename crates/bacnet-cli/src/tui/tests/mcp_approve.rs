@@ -47,6 +47,10 @@ pub(super) async fn armed_site(dir: &Path) -> Site {
     let servers = vec![Server::lab(100, LAB)];
     let mut site = Site::start_with_options(servers, ClientLimits::default(), options).await;
     site.pump_until(|app| app.safety.policy.is_some()).await;
+    // A ledger an earlier run left opens at once; close it.
+    if matches!(modal(&site.app), Some(Modal::Ledger { .. })) {
+        site.press(KeyCode::Esc).await;
+    }
     site.who_is("", 1).await;
     site.pump_until(|app| mcp_agents(app) == Some(0)).await;
     arm(&mut site).await;

@@ -10,8 +10,18 @@ readme = "README.md"
 keywords = ["bacnet", "bip", "bbmd", "embedded", "no-std"]
 categories = ["embedded", "network-programming", "no-std", "no-std::no-alloc"]
 
-# The tables live in caller-sized arrays (const generics), so the crate needs
-# neither std nor an allocator, and has no features.
+# The B/IP tables live in caller-sized arrays (const generics), so the crate
+# needs neither std nor an allocator by default.
+[features]
+default = []
+# The `bip6` module: a B/IPv6 node's neighbour state (Annex U.5), whose
+# 4,096-peer table and queued NPDUs live on the heap. No std, no new
+# dependency.
+alloc = []
+# `bip6::Neighbours::backdate`, for a host's tests on real sockets
+# (bacnet-transport's dev-dependencies turn it on). Not a stable API.
+test-support = ["alloc"]
+
 [dependencies]
 bacnet-bip-codec = { workspace = true }
 bacnet-npdu = { workspace = true }
@@ -22,8 +32,8 @@ proptest.workspace = true
 
 [package.metadata.docs.rs]
 # Built for a bare-metal target too, so the docs show the crate without std.
-# The crate has no features today; all-features and the docsrs cfg (which
-# turns on doc_cfg in lib.rs) show which feature gates an item once one does.
+# all-features and the docsrs cfg (which turns on doc_cfg in lib.rs) show
+# which feature gates an item.
 all-features = true
 targets = ["x86_64-unknown-linux-gnu", "thumbv7em-none-eabihf"]
 rustdoc-args = ["--cfg", "docsrs"]

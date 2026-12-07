@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use bacnet_types::MacAddr;
-use bacnet_types::enums::NetworkType;
 use bacnet_types::error::Error;
 
 use super::{LinkHandles, LinkNode, LinkSpec, OpenLink};
@@ -75,7 +74,9 @@ impl ScSettings {
     }
 
     /// A node's identity must carry this link's device UUID when it states
-    /// one, and this link's VMAC when it declares BACnet/SC ports.
+    /// one, and this link's VMAC on every BACnet/SC port it declares
+    /// (#2852): a second port naming another node is refused, not passed
+    /// over because the first agrees.
     fn check_node(&self, node: LinkNode<'_>) -> Result<(), Error> {
         if node
             .device_uuid()
@@ -85,15 +86,11 @@ impl ScSettings {
                 "BACnet/SC link: the identity's device UUID must equal the link's",
             ));
         }
-        let mut sc_ports = node
-            .port_macs()
+        if node
+            .sc_port_macs()
             .iter()
-            .filter(|(network_type, mac)| {
-                *network_type == NetworkType::VIRTUAL && mac.len() == self.vmac.len()
-            })
-            .map(|(_, mac)| mac.as_slice())
-            .peekable();
-        if sc_ports.peek().is_some() && !sc_ports.any(|mac| mac == self.vmac) {
+            .any(|mac| mac.as_slice() != self.vmac)
+        {
             return Err(Error::invalid_config(
                 "BACnet/SC link: the identity's BACnet/SC port VMAC must equal the link's",
             ));

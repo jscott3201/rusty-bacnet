@@ -472,3 +472,21 @@ fn serve_with_a_profile_refuses_the_share_port_flag() {
     let refused = from_profile(&flag, "site").err();
     assert_eq!(refused.as_deref(), Some(FLAGS_WITH_PROFILE));
 }
+
+/// An empty `USER` is unset (#2988): `USERNAME` then names the principal,
+/// and with neither it is `local-user`; it is never empty.
+#[test]
+fn the_principal_is_never_empty() {
+    let vars = |user: Option<&str>, username: Option<&str>| {
+        let (user, username) = (user.map(String::from), username.map(String::from));
+        move |name: &str| match name {
+            "USER" => user.clone(),
+            "USERNAME" => username.clone(),
+            _ => None,
+        }
+    };
+    assert_eq!(principal_from(vars(Some("ops"), Some("win"))), "ops");
+    assert_eq!(principal_from(vars(Some(""), Some("win"))), "win");
+    assert_eq!(principal_from(vars(Some(""), Some(""))), "local-user");
+    assert_eq!(principal_from(vars(None, None)), "local-user");
+}

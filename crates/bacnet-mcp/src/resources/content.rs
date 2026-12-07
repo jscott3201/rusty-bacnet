@@ -552,10 +552,7 @@ pub(super) fn ledger<T: TransportPort + 'static>(ctx: &Ctx<T>) -> Value {
     let entries: Vec<Value> = ledger
         .entries()
         .iter()
-        .filter(|e| {
-            e.origin.front_end == bacnet_tool::safety::FrontEnd::Mcp
-                && e.origin.principal.as_deref() == Some(ctx.principal.as_str())
-        })
+        .filter(|e| crate::tools::revert::ours(e, &ctx.principal))
         .map(|e| {
             json!({
                 "ledger_id": e.id,

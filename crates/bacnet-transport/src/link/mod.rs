@@ -31,7 +31,6 @@
 use std::future::Future;
 
 use bacnet_types::MacAddr;
-use bacnet_types::enums::NetworkType;
 use bacnet_types::error::Error;
 
 use crate::bip::{BvlcClientStatus, BvlcTableReader};
@@ -119,7 +118,7 @@ pub trait LinkSpec: sealed::Sealed + Send + Sized {
 pub struct LinkNode<'a> {
     device_instance: Option<u32>,
     device_uuid: Option<[u8; 16]>,
-    port_macs: &'a [(NetworkType, MacAddr)],
+    sc_port_macs: &'a [MacAddr],
 }
 
 impl<'a> LinkNode<'a> {
@@ -128,7 +127,7 @@ impl<'a> LinkNode<'a> {
         Self {
             device_instance: None,
             device_uuid: None,
-            port_macs: &[],
+            sc_port_macs: &[],
         }
     }
 
@@ -137,7 +136,7 @@ impl<'a> LinkNode<'a> {
         Self {
             device_instance: Some(instance),
             device_uuid: None,
-            port_macs: &[],
+            sc_port_macs: &[],
         }
     }
 
@@ -148,10 +147,13 @@ impl<'a> LinkNode<'a> {
         self
     }
 
-    /// The same node, whose identity declares these Network Ports: the
-    /// network type and MAC of each.
-    pub const fn with_port_macs(mut self, ports: &'a [(NetworkType, MacAddr)]) -> Self {
-        self.port_macs = ports;
+    /// The same node, whose identity declares BACnet/SC ports with these
+    /// MACs (#2852). Which declared ports those are is the identity's rule,
+    /// above this crate: `bacnet_objects::device_identity::sc_link_ports`
+    /// picks them, and the builder passes their MACs. A BACnet/SC link
+    /// refuses the node unless every one of them is its own VMAC.
+    pub const fn with_sc_port_macs(mut self, macs: &'a [MacAddr]) -> Self {
+        self.sc_port_macs = macs;
         self
     }
 
@@ -166,9 +168,9 @@ impl<'a> LinkNode<'a> {
         self.device_uuid.filter(|uuid| *uuid != [0; 16])
     }
 
-    /// The network type and MAC of each Network Port the identity declares.
-    pub const fn port_macs(&self) -> &'a [(NetworkType, MacAddr)] {
-        self.port_macs
+    /// The MAC of each BACnet/SC port the identity declares.
+    pub const fn sc_port_macs(&self) -> &'a [MacAddr] {
+        self.sc_port_macs
     }
 }
 

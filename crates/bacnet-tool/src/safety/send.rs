@@ -19,7 +19,8 @@ use bacnet_ops::octets::hex;
 /// give each write its outcome. A WritePropertyMultiple error names the
 /// first write that failed: the ones before it took effect and the rest
 /// were not tried (Clause 15.10.2). A batch names each property once (the
-/// plan and the worker both refuse a repeat), so that name is unambiguous.
+/// plan and the worker both refuse a repeat, and an element with its whole
+/// array), so that name is unambiguous.
 pub(super) async fn send<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     preview: &Preview,
