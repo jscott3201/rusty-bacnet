@@ -100,10 +100,13 @@ async fn a_value_shows_as_its_bytes_in_the_ledger() {
     let mut site = opened(dir.path(), &entries).await;
     let shown = screen(&mut site.app, 120, 40);
     let count = |c: char| shown.chars().filter(|&s| s == c).count();
-    assert!((70..=80).contains(&count('Q')), "{shown}");
-    assert!((70..=80).contains(&count('J')), "{shown}");
+    // The escape and the override show by their codes (#2993), which the
+    // cut to 80 characters counts.
+    assert!((60..=80).contains(&count('Q')), "{shown}");
+    assert!((60..=80).contains(&count('J')), "{shown}");
     assert!((70..=80).contains(&count('Z')), "{shown}");
     assert!(!shown.contains(['\u{1b}', '\u{202e}']), "{shown}");
+    assert!(shown.contains(r#""\u{1b}\u{202e}QQQ"#), "{shown}");
     assert!(shown.contains("@12: 42 (undo: 7)"), "{shown}");
     assert!(
         !shown.contains("SPOOF") && !shown.contains("EVIL"),

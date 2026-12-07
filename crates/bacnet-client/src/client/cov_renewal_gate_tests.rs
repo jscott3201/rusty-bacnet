@@ -70,7 +70,7 @@ async fn renewals_wait_for_and_hold_the_gate() {
                     ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap(),
                     false,
                     20,
-                    ManagedCOVSubscriptionOptions::default()
+                    ManagedCovSubscriptionOptions::default()
                         .with_renewal_margin(Duration::from_secs(15))
                         .with_renewal_gate(gate),
                 )
@@ -90,7 +90,7 @@ async fn renewals_wait_for_and_hold_the_gate() {
     ack(&peer, renewal).await;
     assert!(matches!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::Renewed { .. }
+        ManagedCovSubscriptionEvent::Renewed { .. }
     ));
     assert_eq!(gate.available_permits(), 1, "and lets go at its answer");
 

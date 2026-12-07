@@ -324,6 +324,15 @@ pub(super) fn more(
     lines
 }
 
+/// The rows `paragraph`, wrapped and with no block yet, takes inside a
+/// dialog `width` columns wide whose borders and padding take four.
+/// Counted as the paragraph wraps, at words (ratatui's own count): a long
+/// word such as a path can take a row more than a count by characters
+/// says, which would cut the dialog's last line (#2991, #2996).
+pub(super) fn dialog_rows(paragraph: &Paragraph<'_>, width: u16) -> usize {
+    paragraph.line_count(width.saturating_sub(4).max(1))
+}
+
 /// A `width` x `height` rectangle centred in `area`, clipped to it.
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
     area.centered(

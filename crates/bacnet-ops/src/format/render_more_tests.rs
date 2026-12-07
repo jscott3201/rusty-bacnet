@@ -178,7 +178,7 @@ fn network_port_host_n_ports_show_as_addresses() {
     for property in [P::FD_BBMD_ADDRESS, P::BACNET_IP_GLOBAL_ADDRESS] {
         let show = |octets: &str| format.value(property, &hex_octets(octets));
         assert_eq!(show("0e1cc00002020f1abac0"), "192.0.2.2:47808");
-        assert_eq!(show("0e2c006875620f197b"), "hub:123");
+        assert_eq!(show("0e2c006875620f197b"), r#""hub":123"#);
         assert_eq!(show("0e080f1900"), "none");
         assert_eq!(
             show("0e1d1020010db80000000000000000000000020f1abac0"),
@@ -195,6 +195,54 @@ fn network_port_host_n_ports_show_as_addresses() {
         // A host and port with octets after it isn't one value.
         assert!(!show("0e1cc00002020f1abac021").contains("192.0.2.2:47808"));
     }
+}
+
+/// #2993: a host name and a tag's name are the device's text, quoted and
+/// escaped as any string is, so neither can close a value early or
+/// imitate the next one; a tag's value shows as a Tags value does.
+#[test]
+fn host_and_tag_names_are_quoted() {
+    use bacnet_encoding::constructed::{encode_host_n_port, encode_name_value};
+    use bacnet_types::constructed::{BACnetHostAddress, BACnetHostNPort, BACnetNameValue};
+    use bytes::BytesMut;
+
+    let texts = StateTexts::default();
+    let port = ValueFormat::new(O::NETWORK_PORT, &texts, Floats::Exact);
+    let mut host = BytesMut::new();
+    let name = BACnetHostAddress::Name("hub\":1 x\u{202e}".into());
+    encode_host_n_port(
+        &mut host,
+        &BACnetHostNPort {
+            host: name,
+            port: 123,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        port.value(P::FD_BBMD_ADDRESS, &host),
+        r#""hub\":1 x\u{202e}":123"#
+    );
+
+    let value = ValueFormat::new(O::ANALOG_VALUE, &texts, Floats::Exact);
+    let tags = |tags: &[BACnetNameValue]| {
+        let mut octets = BytesMut::new();
+        for tag in tags {
+            encode_name_value(&mut octets, tag).unwrap();
+        }
+        value.value(P::TAGS, &octets)
+    };
+    let tag = |name: &str, value| BACnetNameValue {
+        name: name.into(),
+        value,
+    };
+    assert_eq!(
+        tags(&[
+            tag("x] -> [y", Some(PropertyValue::Unsigned(3))),
+            tag("floor", None),
+            tag("a\nb", Some(PropertyValue::CharacterString("c\"d".into()))),
+        ]),
+        r#"["x] -> [y"=3, "floor", "a\u{a}b"="c\"d"]"#
+    );
 }
 
 /// #2690: a Network Port's BDT and FDT show one entry per row, as
@@ -215,7 +263,7 @@ fn network_port_tables_show_their_entries() {
     );
     assert_eq!(
         bdt("0e0e2c006875620f197b0f0e0e080f19000f"),
-        "[hub:123, none]"
+        r#"["hub":123, none]"#
     );
     assert_eq!(
         bdt("0e0e1d1020010db80000000000000000000000020f1abac00f"),

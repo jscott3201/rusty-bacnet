@@ -345,7 +345,7 @@ request: `.instance`, `.name`, `.readings` (a `Readings`) and
 | Property | Type | Description |
 |----------|------|-------------|
 | `.value` | `PropertyValue` | Shaped as `read_property` of the same property returns it (a slot as a read of `PRIORITY_ARRAY` at its index). `.value.value` is the Python float, int, str or other value itself |
-| `.text` | `str` | As the `bacnet` tool writes it: every digit, a state or an enumeration by its name (`"active"`), `"null"`; with units and state texts when the same call read them. `str(value)` is the same |
+| `.text` | `str` | As the `bacnet` tool writes it: every digit, a state or an enumeration by its name (`"active"`), `"null"`, a string in double quotes with `\"`, `\\` and `\u{..}` escapes (`"C:\\temp"`), which `write` reads back; with units and state texts when the same call read them. `str(value)` is the same |
 | `.data` | plain data | The shape of the tool's JSON: None, a bool, an int, a float (a REAL as the shortest decimal that reads back as it) or a str, or a dict or list of them; an enumeration is `{"value": 1, "name": "active"}`. A new copy each time |
 | `.raw` | `bytes` | The application-tagged octets as the device sent them, or as a write sends them |
 
@@ -701,8 +701,10 @@ await ahu.write("av:1", "pv", PropertyValue.real(72.5), priority=8)
 
 `value` is text in the value grammar, read for the property's datatype
 (`"72.5"`, `"active"`, a string in double quotes, `"72.5@8"` with a
-priority), an int or a float (read as its text; a bool raises `TypeError`),
-or a typed `PropertyValue`, sent as it is. The priority is `priority`, or
+priority; inside the quotes `\"` is a quote, `\\` a backslash and `\u{..}`
+a character by its code, as `Value.text` shows them, and any other
+backslash raises `ValueError`), an int or a float (read as its text; a
+bool raises `TypeError`), or a typed `PropertyValue`, sent as it is. The priority is `priority`, or
 the one the text names, or both when they agree.
 
 | The property | Priority sent |

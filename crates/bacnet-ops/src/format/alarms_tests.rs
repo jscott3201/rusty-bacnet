@@ -30,6 +30,11 @@ fn cells_agree_with_the_formatter() {
             PropertyIdentifier::EVENT_STATE,
             PropertyValue::Enumerated(600),
         ),
+        // Device text, quoted and escaped alike (#2993).
+        (
+            PropertyIdentifier::DESCRIPTION,
+            PropertyValue::CharacterString("x\" -> \"y\u{202e}".into()),
+        ),
         (
             PropertyIdentifier::EVENT_TYPE,
             PropertyValue::Enumerated(EventType::CHANGE_OF_STATE.to_raw()),

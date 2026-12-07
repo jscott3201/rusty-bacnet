@@ -27,6 +27,7 @@ pub use typed::{parse_value_for, parse_value_for_with_priority};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
+use crate::quoted;
 use crate::write::Priority;
 
 #[cfg(test)]
@@ -213,7 +214,10 @@ fn parse_property_name(s: &str) -> Result<PropertyIdentifier, String> {
 /// - `active` → PropertyValue::Enumerated(1), `inactive` → PropertyValue::Enumerated(0)
 /// - Integer without decimal: `42` → PropertyValue::Unsigned, negative → PropertyValue::Signed
 /// - Float with decimal: `72.5` → PropertyValue::Real
-/// - Quoted string: `"hello"` → PropertyValue::CharacterString
+/// - Quoted string: `"hello"` → PropertyValue::CharacterString, `\"` a
+///   quote, `\\` a backslash and `\u{..}` any character by its code
+///   inside it, as the formatter shows one ([`quoted`]); any other
+///   backslash, and text after the closing quote, is refused
 /// - `enumerated:3` → PropertyValue::Enumerated(3)
 /// - `bits(0101)` → PropertyValue::BitString, first bit first
 /// - dates, times and date-times as the formatter prints them, bare or
@@ -299,10 +303,9 @@ pub fn parse_value(s: &str) -> Result<PropertyValue, String> {
         return Ok(PropertyValue::Enumerated(val));
     }
 
-    // Quoted string.
-    if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
-        let inner = &s[1..s.len() - 1];
-        return Ok(PropertyValue::CharacterString(inner.to_string()));
+    // Quoted string, its escapes read.
+    if s.starts_with('"') {
+        return quoted_string(s);
     }
 
     // Numeric — check for decimal point to distinguish integer vs float.
@@ -337,20 +340,32 @@ pub fn parse_value(s: &str) -> Result<PropertyValue, String> {
     Err(format!("cannot parse value: '{s}'"))
 }
 
+/// A quoted string ([`quoted::unquote`]) that is the whole of `s`.
+fn quoted_string(s: &str) -> Result<PropertyValue, String> {
+    let (text, end) = quoted::unquote(s)?;
+    if end < s.len() {
+        let at = s[..end].chars().count() + 1;
+        return Err(format!(
+            "'{}' at character {at} is after the string's closing quote; write \\\" for a \
+             quote inside it",
+            &s[end..]
+        ));
+    }
+    Ok(PropertyValue::CharacterString(text))
+}
+
 /// A value's text and its optional `@priority` suffix, the `@` after a
 /// quoted string's closing quote when the value is one.
 fn split_priority(s: &str) -> Result<(&str, Option<Priority>), String> {
     let s = s.trim();
 
-    // Find the last '@' that separates value from priority.
-    // Be careful not to split inside a quoted string.
-    let at_pos = if let Some(stripped) = s.strip_prefix('"') {
-        // For quoted strings, look for '@' after the closing quote.
-        if let Some(end_quote) = stripped.find('"') {
-            let after_quote = end_quote + 2; // position after closing quote
-            s[after_quote..].find('@').map(|p| p + after_quote)
-        } else {
-            None
+    // Find the last '@' that separates value from priority, never one
+    // inside a quoted string: an escaped quote doesn't end it. A string
+    // that can't be read has no priority; the grammar says why.
+    let at_pos = if s.starts_with('"') {
+        match quoted::unquote(s) {
+            Ok((_, end)) => s[end..].find('@').map(|p| p + end),
+            Err(_) => None,
         }
     } else {
         s.rfind('@')
