@@ -88,7 +88,7 @@ update the sample.
 | guides/safe-writes.md:16 | sh | `bacnet readm 192.168.1.100 av:1 object-name,units,pv` | run against a loopback server |  |
 | guides/safe-writes.md:28 | sh | `bacnet write 192.168.1.100 av:1 pv 72.5 --priority 8` | run against a loopback server |  |
 | guides/safe-writes.md:39 | sh | `bacnet write 192.168.1.100 av:1 pv null --priority 8` | run against a loopback server |  |
-| guides/safe-writes.md:52 | sh | `bacnet --allow-write write 192.168.1.100 av:1 pv 72.5 --p...` | run against a loopback server |  |
+| guides/safe-writes.md:54 | sh | `bacnet --allow-write --accept-tier t2 write 192.168.1.100...` | run against a loopback server |  |
 | integrate/pics.mdx:32 | toml | `<Code code={picsManifest} lang="toml" title="Cargo.toml" />` | run or compiled by another CI test |  |
 | integrate/pics.mdx:34 | rust | `<Code code={picsSource} lang="rust" title="src/main.rs" />` | run or compiled by another CI test |  |
 | integrate/router.mdx:42 | sh | `bacnet whois-router` | CLI arguments parsed by the CLI (--help) |  |
@@ -154,8 +154,8 @@ update the sample.
 | tui/overview.mdx:19 | sh | `<Code lang="sh" code={`cargo install bacnet-cli --version...` | not checked (class F) | installs or builds software |
 | tui/overview.mdx:27 | sh | `bacnet` | CLI arguments parsed by the CLI (--help) |  |
 | tui/profiles.mdx:68 | sh | `bacnet tui --profile plant-a --passive` | CLI arguments parsed by the CLI (--help) |  |
-| tui/profiles.mdx:107 | sh | `BACNET_CONFIG_DIR=/srv/bacnet/site-a bacnet tui` | CLI arguments parsed by the CLI (--help) |  |
-| tui/profiles.mdx:115 | toml | `version = 1` | run or compiled by another CI test |  |
+| tui/profiles.mdx:108 | sh | `BACNET_CONFIG_DIR=/srv/bacnet/site-a bacnet tui` | CLI arguments parsed by the CLI (--help) |  |
+| tui/profiles.mdx:116 | toml | `version = 1` | run or compiled by another CI test |  |
 | tui/troubleshooting.mdx:33 | sh | `NO_COLOR=1 bacnet tui` | CLI arguments parsed by the CLI (--help) |  |
 | tui/troubleshooting.mdx:43 | sh | `ssh -t engineer@site-gateway bacnet tui --profile plant-a` | CLI arguments parsed by the CLI (--help) |  |
 | tui/watch.mdx:18 | text | `:watch 1001 ai:2` | run or compiled by another CI test |  |

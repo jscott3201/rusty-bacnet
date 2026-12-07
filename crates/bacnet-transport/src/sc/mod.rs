@@ -156,6 +156,9 @@ pub struct ScTransport<W: WebSocketPort> {
     direct_intake: advertisement::DirectIntake,
     #[cfg(feature = "sc-tls")]
     direct_listener_shutdown: Option<watch::Sender<bool>>,
+    /// The hub connection, kept once a start connects, and only then: a
+    /// start without a socket reads it to tell a running transport from one
+    /// whose start failed (#3027).
     connection: Option<Arc<Mutex<ScConnection>>>,
     /// What the hub connection lets this node send (#1665, #1696).
     hub_limits: Arc<HubLimits>,
@@ -179,6 +182,7 @@ pub struct ScTransport<W: WebSocketPort> {
     failover_connector: Option<WebSocketConnector<W>>,
     reconnect_config: Option<ScReconnectConfig>,
     npdu_admission_policy: ScNpduAdmissionPolicy,
+    /// Kept, as the connection is, once a start connects.
     npdu_admission: Option<Arc<npdu_admission::ScNpduAdmission>>,
     restore_disconnect_task: Arc<StdMutex<Option<JoinHandle<()>>>>,
     observer: Arc<ScObserver>,
@@ -216,23 +220,18 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
 
         // Taken before anything is replaced: a second start refuses here,
         // leaving the running connection and admission as they are (#2637).
-        let primary_ws = self.ws.get_mut_locked().take().ok_or(Error::state(
-            Lifecycle::AlreadyStarted,
-            "BACnet/SC transport already started",
-        ))?;
+        let primary_ws = (self.ws.get_mut_locked().take()).ok_or_else(|| self.start_refused())?;
 
         // The capacity is the admission's aggregate cap (256, as on B/IP).
         let (npdu_tx, npdu_rx) = mpsc::channel(npdu_admission::SC_NPDU_QUEUE_CAPACITY);
         let npdu_admission = Arc::new(npdu_admission::ScNpduAdmission::new(
             self.npdu_admission_policy,
         ));
-        self.npdu_admission = Some(npdu_admission.clone());
-
-        // What the port reports, kept before the first connect (#2852).
-        self.observer.record_settings(self.port_settings());
         let connection = ScConnection::new(self.local_vmac, self.device_uuid);
         let conn = Arc::new(Mutex::new(connection));
-        self.connection = Some(conn.clone());
+        // What the port reports (#2852), from before it reads as connected;
+        // a start that doesn't connect takes it back (#3027).
+        self.observer.record_settings(self.port_settings());
 
         // Every hub socket goes through the frame tap (tap.rs).
         let tap = &self.frame_tap;
@@ -257,12 +256,9 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
             })
             .await?;
 
-        {
-            let c = conn.lock().await;
-            self.local_vmac = c.local_vmac;
-            self.hub_limits.publish(&c);
-            observer.connected(active_hub, c.hub_vmac, c.local_vmac, ws.link_tls());
-        }
+        // Kept only once connected: a failed start leaves none of them (#3027).
+        self.npdu_admission = Some(npdu_admission.clone());
+        self.connection = Some(conn.clone());
 
         #[cfg(feature = "sc-tls")]
         if let Some(direct) = &self.direct {

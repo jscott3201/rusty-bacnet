@@ -5,7 +5,11 @@ Every displayed block needs an entry in site_samples.SAMPLES. The ``Run``
 samples run against the loopback lab (or the server guide's own program) on
 127.0.0.1, with the page's device address replaced by the server's; any other
 address, or a transport that could leave the host, is refused before a
-command starts. The ``Parse`` samples run with ``--help`` appended. The
+command starts. A ``write`` or ``writem`` names a profile (#2979): the
+harness writes that profile, B/IP on loopback and authorized for write
+sessions, into a store of its own (``BACNET_CONFIG_DIR``), and adds no
+transport flags to the line, since the profile's transport sends it. The
+``Parse`` samples run with ``--help`` appended. The
 README's quickstart server is itself a sample: the ``readme`` server runs that
 block, and its Python and CLI samples run against it. ``ReadmeSamples`` checks
 the README's Rust blocks against their Cargo examples, its dependency table,
@@ -54,7 +58,7 @@ TARGET_FIRST = {"read", "rp", "readm", "rpm", "write", "wp", "writem", "wpm", "s
 TARGET_OPTION = {"discover", "whois"}
 # Global options a run sample may put before its subcommand; any other fails closed.
 GLOBAL_FLAGS = {"--json", "--allow-write", "--yes", "--version", "-V", "--help", "-h"}
-GLOBAL_VALUES = {"-i", "--interface", "-p", "--port", "-b", "--broadcast", "-t", "--timeout"}
+GLOBAL_VALUES = {"-i", "--interface", "-p", "--port", "-b", "--broadcast", "-t", "--timeout", "--accept-tier"}
 LOOPBACK_PEER = re.compile(r"(?:(127\.\d{1,3}\.\d{1,3}\.\d{1,3})|\[(::1)\])(?::\d{1,5})?|\d+")
 # Global options the harness adds when a sample doesn't set them, so the CLI
 # binds and broadcasts on loopback only.
@@ -98,9 +102,36 @@ def split_env(words: list[str]) -> tuple[dict[str, str], list[str]]:
     return env, words
 
 
+def profile_name(words: list[str]) -> str | None:
+    """The profile a line's ``--profile`` names, if it names one."""
+    for index, word in enumerate(words):
+        if word == "--profile" and index + 1 < len(words):
+            return words[index + 1]
+        if word.startswith("--profile="):
+            return word.split("=", 1)[1]
+    return None
+
+
+def profile_text() -> str:
+    """A profile on B/IP at 127.0.0.1 (any port), authorized for write
+    sessions; nothing in it can reach another host."""
+    safety = 'writes = "session"\ndangerous = false\n'
+    return (f'version = 1\ntransport = "bip"\nauthorized_at_unix = 1\n\n[bip]\ninterface = "{LOOPBACK}"\n'
+            f"port = 0\n\n[safety]\n{safety}\n[authorized_safety]\n{safety}")
+
+
+def write_profile(config: Path, name: str) -> None:
+    """Profile ``name`` in the store at ``config``, as ``profile_text``."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        raise ValueError(f"{name!r} is not a profile name")
+    (config / "profiles").mkdir(parents=True, exist_ok=True)
+    (config / "profiles" / f"{name}.toml").write_text(profile_text())
+
+
 def cli_argv(cli: str, words: list[str], device: str, address: str) -> list[str]:
-    """The command to run for one sample line: loopback defaults added, the
-    device address replaced, then checked."""
+    """The command to run for one sample line: loopback defaults added
+    (none on a profile, whose transport the harness writes), the device
+    address replaced, then checked."""
     if words[0] != "bacnet":
         raise ValueError(f"not a CLI command: {words}")
     rest = []
@@ -109,7 +140,7 @@ def cli_argv(cli: str, words: list[str], device: str, address: str) -> list[str]
             word = address
         rest.append(word)
     added = []
-    for short, long, value in LOOPBACK_DEFAULTS:
+    for short, long, value in LOOPBACK_DEFAULTS if profile_name(rest) is None else ():
         if not any(w in (short, long) or w.startswith(long + "=") for w in rest):
             added += [long, value]
     check_loopback(added + rest)
@@ -451,6 +482,19 @@ class LoopbackGuard(unittest.TestCase):
         self.assertEqual(argv[1:], ["--interface", LOOPBACK, "--broadcast", LOOPBACK,
                                     "--port", "47810", "read", "127.0.0.1:5", "ai:1", "pv"])
 
+    def test_a_write_on_a_profile_gets_no_transport_flags(self):
+        words = ["bacnet", "--allow-write", "--accept-tier", "t2", "write", "192.168.1.100", "av:1", "pv",
+                 "72.5", "--priority", "8", "--profile", "site-a"]
+        argv = cli_argv("cli", words, "192.168.1.100", "127.0.0.1:5")
+        self.assertEqual(argv, ["cli", *words[1:5], "127.0.0.1:5", *words[6:]])
+        self.assertEqual(profile_name(argv), "site-a")
+        profile = tomllib.loads(profile_text())
+        self.assertEqual((profile["transport"], profile["bip"]["interface"]), ("bip", LOOPBACK))
+        self.assertEqual(profile["safety"], profile["authorized_safety"])
+        with tempfile.TemporaryDirectory() as config:
+            with self.assertRaises(ValueError):
+                write_profile(Path(config), "../elsewhere")
+
     def test_refuses_anything_off_host(self):
         for words in [
             ["bacnet", "read", "192.168.1.101", "ai:1", "pv"],
@@ -487,6 +531,9 @@ class CliSamples(unittest.TestCase):
         cls.cli = find_cli()
         if cls.cli is None:
             raise unittest.SkipTest("no CLI: set BACNET_CLI or build bacnet-cli")
+        # The profiles the write samples name, and their workspaces.
+        cls.store = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.store.cleanup)
 
     def run_line(self, words: list[str], spec: Run, address: str) -> tuple[list[str], dict[str, str]]:
         env, words = split_env(words)
@@ -497,6 +544,11 @@ class CliSamples(unittest.TestCase):
         else:
             argv = cli_argv(self.cli, words, spec.device, address)
         environment = {**os.environ, **env}
+        profile = profile_name(argv[1:])
+        if profile is not None:
+            self.assertNotIn("BACNET_CONFIG_DIR", env, "the harness keeps the profiles")
+            write_profile(Path(self.store.name), profile)
+            environment["BACNET_CONFIG_DIR"] = self.store.name
         return argv, environment
 
     def check(self, block: samples.Block, spec: Run, server: Server | None) -> None:

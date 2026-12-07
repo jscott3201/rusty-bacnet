@@ -539,9 +539,9 @@ impl<'a> Runner<'a> {
                         req,
                         preview: Box::new(preview),
                     },
-                    Err(reason) => SafetyEvent::Refused {
+                    Err(unplanned) => SafetyEvent::Refused {
                         req: Some(req),
-                        reason,
+                        reason: unplanned.into(),
                     },
                 };
                 tell(sink, event).await;

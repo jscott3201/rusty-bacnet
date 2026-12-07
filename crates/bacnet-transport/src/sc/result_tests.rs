@@ -287,8 +287,12 @@ async fn sc_connect_result_nak_fails_without_timeout() {
         "{err}"
     );
 
-    let conn = transport.connection().unwrap();
-    assert_eq!(conn.lock().await.state, ScConnectionState::Disconnected);
+    // The failed start keeps no connection (#3027).
+    assert!(transport.connection().is_none());
+    assert_eq!(
+        *transport.connection_state_changes().borrow(),
+        ScConnectionState::Disconnected
+    );
     hub_task.await.unwrap();
 }
 
@@ -542,11 +546,10 @@ async fn sc_connect_duplicate_vmac_reseed_failure_does_not_try_failover() {
         )
     }
 
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
-    assert_eq!(c.local_vmac, original_vmac);
+    // The failed start keeps no connection, and the VMAC is the one
+    // configured (#3027).
+    assert!(transport.connection().is_none());
+    assert_eq!(transport.local_mac(), original_vmac);
 }
 
 // Paused clock: the heartbeat deadline follows it (#2124). On real time a
