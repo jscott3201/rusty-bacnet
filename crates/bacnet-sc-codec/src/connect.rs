@@ -1,6 +1,8 @@
 //! Receive-only Connect admission after generic syntax decoding.
 
 use super::{ScFunction, ScMessage};
+use alloc::vec;
+use alloc::vec::Vec;
 use bacnet_types::enums::ErrorCode;
 
 /// The error a received Connect-Request or Connect-Accept draws, or `None`
@@ -50,11 +52,7 @@ pub fn connect_message_error(msg: &ScMessage) -> Option<ErrorCode> {
 
 /// Accepting-hub rejection. Response addressing uses the envelope source,
 /// never the proposed identity inside the Connect payload.
-#[cfg(feature = "sc-tls")]
-pub(crate) fn validate_connect_request(
-    msg: &ScMessage,
-    wire: &[u8],
-) -> Result<(), Option<bytes::Bytes>> {
+pub fn validate_connect_request(msg: &ScMessage, wire: &[u8]) -> Result<(), Option<bytes::Bytes>> {
     use super::{
         BROADCAST_VMAC, UNKNOWN_VMAC, encode_sc_message,
         first_must_understand_destination_option_marker,
@@ -99,9 +97,7 @@ pub(crate) fn validate_connect_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sc_frame::{
-        connect_test_support::valid_connect, decode_sc_message, encode_sc_message,
-    };
+    use crate::{connect_test_support::valid_connect, decode_sc_message, encode_sc_message};
     use bytes::BytesMut;
 
     #[test]
@@ -118,7 +114,6 @@ mod tests {
                     connect_message_error(&message),
                     Some(ErrorCode::PARAMETER_OUT_OF_RANGE)
                 );
-                #[cfg(feature = "sc-tls")]
                 if function == 7 {
                     assert_eq!(validate_connect_request(&message, &wire), Ok(()));
                 }

@@ -23,6 +23,7 @@ bacnet-types = { workspace = true, features = ["std"] }
 bacnet-encoding = { workspace = true, features = ["std"] }
 bacnet-bip-codec = { workspace = true, features = ["bytes"] }
 bacnet-bip-core = { workspace = true }
+bacnet-sc-codec = { workspace = true }
 bacnet-mstp-codec = { workspace = true, features = ["alloc"] }
 bacnet-mstp-core = { workspace = true, features = ["alloc"] }
 bacnet-time = { workspace = true, features = ["std"] }
@@ -87,6 +88,8 @@ test-support = []
 
 [dev-dependencies]
 proptest.workspace = true
+# The codec's wire fixtures, for the node and hub receive-path tests.
+bacnet-sc-codec = { workspace = true, features = ["test-support"] }
 # The tests' certificates (#2917); rcgen itself only for the certificate
 # inspection tests' hand-made extensions and the hub's doc examples.
 bacnet-test-pki.workspace = true
