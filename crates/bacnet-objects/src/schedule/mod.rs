@@ -57,7 +57,7 @@ pub use evaluation::{ScheduleTargetOutcome, ScheduleWrite};
 /// the Device's clock brings in included: the server sees such a change at
 /// its next pass, within the minute. See
 /// [`set_write_every_scheduled_action`](Self::set_write_every_scheduled_action)
-/// and [`set_protocol_revision`](Self::set_protocol_revision).
+/// and [`tell_claim`](BACnetObject::tell_claim).
 ///
 /// Time-values and Schedule_Default hold values of a primitive datatype; the
 /// setters refuse anything else. Weekly_Schedule, Exception_Schedule,
