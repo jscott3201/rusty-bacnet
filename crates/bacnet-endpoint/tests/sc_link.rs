@@ -538,11 +538,15 @@ async fn sc_hub_settings_are_checked_before_any_dial() {
         "{error}"
     );
     // validate_only makes the same checks.
+    let error = builder()
+        .device(declared(NetworkPortEntry::sc(3, 77, [0x09; 6])))
+        .validate_only()
+        .expect_err("validate_only refuses a second SC port with another VMAC");
     assert!(
-        builder()
-            .device(declared(NetworkPortEntry::sc(3, 77, [0x09; 6])))
-            .validate_only()
-            .is_err()
+        error
+            .to_string()
+            .contains("Network Port 3 is a BACnet/SC port whose VMAC is not the link's"),
+        "{error}"
     );
     // The session's own settings too, which only starting a session checked.
     let session_errors = [

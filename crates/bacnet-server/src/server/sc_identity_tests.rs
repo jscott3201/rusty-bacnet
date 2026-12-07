@@ -78,6 +78,62 @@ async fn a_start_on_an_sc_link_holds_the_identity_s_sc_ports_to_its_vmac() {
         .unwrap();
 }
 
+/// Start a server with `identity` on the application port of a router whose
+/// ports are a B/IP link and a BACnet/SC link, and stop both.
+async fn start_on_router(identity: DeviceIdentity) -> Result<(), Error> {
+    use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
+    use bacnet_transport::port::TransportPort;
+    // Each link stays open while its sender is held.
+    let (links, _inbound): (Vec<TestTransport>, Vec<_>) = [(1, DataLink::Bip), (2, DataLink::Sc)]
+        .into_iter()
+        .map(|(mac, link)| {
+            let (inbound, rx) = tokio::sync::mpsc::channel(4);
+            let transport = TestTransport::builder()
+                .local_mac(&[mac])
+                .data_link(link)
+                .inbound(rx)
+                .build();
+            (transport, inbound)
+        })
+        .unzip();
+    let ports = links
+        .into_iter()
+        .zip([1, 2])
+        .map(|(link, network)| RouterPort::new(link, network))
+        .collect();
+    let started = BACnetRouter::start(ports, RouterOptions::new())
+        .await
+        .unwrap();
+    let (mut router, RouterApplicationPorts { server, .. }, _) = started.into_application_ports();
+    assert_eq!(server.data_link(), None);
+    let db = build_database_with_extra(&identity, Vec::new()).unwrap();
+    let config = ServerConfig {
+        device: identity,
+        ..Default::default()
+    };
+    let result = match BACnetServer::start(config, db, server).await {
+        Ok(mut server) => server.stop().await,
+        Err(error) => Err(error.into()),
+    };
+    let _ = router.stop().await;
+    result
+}
+
+/// Beside a router's BACnet/SC port the server does not know that port's
+/// VMAC, so it compares none, but a six-octet VIRTUAL entry is still taken
+/// for an SC port declared the old way.
+#[tokio::test]
+async fn beside_a_router_s_sc_port_only_the_virtual_entry_is_refused() {
+    start_on_router(identity(NetworkPortEntry::sc(2, 20, [9; 6])))
+        .await
+        .unwrap();
+    let refused = start_on_router(identity(virtual_port())).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("Network Port 2 is VIRTUAL"),
+        "{refused}"
+    );
+}
+
 #[cfg(feature = "sc-tls")]
 mod sc_builder {
     use super::*;

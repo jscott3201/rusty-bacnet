@@ -281,10 +281,11 @@ pub fn sc_link_ports(
 
 /// The start check of a device on or beside a BACnet/SC link (#2852): every
 /// port [`sc_link_ports`] picks from `ports` must carry `vmac`, the link's
-/// VMAC, however many there are. `None` when the device stands beside such
-/// a link without knowing its VMAC (a router's application port, whose
-/// BACnet/SC port is one of the router's): only the refusal
-/// [`sc_link_ports`] makes then.
+/// VMAC, however many there are. `None` for a device on a router's
+/// application port beside a BACnet/SC router port: the application port
+/// does not give the router ports' VMACs, and a router may have several
+/// BACnet/SC ports, each with its own, so there is no one VMAC to compare
+/// with. Only the refusal [`sc_link_ports`] makes is made then.
 ///
 /// The SC endpoint builder, an endpoint session's start, the SC server
 /// builder and a server's start each run it, so a port declared for

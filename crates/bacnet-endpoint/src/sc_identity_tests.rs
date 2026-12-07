@@ -197,3 +197,92 @@ async fn a_session_s_start_holds_its_identity_to_the_sc_link() {
         assert!(refused.contains("Network Port 2 is VIRTUAL"), "{refused}");
     }
 }
+
+/// Start a serving session with `ports` on `transport`, its server seated
+/// on the session's link, and stop it again.
+async fn serve<T: bacnet_transport::port::TransportPort + 'static>(
+    transport: T,
+    ports: &[NetworkPortEntry],
+) -> Result<(), String> {
+    let mut session =
+        EndpointSession::new(transport, SessionRole::ServerOnly, SessionConfig::default())
+            .unwrap()
+            .device(identity(ports))
+            .with_server(bacnet_server::server::BACnetServer::generic_builder());
+    session.start().await.map_err(|error| error.to_string())?;
+    session
+        .stop()
+        .await
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// A BACnet/SC link whose VMAC changes once it is up, as a link's does when
+/// a hub refuses a duplicate and the node draws another.
+fn moving_link() -> bacnet_transport::test_transport::TestTransport {
+    bacnet_transport::test_transport::TestTransport::builder()
+        .data_link(bacnet_types::data_link::DataLink::Sc)
+        .local_mac_until_started(&VMAC)
+        .local_mac(&[9; 6])
+        .build()
+}
+
+/// The session checks its identity against the VMAC it was configured
+/// with, before its link starts; the server it seats on the running link
+/// does not check again against the VMAC the connection ended up with.
+#[tokio::test]
+async fn a_seated_server_leaves_the_sc_ports_to_the_session() {
+    serve(moving_link(), &[NetworkPortEntry::sc(2, 20, VMAC)])
+        .await
+        .unwrap();
+    // The session's own check still refuses a port for another VMAC.
+    let refused = serve(moving_link(), &[NetworkPortEntry::sc(2, 20, [9; 6])])
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains(&format!("Network Port 2 {OTHER}")),
+        "{refused}"
+    );
+}
+
+/// Serve `ports` from the application port of a router whose ports are a
+/// B/IP link and a BACnet/SC link, and stop both.
+async fn serve_on_router(ports: &[NetworkPortEntry]) -> Result<(), String> {
+    use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
+    use bacnet_transport::port::TransportPort;
+    use bacnet_types::data_link::DataLink;
+    let link = |mac: u8, link: DataLink| {
+        bacnet_transport::test_transport::TestTransport::builder()
+            .local_mac(&[mac])
+            .data_link(link)
+            .build()
+    };
+    let started = BACnetRouter::start(
+        vec![
+            RouterPort::new(link(1, DataLink::Bip), 1),
+            RouterPort::new(link(2, DataLink::Sc), 2),
+        ],
+        RouterOptions::new(),
+    )
+    .await
+    .unwrap();
+    let (mut router, RouterApplicationPorts { server, .. }, _) = started.into_application_ports();
+    assert_eq!(server.data_link(), None);
+    let result = serve(server, ports).await;
+    let _ = router.stop().await;
+    result
+}
+
+/// Beside a router's BACnet/SC port the session does not know that port's
+/// VMAC, so it compares none, but a six-octet VIRTUAL entry is still taken
+/// for an SC port declared the old way.
+#[tokio::test]
+async fn beside_a_router_s_sc_port_only_the_virtual_entry_is_refused() {
+    serve_on_router(&[NetworkPortEntry::sc(2, 20, [9; 6])])
+        .await
+        .unwrap();
+    let refused = serve_on_router(&[port(2, NetworkType::VIRTUAL, &VMAC)])
+        .await
+        .unwrap_err();
+    assert!(refused.contains("Network Port 2 is VIRTUAL"), "{refused}");
+}

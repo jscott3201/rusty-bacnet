@@ -134,7 +134,13 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // transport, before mutating the database or starting network work.
         // No binding takes a group address (#1493). A node checks the same
         // before its own link starts (#2617).
-        let checked = settings::check(&mut config, &db, configured_device_bindings, transport);
+        let checked = settings::check(
+            &mut config,
+            &db,
+            configured_device_bindings,
+            transport,
+            L::STARTED,
+        );
         let settings::StartSettings {
             device_bindings,
             segment_timeout,

@@ -15637,11 +15637,16 @@ while the database claims a revision below 24 and SECURE_CONNECT from 24
 hand with type 64 or SECURE_CONNECT and a six-octet VMAC. When a server or an
 endpoint session starts on a BACnet/SC link, and in the SC endpoint and server
 builders before they dial, every SC port the identity declares must carry the
-link's VMAC (`check_sc_link_ports`), and an identity entry declared VIRTUAL
-with a six-octet MAC is refused, naming it. A device on a router's
-application port beside a BACnet/SC router port gets only that second
-refusal: the router port's VMAC is not the device's link's. The ports of a
-database given to the server or session are not checked. Both `DeviceIdentity` database builders use these same
+link's configured VMAC (`check_sc_link_ports`), and an identity entry
+declared VIRTUAL with a six-octet MAC is refused, naming it. The check is made
+before the link starts; the server an endpoint session seats on its running
+link does not repeat it. A device on a router's application port beside a
+BACnet/SC router port gets only that second refusal: the application port
+does not give the router ports' VMACs, and a router may have several BACnet/SC
+ports with different ones. A transport wrapper given to
+`connect_hub_session_wrapped` must forward `data_link()` for the start check to
+apply to it. The ports of a database given to the server or session are not
+checked. Both `DeviceIdentity` database builders use these same
 constructors with declared1476 port capacity independent of Device/role limits.
 Live transport association, post-bind synchronization and activation are separate.
 
