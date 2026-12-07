@@ -22,11 +22,27 @@ pub const MAX_REASSEMBLED_COPY_OCTETS: usize = crate::segmented_request::MAX_SAV
 /// has it whole, it hands it on through this, and the client hears it as it
 /// hears one that came whole. It holds the node's seats weakly: once the
 /// node is gone it hands nothing on.
+///
+/// It is also where the server counts a COV notification it acknowledged
+/// in the client's place, while no client was attached
+/// ([`unclaimed_cov_notification`](Self::unclaimed_cov_notification),
+/// #3029).
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct ClientCopies(pub(super) Weak<SeatSlot>);
 
 impl ClientCopies {
+    /// Count a ConfirmedCOVNotification or ConfirmedCOVNotificationMultiple
+    /// the server acknowledged and dropped because no client took it
+    /// ([`ServerSeatCounters::unclaimed_cov_notifications`](crate::seat::ServerSeatCounters::unclaimed_cov_notifications),
+    /// #3029). Once the node is gone there is nothing to count in.
+    #[cold]
+    pub fn unclaimed_cov_notification(&self) {
+        if let Some(seats) = self.0.upgrade() {
+            add(&seats.unclaimed_cov_notifications);
+        }
+    }
+
     /// Offer the node's client a copy of `request`, which the server
     /// reassembled from segments, the last of them in `last`. The client
     /// gets it when it would get a copy of the request whole (a

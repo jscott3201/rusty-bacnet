@@ -16376,11 +16376,13 @@ session.stop().await?; // stops the server, then the link
   lists what the client executes (I-Am, I-Have, and the COV notifications
   of one object and of several, both forms of each) beside the server's
   services, whatever the identity's service list says. That follows the
-  session's role, not the client attached at the moment: until one is, the
-  server rejects a ConfirmedCOVNotification the Device lists, and a full
-  client on a `ServerOnly` session executes services the Device doesn't
-  list. Following the attached client would cost every ReadProperty a read
-  of shared state. Segmentation_Supported, Max_Segments_Accepted and
+  session's role, not the client attached at the moment. Until a client
+  attaches, the server answers a confirmed COV notification of either form
+  in its place (#3029): one that decodes gets a Simple-ACK, is counted in
+  `ServerSeatCounters::unclaimed_cov_notifications` and is dropped, and one
+  that doesn't gets the Reject the client would give. A full client on a
+  `ServerOnly` session executes services the Device doesn't list. Following
+  the attached client would cost every ReadProperty a read of shared state. Segmentation_Supported, Max_Segments_Accepted and
   APDU_Segment_Timeout are the identity's (segmented both ways by default),
   and both roles follow them (#2617): the server reassembles and segments as
   the identity allows, and the client accepts segmented answers and states
