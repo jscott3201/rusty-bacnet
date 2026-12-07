@@ -140,6 +140,15 @@ impl<const MULTIPLE: bool> BACnetObject for ActiveCovView<'_, MULTIPLE> {
     }
     // Every other read-only query is the stored object's own answer, as the
     // server's Device view forwards them; the view serves reads only.
+    // `tell_claim` keeps its default: the view borrows the stored object and
+    // the database for one read, so it is never a `'static` object an
+    // `ObjectDatabase::add` could take, and is never told a claim.
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.stored.check_claim(claimed)
+    }
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
         self.stored.audit_policy()
     }

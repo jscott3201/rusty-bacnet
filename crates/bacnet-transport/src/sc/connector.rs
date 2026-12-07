@@ -211,7 +211,7 @@ impl ScHubDialer {
     }
 
     /// The checks [`connect`](Self::connect) makes before it dials.
-    fn validate(&self, reconnect: Option<&ScReconnectConfig>) -> Result<(), Error> {
+    pub(crate) fn validate(&self, reconnect: Option<&ScReconnectConfig>) -> Result<(), Error> {
         use crate::sc_tls::TlsWebSocket;
         if let Some(config) = reconnect {
             config.validate()?;

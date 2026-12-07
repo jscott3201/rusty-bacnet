@@ -48,7 +48,7 @@ mod empty_npdu;
 mod errors;
 mod failover;
 mod handshake;
-mod heartbeat;
+pub(crate) mod heartbeat;
 mod key_exchange;
 pub use key_exchange::{
     ScKeyExchangeFailure, ScKeyExchangeGroup, ScKeyExchangeKind, ScKeyExchangePolicy,

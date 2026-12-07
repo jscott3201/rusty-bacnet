@@ -82,6 +82,19 @@ impl BACnetObject for GateTrend {
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
         self.object.property_metadata()
     }
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.check_claim(claimed)
+    }
+    fn tell_claim(
+        &mut self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        token: &bacnet_objects::traits::ClaimToken,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.tell_claim(claimed, token)
+    }
     fn read_property(
         &self,
         property: PropertyIdentifier,
