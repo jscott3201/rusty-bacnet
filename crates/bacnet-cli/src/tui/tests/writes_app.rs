@@ -282,6 +282,36 @@ fn entries_from_an_earlier_run_open_the_ledger_at_launch() {
     assert!(text.contains("[kept, earlier run]"), "{text}");
 }
 
+/// A one-shot write's entry is from a run of its own (#2979). Settled, it
+/// is listed, marked as the CLI's, but raises no notice, so a script's
+/// writes don't greet every session (lead decision); one still sending,
+/// or whose answer never came, does.
+#[test]
+fn a_settled_cli_entry_raises_no_notice_and_an_unsettled_one_does() {
+    use crate::tui::safety::ledger::Origin;
+    let cli = |state| Entry {
+        origin: Origin::cli("ops"),
+        state,
+        ..entry("a-cli-run")
+    };
+    let mut app = connected_app();
+    ready(&mut app, true, vec![cli(State::Applied)]);
+    assert_eq!(app.safety.leftovers(), 0);
+    assert_eq!(app.overlay, Overlay::None);
+    press(&mut app, KeyCode::Char('u'));
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("[cli: \"ops\"]"), "{text}");
+    for state in [State::Sending, State::Unknown] {
+        let mut app = connected_app();
+        ready(&mut app, true, vec![cli(state)]);
+        assert_eq!(app.safety.leftovers(), 1, "{state:?}");
+        assert!(
+            matches!(&app.overlay, Overlay::Safety(m) if matches!(**m, Modal::Ledger { notice: Some(_), .. })),
+            "{state:?}"
+        );
+    }
+}
+
 /// An MCP agent's change, saved to the profile's ledger by the shared
 /// desk, is listed when the TUI opens the profile afterwards, marked with
 /// its front end and principal (#2068, acceptance 7).

@@ -31,9 +31,10 @@ use bacnet_client::client::BACnetClient;
 use bacnet_transport::port::TransportPort;
 use serde_json::{Map, Value, json};
 
+use super::FrontEnd;
 use super::audit::{Audit, Context, utc_now};
 use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin, Place};
-use super::lock::{WorkspaceLock, lock};
+use super::lock::{Marker, WorkspaceLock, alone, lock};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
 use super::plan::{self, PRE_READ, PreRead};
 use super::send::{item_json, send, write_property};
@@ -48,6 +49,35 @@ pub const PASSIVE: &str = "passive session: nothing is transmitted";
 
 /// Why a stale preview is not sent.
 pub const STALE: &str = "changed since preview, review again";
+
+/// Why writes weren't planned (#2979): what they needed couldn't be read,
+/// or the planner refused them. A one-shot command exits as refused only
+/// for the second; the TUI and the MCP server show either as its text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unplanned {
+    /// A read the plan needed failed, or the caller went before it ended.
+    Unread(String),
+    /// The planner refused the writes as asked: a relinquish of a value
+    /// without a priority array, a value the property can't take, one
+    /// target twice in a batch, and the like.
+    Refused(String),
+}
+
+impl std::fmt::Display for Unplanned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unread(why) | Self::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for Unplanned {}
+
+impl From<Unplanned> for String {
+    fn from(unplanned: Unplanned) -> Self {
+        unplanned.to_string()
+    }
+}
 
 /// Why revert leaves an entry whose old value wasn't read before the write.
 pub const UNKNOWN_PRE_IMAGE: &str = "the old value is unknown (not read before the write, or not \
@@ -202,6 +232,8 @@ pub struct Desk {
     ledger: Option<Ledger>,
     audit: Option<Audit>,
     _lock: Option<WorkspaceLock>,
+    /// A one-shot write's hold on the profile ([`alone`]).
+    _alone: Option<Marker>,
     /// Why there is no ledger to write to.
     missing: String,
     /// The ledger file's own error, when that is why (#2985).
@@ -216,9 +248,12 @@ pub const NO_WORKSPACE: &str =
 
 impl Desk {
     /// Open `workspace`'s audit log, then take its lock and open its
-    /// ledger, for `origin`'s front end. Without a workspace, when another
-    /// process holds the lock, or when the ledger file can't be read or is
-    /// refused (#2985), the desk has no ledger and
+    /// ledger, for `origin`'s front end; the one-shot CLI's first takes the
+    /// profile to itself ([`alone`]), since its transport is the one a
+    /// session on the profile (a TUI's, a server's) has up, idle or not
+    /// (#2979). Without a workspace, when another process holds the lock
+    /// (or a session the profile), or when the ledger file can't be read
+    /// or is refused (#2985), the desk has no ledger and
     /// [`missing`](Self::missing) says why; the audit log is still open.
     /// Without a ledger it records no write, so it sends none and never
     /// writes over a refused file, and it lets the lock go.
@@ -227,6 +262,7 @@ impl Desk {
             ledger: None,
             audit: None,
             _lock: None,
+            _alone: None,
             missing: String::new(),
             refused: None,
             origin: origin.clone(),
@@ -246,6 +282,19 @@ impl Desk {
                 return desk;
             }
         }
+        // The one-shot's hold on the profile first, so that a write racing
+        // a running server's never takes the lock the server's write needs.
+        let to_itself = match origin.front_end {
+            FrontEnd::Cli => match alone(dir) {
+                Ok(marker) => Some(marker),
+                Err(error) => {
+                    tracing::warn!("{error}");
+                    desk.missing = error;
+                    return desk;
+                }
+            },
+            _ => None,
+        };
         let front_end = origin.front_end.name().to_string();
         let held = match lock(dir, &front_end) {
             Ok(held) => held,
@@ -258,6 +307,7 @@ impl Desk {
         match Ledger::open(dir) {
             Ok(ledger) => {
                 desk._lock = Some(held);
+                desk._alone = to_itself;
                 desk.ledger = Some(ledger);
             }
             Err(error) => {
@@ -321,17 +371,32 @@ impl Desk {
 
     /// Append an audit record for `caller`, with its fields; a failure is
     /// logged, never fatal.
-    pub async fn record(&self, caller: &dyn Caller, event: &str, mut fields: Value) {
+    pub async fn record(&self, caller: &dyn Caller, event: &str, fields: Value) {
+        if self.audit.is_some()
+            && let Err(error) = self.try_record(caller, event, fields).await
+        {
+            tracing::error!("{error}");
+        }
+    }
+
+    /// [`record`](Self::record), saying why when the record wasn't
+    /// written: the desk has no audit log ([`missing`](Self::missing) says
+    /// why), or writing it failed. For a caller with no log to report to.
+    pub async fn try_record(
+        &self,
+        caller: &dyn Caller,
+        event: &str,
+        mut fields: Value,
+    ) -> Result<(), String> {
+        let Some(audit) = &self.audit else {
+            return Err(format!("no audit log is open: {}", self.missing));
+        };
         if let Value::Object(map) = &mut fields {
             for (key, value) in caller.fields() {
                 map.entry(key).or_insert(value);
             }
         }
-        if let Some(audit) = &self.audit
-            && let Err(error) = audit.record(caller.level(), event, fields).await
-        {
-            tracing::error!("{error}");
-        }
+        audit.record(caller.level(), event, fields).await
     }
 
     /// Save the ledger; false (and logged) when that failed.
@@ -409,7 +474,7 @@ impl Desk {
         specs: &[WriteSpec],
         batch: bool,
         dangerous: bool,
-    ) -> Result<Preview, String> {
+    ) -> Result<Preview, Unplanned> {
         let ledger = self.ledger.as_ref().map(|ledger| (ledger, &self.origin));
         prepare(client, rate, caller, specs, batch, dangerous, ledger).await
     }
@@ -455,7 +520,7 @@ impl Desk {
             let items: Vec<Value> = preview.items.iter().map(item_json).collect();
             let detail = fresh
                 .err()
-                .unwrap_or_else(|| "the pre-image changed".into());
+                .map_or_else(|| "the pre-image changed".into(), String::from);
             let fields = json!({ "items": items, "why": "stale", "detail": detail });
             self.record(caller, "declined", fields).await;
             return preview
@@ -706,14 +771,15 @@ pub async fn prepare<T: TransportPort + 'static>(
     batch: bool,
     dangerous: bool,
     ledger: Option<(&Ledger, &Origin)>,
-) -> Result<Preview, String> {
-    let first = specs.first().ok_or("nothing to write")?;
+) -> Result<Preview, Unplanned> {
+    let refused = |why: &str| Unplanned::Refused(why.into());
+    let first = specs.first().ok_or_else(|| refused("nothing to write"))?;
     let (address, device) = (&first.address, first.device);
     if specs
         .iter()
         .any(|spec| spec.device != device || spec.address != *address)
     {
-        return Err("a batch goes to one device".into());
+        return Err(refused("a batch goes to one device"));
     }
     let cancel = AtomicBool::new(false);
     let mut reader = Reader {
@@ -732,15 +798,18 @@ pub async fn prepare<T: TransportPort + 'static>(
         }
         let read = tokio::select! {
             biased;
-            () = caller.going() => return Err("the session ended".into()),
+            () = caller.going() => return Err(Unplanned::Unread("the session ended".into())),
             read = reader.properties(spec.object, Wanted::List(&wanted)) => read,
         };
         let rows = match read {
             Ok((rows, _)) => rows,
             Err(Halt::Device(error)) => {
-                return Err(format!("reading {}: {error}", spec.object));
+                return Err(Unplanned::Unread(format!(
+                    "reading {}: {error}",
+                    spec.object
+                )));
             }
-            Err(Halt::Cancelled) => return Err("cancelled".into()),
+            Err(Halt::Cancelled) => return Err(Unplanned::Unread("cancelled".into())),
         };
         // An indexed write's pre-image is its element, read alone.
         // Index 0 (a resize) has no pre-image to read.
@@ -749,16 +818,19 @@ pub async fn prepare<T: TransportPort + 'static>(
             Some(index) => {
                 let read = tokio::select! {
                     biased;
-                    () = caller.going() => return Err("the session ended".into()),
+                    () = caller.going() => return Err(Unplanned::Unread("the session ended".into())),
                     read = reader.rp(spec.object, spec.property, Some(index)) => read,
                 };
                 Some(match read {
                     Ok(bytes) => Ok(bytes),
                     Err(Halt::Device(error)) if unreachable(&error) || failed_locally(&error) => {
-                        return Err(format!("reading {}: {error}", spec.object));
+                        return Err(Unplanned::Unread(format!(
+                            "reading {}: {error}",
+                            spec.object
+                        )));
                     }
                     Err(Halt::Device(error)) => Err(error.to_string()),
-                    Err(Halt::Cancelled) => return Err("cancelled".into()),
+                    Err(Halt::Cancelled) => return Err(Unplanned::Unread("cancelled".into())),
                 })
             }
         };
@@ -768,7 +840,7 @@ pub async fn prepare<T: TransportPort + 'static>(
     let ours = |spec: &WriteSpec, priority, now: &[u8]| {
         ledger.is_some_and(|(l, writer)| l.owns(spec, priority, now, place, writer))
     };
-    plan::preview(specs, &reads, ours, dangerous, batch)
+    plan::preview(specs, &reads, ours, dangerous, batch).map_err(Unplanned::Refused)
 }
 
 /// How `ledger` places a write to the device `device` at `address` among

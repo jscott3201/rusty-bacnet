@@ -185,42 +185,9 @@ async fn execute_command<T: TransportPort + 'static>(
             let to = resolve_destination(client, target).await?;
             boxed(|| commands::read::read_multiple_cmd(client, &to, specs, format)).await?;
         }
-        Command::Write {
-            target,
-            object,
-            property,
-            value,
-            priority,
-        } => {
-            let (object_type, instance) = parse::parse_object_specifier(object)?;
-            let (prop, index) = parse::parse_property(property)?;
-            let (val, inline_priority) =
-                parse::parse_value_for_with_priority(object_type, prop, index, value)?;
-            // `72.5@8 --priority 10` names two: refused, never one picked.
-            let pri = bacnet_ops::write::one_priority(inline_priority, *priority)?;
-            let to = resolve_destination(client, target).await?;
-            boxed(|| {
-                commands::write::write_property_cmd(
-                    client,
-                    &to,
-                    commands::write::WritePropertyArgs {
-                        object_type,
-                        instance,
-                        property: prop,
-                        index,
-                        value: val,
-                        priority: pri.map(bacnet_ops::Priority::get),
-                    },
-                    format,
-                )
-            })
-            .await?;
-        }
-        Command::Writem { target, specs } => {
-            let to = resolve_destination(client, target).await?;
-            let specs = commands::write::parse_write_multiple(specs)?;
-            boxed(|| commands::write::write_property_multiple_cmd(client, &to, specs, format))
-                .await?;
+        // Through a profile's ledger, by tier (#2979).
+        Command::Write { .. } | Command::Writem { .. } => {
+            boxed(|| commands::write::run(client, cli, format)).await?;
         }
         Command::Subscribe {
             target,
@@ -425,8 +392,40 @@ async fn run<T: TransportPort + 'static>(
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let command = boxed(|| execute_command(&client, cli, format));
-    boxed(|| routed_paths::around(&client, cli, format, command)).await?;
-    client.stop().await?;
+    boxed(|| stop_after(&client, cli, format, command)).await
+}
+
+/// [`run`] on B/IP: its own commands (BBMD tables, discovery through a
+/// BBMD), else the rest.
+async fn run_bip(
+    client: BACnetClient<bacnet_transport::bip::BipTransport>,
+    cli: &Cli,
+    format: OutputFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cmd = cli.command.as_ref().expect("a command after parsing");
+    let command = boxed(|| async {
+        if !boxed(|| execute_bip_command(&client, cmd, cli.ttl, format)).await? {
+            boxed(|| execute_command(&client, cli, format)).await?;
+        }
+        Ok(())
+    });
+    boxed(|| stop_after(&client, cli, format, command)).await
+}
+
+/// Run `command` on `client` within the routed path limits `cli` names,
+/// then stop the client whether the command ran or failed, and return the
+/// command's error first: a write's desk, and the profile's locks with it,
+/// outlive the transport (#2979).
+async fn stop_after<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    cli: &Cli,
+    format: OutputFormat,
+    command: impl Future<Output = CliResult>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ran = boxed(|| routed_paths::around(client, cli, format, command)).await;
+    let stopped = client.stop().await;
+    ran?;
+    stopped?;
     Ok(())
 }
 
@@ -586,13 +585,9 @@ fn dispatch(
         );
         return Ok(std::process::ExitCode::from(status));
     }
-    if let Err(refusal) = guard_one_shot(&cli, confirm) {
-        // Errors go to stderr and leave stdout empty, in either format.
-        match formats::output(&cli) {
-            OutputFormat::Json => eprintln!("{}", refusal.to_json()),
-            OutputFormat::Table => output::print_error(&refusal.message),
-        }
-        return Ok(std::process::ExitCode::from(guard::EXIT_REFUSED));
+    let format = formats::output(&cli);
+    if let Err(refusal) = guard_one_shot(&mut cli, confirm) {
+        return Ok(refused(format, &refusal));
     }
     // A password from stdin, the prompt or the environment (#2915), after
     // the guard so a refused command asks for none; a usage error, as clap's.
@@ -602,12 +597,36 @@ fn dispatch(
         eprintln!("error: {refusal}");
         return Ok(std::process::ExitCode::from(2));
     }
-    network(cli).map(|()| std::process::ExitCode::SUCCESS)
+    // A write refused once it was planned (#2979) is a refusal too.
+    match network(cli).map_err(|error| error.downcast::<guard::Refusal>()) {
+        Ok(()) => Ok(std::process::ExitCode::SUCCESS),
+        Err(Ok(refusal)) => Ok(refused(format, &refusal)),
+        Err(Err(error)) => Err(error),
+    }
+}
+
+/// Print `refusal` on stderr, leaving stdout empty, in either format: in
+/// JSON one line, which says too why the refusal isn't in the profile's
+/// audit log when it couldn't be recorded there; in a table a line more.
+fn refused(format: OutputFormat, refusal: &guard::Refusal) -> std::process::ExitCode {
+    match format {
+        OutputFormat::Json => eprintln!("{}", refusal.to_json()),
+        OutputFormat::Table => {
+            output::print_error(&refusal.message);
+            if let Some(why) = &refusal.audit {
+                output::print_error(&format!(
+                    "the refusal was not recorded in the audit log: {why}"
+                ));
+            }
+        }
+    }
+    std::process::ExitCode::from(guard::EXIT_REFUSED)
 }
 
 /// The write guard for a one-shot command. `tui` is a read (plain `bacnet`
-/// has become it while parsing): the TUI guards its own writes.
-fn guard_one_shot(cli: &Cli, confirm: &mut dyn guard::Confirm) -> Result<(), guard::Refusal> {
+/// has become it while parsing): the TUI guards its own writes. A `write`
+/// or `writem` then loads its profile (#2979).
+fn guard_one_shot(cli: &mut Cli, confirm: &mut dyn guard::Confirm) -> Result<(), guard::Refusal> {
     let Some(command) = &cli.command else {
         return Ok(());
     };
@@ -621,7 +640,8 @@ fn guard_one_shot(cli: &Cli, confirm: &mut dyn guard::Confirm) -> Result<(), gua
         Command::Subscribe { lifetime, .. } => bacnet_tool::class::of_subscribe(*lifetime),
         _ => class,
     });
-    guard::check(name, class, target, cli.policy(), confirm)
+    guard::check(name, class, target, cli.policy(), confirm)?;
+    commands::write::profile(cli)
 }
 
 /// Stack for the thread that parses the command line; see `main`.
@@ -666,7 +686,8 @@ async fn cli_main(cli: Box<Cli>) -> CliResult {
 
     // A one-shot binds --interface, or every interface without it.
     let interface = cli.interface.unwrap_or(Ipv4Addr::UNSPECIFIED);
-    let args = transport::TransportArgs::from_cli(&cli, interface, cli.broadcast)?;
+    // A write's profile's transport (#2979), else the command line's.
+    let args = commands::write::transport_args(&cli, interface)?;
 
     // Handle capture command separately — no BACnet client needed
     if let Some(Command::Capture {
@@ -742,7 +763,6 @@ async fn cli_main(cli: Box<Cli>) -> CliResult {
         boxed(|| run(client, &cli, format)).await?;
     } else {
         let client = transport::build_bip_client(&args).await?;
-        let cmd = cli.command.as_ref().expect("a command after parsing");
         // Broadcasts reach the remote network once the BBMD has taken the
         // registration (#938).
         if let Some(bbmd) = args.foreign_device.as_ref().map(|config| &config.bbmd) {
@@ -758,14 +778,7 @@ async fn cli_main(cli: Box<Cli>) -> CliResult {
                 }
             }
         }
-        let command = boxed(|| async {
-            if !boxed(|| execute_bip_command(&client, cmd, cli.ttl, format)).await? {
-                boxed(|| execute_command(&client, &cli, format)).await?;
-            }
-            Ok(())
-        });
-        boxed(|| routed_paths::around(&client, &cli, format, command)).await?;
-        client.stop().await?;
+        boxed(|| run_bip(client, &cli, format)).await?;
     }
 
     Ok(())

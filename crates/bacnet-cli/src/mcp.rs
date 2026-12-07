@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +25,7 @@ use bacnet_transport::port::TransportPort;
 
 use crate::args::{Cli, Command, McpAction};
 use crate::core::guard::Confirm;
+use crate::core::writer::{local, principal};
 use crate::transport::TransportArgs;
 use crate::tui::profile::mcp::McpChoice;
 use crate::tui::profile::mcp::device_range;
@@ -180,58 +182,6 @@ pub(crate) fn write_policy(
     })
 }
 
-/// `url` without what may carry a credential: user information, the query
-/// and the fragment.
-fn without_secrets(url: &str) -> String {
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
-            let host = authority
-                .rsplit_once('@')
-                .map_or(authority, |(_, host)| host);
-            let path = if path.is_empty() {
-                String::new()
-            } else {
-                format!("/{path}")
-            };
-            format!("{scheme}://{host}{path}")
-        }
-        None => url.to_string(),
-    }
-}
-
-/// The local end of `args`' link, for audit records.
-pub(crate) fn local(args: &TransportArgs) -> (&'static str, String) {
-    if let Some(mstp) = &args.mstp {
-        ("MSTP", mstp.port.clone())
-    } else if args.sc {
-        (
-            "SC",
-            without_secrets(args.sc_url.as_deref().unwrap_or_default()),
-        )
-    } else if args.ipv6 {
-        ("BIP6", "ipv6".into())
-    } else {
-        ("BIP", format!("{}:{}", args.interface, args.port))
-    }
-}
-
-/// The one principal of a stdio server, and of the TUI's attached
-/// sessions: the OS user running it. An empty `USER` is unset (#2988): an
-/// empty principal is no one's, so its writes couldn't be recorded.
-pub(crate) fn principal() -> String {
-    principal_from(|name| std::env::var(name).ok())
-}
-
-/// [`principal`] from the variables `var` reads.
-fn principal_from(var: impl Fn(&str) -> Option<String>) -> String {
-    ["USER", "USERNAME"]
-        .into_iter()
-        .find_map(|name| var(name).filter(|user| !user.is_empty()))
-        .unwrap_or_else(|| "local-user".into())
-}
-
 /// Why a profile can't serve MCP yet.
 fn unauthorized(name: &str) -> String {
     format!(
@@ -269,8 +219,8 @@ const FLAGS_WITH_PROFILE: &str = "transport flags can't change an authorized pro
 
 /// The profile's transport and policy, checked: it must be authorized for
 /// MCP, for this table and these transport settings, and the command line
-/// may not change them.
-fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy), String> {
+/// may not change them. And its workspace, made if missing.
+fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy, PathBuf), String> {
     if has_transport_flags(cli) {
         return Err(FLAGS_WITH_PROFILE.into());
     }
@@ -282,10 +232,11 @@ fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy), String
     }
     let args = profile.transport_args()?;
     let mut policy = policy(&section, false)?;
+    let dir = store.workspace(name)?;
     if section.mcp_writes == McpChoice::Elicit {
         let (transport, local) = local(&args);
         let workspace = Workspace {
-            dir: store.workspace(name)?,
+            dir: dir.clone(),
             profile: Some(name.to_string()),
             transport,
             local,
@@ -299,7 +250,7 @@ fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy), String
             );
         }
     }
-    Ok((args, policy))
+    Ok((args, policy, dir))
 }
 
 async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliResult {
@@ -321,7 +272,11 @@ async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliRes
     let Some(name) = profile else {
         return Err(NEEDS_PROFILE.into());
     };
-    let (args, policy) = from_profile(cli, name)?;
+    let (args, policy, dir) = from_profile(cli, name)?;
+    // Held from before the transport is built until the server exits,
+    // writing or idle: a one-shot write on the profile, which would build
+    // this same transport, is refused meanwhile (#2979).
+    let _serving = bacnet_tool::safety::lock::serving(&dir)?;
     if args.mstp.is_some() {
         return serve_mstp(cli, &args, policy).await;
     }

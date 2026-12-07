@@ -18,12 +18,13 @@ use crate::tui::message::Command;
 use crate::tui::point::BrowseRead;
 use crate::tui::profile::{Safety, Writes};
 use crate::tui::safety::audit::Secret;
-use crate::tui::safety::ledger::Entry;
+use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::manage::Request;
 use crate::tui::safety::{
     Change, DEFAULT_MINUTES, Gate, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent, Tier,
     Unusable, WriteSpec,
 };
+use bacnet_tool::safety::FrontEnd;
 
 pub(crate) mod revert;
 
@@ -138,9 +139,17 @@ impl SafetyState {
         }
     }
 
-    /// Ledger entries left by an earlier run.
+    /// Ledger entries left by an earlier run, for the notice the ledger
+    /// opens with. A one-shot `write` or `writem` is a run of its own
+    /// (#2979): its settled entries are listed and reverted as any other,
+    /// but raise no notice, so a script's writes don't greet every
+    /// session; one still sending, or whose answer never came, does.
     pub(crate) fn leftovers(&self) -> usize {
-        self.ledger.iter().filter(|e| e.run != self.run).count()
+        let settled_cli =
+            |e: &Entry| e.origin.front_end == FrontEnd::Cli && e.state == State::Applied;
+        (self.ledger.iter())
+            .filter(|e| e.run != self.run && !settled_cli(e))
+            .count()
     }
 }
 

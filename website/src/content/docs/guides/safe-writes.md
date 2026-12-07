@@ -47,14 +47,16 @@ From Python, take a handle with `device = await client.device("192.168.1.100")`.
 
 ## The write guard
 
-The CLI refuses a one-shot command that changes a device unless the command line has `--allow-write`. Communication control and reinitialize also need `--yes` when stdin is not a terminal; at a terminal they ask you to type the device instance instead, or the target exactly as you gave it when that was an address. A refused command exits with status 4 and sends nothing, and with `--json` its reason is one line of JSON on stderr. The terminal UI ignores both flags and arms writes with its own time-boxed write session. With the flag, the commands on this page are:
+The CLI refuses a one-shot command that changes a device unless the command line has `--allow-write`. Communication control and reinitialize also need `--yes` when stdin is not a terminal; at a terminal they ask you to type the device instance instead, or the target exactly as you gave it when that was an address. A refused command exits with status 4 and sends nothing, and with `--json` its reason is one line of JSON on stderr. The terminal UI ignores these flags and arms writes with its own time-boxed write session.
+
+`write` and `writem` also run on a profile, named with `--profile` after the subcommand. The profile's transport sends them, and its workspace keeps each change in the write ledger and the audit log, so `bacnet tui` on that profile lists it (`u`) and reverts it (`R`), putting back what was there. The profile must allow write sessions and carry the authorization you attested for it in the TUI. Each write is planned as the TUI plans it: the CLI reads the target first, and puts the change in a tier. A plain value at priority 9 to 16 is T1 and goes with `--allow-write`. A T2 or T3 change (priority 8 or above, or a property off the TUI's T1 list) is shown first at a terminal, where you type `y` (for T3, the device instance), and in a script `--accept-tier t2` (or `t3`) accepts it instead; `--yes` never does. A write for a person only, such as a Command object's Present_Value, goes only at a terminal, once you type the device instance; off one it is refused, whatever `--accept-tier` says. With the flags, in a script, the commands on this page are:
 
 ```sh
-bacnet --allow-write write 192.168.1.100 av:1 pv 72.5 --priority 8
-bacnet --allow-write write 192.168.1.100 av:1 pv null --priority 8
+bacnet --allow-write --accept-tier t2 write 192.168.1.100 av:1 pv 72.5 --priority 8 --profile site-a
+bacnet --allow-write --accept-tier t2 write 192.168.1.100 av:1 pv null --priority 8 --profile site-a
 ```
 
-Executables from earlier releases have no such flag and reject it. Reads, discovery and an ordinary `subscribe` need neither flag; `subscribe` cancels its subscription when it stops, and only `--lifetime 0`, which never expires, needs `--allow-write`. Treat the flag as a statement of intent for one command, not as a setting to put in every script.
+Executables from earlier releases lack some of these flags and reject them, and before this release `write` and `writem` took no profile. Reads, discovery and an ordinary `subscribe` need neither flag; `subscribe` cancels its subscription when it stops, and only `--lifetime 0`, which never expires, needs `--allow-write`. Treat the flag as a statement of intent for one command, not as a setting to put in every script.
 
 ## More consequential operations
 

@@ -146,6 +146,24 @@ async fn connect(
         Box::pin(passive::serve(&plan, &sink, commands, &options.safety)).await;
         return Ok(());
     }
+    // A session on a profile marks it served from before it builds the
+    // profile's transport until that has stopped, here at the end (#2979):
+    // a one-shot write on the profile, which would build the same
+    // transport, is refused meanwhile, and while one runs the session
+    // doesn't connect, for the user to try again. A passive session and the
+    // monitor send nothing, so they take none, as a passive server takes
+    // none.
+    let workspace = options.safety.workspace.as_deref();
+    let _serving = match workspace
+        .map(bacnet_tool::safety::lock::serving)
+        .transpose()
+    {
+        Ok(held) => held,
+        Err(why) => {
+            not_connected(&sink, why).await;
+            return Ok(());
+        }
+    };
     let args = plan.args;
     // The CLI's clients keep bacnet-client's default of three retries.
     options.watch.request_budget = Duration::from_millis(args.timeout_ms) * 4;
@@ -363,6 +381,19 @@ pub(crate) async fn finish_build<T: TransportPort + 'static>(
             None
         }
     }
+}
+
+/// The session refused to connect, for `why`, with nothing built: shown
+/// as a failed connect, which the user retries. Like a failure that isn't
+/// the OS's, its summary is the whole reason.
+async fn not_connected(sink: &EventSink, why: String) {
+    tracing::error!("connect refused: {why}");
+    let error = crate::tui::message::Failure {
+        summary: why.clone(),
+        detail: why,
+        os_code: None,
+    };
+    sink.deliver(WorkerEvent::ConnectFailed { error }).await;
 }
 
 async fn failed(sink: &EventSink, error: Error) {

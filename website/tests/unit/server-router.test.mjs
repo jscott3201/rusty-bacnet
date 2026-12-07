@@ -80,7 +80,13 @@ test('every CLI sample on the server page is defined by the CLI', async () => {
   const lines = cliLines(body);
   assert.equal(lines.length, 4, 'two reads and two writes');
   for (const line of lines) checkCliLine(line, cli, 'integrate/server');
-  assert.equal(lines.filter(line => line.includes(' write ')).every(line => line.includes('--allow-write')), true);
+  const writes = lines.filter(line => line.includes(' write '));
+  assert.equal(writes.length, 2);
+  // A write runs on a profile, whose transport sends it (#2979).
+  for (const line of writes) {
+    assert.ok(line.includes('--allow-write') && line.includes('--profile local'), line);
+    assert.ok(!line.includes('--interface') && !line.includes('--port'), line);
+  }
 });
 
 // The limits the server page states come from the source; a changed default
