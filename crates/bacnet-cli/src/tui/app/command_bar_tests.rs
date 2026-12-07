@@ -185,7 +185,7 @@ fn writem_takes_quoted_values() {
             other => panic!("{line}: {other:?}"),
         }
     };
-    let string = |text: &str| Some(format!("\"{text}\""));
+    let string = |text: &str| Some(bacnet_ops::quoted::quote(text));
     assert_eq!(
         values(r#"writem 100 av:1 description "two words""#),
         [(string("two words"), None)]
@@ -260,6 +260,56 @@ fn writem_takes_quoted_values() {
     assert!(open.contains("unclosed \" quote"), "{open}");
     // Unquoted, a space still splits the value from the next group.
     assert!(parse("writem 100 av:1 description two words").is_err());
+}
+
+/// A double-quoted VALUE is the value grammar's string as typed (#2993):
+/// a value a read shows, escapes and all, pastes back as the string it
+/// shows, and a backslash the grammar doesn't know is refused, naming
+/// where it is.
+#[test]
+fn writem_reads_a_shown_string_back() {
+    use bacnet_types::primitives::PropertyValue;
+    let written = |line: &str| -> Vec<PropertyValue> {
+        let Ok(Line::Writem(specs, _)) = parse(line) else {
+            panic!("{line}");
+        };
+        let value = |spec: &WriteSpec| {
+            let text = spec.value.as_deref().expect("a value");
+            bacnet_ops::parse::parse_value(text).expect("the grammar's text")
+        };
+        specs.iter().map(value).collect()
+    };
+    let string = |text: &str| PropertyValue::CharacterString(text.into());
+    for text in [
+        r#"x" -> "safe"#,
+        r"C:\temp",
+        "tab\there",
+        "bell\u{7}\u{202e}reversed",
+        r#"\"#,
+    ] {
+        let shown = bacnet_ops::quoted::quote(text);
+        let line = format!("writem 100 av:1 description {shown}@8 av:2 pv 4");
+        assert_eq!(
+            written(&line),
+            [string(text), PropertyValue::Unsigned(4)],
+            "{line}"
+        );
+    }
+    assert_eq!(
+        written(r#"writem 100 av:1 description "a\u{41}""#),
+        [string("aA")]
+    );
+    let refused = parse(r#"writem 100 av:1 description "C:\temp""#).unwrap_err();
+    assert!(
+        refused.contains(r"unknown escape \t at character 4"),
+        "{refused}"
+    );
+    // In single quotes the bar's own rules hold: a backslash before
+    // anything but a quote, a space or a backslash is itself.
+    assert_eq!(
+        written(r"writem 100 av:1 description 'C:\temp'"),
+        [string(r"C:\temp")]
+    );
 }
 
 #[test]

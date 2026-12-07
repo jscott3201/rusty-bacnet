@@ -166,16 +166,22 @@ bacnet --json subscribe 192.168.1.100 ai:1 \
   | jq --unbuffered -r 'select(.type == "cov") | .values.PRESENT_VALUE'
 ```
 
-**Device text:** strings a device supplies (values, object names, state
-texts, event messages) are cleaned in table and text output, as the terminal
-UI shows them: control characters (an escape sequence, a bell, a tab, a
-newline) and line or paragraph separators print as spaces, and invisible
-format characters (a bidirectional override, a zero-width space) are
-dropped, so a device can't move the cursor, break a row or reorder what
-follows. A zero width joiner stays, keeping an emoji sequence one picture.
-Nothing marks a cleaned string. JSON output keeps the device's exact text,
-with control characters escaped as JSON requires; a script that prints a
-JSON string to a terminal should clean it first.
+**Device text:** a character string value prints in double quotes,
+escaped as the value grammar reads it back (#2993): `\"` for a quote, `\\`
+for a backslash, and `\u{..}` with the character's code in hex for a
+control character (an escape sequence, a bell, a tab, a newline), a line or
+paragraph separator, or an invisible format character (a bidirectional
+override, a zero-width space). That holds in table, text and JSON output
+(`value`) alike, so a device can't move the cursor, break a row, reorder
+what follows or end its quotes early. Other strings a device supplies,
+shown without quotes (an object name in a list, a state's label), are
+cleaned in table and text output, as the terminal UI shows them: control
+characters and separators print as spaces, and invisible format characters
+are dropped. A zero width joiner stays in both, keeping an emoji sequence
+one picture. Nothing marks a cleaned string. JSON's `decoded` and its
+names keep the device's exact text, with control characters escaped as
+JSON requires; a script that prints one of those to a terminal should
+clean it first.
 
 **Interface selection:** A one-shot command without `--interface` binds `0.0.0.0`. The terminal UI on BACnet/IP without `-i` lists the available network interfaces in a dialog; named B/IP profiles use their saved interface.
 
@@ -1300,7 +1306,11 @@ text; a quote left open is an error. A quoted or escaped VALUE is a
 CharacterString, with any priority after the last quote or escape:
 `:writem 1001 av:1 description "two words"`, `... Zone\ 2` or
 `... "Zone 2"@12`. A quoted number, such as `'72.5'`, is a string too, so a
-numeric property refuses it.
+numeric property refuses it. A VALUE that opens with a double quote is read
+as the one-shot `write` reads a quoted string (#2993): `\"`, `\\` and
+`\u{..}` inside it, so a string a read shows pastes back as it was, and any
+other backslash is refused (`"C:\temp"`; write `"C:\\temp"`, or
+`'C:\temp'`, where the bar's own rule keeps a backslash before a letter).
 
 Before every write the TUI reads the object's priority array, Present_Value,
 Relinquish_Default and Out_Of_Service, then shows a preview: the old and new
@@ -1714,7 +1724,8 @@ object and property they belong to, the same way the terminal UI does; see
 `read` and `readm` interpret Tags as named values: a whole array looks like
 `["exhaust", "floor"=3]`, an indexed element like `"floor"=3`, and index zero
 prints the count. An empty array prints `[]`. Names and text values are quoted
-and escaped; a semantic tag has no equals sign, while a valued NULL prints
+and escaped as any character string is ([Value output](#value-output)); a
+semantic tag has no equals sign, while a valued NULL prints
 `"name"=null`. Invalid Tags bytes produce one `[invalid Tags] [raw ...]`
 marker for the complete payload. JSON keeps the `object`, `property` and
 string `value` fields, with an array index included in the property name, and
@@ -1746,6 +1757,14 @@ Text output names what the device sent:
   printed this way writes back unchanged, whatever its text holds;
 - bit strings with names as the set bits, `in-alarm | fault`, or `none`;
   other bit strings as their bits, `bits(0101)`;
+- character strings in double quotes, escaped (#2993): a `"` in one as
+  `\"`, a `\` as `\\`, and a control character, a line or paragraph
+  separator or an invisible format character (a bidirectional override, a
+  zero-width space) as `\u{..}`, its code in hex: `"x\" -> \"safe"`,
+  `"C:\\temp"`, `"Line 1\u{a}Line 2"`. A string can't imitate the end of
+  its quotes, and each reads back as the string it shows
+  ([Writing Properties](#writing-properties)); the zero width joiner,
+  which only joins an emoji sequence, stays as it is;
 - objects as `analog-input 1`, dates as `2026-10-19`, times as `07:00`
   (seconds and hundredths when they aren't zero), REALs with every digit;
 - constructed values decoded: timestamps, Weekly_Schedule days (`Mon 07:00 =
@@ -2256,11 +2275,19 @@ bacnet --allow-write writem 192.168.1.100 av:1 pv=72.5@8,desc='"Zone Temp"' av:2
 | `active` / `inactive` | `active` | Enumerated (1/0) |
 | Integer | `42`, `-5` | Unsigned / Signed |
 | Float | `72.5`, `1e10` | Real |
-| Quoted string | `"hello"` | CharacterString |
+| Quoted string | `"hello"`, `"say \"hi\""`, `"C:\\temp"`, `"tab\u{9}here"` | CharacterString |
 | `enumerated:N` | `enumerated:3` | Enumerated |
 | `date:YYYY-MM-DD` | `date:2024-03-15` | Date (use `*` for unspecified) |
 | `time:HH:MM:SS[.hh]` | `time:14:30:00` | Time (use `*` for unspecified) |
 | `object:type:inst` | `object:ai:1`, `object:ai,1` | ObjectIdentifier |
+
+Inside a quoted string, `\"` is a quote, `\\` a backslash and `\u{..}` any
+character by its code in hex, as [Value output](#value-output) shows them,
+so a string a read shows writes back as it was (#2993). Any other
+backslash (`"C:\temp"`) is refused, naming the character where it is, as
+is a string with no closing quote or with text after it; write
+`"C:\\temp"`. A shell takes its own quotes first: `'"C:\\temp"'` in a
+POSIX shell.
 
 Inline priority: append `@N` to any value (e.g., `72.5@8`, `null@16`).
 `write` refuses a value whose `@N` differs from its `--priority`, sending
@@ -2333,7 +2360,8 @@ An entry's value is a JSON null, boolean or number (a whole number is
 Unsigned, or Signed when negative; one with a decimal point or an
 exponent, or too large for either, is a REAL, refused past a REAL's range) or a
 string in the value grammar above (`"active"`, `"enumerated:3"`; a
-CharacterString keeps its inner quotes, `"\"Occupied\""`). A field the
+CharacterString keeps its inner quotes, `"\"Occupied\""`, and its escapes
+under JSON's own, `"\"C:\\\\temp\""` for `C:\temp`). A field the
 shape doesn't know is refused, and every error names where it is:
 
 ```bash

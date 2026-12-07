@@ -82,7 +82,8 @@ pub fn parse_write_multiple(specs: &[String]) -> Result<Vec<ObjectWrites>, Strin
 /// property (a name or number with an optional `[index]`, as
 /// `parse::parse_property` takes it) and then an `=`; any other comma
 /// belongs to the value, so `object:ai,1` and `in-alarm,fault` stay whole.
-/// A value that opens with a double quote runs to the next one, and a comma
+/// A value that opens with a double quote runs to its closing quote, as the
+/// value grammar reads it (an escaped `\"` doesn't close it), and a comma
 /// inside it never ends a write, whatever follows it; that applies when the
 /// closing quote ends the write or is followed by `,` or `@`, so a stray
 /// quote elsewhere is plain text, as it was.
@@ -111,14 +112,16 @@ fn value_start(text: &str, start: usize) -> usize {
         return start;
     };
     let value = start + eq + 1;
-    let rest = &text[value..];
-    let Some(quoted) = rest.trim_start().strip_prefix('"') else {
+    let quoted = text[value..].trim_start();
+    if !quoted.starts_with('"') {
+        return value;
+    }
+    // Its closing quote as the value grammar reads it: an escaped quote
+    // doesn't close it.
+    let Ok((_, close)) = bacnet_ops::quoted::unquote(quoted) else {
         return value;
     };
-    let Some(close) = quoted.find('"') else {
-        return value;
-    };
-    let after = &quoted[close + 1..];
+    let after = &quoted[close..];
     if after.is_empty() || after.starts_with([',', '@']) {
         text.len() - after.len()
     } else {
@@ -286,6 +289,24 @@ mod tests {
             writes[0].2,
             PropertyValue::CharacterString("heat,mode=auto".into())
         );
+        // An escaped quote doesn't close the value (#2993), so a shown
+        // value pastes back whole.
+        assert_eq!(
+            pieces(r#"desc="a\", pv=1",pv=2"#),
+            [r#"desc="a\", pv=1""#, "pv=2"]
+        );
+        // The shell gave these two words.
+        let specs = ["ai:1", r#"desc="x\" -> \"safe",on="C:\\temp"@8"#].map(str::to_owned);
+        let (_, _, writes) = &parse_write_multiple(&specs).unwrap()[0];
+        assert_eq!(
+            writes[0].2,
+            PropertyValue::CharacterString(r#"x" -> "safe"#.into())
+        );
+        assert_eq!(
+            writes[1].2,
+            PropertyValue::CharacterString(r"C:\temp".into())
+        );
+        assert_eq!(writes[1].3.map(Priority::get), Some(8));
     }
 
     /// The splitter this replaced: every comma ended a write.

@@ -28,7 +28,6 @@ use bacnet_types::constructed::BACnetNameValue;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
-use bacnet_types::primitives::PropertyValue;
 
 use crate::output::{self, OutputFormat};
 
@@ -365,17 +364,14 @@ fn tags_text(index: Option<u32>, data: &[u8]) -> String {
     }
 }
 
+/// A tag as `"name"=value`, its name and a text value quoted and escaped
+/// as any string value is ([`quote`](bacnet_ops::quoted::quote)).
 fn format_tag(tag: &BACnetNameValue) -> String {
-    let name = serde_json::to_string(&tag.name).expect("serialize tag name");
+    let name = bacnet_ops::quoted::quote(&tag.name);
     match &tag.value {
         None => name,
         Some(value) => {
-            let value = match value {
-                PropertyValue::CharacterString(text) => {
-                    serde_json::to_string(text).expect("serialize tag text")
-                }
-                value => bacnet_ops::format::format_property_value(value),
-            };
+            let value = bacnet_ops::format::format_property_value(value);
             format!("{name}={value}")
         }
     }

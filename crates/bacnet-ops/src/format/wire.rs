@@ -19,7 +19,7 @@ pub fn format_property_value(value: &PropertyValue) -> String {
         PropertyValue::OctetString(bytes) => {
             format!("[{}]", hex_sep(bytes, " "))
         }
-        PropertyValue::CharacterString(s) => format!("\"{s}\""),
+        PropertyValue::CharacterString(s) => crate::quoted::quote(s),
         PropertyValue::BitString { unused_bits, data } => {
             let total_bits = (data.len() * 8).saturating_sub(*unused_bits as usize);
             let mut bits = String::with_capacity(total_bits);

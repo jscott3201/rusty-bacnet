@@ -47,7 +47,7 @@ fn tags_formatter_preserves_names_values_and_shapes() {
             Some(1),
             &[0x0a, 0, b'\n', 0x72, 0, b'"']
         ),
-        "\"\\n\"=\"\\\"\""
+        r#""\u{a}"="\"""#
     );
     assert_eq!(
         format_read_value(

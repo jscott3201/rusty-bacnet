@@ -12,6 +12,9 @@
 //!   `present-value[3]`, `72.5@8`);
 //! - [`format`](mod@format) and [`label`]: values as display text, and how objects
 //!   and properties are named;
+//! - [`quoted`]: a character string in double quotes, escaped as the
+//!   formatter shows it and the value grammar reads it back
+//!   (`"x\" -> \"safe"`);
 //! - [`limits`]: the global request-rate cap, the one-request-per-device
 //!   gate, rates per network and per-caller accounts;
 //! - [`client`](mod@client): [`Client`], the high-level client: its connect
@@ -75,6 +78,7 @@ pub mod label;
 pub mod limits;
 pub mod octets;
 pub mod parse;
+pub mod quoted;
 pub mod raw;
 pub mod reading;
 pub mod sc_report;

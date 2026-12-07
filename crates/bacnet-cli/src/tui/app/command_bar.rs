@@ -424,7 +424,10 @@ fn object(word: &str) -> Result<ObjectIdentifier, String> {
 }
 
 /// A `VALUE[@P]` word as the value grammar's text and the priority. A word
-/// with a quoted or escaped part is a CharacterString, its priority an `@P`
+/// that opens with a double quote is the grammar's string as typed (#2993):
+/// `\"`, `\\` and `\u{..}` inside it, as a read shows one, so a shown
+/// value writes back the string it shows. Any other word with a quoted or
+/// escaped part is a CharacterString of its text, its priority an `@P`
 /// after the last such part; any other word is read by the one-shot value
 /// grammar for the property written, which knows its names.
 fn value(
@@ -433,14 +436,23 @@ fn value(
     property: PropertyIdentifier,
     index: Option<u32>,
 ) -> Result<(String, Option<u8>), String> {
-    let Some(literal_to) = word.literal_to else {
-        let (_, priority) =
-            parse_value_for_with_priority(object.object_type(), property, index, &word.text)?;
-        let text = match priority {
-            Some(_) => word.text.rsplit_once('@').map_or(&*word.text, |(v, _)| v),
-            None => &word.text,
-        };
-        return Ok((text.to_string(), priority.map(Priority::get)));
+    let literal_to = match word.literal_to {
+        Some(at) if !word.typed.starts_with('"') => at,
+        // The grammar reads it: as typed when it opens with a double quote,
+        // else as its text, which has no quote or escape.
+        _ => {
+            let text = match word.literal_to {
+                Some(_) => &*word.typed,
+                None => &*word.text,
+            };
+            let (_, priority) =
+                parse_value_for_with_priority(object.object_type(), property, index, text)?;
+            let text = match priority {
+                Some(_) => text.rsplit_once('@').map_or(text, |(v, _)| v),
+                None => text,
+            };
+            return Ok((text.to_string(), priority.map(Priority::get)));
+        }
     };
     let (text, priority) = match word.text[literal_to..].find('@') {
         Some(at) => {
@@ -453,8 +465,8 @@ fn value(
         }
         None => (&*word.text, None),
     };
-    // The value grammar's string form: its outer quotes are taken off whole.
-    Ok((format!("\"{text}\""), priority))
+    // The value grammar's string form, escaped so it reads back as `text`.
+    Ok((bacnet_ops::quoted::quote(text), priority))
 }
 
 /// `find`'s line after the command: `--dnet N` or `--global` first, for
