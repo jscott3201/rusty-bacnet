@@ -43,6 +43,10 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// The primary socket stays open after a failover only when a primary
     /// restore would try the Connect-Request on it again, which it does with
     /// reconnect on and no primary connector.
+    ///
+    /// A start that gives up keeps nothing of the attempt: the transport's
+    /// VMAC and its link status read as before it, though the events stay
+    /// sent (#3027).
     pub(super) async fn first_connect(
         &mut self,
         sockets: FirstSockets<'_, W>,
@@ -69,7 +73,6 @@ impl<W: WebSocketPort> ScTransport<W> {
             dial_failover_ws(failover_connector, failover, timeout).await
         };
         let Some(failover) = failover else {
-            self.local_vmac = conn.lock().await.local_vmac;
             close_failed_connect(&**primary, &primary_err).await;
             return Err(primary_err);
         };
@@ -97,6 +100,7 @@ impl<W: WebSocketPort> ScTransport<W> {
             }
             Err(error) => {
                 observer.connect_failed(ScActiveHub::Failover, &error);
+                observer.start_failed();
                 close_failed_connect(&*failover, &error).await;
                 close_failed_connect(&**primary, &primary_err).await;
                 Err(primary_err)
