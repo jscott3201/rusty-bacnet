@@ -13,11 +13,26 @@
 //!
 //! - **The temporary file** is created new in the target's directory
 //!   (`O_EXCL` on Unix), so it never follows a link or reuses a file that is
-//!   there already. Its name is the target's behind a dot, then the process
-//!   ID and a count kept per process: `.state.4242.7.tmp` for `state`. A
-//!   name that is taken (a file left by a process that crashed, under an ID
-//!   since reused) is passed over for the next count. Any failure before
-//!   the new file is in place removes the temporary file.
+//!   there already. Its name is the target's behind a dot (only the first 64
+//!   bytes of a longer one, so it fits wherever the target's name does), then
+//!   the process ID and a count kept per process: `.state.4242.7.tmp` for
+//!   `state`. Any failure before the new file is in place removes it.
+//! - **A leftover temporary file**, from a crash or power loss between its
+//!   creation and the rename, is cleared when its name comes up again. A
+//!   taken name that holds this process's ID can only be such a leftover: no
+//!   running process shares the ID, and the count never repeats within one.
+//!   It is removed (a link itself, never what it points to) and the name
+//!   tried once more, so a device whose program gets the same ID at every
+//!   start never runs out of names. A name still taken is passed over for
+//!   the next count; after a few, the publish fails with an error that says
+//!   so, never [`io::ErrorKind::AlreadyExists`], which means only that a
+//!   creation found its target there. The rule is wrong in one case: two
+//!   writers with one ID, each counting on its own, that save files of one
+//!   name in one directory. That is two programs in separate PID namespaces
+//!   (two containers, each its process 1) sharing a volume, or two copies of
+//!   this crate linked into one program. One may then remove the other's
+//!   temporary file while it is written, so give such writers directories
+//!   of their own.
 //! - **A filesystem that can't synchronize a directory** (some network and
 //!   FUSE mounts) answers the sync with `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`,
 //!   `ENOSYS` or `EBADF`. That is [`DirectorySync::Unsupported`], not an
@@ -213,9 +228,12 @@ impl std::error::Error for PublishError {
 /// file and leaves the old file as it was. A link's temporary name goes
 /// once the link is made, or fails. Only the directory sync can fail after
 /// the new file is in place ([`PublishError::in_place`]). The target's
-/// directory must exist: nothing here creates it.
+/// directory must exist: nothing here creates it. Finding no free
+/// temporary name (see the [module](self)) fails with
+/// [`io::ErrorKind::Other`], an error naming the target.
 pub fn publish(path: &Path, bytes: &[u8], options: Options) -> Result<DirectorySync, PublishError> {
-    let names = temporary_names(path).map_err(before_in_place)?;
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let names = temporary_names(path, &COUNT).map_err(before_in_place)?;
     publish_with(path, bytes, options, names, sync_parent)
 }
 
@@ -225,10 +243,11 @@ fn publish_with(
     path: &Path,
     bytes: &[u8],
     options: Options,
-    mut names: impl FnMut() -> PathBuf,
+    mut names: impl FnMut() -> Candidate,
     sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
 ) -> Result<DirectorySync, PublishError> {
-    let (temporary, file) = create_temporary(&options, &mut names).map_err(before_in_place)?;
+    let (temporary, file) =
+        create_temporary(&options, path, &mut names).map_err(before_in_place)?;
     let placed = write_and_place(file, &temporary, path, bytes, options.place);
     // A rename that succeeded took the temporary name with it; a link
     // leaves it to remove either way.
@@ -251,28 +270,56 @@ fn before_in_place(error: io::Error) -> PublishError {
 }
 
 /// How many temporary names [`publish`] tries, passing over each one that
-/// is taken, before it gives up with the last one's
-/// [`io::ErrorKind::AlreadyExists`].
+/// stays taken, before it gives up.
 const TEMPORARY_NAMES: usize = 8;
 
-/// The first of `names`' paths that `options` can create new, and the open
-/// file.
+/// One temporary name for [`publish`] to try.
+struct Candidate {
+    path: PathBuf,
+    /// The name holds this process's ID and a count it hasn't used before,
+    /// so a file already there is a leftover of a process that has ended:
+    /// removed, and the name tried once more (see the [module](self)).
+    leftover_if_taken: bool,
+}
+
+/// The first of `names`' paths that `options` can create new, beside the
+/// target `path`, and the open file.
 fn create_temporary(
     options: &Options,
-    names: &mut impl FnMut() -> PathBuf,
+    path: &Path,
+    names: &mut impl FnMut() -> Candidate,
 ) -> io::Result<(PathBuf, File)> {
-    let mut tries = 1;
-    loop {
-        let temporary = names();
-        match options.create(&temporary) {
-            Ok(file) => return Ok((temporary, file)),
-            Err(error)
-                if error.kind() == io::ErrorKind::AlreadyExists && tries < TEMPORARY_NAMES =>
-            {
-                tries += 1;
-            }
+    for _ in 0..TEMPORARY_NAMES {
+        let candidate = names();
+        match create_clearing_leftover(options, &candidate) {
+            Ok(file) => return Ok((candidate.path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
+    }
+    Err(io::Error::other(format!(
+        "no free name for a temporary file beside {}: {TEMPORARY_NAMES} names tried were taken",
+        path.display()
+    )))
+}
+
+/// Create `candidate`'s file new as `options` say. A leftover at its name
+/// is removed first and the name tried once more; one that can't be
+/// removed (a directory, say) leaves the name taken.
+fn create_clearing_leftover(options: &Options, candidate: &Candidate) -> io::Result<File> {
+    match options.create(&candidate.path) {
+        Err(taken)
+            if taken.kind() == io::ErrorKind::AlreadyExists && candidate.leftover_if_taken =>
+        {
+            // remove_file unlinks a link itself, never what it points to.
+            if let Err(error) = fs::remove_file(&candidate.path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(taken);
+            }
+            options.create(&candidate.path)
+        }
+        created => created,
     }
 }
 
@@ -300,36 +347,60 @@ fn write_and_place(
     }
 }
 
-/// The temporary names for `path`, one per call: `.NAME.PID.COUNT.tmp`
-/// beside it. Refuses a path that names no file.
-fn temporary_names(path: &Path) -> io::Result<impl FnMut() -> PathBuf + '_> {
-    static COUNT: AtomicU64 = AtomicU64::new(0);
+/// The most of the target's name a temporary name repeats, in bytes: the
+/// rest of the temporary name is at most 37 more, so it stays within the
+/// usual 255-byte limit on a name wherever the target's own name does.
+const NAME_KEPT: usize = 64;
+
+/// The temporary names for `path`, one per call, each taking the next
+/// value of the process-wide `count`: `.NAME.PID.COUNT.tmp` beside it.
+/// Refuses a path that names no file.
+fn temporary_names<'a>(
+    path: &'a Path,
+    count: &'a AtomicU64,
+) -> io::Result<impl FnMut() -> Candidate + 'a> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
-    let process = process_id();
+    let name = if name.len() <= NAME_KEPT {
+        name.to_owned()
+    } else {
+        // Only a person reads this part, so a name that isn't Unicode may
+        // lose its odd bytes here.
+        let name = name.to_string_lossy();
+        let mut end = NAME_KEPT.min(name.len());
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        OsString::from(&name[..end])
+    };
+    let (process, real) = process_id();
     Ok(move || {
         let mut temporary = OsString::from(".");
-        temporary.push(name);
+        temporary.push(&name);
         temporary.push(format!(
             ".{process}.{}.tmp",
-            COUNT.fetch_add(1, Ordering::Relaxed)
+            count.fetch_add(1, Ordering::Relaxed)
         ));
-        path.with_file_name(temporary)
+        Candidate {
+            path: path.with_file_name(temporary),
+            leftover_if_taken: real,
+        }
     })
 }
 
-/// This process's ID, for temporary names. Where std has none (it panics
-/// on wasm32-unknown-unknown, whose files all fail anyway) it is 0, and
-/// the count alone tells names apart.
-fn process_id() -> u32 {
+/// This process's ID, for temporary names, and whether it is a real one.
+/// Where std has none (it panics on wasm32-unknown-unknown, whose files all
+/// fail anyway) it is 0, the count alone tells names apart, and a taken
+/// name is never taken for a leftover.
+fn process_id() -> (u32, bool) {
     #[cfg(any(unix, windows))]
     {
-        std::process::id()
+        (std::process::id(), true)
     }
     #[cfg(not(any(unix, windows)))]
     {
-        0
+        (0, false)
     }
 }
 

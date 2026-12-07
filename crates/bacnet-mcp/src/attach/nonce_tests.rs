@@ -149,8 +149,9 @@ fn a_nonce_link_is_refused_and_replaced() {
 
 /// A publish that fails for a moment is tried again, at most
 /// [`PUBLISH_TRIES`] times with a pause between; one that keeps failing
-/// says the TUI isn't listening and leaves nothing temporary; any other
-/// failure isn't retried.
+/// says the TUI isn't listening and keeps the last nonce; any other
+/// failure isn't retried. (A failed try's temporary file goes with it:
+/// `a_failed_publish_leaves_no_temporary_file`.)
 #[test]
 fn a_failing_publish_is_retried_a_few_times() {
     let dir = tempfile::tempdir().unwrap();
@@ -180,7 +181,6 @@ fn a_failing_publish_is_retried_a_few_times() {
     assert!(error.to_string().contains("try again"), "{error}");
     assert_eq!(tries.get(), PUBLISH_TRIES);
     assert_eq!(load(dir.path()).unwrap().0, nonce.0, "the last one kept");
-    assert_eq!(files(dir.path()), [NONCE_FILE], "nothing temporary left");
 
     tries.set(0);
     let gone = |_: &Path, _: &[u8]| {

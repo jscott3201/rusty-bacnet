@@ -20,7 +20,7 @@ impl Scratch {
         Self(dir)
     }
 
-    fn join(&self, name: &str) -> PathBuf {
+    fn join(&self, name: impl AsRef<Path>) -> PathBuf {
         self.0.join(name)
     }
 
@@ -123,29 +123,110 @@ fn a_failed_rename_leaves_no_temporary() {
 fn temporary_names_are_hidden_and_unique_to_the_process_and_call() {
     let dir = Scratch::new();
     let path = dir.join("ledger.json");
-    let mut names = temporary_names(&path).unwrap();
+    let count = AtomicU64::new(5);
+    let mut names = temporary_names(&path, &count).unwrap();
     let (one, two) = (names(), names());
-    assert_ne!(one, two);
-    for name in [&one, &two] {
-        assert_eq!(name.parent(), Some(dir.0.as_path()));
-        let name = name.file_name().unwrap().to_str().unwrap();
-        let prefix = format!(".ledger.json.{}.", std::process::id());
-        let count = name
-            .strip_prefix(&prefix)
-            .and_then(|n| n.strip_suffix(".tmp"));
-        assert!(count.is_some_and(|n| n.parse::<u64>().is_ok()), "{name}");
+    let pid = std::process::id();
+    for (name, n) in [(&one, 5), (&two, 6)] {
+        assert_eq!(name.path, dir.join(format!(".ledger.json.{pid}.{n}.tmp")));
+        assert_eq!(name.leftover_if_taken, cfg!(any(unix, windows)));
     }
     let error = publish(Path::new(".."), b"x", Options::replace()).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 }
 
-/// Names handed out in turn from `names`, counting the calls.
-fn fixed<'a>(names: &'a [PathBuf], calls: &'a Cell<usize>) -> impl FnMut() -> PathBuf + 'a {
+/// A long target name keeps only its first 64 bytes in the temporary
+/// name, so a target whose name fits (250 bytes here, under the usual 255)
+/// gets a temporary file whose name fits.
+#[test]
+fn a_long_name_gets_a_temporary_name_that_fits() {
+    let dir = Scratch::new();
+    let path = dir.join("é".repeat(125));
+    let count = AtomicU64::new(0);
+    let mut names = temporary_names(&path, &count).unwrap();
+    let name = names().path.file_name().unwrap().len();
+    assert!(name <= NAME_KEPT + 37, "{name} bytes");
+    publish(&path, b"new", Options::replace()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(dir.names().len(), 1);
+}
+
+/// Names handed out in turn from `names`, counting the calls; none holds
+/// this process's ID, so a taken one is never removed.
+fn fixed<'a>(names: &'a [PathBuf], calls: &'a Cell<usize>) -> impl FnMut() -> Candidate + 'a {
     move || {
-        let name = names[calls.get().min(names.len() - 1)].clone();
+        let path = names[calls.get().min(names.len() - 1)].clone();
         calls.set(calls.get() + 1);
-        name
+        Candidate {
+            path,
+            leftover_if_taken: false,
+        }
     }
+}
+
+/// A temporary file left by an ended process that had this one's ID (a
+/// file, or a link planted there) is removed when its name comes up, and
+/// the name is used: never the link's target.
+#[test]
+fn a_leftover_of_this_process_id_is_cleared_and_its_name_used() {
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    let victim = dir.join("victim");
+    fs::write(&victim, b"untouched").unwrap();
+    let leftover = dir.join(format!(".state.{}.0.tmp", std::process::id()));
+    for as_link in [false, cfg!(unix)] {
+        if as_link {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&victim, &leftover).unwrap();
+        } else {
+            fs::write(&leftover, b"stale").unwrap();
+        }
+        let count = AtomicU64::new(0);
+        let names = temporary_names(&path, &count).unwrap();
+        let sync = publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+        assert!(synced(&sync), "{sync:?}");
+        assert_eq!(
+            count.load(Ordering::Relaxed),
+            1,
+            "the leftover's name was used"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        assert_eq!(dir.names(), ["state", "victim"]);
+    }
+}
+
+/// However many leftovers of this process's ID there are, a publish never
+/// runs out of names for them.
+#[test]
+fn leftovers_never_lock_a_file_out() {
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    let pid = std::process::id();
+    for n in 0..TEMPORARY_NAMES {
+        fs::write(dir.join(format!(".state.{pid}.{n}.tmp")), b"stale").unwrap();
+    }
+    let count = AtomicU64::new(0);
+    let names = temporary_names(&path, &count).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+}
+
+/// A leftover that can't be removed (a directory with something in it)
+/// leaves its name taken: passed over, and kept as it was.
+#[test]
+fn a_leftover_that_cannot_be_removed_is_passed_over() {
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    let leftover = dir.join(format!(".state.{}.0.tmp", std::process::id()));
+    fs::create_dir(&leftover).unwrap();
+    fs::write(leftover.join("inside"), b"kept").unwrap();
+    let count = AtomicU64::new(0);
+    let names = temporary_names(&path, &count).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(fs::read(leftover.join("inside")).unwrap(), b"kept");
 }
 
 /// A file already at a temporary name is never written through or reused:
@@ -177,8 +258,9 @@ fn a_taken_temporary_name_is_passed_over_never_followed() {
     assert_eq!(fs::read(&taken).unwrap(), b"another writer's");
 }
 
-/// When every name it tries is taken, the publish gives up with the
-/// last one's error, before anything is in place, and removes nothing.
+/// When every name it tries is taken, the publish gives up, before
+/// anything is in place, and removes nothing. The error says so and is not
+/// `AlreadyExists`, which a creation reads as its target being there.
 #[test]
 fn a_publish_gives_up_after_a_few_taken_names() {
     let dir = Scratch::new();
@@ -195,7 +277,17 @@ fn a_publish_gives_up_after_a_few_taken_names() {
         sync_parent,
     )
     .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(error.kind(), io::ErrorKind::Other, "{error}");
+    let message = error.to_string();
+    assert!(
+        message.starts_with("no free name for a temporary file"),
+        "{message}"
+    );
+    assert!(message.contains(&path.display().to_string()), "{message}");
+    assert!(
+        message.contains(&format!("{TEMPORARY_NAMES} names")),
+        "{message}"
+    );
     assert!(!error.in_place());
     assert_eq!(calls.get(), TEMPORARY_NAMES);
     assert_eq!(fs::read(&taken).unwrap(), b"another writer's");
@@ -209,7 +301,8 @@ fn a_publish_gives_up_after_a_few_taken_names() {
 fn a_failed_directory_sync_is_an_error_with_the_file_in_place() {
     let dir = Scratch::new();
     let path = dir.join("state");
-    let mut names = temporary_names(&path).unwrap();
+    let count = AtomicU64::new(0);
+    let mut names = temporary_names(&path, &count).unwrap();
     let error = publish_with(&path, b"new", Options::replace(), &mut names, |_| {
         Err(io::Error::other("disk gone"))
     })
@@ -285,8 +378,10 @@ fn an_owner_only_file_is_private_from_its_creation() {
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     let dir = Scratch::new();
     let path = dir.join("ledger.json");
-    let mut names = temporary_names(&path).unwrap();
-    let (temporary, file) = create_temporary(&Options::replace().owner_only(), &mut names).unwrap();
+    let count = AtomicU64::new(0);
+    let mut names = temporary_names(&path, &count).unwrap();
+    let (temporary, file) =
+        create_temporary(&Options::replace().owner_only(), &path, &mut names).unwrap();
     assert_eq!(file.metadata().unwrap().len(), 0);
     assert_eq!(mode(&temporary), 0o600);
     drop(file);

@@ -173,19 +173,24 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         try:
             await self.peer_writes(server, (P.DESCRIPTION, LOBBY))
             before = self.path.read_bytes()
-            # A file where the save's directory was, the directory moved
-            # aside, makes the save fail; the directory goes back after.
+            # A directory with something in it where the file was, the file
+            # moved aside, makes the save's rename fail once its temporary
+            # file is written; that file goes, and the saved file comes back
+            # after.
             directory = self.path.parent
-            aside = directory.with_name(f"{directory.name}.aside")
-            directory.rename(aside)
-            directory.write_bytes(b"in the way")
+            aside = directory.parent / f"{self.path.name}.aside"
+            self.path.rename(aside)
+            self.path.mkdir()
+            (self.path / "inside").write_bytes(b"kept")
             try:
                 with self.assertRaises(BacnetProtocolError) as raised:
                     await self.peer_writes(
                         server, (P.DESCRIPTION, PropertyValue.character_string("Atrium")))
+                self.assertEqual(os.listdir(directory), [self.path.name])
             finally:
-                directory.unlink()
-                aside.rename(directory)
+                (self.path / "inside").unlink()
+                self.path.rmdir()
+                aside.rename(self.path)
             self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(raised.exception.error_class, ErrorClass.DEVICE.to_raw())
             self.assertEqual(raised.exception.error_code,
