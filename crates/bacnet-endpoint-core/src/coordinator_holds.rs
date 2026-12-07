@@ -26,7 +26,9 @@
 //! [`link_stopped`](OutboundTransactionCoordinator::link_stopped) would end
 //! every hold on a link that still sends.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+
+use bacnet_types::sync::MutexExt;
 
 use super::{LeaseToken, OutboundTransactionCoordinator};
 
@@ -41,7 +43,7 @@ pub(super) struct Holds {
 /// still a list of tokens, so poisoning is ignored: every release is by
 /// exact token, and a stale one changes nothing.
 fn locked(holds: &Mutex<Holds>) -> std::sync::MutexGuard<'_, Holds> {
-    holds.lock().unwrap_or_else(PoisonError::into_inner)
+    holds.locked()
 }
 
 impl OutboundTransactionCoordinator {
