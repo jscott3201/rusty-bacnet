@@ -147,6 +147,9 @@ pub(super) struct Seated<T: TransportPort> {
     holds: SeatHolds,
     /// What closes with the seat: see the `Drop`.
     closing: Option<(Arc<SyncMutex<Tsm>>, Arc<network_number::Discovery>)>,
+    /// How long the close keeps the invoke IDs of the requests it ends:
+    /// the client's APDU timeout (#3024).
+    lease_hold: Duration,
     /// The node's DeviceCommunicationControl state, and whether this client
     /// was started outside it ([`ClientOptions::with_node_dcc_override`]).
     dcc: (NodeDcc, bool),
@@ -187,11 +190,16 @@ impl<T: TransportPort> Drop for Seated<T> {
         if let Some((tsm, discovery)) = self.closing.take() {
             discovery.asking.seal();
             // A blocking lock, where the crate's other drops only try: a
-            // close skipped here would leave the client's leases held and
+            // close skipped here would leave the client's leases taken and
             // its coordinator in place. It can't deadlock: an aborted task
             // is dropped by the runtime, never inside a caller that holds
             // the guard, and no TSM guard is held across an await.
-            tsm.lock().close_coordinated();
+            let held = tsm.lock().close_coordinated();
+            // The node's link may still send a frame of a request ended
+            // here, and its other roles lease from the same pool until it
+            // has stopped: the invoke IDs go back after the hold (#3024),
+            // with the TSM's lock let go of.
+            held.release_after(self.lease_hold);
         }
     }
 }
@@ -455,7 +463,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ///   aborts it as an idle client does (Clause 5.4.4.1). Other answers to
     ///   nothing the node asked stay with the node, which counts them;
     /// - [`Self::stop`] stops the client alone. The node stops the link,
-    ///   which it can do once this client is dropped. When the node stops
+    ///   which it can do once this client is dropped. The invoke IDs of the
+    ///   requests a stop or a drop ends stay taken in the node's pool for
+    ///   one APDU timeout past each request's end (the return of a send
+    ///   still in progress included), as a frame may still go out with one, or
+    ///   until the node's link has stopped (#3024). When the node stops
     ///   first, this client's tasks end, its open requests fail, and it
     ///   sends nothing more: every later request and unconfirmed send
     ///   fails at once. [`Self::transport`] is the node's link for as long
@@ -502,6 +514,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             number,
             holds,
             closing: None,
+            lease_hold: config.requests.apdu_timeout(),
             dcc: (dcc, options.node_dcc_override),
             _follows: None,
         };
