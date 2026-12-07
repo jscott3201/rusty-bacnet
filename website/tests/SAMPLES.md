@@ -161,7 +161,7 @@ update the sample.
 | tui/watch.mdx:18 | text | `:watch 1001 ai:2` | run or compiled by another CI test |  |
 | tui/writes.mdx:88 | text | `:writem 1001 av:1 present-value 72@12 av:2 present-value ...` | run or compiled by another CI test |  |
 | tui/writes.mdx:96 | text | `:writem 1001 av:1 description "Zone 2 supply"@12` | run or compiled by another CI test |  |
-| tui/writes.mdx:113 | text | `:dcc disable-initiation 30` | run or compiled by another CI test |  |
+| tui/writes.mdx:115 | text | `:dcc disable-initiation 30` | run or compiled by another CI test |  |
 | README.md:46 | python | `# local_server.py: one simulated temperature sensor on 12...` | run or compiled by another CI test |  |
 | README.md:81 | python | `# read_value.py: read Analog Input 1's present value` | run against a loopback server |  |
 | README.md:102 | rust | `use bacnet_client::client::BACnetClient;` | compiled: a Cargo example's exact text |  |

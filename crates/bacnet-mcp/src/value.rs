@@ -292,7 +292,12 @@ mod tests {
             "device 1 analog-input:1 description",
             256,
         );
-        assert_eq!(value["display"]["untrusted"], json!("\"Fan hxxps://x\""));
+        // The display text shows the override by its code (#2993); the
+        // typed value is cleaned.
+        assert_eq!(
+            value["display"]["untrusted"],
+            json!(r#""Fan\u{202e} hxxps://x""#)
+        );
         assert_eq!(value["typed"]["untrusted"], json!("Fan hxxps://x"));
         assert_eq!(
             value["typed"]["source"],

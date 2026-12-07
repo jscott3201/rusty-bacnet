@@ -99,6 +99,8 @@ To write text with spaces, quote it, or escape each space with a backslash. A qu
 
 Single and double quotes both work, and a backslash makes the quote, whitespace character or backslash after it plain text (`\"`, `Zone\ 2`). A quoted number, such as `'72.5'`, is a string too, so a numeric property refuses it. A quote left open is an error, and nothing is previewed.
 
+A value in double quotes is read the way a read shows a string, so a value copied from the browser pastes back as it was: `\"` is a quote, `\\` a backslash, and `\u{..}` a character by its code in hex, such as `\u{9}` for a tab. Any other backslash in double quotes is an error that says where it is: write `"C:\\temp"`, or `'C:\temp'` in single quotes, where a backslash before a letter stays as it is.
+
 ![A WritePropertyMultiple batch preview of two writes, confirmed at T2.](../../../assets/tui/writes-writem-preview.webp)
 
 ## DCC and reinitialize

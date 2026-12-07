@@ -822,8 +822,16 @@ Nothing that needs traffic is offered.
   bidirectional, zero-width, tag characters and the rest), variation
   selectors and Hangul fillers are dropped; `http://` becomes
   `hxxp://` (other schemes `scheme[:]//`), and the text is capped (256
-  characters by default). The 223 export's Turtle keeps device text
-  exactly, escaped, outside any envelope.
+  characters by default). A character string's display text comes to the
+  envelope already escaped as the value grammar writes it (`\"`, `\\`, and
+  `\u{..}` for a control, separator or format character, #2993), so the
+  envelope shows those by their codes instead of dropping them. It still
+  drops a zero width joiner, which the escaping keeps as the screens do,
+  and defangs and caps the text, so an envelope's text is for reading, not
+  for typing back; a value the CLI or the TUI shows whole reads back
+  exactly.
+  The 223 export's Turtle keeps device text exactly, escaped, outside any
+  envelope.
 - Cursors are `hex(body).hex(HMAC-SHA256)` under a key drawn per process,
   binding the tool, a digest of the principal (the OS user's name doesn't
   show), a digest of the other arguments, an expiry (10 minutes) and the
@@ -1013,9 +1021,10 @@ stderr; when the TUI ends the session it exits cleanly.
     stdio, and the TUI flashes it.
   - Declined, timed out, the TUI quitting or its session ending, the call
     returns `declined`, with nothing sent, and the agent's session audits
-    it (`event: "declined"`, `asked_via: "tui"`). Device text and values in
-    the dialog are shown cleaned of control and invisible characters and
-    cut to 80 characters, and the client's claimed name loses any quotes. An agent that cancels
+    it (`event: "declined"`, `asked_via: "tui"`). A string value in the
+    dialog shows its quotes, backslashes and control or invisible
+    characters escaped (#2993); other device text is cleaned of them; both
+    are cut to 80 characters, and the client's claimed name loses any quotes. An agent that cancels
     its call (`withdrawn`) or disconnects has its request taken off the
     queue, or its dialog closed. However the TUI or the agent ends, no
     call waits longer than the queue's full turn (490 s).

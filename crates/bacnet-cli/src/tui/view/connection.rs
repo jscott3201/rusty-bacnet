@@ -30,14 +30,10 @@ pub(super) fn draw(
         lines.push(Line::styled(error.clone(), theme.danger()));
     }
     // Grow past the usual 22 rows when a taller terminal has the room,
-    // counting each line by the rows it wraps to (borders and padding
-    // take four columns).
+    // counting the rows as the paragraph wraps its lines, at words.
     let width = area.width.saturating_sub(4).min(96);
-    let inner = usize::from(width.saturating_sub(4)).max(1);
-    let rows: usize = lines
-        .iter()
-        .map(|line| line.width().div_ceil(inner).max(1))
-        .sum();
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let rows = super::dialog_rows(&paragraph, width);
     let height = u16::try_from(rows + 2).unwrap_or(u16::MAX).max(22);
     let box_area = centered(area, width, height);
     frame.render_widget(Clear, box_area);
@@ -53,12 +49,7 @@ pub(super) fn draw(
         ))
         .border_style(theme.accent())
         .padding(Padding::horizontal(1));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        box_area,
-    );
+    frame.render_widget(paragraph.block(block), box_area);
 }
 
 fn list<'a>(connection: &'a Connection, theme: &Theme) -> Vec<Line<'a>> {

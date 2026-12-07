@@ -572,7 +572,7 @@ float, int, str or other value itself.
 Properties:
 
 - `value: PropertyValue`: The value as a `PropertyValue`, shaped as `read_property` of the same property returns it (a Priority\_Array slot as a read of that slot by its index).
-- `text: str`: The value as text, as the `bacnet` tool writes it: every digit of a number, a state or enumeration by its name (`"active"`), `"null"` for NULL. A `read_many` that reads the object's units or state texts in the same call names them (`"21.5 °C"`, `"2 (Heat)"`); a single `read` names neither.
+- `text: str`: The value as text, as the `bacnet` tool writes it: every digit of a number, a state or enumeration by its name (`"active"`), `"null"` for NULL, a string in double quotes with a quote in it as `\"`, a backslash as `\\` and a control or invisible format character as `\u{..}`, its code in hex, so `write` reads it back. A `read_many` that reads the object's units or state texts in the same call names them (`"21.5 °C"`, `"2 (Heat)"`); a single `read` names neither.
 - `data: Any`: The value as plain data, the shape of the `bacnet` tool's JSON: None, a bool, an int, a float (a REAL as the shortest decimal that reads back as it) or a str, or a dict or list of them; an enumeration is `{"value": 1, "name": "active"}`. A new copy each time.
 - `raw: bytes`: The value's octets as the device sent them, or as a write sends them: application-tagged.
 
@@ -1256,7 +1256,9 @@ Write one property: one WriteProperty, acknowledged.
 
 `value` is text in the value grammar, read for the property's
 datatype (`"72.5"`, `"active"`, `'"a string"'` in quotes,
-`"72.5@8"` with a priority), an int or a float (read as its
+`\"`, `\\` and `\u{..}` inside them as `Value.text`
+shows a string and no other backslash, `"72.5@8"` with a
+priority), an int or a float (read as its
 text; a bool raises TypeError), or a typed `PropertyValue`, sent
 as it is. The priority is `priority`, or the one the text names,
 or both when they agree. A property the standard makes commandable

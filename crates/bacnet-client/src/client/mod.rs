@@ -983,7 +983,7 @@ pub use cov_notifications::{
     CovNotificationDelivery, ReceivedCOVNotification, ReceivedCOVNotificationMultiple,
 };
 pub use cov_renewal::{
-    ManagedCOVSubscription, ManagedCOVSubscriptionEvent, ManagedCOVSubscriptionOptions,
+    ManagedCovSubscription, ManagedCovSubscriptionEvent, ManagedCovSubscriptionOptions,
 };
 pub use event_notifications::{
     DEFAULT_EVENT_CHANNEL_CAPACITY, EventNotificationDelivery, MAX_EVENT_CHANNEL_CAPACITY,
