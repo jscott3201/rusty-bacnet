@@ -20,6 +20,7 @@ fn port(instance: u32, network_type: NetworkType, mac: &[u8]) -> NetworkPortEntr
         instance,
         network_type: network_type.to_raw(),
         mac: MacAddr::from_slice(mac),
+        sc: None,
         ..NetworkPortEntry::sc(instance, 20, VMAC)
     }
 }

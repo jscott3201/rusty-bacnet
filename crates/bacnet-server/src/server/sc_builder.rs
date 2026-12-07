@@ -226,6 +226,8 @@ impl ScServerBuilder {
 
         let mut transport = bacnet_transport::sc::ScTransport::new(ws, self.vmac)
             .with_device_uuid(self.device_uuid)
+            // What the Network Port reports as its primary hub (#2852).
+            .with_hub_uris(self.hub_url.clone(), String::new())
             .with_heartbeat_interval_ms(self.heartbeat_interval_ms)
             .with_heartbeat_timeout_ms(self.heartbeat_timeout_ms);
         if let Some(rc) = self.reconnect {
@@ -279,6 +281,12 @@ impl ScServerBuilder {
                 "SC server builder: identity device UUID must equal builder device_uuid",
             ));
         }
+        // An identity without a UUID takes the link's, so the Device reports
+        // the UUID the link connects with (Table 12-13, footnote 21).
+        if identity.device_uuid() == [0; 16] {
+            self.config.device = identity.clone().with_device_uuid(self.device_uuid);
+        }
+        let identity = &self.config.device;
         bacnet_objects::device_identity::check_sc_link_ports(
             identity.network_ports(),
             Some(&self.vmac),

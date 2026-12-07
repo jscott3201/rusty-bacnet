@@ -330,6 +330,7 @@ async fn direct_link() -> (Arc<Membership>, tokio::task::JoinHandle<()>, PeerWs)
         None,
         (1476, 1476),
         (60_000, 120_000),
+        crate::sc::CLOSE_GRACE,
     );
     (pooled.member, worker, peer)
 }

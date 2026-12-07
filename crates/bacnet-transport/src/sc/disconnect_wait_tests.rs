@@ -1,8 +1,9 @@
 //! A node that sends a Disconnect-Request waits for its answer before it
-//! closes, as the requester does in Annex AB.6.2.2, for at most the close
-//! grace (#2520): `stop`, a primary restore leaving the failover hub, and a
-//! retired outbound direct link. Tokio's paused clock and sockets that
-//! record each close.
+//! closes, as the requester does in Annex AB.6.2.2 (#2520): `stop`, a
+//! primary restore leaving the failover hub, and a retired outbound direct
+//! link, each here with the default disconnect wait, the 1 s close grace
+//! (`port_status_tests.rs` has longer ones, #2852). Tokio's paused clock
+//! and sockets that record each close.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -199,6 +200,7 @@ async fn a_retired_direct_link_waits_for_the_disconnect_ack() {
         None,
         (1476, 1476),
         (30_000, 60_000),
+        CLOSE_GRACE,
     );
     pooled.member.retire();
     let request = disconnect_request(&probe.hub).await;

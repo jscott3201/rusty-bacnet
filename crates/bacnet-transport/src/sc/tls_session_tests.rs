@@ -372,7 +372,7 @@ fn the_link_reports_its_ports_session_while_connected() {
     assert_eq!(link.key_exchange_policy(), report.key_exchange_policy());
     assert_eq!(link.key_exchange(), report.key_exchange());
     assert!(std::sync::Arc::ptr_eq(link.session().unwrap(), &report));
-    observer.connected(ScActiveHub::Primary, Some([1; 6]), Some(link));
+    observer.connected(ScActiveHub::Primary, Some([1; 6]), [2; 6], Some(link));
     assert!(std::sync::Arc::ptr_eq(
         &observer.tls_session().unwrap(),
         &report
@@ -385,12 +385,13 @@ fn the_link_reports_its_ports_session_while_connected() {
         ScKeyExchangePolicy::ClassicalOnly
     );
     assert_eq!((bare.key_exchange(), bare.session()), (None, None));
-    observer.connected(ScActiveHub::Primary, Some([1; 6]), Some(bare));
+    observer.connected(ScActiveHub::Primary, Some([1; 6]), [2; 6], Some(bare));
     assert_eq!(observer.tls_session(), None);
 
     observer.connected(
         ScActiveHub::Primary,
         Some([1; 6]),
+        [2; 6],
         Some(crate::sc::ScLinkTls::of_session(report)),
     );
     observer.disconnected(ScDisconnectCause::LocalClose);

@@ -22,8 +22,8 @@ pub(in crate::server) struct StartSettings {
 /// server's life (a later fall in the transport's capacity leaves it as is,
 /// and each reply is sized to its route instead, #2093); [`settle`] with the
 /// link's group rule; `db`'s Device and claimed revision against the
-/// identity; the claim against the link (#2846); and the identity's
-/// BACnet/SC ports against it, without the VMAC once the link has
+/// identity; the claim against the link (#2846); and the BACnet/SC ports of
+/// the identity and of `db` against it, without the VMAC once the link has
 /// `started` (#2852).
 pub(in crate::server) fn check<T: TransportPort>(
     config: &mut ServerConfig,
@@ -45,6 +45,7 @@ pub(in crate::server) fn check<T: TransportPort>(
     // a six-octet VIRTUAL entry needs no VMAC and holds on every seat.
     crate::local_device::check_sc_ports_on_links(
         &config.device,
+        db,
         transport.data_link(),
         transport.attached_data_links(),
         (!started).then(|| transport.local_mac()),

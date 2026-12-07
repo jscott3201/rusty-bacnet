@@ -1,6 +1,6 @@
 //! Configured Network Port declarations, independent of a running transport.
 use crate::network_port::{
-    Bip6PortConfig, BipPortConfig, NetworkPortObject, SC_PROPRIETARY_NETWORK_TYPE,
+    Bip6PortConfig, BipPortConfig, NetworkPortObject, SC_PROPRIETARY_NETWORK_TYPE, ScPortProfile,
 };
 use bacnet_types::{
     MacAddr,
@@ -38,6 +38,10 @@ pub struct NetworkPortEntry {
     pub ipv6: [u8; 16],
     /// UDP port for B/IP and B/IPv6; 0 for SC/loopback.
     pub udp_port: u16,
+    /// What a BACnet/SC port declares beyond its link: its certificate File
+    /// instances. [`sc`](Self::sc) gives the default; `None` on an SC entry
+    /// means the default too. Any other entry must leave it `None`.
+    pub sc: Option<ScPortProfile>,
 }
 
 impl NetworkPortEntry {
@@ -68,6 +72,7 @@ impl NetworkPortEntry {
             ip: o,
             ipv6: [0; 16],
             udp_port,
+            sc: None,
         }
     }
 
@@ -106,6 +111,7 @@ impl NetworkPortEntry {
             ip: [0; 4],
             ipv6: ip.octets(),
             udp_port,
+            sc: None,
         }
     }
 
@@ -122,6 +128,12 @@ impl NetworkPortEntry {
         // Configured B/IP/SC capacity, independently of Device62/role limits.
         // Live transport association and capability validation are separate.
         let apdu_length = 1476;
+        if self.sc.is_some() && !self.is_sc_port() {
+            return Err(Error::InvalidConfig(
+                Refusal::new("Network Port {} has a BACnet/SC profile but is not a BACnet/SC port")
+                    .with_value(u64::from(self.instance)),
+            ));
+        }
         if self.network_type == NetworkType::IPV4.to_raw() {
             // Public entry fields must describe one configured address. Reject
             // divergent input instead of storing one MAC while deriving another
@@ -165,7 +177,14 @@ impl NetworkPortEntry {
         } else if is_sc_type(self.network_type) {
             let vmac = <[u8; 6]>::try_from(self.mac.as_slice())
                 .map_err(|_| Error::invalid_config("BACnet/SC MAC must be a 6-octet VMAC"))?;
-            NetworkPortObject::new_sc(self.instance, name, network_number, vmac, apdu_length)
+            NetworkPortObject::new_sc_with_profile(
+                self.instance,
+                name,
+                network_number,
+                vmac,
+                apdu_length,
+                self.sc.clone().unwrap_or_default(),
+            )
         } else {
             NetworkPortObject::new_non_bip(
                 self.instance,
@@ -203,7 +222,27 @@ impl NetworkPortEntry {
             ip: [0; 4],
             ipv6: [0; 16],
             udp_port: 0,
+            sc: Some(ScPortProfile::default()),
         }
+    }
+
+    /// The same entry with the BACnet/SC profile `profile`: the certificate
+    /// File instances its port names (#2852). Building the port refuses a
+    /// profile on an entry that is not a BACnet/SC port, and one
+    /// [`ScPortProfile::check`] refuses.
+    ///
+    /// ```
+    /// use bacnet_objects::device_identity::NetworkPortEntry;
+    /// use bacnet_objects::network_port::{ScCertificateFiles, ScPortProfile};
+    ///
+    /// let files = ScCertificateFiles { operational: 40, issuers: [41, 42], signing_request: 43 };
+    /// let entry = NetworkPortEntry::sc(2, 7, [2; 6])
+    ///     .with_sc_profile(ScPortProfile::default().with_certificate_files(files));
+    /// assert_eq!(entry.sc.unwrap().certificate_files, files);
+    /// ```
+    pub fn with_sc_profile(mut self, profile: ScPortProfile) -> Self {
+        self.sc = Some(profile);
+        self
     }
 
     /// Whether this declared port belongs to a BACnet/SC link (#2852): its
@@ -230,7 +269,7 @@ impl NetworkPortEntry {
 }
 
 /// Whether `network_type` is one a BACnet/SC port is declared with.
-fn is_sc_type(network_type: u32) -> bool {
+pub(crate) fn is_sc_type(network_type: u32) -> bool {
     network_type == SC_PROPRIETARY_NETWORK_TYPE.to_raw()
         || network_type == NetworkType::SECURE_CONNECT.to_raw()
 }
