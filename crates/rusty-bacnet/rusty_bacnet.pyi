@@ -10377,6 +10377,26 @@ class BACnetServer:
         """
         ...
 
+    def add_sc_network_port(self, instance: int, name: str, *, network_number: int = 0, apdu_length: int = 1476, operational_certificate_file: int | None = None, issuer_certificate_files: tuple[int, int] | None = None, certificate_signing_request_file: int | None = None) -> None:
+        """Add the server's BACnet/SC Network Port (#2852).
+
+        Only for ``transport="sc"``: the port's VMAC is ``sc_vmac``. At
+        start the port is lent the link's view, so its MAC_Address is the
+        VMAC the link connected with, which a hub's duplicate refusal can
+        change. Network_Type reads 64, a proprietary value, below protocol
+        revision 24; this server does not claim 24 on BACnet/SC yet.
+        ``operational_certificate_file``, ``issuer_certificate_files`` and
+        ``certificate_signing_request_file`` name the File instances the
+        port's certificate rows point at: one, a pair and one, all four
+        distinct, each left out keeping its default (4194299, (4194300,
+        4194301) and 4194302). Raises ValueError on another transport,
+        without a 6-byte ``sc_vmac`` and for a repeated or unaddressable
+        File instance; BacnetProtocolError
+        for a ``network_number`` of 65535 or an ``apdu_length`` under 50;
+        RuntimeError once the server has started.
+        """
+        ...
+
     # --- Server lifecycle ---
     def start(self) -> Awaitable[None]:
         """Start the server and begin accepting BACnet requests.
@@ -11957,6 +11977,9 @@ class ScEndpoint:
         sc_heartbeat_timeout_ms: int = 60000,
         network_number: int = 0,
         network_port_instance: int = 2,
+        operational_certificate_file: int | None = None,
+        issuer_certificate_files: tuple[int, int] | None = None,
+        certificate_signing_request_file: int | None = None,
         max_apdu: int = 1476,
         segmentation: Optional[Segmentation] = None,
         apdu_segment_timeout_ms: int = 5000,
@@ -12021,7 +12044,17 @@ class ScEndpoint:
         ``sc_authentication`` (#2872): the TLS authentication policy of
         every hub dial, an ``ScAuthenticationPolicy`` name; any other value
         raises ValueError, and so does ``"ml-dsa-required"`` without
-        ``sc_key_exchange="hybrid-required"``."""
+        ``sc_key_exchange="hybrid-required"``.
+
+        ``network_port_instance``'s BACnet/SC Network Port reports the
+        VMAC the link connected with as its MAC_Address, which a hub's
+        duplicate refusal can change (#2852).
+        ``operational_certificate_file``, ``issuer_certificate_files`` and
+        ``certificate_signing_request_file`` name the File instances its
+        certificate rows point at: one, a pair and one, all four distinct
+        and each left out keeping its default (4194299, (4194300, 4194301)
+        and 4194302); a repeated or unaddressable instance raises
+        ValueError. The Files themselves come with protocol revision 24."""
         ...
 
     def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:

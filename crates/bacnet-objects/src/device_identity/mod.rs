@@ -15,6 +15,7 @@ use bacnet_types::{
     protocol_revision::{ProtocolRevision, RevisionError},
 };
 use core::net::{Ipv4Addr, Ipv6Addr};
+pub(crate) use network_port::is_sc_type;
 pub use network_port::{NetworkPortEntry, check_sc_link_ports, sc_link_ports};
 
 /// Single Device identity source.
@@ -381,6 +382,16 @@ impl DeviceIdentity {
                 "APDU_Segment_Timeout must be positive when segmentation is supported",
             ));
         }
+        // Table 12-13 footnote 21: the Device of a device with a BACnet/SC
+        // port has a Device_UUID, the one its link connects with (#2852).
+        if self.device_uuid == [0; 16]
+            && self.network_ports.iter().any(NetworkPortEntry::is_sc_port)
+        {
+            return Err(Error::invalid_config(
+                "a device with a BACnet/SC port needs a Device_UUID: give the identity the \
+                 link's device UUID (with_device_uuid)",
+            ));
+        }
         Ok(())
     }
 
@@ -460,6 +471,16 @@ impl DeviceIdentity {
         {
             return Err(Error::invalid_config(
                 "selected Device APDU_Segment_Timeout must match identity",
+            ));
+        }
+        // An identity with a BACnet/SC port names the UUID its link connects
+        // with, which the Device states (#2852).
+        if self.network_ports.iter().any(NetworkPortEntry::is_sc_port)
+            && device.read_property(P::DEVICE_UUID, None).ok()
+                != Some(PropertyValue::OctetString(self.device_uuid.to_vec()))
+        {
+            return Err(Error::invalid_config(
+                "selected Device PropertyIdentifier::DEVICE_UUID must match identity",
             ));
         }
         Ok(())

@@ -698,6 +698,9 @@ def __init__(
     sc_heartbeat_timeout_ms: int = 60000,
     network_number: int = 0,
     network_port_instance: int = 2,
+    operational_certificate_file: int | None = None,
+    issuer_certificate_files: tuple[int, int] | None = None,
+    certificate_signing_request_file: int | None = None,
     max_apdu: int = 1476,
     segmentation: Optional[Segmentation] = None,
     apdu_segment_timeout_ms: int = 5000,
@@ -765,6 +768,16 @@ before any of it is checked. It counts certificates, not bytes.
 every hub dial, an `ScAuthenticationPolicy` name; any other value
 raises ValueError, and so does `"ml-dsa-required"` without
 `sc_key_exchange="hybrid-required"`.
+
+`network_port_instance`'s BACnet/SC Network Port reports the
+VMAC the link connected with as its MAC\_Address, which a hub's
+duplicate refusal can change (#2852).
+`operational_certificate_file`, `issuer_certificate_files` and
+`certificate_signing_request_file` name the File instances its
+certificate rows point at: one, a pair and one, all four distinct
+and each left out keeping its default (4194299, (4194300, 4194301)
+and 4194302); a repeated or unaddressable instance raises
+ValueError. The Files themselves come with protocol revision 24.
 
 ### ScEndpoint.add_analog_input
 

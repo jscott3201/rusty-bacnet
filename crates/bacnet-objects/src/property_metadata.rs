@@ -164,6 +164,17 @@ pub enum PropertyPresenceCondition {
     /// Group_Mode, Landing_Calls and Landing_Call_Control without requiring
     /// them (Table 12-76 footnote 1, #2961).
     LiftGroup,
+    /// The device has a BACnet/SC port, which requires its Device's
+    /// Device_UUID (Table 12-13 footnote 21, #2852).
+    BacnetScDevice,
+    /// A BACnet/SC port that initiates direct connections, which requires
+    /// SC_Direct_Connect_Initiate_Enable (Addendum 135-2020cc, Table 12-71.8
+    /// footnote 4, #2852).
+    ScDirectInitiate,
+    /// A BACnet/SC port that accepts direct connections, which requires
+    /// SC_Direct_Connect_Accept_Enable and SC_Direct_Connect_Accept_URIs
+    /// (Addendum 135-2020cc, Table 12-71.8 footnote 5, #2852).
+    ScDirectAccept,
 }
 
 /// The write capability implemented by an object's property-write routes.
@@ -278,6 +289,9 @@ impl PropertyMetadata {
                         | PropertyPresenceCondition::BackupAndRestore
                         | PropertyPresenceCondition::CovSubscriptionService
                         | PropertyPresenceCondition::AuditSendDelay
+                        | PropertyPresenceCondition::BacnetScDevice
+                        | PropertyPresenceCondition::ScDirectInitiate
+                        | PropertyPresenceCondition::ScDirectAccept
                 )
             )
     }

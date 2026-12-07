@@ -202,7 +202,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::VENDOR_NAME
         | P::FILE_TYPE
         | P::NODE_SUBTYPE
-        | P::STATE_DESCRIPTION => single(D::CharacterString),
+        | P::STATE_DESCRIPTION
+        | P::SC_PRIMARY_HUB_URI
+        | P::SC_FAILOVER_HUB_URI => single(D::CharacterString),
         P::OUT_OF_SERVICE
         | P::EVENT_DETECTION_ENABLE
         | P::EVENT_ALGORITHM_INHIBIT
@@ -234,7 +236,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::BBMD_ACCEPT_FD_REGISTRATIONS
         | P::BACNET_IP_NAT_TRAVERSAL
         // Addendum 135-2020bv's Schedule row (revision 24, #2853).
-        | P::WRITE_EVERY_SCHEDULED_ACTION => single(D::Boolean),
+        | P::WRITE_EVERY_SCHEDULED_ACTION
+        | P::SC_DIRECT_CONNECT_INITIATE_ENABLE
+        | P::SC_DIRECT_CONNECT_ACCEPT_ENABLE => single(D::Boolean),
         P::APDU_LENGTH
         | P::APDU_SEGMENT_TIMEOUT
         | P::APDU_TIMEOUT
@@ -304,7 +308,14 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::BACNET_IPV6_UDP_PORT
         | P::FD_SUBSCRIPTION_LIFETIME
         | P::IPV6_PREFIX_LENGTH
-        | P::BACKUP_FAILURE_TIMEOUT => single(D::Unsigned),
+        | P::BACKUP_FAILURE_TIMEOUT
+        | P::MAX_BVLC_LENGTH_ACCEPTED
+        | P::MAX_NPDU_LENGTH_ACCEPTED
+        | P::SC_MINIMUM_RECONNECT_TIME
+        | P::SC_MAXIMUM_RECONNECT_TIME
+        | P::SC_CONNECT_WAIT_TIMEOUT
+        | P::SC_DISCONNECT_WAIT_TIMEOUT
+        | P::SC_HEARTBEAT_TIMEOUT => single(D::Unsigned),
         P::UTC_OFFSET => single(D::Integer),
         P::AVERAGE_VALUE
         | P::MAXIMUM_VALUE
@@ -393,7 +404,8 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::CAR_MOVING_DIRECTION
         | P::CAR_DRIVE_STATUS
         | P::ESCALATOR_MODE
-        | P::OPERATION_DIRECTION => single(D::Enumerated),
+        | P::OPERATION_DIRECTION
+        | P::SC_HUB_CONNECTOR_STATE => single(D::Enumerated),
         P::STATUS_FLAGS
         | P::EVENT_ENABLE
         | P::ACKED_TRANSITIONS
@@ -418,7 +430,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::ELEVATOR_GROUP
         | P::MACHINE_ROOM_ID
         | P::COLOR_REFERENCE
-        | P::OVERRIDE_COLOR_REFERENCE => single(D::ObjectIdentifier),
+        | P::OVERRIDE_COLOR_REFERENCE
+        | P::OPERATIONAL_CERTIFICATE_FILE
+        | P::CERTIFICATE_SIGNING_REQUEST_FILE => single(D::ObjectIdentifier),
         P::ACTIVATION_TIME
         | P::EXPIRATION_TIME
         | P::MODIFICATION_DATE
@@ -477,7 +491,8 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::GROUP_MEMBER_NAMES
         | P::FLOOR_TEXT
         | P::CAR_DOOR_TEXT
-        | P::STAGE_NAMES => array(D::CharacterString),
+        | P::STAGE_NAMES
+        | P::SC_DIRECT_CONNECT_ACCEPT_URIS => array(D::CharacterString),
         P::OBJECT_LIST | P::STRUCTURED_OBJECT_LIST | P::CONFIGURATION_FILES | P::GROUP_MEMBERS => {
             array(D::ObjectIdentifier)
         }
@@ -508,6 +523,7 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         P::EVENT_TIME_STAMPS => fixed(D::TimeStamp, 3),
         P::EVENT_MESSAGE_TEXTS | P::EVENT_MESSAGE_TEXTS_CONFIG => fixed(D::CharacterString, 3),
         P::PRIORITY => fixed(D::Unsigned, 3),
+        P::ISSUER_CERTIFICATE_FILES => fixed(D::ObjectIdentifier, 2),
         P::WEEKLY_SCHEDULE => fixed(D::DailySchedule, 7),
         P::STATE_CHANGE_VALUES => fixed(D::TimerStateChangeValue, 7),
         P::PRIORITY_ARRAY => fixed(D::PriorityValue, 16),

@@ -233,6 +233,13 @@ pub struct DeviceObject {
     configured_services_supported: Vec<ServiceSupported>,
     /// Shared dynamic clock sample source. `None` is explicitly clockless.
     clock: Option<Arc<dyn ClockReader>>,
+    /// Whether the identity declares a BACnet/SC port, which makes
+    /// Device_UUID required (Table 12-13 footnote 21, #2852).
+    sc_device: bool,
+    /// Whether the database holding this Device holds a BACnet/SC port,
+    /// which does the same (#2852): one an application adds, or a
+    /// database it supplies.
+    sc_port_held: bool,
 }
 
 impl DeviceObject {
@@ -392,6 +399,12 @@ impl DeviceObject {
             protocol_revision: config.identity.protocol_revision(),
             configured_services_supported: EXECUTED_SERVICES.to_vec(),
             clock: None,
+            sc_device: config
+                .identity
+                .network_ports()
+                .iter()
+                .any(crate::device_identity::NetworkPortEntry::is_sc_port),
+            sc_port_held: false,
         })
     }
 

@@ -64,17 +64,16 @@ impl ProtocolRevision {
 
     /// The highest revision a device with a BACnet/SC data link can claim
     /// for now (#2852): from revision 24 the Network Port object of such a
-    /// link needs the BACnet/SC properties of Addendum 135-2020cc, which
-    /// this stack's does not have.
+    /// link must take writes to its certificate files and direct-connect
+    /// settings, waiting for activation (Addendum 135-2020cc), which this
+    /// stack's does not take yet. It serves the port's BACnet/SC rows.
     ///
     /// [`check_data_link`](Self::check_data_link) applies it wherever the
     /// link is known: a server's and an endpoint's own transport at start,
     /// and each port of a router whose application port hosts a device.
-    /// One case is out of its reach: a device on another link that only
-    /// declares a BACnet/SC port in its identity. That port now has a
-    /// network type of its own (a proprietary one below revision 24), no
-    /// longer a loopback's VIRTUAL, so the port itself can refuse the
-    /// claim once #2852 gives it its BACnet/SC properties.
+    /// The BACnet/SC port object refuses the same claims itself, with the
+    /// same error, so a database that holds one refuses them too, on a
+    /// device whose link is not BACnet/SC as well.
     pub const HIGHEST_WITH_SECURE_CONNECT: Self = Self::R23;
 
     /// Every revision a device built on this stack may claim, lowest first.
@@ -486,9 +485,12 @@ pub enum RevisionError {
         claimed: ProtocolRevision,
     },
     /// A device with a BACnet/SC port can't claim `claimed` yet: from
-    /// revision 24 such a port's Network Port object needs the BACnet/SC
-    /// properties of Addendum 135-2020cc, which this stack does not have
-    /// (#2852). The highest claim it can make is `highest`.
+    /// revision 24 such a port must take writes to its certificate files,
+    /// and to its direct-connect settings where it has them, each waiting
+    /// for activation (Addendum 135-2020cc), which this stack's Network Port
+    /// object does not take yet (#2852). The highest claim it can make is
+    /// `highest`. A server or endpoint refuses it at start on a BACnet/SC
+    /// link, and the port object itself in any database that holds it.
     SecureConnectPort {
         /// The refused claim.
         claimed: ProtocolRevision,
@@ -575,8 +577,9 @@ impl fmt::Display for RevisionError {
             Self::SecureConnectPort { claimed, highest } => write!(
                 f,
                 "a device with a BACnet/SC port can't claim protocol revision {claimed} yet: \
-                 its Network Port object lacks the BACnet/SC properties that revision needs \
-                 (#2852); claim {highest} or lower"
+                 that revision has the port take writes to its certificate files and \
+                 settings, which its Network Port object does not take (#2852); claim \
+                 {highest} or lower"
             ),
         }
     }

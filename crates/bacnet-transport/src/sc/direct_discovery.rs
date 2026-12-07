@@ -29,8 +29,9 @@
 
 use super::direct_membership::{Claim, DirectMembership, DirectRole, Refusal};
 pub(crate) use super::direct_pool::DirectPool;
-use super::direct_pool::PooledDirect;
-use std::collections::{HashMap, VecDeque};
+use super::direct_pool::{LinkEnd, PooledDirect};
+use super::direct_socket::DirectSocket;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -82,11 +83,13 @@ pub(crate) const DIRECT_POOL_MAX_ENTRIES: usize = 16;
 pub(crate) const DIRECT_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
 
 /// The node's timing that a link it dials inherits: the connect wait and
-/// the heartbeat `(interval, timeout)`, all in milliseconds.
+/// the heartbeat `(interval, timeout)`, in milliseconds, and the wait for a
+/// Disconnect-ACK (#2852).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DirectTiming {
     pub(crate) connect_timeout_ms: u64,
     pub(crate) heartbeat_ms: (u64, u64),
+    pub(crate) disconnect_wait: Duration,
 }
 
 /// Backoff delay for `consecutive_failures` (1-indexed) direct failures.
@@ -158,6 +161,16 @@ impl RedialBackoff {
                 }
                 None => break,
             }
+        }
+    }
+
+    /// Count `uri`'s current delay again from `now`, with no failure
+    /// added: for a failure recorded before a goodbye that outlasted the
+    /// delay (#2852). Never shortens a delay; an unknown URI is left alone.
+    pub(crate) fn restart_delay(&mut self, uri: &str, now: Instant) {
+        if let Some(entry) = self.entries.get_mut(uri) {
+            let restarted = now + redial_backoff_delay(entry.consecutive_failures);
+            entry.not_before = entry.not_before.max(restarted);
         }
     }
 
@@ -532,11 +545,14 @@ impl<W: WebSocketPort> DirectShared<W> {
         self.pool.lock().unwrap().get(vmac, now)
     }
 
-    /// URIs still eligible for dial (ACK order preserved).
+    /// The URIs to dial, in the ACK's order: each once, so an ACK that
+    /// repeats one can't make a send dial it again (#2852), and none
+    /// backed off.
     async fn eligible_uris(&self, uris: &[String], now: Instant) -> Vec<String> {
         let guard = self.backoff.lock().await;
+        let mut seen = HashSet::new();
         uris.iter()
-            .filter(|uri| !guard.is_backed_off(uri, now))
+            .filter(|uri| !guard.is_backed_off(uri, now) && seen.insert(uri.as_str()))
             .cloned()
             .collect()
     }
@@ -547,6 +563,18 @@ impl<W: WebSocketPort> DirectShared<W> {
             .lock()
             .await
             .record_failure(uri.to_owned(), now);
+    }
+
+    /// Give up a socket dialled to `uri` that is no route: back the URI
+    /// off first, so sends during the goodbye go by the hub while its delay
+    /// lasts, then count the delay again from the goodbye's end, so a sender
+    /// that waits for each reply doesn't redial. A goodbye that outlasts the
+    /// delay (a peer that never answers) leaves its end open to a concurrent
+    /// send, whose failed dial then lengthens the delay (#2852).
+    async fn give_up(&self, uri: &str, ws: &DirectSocket<W>, wait: Duration, answer: Duration) {
+        self.note_direct_failure(uri).await;
+        LinkEnd::Retired.say_goodbye(ws, wait, answer).await;
+        self.backoff.lock().await.restart_delay(uri, Instant::now());
     }
 
     async fn note_direct_success(&self, uri: &str) {
@@ -712,6 +740,7 @@ impl<W: WebSocketPort> DirectShared<W> {
         let DirectTiming {
             connect_timeout_ms,
             heartbeat_ms,
+            disconnect_wait,
         } = timing;
         if !self.enabled.load(Ordering::Acquire) || dest == BROADCAST_VMAC {
             return Err(Failure::Unavailable);
@@ -761,8 +790,12 @@ impl<W: WebSocketPort> DirectShared<W> {
                 continue;
             }
             // A connected socket this dial gives up from here on ends in
-            // order: Disconnect-Request, then close 1000 (#2520).
-            let goodbye = super::direct_pool::LinkEnd::Retired;
+            // order: Disconnect-Request, then close 1000 (#2520). The send
+            // waits for its answer at most the close grace, not the
+            // configured disconnect wait: no stop budget bounds this path,
+            // and it holds a dial permit and a socket permit (#2852).
+            let goodbye = LinkEnd::Retired;
+            let goodbye_wait = wait.min(super::CLOSE_GRACE);
             let identity = {
                 let p = probe.lock().await;
                 (p.hub_vmac == Some(dest)).then(|| {
@@ -778,11 +811,13 @@ impl<W: WebSocketPort> DirectShared<W> {
                 })
             };
             let Some(identity) = identity else {
-                goodbye.say_goodbye(&ws, wait).await;
+                // The URI answers with another VMAC: it backs off as after
+                // any failed dial (#2852).
+                self.give_up(&uri, &ws, wait, goodbye_wait).await;
                 continue;
             };
             let Some((limits, local_limits, uuid, local_uuid, local_vmac)) = identity else {
-                goodbye.say_goodbye(&ws, wait).await;
+                goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
                 return Err(Failure::Unavailable);
             };
             let mut socket = Some(ws);
@@ -841,6 +876,7 @@ impl<W: WebSocketPort> DirectShared<W> {
                     self.intake.locked().clone(),
                     local_limits,
                     heartbeat_ms,
+                    disconnect_wait,
                 );
                 let mut workers = self.workers.locked();
                 workers.retain(|task| !task.is_finished());
@@ -851,24 +887,24 @@ impl<W: WebSocketPort> DirectShared<W> {
             let pooled = match (pooled, socket) {
                 (Ok(pooled), _) => pooled,
                 (Err(failure), Some(ws)) => {
-                    goodbye.say_goodbye(&ws, wait).await;
+                    let Some(holder) = contested else {
+                        goodbye.say_goodbye(&ws, wait, goodbye_wait).await;
+                        return Err(failure);
+                    };
                     // The other holder's member may stay for long, so this
                     // URI backs off on the redial curve, as after a failed
-                    // handshake: 200 ms, doubling to at most 5 s. A send in
-                    // that time goes to the hub without a dial (#2954).
-                    if let Some(holder) = contested {
-                        self.note_direct_failure(&uri).await;
-                        let holder = holder.map_or_else(
-                            || "no certificate".to_owned(),
-                            |principal| format!("{principal:?}"),
-                        );
-                        crate::warn_throttled!(
-                            self.other_holder,
-                            "direct dial to {uri} given up: its peer ({holder}) claims Device UUID \
-                             {:032x}, which another certificate holds",
-                            u128::from_be_bytes(uuid)
-                        );
-                    }
+                    // handshake: 200 ms, doubling to at most 5 s (#2954).
+                    self.give_up(&uri, &ws, wait, goodbye_wait).await;
+                    let holder = holder.map_or_else(
+                        || "no certificate".to_owned(),
+                        |principal| format!("{principal:?}"),
+                    );
+                    crate::warn_throttled!(
+                        self.other_holder,
+                        "direct dial to {uri} given up: its peer ({holder}) claims Device UUID \
+                         {:032x}, which another certificate holds",
+                        u128::from_be_bytes(uuid)
+                    );
                     return Err(failure);
                 }
                 (Err(failure), None) => return Err(failure),

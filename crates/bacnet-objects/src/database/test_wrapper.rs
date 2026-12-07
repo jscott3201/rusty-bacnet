@@ -1,7 +1,8 @@
 //! Test wrappers an application might put round an object through the
 //! adapter hook (#2882). Each lends the object it wraps and passes on the
 //! capabilities an object leaving the database is ended through (timed,
-//! the Event Enrollment evaluation, the Schedule runner).
+//! the Event Enrollment evaluation, the Schedule runner) and a Device's
+//! authority (#2852).
 //!
 //! - [`NewerRow`] adds a row of a property revision 24 introduced, so the
 //!   hook refuses it on a device claiming less.
@@ -141,6 +142,10 @@ impl<const NEWER_ROW: bool> BACnetObject for Wrapper<NEWER_ROW> {
 
     fn timed(&mut self) -> Option<&mut dyn Timed> {
         self.inner_mut().timed()
+    }
+
+    fn device_authority_internal(&mut self) -> Option<crate::device::DeviceAuthority<'_>> {
+        self.inner_mut().device_authority_internal()
     }
 
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {

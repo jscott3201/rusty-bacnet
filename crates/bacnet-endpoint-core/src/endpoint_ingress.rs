@@ -265,6 +265,13 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
     pub fn bip6_port(&self) -> Option<bacnet_transport::port::Bip6Port> {
         self.network.as_ref()?.transport().bip6_port()
     }
+
+    /// The live view a BACnet/SC link lends its Network Port (#2852).
+    #[doc(hidden)]
+    pub fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        self.network.as_ref()?.transport().sc_port_status()
+    }
+
     /// Attach selected-object protection before starting the transport.
     #[doc(hidden)]
     pub fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {

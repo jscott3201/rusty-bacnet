@@ -89,6 +89,12 @@ impl DeviceAuthority<'_> {
     pub fn object_identifier(&self) -> ObjectIdentifier {
         self.0.oid
     }
+    /// Note whether the database holding this Device holds a BACnet/SC
+    /// port, which makes Device_UUID required; the database tells it as
+    /// ports come and go (#2852).
+    pub(crate) fn set_sc_port_held_internal(&mut self, held: bool) {
+        self.0.sc_port_held = held;
+    }
     pub fn set_services_supported(&mut self, services: &[ServiceSupported]) {
         self.0.set_services_supported(services);
     }

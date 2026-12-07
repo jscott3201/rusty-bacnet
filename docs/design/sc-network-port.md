@@ -297,6 +297,65 @@ name the footnotes: hub function (footnote 2), hub binding (3), direct
 initiate (4), direct accept (5), direct binding (6), direct connect at
 all (7), failed requests (8).
 
+As built (PR 1):
+
+- The entry's SC profile (`ScPortProfile`) carries only the four
+  certificate File instances. Everything else a row shows (hub URIs,
+  timers, limits, direct functions, accept URIs, the connector state and
+  the VMAC) comes from the link through a lent view, `ScPortStatus` in
+  `bacnet-types`, which `ScLinkMonitor` implements and every SC transport
+  hands out (`TransportPort::sc_port_status`). The settings are copied
+  into the observer when the transport starts; the state and the VMAC are
+  read live. One source serves every builder, the generic server over a
+  hand-made transport included.
+- `tell_claim` refuses what `check_claim` refuses, so the claim token
+  alone can't reach 24; the tests of the rows at 24 use test-only hooks
+  (`claim_for_tests`, `claim_past_sc_refusal_for_tests`).
+- The tests are in `network_port/sc_rows_tests.rs` and
+  `database/sc_port_tests.rs`, with four kinds (node only, initiate,
+  accept, both); the hub host kind comes with the lent hub (PR 2), and so
+  do the conditions of footnotes 2, 3 and 6 to 8. PR 1 adds the direct
+  initiate and accept conditions and one for Table 12-13's Device_UUID
+  footnote.
+- The running link keeps no certificate in PEM form (the CA store keeps
+  anchors, not DER, and the transport has no PEM encoder), so publication
+  takes the PEMs it is given; the server and the endpoint give none yet.
+  The Files exist only at 24, which PR 1 still refuses.
+- `ScHubDialer` sets the transport's connect timeout to its own, so one
+  value governs the dial and the Connect-Accept wait, and the row serves
+  it. MAC_Address reads the VMAC of the link's latest connection at every
+  claim, so a VMAC drawn after a duplicate refusal shows.
+- The disconnect wait is capped at stop by the transport's two-second stop
+  budget, and a retired outbound direct connection's worker now waits for
+  it too. A send that gives up a direct dial (a peer that answers as
+  another node, or one the pool can't take) still waits at most the close
+  grace, since no stop budget bounds that path and the send holds a dial
+  and a socket permit; a dialled URI that answers as another node now
+  backs off as a failed dial does, and both such URIs back off before
+  the goodbye, so sends during it go by the hub while the delay lasts; the
+  delay then counts again from the goodbye's end, so a sender that waits
+  for each reply doesn't redial. A goodbye longer than the delay (a peer
+  that never answers) still leaves its end open to a concurrent send, whose
+  failed dial lengthens the delay. A send dials each URI of an
+  Address-Resolution-ACK once, however often the ACK names it.
+  Accepted direct connections keep the close grace.
+- Three surfaces of §8 differ from the plan. The TUI SC pane shows no
+  port instance: the TUI's client runs no local device, so it has no
+  Network Port to name. Python takes no accept-URI keyword: the rows come
+  from the link's view, and a Python node runs no direct listener (the
+  #2886 rule), so there is nothing for the keyword to set. A Python
+  server registers its SC port through `add_sc_network_port`, opt-in as
+  `add_bip_network_port` is, rather than on its own.
+- The database judges a Network Port's Network_Type, and for an SC type
+  its MAC, when it comes in (add, adapter hook) and when the claim changes,
+  there before any object is told the claim: an SC port at 24 or later is
+  refused whatever its own `check_claim` answers. Only those claim checks
+  skip the port below 24; with a Device held, every add, removal or
+  adaptation of a Network Port or Device reads each port's Network_Type
+  at any claim, to tell the Device whether Device_UUID is required. The Device is told through its authority, which a wrapper
+  passes on. An application's port whose Network_Type changes after it is
+  added is noticed by neither until one of those events.
+
 ## 5. The status feed
 
 ### 5.1 The view
@@ -1036,8 +1095,8 @@ same registration.
 
 | Surface | PR 1 | PR 2 | PR 3 |
 |---|---|---|---|
-| Python | `BACnetServer` over SC and `ScEndpoint` register the SC port with its profile (keywords for the three File instances and the accept URIs); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on the server and endpoint builders; the SC port API (stage, validate, activate); Command and File writes from the client |
-| CLI / TUI | `read` shows the new rows; the TUI SC pane shows the port's instance | decoded status rows in `read` and in the SC pane, next to `sc-check`'s own view | an `sc-cert` command with stage, validate and activate steps, person-only (T3); it sets File_Size to 0 before each certificate write and warns when the path to the device goes through a hub |
+| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on the server and endpoint builders; the SC port API (stage, validate, activate); Command and File writes from the client |
+| CLI / TUI | `read` shows the new rows | decoded status rows in `read` and in the SC pane, next to `sc-check`'s own view | an `sc-cert` command with stage, validate and activate steps, person-only (T3); it sets File_Size to 0 before each certificate write and warns when the path to the device goes through a hub |
 | MCP | the rows in property reads | decoded status rows | no writes: Command stays outside MCP, and a plan grant never covers a write whose tier comes from the object type |
 | PICS | Network Port rows for SC at the claim; claim 24 on SC still refused | the optional status rows listed | the writable rows, the supported command values, the policy default, the storage requirement, and a lent hub's refusal |
 | bacnet-ops | none | decoders and labels for the four constructed types and BACnetHealth (raw octets only as a fallback) | the stage-validate-activate flow as a typed client call, for the CLI and Python |

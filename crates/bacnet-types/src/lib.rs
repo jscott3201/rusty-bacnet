@@ -34,6 +34,9 @@ pub mod protocol_revision;
 #[cfg(feature = "qudt")]
 pub mod qudt;
 pub mod request_settings;
+// Owned strings for the hub URIs, like `constructed`.
+#[cfg(feature = "alloc")]
+pub mod sc_port;
 // std's locks, taken whether poisoned or not (#2559).
 #[cfg(feature = "std")]
 pub mod sync;
