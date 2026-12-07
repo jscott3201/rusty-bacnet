@@ -31,12 +31,14 @@ fn admission(per_origin_limit: usize, control_rate: ScControlRateLimit) -> ScNpd
 /// What the endpoint builder's composition sets on a transport.
 fn configuration<W: WebSocketPort>(transport: &ScTransport<W>) -> String {
     format!(
-        "{:?} {:?} {:?} {:?} {} {} {} {:?} {:?} {} {}",
+        "{:?} {:?} {:?} {:?} {} {:?} {:?} {} {} {:?} {:?} {} {}",
         transport.local_vmac,
         transport.device_uuid,
         transport.npdu_admission_policy,
         transport.advertised_uris,
         transport.connect_timeout_ms,
+        transport.disconnect_wait,
+        transport.hub_uris,
         transport.heartbeat_interval_ms,
         transport.heartbeat_timeout_ms,
         transport.reconnect_config,

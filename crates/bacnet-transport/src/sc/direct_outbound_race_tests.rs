@@ -103,6 +103,7 @@ impl Dials {
                     DirectTiming {
                         connect_timeout_ms: 3000,
                         heartbeat_ms: (30_000, 60_000),
+                        disconnect_wait: crate::sc::CLOSE_GRACE,
                     },
                 )
                 .await

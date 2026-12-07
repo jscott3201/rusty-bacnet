@@ -460,10 +460,10 @@ fn closing_messages_map_to_local_or_peer_close() {
 async fn a_late_close_clears_a_connection_published_after_the_first_close() {
     let observer = ScObserver::new();
     let mut events = observer.subscribe();
-    observer.connected(ScActiveHub::Primary, Some(PRIMARY), None);
+    observer.connected(ScActiveHub::Primary, Some(PRIMARY), [7; 6], None);
     observer.disconnected(ScDisconnectCause::LocalClose);
     // The racing reconnect publishes after the stop's first close...
-    observer.connected(ScActiveHub::Failover, Some(FAILOVER), None);
+    observer.connected(ScActiveHub::Failover, Some(FAILOVER), [7; 6], None);
     assert_eq!(
         observer.status(ScConnectionState::Disconnected).hub_vmac,
         Some(FAILOVER)
@@ -485,7 +485,7 @@ async fn a_late_close_clears_a_connection_published_after_the_first_close() {
         })
     ));
     // A connect without a hub VMAC marks nothing and reports nothing.
-    observer.connected(ScActiveHub::Primary, None, None);
+    observer.connected(ScActiveHub::Primary, None, [7; 6], None);
     assert_eq!(observer.status(ScConnectionState::Connected).hub_vmac, None);
     assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
 }

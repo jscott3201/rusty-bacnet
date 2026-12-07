@@ -11,7 +11,7 @@ use super::direct_socket::{DirectFrame, DirectSocket};
 use super::heartbeat;
 #[cfg(feature = "sc-tls")]
 use super::npdu_admission::DirectPeer;
-use super::{CLOSE_GRACE, CLOSE_NORMAL, WebSocketPort, close_within_grace};
+use super::{CLOSE_NORMAL, WebSocketPort, close_within_grace};
 use crate::sc_frame::{
     ControlRecipient, ScFunction, ScMessage, Vmac, decode_sc_message, encode_sc_message,
     validate_control,
@@ -50,6 +50,7 @@ impl PooledDirect {
         #[cfg(feature = "sc-tls")] intake: Option<DirectIntake>,
         local_limits: (u16, u16),
         heartbeat_ms: (u64, u64),
+        disconnect_wait: std::time::Duration,
     ) -> (Self, tokio::task::JoinHandle<()>) {
         #[cfg(feature = "sc-tls")]
         let identity = ws
@@ -299,7 +300,7 @@ impl PooledDirect {
                 }
             };
             owner.retire();
-            end.say_goodbye(&ws, wait).await;
+            end.say_goodbye(&ws, wait, disconnect_wait).await;
         });
         (
             Self {
@@ -322,7 +323,7 @@ impl PooledDirect {
 pub(super) enum LinkEnd {
     /// This node ended it (a stop, a replacement, the idle TTL, a write
     /// that failed or was cut short): Disconnect-Request, a wait of at most
-    /// the close grace for its answer, then close 1000.
+    /// the disconnect wait for its answer, then close 1000.
     Retired,
     /// After answering the peer's Disconnect-Request: close 1000.
     Answered,
@@ -341,6 +342,7 @@ impl LinkEnd {
         self,
         ws: &DirectSocket<W>,
         wait: std::time::Duration,
+        disconnect_wait: std::time::Duration,
     ) {
         let status = match self {
             Self::Retired => {
@@ -355,7 +357,7 @@ impl LinkEnd {
                             }
                         }
                     };
-                    let _ = tokio::time::timeout(wait.min(CLOSE_GRACE), answered).await;
+                    let _ = tokio::time::timeout(disconnect_wait, answered).await;
                 }
                 Some(CLOSE_NORMAL)
             }

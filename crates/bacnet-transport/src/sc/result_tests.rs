@@ -482,9 +482,23 @@ async fn sc_connect_duplicate_vmac_nak_retries_failover_with_new_vmac() {
     assert_eq!(c.state, ScConnectionState::Connected);
     assert_ne!(c.local_vmac, original_vmac);
     assert_eq!(c.local_vmac[0] & 0x0F, 0x02);
+    // The Network Port reports the VMAC drawn, not the configured one,
+    // and the failover hub it reached (#2852).
+    let port = crate::port::TransportPort::sc_port_status(&transport).unwrap();
+    assert_eq!(port.vmac(), Some(c.local_vmac));
+    assert_eq!(
+        port.hub_connector_state(),
+        bacnet_types::enums::ScHubConnectorState::CONNECTED_TO_FAILOVER
+    );
     drop(c);
 
     transport.stop().await.unwrap();
+    // Kept after the connection ends: the port shows the VMAC last used.
+    assert_ne!(port.vmac(), Some(original_vmac));
+    assert_eq!(
+        port.hub_connector_state(),
+        bacnet_types::enums::ScHubConnectorState::NO_HUB_CONNECTION
+    );
 }
 
 #[tokio::test]

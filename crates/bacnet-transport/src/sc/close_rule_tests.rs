@@ -276,6 +276,7 @@ async fn an_outbound_direct_link_closes_by_how_it_ended() {
             None,
             (1476, 1476),
             (3_000, 6_000),
+            crate::sc::CLOSE_GRACE,
         );
         match end {
             LinkEnd::Retired => pooled.member.retire(),

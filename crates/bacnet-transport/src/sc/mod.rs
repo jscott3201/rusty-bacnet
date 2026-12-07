@@ -67,6 +67,7 @@ pub use peer_info::ScHubPeerInfo;
 mod lifecycle;
 mod loopback;
 mod observability;
+pub(crate) mod port_status;
 pub use observability::ScLinkMonitor;
 pub use observability::{SC_EVENT_CAPACITY, ScActiveHub, ScDisconnectCause, ScEvent, ScLinkStatus};
 use observability::{ScDisconnectCause as Cause, ScObserver};
@@ -166,6 +167,10 @@ pub struct ScTransport<W: WebSocketPort> {
     /// Set by an abort through `&self` (#2617): every later send fails.
     abort_mark: Arc<lifecycle::AbortMark>,
     connect_timeout_ms: u64,
+    /// How long a Disconnect-Request waits for its answer (#2852).
+    disconnect_wait: std::time::Duration,
+    /// The hub URIs the port reports: primary, then failover.
+    hub_uris: (String, String),
     heartbeat_interval_ms: u64,
     heartbeat_timeout_ms: u64,
     failover_ws: StdMutex<Option<W>>,
@@ -193,6 +198,11 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
     fn supports_local_nonrouter_number_controls(&self) -> bool {
         true
     }
+
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        Some(Arc::new(self.link_monitor()))
+    }
+
     async fn start(&mut self) -> Result<mpsc::Receiver<ReceivedNpdu>, Error> {
         // A stop, before a start or after one, lets go of the hub sockets
         // the transport was given (#2617).
@@ -202,29 +212,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                 "BACnet/SC transport was stopped: a stopped SC transport cannot start again",
             ));
         }
-        if let Some(config) = &self.reconnect_config {
-            config.validate()?;
-        }
-
-        #[cfg(test)]
-        let validate_heartbeat_timing = !self.allow_test_heartbeat_timing;
-        #[cfg(not(test))]
-        let validate_heartbeat_timing = true;
-        if validate_heartbeat_timing {
-            heartbeat::validate_heartbeat_timing_ms(
-                self.heartbeat_interval_ms,
-                self.heartbeat_timeout_ms,
-            )?;
-        }
-
-        self.npdu_admission_policy.validate()?;
-
-        if self.device_uuid == [0; 16] {
-            return Err(Error::invalid_config("SC device UUID is all-zero"));
-        }
-        if self.local_vmac == [0; 6] || self.local_vmac == BROADCAST_VMAC {
-            return Err(Error::invalid_config("SC VMAC is zero or broadcast"));
-        }
+        self.check_start_settings()?;
 
         // The capacity is the admission's aggregate cap (256, as on B/IP).
         let (npdu_tx, npdu_rx) = mpsc::channel(npdu_admission::SC_NPDU_QUEUE_CAPACITY);
@@ -233,6 +221,8 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         ));
         self.npdu_admission = Some(npdu_admission.clone());
 
+        // What the port reports, kept before the first connect (#2852).
+        self.observer.record_settings(self.port_settings());
         let connection = ScConnection::new(self.local_vmac, self.device_uuid);
         let conn = Arc::new(Mutex::new(connection));
         self.connection = Some(conn.clone());
@@ -269,7 +259,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
             let c = conn.lock().await;
             self.local_vmac = c.local_vmac;
             self.hub_limits.publish(&c);
-            observer.connected(active_hub, c.hub_vmac, ws.link_tls());
+            observer.connected(active_hub, c.hub_vmac, c.local_vmac, ws.link_tls());
         }
 
         #[cfg(feature = "sc-tls")]
@@ -291,6 +281,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         let reconnect_config = self.reconnect_config.clone();
         let restore_disconnect_task = self.restore_disconnect_task.clone();
         let connect_timeout_ms = self.connect_timeout_ms;
+        let disconnect_wait = self.disconnect_wait;
         let restore_enabled = reconnect_config.is_some();
         let restore_interval_ms = reconnect_config
             .as_ref()
@@ -640,6 +631,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                     restore_disconnect_task: &restore_disconnect_task,
                                     state_tx: &state_tx,
                                     connect_timeout_ms,
+                                    disconnect_wait,
                                     hub_limits: &hub_limits,
                                     observer: &observer,
                                 },
@@ -831,6 +823,8 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
 
 #[cfg(test)]
 mod data_attribute_tests;
+#[cfg(test)]
+mod port_status_tests;
 
 #[cfg(test)]
 mod heartbeat_validation_tests;

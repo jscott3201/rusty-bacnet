@@ -466,6 +466,10 @@ impl TransportPort for TestTransport {
             .or_else(|| self.inner.as_ref().and_then(|i| i.bip6_port()))
     }
 
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        self.inner.as_ref().and_then(|i| i.sc_port_status())
+    }
+
     fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
         if let Some(hook) = &self.hooks.on_retain_lease {
             hook(&lease);

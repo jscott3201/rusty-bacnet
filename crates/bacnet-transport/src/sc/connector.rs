@@ -280,7 +280,11 @@ impl ScHubDialer {
         };
         let mut transport = ScTransport::new(ws, local_vmac)
             .with_initial_hub(hub)
-            .with_connect_timeout_ms(self.connect_timeout_ms);
+            .with_connect_timeout_ms(self.connect_timeout_ms)
+            .with_hub_uris(
+                self.primary.clone(),
+                self.failover.clone().unwrap_or_default(),
+            );
         if let Some(url) = self.failover {
             transport = transport.with_failover_connector(redial(url));
         }

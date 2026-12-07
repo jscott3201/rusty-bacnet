@@ -199,6 +199,7 @@ async fn a_retired_direct_link_waits_for_the_disconnect_ack() {
         None,
         (1476, 1476),
         (30_000, 60_000),
+        CLOSE_GRACE,
     );
     pooled.member.retire();
     let request = disconnect_request(&probe.hub).await;

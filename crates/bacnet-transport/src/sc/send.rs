@@ -73,6 +73,7 @@ impl<W: WebSocketPort> ScTransport<W> {
                     super::direct_discovery::DirectTiming {
                         connect_timeout_ms: self.connect_timeout_ms,
                         heartbeat_ms: (self.heartbeat_interval_ms, self.heartbeat_timeout_ms),
+                        disconnect_wait: self.disconnect_wait,
                     },
                 )
                 .await

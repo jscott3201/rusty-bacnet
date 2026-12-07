@@ -82,11 +82,13 @@ pub(crate) const DIRECT_POOL_MAX_ENTRIES: usize = 16;
 pub(crate) const DIRECT_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
 
 /// The node's timing that a link it dials inherits: the connect wait and
-/// the heartbeat `(interval, timeout)`, all in milliseconds.
+/// the heartbeat `(interval, timeout)`, in milliseconds, and the wait for a
+/// Disconnect-ACK (#2852).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DirectTiming {
     pub(crate) connect_timeout_ms: u64,
     pub(crate) heartbeat_ms: (u64, u64),
+    pub(crate) disconnect_wait: Duration,
 }
 
 /// Backoff delay for `consecutive_failures` (1-indexed) direct failures.
@@ -712,6 +714,7 @@ impl<W: WebSocketPort> DirectShared<W> {
         let DirectTiming {
             connect_timeout_ms,
             heartbeat_ms,
+            disconnect_wait,
         } = timing;
         if !self.enabled.load(Ordering::Acquire) || dest == BROADCAST_VMAC {
             return Err(Failure::Unavailable);
@@ -778,11 +781,11 @@ impl<W: WebSocketPort> DirectShared<W> {
                 })
             };
             let Some(identity) = identity else {
-                goodbye.say_goodbye(&ws, wait).await;
+                goodbye.say_goodbye(&ws, wait, disconnect_wait).await;
                 continue;
             };
             let Some((limits, local_limits, uuid, local_uuid, local_vmac)) = identity else {
-                goodbye.say_goodbye(&ws, wait).await;
+                goodbye.say_goodbye(&ws, wait, disconnect_wait).await;
                 return Err(Failure::Unavailable);
             };
             let mut socket = Some(ws);
@@ -841,6 +844,7 @@ impl<W: WebSocketPort> DirectShared<W> {
                     self.intake.locked().clone(),
                     local_limits,
                     heartbeat_ms,
+                    disconnect_wait,
                 );
                 let mut workers = self.workers.locked();
                 workers.retain(|task| !task.is_finished());
@@ -851,7 +855,7 @@ impl<W: WebSocketPort> DirectShared<W> {
             let pooled = match (pooled, socket) {
                 (Ok(pooled), _) => pooled,
                 (Err(failure), Some(ws)) => {
-                    goodbye.say_goodbye(&ws, wait).await;
+                    goodbye.say_goodbye(&ws, wait, disconnect_wait).await;
                     // The other holder's member may stay for long, so this
                     // URI backs off on the redial curve, as after a failed
                     // handshake: 200 ms, doubling to at most 5 s. A send in

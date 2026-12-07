@@ -9,8 +9,9 @@
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use bacnet_types::enums::{ErrorClass, ErrorCode};
+use bacnet_types::enums::{ErrorClass, ErrorCode, ScHubConnectorState};
 use bacnet_types::error::Error;
+use bacnet_types::sc_port::ScPortSettings;
 use bacnet_types::sync::MutexExt;
 use tokio::sync::{Mutex, broadcast, watch};
 use tokio::time::Instant;
@@ -278,6 +279,11 @@ pub struct ScLinkStatus {
     pub active_hub: Option<ScActiveHub>,
     /// The connected hub's VMAC from Connect-Accept; `None` when not connected.
     pub hub_vmac: Option<Vmac>,
+    /// The VMAC this node's latest hub connection used, kept after it
+    /// ends; `None` before the first. A hub that refuses a VMAC as a
+    /// duplicate makes the node draw another (Annex AB.6.2.2), so this can
+    /// differ from the configured one (#2852).
+    pub vmac: Option<Vmac>,
     /// Time since the last message accepted from the hub, the idle time
     /// the heartbeat timer measures (Annex AB.6.3); `None` when not connected.
     pub heartbeat_age: Option<Duration>,
@@ -301,6 +307,8 @@ struct Link {
     connected: bool,
     hub: Option<ScActiveHub>,
     hub_vmac: Option<Vmac>,
+    /// The local VMAC of the latest connection; kept across a disconnect.
+    vmac: Option<Vmac>,
     last_activity: Option<Instant>,
     heartbeat_sent: Option<Instant>,
     heartbeat_rtt: Option<Duration>,
@@ -313,6 +321,9 @@ struct Link {
 pub(super) struct ScObserver {
     events: broadcast::Sender<ScEvent>,
     link: StdMutex<Link>,
+    /// The settings the link started with, for its Network Port (#2852);
+    /// a leaf like `link`.
+    settings: StdMutex<Option<ScPortSettings>>,
 }
 
 impl ScObserver {
@@ -320,6 +331,32 @@ impl ScObserver {
         Self {
             events: broadcast::channel(SC_EVENT_CAPACITY).0,
             link: StdMutex::new(Link::default()),
+            settings: StdMutex::new(None),
+        }
+    }
+
+    /// Keep `settings`, what the link starts with, for its port's rows.
+    pub(super) fn record_settings(&self, settings: ScPortSettings) {
+        *self.settings.locked() = Some(settings);
+    }
+
+    /// The settings [`record_settings`](Self::record_settings) kept.
+    pub(super) fn settings(&self) -> Option<ScPortSettings> {
+        self.settings.locked().clone()
+    }
+
+    /// The hub connector's state for the port's row: connected, and to
+    /// which hub, or not.
+    pub(super) fn hub_connector_state(&self, state: ScConnectionState) -> ScHubConnectorState {
+        let link = self.link();
+        match (state, link.connected, link.hub) {
+            (ScConnectionState::Connected, true, Some(ScActiveHub::Primary)) => {
+                ScHubConnectorState::CONNECTED_TO_PRIMARY
+            }
+            (ScConnectionState::Connected, true, Some(ScActiveHub::Failover)) => {
+                ScHubConnectorState::CONNECTED_TO_FAILOVER
+            }
+            _ => ScHubConnectorState::NO_HUB_CONNECTION,
         }
     }
 
@@ -332,13 +369,14 @@ impl ScObserver {
         let _ = self.events.send(event);
     }
 
-    /// Mark the link connected and report it. A handshake always learns the
-    /// hub VMAC, so without one neither happens: the flag and the event
-    /// stay paired.
+    /// Mark the link connected with `local_vmac` as this node's VMAC and
+    /// report it. A handshake always learns the hub VMAC, so without one
+    /// neither happens: the flag and the event stay paired.
     pub(super) fn connected(
         &self,
         hub: ScActiveHub,
         hub_vmac: Option<Vmac>,
+        local_vmac: Vmac,
         tls: Option<super::ScLinkTls>,
     ) {
         let Some(hub_vmac) = hub_vmac else {
@@ -350,6 +388,7 @@ impl ScObserver {
                 connected: true,
                 hub: Some(hub),
                 hub_vmac: Some(hub_vmac),
+                vmac: Some(local_vmac),
                 last_activity: Some(Instant::now()),
                 tls,
                 ..Link::default()
@@ -368,6 +407,7 @@ impl ScObserver {
             let hub = link.hub;
             *link = Link {
                 hub,
+                vmac: link.vmac,
                 ..Link::default()
             };
             (was_connected, hub)
@@ -460,6 +500,7 @@ impl ScObserver {
             state,
             active_hub: link.hub,
             hub_vmac: link.hub_vmac,
+            vmac: link.vmac,
             heartbeat_age: link.last_activity.map(|at| at.elapsed()),
             heartbeat_rtt: link.heartbeat_rtt,
             key_exchange_policy: link.tls.as_ref().map(super::ScLinkTls::key_exchange_policy),
@@ -520,8 +561,8 @@ impl<W: WebSocketPort> ScTransport<W> {
 /// end once the transport and every handle are gone.
 #[derive(Clone)]
 pub struct ScLinkMonitor {
-    observer: Arc<ScObserver>,
-    state: watch::Receiver<ScConnectionState>,
+    pub(super) observer: Arc<ScObserver>,
+    pub(super) state: watch::Receiver<ScConnectionState>,
 }
 
 impl ScLinkMonitor {

@@ -25,6 +25,37 @@ use bytes::BytesMut;
 pub(super) const STOP_SEND_BUDGET: Duration = Duration::from_secs(2);
 
 impl<W: WebSocketPort> ScTransport<W> {
+    /// What `start` refuses before it touches a socket, in this order: the
+    /// reconnect configuration, the heartbeat timing, the NPDU admission
+    /// policy, the disconnect wait (#2852), the device UUID and the VMAC.
+    pub(super) fn check_start_settings(&self) -> Result<(), Error> {
+        if let Some(config) = &self.reconnect_config {
+            config.validate()?;
+        }
+
+        #[cfg(test)]
+        let validate_heartbeat_timing = !self.allow_test_heartbeat_timing;
+        #[cfg(not(test))]
+        let validate_heartbeat_timing = true;
+        if validate_heartbeat_timing {
+            super::heartbeat::validate_heartbeat_timing_ms(
+                self.heartbeat_interval_ms,
+                self.heartbeat_timeout_ms,
+            )?;
+        }
+
+        self.npdu_admission_policy.validate()?;
+        self.check_disconnect_wait()?;
+
+        if self.device_uuid == [0; 16] {
+            return Err(Error::invalid_config("SC device UUID is all-zero"));
+        }
+        if self.local_vmac == [0; 6] || self.local_vmac == crate::sc_frame::BROADCAST_VMAC {
+            return Err(Error::invalid_config("SC VMAC is zero or broadcast"));
+        }
+        Ok(())
+    }
+
     /// The stop, through `&self` (#2617). The direct links' shutdown and the
     /// listener's seal are idempotent, so the shared state they hang off
     /// stays until the transport drops; the hub socket is taken out of its
@@ -83,8 +114,8 @@ impl<W: WebSocketPort> ScTransport<W> {
     }
 
     /// The orderly end of the hub connection, all before `budget`: a
-    /// Disconnect-Request when connected, a wait of at most the close grace
-    /// for its Disconnect-ACK (or NAK), which the receive task reads, then a
+    /// Disconnect-Request when connected, a wait of at most the disconnect
+    /// wait for its Disconnect-ACK (or NAK), which the receive task reads, then a
     /// close with 1000, as the requester does in Annex AB.6.2.2. The
     /// answering close is not awaited. The close also goes out when no
     /// Disconnect-Request does, as mid-reconnect, so the hub learns the
@@ -113,7 +144,7 @@ impl<W: WebSocketPort> ScTransport<W> {
             let sent = tokio::time::timeout_at(budget, ws.send(&buf)).await;
             if matches!(sent, Ok(Ok(()))) && ws.awaits_disconnect_ack() {
                 let answered = states.wait_for(|state| *state == ScConnectionState::Disconnected);
-                let wait = budget.min(tokio::time::Instant::now() + super::CLOSE_GRACE);
+                let wait = budget.min(tokio::time::Instant::now() + self.disconnect_wait);
                 let _ = tokio::time::timeout_at(wait, answered).await;
             }
         }

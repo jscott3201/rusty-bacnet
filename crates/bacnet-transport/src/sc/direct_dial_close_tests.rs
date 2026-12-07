@@ -88,6 +88,7 @@ async fn a_direct_dial_closes_the_socket_it_gives_up() {
                 DirectTiming {
                     connect_timeout_ms: 100,
                     heartbeat_ms: (30_000, 60_000),
+                    disconnect_wait: crate::sc::CLOSE_GRACE,
                 },
             )
             .await;

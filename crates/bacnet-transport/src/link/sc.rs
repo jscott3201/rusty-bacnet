@@ -11,13 +11,15 @@ use crate::sc::{ScNpduAdmissionPolicy, ScReconnectConfig, ScTransport, WebSocket
 use crate::sc_frame::{BROADCAST_VMAC, UNKNOWN_VMAC, Vmac};
 
 /// What both SC links hold: the node's VMAC and device UUID, the heartbeat
-/// timing, the reconnect configuration and the NPDU admission policy.
+/// timing, the disconnect wait, the reconnect configuration and the NPDU
+/// admission policy.
 #[derive(Clone)]
 struct ScSettings {
     vmac: Vmac,
     device_uuid: [u8; 16],
     heartbeat_interval: Duration,
     heartbeat_timeout: Duration,
+    disconnect_wait: Duration,
     reconnect: Option<ScReconnectConfig>,
     npdu_admission_policy: ScNpduAdmissionPolicy,
 }
@@ -30,6 +32,7 @@ impl ScSettings {
             // The transport's own defaults: 30 s and 60 s.
             heartbeat_interval: Duration::from_millis(DEFAULT_HEARTBEAT_INTERVAL_MS),
             heartbeat_timeout: Duration::from_millis(DEFAULT_HEARTBEAT_TIMEOUT_MS),
+            disconnect_wait: crate::sc::CLOSE_GRACE,
             reconnect: None,
             npdu_admission_policy: ScNpduAdmissionPolicy::default(),
         }
@@ -56,6 +59,7 @@ impl ScSettings {
         // The policy's own check, next in the order the transport's start
         // makes them.
         self.npdu_admission_policy.validate()?;
+        crate::sc::port_status::check_disconnect_wait(self.disconnect_wait)?;
         self.check_node(node)
     }
 
@@ -111,7 +115,8 @@ impl ScSettings {
             .with_npdu_per_origin_limit(self.npdu_admission_policy.per_origin_limit)
             .with_control_rate_limit(self.npdu_admission_policy.control_rate)
             .with_heartbeat_interval_ms(interval_ms)
-            .with_heartbeat_timeout_ms(timeout_ms);
+            .with_heartbeat_timeout_ms(timeout_ms)
+            .with_disconnect_wait(self.disconnect_wait);
         if let Some(config) = self.reconnect {
             transport = transport.with_reconnect(config);
         }
@@ -176,6 +181,13 @@ impl<W: WebSocketPort> ScSocketLink<W> {
     pub fn heartbeat(mut self, interval: Duration, timeout: Duration) -> Self {
         self.settings.heartbeat_interval = interval;
         self.settings.heartbeat_timeout = timeout;
+        self
+    }
+
+    /// How long a Disconnect-Request waits for its answer before the close
+    /// (default 1 s; 1 to 300 s). See [`ScTransport::with_disconnect_wait`].
+    pub fn disconnect_wait(mut self, wait: Duration) -> Self {
+        self.settings.disconnect_wait = wait;
         self
     }
 
@@ -322,6 +334,14 @@ mod hub {
         pub fn heartbeat(mut self, interval: Duration, timeout: Duration) -> Self {
             self.settings.heartbeat_interval = interval;
             self.settings.heartbeat_timeout = timeout;
+            self
+        }
+
+        /// How long a Disconnect-Request waits for its answer before the
+        /// close (default 1 s; 1 to 300 s). See
+        /// [`ScTransport::with_disconnect_wait`].
+        pub fn disconnect_wait(mut self, wait: Duration) -> Self {
+            self.settings.disconnect_wait = wait;
             self
         }
 

@@ -79,6 +79,7 @@ impl Fixture {
                 DirectTiming {
                     connect_timeout_ms: 1000,
                     heartbeat_ms: (30_000, 60_000),
+                    disconnect_wait: crate::sc::CLOSE_GRACE,
                 },
             )
             .await
