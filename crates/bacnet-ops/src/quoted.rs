@@ -16,6 +16,12 @@
 //! [`unquote`] reads those three escapes and refuses any other backslash
 //! sequence, so a form not defined here can't be given a meaning later
 //! that changes what an old line writes.
+//!
+//! One string has many spellings that [`unquote`] reads alike: `"A"`,
+//! `"\u{41}"` and `"\u{0041}"` are the same string. [`quote`] writes only
+//! one of them, so a shown value is always text made from the value's
+//! bytes, never text someone typed; that is why the write and revert
+//! approvals show values the formatter made from the bytes to be sent.
 
 use core::fmt::Write as _;
 
@@ -48,6 +54,8 @@ fn escaped(ch: char) -> bool {
 
 /// The string quoted at the start of `text`, its escapes read, and the
 /// byte offset just past its closing quote; what follows is the caller's.
+/// Any spelling of a string reads back: a character as itself or by its
+/// code, with leading zeros or without; [`quote`] writes one spelling.
 ///
 /// # Errors
 ///
@@ -92,6 +100,29 @@ pub fn unquote(text: &str) -> Result<(String, usize), String> {
         }
     }
     Err("the string has no closing quote; write \\\" for a quote inside it".into())
+}
+
+/// Where the string quoted at the start of `text` ends, the byte offset
+/// just past its closing quote, a backslash taking the character after it
+/// whether or not [`unquote`] accepts the escape; `None` when `text`
+/// doesn't open with a double quote or the quote isn't closed. For a
+/// caller that splits a line before the grammar reads each part, so a bad
+/// escape is reported as one (by [`unquote`]) instead of moving the split.
+pub fn end(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    if chars.next()?.1 != '"' {
+        return None;
+    }
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '"' => return Some(at + 1),
+            '\\' => {
+                chars.next()?;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The character `{hex}` at the start of `rest` names, and how many octets

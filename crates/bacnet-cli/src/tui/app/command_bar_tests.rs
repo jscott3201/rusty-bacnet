@@ -138,6 +138,11 @@ fn find_takes_the_rest_of_the_line_as_typed() {
     assert_eq!(find("\"find\" x  y"), "x  y");
     // A name that starts with two dashes is quoted.
     assert_eq!(find(r#"find "--global""#), "--global");
+    // A name copied from a Who-Has title reads as the value grammar reads
+    // it (#2993); one the grammar refuses keeps the bar's rules.
+    assert_eq!(find(r#"find "Fan\u{9}1""#), "Fan\t1");
+    assert_eq!(find(r#"find "C:\\temp""#), r"C:\temp");
+    assert_eq!(find(r#"find "Zone\ 2""#), "Zone 2");
 }
 
 /// `find` sends its Who-Has to this network alone; `--dnet N` or

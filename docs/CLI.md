@@ -172,8 +172,9 @@ for a backslash, and `\u{..}` with the character's code in hex for a
 control character (an escape sequence, a bell, a tab, a newline), a line or
 paragraph separator, or an invisible format character (a bidirectional
 override, a zero-width space). That holds in table, text and JSON output
-(`value`) alike, so a device can't move the cursor, break a row, reorder
-what follows or end its quotes early. Other strings a device supplies,
+alike (`value`, read-range's `datum` and `items`, and subscribe's
+`values`), so a device can't move the cursor, break a row, reorder what
+follows or end its quotes early. Other strings a device supplies,
 shown without quotes (an object name in a list, a state's label), are
 cleaned in table and text output, as the terminal UI shows them: control
 characters and separators print as spaces, and invisible format characters
@@ -1311,6 +1312,9 @@ as the one-shot `write` reads a quoted string (#2993): `\"`, `\\` and
 `\u{..}` inside it, so a string a read shows pastes back as it was, and any
 other backslash is refused (`"C:\temp"`; write `"C:\\temp"`, or
 `'C:\temp'`, where the bar's own rule keeps a backslash before a letter).
+A `:find` name that is one double-quoted word is read the same way when
+the grammar takes it, so a name copied from a Who-Has title (`"Fan\u{9}1"`)
+finds the name it shows; one the grammar refuses keeps the bar's rules.
 
 Before every write the TUI reads the object's priority array, Present_Value,
 Relinquish_Default and Out_Of_Service, then shows a preview: the old and new

@@ -500,9 +500,17 @@ fn find_line(rest: &str) -> Result<Line, String> {
 }
 
 /// The name `find` looks for: the rest of the line as typed, or, when all
-/// of it is one quoted word, that word unwrapped (`"Zone  Temp"`). An empty
-/// name closes the list.
+/// of it is one quoted word, that word unwrapped (`"Zone  Temp"`). A
+/// double-quoted name the value grammar reads is read as it reads it
+/// (#2993), so a name copied from a Who-Has title (`"Fan\u{9}1"`) finds
+/// the name it shows; one it refuses keeps the bar's rules. An empty name
+/// closes the list.
 fn find_name(rest: &str) -> String {
+    if let Ok((name, end)) = bacnet_ops::quoted::unquote(rest)
+        && end == rest.len()
+    {
+        return name;
+    }
     let quoted = matches!(rest.chars().next(), Some(q @ ('"' | '\''))
         if rest.len() >= 2 && rest.ends_with(q));
     if quoted && let Ok([word]) = words::split(rest).as_deref() {

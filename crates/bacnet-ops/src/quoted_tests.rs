@@ -1,6 +1,8 @@
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::PropertyValue;
+use bacnet_types::text::{breaks_line, is_hidden_on_screen};
 use proptest::prelude::*;
+use proptest::test_runner::TestCaseError;
 
 use super::*;
 use crate::format::{Floats, StateTexts, ValueFormat, clean_text, format_property_value};
@@ -129,23 +131,126 @@ fn unquote_returns_where_the_string_ends() {
     assert_eq!(unquote(r#""a\"b",x"#), Ok((r#"a"b"#.into(), 6)));
     assert_eq!(unquote(r#""é","#), Ok(("é".into(), 4)));
     assert!(unquote("abc").is_err());
+    // [`end`] finds the same closing quote, past an escape it doesn't
+    // judge, so a splitter leaves a bad escape for the grammar to name.
+    assert_eq!(end(r#""a\"b",x"#), Some(6));
+    assert_eq!(end(r#""C:\temp, x=1",y"#), Some(14));
+    for open in ["abc", r#""abc"#, r#""a\"#, r#""a\""#, ""] {
+        assert_eq!(end(open), None, "{open}");
+    }
+}
+
+/// Characters a random pick rarely lands on: NUL, NEL (a C1 control), the
+/// zero width joiner, U+2065 (unassigned, default ignorable), the language
+/// tag, the scalars either side of the surrogates, the last scalar, and a
+/// combining acute accent.
+const EDGES: [char; 9] = [
+    '\0',
+    '\u{85}',
+    '\u{200D}',
+    '\u{2065}',
+    '\u{E0001}',
+    '\u{D7FF}',
+    '\u{E000}',
+    '\u{10FFFF}',
+    '\u{301}',
+];
+
+/// `text` reads back from its quoted form, alone, through the formatter
+/// and the grammar, and before a priority; the quoted form holds no
+/// character [`quote`] escapes, so a screen has nothing to change in it.
+fn round_trips(text: &str) -> Result<(), TestCaseError> {
+    let quoted = quote(text);
+    prop_assert_eq!(unquote(&quoted), Ok((text.to_string(), quoted.len())));
+    prop_assert_eq!(end(&format!("{quoted},x")), Some(quoted.len()));
+    prop_assert_eq!(&shown(text), &quoted);
+    prop_assert_eq!(string(parse_value(&quoted)), text);
+    let (value, priority) = parse_value_with_priority(&format!("{quoted}@16")).unwrap();
+    prop_assert_eq!(string(Ok(value)), text);
+    prop_assert_eq!(priority, Some(Priority::LOWEST));
+    let raw = quoted
+        .chars()
+        .find(|&ch| breaks_line(ch) || is_hidden_on_screen(ch));
+    prop_assert_eq!(raw, None);
+    prop_assert_eq!(clean_text(&quoted), quoted);
+    Ok(())
+}
+
+/// Each edge character round-trips alone, at either end of a string, and
+/// a combining mark at the start, with nothing before it to combine with.
+#[test]
+fn edge_characters_round_trip() {
+    for ch in EDGES {
+        for text in [ch.to_string(), format!("{ch}a"), format!("a{ch}")] {
+            round_trips(&text).unwrap_or_else(|e| panic!("U+{:04X}: {e}", u32::from(ch)));
+        }
+    }
+    round_trips("\u{301}\"x\"").unwrap();
+}
+
+/// Every hidden code point ([`HIDDEN`](bacnet_types::text::HIDDEN), which
+/// holds every default-ignorable one) shows by its code but the zero
+/// width joiner, and every control and separator does.
+#[test]
+fn every_hidden_code_point_and_control_is_escaped() {
+    let ranges = bacnet_types::text::HIDDEN.iter().chain(&[
+        ('\0', '\u{1F}'),
+        ('\u{7F}', '\u{9F}'),
+        ('\u{2028}', '\u{2029}'),
+    ]);
+    for &(low, high) in ranges {
+        for ch in (low..=high).filter(|&ch| ch != '\u{200D}') {
+            let code = format!("\\u{{{:x}}}", u32::from(ch));
+            assert_eq!(
+                quote(&ch.to_string()),
+                format!("\"{code}\""),
+                "U+{:04X}",
+                u32::from(ch)
+            );
+        }
+    }
+    assert_eq!(quote("ad\u{2065}min"), r#""ad\u{2065}min""#);
+}
+
+/// A string reads back from more than one spelling (a character by its
+/// code with or without leading zeros, up to six digits, or as itself);
+/// [`quote`] always writes one, so a shown value is made from the bytes,
+/// never from text typed in another spelling.
+#[test]
+fn a_string_has_many_spellings_and_one_shown_form() {
+    for spelling in [r#""A""#, r#""\u{41}""#, r#""\u{0041}""#, r#""\u{000041}""#] {
+        assert_eq!(
+            unquote(spelling),
+            Ok(("A".into(), spelling.len())),
+            "{spelling}"
+        );
+    }
+    assert_eq!(quote("A"), r#""A""#);
+    // Seven digits are refused, leading zeros or not.
+    let error = parse_value(r#""\u{0000041}""#).unwrap_err();
+    assert!(error.contains(r"\u escape at character 2"), "{error}");
+    // Positions count a valid escape's every character.
+    let error = parse_value(r#""\u{41}\q""#).unwrap_err();
+    assert!(
+        error.contains(r"unknown escape \q at character 8"),
+        "{error}"
+    );
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
-    /// Any string, every Unicode character a candidate, reads back from
-    /// its quoted form, alone, through the formatter and the grammar, and
-    /// before a priority; the quoted form holds nothing a screen changes.
+    /// Any string of up to 64 characters, every Unicode scalar a candidate
+    /// (controls, format and private-use characters and unassigned code
+    /// points included, which `any::<String>()` leaves out) and the
+    /// [`EDGES`] picked often, round-trips ([`round_trips`]).
     #[test]
-    fn any_string_round_trips(text in any::<String>()) {
-        let quoted = quote(&text);
-        prop_assert_eq!(unquote(&quoted), Ok((text.clone(), quoted.len())));
-        prop_assert_eq!(&shown(&text), &quoted);
-        prop_assert_eq!(string(parse_value(&quoted)), text.clone());
-        let (value, priority) = parse_value_with_priority(&format!("{quoted}@16")).unwrap();
-        prop_assert_eq!(string(Ok(value)), text);
-        prop_assert_eq!(priority, Some(Priority::LOWEST));
-        prop_assert_eq!(clean_text(&quoted), quoted);
+    fn any_string_round_trips(
+        chars in prop::collection::vec(
+            prop_oneof![any::<char>(), prop::sample::select(EDGES.to_vec())],
+            0..64,
+        )
+    ) {
+        round_trips(&chars.into_iter().collect::<String>())?;
     }
 }

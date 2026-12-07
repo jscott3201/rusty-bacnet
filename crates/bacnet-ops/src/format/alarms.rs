@@ -333,7 +333,8 @@ pub fn cell(datum: &Datum) -> String {
         Datum::Real(v) => v.to_string(),
         Datum::Double(v) => v.to_string(),
         Datum::NonFinite { float } => float.clone(),
-        Datum::Text(text) => text.clone(),
+        // Device text, quoted and escaped as the formatter shows it (#2993).
+        Datum::Text(text) => crate::quoted::quote(text),
         Datum::Date { date } => date.clone(),
         Datum::Time { time } => time.clone(),
         Datum::Octets { octets } => format!("0x{octets}"),

@@ -825,8 +825,13 @@ Nothing that needs traffic is offered.
   characters by default). A character string's display text comes to the
   envelope already escaped as the value grammar writes it (`\"`, `\\`, and
   `\u{..}` for a control, separator or format character, #2993), so the
-  envelope shows what the device sent instead of dropping it. The 223
-  export's Turtle keeps device text exactly, escaped, outside any envelope.
+  envelope shows those by their codes instead of dropping them. It still
+  drops a zero width joiner, which the escaping keeps as the screens do,
+  and defangs and caps the text, so an envelope's text is for reading, not
+  for typing back; a value the CLI or the TUI shows whole reads back
+  exactly.
+  The 223 export's Turtle keeps device text exactly, escaped, outside any
+  envelope.
 - Cursors are `hex(body).hex(HMAC-SHA256)` under a key drawn per process,
   binding the tool, a digest of the principal (the OS user's name doesn't
   show), a digest of the other arguments, an expiry (10 minutes) and the

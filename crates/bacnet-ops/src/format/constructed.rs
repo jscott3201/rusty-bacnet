@@ -16,7 +16,7 @@ use bacnet_encoding::constructed::{
 use bacnet_encoding::primitives::decode_timestamp_choice;
 use bacnet_types::constructed::{
     BACnetCalendarEntry, BACnetDeviceObjectReference, BACnetHostAddress, BACnetHostNPort,
-    BACnetTimeValue, BACnetValueSource, SpecialEventPeriod,
+    BACnetNameValue, BACnetTimeValue, BACnetValueSource, SpecialEventPeriod,
 };
 use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
@@ -25,6 +25,7 @@ use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 use super::primitive::{date_range, date_text, date_time, month_text, time_text, weekday};
 use super::{ValueFormat, commands, event_parameter, recipients};
 use crate::label::{kebab, object_label};
+use crate::quoted::quote;
 
 /// The object instance an unset reference names: the standard keeps
 /// 4194303 for an object that isn't there.
@@ -108,17 +109,7 @@ pub(super) fn renderer(element: ConstructedElement) -> Option<Render> {
             })
         },
         E::NameValue => |format, _, octets, offset| {
-            decode_name_value(octets, offset).map(|(tag, end)| {
-                let text = match &tag.value {
-                    Some(value) => format!(
-                        "{} = {}",
-                        tag.name,
-                        format.element(PropertyIdentifier::TAGS, value)
-                    ),
-                    None => tag.name.clone(),
-                };
-                (text, end)
-            })
+            decode_name_value(octets, offset).map(|(tag, end)| (name_value_text(format, &tag), end))
         },
         E::Destination => recipients::destination,
         E::Recipient => recipients::recipient,
@@ -213,6 +204,18 @@ fn timestamp(
     offset: usize,
 ) -> Result<(String, usize), Error> {
     decode_timestamp_choice(octets, offset).map(|(stamp, end)| (timestamp_text(&stamp), end))
+}
+
+/// A name and value (a Tags element) as `"name"=value`, or `"name"` alone
+/// for a tag without a value: the name is the device's text, quoted and
+/// escaped as any string is (#2993), and the value shows as the formatter
+/// shows a Tags value. The CLI's `read` prints Tags with it too.
+pub fn name_value_text(format: &ValueFormat<'_>, tag: &BACnetNameValue) -> String {
+    let name = quote(&tag.name);
+    match &tag.value {
+        Some(value) => format!("{name}={}", format.element(PropertyIdentifier::TAGS, value)),
+        None => name,
+    }
 }
 
 /// A timestamp as text: a time, `seq 12`, or a date and time.
@@ -347,12 +350,13 @@ pub(super) fn on_device(text: String, device: Option<ObjectIdentifier>) -> Strin
 }
 
 /// A host and port as `read-bdt` and `read-fdt` print an address:
-/// `192.0.2.2:47808`, `[2001:db8::2]:47808` or `hub.example:47808`, and
-/// `none` for the choice that names no host.
+/// `192.0.2.2:47808`, `[2001:db8::2]:47808` or `"hub.example":47808`, and
+/// `none` for the choice that names no host. A host name is the device's
+/// text, so it is quoted and escaped as any string is (#2993).
 fn host_n_port_text(address: &BACnetHostNPort) -> String {
     match &address.host {
         BACnetHostAddress::Ip(ip) => SocketAddr::new(*ip, address.port).to_string(),
-        BACnetHostAddress::Name(name) => format!("{name}:{}", address.port),
+        BACnetHostAddress::Name(name) => format!("{}:{}", quote(name), address.port),
         BACnetHostAddress::None => "none".into(),
     }
 }

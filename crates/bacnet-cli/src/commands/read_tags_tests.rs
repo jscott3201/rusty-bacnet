@@ -56,7 +56,9 @@ fn tags_formatter_preserves_names_values_and_shapes() {
             Some(1),
             &[0x0a, 0, b'd', 0xa4, 126, 10, 8, 4]
         ),
-        "\"d\"=2026-10-08"
+        // As any date read shows it, its weekday included (#2993: Tags
+        // show as the shared formatter shows them).
+        "\"d\"=2026-10-08 Thu"
     );
     assert_eq!(
         format_read_value(
@@ -66,6 +68,13 @@ fn tags_formatter_preserves_names_values_and_shapes() {
             &[0x0a, 0, b't', 0xb4, 12, 34, 56, 7]
         ),
         "\"t\"=12:34:56.07"
+    );
+    // A name that would imitate a write's two values stays inside its
+    // quotes, as the shared formatter shows a Tags element (#2993).
+    let tricky = [&[0x0d, 9, 0][..], b"x] -> [y", &[0x21, 3]].concat();
+    assert_eq!(
+        format_read_value(&formatter(AI), PropertyIdentifier::TAGS, Some(1), &tricky),
+        r#""x] -> [y"=3"#
     );
 }
 

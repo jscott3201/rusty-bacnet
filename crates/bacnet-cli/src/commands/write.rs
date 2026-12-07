@@ -117,8 +117,9 @@ fn value_start(text: &str, start: usize) -> usize {
         return value;
     }
     // Its closing quote as the value grammar reads it: an escaped quote
-    // doesn't close it.
-    let Ok((_, close)) = bacnet_ops::quoted::unquote(quoted) else {
+    // doesn't close it, and a bad escape stays in the value, for the
+    // grammar to name.
+    let Some(close) = bacnet_ops::quoted::end(quoted) else {
         return value;
     };
     let after = &quoted[close..];
@@ -307,6 +308,18 @@ mod tests {
             PropertyValue::CharacterString(r"C:\temp".into())
         );
         assert_eq!(writes[1].3.map(Priority::get), Some(8));
+        // A bad escape keeps the value whole, so the grammar names it,
+        // even when a property name follows a comma inside it.
+        assert_eq!(
+            pieces(r#"desc="C:\temp, pv=1",pv=2"#),
+            [r#"desc="C:\temp, pv=1""#, "pv=2"]
+        );
+        let specs = ["ai:1", r#"desc="C:\temp, pv=1""#].map(str::to_owned);
+        let error = parse_write_multiple(&specs).unwrap_err();
+        assert!(
+            error.contains(r"unknown escape \t at character 4"),
+            "{error}"
+        );
     }
 
     /// The splitter this replaced: every comma ended a write.
