@@ -7364,7 +7364,14 @@ references, retry, relinquish; built with `ScheduleWrite::new` and the
 `with_retry` and `with_relinquish` builders, since the struct is
 `#[non_exhaustive]`): a changed value, or any value on entering the
 Effective_Period (start-up included); with neither, the current value for the
-references that refused their last write, flagged `retry` (#1436). The server writes it to every reference at
+references that refused their last write, flagged `retry` (#1436). With
+Write_Every_Scheduled_Action TRUE (#2853; served from a claim of 24, set with
+`set_write_every_scheduled_action`) it also returns the value whenever another
+time-value or Schedule_Default has come into effect since the last tick, the
+same value or not: an entry's start passing, an exception taking over, the
+next day's midnight, or a clock change that brings an entry into effect. The
+bundled server ticks every 60 seconds and learns of a clock change only
+through that pass. The server writes it to every reference at
 `Priority_For_Writing`, set with `set_priority_for_writing` (1 to 16, default
 16); a NULL relinquishes that slot, and leaves a target property that isn't
 commandable and has no NULL in its datatype as it is, the target counting as
@@ -13468,7 +13475,8 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
 - **Refused when added, not hidden.** `ObjectDatabase::add` refuses an
   object type newer than the claim (Color and Color Temperature need 24)
   and an object holding a property newer than it (a Lighting Output with a
-  trim set, either lighting output with a colour link: 24), with
+  trim set, either lighting output with a colour link, a Schedule with
+  Write_Every_Scheduled_Action TRUE: 24), with
   `Error::Revision` naming the revision to claim.
 - **Properties are judged by identifier.**
   `ProtocolRevision::introducing_property` is the one statement of when a
@@ -13506,11 +13514,21 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   it can't see one inside a wrapper type of your own, so tell that one
   yourself with `ChannelObject::set_protocol_revision(db.protocol_revision())`
   before you wrap it.
+- **Schedule.** A Schedule serves Write_Every_Scheduled_Action (#2853) from
+  a claim of 24, FALSE unless set, and has no such property below it. The
+  database tells a Schedule its claim as it is added and when the claim
+  moves, as it tells a Channel, and judges it by the rows it would have at
+  the new claim. Set TRUE (`set_write_every_scheduled_action(true)`, or a
+  write), it holds the row at any claim, so a database below 24 refuses to
+  add it and a claim of 24 can't be lowered until it is FALSE again
+  (`RevisionError::Property` naming 24). A Schedule inside a wrapper of
+  your own is told with `ScheduleObject::set_protocol_revision`.
 - **The adapter hook.** What a `with_object_adapter` callback leaves in a
   slot is held to the claim as an added object is. Check first, inside the
   callback, with `database::check_claim(db_claim, &wrapper)`, which judges
   exactly what the hook judges (rows, a bare Channel's colour value, a bare
-  Device's claim), and the swap never happens. An object the hook itself
+  Schedule's rows at the claim, a bare Device's claim), and the swap never
+  happens. An object the hook itself
   refuses does not stay (the hook can't put back what the callback
   replaced): it is taken out quietly and returned in
   `AdapterRefused::object`. A refusal moves the indexes, the Object_List

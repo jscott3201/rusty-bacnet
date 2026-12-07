@@ -19,6 +19,9 @@ use crate::traits::{BACnetObject, Retirement};
 /// [`ChannelObject`](crate::channel::ChannelObject) holding a colour value
 /// below revision 24, and a bare
 /// [`DeviceObject`](crate::device::DeviceObject) built for another claim.
+/// A bare [`ScheduleObject`](crate::schedule::ScheduleObject) is judged by
+/// the rows it would have once told `claimed`, since its
+/// Write_Every_Scheduled_Action row follows the claim (#2853).
 ///
 /// A callback calls this on the object it is about to leave, with the
 /// database's [`protocol_revision`](ObjectDatabase::protocol_revision)

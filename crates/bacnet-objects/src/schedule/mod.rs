@@ -14,6 +14,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, StatusFlags, Time};
+use bacnet_types::protocol_revision::ProtocolRevision;
 use bytes::BytesMut;
 
 use crate::common;
@@ -28,6 +29,7 @@ mod metadata;
 mod out_of_service;
 mod reliability;
 mod targets;
+mod write_every;
 mod writes;
 
 pub use calendar::CalendarObject;
@@ -47,6 +49,15 @@ pub use evaluation::{ScheduleTargetOutcome, ScheduleWrite};
 /// List_Of_Object_Property_References at Priority_For_Writing. Entering the
 /// Effective_Period, the first evaluation after start-up included, writes the
 /// value even when it has not changed.
+///
+/// In a device claiming revision 24 the Schedule has
+/// Write_Every_Scheduled_Action (Addendum 135-2020bv, #2853), FALSE unless
+/// set and writable. TRUE, each time-value or Schedule_Default that comes
+/// into effect is written even when the value is the same, one a change of
+/// the Device's clock brings in included: the server sees such a change at
+/// its next pass, within the minute. See
+/// [`set_write_every_scheduled_action`](Self::set_write_every_scheduled_action)
+/// and [`set_protocol_revision`](Self::set_protocol_revision).
 ///
 /// Time-values and Schedule_Default hold values of a primitive datatype; the
 /// setters refuse anything else. Weekly_Schedule, Exception_Schedule,
@@ -118,6 +129,14 @@ pub struct ScheduleObject {
     /// A change of the references or the priority owes the current
     /// Present_Value to the new list at the new priority.
     rewrite_owed: bool,
+    /// Write_Every_Scheduled_Action (`write_every.rs`, #2853).
+    write_every_scheduled_action: bool,
+    /// The scheduled action the last calculation in service found, which
+    /// the next one is compared with.
+    last_action: Option<evaluation::ScheduledAction>,
+    /// The Protocol_Revision of the device this Schedule is in, which
+    /// decides whether it has Write_Every_Scheduled_Action.
+    claimed: ProtocolRevision,
 }
 
 impl ScheduleObject {
@@ -159,6 +178,9 @@ impl ScheduleObject {
             held: None,
             relinquish_owed: Vec::new(),
             rewrite_owed: false,
+            write_every_scheduled_action: false,
+            last_action: None,
+            claimed: ProtocolRevision::DEFAULT,
         })
     }
 
@@ -408,6 +430,11 @@ impl BACnetObject for ScheduleObject {
             p if p == PropertyIdentifier::PROPERTY_LIST => {
                 read_property_list(&self.property_metadata(), array_index)
             }
+            p if p == PropertyIdentifier::WRITE_EVERY_SCHEDULED_ACTION
+                && let Some(value) = self.read_write_every() =>
+            {
+                Ok(value)
+            }
             _ => Err(Error::protocol(
                 ErrorClass::PROPERTY,
                 ErrorCode::UNKNOWN_PROPERTY,
@@ -504,6 +531,11 @@ impl BACnetObject for ScheduleObject {
         if let Some(result) = common::write_description(&mut self.description, property, &value) {
             return result;
         }
+        if property == PropertyIdentifier::WRITE_EVERY_SCHEDULED_ACTION
+            && let Some(result) = self.write_write_every(&value)
+        {
+            return result;
+        }
         Err(crate::common::unhandled_write_error(
             self.property_metadata().as_ref(),
             property,
@@ -569,7 +601,7 @@ impl ScheduleRunner for ScheduleObject {
         if self.out_of_service {
             return None;
         }
-        let Some(value) = self.evaluate(today, time, calendar_active) else {
+        let Some((value, action)) = self.evaluate_action(today, time, calendar_active) else {
             // Inactive: nothing is written, and the slots the last value
             // filled are no longer this Schedule's to relinquish
             // (`targets.rs`). Entering the period writes anyway.
@@ -579,7 +611,12 @@ impl ScheduleRunner for ScheduleObject {
             return None;
         };
         let entered = !core::mem::replace(&mut self.in_effective_period, true);
-        if !entered && !self.rewrite_owed && value == self.present_value {
+        // Another entry in effect than at the last pass, whether the clock
+        // ran on or was set: written whatever its value while
+        // Write_Every_Scheduled_Action is TRUE (`write_every.rs`).
+        let new_action = self.last_action.replace(action) != Some(action);
+        let every = new_action && self.write_every_scheduled_action;
+        if !entered && !self.rewrite_owed && !every && value == self.present_value {
             // Nothing new for the list; offer the value again only to the
             // references that refused it (`reliability.rs`, #1436).
             return self.retry_refused();
@@ -634,3 +671,6 @@ mod targets_tests;
 
 #[cfg(test)]
 mod write_tests;
+
+#[cfg(test)]
+mod write_every_tests;

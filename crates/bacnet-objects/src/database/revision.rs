@@ -34,6 +34,7 @@ use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 use super::ObjectDatabase;
 use crate::device::DeviceObject;
 use crate::property_metadata::check_revision;
+use crate::schedule::ScheduleObject;
 use crate::traits::BACnetObject;
 
 impl ObjectDatabase {
@@ -137,15 +138,19 @@ pub(super) fn check_fits(
     claimed: ProtocolRevision,
     object: &(dyn BACnetObject + 'static),
 ) -> Result<(), Error> {
-    check_revision(
-        claimed,
-        object.object_identifier().object_type(),
-        &object.property_metadata(),
-    )?;
-    if let Some(channel) = object
-        .as_stored_any(crate::traits::ObjectStorageAccess(()))
-        .downcast_ref::<crate::channel::ChannelObject>()
-    {
+    let stored = object.as_stored_any(crate::traits::ObjectStorageAccess(()));
+    match stored.downcast_ref::<ScheduleObject>() {
+        // Its Write_Every_Scheduled_Action row follows the claim it is
+        // told (#2853), so it is judged by the rows it would have at
+        // `claimed`, not by those of the claim it was told last.
+        Some(schedule) => schedule.check_claim(claimed)?,
+        None => check_revision(
+            claimed,
+            object.object_identifier().object_type(),
+            &object.property_metadata(),
+        )?,
+    }
+    if let Some(channel) = stored.downcast_ref::<crate::channel::ChannelObject>() {
         channel.check_claim(claimed)?;
     }
     match stock_claim(object) {
@@ -169,17 +174,20 @@ pub(super) fn check_adapted(
     Ok(())
 }
 
-/// Give `object` the claim when what it takes depends on it: a Channel,
-/// whose value has choices newer than revision 22.
+/// Give `object` the claim when what it takes or serves depends on it: a
+/// Channel, whose value has choices newer than revision 22, and a
+/// Schedule, which has Write_Every_Scheduled_Action from 24 (#2853).
 fn tell_claim(claimed: ProtocolRevision, object: &mut (dyn BACnetObject + 'static)) {
-    if let Some(channel) = object
-        .as_stored_any_mut(crate::traits::ObjectStorageAccess(()))
-        .downcast_mut::<crate::channel::ChannelObject>()
-    {
-        // Checked before every call ([`check_fits`]).
-        let told = channel.set_protocol_revision(claimed);
-        debug_assert!(told.is_ok());
-    }
+    let stored = object.as_stored_any_mut(crate::traits::ObjectStorageAccess(()));
+    // Checked before every call ([`check_fits`]).
+    let told = if let Some(channel) = stored.downcast_mut::<crate::channel::ChannelObject>() {
+        channel.set_protocol_revision(claimed)
+    } else if let Some(schedule) = stored.downcast_mut::<ScheduleObject>() {
+        schedule.set_protocol_revision(claimed)
+    } else {
+        Ok(())
+    };
+    debug_assert!(told.is_ok());
 }
 
 /// The claim `object` states, when it is the bundled Device itself and not

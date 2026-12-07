@@ -232,7 +232,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::TIMER_RUNNING
         | P::TRIGGER
         | P::BBMD_ACCEPT_FD_REGISTRATIONS
-        | P::BACNET_IP_NAT_TRAVERSAL => single(D::Boolean),
+        | P::BACNET_IP_NAT_TRAVERSAL
+        // Addendum 135-2020bv's Schedule row (revision 24, #2853).
+        | P::WRITE_EVERY_SCHEDULED_ACTION => single(D::Boolean),
         P::APDU_LENGTH
         | P::APDU_SEGMENT_TIMEOUT
         | P::APDU_TIMEOUT

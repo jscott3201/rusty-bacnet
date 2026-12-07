@@ -13,6 +13,14 @@
 //! need no clock. Then it calculates; that needs the clock, and a Schedule
 //! out of service skips it.
 //!
+//! A calculation writes when the value changes, and, for a Schedule with
+//! Write_Every_Scheduled_Action TRUE (revision 24, #2853), whenever another
+//! time-value or Schedule_Default has come into effect since the last pass,
+//! the same value or not. The pass learns of a change of the Device's
+//! clock (a TimeSynchronization, a new zone) only by reading the clock:
+//! nothing runs it at the change, so an entry the change brings into effect
+//! is written at the next 60-second pass.
+//!
 //! After each write the pass tells the Schedule how every target took it, so
 //! a target that refuses the schedule's datatype faults it (Clause 12.24.13,
 //! #1086), as does a reference naming a missing object or property or an
@@ -373,7 +381,7 @@ fn evaluate(
                 debug!(
                     schedule = %oid,
                     refs = write.references.len(),
-                    "Schedule value changed, writing to controlled properties"
+                    "Schedule value changed or a new action began, writing to controlled properties"
                 );
             }
             writes.push((oid, write));
@@ -597,3 +605,7 @@ mod reference_reliability_tests;
 #[cfg(test)]
 #[path = "schedule_reference_retry_tests.rs"]
 mod reference_retry_tests;
+
+#[cfg(test)]
+#[path = "schedule_every_action_tests.rs"]
+mod every_action_tests;

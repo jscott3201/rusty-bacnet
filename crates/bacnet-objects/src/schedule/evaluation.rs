@@ -145,6 +145,34 @@ impl ScheduleTargetOutcome {
     }
 }
 
+/// The entry a Schedule's value comes from, and the day it is in effect on:
+/// one scheduled action (#2853). Two passes that find the same one are in
+/// the same action; a pass that finds another has seen a new time-value or
+/// Schedule_Default take effect, whether the clock ran on to it or was set
+/// to it. With Write_Every_Scheduled_Action TRUE that is written even when
+/// the value repeats (Addendum 135-2020bv).
+///
+/// The day is part of it because each day's calculation starts at
+/// midnight (Clause 12.24.4): an entry of the next day, or Schedule_Default
+/// again from midnight, is a new action even where it looks the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ScheduledAction {
+    day: SpecificDate,
+    source: ActionSource,
+}
+
+/// Where a [`ScheduledAction`]'s value comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActionSource {
+    /// A time-value of the special event at this place in
+    /// Exception_Schedule, by the time it starts.
+    Exception { event: usize, starts: Time },
+    /// A time-value of the day's Weekly_Schedule, by the time it starts.
+    Weekly { starts: Time },
+    /// Schedule_Default: no time-value of either schedule has a value now.
+    Default,
+}
+
 impl ScheduleObject {
     /// Present_Value per Clause 12.24.4 at `time` on `today`, or `None` when
     /// `today` is outside Effective_Period.
@@ -159,14 +187,26 @@ impl ScheduleObject {
         time: Time,
         calendar_active: &dyn Fn(ObjectIdentifier) -> bool,
     ) -> Option<PropertyValue> {
+        self.evaluate_action(today, time, calendar_active)
+            .map(|(value, _)| value)
+    }
+
+    /// [`evaluate`](Self::evaluate), with the scheduled action the value
+    /// comes from.
+    pub(super) fn evaluate_action(
+        &self,
+        today: SpecificDate,
+        time: Time,
+        calendar_active: &dyn Fn(ObjectIdentifier) -> bool,
+    ) -> Option<(PropertyValue, ScheduledAction)> {
         if !self.effective_period.contains(today) {
             return None;
         }
-        let mut exception: Option<(u64, &PropertyValue)> = None;
-        for event in &self.exception_schedule {
+        let mut exception: Option<(u64, usize, &BACnetTimeValue)> = None;
+        for (index, event) in self.exception_schedule.iter().enumerate() {
             // Iterating in array order, a later event wins only with a
             // strictly better priority.
-            if exception.is_some_and(|(best, _)| best <= event.event_priority) {
+            if exception.is_some_and(|(best, _, _)| best <= event.event_priority) {
                 continue;
             }
             let in_effect = match &event.period {
@@ -176,33 +216,40 @@ impl ScheduleObject {
             if !in_effect {
                 continue;
             }
-            if let Some(value) = current_value(&event.list_of_time_values, time) {
-                exception = Some((event.event_priority, value));
+            if let Some(entry) = current_entry(&event.list_of_time_values, time) {
+                exception = Some((event.event_priority, index, entry));
             }
         }
-        if let Some((_, value)) = exception {
-            return Some(value.clone());
-        }
-        let weekly = &self.weekly_schedule[usize::from(today.weekday() - 1)];
-        Some(
-            current_value(weekly, time)
-                .unwrap_or(&self.schedule_default)
-                .clone(),
-        )
+        let (value, source) = match exception {
+            Some((_, event, entry)) => (
+                &entry.value,
+                ActionSource::Exception {
+                    event,
+                    starts: entry.time,
+                },
+            ),
+            None => {
+                let weekly = &self.weekly_schedule[usize::from(today.weekday() - 1)];
+                match current_entry(weekly, time) {
+                    Some(entry) => (&entry.value, ActionSource::Weekly { starts: entry.time }),
+                    None => (&self.schedule_default, ActionSource::Default),
+                }
+            }
+        };
+        Some((value.clone(), ScheduledAction { day: today, source }))
     }
 }
 
-/// The current value of a list of time-values at `time`: that of the latest
-/// entry at or before `time`, or `None` before the first entry or when that
-/// entry's value is NULL.
-fn current_value(entries: &[BACnetTimeValue], time: Time) -> Option<&PropertyValue> {
+/// The entry of a list of time-values in effect at `time`: the latest at or
+/// before `time`, or `None` before the first entry or when that entry's
+/// value is NULL.
+fn current_entry(entries: &[BACnetTimeValue], time: Time) -> Option<&BACnetTimeValue> {
     let key = |t: &Time| (t.hour, t.minute, t.second, t.hundredths);
     entries
         .iter()
         .filter(|entry| key(&entry.time) <= key(&time))
         .max_by_key(|entry| key(&entry.time))
-        .map(|entry| &entry.value)
-        .filter(|value| **value != PropertyValue::Null)
+        .filter(|entry| entry.value != PropertyValue::Null)
 }
 
 /// Check one list of time-values: each time specific (VALUE_OUT_OF_RANGE),

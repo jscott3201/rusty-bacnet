@@ -14,7 +14,9 @@ use crate::property_metadata::{
 // No intrinsic reporting, so no Event_State and none of the rows that travel
 // with it (Table 12-28 footnotes 2 and 3, #2961).
 // Capabilities describe existing dispatch, not additional simulation write support.
-const BASE: &[PropertyMetadata] = &[
+// Write_Every_Scheduled_Action, Addendum 135-2020bv's row, comes last, so
+// the rows without it are a prefix (#2853).
+const ROWS: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::OBJECT_IDENTIFIER, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::OBJECT_NAME, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::DESCRIPTION, Optional, None, Always),
@@ -35,10 +37,20 @@ const BASE: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::OUT_OF_SERVICE, RequiredRead, None, Always),
     PropertyMetadata::new(P::PRIORITY_FOR_WRITING, RequiredRead, None, Always),
     PropertyMetadata::new(P::PROPERTY_LIST, RequiredRead, None, ReadOnly),
+    PropertyMetadata::new(P::WRITE_EVERY_SCHEDULED_ACTION, Optional, None, Always),
 ];
 
-pub(super) fn for_object(_object: &ScheduleObject) -> Cow<'_, [PropertyMetadata]> {
-    Cow::Borrowed(BASE)
+/// The rows without Write_Every_Scheduled_Action: those of a Schedule in a
+/// device claiming less than revision 24.
+const BEFORE_24: &[PropertyMetadata] = ROWS.split_at(ROWS.len() - 1).0;
+
+/// The rows of a Schedule with Write_Every_Scheduled_Action, or without.
+pub(super) fn rows(write_every: bool) -> &'static [PropertyMetadata] {
+    if write_every { ROWS } else { BEFORE_24 }
+}
+
+pub(super) fn for_object(object: &ScheduleObject) -> Cow<'_, [PropertyMetadata]> {
+    Cow::Borrowed(rows(object.has_write_every_at(object.protocol_revision())))
 }
 
 #[cfg(test)]

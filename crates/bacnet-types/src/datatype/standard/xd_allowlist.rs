@@ -24,7 +24,6 @@
 pub(super) const ALLOWED: &str = "
 later-addition network-port additional-reference-ports,certificate-signing-request-file,command-validation-result,issuer-certificate-files | Addendum 135-2020cc rows
 later-addition network-port current-health,max-bvlc-length-accepted,max-npdu-length-accepted,operational-certificate-file,sc-connect-wait-timeout,sc-direct-connect-accept-enable,sc-direct-connect-accept-uris,sc-direct-connect-binding,sc-direct-connect-connection-status,sc-direct-connect-initiate-enable,sc-disconnect-wait-timeout,sc-failed-connection-requests,sc-failover-hub-connection-status,sc-failover-hub-uri,sc-heartbeat-timeout,sc-hub-connector-state,sc-hub-function-accept-uris,sc-hub-function-binding,sc-hub-function-connection-status,sc-hub-function-enable,sc-maximum-reconnect-time,sc-minimum-reconnect-time,sc-primary-hub-connection-status,sc-primary-hub-uri | BACnet/SC port rows added after 2020
-later-addition schedule write-every-scheduled-action | added after 2020
 
 not-modelled access-credential absentee-limit,belongs-to,days-remaining,extended-time-enable,last-access-event,last-access-point,last-use-time,threat-authority,trace-flag,uses-remaining | Table 12-40 rows
 not-modelled access-door door-unlock-delay-time | Table 12-30 row
