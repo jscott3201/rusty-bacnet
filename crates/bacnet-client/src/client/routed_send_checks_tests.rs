@@ -53,8 +53,9 @@ async fn client_on(
         .build();
     let sent = transport.sent();
     let config = super::ClientConfig {
-        apdu_timeout_ms: 20,
-        apdu_retries: retries,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(20))
+            .with_apdu_retries(retries),
         ..super::ClientConfig::default()
     };
     let client = BACnetClient::start_with_options(config, transport, options)

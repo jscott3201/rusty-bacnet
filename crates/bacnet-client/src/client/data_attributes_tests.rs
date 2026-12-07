@@ -93,8 +93,9 @@ async fn client(retries: u8) -> (BACnetClient<TestTransport>, SendLog) {
         .build();
     let sent = transport.sent();
     let config = ClientConfig {
-        apdu_timeout_ms: 20,
-        apdu_retries: retries,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(20))
+            .with_apdu_retries(retries),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()

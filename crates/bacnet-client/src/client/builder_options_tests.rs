@@ -179,10 +179,14 @@ async fn bip_builder_bbmd_mode_starts_a_bbmd_with_its_options() {
 }
 
 fn assert_apdu_tuning(config: &ClientConfig) {
-    assert_eq!(config.apdu_retries, 7);
+    assert_eq!(config.requests.apdu_retries(), 7);
     assert_eq!(config.max_segments, Some(8));
     assert_eq!(config.segmentation, Segmentation::SEGMENTED_RECEIVE);
-    assert_eq!(config.apdu_segment_timeout_ms, Some(1_500));
+    assert!(config.requests.segment_timeout_is_set());
+    assert_eq!(
+        config.requests.segment_timeout(),
+        Duration::from_millis(1_500)
+    );
     assert_eq!(config.proposed_window_size, 4);
 }
 

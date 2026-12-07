@@ -14,8 +14,9 @@ async fn over_long_routed_path_macs_fail_before_registration_or_emission() {
     ] {
         let (transport, _inbound, mut outbound) = harness(&local, 1490);
         let config = ClientConfig {
-            apdu_timeout_ms: 20,
-            apdu_retries: 0,
+            requests: crate::client::RequestSettings::new()
+                .with_apdu_timeout(std::time::Duration::from_millis(20))
+                .with_apdu_retries(0),
             ..ClientConfig::default()
         };
         let mut client = BACnetClient::start(config, transport).await.unwrap();

@@ -110,7 +110,7 @@ fn segment_ack(invoke_id: u8, sequence_number: u8, negative_ack: bool) -> Apdu {
 /// window, with no segment timeout in a test's way.
 fn segmented_config() -> ClientConfig {
     ClientConfig {
-        apdu_timeout_ms: 60_000,
+        requests: crate::client::RequestSettings::new().with_apdu_timeout(Duration::from_secs(60)),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -293,7 +293,7 @@ async fn a_positive_acknowledgement_starts_the_negative_count_again() {
 #[tokio::test(start_paused = true)]
 async fn a_segmented_request_to_a_silent_peer_ends_after_its_last_retry_at_255() {
     let config = ClientConfig {
-        apdu_retries: u8::MAX,
+        requests: crate::client::RequestSettings::new().with_apdu_retries(u8::MAX),
         ..segmented_config()
     };
     let (client, handle) = client(config).await;

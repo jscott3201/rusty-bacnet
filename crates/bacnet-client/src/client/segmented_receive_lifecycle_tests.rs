@@ -375,8 +375,9 @@ async fn error_and_reject_without_a_session_surface_as_themselves() {
 #[tokio::test(start_paused = true)]
 async fn segmented_response_stops_request_timer_and_completes() {
     let config = ClientConfig {
-        apdu_timeout_ms: 150,
-        apdu_retries: 1,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(150))
+            .with_apdu_retries(1),
         ..ClientConfig::default()
     };
     let (task, server, mut rx, invoke_id) = start_reassembly(config).await;
@@ -410,8 +411,9 @@ async fn segmented_response_stops_request_timer_and_completes() {
 #[tokio::test(start_paused = true)]
 async fn segment_activity_restarts_the_receive_timer() {
     let config = ClientConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let (task, server, mut rx, invoke_id) = start_reassembly(config).await;
@@ -442,8 +444,9 @@ async fn segment_activity_restarts_the_receive_timer() {
 #[tokio::test(start_paused = true)]
 async fn segmented_request_response_stops_its_request_timer() {
     let config = ClientConfig {
-        apdu_timeout_ms: 150,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(150))
+            .with_apdu_retries(0),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -512,8 +515,9 @@ async fn segmented_request_response_stops_its_request_timer() {
 #[tokio::test(start_paused = true)]
 async fn segmented_request_timeout_cleanup_preserves_replacement_sender() {
     let config = ClientConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
