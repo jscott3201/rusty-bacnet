@@ -17,10 +17,14 @@ else: sockets, serial ports, TLS, files, tasks, one timer set from the
 core's next deadline, locks, queues to the application, the clock, the
 random source, wide totals of the core's counters, and logging.
 
-Section 1 lists what the four cores already do; each rule names a type or
-function that shows it. Section 2 settles the questions on which existing
-code differs. Section 3 is the shape of a new crate, and section 4 the CI
-it adds.
+Section 1 states the rules. Most are what the link and network cores
+already do, and name a type or function there that shows it. Rule 15 is
+shown by `bacnet-device-core` alone, and rule 17 by the cutovers already
+made. Rules 12 and 14, marked *forward*, have no precedent in a core yet:
+they say where their model comes from. Section 2 lists where existing
+code, `bacnet-device-core` included, still breaks a rule or settles a
+question another way, and which shape a new core takes. Section 3 is the
+shape of a new crate, and section 4 the CI it adds.
 
 ## 1. Rules
 
@@ -49,18 +53,24 @@ it adds.
 
 ### Inputs and effects
 
-4. **Inputs cannot fail.** What the line did goes in through `on_*` and
-   `receive` calls that return no error (`MasterCore::on_octet`,
-   `Router::receive`). An input that breaks the core's contract is ignored
-   and counted (`MstpCounters::adapter_errors`). Only constructors and the
-   host's own requests return errors (`MasterCore::new`,
-   `Router::originate`).
+4. **Inputs cannot fail.** What the line did, and the deadlines, go in
+   through `on_*` and `receive` calls that return no error
+   (`MasterCore::on_octet`, `MasterCore::on_deadline`, `Router::receive`).
+   An input that breaks the core's contract is ignored and counted
+   (`MstpCounters::adapter_errors`). Errors come back from three kinds of
+   call only: constructors (`MasterCore::new`, `Router::new`); the host's
+   own requests (`Router::originate`, `MasterCore::complete_request`); and
+   a call where the host asks leave to act and must hear no, as
+   `MasterCore::on_transmit_started` refuses with a `TransmitError` a start
+   that would break the line's timing, or that names a frame no longer
+   waiting, and returns the frame's octets only when it allows it.
 5. **Effects are pulled.** After each call the host polls `poll_action()`
    until it returns `Action::Idle`, and carries out each action
    (`MasterCore::poll_action`, `node::Node::poll_action`,
    `Router::poll_action`). An action that needs a completion carries an id
-   the host reports back: `TransmitId` to `MasterCore::on_transmit_complete`,
-   `ExchangeId` to `node::Node::exchange_sent`.
+   the host reports back: `TransmitId` to `MasterCore::on_transmit_started`
+   and then `on_transmit_complete`, `ExchangeId` to
+   `node::Node::exchange_sent`.
 6. **Buffers are the caller's.** Frames come in as borrowed slices, and what
    the core finds in them borrows from them (`router::Received<'f>`,
    `bip_core::node::Received<'d>`). An encoder offers `encoded_len` and
@@ -72,9 +82,10 @@ it adds.
    lends to the core (`bacnet_mstp_core::Storage` for `MasterCore::new`,
    `bacnet_router_core::Storage` for `Router::new`). Its `new` is a
    `const fn` whose result is all zero bits, so firmware keeps it in a
-   static in `.bss`. A core is a concrete type: its generics are sizes and
-   the caller's own storage or policy types, never a clock, a socket or an
-   executor.
+   static in `.bss`. The router's is all zero with its default `Groups`
+   rule; a custom rule's storage is when its `GroupClassifier::NONE` is. A
+   core is a concrete type: its generics are sizes and the caller's own
+   storage or policy types, never a clock, a socket or an executor.
 
 ### Errors, configuration and counters
 
@@ -99,15 +110,18 @@ it adds.
 ### What stays outside
 
 11. **No log call, clock, random source or lock.** Policy and observation go
-    through a host trait whose methods have defaults (`router::Host`, with
-    `authorize` and `observe`; `bip_core::node::Policy`). The adapter turns
-    counters and observed events into `tracing`. `bacnet-device-core`
-    states the same for itself: no I/O, clock, locks or async.
-12. **Random values are inputs.** No core today needs one, and none has a
-    random source in its graph. A core that does (a VMAC, an answer delay,
-    redial jitter) takes the value as an argument or asks for it with an
-    action, so no core depends on `getrandom` and no library has to choose
-    its backend on wasm.
+    through a host trait whose methods have defaults: `router::Host`, with
+    `authorize` and `observe`, is the model. `bip_core::node::Policy` has
+    the same shape but passes no time, so a host's rate limit there reads
+    its own clock, and only the four management requests pay for the read
+    (#2373). The adapter turns counters and observed events into `tracing`.
+    `bacnet-device-core` states the same for itself: no I/O, clock, locks
+    or async.
+12. **Random values are inputs** (*forward*). No core today needs one, and
+    none has a random source in its graph. A core that does (a VMAC, an
+    answer delay, redial jitter) takes the value as an argument or asks for
+    it with an action, so no core depends on `getrandom` and no library has
+    to choose its backend on wasm.
 13. **No 64-bit division and no formatting on a protocol path.** A 32-bit
     target has no instruction that divides a 64-bit value, so one division
     links a routine of about 1 KB; `bacnet-time` converts units by shifts
@@ -116,12 +130,12 @@ it adds.
     `bacnet-types`' decoder errors do (#1646). The firmware
     budgets count `fmt_functions` and `div64_functions`, both 0 for every
     image, and `memmove_functions` (`firmware/link/size-budget.toml`).
-14. **TLS stays outside.** A core for a secure link takes and gives octets.
-    What the TLS layer established (the handshake kind, the key-exchange
-    group, the peer's identity) comes in as plain values, as
-    `bacnet_transport`'s `sc/tls_session.rs`, `sc/key_exchange.rs` and
-    `sc/authentication.rs` already hold it, with no TLS library type. The
-    certificate checks stay the TLS library's.
+14. **TLS stays outside** (*forward*). A core for a secure link takes and
+    gives octets. What the TLS layer established (the handshake kind, the
+    key-exchange group, the peer's identity) comes in as plain values, as
+    `bacnet-transport`'s `sc/tls_session.rs`, `sc/key_exchange.rs` and
+    `sc/authentication.rs` already hold it outside any core, with no TLS
+    library type. The certificate checks stay the TLS library's.
 
 ### Above the links
 
@@ -158,21 +172,23 @@ into a core is reshaped to it in a commit after the move.
 
 | Topic | Rule | Elsewhere today |
 |---|---|---|
+| A `now` earlier than the latest seen | taken as the latest (rule 2) | `device_core::report::Reporter` stores each `now` as given (`self.last = now` in `handle`, `changed`, `reply`, `delivered`, `pop`, `acknowledge_local` and its deadline pass), and its expiry and timeout pass takes it as given |
+| Counters | drained `u32`s with `take_counters()` (rule 10) | `device_core::report::ReporterCounters` holds `u64` totals since the reporter was built, of which `Reporter::counters()` returns a clone; there is no `take_counters`, and the COV counts inside are `cov::CovCounters`, also `u64` totals |
 | Time type | `bacnet_time::Instant` | `std::time::Instant` in `bacnet-endpoint-core`'s `segmented_request.rs`; `tokio::time::Instant` in `bacnet-transport`'s `bip6/vmac_table.rs` and `bacnet-network`'s `network_number.rs`; `std::time::Instant`, read from Tokio's clock, in `bacnet-client`'s `discovery.rs` |
 | How effects leave | `poll_action()`; a return value when one call yields at most one effect, as `Router::receive` returns its `Received` | a sink the core pushes into (`bip_core::port::Datagrams`); a `Vec` returned (`segmented_request`'s `expire`); an outbox (`Reporter::pop`) |
 | Deadline call | `on_deadline(now)`, then `poll_action()` | `Router::on_deadline(now, host)`; `bip_core::port::NodePort::on_deadline(now, out)`; `Reporter::on_deadline(db, ids, now)` beside `Reporter::on_cov_deadline` |
 | Errors | a small enum at the core's edge; the adapter maps it onto `bacnet_types::Error` | `bacnet-device-core` returns `bacnet_types::Error` |
 | Addresses | take `&[u8]`; keep and return `bacnet_npdu::Mac`, as `router::Frame` and the routing table do | `MacAddr` in the hosted stack; `BACnetAddress` in `bacnet-device-core` |
-| Invoke IDs | borrowed from the host through a trait, as `device_core::report::InvokeIds` does; the host's one pool hands them out in turn | a pool with leases in `bacnet-endpoint-core`'s `coordinator.rs` |
-| A confirmed request's timeout and retries (Clause 5.3.1) | one implementation; a new core adds no copy of its own | three: `bacnet-client`'s `client/request_wait.rs`, `bacnet-server`'s `server/notification_attempts.rs`, `bacnet-device-core`'s `report/confirmed.rs` |
+| Invoke IDs | one pool, planned for `bacnet-apdu-core` (step A1 of #2995), with a trait as its interface. Until it lands, a core borrows IDs from the host through a trait, as `device_core::report::InvokeIds` does, and keeps no pool of its own | a pool with leases in `bacnet-endpoint-core`'s `coordinator.rs`; the `InvokeIds` trait the host lends to `bacnet-device-core` |
+| A confirmed request's timeout and retries (Clause 5.3.1) | one state object, planned for `bacnet-apdu-core` (step A2 of #2995). Until it lands, a core that sends confirmed requests keeps its attempts in a small state object stepped by `on_deadline` (deadline, retries left, whether to resend), as `bacnet-device-core`'s `report/confirmed.rs` table does, so that step can replace it; it copies neither hosted loop | three: `bacnet-client`'s `client/request_wait.rs`, `bacnet-server`'s `server/notification_attempts.rs`, `bacnet-device-core`'s `report/confirmed.rs` |
 
 ## 3. Crate shape
 
 | Question | Rule |
 |---|---|
-| Features | No `std` feature unless the core needs a capability only std has. `#![no_std]` always, with `extern crate alloc` where the floor is `alloc`; the adapter adds what std offers. `bacnet-mstp-core`, `bacnet-bip-core` and `bacnet-router-core` have no `std` feature, so a hosted and a firmware build compile the same lines; `bacnet-time`'s `std` adds only `HostClock` |
+| Features | No `std` feature unless the core needs a capability only std has. `#![no_std]` always, with `extern crate alloc` where the floor is `alloc`; the adapter adds what std offers. `bacnet-mstp-core`, `bacnet-bip-core` and `bacnet-router-core` have no `std` feature, so a hosted and a firmware build compile the same lines; `bacnet-time`'s `std` adds only `HostClock`. `bacnet-device-core` is the exception: its default `std` feature turns on std in the crates it builds on (`bacnet-objects` among them) and all its optional capabilities, and firmware builds it with `alloc` in place of `std`. A new core follows the first three |
 | Allocation floor | Chosen per crate and stated in its crate docs (the MS/TP, B/IP and router cores need no allocator; `bacnet-device-core` needs one). An `alloc` core also says which calls allocate, since the instruction counts gate allocation calls on the request path. A core firmware wants without a heap keeps const-generic tables |
-| Collections | Without an allocator: sorted arrays and small linear tables (`router_core::table`, sorted by network number). With one: `BTreeMap` or `Vec` off the request path. On the request path keep what the hosted code uses, a hash map with `bacnet_types::map_hash::BuildMapHasher` (`hashbrown`'s in a `no_std` core), whose fixed state keeps runs and instruction counts repeatable |
+| Collections | Without an allocator: sorted arrays and small linear tables (`router_core::table`, sorted by network number). With one: `BTreeMap` or `Vec` off the request path. On the request path, code moved from a hosted crate keeps its structure and hasher. Two hosted maps hash with `bacnet_types::map_hash::BuildMapHasher`, the cheap fixed hasher for maps whose entries the program bounds: the client's transaction table (`bacnet-client`'s `tsm.rs`; only peers it sent requests to) and the server's admission table (`bacnet-server`'s `request_admission.rs`; one entry per running request, capped by its in-flight limit). Its fixed state also keeps runs and instruction counts repeatable. A `no_std` core that takes one over uses `hashbrown`'s map with the same hasher (`map_hash` needs no std). No core uses it yet, and `bacnet-objects` uses std's map, or without std `hashbrown`'s with its default hasher |
 | Maps a peer can grow | Never with `BuildMapHasher`, as its docs say. Bound the table and key it by something the peer can't choose freely, or use a `BTreeMap` |
 | Time | `bacnet-time` only (rules 1 to 3) |
 | Randomness | The host's (rule 12). Invoke IDs need none |
@@ -184,7 +200,10 @@ into a core is reshaped to it in a commit after the move.
 
 - A line per feature set in `scripts/ci/check-no-std.sh`'s `checks` (and
   the crate in `cas_only` if it needs compare-and-swap), and the same lines
-  in `scripts/ci/check-wasm.sh`'s.
+  in `scripts/ci/check-wasm.sh`'s. That script fails while `check-no-std.sh`
+  has a line it lacks, and while a published crate is neither in its
+  `checks` nor in its `not_yet` list, where a crate that can't build for
+  wasm32 yet is named with the reason.
 - `scripts/ci/check-default-features.sh` finds a published crate by
   itself; a feature-off build it should lint or document gets a line there.
 - Tests with `alloc` and without `std` in CI's Test job, beside those of
