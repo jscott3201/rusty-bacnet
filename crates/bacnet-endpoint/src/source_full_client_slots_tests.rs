@@ -14,7 +14,10 @@ async fn a_request_past_its_lanes_share_waits_for_that_lane() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     session.start().await.unwrap();
     let client = client_of(&session);
     let source = Arc::clone(session.source_audit.as_ref().unwrap());
@@ -85,7 +88,10 @@ async fn past_the_64_slots_a_request_waits_for_one() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 4_000;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(4));
     session.start().await.unwrap();
     let client = client_of(&session);
     let source = Arc::clone(session.source_audit.as_ref().unwrap());
@@ -145,7 +151,10 @@ async fn a_stop_ends_the_wait_for_a_slot() {
     let (other, mut others) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     session.start().await.unwrap();
     let client = client_of(&session);
     let source = Arc::clone(session.source_audit.as_ref().unwrap());
@@ -200,8 +209,14 @@ async fn the_turn_at_the_destination_travels_with_an_audited_request() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.min_request_interval_ms = 5_000;
-    session.client_config.apdu_timeout_ms = 60_000;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_secs(5));
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     session.start().await.unwrap();
     let client = client_of(&session);
     let first = start_read(
@@ -256,8 +271,14 @@ async fn a_request_the_node_does_not_audit_is_paced_too() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.min_request_interval_ms = 1_000;
-    session.client_config.apdu_timeout_ms = 60_000;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_secs(1));
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = start_read(

@@ -52,8 +52,9 @@ fn promoted_paths_and_thread_safety_resolve() {
 fn session_config() -> SessionConfig {
     SessionConfig {
         queue_capacity: 8,
-        apdu_timeout_ms: 200,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(200))
+            .with_apdu_retries(0),
         max_apdu_length: 480,
         ..SessionConfig::default()
     }

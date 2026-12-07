@@ -59,7 +59,10 @@ fn a_plan_naming_an_old_property_spelling_fails_to_load_with_the_new_one() {
         let error = store.load(&name).unwrap_err();
         assert_eq!(
             error,
-            format!("[mcp.plan] properties: unknown property: '{old}'; it is now '{new}'")
+            format!(
+                "invalid profile {name}: [mcp.plan] properties: unknown property: '{old}'; \
+                 it is now '{new}'"
+            )
         );
     }
 }
@@ -76,6 +79,6 @@ fn a_plan_naming_no_property_fails_to_load_without_a_hint() {
     std::fs::write(&path, text.replace("\"present-value\"", "\"x\"")).unwrap();
     assert_eq!(
         store.load("site").unwrap_err(),
-        "[mcp.plan] properties: unknown property: 'x'"
+        "invalid profile site: [mcp.plan] properties: unknown property: 'x'"
     );
 }

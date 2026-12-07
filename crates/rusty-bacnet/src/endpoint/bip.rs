@@ -217,7 +217,8 @@ impl PyBipEndpoint {
     ///         A full queue drops and counts what it has no room for
     ///         (`status()`'s `*_full_drops`); it never ends the session.
     ///     apdu_timeout_ms / apdu_retries: The client role's APDU timeout
-    ///         and retries (default 6000 ms and 3).
+    ///         and retries (default 6000 ms and 3). The timeout must be 1 to
+    ///         4294967295, else ValueError.
     ///     read_work_limit: Keyword-only. The server's
     ///         ReadPropertyMultiple budget of result rows (must be >0,
     ///         default 256), `BACnetServer`'s `rpm_max_result_elements`: a
@@ -392,6 +393,7 @@ impl PyBipEndpoint {
         }
         let min_request_interval_ms =
             crate::client::parse_min_request_interval_ms(min_request_interval_ms)?;
+        let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         let broadcast = parse_ipv4(broadcast_address, "broadcast_address")?;
         let source_audit = super::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,

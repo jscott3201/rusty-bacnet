@@ -100,7 +100,8 @@ pub async fn harness(
     });
     let client = BACnetClient::start(
         ClientConfig {
-            apdu_timeout_ms: 5000,
+            requests: crate::client::RequestSettings::new()
+                .with_apdu_timeout(std::time::Duration::from_secs(5)),
             ..Default::default()
         },
         capture(rx, outbound, gates.clone(), hold),

@@ -599,6 +599,30 @@ mod tests {
         }
     }
 
+    /// `--timeout` takes what the client takes (#2928): zero, and more
+    /// than a Device can state, are refused by the parser, which names the
+    /// flag.
+    #[test]
+    fn a_timeout_the_client_would_refuse_is_refused_by_the_flag() {
+        let parse = |timeout: &'static str| {
+            crate::parse_on_large_stack(move || {
+                <crate::args::Cli as clap::Parser>::try_parse_from([
+                    "bacnet",
+                    "--timeout",
+                    timeout,
+                    "discover",
+                ])
+            })
+        };
+        for refused in ["0", "4294967296"] {
+            let error = parse(refused).expect_err(refused).to_string();
+            assert!(error.contains("--timeout"), "{error}");
+            assert!(error.contains("1..=4294967295"), "{error}");
+        }
+        assert_eq!(parse("1").unwrap().timeout, 1);
+        assert_eq!(parse("4294967295").unwrap().timeout, u64::from(u32::MAX));
+    }
+
     /// `--share-port` reaches the B/IPv6 client builder too (#2385), with
     /// `--ipv6`: the same two errors on a held port, and the same Windows
     /// exception.

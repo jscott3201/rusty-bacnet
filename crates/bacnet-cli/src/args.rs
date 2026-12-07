@@ -73,8 +73,14 @@ pub(crate) struct Cli {
     #[arg(short, long, default_value = "255.255.255.255", global = true)]
     pub(crate) broadcast: Ipv4Addr,
 
-    /// APDU timeout in milliseconds.
-    #[arg(short, long, default_value_t = 6000, global = true)]
+    /// APDU timeout in milliseconds (1 to 4294967295).
+    #[arg(
+        short,
+        long,
+        default_value_t = 6000,
+        global = true,
+        value_parser = clap::value_parser!(u64).range(1..=MAX_TIMEOUT_MS)
+    )]
     pub(crate) timeout: u64,
 
     /// Least time in milliseconds from the latest request to a device
@@ -86,7 +92,7 @@ pub(crate) struct Cli {
         default_value_t = 0,
         global = true,
         value_parser = clap::value_parser!(u64)
-            .range(..=bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS)
+            .range(..=MAX_MIN_INTERVAL_MS)
     )]
     pub(crate) min_interval_ms: u64,
 
@@ -846,6 +852,27 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 65535)]
         snaplen: u32,
     },
+}
+
+/// The longest request pacing interval, in the milliseconds the flag and a
+/// profile take: `RequestSettings::MAX_MIN_REQUEST_INTERVAL`.
+pub(crate) const MAX_MIN_INTERVAL_MS: u64 =
+    bacnet_client::client::RequestSettings::MAX_MIN_REQUEST_INTERVAL.as_millis() as u64;
+
+/// The longest APDU timeout: a Device states it in 32 bits of milliseconds,
+/// and the client refuses more (and zero).
+pub(crate) const MAX_TIMEOUT_MS: u64 = u32::MAX as u64;
+
+/// A profile's `timeout_ms`, held to the range `--timeout` takes.
+#[cfg(feature = "tui")]
+pub(crate) fn check_timeout_ms(timeout_ms: u64) -> Result<(), String> {
+    if (1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
+        Ok(())
+    } else {
+        Err(format!(
+            "timeout_ms must be 1 to {MAX_TIMEOUT_MS}, got {timeout_ms}"
+        ))
+    }
 }
 
 /// The hardening settings of a BACnet/SC TLS configuration, as flags: the

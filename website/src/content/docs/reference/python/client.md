@@ -326,6 +326,10 @@ there the keyword only lets a stack bound to `0.0.0.0` or `::`
 start beside one bound to a specific address (a B/IPv6 foreign
 device), or the reverse. Another transport raises ValueError.
 
+`apdu_timeout_ms` (default 6000) is how long one attempt of a
+confirmed request waits for its answer: 1 to 4294967295, the range
+a Device can state, else ValueError.
+
 `min_request_interval_ms` (default 0, no pacing; at most
 3,600,000, else ValueError) paces the confirmed requests to each
 destination: each waits until that long after the latest one sent to

@@ -9,6 +9,7 @@ pub use bacnet_objects::device_identity::{
 use bacnet_services::who_is::IAmRequest;
 use bacnet_types::{enums::UnconfirmedServiceChoice, error::Error};
 use bytes::BytesMut;
+use std::time::Duration;
 
 /// I-Am's four Device declarations, preserving the raw receive ceiling.
 pub fn iam_request(identity: &DeviceIdentity) -> IAmRequest {
@@ -82,8 +83,17 @@ pub(crate) fn apply_segmentation(
         Segmentation::SEGMENTED_BOTH | Segmentation::SEGMENTED_RECEIVE
     );
     config.max_segments = receives.then_some(MORE_THAN_64_SEGMENTS);
-    config.apdu_segment_timeout_ms =
-        (mode != Segmentation::NO_SEGMENTATION).then(|| identity.apdu_segment_timeout_ms());
+    // The Device is the one holder of a node's segment timeout until the
+    // builders are reshaped (#2928), so the segment timeout the settings
+    // held is replaced: the Device's when it segments, none (the APDU
+    // timeout) when it does not. Every other setting is kept as it is.
+    config.requests = if mode == Segmentation::NO_SEGMENTATION {
+        config.requests.without_segment_timeout()
+    } else {
+        config
+            .requests
+            .with_segment_timeout(Duration::from_millis(identity.apdu_segment_timeout_ms()))
+    };
 }
 
 /// The client's max-segments setting that states "more than 64" in a

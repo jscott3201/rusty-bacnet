@@ -118,9 +118,10 @@ async fn paced(
     let sends = Sends::default();
     let devices = devices(&sends, unanswered, reply_after);
     let config = SessionConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: retries,
-        min_request_interval_ms: interval_ms,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(retries)
+            .with_min_request_interval(Duration::from_millis(interval_ms)),
         ..SessionConfig::default()
     };
     let mut session = EndpointSession::new(devices, SessionRole::ClientOnly, config).unwrap();
@@ -273,23 +274,83 @@ async fn an_open_endpoint_request_is_cut_off_as_sent_when_the_session_stops() {
     );
 }
 
+/// A node's identity leaves its pacing alone (#2928): the builder's
+/// interval, timeout and retries reach the client of a session given a
+/// Device, whose segment timeout alone is the identity's, and two requests
+/// to one destination are spaced.
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_with_an_identity_keeps_its_interval() {
+    use std::net::Ipv4Addr;
+    let sends = Sends::default();
+    let identity = crate::DeviceIdentity::new(2928, 42)
+        .unwrap()
+        .with_apdu_segment_timeout_ms(7_300);
+    let builder = || {
+        crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
+            .client_timers(100, 0)
+            .min_request_interval_ms(50)
+    };
+    // What the client holds before it is given a Device: the builder's
+    // settings whole, whatever fields they come to have.
+    let before = builder()
+        .build_session_over(devices(&sends, 0, Duration::ZERO))
+        .unwrap()
+        .client_config
+        .requests;
+    assert_eq!(before.min_request_interval(), Duration::from_millis(50));
+    assert_eq!(before.apdu_timeout(), Duration::from_millis(100));
+    assert_eq!(before.apdu_retries(), 0);
+    assert!(!before.segment_timeout_is_set());
+    let mut session = builder()
+        .device(identity)
+        .build_session_over(devices(&sends, 0, Duration::ZERO))
+        .unwrap();
+    assert_eq!(
+        session.client_config.requests,
+        before.with_segment_timeout(Duration::from_millis(7_300))
+    );
+    session.start().await.unwrap();
+    let client = Arc::new(session.client().unwrap());
+    let start = Instant::now();
+    read(&client, A).await;
+    read(&client, A).await;
+    assert_eq!(sent_to(&sends, A, start), ms(&[0, 50]));
+    session.stop().await.unwrap();
+
+    // An identity that does not segment takes the segment timeout back and
+    // nothing else.
+    let unsegmented = crate::DeviceIdentity::new(2928, 42)
+        .unwrap()
+        .with_segmentation(bacnet_types::enums::Segmentation::NO_SEGMENTATION);
+    let session = builder()
+        .device(unsegmented)
+        .build_session_over(devices(&sends, 0, Duration::ZERO))
+        .unwrap();
+    assert_eq!(session.client_config.requests, before);
+}
+
 /// More than an hour is refused when the session is made, as
 /// `BACnetClient`'s builders refuse it.
 #[test]
 fn an_endpoint_interval_past_an_hour_is_refused() {
     let new = |interval_ms| {
         let config = SessionConfig {
-            min_request_interval_ms: interval_ms,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_min_request_interval(Duration::from_millis(interval_ms)),
             ..SessionConfig::default()
         };
         let devices = devices(&Sends::default(), 0, Duration::ZERO);
         EndpointSession::new(devices, SessionRole::ClientOnly, config).map(drop)
     };
-    let hour = bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS;
+    let hour = 3_600_000;
+    assert_eq!(
+        Duration::from_millis(hour),
+        crate::RequestSettings::MAX_MIN_REQUEST_INTERVAL
+    );
     assert!(new(hour).is_ok());
     assert!(matches!(
         new(hour + 1),
         Err(Error::InvalidConfig(text)) if text.to_string()
-            == "endpoint session min-request-interval 3600001 ms is more than 3600000 ms"
+            == "minimum request interval 3600001 ms: must be at most 3600000 ms"
     ));
 }

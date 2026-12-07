@@ -364,8 +364,9 @@ async fn reason_4_completes_exact_caller_learns_bound_and_does_not_retry() {
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 40,
-                apdu_retries: 3,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(Duration::from_millis(40))
+                    .with_apdu_retries(3),
                 ..ClientConfig::default()
             },
             transport,
@@ -615,8 +616,9 @@ async fn cancelled_generation_quarantines_delayed_reason_4_before_next_send() {
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 100,
-                apdu_retries: 0,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(Duration::from_millis(100))
+                    .with_apdu_retries(0),
                 ..ClientConfig::default()
             },
             transport,

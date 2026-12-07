@@ -65,8 +65,9 @@ async fn harness(
     let mut rx = device.start().await.unwrap();
     let client = BACnetClient::start(
         ClientConfig {
-            apdu_timeout_ms: 100,
-            apdu_retries: 0,
+            requests: crate::client::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_millis(100))
+                .with_apdu_retries(0),
             proposed_window_size: 1,
             ..ClientConfig::default()
         },
@@ -204,8 +205,9 @@ async fn a_routers_refusal_leaves_the_age() {
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 40,
-                apdu_retries: 0,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(Duration::from_millis(40))
+                    .with_apdu_retries(0),
                 ..ClientConfig::default()
             },
             transport,

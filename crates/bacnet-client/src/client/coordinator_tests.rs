@@ -117,8 +117,9 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
     let client = Arc::new(
         BACnetClient::start(
             ClientConfig {
-                apdu_timeout_ms: 60_000,
-                apdu_retries: 0,
+                requests: crate::client::RequestSettings::new()
+                    .with_apdu_timeout(Duration::from_secs(60))
+                    .with_apdu_retries(0),
                 ..ClientConfig::default()
             },
             client_transport,

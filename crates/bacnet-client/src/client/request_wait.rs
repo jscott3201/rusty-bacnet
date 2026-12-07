@@ -40,17 +40,20 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     ) -> Result<TsmResponse, Error> {
         // From the client's configuration, which the TSM's was made from
         // and which nothing changes after start: no TSM lock (#2896).
-        let request_timeout = Duration::from_millis(self.config.apdu_timeout_ms);
-        let segment_timeout =
-            Duration::from_millis(self.config.segment_timeout_ms().saturating_mul(4));
-        let max_retries = self.config.apdu_retries;
+        // Read as they are kept: nothing is converted for a request.
+        let request_timeout = self.config.requests.apdu_timeout();
+        let max_retries = self.config.requests.apdu_retries();
         let mut retries_sent = 0u16;
         let mut progress = progress_rx.borrow_and_update();
 
         loop {
             let wait = match progress {
                 TransactionProgress::AwaitingResponse => request_timeout,
-                TransactionProgress::SegmentedResponse { .. } => segment_timeout,
+                // Four segment timeouts between an answer's segments,
+                // worked out only for an answer that is segmented.
+                TransactionProgress::SegmentedResponse { .. } => {
+                    self.config.requests.segment_timeout().saturating_mul(4)
+                }
             };
             let timer = tokio::time::sleep(wait);
             tokio::pin!(timer);
