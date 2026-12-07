@@ -14,9 +14,6 @@ use crate::tui::app::whois::{Field, ScopeChoice, WhoIsForm};
 /// The Who-Is form.
 pub(super) fn who_is(frame: &mut Frame, area: Rect, app: &App, form: &WhoIsForm, theme: &Theme) {
     let width = area.width.saturating_sub(4).min(84);
-    let box_area = centered(area, width, 11);
-    frame.render_widget(Clear, box_area);
-
     let target_hint = match (form.scope.needs_target(), form.scope) {
         (false, _) => "not used for this scope",
         (true, ScopeChoice::Network) => "network number, 1-65534",
@@ -66,6 +63,13 @@ pub(super) fn who_is(frame: &mut Frame, area: Rect, app: &App, form: &WhoIsForm,
             theme.warn(),
         ));
     }
+    // Eleven rows, or more for an error or warning that wraps past them
+    // (#2996).
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let rows = super::dialog_rows(&paragraph, width);
+    let height = u16::try_from(rows + 2).unwrap_or(u16::MAX).max(11);
+    let box_area = centered(area, width, height);
+    frame.render_widget(Clear, box_area);
     let block = Block::bordered()
         .title(Line::styled(" Who-Is ", theme.accent()))
         .title_bottom(Line::styled(
@@ -74,12 +78,7 @@ pub(super) fn who_is(frame: &mut Frame, area: Rect, app: &App, form: &WhoIsForm,
         ))
         .border_style(theme.accent())
         .padding(Padding::horizontal(1));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        box_area,
-    );
+    frame.render_widget(paragraph.block(block), box_area);
 }
 
 fn field<'a>(

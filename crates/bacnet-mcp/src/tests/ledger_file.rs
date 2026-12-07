@@ -125,8 +125,9 @@ async fn a_value_shows_as_its_bytes_whatever_the_file_says() {
     let listed = lab.agent.read("bacnet://ledger").await.unwrap();
     assert_eq!(listed["entries"][0]["written"], json!("42.5"), "{listed}");
 
-    // A string value holding an escape and a direction override, and a
-    // time that is neither, are cleaned and cut short.
+    // A string value holding an escape and a direction override shows
+    // them by their codes (#2993), and with a time that is neither is cut
+    // short; the time is cleaned.
     let string = format!("75CD001BE280AE{}", "51".repeat(200));
     spoil(dir.path(), |f| {
         f["entries"][0]["written"]["bytes"] = json!(string);
@@ -137,7 +138,8 @@ async fn a_value_shows_as_its_bytes_whatever_the_file_says() {
     let written = entry["written"].as_str().unwrap();
     let at = entry["at"].as_str().unwrap();
     assert!(
-        written.starts_with("(first 169 of 204 characters) \"") && written.chars().count() <= 256,
+        written.starts_with(r#"(first 169 of 216 characters) "\u{1b}\u{202e}QQQ"#)
+            && written.chars().count() <= 256,
         "{written}"
     );
     assert!(at.chars().count() <= 40, "{at}");

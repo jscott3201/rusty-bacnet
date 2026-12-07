@@ -171,7 +171,7 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
                     ai(1),
                     false,
                     60,
-                    ManagedCOVSubscriptionOptions::default()
+                    ManagedCovSubscriptionOptions::default()
                         .with_renewal_margin(Duration::from_secs(10)),
                 )
                 .await
@@ -191,14 +191,14 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     relay_notification(&router, Some((NETWORK, &STATION)), 3).await;
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::NotificationObserved {
+        ManagedCovSubscriptionEvent::NotificationObserved {
             time_remaining: 3,
             renew_after: Duration::ZERO,
         }
     );
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::ImpendingExpiry { time_remaining: 3 }
+        ManagedCovSubscriptionEvent::ImpendingExpiry { time_remaining: 3 }
     );
 
     let (renewal, request) = routed_subscribe(&mut rx).await;
@@ -206,7 +206,7 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     ack(&router, renewal).await;
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::Renewed {
+        ManagedCovSubscriptionEvent::Renewed {
             requested_lifetime: 60,
             renew_after: Duration::from_secs(50),
         }
@@ -237,8 +237,8 @@ async fn a_routed_subscription_renews_through_the_router_and_follows_its_station
     router.stop().await.unwrap();
 }
 
-fn renew_early() -> ManagedCOVSubscriptionOptions {
-    ManagedCOVSubscriptionOptions::default().with_renewal_margin(Duration::from_secs(10))
+fn renew_early() -> ManagedCovSubscriptionOptions {
+    ManagedCovSubscriptionOptions::default().with_renewal_margin(Duration::from_secs(10))
 }
 
 /// A subscription to a station named by its address takes the router its
@@ -311,7 +311,7 @@ async fn an_address_keeps_the_router_it_started_with_after_its_row_goes() {
     ack(&router, renewal).await;
     assert_eq!(
         events.recv().await.unwrap(),
-        ManagedCOVSubscriptionEvent::Renewed {
+        ManagedCovSubscriptionEvent::Renewed {
             requested_lifetime: 60,
             renew_after: Duration::from_secs(50),
         }

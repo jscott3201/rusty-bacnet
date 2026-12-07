@@ -11,7 +11,7 @@ const DEFAULT_COV_RENEWAL_EVENT_CAPACITY: usize = 16;
 /// Options for a managed finite COV subscription.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct ManagedCOVSubscriptionOptions {
+pub struct ManagedCovSubscriptionOptions {
     /// How long before the known remaining lifetime the helper should renew.
     ///
     /// The helper schedules renewal at `time_remaining - renewal_margin`, using
@@ -23,7 +23,7 @@ pub struct ManagedCOVSubscriptionOptions {
     /// Accepted range is `1..=MAX_COV_CHANNEL_CAPACITY`.
     pub event_channel_capacity: usize,
     /// A semaphore each renewal takes one permit of before it is sent and
-    /// holds until its answer, its failure or [`ManagedCOVSubscription::stop`]
+    /// holds until its answer, its failure or [`ManagedCovSubscription::stop`]
     /// (#1791). An application that limits its own requests to a device
     /// (one outstanding at a time, say) passes that limit here, so renewals
     /// keep to it too. `None` (the default) sends renewals ungated.
@@ -40,7 +40,7 @@ pub struct ManagedCOVSubscriptionOptions {
     pub renewal_gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
-impl Default for ManagedCOVSubscriptionOptions {
+impl Default for ManagedCovSubscriptionOptions {
     fn default() -> Self {
         Self {
             renewal_margin: DEFAULT_COV_RENEWAL_MARGIN,
@@ -50,7 +50,7 @@ impl Default for ManagedCOVSubscriptionOptions {
     }
 }
 
-impl ManagedCOVSubscriptionOptions {
+impl ManagedCovSubscriptionOptions {
     /// Set the renewal margin.
     pub fn with_renewal_margin(mut self, margin: Duration) -> Self {
         self.renewal_margin = margin;
@@ -98,7 +98,7 @@ impl ManagedCOVSubscriptionOptions {
 /// Events emitted by a managed finite COV subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum ManagedCOVSubscriptionEvent {
+pub enum ManagedCovSubscriptionEvent {
     /// A matching COV notification supplied a new lifetime observation.
     NotificationObserved {
         /// The `time_remaining` field from the inbound notification.
@@ -126,15 +126,15 @@ pub enum ManagedCOVSubscriptionEvent {
 }
 
 /// Handle for a managed finite COV subscription renewal task.
-pub struct ManagedCOVSubscription {
+pub struct ManagedCovSubscription {
     station: Station,
-    events_tx: broadcast::Sender<ManagedCOVSubscriptionEvent>,
-    last_event: Arc<StdMutex<Option<ManagedCOVSubscriptionEvent>>>,
+    events_tx: broadcast::Sender<ManagedCovSubscriptionEvent>,
+    last_event: Arc<StdMutex<Option<ManagedCovSubscriptionEvent>>>,
     stop_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
 }
 
-impl ManagedCOVSubscription {
+impl ManagedCovSubscription {
     /// The station the subscription went to, with the route fixed when it
     /// started: [`Station::Local`] or [`Station::Routed`]. Cancel to it
     /// after [`Self::stop`] (clone it first, since `stop` takes the
@@ -147,12 +147,12 @@ impl ManagedCOVSubscription {
     }
 
     /// Subscribe to lifetime observations and renewal outcomes.
-    pub fn events(&self) -> broadcast::Receiver<ManagedCOVSubscriptionEvent> {
+    pub fn events(&self) -> broadcast::Receiver<ManagedCovSubscriptionEvent> {
         self.events_tx.subscribe()
     }
 
     /// Return the latest observed renewal event, if any.
-    pub fn last_event(&self) -> Option<ManagedCOVSubscriptionEvent> {
+    pub fn last_event(&self) -> Option<ManagedCovSubscriptionEvent> {
         self.last_event.locked().clone()
     }
 
@@ -175,7 +175,7 @@ impl ManagedCOVSubscription {
     }
 }
 
-impl Drop for ManagedCOVSubscription {
+impl Drop for ManagedCovSubscription {
     fn drop(&mut self) {
         if let Some(stop_tx) = self.stop_tx.take() {
             let _ = stop_tx.send(());
@@ -277,8 +277,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// sent.
     ///
     /// The helper only renews. To end the subscription, keep a clone of
-    /// [`ManagedCOVSubscription::station`], call
-    /// [`ManagedCOVSubscription::stop`], then cancel with
+    /// [`ManagedCovSubscription::station`], call
+    /// [`ManagedCovSubscription::stop`], then cancel with
     /// [`Self::unsubscribe_cov`] to that station.
     ///
     /// This method takes `Arc<Self>` so the renewal task can keep the client alive.
@@ -290,8 +290,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         monitored_object_identifier: bacnet_types::primitives::ObjectIdentifier,
         confirmed: bool,
         lifetime: u32,
-        options: ManagedCOVSubscriptionOptions,
-    ) -> Result<ManagedCOVSubscription, Error> {
+        options: ManagedCovSubscriptionOptions,
+    ) -> Result<ManagedCovSubscription, Error> {
         if lifetime == 0 {
             return Err(Error::invalid_argument(
                 "managed COV subscriptions require a finite non-zero lifetime",
@@ -310,15 +310,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// station `to`: [`Self::manage_cov_subscription`] for one property.
     ///
     /// Every renewal repeats `subscription` as given, its lifetime included.
-    /// The helper only renews; after [`ManagedCOVSubscription::stop`], cancel
+    /// The helper only renews; after [`ManagedCovSubscription::stop`], cancel
     /// with [`Self::unsubscribe_cov_property`] to
-    /// [`ManagedCOVSubscription::station`].
+    /// [`ManagedCovSubscription::station`].
     pub async fn manage_cov_property_subscription(
         self: Arc<Self>,
         to: &(impl ToStation + ?Sized),
         subscription: CovPropertySubscription,
-        options: ManagedCOVSubscriptionOptions,
-    ) -> Result<ManagedCOVSubscription, Error> {
+        options: ManagedCovSubscriptionOptions,
+    ) -> Result<ManagedCovSubscription, Error> {
         self.manage(
             to.station(),
             ManagedRequest::Property(subscription),
@@ -331,8 +331,8 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         self: Arc<Self>,
         target: Station,
         request: ManagedRequest,
-        options: ManagedCOVSubscriptionOptions,
-    ) -> Result<ManagedCOVSubscription, Error> {
+        options: ManagedCovSubscriptionOptions,
+    ) -> Result<ManagedCovSubscription, Error> {
         let lifetime = request.lifetime();
         options.validate(lifetime)?;
         let (subscriber_process_identifier, monitored_object_identifier) = request.identity();
@@ -378,7 +378,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                                     publish_managed_cov_event(
                                         &events_tx_for_task,
                                         &last_event_for_task,
-                                        ManagedCOVSubscriptionEvent::Renewed {
+                                        ManagedCovSubscriptionEvent::Renewed {
                                             requested_lifetime: lifetime,
                                             renew_after,
                                         },
@@ -389,7 +389,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                                     publish_managed_cov_event(
                                         &events_tx_for_task,
                                         &last_event_for_task,
-                                        ManagedCOVSubscriptionEvent::RenewalFailed {
+                                        ManagedCovSubscriptionEvent::RenewalFailed {
                                             error: error.to_string(),
                                         },
                                     );
@@ -420,7 +420,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         publish_managed_cov_event(
                             &events_tx_for_task,
                             &last_event_for_task,
-                            ManagedCOVSubscriptionEvent::NotificationObserved {
+                            ManagedCovSubscriptionEvent::NotificationObserved {
                                 time_remaining,
                                 renew_after,
                             },
@@ -431,7 +431,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                             publish_managed_cov_event(
                                 &events_tx_for_task,
                                 &last_event_for_task,
-                                ManagedCOVSubscriptionEvent::ImpendingExpiry {
+                                ManagedCovSubscriptionEvent::ImpendingExpiry {
                                     time_remaining,
                                 },
                             );
@@ -444,7 +444,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             }
         });
 
-        Ok(ManagedCOVSubscription {
+        Ok(ManagedCovSubscription {
             station,
             events_tx,
             last_event,
@@ -455,9 +455,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
 }
 
 fn publish_managed_cov_event(
-    events_tx: &broadcast::Sender<ManagedCOVSubscriptionEvent>,
-    last_event: &StdMutex<Option<ManagedCOVSubscriptionEvent>>,
-    event: ManagedCOVSubscriptionEvent,
+    events_tx: &broadcast::Sender<ManagedCovSubscriptionEvent>,
+    last_event: &StdMutex<Option<ManagedCovSubscriptionEvent>>,
+    event: ManagedCovSubscriptionEvent,
 ) {
     *last_event.locked() = Some(event.clone());
     let _ = events_tx.send(event);

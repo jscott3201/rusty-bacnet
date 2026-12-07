@@ -312,9 +312,10 @@ async fn a_silent_device_is_never_asked_for_the_reference() {
 }
 
 /// A logged string that holds an override, an escape sequence and a
-/// newline prints cleaned in the table and exactly in JSON (#2144).
+/// newline prints with each by its code, in the table and JSON alike
+/// (#2144, #2993).
 #[tokio::test]
-async fn a_logged_string_prints_cleaned_in_the_table() {
+async fn a_logged_string_prints_escaped() {
     let text = "Door\u{202E} open\u{1b}[2J\nnow";
     let (target, task) = device(move |request| {
         let mut value = BytesMut::new();
@@ -345,18 +346,21 @@ async fn a_logged_string_prints_cleaned_in_the_table() {
     let range = ["--sequence", "1", "--count", "1"];
     let output = read_range(&target, "table", &range).await;
     let table = String::from_utf8(output.stdout).unwrap();
-    assert!(table.contains("\"Door open [2J now\""), "{table:?}");
+    assert!(table.contains(SHOWN), "{table:?}");
     let output = read_range(&target, "json", &range).await;
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["records"][0]["datum"], format!("\"{text}\""), "{json}");
+    assert_eq!(json["records"][0]["datum"], SHOWN, "{json}");
     task.abort();
 }
 
+/// `"Door\u{202E} open\u{1b}[2J\nnow"` as a value prints (#2993).
+const SHOWN: &str = r#""Door\u{202e} open\u{1b}[2J\u{a}now""#;
+
 /// A list that isn't a log prints one item a line; a string item holding
-/// an override, an escape sequence and a newline prints cleaned, and
-/// exactly in JSON (#2144).
+/// an override, an escape sequence and a newline prints with each by its
+/// code, in the table and JSON alike (#2144, #2993).
 #[tokio::test]
-async fn a_list_item_string_prints_cleaned() {
+async fn a_list_item_string_prints_escaped() {
     let text = "Door\u{202E} open\u{1b}[2J\nnow";
     let (target, task) = device(move |request| {
         let mut item_data = BytesMut::new();
@@ -390,9 +394,9 @@ async fn a_list_item_string_prints_cleaned() {
     };
     let output = read("table").await;
     let table = String::from_utf8(output.stdout).unwrap();
-    assert!(table.contains("  [1] \"Door open [2J now\""), "{table:?}");
+    assert!(table.contains(&format!("  [1] {SHOWN}")), "{table:?}");
     let output = read("json").await;
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["items"][0], format!("\"{text}\""), "{json}");
+    assert_eq!(json["items"][0], SHOWN, "{json}");
     task.abort();
 }
