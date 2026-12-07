@@ -13,7 +13,7 @@ pub(super) async fn reject_invalid_control<W: WebSocketPort>(
         return Ok(false);
     };
     if let Some(nak) = nak
-        && let Err(e) = budget.send(ws, &nak).await?
+        && let Err(e) = budget.send(ws, nak).await?
     {
         warn!("BACnet/SC control NAK send error: {e}");
     }

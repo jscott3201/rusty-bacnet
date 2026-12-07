@@ -79,7 +79,7 @@ pub(super) async fn perform_handshake<W: WebSocketPort>(
         notify_state(state_tx, c.state);
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &msg);
-        if let Err(e) = ws.send(&buf).await {
+        if let Err(e) = ws.send(buf.freeze()).await {
             c.abort_connect();
             notify_state(state_tx, c.state);
             return Err(e);

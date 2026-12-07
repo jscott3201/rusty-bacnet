@@ -20,20 +20,12 @@ pub(super) fn npdu_message(destination: Vmac, payload_len: usize, options_len: u
         dest_options: if options_len == 0 {
             vec![]
         } else {
-            vec![ScOption {
-                option_type: 31,
-                must_understand: false,
-                data: vec![0xa5; options_len / 2 - 3],
-            }]
+            vec![ScOption::new(31, false, vec![0xa5; options_len / 2 - 3]).unwrap()]
         },
         data_options: if options_len == 0 {
             vec![]
         } else {
-            vec![ScOption {
-                option_type: 31,
-                must_understand: false,
-                data: vec![0x5a; options_len - options_len / 2 - 3],
-            }]
+            vec![ScOption::new(31, false, vec![0x5a; options_len - options_len / 2 - 3]).unwrap()]
         },
         payload: payload.into(),
     }

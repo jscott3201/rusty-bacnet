@@ -37,7 +37,7 @@ async fn hub_accept(ws_hub: &LoopbackWebSocket) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn start_transport(
@@ -76,7 +76,7 @@ async fn send_npdu(
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &msg);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 /// Barrier: the transport processes wire frames FIFO, so the Heartbeat-ACK
@@ -93,7 +93,7 @@ async fn barrier(ws_hub: &LoopbackWebSocket, id: u16) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &hb);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let bytes = ws_hub.recv().await.unwrap();
@@ -228,7 +228,7 @@ async fn slow_consumer_keeps_control_progress_while_queue_full() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &disc);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
     let ack_bytes = tokio::time::timeout(Duration::from_secs(5), ws_hub.recv())
         .await
         .expect("disconnect ack timed out")
@@ -301,7 +301,7 @@ async fn unicast_and_control_share_quota_without_charging_control() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &solicitation);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
     send_npdu(
         &ws_hub,
         origin,

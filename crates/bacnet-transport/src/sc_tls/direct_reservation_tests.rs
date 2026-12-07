@@ -6,7 +6,9 @@ use tokio::sync::oneshot;
 struct Read(Option<Vec<u8>>);
 impl DirectWsRead for Read {
     async fn next_frame(&mut self) -> Option<Result<DirectFrame, String>> {
-        self.0.take().map(|data| Ok(DirectFrame::Binary(data)))
+        self.0
+            .take()
+            .map(|data| Ok(DirectFrame::Binary(Bytes::from(data))))
     }
 }
 struct Write {
@@ -20,7 +22,9 @@ impl DirectWs for Write {
     }
     async fn send_data(&mut self, bytes: &[u8]) -> Result<(), ()> {
         assert_eq!(
-            decode_sc_message(bytes).unwrap().function,
+            decode_sc_message(&Bytes::copy_from_slice(bytes))
+                .unwrap()
+                .function,
             ScFunction::ConnectAccept
         );
         self.entered.take().unwrap().send(()).unwrap();
@@ -48,7 +52,7 @@ async fn failed_cancelled_timed_out_accept_preserves_real_tls_incumbent() {
         &mut buf,
         &conn.build_direct_encapsulated_npdu(NPDU, &[]).unwrap(),
     );
-    old.send(&buf).await.unwrap();
+    old.send(buf.freeze()).await.unwrap();
     let holder = rx.recv().await.unwrap().provenance.principal().unwrap();
     let config = DirectAcceptConfig::new(
         loopback_addr(),

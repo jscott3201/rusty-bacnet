@@ -39,7 +39,7 @@ fn minimal_proprietary() -> Vec<u8> {
     vec![0x12, 0x34, 0x56]
 }
 
-async fn recv(hub: &LoopbackWebSocket) -> Vec<u8> {
+async fn recv(hub: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(1), hub.recv())
         .await
         .unwrap()
@@ -49,8 +49,13 @@ async fn recv(hub: &LoopbackWebSocket) -> Vec<u8> {
 async fn barrier(hub: &LoopbackWebSocket) {
     // An invalid known control is an ordered, non-activity barrier, not a valid
     // sentinel that could conceal unintended activity from proprietary traffic.
-    hub.send(&[0x0A, 0, 0x44, 0x55, 0x42]).await.unwrap();
-    assert_eq!(recv(hub).await, [0, 0, 0x44, 0x55, 0x0A, 1, 0, 0, 7, 0, 7]);
+    hub.send(Bytes::copy_from_slice(&[0x0A, 0, 0x44, 0x55, 0x42]))
+        .await
+        .unwrap();
+    assert_eq!(
+        recv(hub).await[..],
+        [0, 0, 0x44, 0x55, 0x0A, 1, 0, 0, 7, 0, 7]
+    );
 }
 
 #[tokio::test]
@@ -58,9 +63,11 @@ async fn proprietary_valid_shapes_are_consumed_silently_without_npdu() {
     let (transport, mut rx, hub) = super::data_attribute_tests::start_transport().await;
     for payload in [minimal_proprietary(), valid_proprietary()] {
         for source in [None, Some([0x22; 6])] {
-            hub.send(&wire(12, 0x2233, source, None, 0, &payload))
-                .await
-                .unwrap();
+            hub.send(Bytes::copy_from_slice(&wire(
+                12, 0x2233, source, None, 0, &payload,
+            )))
+            .await
+            .unwrap();
             barrier(&hub).await;
             assert!(rx.try_recv().is_err());
         }
@@ -68,9 +75,11 @@ async fn proprietary_valid_shapes_are_consumed_silently_without_npdu() {
     // Non-MU destination options on valid shapes stay silent here.
     let mut optioned = vec![0x1F];
     optioned.extend_from_slice(&valid_proprietary());
-    hub.send(&wire(12, 0x2235, None, None, 2, &optioned))
-        .await
-        .unwrap();
+    hub.send(Bytes::copy_from_slice(&wire(
+        12, 0x2235, None, None, 2, &optioned,
+    )))
+    .await
+    .unwrap();
     barrier(&hub).await;
     assert!(rx.try_recv().is_err());
     transport.stop().await.unwrap();
@@ -88,7 +97,7 @@ async fn proprietary_negative_matrix_nak_vs_silence() {
     for (body, code, _marker) in faults {
         for source in [None, Some([0x22; 6])] {
             let bytes = wire(12, 0x2233, source, None, 0, &body);
-            hub.send(&bytes).await.unwrap();
+            hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
             assert_eq!(
                 recv(&hub).await,
                 nak(12, 0x2233, source, code, 0),
@@ -102,9 +111,11 @@ async fn proprietary_negative_matrix_nak_vs_silence() {
     let mut body = vec![0x01];
     body.extend_from_slice(&valid_proprietary());
     for source in [None, Some([0x22; 6])] {
-        hub.send(&wire(12, 0x2233, source, None, 1, &body))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&wire(
+            12, 0x2233, source, None, 1, &body,
+        )))
+        .await
+        .unwrap();
         assert_eq!(
             recv(&hub).await,
             nak(12, 0x2233, source, 80, 0),
@@ -117,9 +128,11 @@ async fn proprietary_negative_matrix_nak_vs_silence() {
     let mut mu_body = vec![0x42];
     mu_body.extend_from_slice(&valid_proprietary());
     for source in [None, Some([0x22; 6])] {
-        hub.send(&wire(12, 0x2234, source, None, 2, &mu_body))
-            .await
-            .unwrap();
+        hub.send(Bytes::copy_from_slice(&wire(
+            12, 0x2234, source, None, 2, &mu_body,
+        )))
+        .await
+        .unwrap();
         assert_eq!(
             recv(&hub).await,
             nak(12, 0x2234, source, 146, 0x42),
@@ -147,9 +160,11 @@ async fn proprietary_negative_matrix_nak_vs_silence() {
             (Some(BROADCAST_VMAC), None),
             (Some([0; 6]), Some([0x44; 6])),
         ] {
-            hub.send(&wire(12, 0x2235, source, dest, 0, &body))
-                .await
-                .unwrap();
+            hub.send(Bytes::copy_from_slice(&wire(
+                12, 0x2235, source, dest, 0, &body,
+            )))
+            .await
+            .unwrap();
             barrier(&hub).await;
             assert!(rx.try_recv().is_err());
         }
@@ -162,10 +177,10 @@ async fn proprietary_silence_and_known_codes_never_consult_expired_budget() {
     use super::rejection::{RejectionBudget, RejectionExpired, reject};
     struct NoIo;
     impl WebSocketPort for NoIo {
-        async fn send(&self, _: &[u8]) -> Result<(), Error> {
+        async fn send(&self, _: Bytes) -> Result<(), Error> {
             panic!("unexpected send")
         }
-        async fn recv(&self) -> Result<Vec<u8>, Error> {
+        async fn recv(&self) -> Result<Bytes, Error> {
             panic!("unexpected receive")
         }
     }
@@ -175,7 +190,7 @@ async fn proprietary_silence_and_known_codes_never_consult_expired_budget() {
     for body in nak_cases {
         for source in [None, Some([0x22; 6])] {
             let bytes = wire(12, 0, source, None, 0, &body);
-            let msg = decode_sc_message(&bytes).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
             assert_eq!(
                 reject(&msg, &bytes, &NoIo, expired).await,
                 Err(RejectionExpired),
@@ -187,7 +202,7 @@ async fn proprietary_silence_and_known_codes_never_consult_expired_budget() {
     let mut data_body = vec![0x01];
     data_body.extend_from_slice(&valid_proprietary());
     let bytes = wire(12, 0, None, None, 1, &data_body);
-    let msg = decode_sc_message(&bytes).unwrap();
+    let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
     assert_eq!(
         reject(&msg, &bytes, &NoIo, expired).await,
         Err(RejectionExpired)
@@ -195,7 +210,7 @@ async fn proprietary_silence_and_known_codes_never_consult_expired_budget() {
     let mut mu_body = vec![0x42];
     mu_body.extend_from_slice(&valid_proprietary());
     let bytes = wire(12, 0, None, None, 2, &mu_body);
-    let msg = decode_sc_message(&bytes).unwrap();
+    let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
     assert_eq!(
         reject(&msg, &bytes, &NoIo, expired).await,
         Err(RejectionExpired)
@@ -209,7 +224,7 @@ async fn proprietary_silence_and_known_codes_never_consult_expired_budget() {
             (Some(BROADCAST_VMAC), None),
         ] {
             let bytes = wire(12, 0, source, dest, 0, &body);
-            let msg = decode_sc_message(&bytes).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
             assert_eq!(
                 reject(&msg, &bytes, &NoIo, expired).await,
                 Ok(true),
@@ -218,7 +233,7 @@ async fn proprietary_silence_and_known_codes_never_consult_expired_budget() {
         }
         for source in [None, Some([0x22; 6])] {
             let bytes = wire(12, 0, source, None, 0, &body);
-            let msg = decode_sc_message(&bytes).unwrap();
+            let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
             assert_eq!(
                 reject(&msg, &bytes, &NoIo, expired).await,
                 Ok(false),
@@ -251,7 +266,7 @@ fn proprietary_direct_connection_is_pure_in_all_states_and_codec_is_permissive()
                 &valid_proprietary()[..],
             ] {
                 let bytes = wire(12, u16::MAX, Some([0x22; 6]), dest, 0, body);
-                let msg = decode_sc_message(&bytes).unwrap();
+                let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
                 let mut encoded = BytesMut::new();
                 encode_sc_message(&mut encoded, &msg);
                 assert_eq!(encoded.as_ref(), bytes);
@@ -288,8 +303,8 @@ async fn proprietary_malformed_generic_wire_is_still_silent() {
         vec![0x0C, 2, 0, 1, 0],
         vec![0x0C, 1, 0, 1, 0x7E, 0, 1],
     ] {
-        assert!(decode_sc_message(&bytes).is_err());
-        hub.send(&bytes).await.unwrap();
+        assert!(decode_sc_message(&Bytes::copy_from_slice(&bytes)).is_err());
+        hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         barrier(&hub).await;
         assert!(rx.try_recv().is_err());
     }
@@ -305,9 +320,9 @@ async fn proprietary_result_for_keeps_existing_parse_and_fatal_policy() {
     ] {
         let (transport, mut rx, hub) = super::data_attribute_tests::start_transport().await;
         let bytes = wire(0, 0x2233, None, None, 0, &body);
-        let msg = decode_sc_message(&bytes).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&bytes)).unwrap();
         assert_eq!(msg.function, ScFunction::Result);
-        hub.send(&bytes).await.unwrap();
+        hub.send(Bytes::copy_from_slice(&bytes)).await.unwrap();
         let mut states = transport.connection_state_changes();
         let finished = if fatal {
             timeout(Duration::from_secs(1), async {
@@ -346,17 +361,24 @@ async fn proprietary_valid_traffic_keeps_heartbeat_and_npdu_interop() {
     assert_eq!(probe[0], 0x0A);
     // Valid proprietary frames are consumed without replies.
     for _ in 0..4 {
-        hub.send(&wire(12, 0, None, None, 0, &valid_proprietary()))
-            .await
-            .unwrap();
-        hub.send(&wire(
+        hub.send(Bytes::copy_from_slice(&wire(
+            12,
+            0,
+            None,
+            None,
+            0,
+            &valid_proprietary(),
+        )))
+        .await
+        .unwrap();
+        hub.send(Bytes::copy_from_slice(&wire(
             12,
             1,
             Some([0x22; 6]),
             None,
             0,
             &minimal_proprietary(),
-        ))
+        )))
         .await
         .unwrap();
     }
@@ -370,10 +392,19 @@ async fn proprietary_valid_traffic_keeps_heartbeat_and_npdu_interop() {
     assert_ne!(&next[2..4], &probe[2..4]);
     assert!(rx.try_recv().is_err());
     // Positive controls only AFTER the proprietary window.
-    hub.send(&[0x0B, 0, next[2], next[3]]).await.unwrap();
-    hub.send(&wire(1, 0, Some([0x22; 6]), None, 0, &[1, 0, 0x30]))
+    hub.send(Bytes::copy_from_slice(&[0x0B, 0, next[2], next[3]]))
         .await
         .unwrap();
+    hub.send(Bytes::copy_from_slice(&wire(
+        1,
+        0,
+        Some([0x22; 6]),
+        None,
+        0,
+        &[1, 0, 0x30],
+    )))
+    .await
+    .unwrap();
     let npdu = timeout(Duration::from_secs(1), rx.recv())
         .await
         .unwrap()

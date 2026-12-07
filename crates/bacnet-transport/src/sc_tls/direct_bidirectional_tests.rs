@@ -32,7 +32,7 @@ async fn accepted_ordinary_send_selects_established_socket_without_discovery() {
         &mut bytes,
         &conn.build_direct_encapsulated_npdu(NPDU, &[]).unwrap(),
     );
-    peer.send(&bytes).await.unwrap();
+    peer.send(bytes.freeze()).await.unwrap();
     assert_eq!(rx.recv().await.unwrap().npdu.as_ref(), NPDU);
     transport.send_unicast(NPDU, &DIAL_VMAC).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -58,11 +58,7 @@ async fn accepted_ordinary_send_selects_established_socket_without_discovery() {
     let ordinary = decode_sc_message(&peer.recv().await.unwrap()).unwrap();
     assert_eq!(
         ordinary.data_options,
-        vec![crate::sc_frame::ScOption {
-            option_type: 3,
-            must_understand: false,
-            data: attribute.data
-        }]
+        vec![crate::sc_frame::ScOption::new(3, false, attribute.data).unwrap()]
     );
     assert!(ordinary.originating_vmac.is_none() && ordinary.destination_vmac.is_none());
     transport.send_broadcast(NPDU).await.unwrap();
@@ -100,7 +96,7 @@ async fn outbound_real_tls_npdu_reaches_transport_with_original_response() {
         };
         let mut bytes = BytesMut::new();
         encode_sc_message(&mut bytes, &ack);
-        hub.send(&bytes).await.unwrap();
+        hub.send(bytes.freeze()).await.unwrap();
     };
     let (sent, ()) = tokio::join!(transport.send_unicast(NPDU, &LISTENER_VMAC), discovery);
     sent.unwrap();
@@ -158,7 +154,7 @@ async fn accepted_direct_shared_fifo_saturation_never_uses_hub_and_cancelled_wor
         &mut bytes,
         &conn.build_direct_encapsulated_npdu(NPDU, &[]).unwrap(),
     );
-    peer.send(&bytes).await.unwrap();
+    peer.send(bytes.freeze()).await.unwrap();
     let response = rx.recv().await.unwrap().direct_response.unwrap();
     // Current-thread runtime: queue all work before permitting a worker poll.
     let mut pending: Vec<_> = (0..64)
@@ -235,7 +231,7 @@ async fn outbound_direct_frame_adapter_yields_every_ready_websocket_control() {
         );
     }
     assert!(
-        matches!(crate::sc_tls::direct_frame(&mut stream).await.unwrap(), crate::sc::direct_socket::DirectFrame::Binary(b) if b == [1])
+        matches!(crate::sc_tls::direct_frame(&mut stream).await.unwrap(), crate::sc::direct_socket::DirectFrame::Binary(b) if b[..] == [1])
     );
 }
 
@@ -274,7 +270,7 @@ async fn discover_send(
                 payload: Bytes::copy_from_slice(uri.as_bytes()),
             },
         );
-        hub.send(&bytes).await.unwrap();
+        hub.send(bytes.freeze()).await.unwrap();
     };
     let (sent, ()) = tokio::join!(transport.send_unicast(NPDU, &LISTENER_VMAC), discovery);
     sent.unwrap();

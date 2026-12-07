@@ -192,7 +192,7 @@ async fn a_refused_node_reports_the_nak_not_the_close() {
                 };
                 let mut sent = BytesMut::new();
                 encode_sc_message(&mut sent, &request);
-                ws.send(&sent).await.unwrap();
+                ws.send(sent.freeze()).await.unwrap();
                 let ack = tokio::time::timeout(WAIT, ws.recv())
                     .await
                     .unwrap()
@@ -233,7 +233,7 @@ async fn a_malformed_connect_request_reads_the_nak_then_a_close_without_status()
     let Message::Binary(connect) = request([0; 6], NODE_UUID) else {
         unreachable!("a Connect-Request is binary")
     };
-    ws.send(&connect).await.unwrap();
+    ws.send(connect.clone()).await.unwrap();
     let nak = tokio::time::timeout(WAIT, ws.recv())
         .await
         .unwrap()

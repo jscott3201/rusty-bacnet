@@ -27,11 +27,11 @@ struct ObservedTls {
 }
 
 impl WebSocketPort for ObservedTls {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         self.progress.sends.fetch_add(1, Ordering::SeqCst);
-        self.inner.send(data).await
+        self.inner.send(data.clone()).await
     }
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         // Re-entering recv proves the preceding TLS message was read and the
         // handshake chose to wait again. The initial receive is counted too.
         self.progress.receives.fetch_add(1, Ordering::SeqCst);

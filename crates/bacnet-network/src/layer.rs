@@ -981,7 +981,7 @@ mod tests {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
     }
 
     async fn assert_sc_socket_closed_after_drop(ws_hub: &LoopbackWebSocket, context: &str) {
@@ -1010,7 +1010,7 @@ mod tests {
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &heartbeat);
         assert!(
-            ws_hub.send(&buf).await.is_err(),
+            ws_hub.send(buf.freeze()).await.is_err(),
             "{context} must reject post-drop Heartbeat-Request on the closed socket"
         );
     }
@@ -1079,11 +1079,11 @@ mod tests {
         assert_eq!(msg.function, ScFunction::EncapsulatedNpdu);
         assert_eq!(msg.destination_vmac, Some(dest_vmac));
         assert_eq!(msg.data_options.len(), 2);
-        assert_eq!(msg.data_options[0].option_type, 1);
-        assert!(msg.data_options[0].must_understand);
-        assert_eq!(msg.data_options[1].option_type, 31);
-        assert!(!msg.data_options[1].must_understand);
-        assert_eq!(msg.data_options[1].data, vec![0x12, 0x34, 0x56]);
+        assert_eq!(msg.data_options[0].option_type(), 1);
+        assert!(msg.data_options[0].must_understand());
+        assert_eq!(msg.data_options[1].option_type(), 31);
+        assert!(!msg.data_options[1].must_understand());
+        assert_eq!(msg.data_options[1].data(), vec![0x12, 0x34, 0x56]);
 
         let npdu = decode_npdu(msg.payload).unwrap();
         assert_eq!(npdu.payload, apdu);

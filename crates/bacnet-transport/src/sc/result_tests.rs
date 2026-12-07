@@ -76,7 +76,7 @@ fn connect_result_nak(message_id: u16, error_code: u16) -> ScMessage {
 async fn send_message(ws: &LoopbackWebSocket, msg: &ScMessage) {
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, msg);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
 }
 
 async fn wait_until_disconnected(conn: &Arc<Mutex<ScConnection>>) {
@@ -634,7 +634,10 @@ async fn malformed_wire_bvlc_result_closes_receive_loop() {
     let ws_hub = hub_task.await.unwrap();
     let conn = transport.connection().unwrap().clone();
 
-    ws_hub.send(&[ScFunction::Result.to_raw()]).await.unwrap();
+    ws_hub
+        .send(Bytes::copy_from_slice(&[ScFunction::Result.to_raw()]))
+        .await
+        .unwrap();
     wait_until_disconnected(&conn).await;
 
     assert!(

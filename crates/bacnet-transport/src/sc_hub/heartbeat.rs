@@ -178,7 +178,7 @@ pub(super) async fn send_request(
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &hb);
-    let frame = Message::Binary(buf.to_vec().into());
+    let frame = Message::Binary(buf.freeze());
     // Encode first; publish atomically before any externally observable send.
     let Some(attempt) = reserve(clients, candidate, message_id, io).await else {
         return;

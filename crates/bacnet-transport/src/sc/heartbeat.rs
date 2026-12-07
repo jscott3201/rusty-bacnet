@@ -31,7 +31,7 @@ pub(super) async fn send_request<W: WebSocketPort>(
     let request = conn.lock().await.build_heartbeat();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.map(|()| request.message_id)
+    ws.send(buf.freeze()).await.map(|()| request.message_id)
 }
 
 pub(super) fn is_bvlc_result_wire(data: &[u8]) -> bool {

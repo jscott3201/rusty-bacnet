@@ -74,7 +74,7 @@ async fn relayed_origin() -> TransportProvenance {
         };
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &accept);
-        ws_hub.send(&buf).await.unwrap();
+        ws_hub.send(buf.freeze()).await.unwrap();
         ws_hub
     });
     let mut rx = transport.start().await.unwrap();
@@ -90,7 +90,7 @@ async fn relayed_origin() -> TransportProvenance {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &relayed);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
     let received = timeout(WAIT, rx.recv()).await.unwrap().unwrap();
     transport.stop().await.unwrap();
     assert!(received.provenance.is_relayed_origin());

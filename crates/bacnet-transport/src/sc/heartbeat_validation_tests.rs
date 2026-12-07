@@ -6,13 +6,15 @@ use tokio::time::timeout;
 #[tokio::test]
 async fn heartbeat_request_payload_gets_nak_before_ack() {
     let (transport, _rx, ws) = start_transport().await;
-    ws.send(&[0x0A, 0x00, 0x22, 0x33, 0x42]).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&[0x0A, 0x00, 0x22, 0x33, 0x42]))
+        .await
+        .unwrap();
     let response = timeout(Duration::from_secs(1), ws.recv())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(
-        response,
+        response[..],
         [
             0x00, 0x00, 0x22, 0x33, 0x0A, 0x01, 0x00, 0x00, 0x07, 0x00, 0x07
         ]
@@ -37,7 +39,7 @@ pub(super) async fn start_timed() -> (
     (transport, rx.unwrap(), ws)
 }
 
-async fn recv(ws: &LoopbackWebSocket) -> Vec<u8> {
+async fn recv(ws: &LoopbackWebSocket) -> Bytes {
     timeout(Duration::from_secs(2), ws.recv())
         .await
         .unwrap()
@@ -45,8 +47,13 @@ async fn recv(ws: &LoopbackWebSocket) -> Vec<u8> {
 }
 
 async fn rejection_barrier(ws: &LoopbackWebSocket) {
-    ws.send(&[0x0A, 0, 0x33, 0x44, 0x42]).await.unwrap();
-    assert_eq!(recv(ws).await, [0, 0, 0x33, 0x44, 0x0A, 1, 0, 0, 7, 0, 7]);
+    ws.send(Bytes::copy_from_slice(&[0x0A, 0, 0x33, 0x44, 0x42]))
+        .await
+        .unwrap();
+    assert_eq!(
+        recv(ws).await[..],
+        [0, 0, 0x33, 0x44, 0x0A, 1, 0, 0, 7, 0, 7]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -54,17 +61,19 @@ async fn heartbeat_unsupported_ack_does_not_clear_pending_probe() {
     let (transport, _rx, ws) = start_timed().await;
     let probe = recv(&ws).await;
     assert_eq!(probe[0], 0x0A);
-    ws.send(&[0x0B, 2, probe[2], probe[3], 0x5E]).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&[0x0B, 2, probe[2], probe[3], 0x5E]))
+        .await
+        .unwrap();
     rejection_barrier(&ws).await;
     for case in invalid_heartbeats([0x01; 6]) {
-        ws.send(&case.wire).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&case.wire)).await.unwrap();
         if let Some(nak) = case.node_nak {
             assert_eq!(recv(&ws).await, nak, "{}", case.name);
         }
         let mut ack = case.wire;
         ack[0] = 0x0B;
         ack[2..4].copy_from_slice(&probe[2..4]);
-        ws.send(&ack).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&ack)).await.unwrap();
     }
     rejection_barrier(&ws).await;
     assert!(
@@ -79,9 +88,11 @@ async fn heartbeat_unsupported_ack_does_not_clear_pending_probe() {
     );
 
     // A matching ACK with repeated, unsupported MU-clear options completes it.
-    ws.send(&[0x0B, 2, probe[2], probe[3], 0x9E, 0x1E])
-        .await
-        .unwrap();
+    ws.send(Bytes::copy_from_slice(&[
+        0x0B, 2, probe[2], probe[3], 0x9E, 0x1E,
+    ]))
+    .await
+    .unwrap();
     let next = recv(&ws).await;
     assert_eq!(next[0], 0x0A);
     assert_ne!(&next[2..4], &probe[2..4]);
@@ -111,7 +122,7 @@ async fn heartbeat_invalid_traffic_does_not_refresh_node_liveness() {
                     if *states.borrow_and_update() == ScConnectionState::Disconnected { break; }
                 }
                 _ = interval.tick() => {
-                    ws.send(&messages[next % messages.len()]).await.unwrap();
+                    ws.send(Bytes::copy_from_slice(&messages[next % messages.len()])).await.unwrap();
                     next += 1;
                 }
                 response = ws.recv() => {
@@ -146,15 +157,19 @@ async fn heartbeat_invalid_traffic_does_not_refresh_node_liveness() {
 async fn heartbeat_envelopes_obey_nak_precedence_addressing_and_silence() {
     let (transport, _rx, ws) = start_transport().await;
     for case in invalid_heartbeats([0x01; 6]) {
-        assert!(decode_sc_message(&case.wire).is_ok(), "{}", case.name);
-        ws.send(&case.wire).await.unwrap();
+        assert!(
+            decode_sc_message(&Bytes::copy_from_slice(&case.wire)).is_ok(),
+            "{}",
+            case.name
+        );
+        ws.send(Bytes::copy_from_slice(&case.wire)).await.unwrap();
         if let Some(nak) = case.node_nak {
             assert_eq!(recv(&ws).await, nak, "{}", case.name);
         }
         rejection_barrier(&ws).await;
         let mut ack = case.wire;
         ack[0] = 0x0B;
-        ws.send(&ack).await.unwrap();
+        ws.send(Bytes::copy_from_slice(&ack)).await.unwrap();
         rejection_barrier(&ws).await;
         assert!(
             timeout(Duration::from_millis(10), ws.recv()).await.is_err(),
@@ -164,7 +179,9 @@ async fn heartbeat_envelopes_obey_nak_precedence_addressing_and_silence() {
     }
     // Repeated well-formed unknown MU-clear options can be ignored, and valid
     // traffic still receives exactly one normal ACK after semantic rejections.
-    ws.send(&[0x0A, 2, 0x44, 0x55, 0x9E, 0x1E]).await.unwrap();
-    assert_eq!(recv(&ws).await, [0x0B, 0, 0x44, 0x55]);
+    ws.send(Bytes::copy_from_slice(&[0x0A, 2, 0x44, 0x55, 0x9E, 0x1E]))
+        .await
+        .unwrap();
+    assert_eq!(recv(&ws).await[..], [0x0B, 0, 0x44, 0x55]);
     transport.stop().await.unwrap();
 }

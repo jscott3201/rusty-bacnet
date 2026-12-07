@@ -349,7 +349,7 @@ fn malformed_i_ams_are_counted_and_header_failures_are_not() {
 /// `wire`, a BVLC-SC Encapsulated-NPDU with an originating VMAC, without it.
 fn strip_originating_vmac(wire: &[u8]) -> Vec<u8> {
     use bacnet_transport::sc_frame::{decode_sc_message, encode_sc_message};
-    let mut message = decode_sc_message(wire).unwrap();
+    let mut message = decode_sc_message(&Bytes::copy_from_slice(wire)).unwrap();
     message.originating_vmac = None;
     let mut out = BytesMut::new();
     encode_sc_message(&mut out, &message);

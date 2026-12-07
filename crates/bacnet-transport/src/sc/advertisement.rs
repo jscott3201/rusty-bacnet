@@ -215,7 +215,7 @@ pub(super) async fn reject<W: WebSocketPort>(
     );
     let mut bytes = BytesMut::new();
     encode_sc_message(&mut bytes, &nak);
-    if let Err(e) = budget.send(ws, &bytes).await? {
+    if let Err(e) = budget.send(ws, bytes.freeze()).await? {
         warn!("BACnet/SC advertisement NAK send error: {}", e);
     }
     Ok(true)
@@ -279,11 +279,8 @@ mod tests {
         }
         // Must-Understand destination options are faults, not replies.
         let mut mu = solicitation(None, None, &[]);
-        mu.dest_options.push(crate::sc_frame::ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: Vec::new(),
-        });
+        mu.dest_options
+            .push(crate::sc_frame::ScOption::new(2, true, Vec::new()).unwrap());
         assert_eq!(solicited_advertisement_destination(&mu), None);
     }
 
@@ -305,10 +302,10 @@ mod tests {
         // The predicate accepts exactly the wire shapes the rejection gate
         // lets through as valid solicitations.
         let wire_valid = [0x05u8, 0x00, 0x22, 0x33];
-        let msg = decode_sc_message(&wire_valid).unwrap();
+        let msg = decode_sc_message(&bytes::Bytes::copy_from_slice(&wire_valid)).unwrap();
         assert_eq!(solicited_advertisement_destination(&msg), Some(None));
         let wire_payload = [0x05u8, 0x00, 0x22, 0x33, 0x00];
-        let msg = decode_sc_message(&wire_payload).unwrap();
+        let msg = decode_sc_message(&bytes::Bytes::copy_from_slice(&wire_payload)).unwrap();
         assert_eq!(solicited_advertisement_destination(&msg), None);
     }
 }

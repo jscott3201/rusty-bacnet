@@ -466,7 +466,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                         };
                                         let mut buf = BytesMut::new();
                                         encode_sc_message(&mut buf, &ack);
-                                        if let Err(e) = ws_clone.send(&buf).await {
+                                        if let Err(e) = ws_clone.send(buf.freeze()).await {
                                             warn!("BACnet/SC heartbeat ack send error: {}", e);
                                         }
                                         continue;
@@ -546,7 +546,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                         last_solicited_advertisement = Some(solicitation_now);
                                         let mut reply_buf = BytesMut::new();
                                         encode_sc_message(&mut reply_buf, &reply);
-                                        if let Err(e) = ws_clone.send(&reply_buf).await {
+                                        if let Err(e) = ws_clone.send(reply_buf.freeze()).await {
                                             warn!(
                                                 "BACnet/SC solicited advertisement send error: {}",
                                                 e
@@ -575,7 +575,7 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                     if let Some(ack) = disconnect_ack {
                                         let mut ack_buf = BytesMut::new();
                                         encode_sc_message(&mut ack_buf, &ack);
-                                        if let Err(e) = ws_clone.send(&ack_buf).await {
+                                        if let Err(e) = ws_clone.send(ack_buf.freeze()).await {
                                             warn!("BACnet/SC disconnect ack send error: {}", e);
                                         }
                                         // Answered, the node closes (AB.6.2.2, #2520),

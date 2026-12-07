@@ -90,7 +90,7 @@ async fn hub_accept(ws_hub: &crate::sc::LoopbackWebSocket, hub_vmac: [u8; 6]) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn start_listener(
@@ -130,7 +130,7 @@ async fn dial_and_handshake(
     let request = conn.build_connect_request();
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &request);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let accept_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("accept timed out")
@@ -153,7 +153,7 @@ async fn accept_valid_handshake_delivers_npdu() {
         .expect("direct build must succeed");
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &direct);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let received = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("NPDU timed out")
@@ -193,7 +193,7 @@ async fn accept_bad_identity_naks_and_closes_without_delivery() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &bad);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let nak_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("NAK timed out")
@@ -241,7 +241,7 @@ async fn accept_zero_limits_naks_and_closes_without_delivery() {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &bad);
-    ws.send(&buf).await.unwrap();
+    ws.send(buf.freeze()).await.unwrap();
     let nak_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("NAK timed out")
@@ -429,13 +429,9 @@ async fn accept_mu_destination_option_naks_without_delivery() {
     let wire = direct_npdu_wire(
         0x5151,
         None,
-        vec![ScOption {
-            option_type: 2,
-            must_understand: true,
-            data: vec![0xAA],
-        }],
+        vec![ScOption::new(2, true, vec![0xAA]).unwrap()],
     );
-    ws.send(&wire).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&wire)).await.unwrap();
     let nak_bytes = tokio::time::timeout(Duration::from_secs(5), ws.recv())
         .await
         .expect("MU NAK timed out")
@@ -475,13 +471,9 @@ async fn accept_non_mu_destination_option_still_delivers() {
     let wire = direct_npdu_wire(
         0x5252,
         None,
-        vec![ScOption {
-            option_type: 31,
-            must_understand: false,
-            data: vec![0x12, 0x34],
-        }],
+        vec![ScOption::new(31, false, vec![0x12, 0x34]).unwrap()],
     );
-    ws.send(&wire).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&wire)).await.unwrap();
     let received = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("non-MU NPDU timed out")
@@ -505,13 +497,9 @@ async fn accept_broadcast_mu_destination_option_drops_without_nak() {
     let wire = direct_npdu_wire(
         0x5353,
         Some([0xFF; 6]),
-        vec![ScOption {
-            option_type: 31,
-            must_understand: true,
-            data: vec![0x12, 0x34, 0x56],
-        }],
+        vec![ScOption::new(31, true, vec![0x12, 0x34, 0x56]).unwrap()],
     );
-    ws.send(&wire).await.unwrap();
+    ws.send(Bytes::copy_from_slice(&wire)).await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(200), rx.recv())
             .await
@@ -555,7 +543,9 @@ async fn registered_listener(
 async fn assert_accept_direct(hub: &crate::sc::LoopbackWebSocket, expected: u8) {
     // Independent AB.2.8.1 wire vector: no addresses/options, fresh ID,
     // primary-hub status, live accept flag, unchanged 5705/1478 maxima.
-    hub.send(&[5, 0, 0x22, 0x34]).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&[5, 0, 0x22, 0x34]))
+        .await
+        .unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(5), hub.recv())
         .await
         .unwrap()
@@ -563,22 +553,24 @@ async fn assert_accept_direct(hub: &crate::sc::LoopbackWebSocket, expected: u8) 
     assert_eq!(reply.len(), 10);
     assert_ne!(&reply[2..4], &[0x22, 0x34]);
     assert_eq!(
-        reply,
+        reply[..],
         [
             4, 0, reply[2], reply[3], 1, expected, 0x16, 0x49, 0x05, 0xC6
         ]
     );
     // Address-Resolution must agree with Advertisement's live capability,
     // including after accept-task cancellation or application-intake closure.
-    hub.send(&[2, 0, 0x33, 0x44]).await.unwrap();
+    hub.send(Bytes::copy_from_slice(&[2, 0, 0x33, 0x44]))
+        .await
+        .unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(5), hub.recv())
         .await
         .unwrap()
         .unwrap();
     if expected == 1 {
-        assert_eq!(reply, [3, 0, 0x33, 0x44]);
+        assert_eq!(reply[..], [3, 0, 0x33, 0x44]);
     } else {
-        assert_eq!(reply, [0, 0, 0x33, 0x44, 2, 1, 0, 0, 7, 0, 45]);
+        assert_eq!(reply[..], [0, 0, 0x33, 0x44, 2, 1, 0, 0, 7, 0, 45]);
     }
 }
 
@@ -593,9 +585,11 @@ async fn accept_registered_bit_is_one_while_listening_and_npdu_reaches_transport
     )
     .await;
     // Direct NPDU with one non-MU proprietary Data Option. No address fields.
-    ws.send(&[1, 1, 0x12, 0x34, 0x3F, 0, 3, 0x12, 0x34, 0x56, 1, 0, 0x30])
-        .await
-        .unwrap();
+    ws.send(Bytes::copy_from_slice(&[
+        1, 1, 0x12, 0x34, 0x3F, 0, 3, 0x12, 0x34, 0x56, 1, 0, 0x30,
+    ]))
+    .await
+    .unwrap();
     let received = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .unwrap()
@@ -674,9 +668,9 @@ async fn registered_listener_reverts_to_zero(drop_listener: bool) {
     squat(addr).await;
     assert_listener_closed(&accept_task, addr, &ca).await;
     // Closed direct intake must neither terminate nor starve the hub intake.
-    hub.send(&[
+    hub.send(Bytes::copy_from_slice(&[
         1, 8, 0x12, 0x35, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 1, 0, 0x40,
-    ])
+    ]))
     .await
     .unwrap();
     let received = tokio::time::timeout(Duration::from_secs(5), rx.recv())

@@ -39,7 +39,7 @@ pub(super) async fn reject_invalid_npdu_source<W: WebSocketPort>(
         );
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &nak);
-        if let Err(e) = budget.send(ws, &buf).await? {
+        if let Err(e) = budget.send(ws, buf.freeze()).await? {
             warn!("BACnet/SC source admission NAK send error: {}", e);
         }
     }

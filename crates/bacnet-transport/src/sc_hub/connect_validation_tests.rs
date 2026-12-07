@@ -35,7 +35,11 @@ async fn connect_request_invalid_matrix_rejects_before_registration() {
         let clients = clients();
         let mut live =
             LiveClient::open_on(&listener, clients.clone(), [0x22; 6], Arc::default()).await;
-        assert!(decode_sc_message(&case.wire).is_ok(), "{}", case.name);
+        assert!(
+            decode_sc_message(&Bytes::copy_from_slice(&case.wire)).is_ok(),
+            "{}",
+            case.name
+        );
         send_raw(&mut live, &case.wire).await;
         if let Some(nak) = case.nak {
             assert_eq!(recv_raw(&mut live).await, nak, "{}", case.name);

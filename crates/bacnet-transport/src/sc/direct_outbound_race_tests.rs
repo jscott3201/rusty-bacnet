@@ -22,7 +22,7 @@ struct OrderedSocket {
     events: mpsc::Sender<(usize, &'static str)>,
 }
 impl WebSocketPort for OrderedSocket {
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<bytes::Bytes, Error> {
         let bytes = self.ws.recv().await?;
         if self.first_recv.swap(false, Ordering::SeqCst) {
             assert_eq!(
@@ -36,8 +36,8 @@ impl WebSocketPort for OrderedSocket {
         }
         Ok(bytes)
     }
-    async fn send(&self, bytes: &[u8]) -> Result<(), Error> {
-        if decode_sc_message(bytes).unwrap().function == ScFunction::EncapsulatedNpdu
+    async fn send(&self, bytes: bytes::Bytes) -> Result<(), Error> {
+        if decode_sc_message(&bytes).unwrap().function == ScFunction::EncapsulatedNpdu
             && self.first_npdu.swap(false, Ordering::SeqCst)
             && let Some(gate) = &self.gate
         {

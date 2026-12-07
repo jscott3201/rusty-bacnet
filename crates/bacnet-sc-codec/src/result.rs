@@ -128,7 +128,7 @@ mod tests {
         ];
         data.extend_from_slice(&details);
 
-        let msg = decode_sc_message(&data).unwrap();
+        let msg = decode_sc_message(&Bytes::copy_from_slice(&data)).unwrap();
         assert_eq!(
             decode_sc_bvlc_result(&msg).unwrap(),
             ScBvlcResult::Nak {
@@ -193,11 +193,7 @@ mod tests {
             originating_vmac: None,
             destination_vmac: None,
             dest_options: Vec::new(),
-            data_options: vec![ScOption {
-                option_type: 1,
-                must_understand: false,
-                data: Vec::new(),
-            }],
+            data_options: vec![ScOption::new(1, false, Vec::new()).unwrap()],
             payload: Bytes::from_static(&[0x0C, 0x00]),
         };
         assert!(decode_sc_bvlc_result(&data_option_msg).is_err());

@@ -1,10 +1,11 @@
 //! Private dial evidence: arbitrary public factories remain send-only.
 use super::WebSocketPort;
 use bacnet_types::error::Error;
+use bytes::Bytes;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 pub(crate) enum DirectFrame {
-    Binary(Vec<u8>),
+    Binary(Bytes),
     #[cfg(feature = "sc-tls")]
     Control,
     /// A text (or other non-binary) data frame, which ends the connection
@@ -99,14 +100,14 @@ impl<W: WebSocketPort> DirectSocket<W> {
     }
 }
 impl<W: WebSocketPort> WebSocketPort for DirectSocket<W> {
-    async fn send(&self, bytes: &[u8]) -> Result<(), Error> {
+    async fn send(&self, bytes: Bytes) -> Result<(), Error> {
         match self {
             Self::Custom(ws) => ws.send(bytes).await,
             #[cfg(feature = "sc-tls")]
             Self::Verified(ws) => ws.send(bytes).await,
         }
     }
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         #[cfg(not(feature = "sc-tls"))]
         {
             let Self::Custom(ws) = self;

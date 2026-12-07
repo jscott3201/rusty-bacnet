@@ -47,7 +47,7 @@ async fn sc_hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn assert_sc_socket_closed_after_drop(ws_hub: &LoopbackWebSocket, context: &str) {
@@ -76,7 +76,7 @@ async fn assert_sc_socket_closed_after_drop(ws_hub: &LoopbackWebSocket, context:
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &heartbeat);
     assert!(
-        ws_hub.send(&buf).await.is_err(),
+        ws_hub.send(buf.freeze()).await.is_err(),
         "{context} must reject post-drop Heartbeat-Request on the closed socket"
     );
 }

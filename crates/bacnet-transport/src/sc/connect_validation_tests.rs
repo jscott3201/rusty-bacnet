@@ -40,10 +40,10 @@ struct ObservedWebSocket {
 }
 
 impl WebSocketPort for ObservedWebSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: bytes::Bytes) -> Result<(), Error> {
         self.inner.send(data).await
     }
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<bytes::Bytes, Error> {
         self.receiving.send(()).unwrap();
         self.inner.recv().await
     }
@@ -63,7 +63,11 @@ fn connect_accept_reserved_identity_is_transactional() {
     let before = conn.clone();
     let mut wire = valid_connect(7, [0; 6]);
     wire[2..4].copy_from_slice(&id.to_be_bytes());
-    assert!(!conn.handle_connect_accept(&decode_sc_message(&wire).unwrap()));
+    assert!(
+        !conn.handle_connect_accept(
+            &decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap()
+        )
+    );
     assert_unchanged(&conn, &before);
 }
 
@@ -74,7 +78,7 @@ fn connect_accept_zero_uuid_is_transactional_in_every_state() {
         7, 0, 0, 1, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0x20, 0, 0x10, 0,
     ];
-    let accept = decode_sc_message(&wire).unwrap();
+    let accept = decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap();
     for state in [
         ScConnectionState::Disconnected,
         ScConnectionState::Connecting,
@@ -98,7 +102,7 @@ fn connect_accept_zero_limits_is_transactional_in_every_state() {
         let mut wire = valid_connect(7, [0x22; 6]);
         wire[2..4].copy_from_slice(&1u16.to_be_bytes());
         wire[26..30].copy_from_slice(&limits);
-        let accept = decode_sc_message(&wire).unwrap();
+        let accept = decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap();
         for state in [
             ScConnectionState::Disconnected,
             ScConnectionState::Connecting,
@@ -124,8 +128,10 @@ fn zero_uuid_range_nak_does_not_reseed_vmac() {
     let before = conn.local_vmac;
     let mut wire = vec![0, 0, 0, 0, 6, 1, 0, 0, 7, 0, 80];
     wire[2..4].copy_from_slice(&id.to_be_bytes());
-    let result =
-        crate::sc_frame::decode_sc_bvlc_result(&decode_sc_message(&wire).unwrap()).unwrap();
+    let result = crate::sc_frame::decode_sc_bvlc_result(
+        &decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap(),
+    )
+    .unwrap();
     assert!(!conn.handle_connect_result(id, &result).unwrap());
     assert_eq!(conn.local_vmac, before);
     assert_eq!(conn.state, ScConnectionState::Disconnected);
@@ -146,7 +152,9 @@ async fn connect_accept_reserved_identity_is_silently_discarded() {
     let before = conn.lock().await.clone();
     let mut wire = valid_connect(7, [0; 6]);
     wire[2..4].copy_from_slice(&request.message_id.to_be_bytes());
-    peer.send(&wire).await.unwrap();
+    peer.send(bytes::Bytes::copy_from_slice(&wire))
+        .await
+        .unwrap();
     next_receive(&mut received).await;
     assert_unchanged(&*conn.lock().await, &before);
     assert!(
@@ -157,7 +165,9 @@ async fn connect_accept_reserved_identity_is_silently_discarded() {
     );
     let mut valid = valid_connect(7, [0x22; 6]);
     valid[2..4].copy_from_slice(&request.message_id.to_be_bytes());
-    peer.send(&valid).await.unwrap();
+    peer.send(bytes::Bytes::copy_from_slice(&valid))
+        .await
+        .unwrap();
     task.await.unwrap().unwrap();
     let conn = conn.lock().await;
     assert_eq!(conn.state, ScConnectionState::Connected);
@@ -177,7 +187,9 @@ fn connect_accept_invalid_matrix_is_transactional() {
         let mut wire = case.wire;
         wire[2..4].copy_from_slice(&id.to_be_bytes());
         assert!(
-            !conn.handle_connect_accept(&decode_sc_message(&wire).unwrap()),
+            !conn.handle_connect_accept(
+                &decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap()
+            ),
             "{}",
             case.name
         );
@@ -204,7 +216,9 @@ async fn connect_accept_invalid_matrix_waits_silently_for_valid_accept() {
         for id in [request.message_id, request.message_id.wrapping_add(1)] {
             let mut wire = case.wire.clone();
             wire[2..4].copy_from_slice(&id.to_be_bytes());
-            peer.send(&wire).await.unwrap();
+            peer.send(bytes::Bytes::copy_from_slice(&wire))
+                .await
+                .unwrap();
             next_receive(&mut received).await;
             assert_unchanged(&*conn.lock().await, &before);
             assert!(
@@ -223,7 +237,9 @@ async fn connect_accept_invalid_matrix_waits_silently_for_valid_accept() {
     }
     let mut valid = valid_connect_with_options(7, [0x22; 6]);
     valid[2..4].copy_from_slice(&request.message_id.to_be_bytes());
-    peer.send(&valid).await.unwrap();
+    peer.send(bytes::Bytes::copy_from_slice(&valid))
+        .await
+        .unwrap();
     task.await.unwrap().unwrap();
     assert_eq!(*state.borrow(), ScConnectionState::Connected);
     let conn = conn.lock().await;
@@ -255,7 +271,9 @@ async fn connect_accept_invalid_flood_keeps_absolute_deadline() {
     invalid[2..4].copy_from_slice(&request.message_id.to_be_bytes());
     for _ in 0..9 {
         tokio::time::advance(Duration::from_millis(100)).await;
-        peer.send(&invalid).await.unwrap();
+        peer.send(bytes::Bytes::copy_from_slice(&invalid))
+            .await
+            .unwrap();
         next_receive(&mut received).await;
         assert_unchanged(&*conn.lock().await, &expected);
     }
@@ -302,7 +320,9 @@ async fn check_invalid_only_and_flood_deadline(field: std::ops::Range<usize>) {
         nil[field.clone()].fill(0);
         for _ in 0..frames {
             tokio::time::advance(Duration::from_millis(100)).await;
-            peer.send(&nil).await.unwrap();
+            peer.send(bytes::Bytes::copy_from_slice(&nil))
+                .await
+                .unwrap();
             next_receive(&mut received).await;
             assert_unchanged(&*conn.lock().await, &expected);
             assert!(!state.has_changed().unwrap());
@@ -349,7 +369,9 @@ async fn check_invalid_wrong_id(field: std::ops::Range<usize>) {
     accept[2..4].copy_from_slice(&request.message_id.wrapping_add(1).to_be_bytes());
     let valid = accept.clone();
     accept[field].fill(0);
-    peer.send(&accept).await.unwrap();
+    peer.send(bytes::Bytes::copy_from_slice(&accept))
+        .await
+        .unwrap();
     next_receive(&mut received).await;
     assert_unchanged(&*conn.lock().await, &expected);
     assert!(
@@ -357,7 +379,9 @@ async fn check_invalid_wrong_id(field: std::ops::Range<usize>) {
             .await
             .is_err()
     );
-    peer.send(&valid).await.unwrap();
+    peer.send(bytes::Bytes::copy_from_slice(&valid))
+        .await
+        .unwrap();
     let error = task.await.unwrap().unwrap_err();
     assert_eq!(
         ScConnectError::from_error(&error),
@@ -386,7 +410,9 @@ fn connect_accept_positive_limits_commit_without_normalization() {
         wire[2..4].copy_from_slice(&id.to_be_bytes());
         wire[26..28].copy_from_slice(&bvlc.to_be_bytes());
         wire[28..30].copy_from_slice(&npdu.to_be_bytes());
-        assert!(conn.handle_connect_accept(&decode_sc_message(&wire).unwrap()));
+        assert!(conn.handle_connect_accept(
+            &decode_sc_message(&bytes::Bytes::copy_from_slice(&wire)).unwrap()
+        ));
         assert_eq!(conn.state, ScConnectionState::Connected);
         assert_eq!(conn.pending_connect_message_id, None);
         assert_eq!(

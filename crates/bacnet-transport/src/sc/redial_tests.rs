@@ -40,15 +40,15 @@ impl GateSendWebSocket {
 }
 
 impl WebSocketPort for GateSendWebSocket {
-    async fn send(&self, data: &[u8]) -> Result<(), Error> {
+    async fn send(&self, data: Bytes) -> Result<(), Error> {
         if self.hang_send.load(Ordering::SeqCst) {
             pending::<Result<(), Error>>().await
         } else {
-            self.inner.send(data).await
+            self.inner.send(data.clone()).await
         }
     }
 
-    async fn recv(&self) -> Result<Vec<u8>, Error> {
+    async fn recv(&self) -> Result<Bytes, Error> {
         self.inner.recv().await
     }
 }
@@ -192,7 +192,7 @@ async fn hub_accept<W: WebSocketPort>(ws_hub: &W, hub_vmac: Vmac) {
     };
     let mut buf = BytesMut::new();
     encode_sc_message(&mut buf, &accept);
-    ws_hub.send(&buf).await.unwrap();
+    ws_hub.send(buf.freeze()).await.unwrap();
 }
 
 async fn wait_for_hub_vmac(conn: &Arc<Mutex<ScConnection>>, expected: Vmac, timeout: Duration) {
