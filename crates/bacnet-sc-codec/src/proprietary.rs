@@ -44,7 +44,7 @@ pub fn proprietary_message_error(msg: &ScMessage) -> Option<ErrorCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sc_frame::{ScOption, decode_sc_message, encode_sc_message};
+    use crate::{ScOption, decode_sc_message, encode_sc_message};
     use bytes::{Bytes, BytesMut};
 
     fn message(payload: &[u8]) -> ScMessage {

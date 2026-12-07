@@ -5,12 +5,12 @@
 //! payload's length; then its fields; then a Must-Understand destination
 //! option, as no destination option is understood.
 
-use bacnet_transport::sc_frame::admission::{
+use bacnet_sc_codec::admission::{
     address_resolution_message_error, advertisement_message_error, connect_message_error,
     control_envelope_error, first_must_understand_destination_option_marker, is_valid_wss_uri,
     missing_npdu_payload, proprietary_message_error,
 };
-use bacnet_transport::sc_frame::{ScFunction, ScMessage};
+use bacnet_sc_codec::{ScFunction, ScMessage};
 use bacnet_types::enums::ErrorCode;
 
 /// Which check reads a function's messages.

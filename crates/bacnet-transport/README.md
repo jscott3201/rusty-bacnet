@@ -60,7 +60,7 @@ BACnet transaction.
 
 The default feature set is empty. It includes BACnet/IP UDP (`bip`), BBMD state
 and forwarding (`bbmd`), generic MS/TP (`mstp`), loopback, BVLL framing (`bvll`),
-BACnet/SC framing (`sc_frame`) and the generic WebSocket-based SC transport
+BACnet/SC framing (`sc_frame`, a re-export of `bacnet-sc-codec`) and the generic WebSocket-based SC transport
 (`sc`). The generic MS/TP and SC transports take a serial or WebSocket adapter;
 the concrete hosted adapters below are optional.
 

@@ -345,7 +345,7 @@ fn generated_seeds_are_saved() {
 #[test]
 fn generated_seeds_reach_every_check() {
     use crate::admission::{Check, expected};
-    use bacnet_transport::sc_frame::{ScFunction, decode_sc_message};
+    use bacnet_sc_codec::{ScFunction, decode_sc_message};
     let mut refused = Vec::new();
     let mut accepted = Vec::new();
     for seed in sc_seeds() {

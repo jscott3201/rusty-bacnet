@@ -128,7 +128,7 @@ pub fn is_valid_wss_uri(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sc_frame::{ScOption, decode_sc_message, encode_sc_message};
+    use crate::{ScOption, decode_sc_message, encode_sc_message};
     use bytes::{Bytes, BytesMut};
 
     fn message(function: ScFunction, payload: &[u8]) -> ScMessage {

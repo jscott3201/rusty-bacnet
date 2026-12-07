@@ -1,3 +1,5 @@
+use alloc::borrow::ToOwned;
+use alloc::string::String;
 use bacnet_types::error::{DecodeError, DecodingKind, Error};
 
 use super::{SC_MIN_HEADER, ScFunction, ScMessage};
@@ -83,7 +85,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::sc_frame::{ScOption, decode_sc_message};
+    use crate::{ScOption, decode_sc_message};
 
     #[test]
     fn bvlc_result_ack_decode() {
