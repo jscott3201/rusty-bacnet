@@ -31,8 +31,8 @@ const END = '{/* generated:end */}';
 
 /** The layers, bottom up: heading, what they hold, and their crates in page order. */
 export const LAYERS = [
-  ['Portable cores', '`no_std` crates that need no allocator: the clock, the network-layer vocabulary, the frame codecs and the sans-IO MS/TP, B/IP and router engines that firmware and the hosted transports share.',
-    ['bacnet-time', 'bacnet-npdu', 'bacnet-mstp-codec', 'bacnet-bip-codec', 'bacnet-mstp-core', 'bacnet-bip-core', 'bacnet-router-core']],
+  ['Portable cores', '`no_std` crates: the clock, the network-layer vocabulary, the frame and message codecs and the sans-IO MS/TP, B/IP and router engines that firmware and the hosted transports share. All but `bacnet-sc-codec`, the BACnet/SC message codec, need no allocator.',
+    ['bacnet-time', 'bacnet-npdu', 'bacnet-mstp-codec', 'bacnet-bip-codec', 'bacnet-mstp-core', 'bacnet-bip-core', 'bacnet-router-core', 'bacnet-sc-codec']],
   ['Application layer', 'Types, the APDU codec and the service requests and responses. They build with `std`, or `no_std` with or without an allocator.',
     ['bacnet-types', 'bacnet-encoding', 'bacnet-services']],
   ['Hosted network', 'The Tokio data links and the network layer with its router.',

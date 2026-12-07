@@ -45,6 +45,12 @@ impl ObjectDatabase {
     /// if the database were dropped, keeping what it runs and what it holds
     /// in storage. For moving the objects of a database that never served,
     /// such as one a refused server start hands back, into another (#2752).
+    ///
+    /// An object whose rows or values depend on the claim, a
+    /// [`ScheduleObject`](crate::schedule::ScheduleObject) or a
+    /// [`ChannelObject`](crate::channel::ChannelObject), keeps the claim of
+    /// this database ([`BACnetObject::tell_claim`]): a database claiming
+    /// less judges it by that, and may refuse it (#2882).
     pub fn into_objects(mut self) -> alloc::vec::Vec<alloc::boxed::Box<dyn BACnetObject>> {
         let order: alloc::vec::Vec<ObjectIdentifier> = self.object_list().collect();
         order

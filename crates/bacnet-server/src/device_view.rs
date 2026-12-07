@@ -338,6 +338,12 @@ impl BACnetObject for DeviceReadView<'_> {
     // `tests::the_view_forwards_every_read_query` runs each query the trait
     // declares and fails on one this list lacks. The mutating hooks keep their
     // trait defaults: the view borrows the object shared and serves reads only.
+    fn check_claim(
+        &self,
+        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
+        self.object.check_claim(claimed)
+    }
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
         self.object.audit_policy()
     }

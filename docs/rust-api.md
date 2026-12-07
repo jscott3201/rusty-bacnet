@@ -43,6 +43,10 @@ definition of each: the borrowed NPDU view (`Npdu::decode`,
 `BACnetAddress::MAX_MAC_LEN`, and `bacnet-encoding`'s owned `Npdu` decodes and
 encodes through its view. The Tokio MS/TP and B/IP transports
 run on the MS/TP and B/IP cores, and `BACnetRouter` on the router core.
+`bacnet-sc-codec`, the BACnet/SC message codec, is `no_std` too but needs an
+allocator; it takes `bacnet-types` for the error codes, and the BACnet/SC
+transport and hub in `bacnet-transport` read and write every message
+through it ([bacnet-sc-codec](#bacnet-sc-codec)).
 
 The website's [Run on a microcontroller](../website/src/content/docs/start/embedded.md)
 page says which of these crates each product needs, with the sizes the
@@ -195,6 +199,41 @@ crate as `codec`. `no_std`, no allocator and no dependencies by default.
   and a BVLC-Result with an undefined code.
 - **Features**, none on by default and none needing `std`: `alloc`,
   `bytes` and `heapless` each add a `BvllSink` for that buffer type.
+
+---
+
+## bacnet-sc-codec
+
+The BVLC message format of BACnet/SC (Annex AB.2), and nothing above it:
+WebSockets, TLS, connection state and timers are `bacnet-transport`'s, which
+re-exports the message API as `bacnet_transport::sc_frame`. `no_std` with a
+global allocator; it depends on `bacnet-types` and `bytes`, and has no
+feature an application turns on.
+
+- **`ScMessage`** is one message: its `ScFunction`, message ID, optional
+  originating and destination `Vmac`, destination and data options
+  (`ScOption`) and payload (`Bytes`). It owns all of them.
+- **`decode_sc_message(octets)`** reads one from any octets without
+  panicking; an error names the offset of what it refused. A list holds at
+  most 64 options. **`encode_sc_message(buf, message)`** appends one to a
+  `BytesMut`.
+- **`ScFunction`** keeps a code it doesn't know as `Unknown(code)`.
+- **`decode_sc_bvlc_result(message)`** reads a BVLC-Result's payload into
+  `ScBvlcResult::Ack` or `Nak` (error class, code and details).
+- **VMACs.** `BROADCAST_VMAC`, `UNKNOWN_VMAC`, `is_broadcast_vmac` and
+  `is_valid_random48_vmac`; the WebSocket subprotocol names are
+  `BACNET_SC_HUB_SUBPROTOCOL` and `BACNET_SC_DIRECT_SUBPROTOCOL`.
+- **Admission checks.** The checks the transport's node and hub run on a
+  decoded message before acting on it are in a hidden `admission`
+  module. It is not a stable API: it is reshaped with the BACnet/SC node
+  core (#2995), and the transport does not re-export it.
+- **Option data.** An option's data is at most 65,535 octets, which is
+  what its length field states. `decode_sc_message` never yields more;
+  `encode_sc_message` does not check an option the caller built, and
+  writes a malformed message for a longer one.
+- **Allocation.** Decoding copies the payload and each option's data, and
+  a NAK's error details into a `String`; encoding grows the caller's
+  buffer; the admission checks allocate only for a NAK.
 
 ---
 
@@ -7364,7 +7403,21 @@ references, retry, relinquish; built with `ScheduleWrite::new` and the
 `with_retry` and `with_relinquish` builders, since the struct is
 `#[non_exhaustive]`): a changed value, or any value on entering the
 Effective_Period (start-up included); with neither, the current value for the
-references that refused their last write, flagged `retry` (#1436). The server writes it to every reference at
+references that refused their last write, flagged `retry` (#1436). With
+Write_Every_Scheduled_Action TRUE (#2853; served from a claim of 24, set with
+`set_write_every_scheduled_action`) it also returns the value whenever another
+time-value or Schedule_Default has come into effect since the last tick, the
+same value or not: an entry's start passing (a NULL entry's too, so a NULL
+that hands control to Schedule_Default writes it even when it was in effect
+already, and an exception's NULL that hands control back to a weekly entry
+already in effect writes that entry's value again: an exception made only of
+NULLs rewrites the weekly value at each of its entries), an exception taking
+over, the next day's midnight, or a clock
+change that brings an entry into effect. An action is known by its content,
+so a write of Exception_Schedule that only moves the event in effect to
+another index starts none. The
+bundled server ticks every 60 seconds and learns of a clock change only
+through that pass. The server writes it to every reference at
 `Priority_For_Writing`, set with `set_priority_for_writing` (1 to 16, default
 16); a NULL relinquishes that slot, and leaves a target property that isn't
 commandable and has no NULL in its datatype as it is, the target counting as
@@ -13468,7 +13521,8 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
 - **Refused when added, not hidden.** `ObjectDatabase::add` refuses an
   object type newer than the claim (Color and Color Temperature need 24)
   and an object holding a property newer than it (a Lighting Output with a
-  trim set, either lighting output with a colour link: 24), with
+  trim set, either lighting output with a colour link, a Schedule with
+  Write_Every_Scheduled_Action TRUE: 24), with
   `Error::Revision` naming the revision to claim.
 - **Properties are judged by identifier.**
   `ProtocolRevision::introducing_property` is the one statement of when a
@@ -13491,26 +13545,63 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   your own states, differs from the identity's.
 - **Fixed while served.** `ObjectDatabase::set_protocol_revision` changes
   the claim of a database nothing serves. While a server or an endpoint
-  serves it (`ObjectDatabase::is_served`: from a start that succeeded to
-  the stop, or to the drop) it refuses with `RevisionError::Serving`, and
-  the served Device takes Protocol_Revision and both bit strings from the
-  identity it started with. The database a refused start hands back was
-  never served, and one whose server has stopped is served no longer: both
-  take a new claim.
+  serves it (`ObjectDatabase::is_served`, until the stop or the drop) it
+  refuses with `RevisionError::Serving`, and the served Device takes
+  Protocol_Revision and both bit strings from the identity it started
+  with. The mark starts inside the start: a server's once no refusal is
+  left that would hand the database back, an endpoint's earlier, at the
+  start's preflight as it binds the database to the identity's Device. So
+  a task sharing an endpoint's database can see it served during a start
+  that then fails, which lets go of the mark (#2882). The database a
+  refused start hands back is not served, and one whose server or
+  endpoint has stopped is served no longer: both take a new claim.
 - **Channel.** The xy colour and colour command choices of a Channel's
   value are revision 24's: below it a write of either to Present_Value is
   refused with PROPERTY / DATATYPE_NOT_SUPPORTED. A Channel holding one
   keeps its database at 24: lowering the claim is refused with
   `RevisionError::ChannelValue`, which names the Channel, until it is
-  written another value. The database tells a Channel it holds the claim;
-  it can't see one inside a wrapper type of your own, so tell that one
-  yourself with `ChannelObject::set_protocol_revision(db.protocol_revision())`
-  before you wrap it.
+  written another value. A Channel inside a wrapper is judged by the
+  value it serves through the wrapper.
+- **Schedule.** A Schedule serves Write_Every_Scheduled_Action (#2853) from
+  a claim of 24, FALSE unless set, and has no such property below it. Set
+  TRUE (`set_write_every_scheduled_action(true)`, or a write), it holds the
+  row at any claim, so a database below 24 refuses to add it and a claim
+  of 24 can't be lowered until it is FALSE again (`RevisionError::Property`
+  naming 24).
+- **Telling objects the claim.** `BACnetObject::tell_claim` gives an
+  object the claim (#2882); the default keeps nothing, and a Channel and a
+  Schedule keep it, since what they take or list depends on it. Only the
+  database calls it: it takes a `ClaimToken`, which nothing outside
+  bacnet-objects can make, so code that merely holds an object (through
+  `get_mut`, say) can't tell it a claim the database doesn't have. The
+  token seals out callers, not implementers: a wrapper handed it could pass
+  it on with another claim or to another object it holds, and the trait
+  trusts implementations with that. `BACnetObject::check_claim` asks an
+  object, changing nothing, whether it would take a claim; it refuses
+  exactly what `tell_claim` refuses. The database asks as an object is
+  added, judges it as it stands, and then tells it, and `check_addable`
+  asks the same, so it still gives every refusal `add` gives. In
+  `set_protocol_revision` it tells every object the new claim before
+  judging any of them, so a FALSE Schedule told 22 drops its row and fits;
+  on a refusal it tells every object the old claim again (an object that
+  refuses its old claim back, which only one going back on its answers
+  can, is logged and keeps the new one). An object taken out of a database
+  keeps that database's claim, and another database judges it by that: a
+  Schedule from a database claiming 24 lists the property, so one claiming
+  22 refuses it. Lower the first database's claim before taking it out, or,
+  where that database can't change its claim (it holds a Device built for
+  the higher one, or is being served), build the object again. A
+  wrapper of your own forwards `check_claim` and `tell_claim`, with the
+  token it is handed, to the object inside, as it forwards
+  `property_metadata`. The database can't reach past one that doesn't, so
+  the object inside keeps the claim it had when wrapped (a Schedule added
+  at 24 and wrapped then keeps the database at 24).
 - **The adapter hook.** What a `with_object_adapter` callback leaves in a
-  slot is held to the claim as an added object is. Check first, inside the
-  callback, with `database::check_claim(db_claim, &wrapper)`, which judges
-  exactly what the hook judges (rows, a bare Channel's colour value, a bare
-  Device's claim), and the swap never happens. An object the hook itself
+  slot is held to the claim as an added object is, then told the claim.
+  Check first, inside the callback, with
+  `database::check_claim(db_claim, &wrapper)`, which judges exactly what
+  the hook judges (rows, the object's own `check_claim`, a Channel's colour
+  value, a bare Device's claim), and the swap never happens. An object the hook itself
   refuses does not stay (the hook can't put back what the callback
   replaced): it is taken out quietly and returned in
   `AdapterRefused::object`. A refusal moves the indexes, the Object_List
@@ -13526,7 +13617,10 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   leaves what it commanded in place for good, which is why
   `AdapterRefused` does not convert into `Error`: write
   `.map_err(|refused| db.retire_refused(refused).0)?` where a bare `?`
-  stood. While a server or an endpoint serves the database, the slot of
+  stood. That guard holds only where the function's error type has no
+  `From` for it: `AdapterRefused` is a `core::error::Error` and
+  `Send + Sync`, so a bare `?` into a boxed error or an `anyhow::Error`
+  compiles and drops the object (#2882). While a server or an endpoint serves the database, the slot of
   its Device is closed: the call is refused before the callback
   (`Error::State`, `Lifecycle::AlreadyStarted`); adapt the Device before
   the start.

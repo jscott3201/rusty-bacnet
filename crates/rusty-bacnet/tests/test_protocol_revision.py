@@ -7,8 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rusty_bacnet import (BACnetClient, BACnetServer, BipEndpoint, MstpEndpoint, ObjectIdentifier,
-                          ObjectType, PropertyIdentifier, ScEndpoint)
+from rusty_bacnet import (BACnetClient, BacnetProtocolError, BACnetServer, BipEndpoint, ErrorCode,
+                          MstpEndpoint, ObjectIdentifier, ObjectType, PropertyIdentifier,
+                          ScEndpoint)
 
 P = PropertyIdentifier
 DEVICE = 2_846_001
@@ -114,6 +115,9 @@ class NewerThanTheClaimTests(unittest.TestCase):
             "binary color_reference": (
                 "COLOR_REFERENCE",
                 lambda s: s.add_binary_lighting_output(1, "BLO", color_reference=color)),
+            "write_every_scheduled_action": (
+                "WRITE_EVERY_SCHEDULED_ACTION",
+                lambda s: s.add_schedule(1, "S", write_every_scheduled_action=True)),
         }
 
     def test_each_is_refused_below_24_naming_24_and_keeps_nothing(self):
@@ -141,7 +145,8 @@ class NewerThanTheClaimTests(unittest.TestCase):
         server = CONSTRUCTORS["BACnetServer"]()
         server.add_lighting_output(1, "LO")
         server.add_binary_lighting_output(1, "BLO")
-        self.assertEqual(server._pending_registration_count(), 2)
+        server.add_schedule(1, "S", write_every_scheduled_action=False)
+        self.assertEqual(server._pending_registration_count(), 3)
 
     def test_a_refused_color_object_opens_no_file(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -193,6 +198,38 @@ class ClaimOnTheWireTests(unittest.IsolatedAsyncioTestCase):
                 if length == 65:
                     self.assertTrue(bits[ObjectType.COLOR.to_raw()])
                     self.assertTrue(bits[ObjectType.COLOR_TEMPERATURE.to_raw()])
+
+    async def test_write_every_scheduled_action_is_served_from_24(self):
+        """#2853: FALSE unless set, served from a claim of 24 and absent
+        below it, read over the wire."""
+        for claimed in (22, 24):
+            with self.subTest(claimed=claimed):
+                server = CONSTRUCTORS["BACnetServer"](protocol_revision=claimed)
+                server.add_schedule(1, "Plain")
+                if claimed == 24:
+                    server.add_schedule(2, "Every", write_every_scheduled_action=True)
+                await server.start()
+                try:
+                    address = await server.local_address()
+                    async with BACnetClient(interface="127.0.0.1", port=0,
+                                            broadcast_address="127.0.0.1",
+                                            apdu_timeout_ms=2000) as client:
+                        plain = ObjectIdentifier(ObjectType.SCHEDULE, 1)
+                        if claimed == 24:
+                            every = ObjectIdentifier(ObjectType.SCHEDULE, 2)
+                            read = [await client.read_property(
+                                address, oid, P.WRITE_EVERY_SCHEDULED_ACTION)
+                                for oid in (plain, every)]
+                            self.assertEqual([(value.tag, value.value) for value in read],
+                                             [("boolean", False), ("boolean", True)])
+                        else:
+                            with self.assertRaises(BacnetProtocolError) as raised:
+                                await client.read_property(
+                                    address, plain, P.WRITE_EVERY_SCHEDULED_ACTION)
+                            self.assertEqual(raised.exception.error_code,
+                                             ErrorCode.UNKNOWN_PROPERTY.to_raw())
+                finally:
+                    await server.stop()
 
     async def test_an_endpoint_and_its_server_state_the_endpoints_claim(self):
         for claim, expected, length in (({}, 22, 63), ({"protocol_revision": 24}, 24, 65)):

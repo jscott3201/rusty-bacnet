@@ -899,3 +899,9 @@ impl Drop for Bip6Transport {
         self.resolver.clear();
     }
 }
+
+// Declared here, not in the module root, because the test compares the
+// transport's private fields, which only this module and its children see.
+#[cfg(test)]
+#[path = "link_spec_tests.rs"]
+mod link_spec_tests;

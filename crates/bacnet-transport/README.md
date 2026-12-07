@@ -60,7 +60,7 @@ BACnet transaction.
 
 The default feature set is empty. It includes BACnet/IP UDP (`bip`), BBMD state
 and forwarding (`bbmd`), generic MS/TP (`mstp`), loopback, BVLL framing (`bvll`),
-BACnet/SC framing (`sc_frame`) and the generic WebSocket-based SC transport
+BACnet/SC framing (`sc_frame`, a re-export of `bacnet-sc-codec`) and the generic WebSocket-based SC transport
 (`sc`). The generic MS/TP and SC transports take a serial or WebSocket adapter;
 the concrete hosted adapters below are optional.
 
@@ -84,6 +84,12 @@ Its optional variants follow their feature and platform gates, and downstream
 matches need a wildcard because the enum is non-exhaustive. Use
 `port::TransportPort` for a generic transport boundary. NPDU construction,
 APDU delivery and routing between networks belong to `bacnet-network`.
+
+`link` has one spec per data link (`BipLink`, `Bip6Link` with `ipv6`,
+`ScHubLink` with `sc-tls`, `ScSocketLink`, `MstpLink`, and `Prebuilt` for a
+transport built by hand) behind the `link::LinkSpec` trait. A spec holds the
+link's settings, checks them without I/O and opens the unstarted transport
+together with its handles, so a builder can be written once for every link.
 
 ## API documentation
 

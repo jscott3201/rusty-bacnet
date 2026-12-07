@@ -38,8 +38,20 @@ impl BACnetServer {
     /// end_date)` pair. What the Schedule refuses, such as a time given
     /// twice in a day or a priority outside 1 to 16, raises
     /// BacnetProtocolError and nothing is registered.
+    ///
+    /// `write_every_scheduled_action` sets Write_Every_Scheduled_Action
+    /// (revision 24, #2853): TRUE writes the references at every scheduled
+    /// action, not only when the value changes. A server claiming 24 serves
+    /// the property, FALSE by default; one claiming less has none, and
+    /// refuses TRUE with ValueError naming 24.
     #[pyo3(signature = (
-        instance, name, *, weekly_schedule=None, exception_schedule=None, effective_period=None
+        instance,
+        name,
+        *,
+        weekly_schedule=None,
+        exception_schedule=None,
+        effective_period=None,
+        write_every_scheduled_action=false
     ))]
     fn add_schedule(
         &self,
@@ -48,6 +60,7 @@ impl BACnetServer {
         weekly_schedule: Option<&Bound<'_, PyAny>>,
         exception_schedule: Option<&Bound<'_, PyAny>>,
         effective_period: Option<&Bound<'_, PyAny>>,
+        write_every_scheduled_action: bool,
     ) -> PyResult<()> {
         let week = weekly_schedule
             .map(crate::types::weekly_schedule_from_py)
@@ -59,7 +72,8 @@ impl BACnetServer {
         let period = effective_period
             .map(|period| crate::types::date_range_from_py(period, "effective_period"))
             .transpose()?;
-        let sched = schedule(instance, name, week, exceptions, period).map_err(to_py_err)?;
+        let mut sched = schedule(instance, name, week, exceptions, period).map_err(to_py_err)?;
+        sched.set_write_every_scheduled_action(write_every_scheduled_action);
         self.push_pending(Box::new(sched))
     }
 

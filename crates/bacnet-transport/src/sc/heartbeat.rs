@@ -7,8 +7,8 @@ use tokio::time::{Duration, Instant};
 use super::{ScConnection, WebSocketPort};
 use crate::sc_frame::{ScFunction, ScMessage, encode_sc_message};
 
-pub(super) const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 30_000;
-pub(super) const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 60_000;
+pub(crate) const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 30_000;
+pub(crate) const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 60_000;
 
 /// When the node's heartbeat timer next fires, from the last accepted inbound
 /// BVLC (#2124): one interval after it while no heartbeat is outstanding (send
@@ -48,7 +48,7 @@ pub(super) fn ack_matches_outstanding(msg: &ScMessage, expected_message_id: Opti
         && msg.payload.is_empty()
 }
 
-pub(super) fn validate_heartbeat_timing_ms(interval_ms: u64, timeout_ms: u64) -> Result<(), Error> {
+pub(crate) fn validate_heartbeat_timing_ms(interval_ms: u64, timeout_ms: u64) -> Result<(), Error> {
     if !(3_000..=300_000).contains(&interval_ms) {
         return Err(Error::InvalidConfig(
             Refusal::new(

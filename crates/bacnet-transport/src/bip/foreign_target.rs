@@ -103,6 +103,13 @@ fn out_of_range() -> Error {
 }
 
 impl ForeignTarget {
+    /// Whether a BBMD left behind is asked to delete this device's entry,
+    /// for tests that compare two transports' settings.
+    #[cfg(test)]
+    pub(super) fn releases_previous(&self) -> bool {
+        self.release_previous.load(Ordering::Relaxed)
+    }
+
     /// The target `transport` registers with `config`, keeping the
     /// release setting of the target it replaces, if any, and looking a
     /// BBMD host name up with the transport's resolver.

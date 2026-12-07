@@ -40,6 +40,7 @@ use std::time::Duration;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_server::server::{__endpoint_start_refused as start_refused, StartError};
+use bacnet_transport::link::{LinkNode, MstpLink};
 use bacnet_transport::mstp::{MstpConfig, MstpExecutionMode, MstpTransport, SerialPort};
 use bacnet_types::MacAddr;
 use bacnet_types::error::Error;
@@ -371,7 +372,13 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
             bacnet_types::error::Lifecycle::AlreadyStarted,
             "MS/TP endpoint serial owner is missing",
         ))?;
-        Ok(MstpTransport::new(serial, config).with_execution_mode(self.execution_mode))
+        // Through the link spec ([`MstpLink`], #2928), which makes the
+        // checks above again and builds the one transport. An MS/TP link
+        // reads nothing of the node's identity.
+        MstpLink::from_config(serial, config)
+            .execution_mode(self.execution_mode)
+            .open_now(LinkNode::silent())
+            .map(|open| open.transport)
     }
 
     /// Builds an unstarted session (caller drives `start()`/`stop()` once).

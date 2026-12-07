@@ -123,7 +123,8 @@ or in `bacnet-types`, and its features already gate the links.
 
 ```rust
 /// One link's settings: checked without I/O, then opened into a transport.
-pub trait LinkSpec: Send + Sized {
+/// Sealed: `Sealed` is a supertrait no other crate can name.
+pub trait LinkSpec: Sealed + Send + Sized {
     /// The transport this link opens.
     type Transport: TransportPort + 'static;
     /// How a setting names one station on this link.
@@ -134,9 +135,10 @@ pub trait LinkSpec: Send + Sized {
     fn validate(&self, node: LinkNode<'_>) -> Result<(), Error>;
 
     /// The unstarted transport and the handles taken from it. Only a
-    /// BACnet/SC hub link touches the network here: it dials.
+    /// BACnet/SC hub link touches the network here: it dials. The future
+    /// borrows nothing of `node` (`use<Self>`).
     fn open(self, node: LinkNode<'_>)
-        -> impl Future<Output = Result<OpenLink<Self::Transport>, Error>> + Send;
+        -> impl Future<Output = Result<OpenLink<Self::Transport>, Error>> + Send + use<Self>;
 
     /// What a source Audit binding on this link is checked against before
     /// the link is open. `None`: nothing to check until the link starts.
@@ -147,19 +149,21 @@ pub trait LinkSpec: Send + Sized {
 }
 
 /// What a link may know of the node it will serve, as plain facts: the
-/// identity type is above this crate.
-#[non_exhaustive]
+/// identity type is above this crate. Fields are private, so one can be
+/// added; a settings value, so `with_*` setters and bare getters (§6).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct LinkNode<'a> {
-    /// `None`: a silent client, or a standalone client given no instance.
-    pub device_instance: Option<u32>,
-    /// `None`, or all zero: the identity states no UUID.
-    pub device_uuid: Option<[u8; 16]>,
-    /// The network type and MAC of each Network Port the identity declares.
-    pub port_macs: &'a [(NetworkType, MacAddr)],
-}
-impl LinkNode<'_> {
+pub struct LinkNode<'a> { /* instance, UUID, port MACs */ }
+impl<'a> LinkNode<'a> {
+    /// A silent client, or a standalone client given no instance.
     pub const fn silent() -> Self;
+    pub const fn device(instance: u32) -> Self;
+    /// An all-zero UUID is one the identity does not state.
+    pub const fn with_device_uuid(self, uuid: [u8; 16]) -> Self;
+    /// The network type and MAC of each Network Port the identity declares.
+    pub const fn with_port_macs(self, ports: &'a [(NetworkType, MacAddr)]) -> Self;
+    pub const fn device_instance(&self) -> Option<u32>;
+    pub fn device_uuid(&self) -> Option<[u8; 16]>;
+    pub const fn port_macs(&self) -> &'a [(NetworkType, MacAddr)];
 }
 
 #[non_exhaustive]
@@ -171,14 +175,41 @@ pub struct OpenLink<T> {
 /// What a link gives beside `TransportPort`. A field is `None` on a link
 /// that has no such thing.
 #[non_exhaustive]
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LinkHandles {
     pub bip: Option<BipHandles>,       // BvlcClientStatus, BvlcTableReader
-    pub frame_tap: Option<FrameTap>,
+    pub frame_tap: Option<FrameTap>,   // on every link that has a tap
     pub mstp: Option<MstpDiagnostics>,
     pub sc: Option<ScLinkMonitor>,
 }
+// with_bip, with_frame_tap, with_mstp, with_sc: for the owner of a
+// Prebuilt transport, who cannot write a literal of a non_exhaustive type.
 ```
+
+`LinkSpec`, the six specs, `LinkNode`, `OpenLink` and `LinkHandles` are
+built (PR 4a) as `bacnet_transport::link`, and the three endpoint builders
+open their transports through them. Two things this section named wait for
+the PR that first uses them: the re-exports from `bacnet-client`,
+`bacnet-server` and `bacnet-endpoint`, and the `Mapped<L, F>` adapter,
+which is made only by a builder's `map_transport` (5a).
+
+**Sealed (decision, lead, 2026-12-06).** Only the specs of
+`bacnet_transport::link` implement `LinkSpec`, and only they make an
+`OpenLink` (its constructor is crate-private). An application's own
+transport goes through `Prebuilt`. Opening a sealed trait later breaks
+nobody; sealing an open one would. `Mapped<L, F>` must implement the trait
+and make an `OpenLink`, so it lives in `bacnet_transport::link` too, with a
+public constructor that the builders' `map_transport` calls; nothing it
+needs is above that crate (`L: LinkSpec`, `F: FnOnce(L::Transport) -> U`,
+`U: TransportPort`).
+
+**The future does not borrow the node.** `open` reads `node` before it
+returns, and its return type says so (`use<Self>`: the node's lifetime is
+not captured). A builder generic over the link can therefore fill a
+`LinkNode` from a port list it holds locally and spawn `link.open(node)`.
+Making `LinkNode` own its port list instead would cost an allocation per
+build and take away `const` and `Copy`, for no gain once the capture is
+stated; a test spawns the future of a node built from a local list.
 
 It is a trait and not an enum so that a link keeps its concrete transport
 type: `Node<BipTransport>`, not a node over `AnyTransport`. The counted rows
@@ -223,8 +254,8 @@ do without, and bare-name setters for the rest. Timers are `Duration`.
 | `BipLink` | `(interface: Ipv4Addr, port: u16, broadcast: Ipv4Addr)` | `share_port_by_address`, `share_wildcard_port`, `mode(BipMode)`, `multicast`, `release_previous_bbmd`, `bbmd_resolver` | `BipTransport` | `SocketAddrV4` | none |
 | `Bip6Link` | `(interface: Ipv6Addr, port: u16)` | `share_wildcard_port`, `foreign_device`, `release_previous_bbmd`, `bbmd_resolver` | `Bip6Transport` | `Bip6Vmac` (3 octets) | `ipv6` |
 | `ScHubLink` | `(hubs: ScHubDialer, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat(interval, timeout)`, `reconnect(ScReconnectConfig)`, `npdu_admission_policy` | `ScTransport<TlsWebSocket>` | `Vmac` | `sc-tls` |
-| `ScSocketLink<W>` | `(socket: W, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat`, `reconnect` | `ScTransport<W>` | `Vmac` | none |
-| `MstpLink<S>` | `(serial: S, station: u8)` | `max_master`, `max_info_frames`, `baud_rate`, `extended_frames`, `usage_timeout`, `reply_timeout`, `transmit_latency_pad`, `execution_mode` | `MstpTransport<S>` | `u8` | none |
+| `ScSocketLink<W>` | `(socket: W, vmac: Vmac, device_uuid: [u8; 16])` | `heartbeat`, `reconnect`, `npdu_admission_policy` | `ScTransport<W>` | `Vmac` | none |
+| `MstpLink<S>` | `(serial: S, station: u8)`, or `from_config(serial, MstpConfig)` for a caller that holds a whole configuration (the endpoint builder), so a field added to `MstpConfig` cannot be left at a default there | `max_master`, `max_info_frames`, `baud_rate`, `extended_frames`, `usage_timeout`, `reply_timeout`, `transmit_latency_pad`, `execution_mode` | `MstpTransport<S>` | `u8` | none |
 | `Prebuilt<T>` | `Prebuilt::new(transport)` | `handles(LinkHandles)` | `T` | `MacAddr` | none |
 
 - `BipLink::open_now` is the body of `BipEndpointBuilder::build_transport`
@@ -234,17 +265,45 @@ do without, and bare-name setters for the rest. Timers are `Duration`.
   `release_previous_bbmd` without `foreign_device`.
 - `ScHubLink` takes the dialer that exists
   (`crates/bacnet-transport/src/sc/connector.rs:170`), which holds the hub
-  URLs, the TLS configuration and the connect timeout. Its heartbeat check
-  is the transport's own, called, not copied.
+  URLs, the TLS configuration and the connect timeout, and whose own
+  checks `validate` calls. The heartbeat check is the transport's own,
+  called, not copied; the two `Duration`s must be whole milliseconds,
+  which is what the transport takes. `npdu_admission_policy` takes the
+  transport's `ScNpduAdmissionPolicy`; `validate` calls the policy's own
+  check and `open` applies it through the transport's two setters
+  (`with_npdu_per_origin_limit`, `with_control_rate_limit`), as
+  `ScClientBuilder::sc_settings` does, so the cutover of the client cannot
+  drop it. The defaults are the transport's (its heartbeat constants and
+  the policy's `Default`).
 - `ScSocketLink` is for a socket the caller connected: the loopback socket
   of the tests, or a TLS socket dialed by hand (`endpoint/sc.rs:285`,
   `:320`). It can reuse its socket after a loss but cannot dial again.
 - `Prebuilt` is every other case: `LoopbackTransport`, the shared
   `TestTransport`, Ethernet, a router's application port. It is a struct
   with private fields, not a tuple struct, so it can carry handles; its
-  `validate` accepts, and its handles are empty unless given.
+  `validate` accepts, and its handles are empty unless given. It does not
+  check that the transport is unstarted; a started one is refused by the
+  `start()` its new owner makes.
 - A `Mapped<L, F>` adapter, made only by a builder's `map_transport`, opens
   `L` and passes the transport through `F`, keeping the handles.
+
+**Where a spec is stricter or looser than today's builders.** The endpoint
+builders already open through the specs with their own checks first, so
+nothing changed for them in PR 4a. Each later cutover PR lists the rows
+that apply to it as Breaking notes with a migration line.
+
+| Builder cut over | What changes when it opens through the spec |
+|---|---|
+| B/IP client and server builders (`BipLink`) | **Decision (lead, 2026-12-06):** at this cutover `BipLink` refuses `release_previous_bbmd` without a foreign-device mode, as `Bip6Link` does. Today the spec accepts it, because the endpoint builder does, and the transport warns and drops the flag; the flag is lost today anyway. PR 4a leaves `BipLink` as it is so the endpoint builder does not change |
+| B/IPv6 client and server builders (`Bip6Link`) | stricter: `release_previous_bbmd` without `foreign_device` is refused; today it is accepted and dropped with a warning |
+| Every SC builder | stricter: a heartbeat interval or timeout that is not whole milliseconds is refused (only reachable where the builder takes a `Duration`) |
+| `ScServerBuilder` | stricter, all before the dial: the VMAC refusals (zero, broadcast), the heartbeat range check and the dialer's hub URL checks, which today surface only from the dial or from `start()`; the identity check (UUID, SC port VMAC), which it does not make today. Different: the dial goes through `ScHubDialer`, so it has the dialer's connect bound (10 s by default) and the reconnect path uses the dialer's connector, not the builder's own closure |
+| `ScClientBuilder` | the VMAC refusal has the spec's text, and the order of refusals is the spec's (VMAC, UUID, reconnect, heartbeat, admission policy, identity, then the dialer); stricter: the heartbeat range check and the identity check now come before the dial |
+| MS/TP builders | none: `MstpLink` runs `MstpConfig::validate` and the echo check, which the builders run |
+
+For 5a: the endpoint's `check_identity` (`endpoint/sc.rs`) makes the same
+two refusals as the SC specs' node check, and is removed there once the
+builder's own refusal text is no longer pinned.
 
 A spec holds no request settings and no device settings. That is the line
 that removes `interface`, `port` and the share flags from `ClientConfig` and
@@ -674,23 +733,16 @@ request half that touches about 80 files (§8.1).
 
 - **Nothing was built**, and no count was taken. The count expectation in
   §10 is a prediction from the three conversions that go.
-- **`LinkNode`** was designed from the three checks named in §2 and not
-  compiled: that `open(self, node: LinkNode<'_>)` returns a `Send` future
-  under the trait's bound, and that `(NetworkType, MacAddr)` pairs are
-  enough for every check a builder makes against an identity.
 - **`binding_reference` for B/IP** returns what the builder passes to
   `SourceRoutes::new` today (the broadcast address and port); why the route
   check wants that and not the bound address was not traced. `None` for
   `Prebuilt` and `Bip6Link` assumes the generic path's check at start is
-  enough for them.
-- **`open_now` for `MstpLink` and `Bip6Link`** assumes neither constructs
-  anything that waits; `build_session` (MS/TP) and `Bip6Transport::new`
-  are sync today.
-- **`Bip6Vmac` as `Bip6Link::Peer`.** The 3-octet VMAC type's name was not
-  looked up, and source Audit bindings over B/IPv6 have no caller today.
-- **`ScSocketLink` and `ScHubLink` sharing one heartbeat check** assumes
-  the transport exposes its range check without a started transport; today
-  it runs at `TransportPort::start`.
+  enough for them. No builder calls `binding_reference` yet: the endpoint
+  builders still pass their own fields to the route check, until 5a.
+- **`LinkNode` in a builder above the endpoint crate.** The SC endpoint
+  builder fills it from a `DeviceIdentity` and the specs make its checks
+  (built and tested in PR 4a); a standalone client builder has not used
+  it yet.
 - **`const fn` setters and `Copy`** on a struct holding `Option<Duration>`
   are assumed to compile on the workspace's Rust 1.95.
 - **That `Error::InvalidConfig` and `Refusal` are available in
