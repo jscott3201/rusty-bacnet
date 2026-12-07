@@ -178,6 +178,37 @@ fn redial_backoff_table_bounds_and_expiry_without_sleep() {
     ));
 }
 
+/// A delay counted again after a goodbye that outlasted it holds the URI
+/// for the whole delay from then, and adds no failure (#2852).
+#[test]
+fn a_restarted_delay_counts_from_the_goodbye_s_end() {
+    let mut table = RedialBackoff::new();
+    let now = Instant::now();
+    let uri = "wss://peer.example/sc".to_owned();
+    table.restart_delay(&uri, now);
+    assert!(!table.is_backed_off(&uri, now), "no failure, no delay");
+    table.record_failure(uri.clone(), now);
+    let ended = now + Duration::from_millis(1_300);
+    assert!(
+        !table.is_backed_off(&uri, ended),
+        "the goodbye outlasted it"
+    );
+    table.restart_delay(&uri, ended);
+    let first = redial_backoff_delay(1);
+    let just_before = |at: Instant| at - Duration::from_millis(1);
+    assert!(table.is_backed_off(&uri, just_before(ended + first)));
+    assert!(!table.is_backed_off(&uri, ended + first));
+    // Never shortened: a restart from an earlier time leaves the delay.
+    table.restart_delay(&uri, now);
+    assert!(table.is_backed_off(&uri, just_before(ended + first)));
+    // Still one failure: the next one waits the second delay.
+    let next = ended + first;
+    table.record_failure(uri.clone(), next);
+    let second = redial_backoff_delay(2);
+    assert!(table.is_backed_off(&uri, just_before(next + second)));
+    assert!(!table.is_backed_off(&uri, next + second));
+}
+
 #[test]
 fn direct_pool_hit_miss_eviction_idle_expiry_without_sleep() {
     let mut pool: DirectPool = DirectPool::new();

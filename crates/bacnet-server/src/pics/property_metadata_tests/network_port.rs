@@ -116,13 +116,22 @@ fn pics_non_bip_application_profiles_exclude_ipv4_rows() {
     let non_bip = |kind| {
         NetworkPortObject::new_non_bip(0, "non-B/IP", kind, 0, Default::default(), 1476).unwrap()
     };
-    // A BACnet/SC port serves the same rows until it has its own (#2852).
-    for object in [
-        non_bip(bacnet_types::enums::NetworkType::ETHERNET),
-        non_bip(bacnet_types::enums::NetworkType::VIRTUAL),
-        NetworkPortObject::new_sc(0, "SC", 0, [2; 6], 1476).unwrap(),
-    ] {
-        let mut db = ObjectDatabase::new();
+    // A BACnet/SC port serves the same rows below 24 (#2852): addendum cc's
+    // rows come with the claim of 24, which the port refuses for now.
+    let claimed = [
+        bacnet_types::protocol_revision::ProtocolRevision::R22,
+        bacnet_types::protocol_revision::ProtocolRevision::R23,
+    ];
+    let objects = claimed.into_iter().flat_map(|claimed| {
+        [
+            non_bip(bacnet_types::enums::NetworkType::ETHERNET),
+            non_bip(bacnet_types::enums::NetworkType::VIRTUAL),
+            NetworkPortObject::new_sc(0, "SC", 0, [2; 6], 1476).unwrap(),
+        ]
+        .map(move |object| (claimed, object))
+    });
+    for (claimed, object) in objects {
+        let mut db = ObjectDatabase::with_protocol_revision(claimed);
         db.add(Box::new(object)).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);

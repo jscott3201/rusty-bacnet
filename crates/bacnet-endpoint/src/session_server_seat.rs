@@ -297,6 +297,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         source_routes: Option<crate::source_audit::recipient::SourceRoutes>,
     ) -> Result<(), Error> {
         let ingress = self.ingress.as_mut().ok_or_else(missing_ingress)?;
+        let sc_status = ingress.sc_port_status();
         // Routed source Audit bindings' routers learn from what comes from
         // their networks, whichever role takes it (#2371).
         if let Some(routers) = source_routes
@@ -321,6 +322,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             receivers.egress.local_network_number(),
         )
         .await?;
+        self.publish_sc_ports(sc_status).await?;
         let source = SourceSlot::default();
         if let Some(mut seat) = seat {
             seat.node = Some(self.node_device());

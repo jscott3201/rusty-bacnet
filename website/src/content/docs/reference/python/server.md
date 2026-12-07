@@ -2324,6 +2324,39 @@ a `network_number` of 65535, an `apdu_length` under 50, an empty
 `ip_address`; OverflowError for a number too large for its type;
 RuntimeError once the server has started.
 
+### BACnetServer.add_sc_network_port
+
+```python
+def add_sc_network_port(
+    self,
+    instance: int,
+    name: str,
+    *,
+    network_number: int = 0,
+    apdu_length: int = 1476,
+    operational_certificate_file: int | None = None,
+    issuer_certificate_files: tuple[int, int] | None = None,
+    certificate_signing_request_file: int | None = None,
+) -> None
+```
+
+Add the server's BACnet/SC Network Port (#2852).
+
+Only for `transport="sc"`: the port's VMAC is `sc_vmac`. At
+start the port is lent the link's view, so its MAC\_Address is the
+VMAC the link connected with, which a hub's duplicate refusal can
+change. Network\_Type reads 64, a proprietary value, below protocol
+revision 24; this server does not claim 24 on BACnet/SC yet.
+`operational_certificate_file`, `issuer_certificate_files` and
+`certificate_signing_request_file` name the File instances the
+port's certificate rows point at: one, a pair and one, all four
+distinct, each left out keeping its default (4194299, (4194300,
+4194301) and 4194302). Raises ValueError on another transport,
+without a 6-byte `sc_vmac` and for a repeated or unaddressable
+File instance; BacnetProtocolError
+for a `network_number` of 65535 or an `apdu_length` under 50;
+RuntimeError once the server has started.
+
 ### BACnetServer.start
 
 ```python

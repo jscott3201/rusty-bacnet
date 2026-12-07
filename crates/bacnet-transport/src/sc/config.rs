@@ -42,6 +42,8 @@ impl<W: WebSocketPort> ScTransport<W> {
             stop_gate: crate::stopping::StopGate::default(),
             abort_mark: Arc::default(),
             connect_timeout_ms: 10_000,
+            disconnect_wait: super::CLOSE_GRACE,
+            hub_uris: Default::default(),
             heartbeat_interval_ms: heartbeat::DEFAULT_HEARTBEAT_INTERVAL_MS,
             heartbeat_timeout_ms: heartbeat::DEFAULT_HEARTBEAT_TIMEOUT_MS,
             failover_ws: StdMutex::new(None),

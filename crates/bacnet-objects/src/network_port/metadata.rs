@@ -11,6 +11,7 @@ use crate::property_metadata::{
 };
 use alloc::borrow::Cow;
 use bacnet_types::enums::{IPMode, PropertyIdentifier as P};
+use bacnet_types::protocol_revision::ProtocolRevision;
 
 // 135-2020 Table 12-71. Every port here is at the BACnet application
 // protocol level, which footnote 25 makes the condition for Network_Number,
@@ -235,6 +236,12 @@ pub(super) fn for_object(object: &NetworkPortObject) -> Cow<'_, [PropertyMetadat
                 })
                 .collect(),
         )
+    } else if let Some(sc) = object
+        .sc_port()
+        .filter(|_| object.claimed >= ProtocolRevision::R24)
+    {
+        // The SC property identifiers are revision 24 ones (#2852).
+        super::sc_rows::metadata(COMMON, sc)
     } else {
         Cow::Borrowed(COMMON)
     }

@@ -666,6 +666,14 @@ pub trait TransportPort: Send + Sync {
         None
     }
 
+    /// The live view a BACnet/SC link lends its Network Port object
+    /// (#2852): the settings it started with, its hub connector's state and
+    /// the VMAC its latest connection used. `None`, the default, for a link
+    /// that is not BACnet/SC. A wrapper forwards its inner link's.
+    fn sc_port_status(&self) -> Option<std::sync::Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        None
+    }
+
     /// Retain selected Network Port protection through the last socket owner.
     /// Must be installed once before start, only on a transport that reports
     /// a [`bip_port`](Self::bip_port) or a [`bip6_port`](Self::bip6_port).

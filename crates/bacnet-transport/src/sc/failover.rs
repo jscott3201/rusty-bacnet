@@ -177,6 +177,9 @@ pub(super) struct PrimaryRestoreContext<'a, W> {
     pub(super) restore_disconnect_task: &'a Arc<StdMutex<Option<JoinHandle<()>>>>,
     pub(super) state_tx: &'a watch::Sender<ScConnectionState>,
     pub(super) connect_timeout_ms: u64,
+    /// How long the Disconnect-Request to the failover hub waits for its
+    /// answer (#2852).
+    pub(super) disconnect_wait: Duration,
     pub(super) hub_limits: &'a HubLimits,
     pub(super) observer: &'a ScObserver,
 }
@@ -214,17 +217,21 @@ pub(super) async fn publish_primary_restore<W: WebSocketPort>(
     *current = Some(restored_ws.clone());
     ctx.hub_limits.publish(&c);
     ctx.state_tx.send_replace(c.state);
-    let hub_vmac = c.hub_vmac;
+    let (hub_vmac, local_vmac) = (c.hub_vmac, c.local_vmac);
     drop(c);
     drop(current);
     ctx.observer.primary_restored();
-    ctx.observer
-        .connected(ScActiveHub::Primary, hub_vmac, restored_ws.link_tls());
+    ctx.observer.connected(
+        ScActiveHub::Primary,
+        hub_vmac,
+        local_vmac,
+        restored_ws.link_tls(),
+    );
 
     let disconnect_ws = current_ws.clone();
-    let timeout = ctx.connect_timeout_ms;
+    let (timeout, ack_wait) = (ctx.connect_timeout_ms, ctx.disconnect_wait);
     let task = tokio::spawn(async move {
-        send_disconnect_request(&*disconnect_ws, disconnect_msg, timeout).await;
+        send_disconnect_request(&*disconnect_ws, disconnect_msg, timeout, ack_wait).await;
     });
     if let Some(previous) = ctx.restore_disconnect_task.locked().replace(task) {
         previous.abort();
@@ -233,20 +240,22 @@ pub(super) async fn publish_primary_restore<W: WebSocketPort>(
 }
 
 /// Leave the failover hub once the primary is back: a Disconnect-Request,
-/// a wait of at most the close grace for its Disconnect-ACK (or NAK), then a
-/// close with 1000, as the requester does in Annex AB.6.2.2 (#2520). Nothing
-/// else reads this socket now. The answering close is not awaited.
+/// a wait of at most `ack_wait`, the disconnect wait, for its
+/// Disconnect-ACK (or NAK), then a close with 1000, as the requester does in
+/// Annex AB.6.2.2 (#2520). Nothing else reads this socket now. The
+/// answering close is not awaited.
 async fn send_disconnect_request<W: WebSocketPort>(
     ws: &W,
     disconnect_msg: Option<ScMessage>,
     timeout_ms: u64,
+    ack_wait: Duration,
 ) {
     if let Some(msg) = disconnect_msg {
         let mut buf = BytesMut::new();
         encode_sc_message(&mut buf, &msg);
         match tokio::time::timeout(Duration::from_millis(timeout_ms), ws.send(buf.freeze())).await {
             Ok(Ok(())) if ws.awaits_disconnect_ack() => {
-                let _ = tokio::time::timeout(super::CLOSE_GRACE, disconnect_answered(ws)).await;
+                let _ = tokio::time::timeout(ack_wait, disconnect_answered(ws)).await;
             }
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
@@ -322,6 +331,7 @@ mod tests {
                     restore_disconnect_task: &disconnect,
                     state_tx: &state,
                     connect_timeout_ms: 500,
+                    disconnect_wait: crate::sc::CLOSE_GRACE,
                     hub_limits: &limits,
                     observer: &ScObserver::new(),
                 },

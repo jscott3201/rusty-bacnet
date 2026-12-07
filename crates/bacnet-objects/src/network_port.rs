@@ -12,8 +12,10 @@
 //! change them, and wait for activation (`pending`), as is a B/IP port's
 //! multicast group (`multicast`).
 //! Other snapshots expose only the common application rows;
-//! they do not claim a complete transport-specific SC, Ethernet or MS/TP profile.
-//! A BACnet/SC port's Network_Type follows its device's claim (`sc`).
+//! they do not claim a complete transport-specific Ethernet or MS/TP profile.
+//! A BACnet/SC port's Network_Type and rows follow its device's claim
+//! (`sc`): from claim 24 it serves its BACnet/SC rows, read from its link
+//! (`sc_rows`).
 
 use crate::prelude::*;
 use alloc::borrow::Cow;
@@ -29,20 +31,26 @@ use crate::traits::BACnetObject;
 mod bip6_config;
 mod bip_config;
 mod bip_mode;
+mod certificate_file;
 mod ip_config;
 mod metadata;
 mod multicast;
 mod pending;
 mod registration;
 mod sc;
+mod sc_profile;
+mod sc_rows;
 use bacnet_types::network_number::NetworkNumber;
 pub use bip_config::BipPortConfig;
 pub(crate) use bip6_config::Bip6Bind;
 pub use bip6_config::Bip6PortConfig;
+pub use certificate_file::MAX_CERTIFICATE_FILE_OCTETS;
+pub(crate) use certificate_file::{CertificateFile, CertificateKind, is_certificate_file};
 use ip_config::IpConfig;
 pub(crate) use ip_config::{PortAddress, PortBind};
 pub(crate) use registration::Reserved;
 pub use sc::SC_PROPRIETARY_NETWORK_TYPE;
+pub use sc_profile::{ScCertificateFiles, ScPortProfile};
 
 /// Where a port's Network_Type comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +90,9 @@ pub struct NetworkPortObject {
     /// The B/IP multicast group the owner lends, and a written one waiting.
     multicast: multicast::Multicast,
     binding: alloc::sync::Weak<()>,
+    /// A BACnet/SC port's profile, settings and live view; `None` for the
+    /// other network types.
+    sc: Option<Box<sc::ScPort>>,
 }
 
 impl NetworkPortObject {
@@ -129,6 +140,7 @@ impl NetworkPortObject {
             activation: false,
             multicast: Default::default(),
             binding: alloc::sync::Weak::new(),
+            sc: None,
         })
     }
 
@@ -190,6 +202,7 @@ impl NetworkPortObject {
             activation: false,
             multicast: Default::default(),
             binding: alloc::sync::Weak::new(),
+            sc: None,
         })
     }
 
@@ -237,11 +250,19 @@ impl BACnetObject for NetworkPortObject {
             P::NETWORK_NUMBER_QUALITY => Ok(PropertyValue::Enumerated(
                 self.network_number.snapshot().1.into(),
             )),
-            P::MAC_ADDRESS => Ok(PropertyValue::OctetString(self.mac_address.to_vec())),
+            P::MAC_ADDRESS => Ok(match self.sc_port() {
+                Some(sc) => sc_rows::mac_address(sc, &self.mac_address),
+                None => PropertyValue::OctetString(self.mac_address.to_vec()),
+            }),
             P::APDU_LENGTH => Ok(PropertyValue::Unsigned(self.apdu_length.into())),
             // Zero says the rate is unknown (Clause 12.56); no NIC speed is measured.
             P::LINK_SPEED => Ok(PropertyValue::Real(0.0)),
             P::CHANGES_PENDING => Ok(PropertyValue::Boolean(self.changes_pending())),
+            _ if self.sc.is_some() => self
+                .sc_port()
+                .filter(|_| self.claimed >= ProtocolRevision::R24)
+                .and_then(|sc| sc_rows::read(sc, property, array_index))
+                .unwrap_or_else(|| Err(common::unknown_property_error())),
             _ => {
                 let config = self
                     .ip
@@ -307,13 +328,18 @@ impl BACnetObject for NetworkPortObject {
         metadata::for_object(self)
     }
 
-    // The claim moves only a BACnet/SC port's Network_Type, so every claim
-    // is taken.
+    // Only a BACnet/SC port refuses a claim: from 24 for now (`sc`).
+    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
+        self.check_sc_claim(claimed)
+    }
+
+    // The claim moves only a BACnet/SC port's Network_Type and rows.
     fn tell_claim(
         &mut self,
         claimed: ProtocolRevision,
         _: &crate::traits::ClaimToken,
     ) -> Result<(), RevisionError> {
+        self.check_sc_claim(claimed)?;
         self.claimed = claimed;
         Ok(())
     }
@@ -337,5 +363,7 @@ mod registration_tests;
 mod required_rows_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod sc_rows_tests;
 #[cfg(test)]
 mod tests;
