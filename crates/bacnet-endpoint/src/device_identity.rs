@@ -6,6 +6,7 @@ use bacnet_types::MacAddr;
 use bacnet_types::data_link::DataLink;
 use bacnet_types::error::{Error, Refusal};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
 
 impl<T: TransportPort + 'static> EndpointSession<T> {
@@ -151,9 +152,25 @@ impl<T: TransportPort + 'static> Drop for IdentityPreparation<'_, T> {
 }
 
 impl<T: TransportPort + 'static> EndpointSession<T> {
+    /// A node has two holders of a segment timeout until the builders are
+    /// reshaped (#2928): its identity, which stays the source, and its
+    /// request settings. One set in the settings must be the identity's.
+    fn check_segment_timeout(&self) -> Result<(), Error> {
+        let Some(identity) = &self.identity else {
+            return Ok(());
+        };
+        let requests = self.config.requests;
+        let stated = Duration::from_millis(identity.apdu_segment_timeout_ms());
+        if requests.segment_timeout_is_set() && requests.segment_timeout() != stated {
+            return Err(segment_timeouts_differ(requests.segment_timeout(), stated));
+        }
+        Ok(())
+    }
+
     pub(super) async fn prepare_start(
         &mut self,
     ) -> Result<Option<crate::source_audit::recipient::SourceRoutes>, Error> {
+        self.check_segment_timeout()?;
         let mut preparation = IdentityPreparation {
             original: self.identity.clone(),
             had_database: self.database.is_some(),
@@ -206,6 +223,21 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     }
 }
 
+fn segment_timeouts_differ(set: Duration, stated: Duration) -> Error {
+    let ms = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+    Error::InvalidConfig(
+        Refusal::new(
+            "a node's segment timeout is its identity's APDU_Segment_Timeout ({} ms): the \
+             request settings set another ({} ms)",
+        )
+        .with_values(ms(stated), ms(set)),
+    )
+}
+
 #[cfg(test)]
 #[path = "session_storage_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_request_settings_tests.rs"]
+mod request_settings_tests;

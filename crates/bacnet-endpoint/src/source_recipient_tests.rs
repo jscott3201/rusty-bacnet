@@ -458,8 +458,9 @@ async fn the_default_server_denies_a_peers_write_of_the_recipient() {
         .provision_audit_recipient(device(999))
         .unwrap();
     let config = SessionConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(100))
+            .with_apdu_retries(0),
         ..SessionConfig::default()
     };
     let mut session = bare_session(SessionRole::Both, config)

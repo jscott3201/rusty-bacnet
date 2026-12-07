@@ -120,8 +120,9 @@ async fn site(stations: &[(u16, &[u8])]) -> (Client<TestTransport>, SendLog) {
         .build();
     let sent = transport.sent();
     let config = ClientConfig {
-        apdu_timeout_ms: 500,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(500))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let low = BACnetClient::start(config, transport).await.unwrap();

@@ -35,8 +35,9 @@ struct Rig {
 impl Rig {
     async fn new(window: u8, retries: u8) -> Self {
         let config = ClientConfig {
-            apdu_timeout_ms: TSEG.as_millis() as u64,
-            apdu_retries: retries,
+            requests: crate::client::RequestSettings::new()
+                .with_apdu_timeout(TSEG)
+                .with_apdu_retries(retries),
             max_apdu_length: 50,
             proposed_window_size: window,
             ..ClientConfig::default()
@@ -399,8 +400,9 @@ async fn a_peer_answering_segment_zero_late_stays_remembered() {
 async fn a_later_segment_its_stopped_link_refuses_ends_the_request_cut_off_as_sent() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let config = ClientConfig {
-        apdu_timeout_ms: TSEG.as_millis() as u64,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(TSEG)
+            .with_apdu_retries(0),
         max_apdu_length: 50,
         proposed_window_size: 2,
         ..ClientConfig::default()

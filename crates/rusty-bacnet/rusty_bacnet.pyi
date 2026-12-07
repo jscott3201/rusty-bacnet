@@ -6688,6 +6688,10 @@ class BACnetClient:
         start beside one bound to a specific address (a B/IPv6 foreign
         device), or the reverse. Another transport raises ValueError.
 
+        ``apdu_timeout_ms`` (default 6000) is how long one attempt of a
+        confirmed request waits for its answer: 1 to 4294967295, the range
+        a Device can state, else ValueError.
+
         ``min_request_interval_ms`` (default 0, no pacing; at most
         3,600,000, else ValueError) paces the confirmed requests to each
         destination: each waits until that long after the latest one sent to
@@ -11697,7 +11701,9 @@ class BipEndpoint:
         else ValueError) paces the client role's confirmed requests to each
         destination exactly as ``BACnetClient``'s keyword does (#1542). A
         retry keeps its request's turn; replies, notifications and
-        unconfirmed requests aren't paced."""
+        unconfirmed requests aren't paced.
+        ``apdu_timeout_ms`` (default 6000) must be 1 to 4294967295, the
+        range a Device can state, else ValueError."""
         ...
 
     def add_analog_input(self, instance: int, name: str, units: EngineeringUnits | int = 62, present_value: float = 0.0, *, tags: Optional[list[NameValue]] = None, profile_location: Optional[str] = None, profile_name: Optional[str] = None, high_limit: float | None = None, low_limit: float | None = None, deadband: float | None = None, limit_enable: BitString | None = None, time_delay: int | None = None, time_delay_normal: int | None = None) -> None:
@@ -12276,7 +12282,8 @@ class MstpEndpoint:
         """``read_work_limit``, ``min_request_interval_ms``,
         ``on_reinitialize``, ``after_reinitialize``, ``reinit_password``,
         ``mutation_policy``, ``cov_policy``, ``time_sync_policy`` and
-        ``device_storage_path`` are as for ``BipEndpoint``. Here
+        ``device_storage_path`` are as for ``BipEndpoint``, and so is the
+        range of ``apdu_timeout_ms``. Here
         ``after_reinitialize`` runs once the SimpleACK is queued, before the
         token sends it: stopping the endpoint at once can drop the reply, so
         wait a short while first.

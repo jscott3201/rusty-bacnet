@@ -26,8 +26,9 @@ async fn client() -> (
 ) {
     let (transport, inbound, outbound) = harness(&[1; 6], 1490);
     let config = ClientConfig {
-        apdu_timeout_ms: 20,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_millis(20))
+            .with_apdu_retries(0),
         ..ClientConfig::default()
     };
     let client = BACnetClient::start(config, transport).await.unwrap();

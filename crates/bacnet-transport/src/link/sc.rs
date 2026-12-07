@@ -62,14 +62,9 @@ impl ScSettings {
     /// The heartbeat timing in the milliseconds the transport takes. A
     /// fraction of a millisecond is refused, not rounded.
     fn heartbeat_ms(&self) -> Result<(u64, u64), Error> {
-        let whole = |time: Duration| {
-            time.subsec_nanos()
-                .is_multiple_of(1_000_000)
-                .then(|| u64::try_from(time.as_millis()).unwrap_or(u64::MAX))
-        };
         match (
-            whole(self.heartbeat_interval),
-            whole(self.heartbeat_timeout),
+            whole_ms(self.heartbeat_interval),
+            whole_ms(self.heartbeat_timeout),
         ) {
             (Some(interval), Some(timeout)) => Ok((interval, timeout)),
             _ => Err(Error::invalid_config(
@@ -129,6 +124,14 @@ impl ScSettings {
     }
 }
 
+/// `time` in the milliseconds the transport takes, or `None` when it has
+/// part of a millisecond.
+fn whole_ms(time: Duration) -> Option<u64> {
+    time.subsec_nanos()
+        .is_multiple_of(1_000_000)
+        .then(|| u64::try_from(time.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// A BACnet/SC link over a WebSocket the caller connected: the loopback
 /// socket of a test, or a TLS socket dialed by hand.
 ///
@@ -150,6 +153,8 @@ impl ScSettings {
 pub struct ScSocketLink<W: WebSocketPort> {
     socket: W,
     settings: ScSettings,
+    /// `None`: the transport's default.
+    connect_timeout: Option<Duration>,
 }
 
 impl<W: WebSocketPort> ScSocketLink<W> {
@@ -161,6 +166,7 @@ impl<W: WebSocketPort> ScSocketLink<W> {
         Self {
             socket,
             settings: ScSettings::new(vmac, device_uuid),
+            connect_timeout: None,
         }
     }
 
@@ -170,6 +176,16 @@ impl<W: WebSocketPort> ScSocketLink<W> {
     pub fn heartbeat(mut self, interval: Duration, timeout: Duration) -> Self {
         self.settings.heartbeat_interval = interval;
         self.settings.heartbeat_timeout = timeout;
+        self
+    }
+
+    /// How long the connect handshake over the socket may take (default
+    /// 10 s, the transport's), in whole milliseconds. See
+    /// [`ScTransport::with_connect_timeout_ms`]. `ScHubLink` has no such
+    /// setter: its dialer's connect timeout bounds the dial and the
+    /// handshake both.
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = Some(timeout);
         self
     }
 
@@ -198,8 +214,24 @@ impl<W: WebSocketPort> ScSocketLink<W> {
     /// What [`validate`](LinkSpec::validate) refuses.
     pub fn open_now(self, node: LinkNode<'_>) -> Result<OpenLink<ScTransport<W>>, Error> {
         self.settings.check(node)?;
-        let transport = ScTransport::new(self.socket, self.settings.vmac);
+        let connect_timeout_ms = self.connect_timeout_ms()?;
+        let mut transport = ScTransport::new(self.socket, self.settings.vmac);
+        if let Some(ms) = connect_timeout_ms {
+            transport = transport.with_connect_timeout_ms(ms);
+        }
         self.settings.finish(transport)
+    }
+
+    /// The connect timeout in the milliseconds the transport takes, when
+    /// one was set. A fraction of a millisecond is refused, not rounded.
+    fn connect_timeout_ms(&self) -> Result<Option<u64>, Error> {
+        match self.connect_timeout.map(whole_ms) {
+            Some(None) => Err(Error::invalid_config(
+                "BACnet/SC link: the connect timeout must be whole milliseconds",
+            )),
+            Some(ms) => Ok(ms),
+            None => Ok(None),
+        }
     }
 }
 
@@ -210,7 +242,8 @@ impl<W: WebSocketPort> LinkSpec for ScSocketLink<W> {
     type Peer = Vmac;
 
     fn validate(&self, node: LinkNode<'_>) -> Result<(), Error> {
-        self.settings.check(node)
+        self.settings.check(node)?;
+        self.connect_timeout_ms().map(drop)
     }
 
     fn open(

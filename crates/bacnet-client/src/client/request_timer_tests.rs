@@ -103,8 +103,9 @@ async fn max_retry_budget_sends_exactly_255_retransmissions() {
         LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
     let mut server_rx = server_transport.start().await.unwrap();
     let config = ClientConfig {
-        apdu_timeout_ms: 1,
-        apdu_retries: u8::MAX,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(1))
+            .with_apdu_retries(u8::MAX),
         ..ClientConfig::default()
     };
     let mut client = BACnetClient::start(config, client_transport).await.unwrap();
@@ -151,8 +152,9 @@ async fn retry_send_failure_precedes_final_timeout_indication() {
         Arc::clone(&release_retry),
     );
     let config = ClientConfig {
-        apdu_timeout_ms: 10,
-        apdu_retries: 1,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(10))
+            .with_apdu_retries(1),
         ..ClientConfig::default()
     };
     let mut client = BACnetClient::start(config, transport).await.unwrap();
@@ -192,8 +194,9 @@ async fn blocked_retry_does_not_block_segment_admission_or_cancel_on_send_failur
         Arc::clone(&release_retry),
     );
     let config = ClientConfig {
-        apdu_timeout_ms: 50,
-        apdu_retries: 1,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(50))
+            .with_apdu_retries(1),
         ..ClientConfig::default()
     };
     let client = BACnetClient::start(config, transport).await.unwrap();

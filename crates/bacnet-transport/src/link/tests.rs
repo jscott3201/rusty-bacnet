@@ -37,19 +37,19 @@ where
 
 #[tokio::test]
 async fn one_generic_builder_opens_every_link() {
-    let node = 7;
+    let instance = 7;
     let bip = BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST);
-    assert!(build(bip, node).await.unwrap().bip.is_some());
+    assert!(build(bip, instance).await.unwrap().bip.is_some());
     let mstp = MstpLink::new(LoopbackSerial::pair().0, 3);
-    assert!(build(mstp, node).await.unwrap().mstp.is_some());
+    assert!(build(mstp, instance).await.unwrap().mstp.is_some());
     let sc = ScSocketLink::new(LoopbackWebSocket::pair().0, [2, 0, 0, 0, 0, 1], [0x42; 16]);
-    assert!(build(sc, node).await.unwrap().sc.is_some());
-    let handles = build(Prebuilt::new(loopback()), node).await.unwrap();
+    assert!(build(sc, instance).await.unwrap().sc.is_some());
+    let handles = build(Prebuilt::new(loopback()), instance).await.unwrap();
     assert!(handles.bip.is_none() && handles.frame_tap.is_none());
     #[cfg(feature = "ipv6")]
     {
         let bip6 = Bip6Link::new(std::net::Ipv6Addr::LOCALHOST, 0);
-        assert!(build(bip6, node).await.unwrap().frame_tap.is_some());
+        assert!(build(bip6, instance).await.unwrap().frame_tap.is_some());
     }
 }
 

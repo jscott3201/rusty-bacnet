@@ -349,7 +349,7 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
         config.device = identity
             .resolve(node.client_max_apdu_length)?
             .resolve(link.capacity)?;
-        config.cov_retry_timeout_ms = node.apdu_timeout_ms;
+        config.cov_retry_timeout_ms = node.apdu_timeout_ms();
         config.notification_retries = node.apdu_retries;
         let bindings = self.configured_device_bindings.clone();
         let settled = super::lifecycle::settings::settle(&mut config, bindings, link.is_group)?;
@@ -524,7 +524,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
                 .and_then(|device| device.device_authority_internal())
         {
             device.set_apdu_timing(
-                u32::try_from(node.apdu_timeout_ms).unwrap_or(u32::MAX),
+                u32::try_from(node.apdu_timeout_ms()).unwrap_or(u32::MAX),
                 u32::from(node.apdu_retries),
             );
         }
@@ -594,7 +594,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         // The node accepts the smaller of its roles' largest APDUs
         // (Clause 12.11.18); the link's capacity bounds it further at start.
         self.config.device = identity.resolve(node.client_max_apdu_length)?;
-        self.config.cov_retry_timeout_ms = node.apdu_timeout_ms;
+        self.config.cov_retry_timeout_ms = node.apdu_timeout_ms();
         self.config.notification_retries = node.apdu_retries;
         Ok(state_timing)
     }
@@ -639,7 +639,7 @@ fn node_contradictions(
             "cov_retry_timeout_ms",
             config.cov_retry_timeout_ms,
             defaults.cov_retry_timeout_ms,
-            node.apdu_timeout_ms,
+            node.apdu_timeout_ms(),
         ),
         (
             "notification_retries",
@@ -682,13 +682,13 @@ fn node_contradictions(
             Some(u64::from(model.apdu_retries)),
         );
         let node_timing = (
-            Some(node.apdu_timeout_ms),
+            Some(node.apdu_timeout_ms()),
             Some(u64::from(node.apdu_retries)),
         );
         state_timing = declared == defaults;
         if state_timing {
             tracing::debug!(
-                apdu_timeout_ms = node.apdu_timeout_ms,
+                apdu_timeout_ms = node.apdu_timeout_ms(),
                 apdu_retries = node.apdu_retries,
                 "the database's Device declares the object model's default APDU timing: \
                      it is given the node's"
@@ -699,7 +699,7 @@ fn node_contradictions(
                     "a server on a node's seat serves the node's APDU_Timeout ({} ms) and \
                      Number_Of_APDU_Retries ({}): the database's Device declares others",
                 )
-                .with_values(node.apdu_timeout_ms, u64::from(node.apdu_retries)),
+                .with_values(node.apdu_timeout_ms(), u64::from(node.apdu_retries)),
             ));
         }
     }

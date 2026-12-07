@@ -17,7 +17,7 @@ fn settings(client: bool) -> NodeDevice {
     NodeDevice {
         client,
         client_max_apdu_length: 480,
-        apdu_timeout_ms: 2_000,
+        apdu_timeout: std::time::Duration::from_secs(2),
         apdu_retries: 1,
     }
 }

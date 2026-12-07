@@ -569,7 +569,7 @@ async fn source_read_range_cancelled_caller_keeps_one_retry_record_and_stop_rele
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_retries = 1;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = range_start(&client, peer.local_mac(), None);

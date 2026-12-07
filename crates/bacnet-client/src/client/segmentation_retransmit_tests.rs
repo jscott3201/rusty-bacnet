@@ -52,12 +52,12 @@ async fn negative_ack_zero_advances_past_the_acknowledged_segment() {
     let mut server_rx = server_transport.start().await.unwrap();
 
     let mut config = ClientConfig {
-        apdu_timeout_ms: 2000,
+        requests: crate::client::RequestSettings::new().with_apdu_timeout(Duration::from_secs(2)),
         max_apdu_length: 50,
         proposed_window_size: 2,
         ..ClientConfig::default()
     };
-    config.apdu_retries = 2;
+    config.requests = config.requests.with_apdu_retries(2);
     let mut client = BACnetClient::start(config, client_transport).await.unwrap();
 
     let request_server_mac = server_mac.clone();
@@ -144,12 +144,12 @@ async fn segmented_request_ignores_stale_negative_ack_zero_after_progress() {
     let mut server_rx = server_transport.start().await.unwrap();
 
     let mut config = ClientConfig {
-        apdu_timeout_ms: 2000,
+        requests: crate::client::RequestSettings::new().with_apdu_timeout(Duration::from_secs(2)),
         max_apdu_length: 50,
         proposed_window_size: 2,
         ..ClientConfig::default()
     };
-    config.apdu_retries = 2;
+    config.requests = config.requests.with_apdu_retries(2);
     let mut client = BACnetClient::start(config, client_transport).await.unwrap();
 
     let request_server_mac = server_mac.clone();
@@ -317,8 +317,9 @@ async fn start_three_segment_request(
     let server_rx = server_transport.start().await.unwrap();
 
     let config = ClientConfig {
-        apdu_timeout_ms: 2000,
-        apdu_retries: 0,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(2))
+            .with_apdu_retries(0),
         max_apdu_length: 50,
         proposed_window_size: 2,
         ..ClientConfig::default()
@@ -597,8 +598,9 @@ async fn lost_first_ack_recovers_via_negative_ack_zero() {
     let mut server_rx = server_transport.start().await.unwrap();
 
     let config = ClientConfig {
-        apdu_timeout_ms: 300,
-        apdu_retries: 2,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(300))
+            .with_apdu_retries(2),
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
@@ -745,8 +747,9 @@ async fn a_resend_its_stopped_link_refuses_ends_the_request_cut_off_as_sent() {
     let (client_transport, mut server_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut server_rx = server_transport.start().await.unwrap();
     let config = ClientConfig {
-        apdu_timeout_ms: 2000,
-        apdu_retries: 1,
+        requests: crate::client::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(2))
+            .with_apdu_retries(1),
         max_apdu_length: 50,
         proposed_window_size: 2,
         ..ClientConfig::default()

@@ -12304,12 +12304,44 @@ save_checkpoint(cursor); // resume from it later for the records logged since
 
 The endpoint client has the same `read_log_page`, and
 `bacnet_client::log_reader::read_log_page` runs over any `LogRequester`. The
-endpoint session's `min_request_interval_ms` paces its pages as below.
+endpoint session's pacing interval (`SessionConfig::requests`, or the
+endpoint builders' `min_request_interval_ms`) paces its pages as below.
+
+### Request settings
+
+`RequestSettings` (`bacnet_types::request_settings`, re-exported by
+`bacnet_client::client` and `bacnet_endpoint`) holds how a requester waits:
+the APDU timeout, the retries, the segment timeout and the pacing interval,
+as `Duration`s (#2928). `ClientConfig::requests` and `SessionConfig::requests`
+carry one. Its `validate()`, which a client's start and
+`EndpointSession::new` call, refuses an APDU timeout (or a segment timeout
+that was set) that is zero, more than `u32::MAX` ms, or not whole
+milliseconds, and a pacing interval of more than an hour. A segment timeout
+that is not set follows the APDU timeout. On a session with a `device`, the
+segment timeout is the identity's APDU_Segment_Timeout; one set in the
+settings must equal it, or the start is refused.
+
+```rust,ignore
+use std::time::Duration;
+use bacnet_client::client::{ClientConfig, RequestSettings};
+
+let config = ClientConfig {
+    requests: RequestSettings::new()
+        .with_apdu_timeout(Duration::from_secs(3))
+        .with_apdu_retries(1),
+    ..ClientConfig::default()
+};
+```
+
+The builders' millisecond setters (`apdu_timeout_ms`, `apdu_retries`,
+`apdu_segment_timeout_ms`, `min_request_interval_ms`, the endpoint builders'
+`client_timers`) write into the same value.
 
 ### Pacing
 
-`min_request_interval_ms` on every `BACnetClient` builder (and in
-`ClientConfig`), default 0 and at most 3,600,000 (an hour), paces the
+`min_request_interval_ms` on every `BACnetClient` builder (the pacing
+interval of `ClientConfig::requests`, a `RequestSettings`), default 0 and at
+most 3,600,000 (an hour), paces the
 confirmed requests to each destination. A request goes once that long has
 passed since the latest request sent to that destination finished, by a reply,
 an error or its caller giving up, or since that request was sent while it is
@@ -12323,8 +12355,8 @@ request takes its path lease, which every device on that network behind that
 router shares, so there the pause after a reply holds for requests made one
 after another, not for concurrent ones.
 
-The endpoint client takes the same setting (#1542): `SessionConfig`'s
-`min_request_interval_ms`, or `min_request_interval_ms` on `BipEndpointBuilder`,
+The endpoint client takes the same setting (#1542): the pacing interval of
+`SessionConfig::requests`, or `min_request_interval_ms` on `BipEndpointBuilder`,
 `ScEndpointBuilder` and `MstpEndpointBuilder`, with the same default and cap
 (more than an hour fails `EndpointSession::new`). It uses the same pacer, so
 the interval is measured and a destination is keyed (network plus MAC) as
@@ -16001,10 +16033,10 @@ together, and a request queue full of I-Ams about 50 KB.
 
 Older and slower peers: a dropped request or answer costs its requester one
 APDU timeout, and a requester with a long timeout or no retries pays it in
-full. The endpoint's client defaults to `apdu_timeout_ms: 6000` and
-`apdu_retries: 3` (#2617), so a dropped answer costs that call a timeout
-before its retry. Where bursts are expected, raise `queue_capacity`, and
-`apdu_retries` on the requesting side.
+full. The endpoint's client defaults to an APDU timeout of 6 s and 3
+retries (`SessionConfig::requests`, #2617), so a dropped answer costs that
+call a timeout before its retry. Where bursts are expected, raise
+`queue_capacity`, and the retries on the requesting side.
 Standalone `BACnetClient` and `BACnetServer` don't use this classifier.
 
 ### Full client on an endpoint
@@ -16317,8 +16349,8 @@ session.stop().await?; // stops the server, then the link
 - One device, one set of settings: the server serves the node's Device. Its
   identity is the session's, with Max_APDU_Length_Accepted the smaller of
   the identity's and the client's `max_apdu_length` (Clause 12.11.18).
-  APDU_Timeout and Number_Of_APDU_Retries are `SessionConfig::apdu_timeout_ms`
-  and `apdu_retries` (default 6000 ms and 3), which the client uses and the
+  APDU_Timeout and Number_Of_APDU_Retries are the APDU timeout and retries
+  of `SessionConfig::requests` (default 6 s and 3), which the client uses and the
   server's confirmed notifications use too (`cov_retry_timeout_ms`,
   `notification_retries`). On a `Both` session Protocol_Services_Supported
   lists what the client executes (I-Am, I-Have, and the COV notifications

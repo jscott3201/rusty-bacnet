@@ -402,8 +402,9 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
         transport,
         SessionRole::ClientOnly,
         bacnet_endpoint::session::SessionConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(1))
+                .with_apdu_retries(0),
             ..bacnet_endpoint::session::SessionConfig::default()
         },
     )
@@ -513,8 +514,9 @@ async fn a_routed_read_through_a_group_router_is_refused_unsent() {
         transport,
         SessionRole::ClientOnly,
         bacnet_endpoint::session::SessionConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 0,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(1))
+                .with_apdu_retries(0),
             ..bacnet_endpoint::session::SessionConfig::default()
         },
     )

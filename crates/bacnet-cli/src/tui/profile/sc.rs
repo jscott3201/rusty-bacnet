@@ -404,9 +404,10 @@ impl Sc {
                 return Err(format!("{label} path is required"));
             }
         }
-        if self.min_interval_ms > bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS {
+        if self.min_interval_ms > crate::args::MAX_MIN_INTERVAL_MS {
             return Err("min_interval_ms must be at most 3600000".into());
         }
+        crate::args::check_timeout_ms(self.timeout_ms)?;
         Ok(())
     }
 

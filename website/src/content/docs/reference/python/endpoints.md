@@ -199,6 +199,8 @@ else ValueError) paces the client role's confirmed requests to each
 destination exactly as `BACnetClient`'s keyword does (#1542). A
 retry keeps its request's turn; replies, notifications and
 unconfirmed requests aren't paced.
+`apdu_timeout_ms` (default 6000) must be 1 to 4294967295, the
+range a Device can state, else ValueError.
 
 ### BipEndpoint.add_analog_input
 
@@ -1260,7 +1262,8 @@ def __init__(
 `read_work_limit`, `min_request_interval_ms`,
 `on_reinitialize`, `after_reinitialize`, `reinit_password`,
 `mutation_policy`, `cov_policy`, `time_sync_policy` and
-`device_storage_path` are as for `BipEndpoint`. Here
+`device_storage_path` are as for `BipEndpoint`, and so is the
+range of `apdu_timeout_ms`. Here
 `after_reinitialize` runs once the SimpleACK is queued, before the
 token sends it: stopping the endpoint at once can drop the reply, so
 wait a short while first.

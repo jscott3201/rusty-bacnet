@@ -43,8 +43,9 @@ struct FullCapacityFixture {
 impl FullCapacityFixture {
     async fn start() -> Self {
         let config = ClientConfig {
-            apdu_timeout_ms: 30_000,
-            apdu_retries: 0,
+            requests: crate::client::RequestSettings::new()
+                .with_apdu_timeout(Duration::from_secs(30))
+                .with_apdu_retries(0),
             ..ClientConfig::default()
         };
         let (client_transport, mut server) =

@@ -91,8 +91,16 @@ async fn the_stations_of_another_network_share_its_lane() {
 async fn requests_admitted_together_go_the_interval_apart() {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
     let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
-    endpoint.session.client_config.min_request_interval_ms = 1_000;
-    endpoint.session.client_config.apdu_timeout_ms = 60_000;
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_secs(1));
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     endpoint.start(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let reads: Vec<_> = (0..LANE_SHARE + 2)
@@ -146,8 +154,16 @@ async fn requests_admitted_together_go_the_interval_apart() {
 async fn a_request_waiting_for_its_turn_keeps_no_one_out_of_its_lane() {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
     let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
-    endpoint.session.client_config.min_request_interval_ms = 1_000;
-    endpoint.session.client_config.apdu_timeout_ms = 60_000;
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_min_request_interval(std::time::Duration::from_secs(1));
+    endpoint.session.client_config.requests = endpoint
+        .session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     endpoint.start(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let at = |last| Station::routed(&mac(ROUTER), REMOTE_NETWORK, &mac(last));
