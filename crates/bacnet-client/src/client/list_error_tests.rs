@@ -107,7 +107,7 @@ async fn list_services_surface_the_first_failed_element_number() {
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut received = peer.start().await.unwrap();
     // A reply the client cannot decode times out quickly instead of hanging.
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .apdu_timeout_ms(500)
         .build()

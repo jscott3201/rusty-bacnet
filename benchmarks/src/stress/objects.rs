@@ -25,7 +25,7 @@ pub async fn run(_transport: &str, duration_secs: u64, steps: &[u64]) -> Vec<Deg
         let db = make_large_db(1234, count as u32);
         let mut server = make_bip_server_with_db(db).await.unwrap();
         let server_mac = server.local_mac().to_vec();
-        let mut client = make_stress_client().await.unwrap();
+        let client = make_stress_client().await.unwrap();
 
         let rss_before = current_rss_kb();
         let mut recorder = LatencyRecorder::new();

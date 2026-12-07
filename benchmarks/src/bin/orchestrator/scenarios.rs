@@ -85,7 +85,7 @@ pub async fn run_rp_scenario(
     via: Option<Via>,
     duration: Duration,
 ) -> Result<DegradationPoint, Error> {
-    let mut client = client_on(interface, 0, broadcast).await?;
+    let client = client_on(interface, 0, broadcast).await?;
     let point = read_loop(&client, label, param, target_ip, via, duration).await;
     let _ = client.stop().await;
     Ok(point)
@@ -108,7 +108,7 @@ fn round_gap() -> Duration {
 /// between them); its percentiles are the time to the last I-Am. A device
 /// may broadcast its I-Am to UDP port 47808, so the client binds that port.
 pub async fn discovery(fleet: u64, duration: Duration) -> Result<DegradationPoint, Error> {
-    let mut client = client_on(
+    let client = client_on(
         Ipv4Addr::new(172, 20, 5, 100),
         47808,
         Ipv4Addr::new(172, 20, 5, 255),
@@ -188,7 +188,7 @@ const SERVER_A: (u32, [u8; 4]) = (1000, [172, 20, 0, 10]);
 /// or it would reach network 1 directly.
 pub async fn foreign(param: u64, duration: Duration) -> Result<DegradationPoint, Error> {
     let interface = Ipv4Addr::new(172, 20, 4, 10);
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(interface)
         .port(0)
         .broadcast_address(Ipv4Addr::new(172, 20, 4, 255))

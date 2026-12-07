@@ -115,7 +115,7 @@ async fn the_session_stopping_first_fails_open_requests_and_stops_the_link_under
 
         // The client's own stop succeeds and stops nothing more, and its
         // drop is harmless.
-        let mut client = Arc::try_unwrap(client).ok().expect("the only handle");
+        let client = Arc::try_unwrap(client).ok().expect("the only handle");
         client.stop().await.unwrap();
         drop(client);
         assert_eq!(lab.node_link.stops(), 1);
@@ -140,7 +140,7 @@ async fn the_client_stopping_first_leaves_the_session_and_its_link_running() {
         // the client can be stopped: its lease goes back to the node's pool.
         read.abort();
         assert!(read.await.unwrap_err().is_cancelled());
-        let mut client = Arc::try_unwrap(client).ok().expect("the only handle");
+        let client = Arc::try_unwrap(client).ok().expect("the only handle");
         client.stop().await.unwrap();
         assert_eq!(lab.node_link.stops(), 0);
         drop(client);

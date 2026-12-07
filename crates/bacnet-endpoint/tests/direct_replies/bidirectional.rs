@@ -228,7 +228,7 @@ async fn connect_port(ca: &TestCa, uri: String) -> (ScParts, DirectListener, Loo
 async fn outbound_tls_public_client_notification_and_reject_use_original_socket() {
     let ca = TestCa::new();
     let (mut peer, port) = Peer::start(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let mut notifications = client.cov_notifications();
@@ -281,7 +281,7 @@ async fn outbound_tls_live_endpoint_and_server_return_data_on_original_socket() 
 async fn standard_client_direct_request_accepts_matching_hub_response() {
     let ca = TestCa::new();
     let (mut peer, port) = Peer::start(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let request = client.read_property(&REMOTE, csv_oid(), PropertyIdentifier::OBJECT_NAME, None);
@@ -301,7 +301,7 @@ async fn standard_client_pending_direct_request_accepts_replacement_peer_termina
     use bacnet_transport::sc_tls::TlsWebSocket;
     let ca = TestCa::new();
     let (mut peer, port) = Peer::start(&ca).await;
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let request = client.read_property(&REMOTE, csv_oid(), PropertyIdentifier::OBJECT_NAME, None);
@@ -361,7 +361,7 @@ async fn standard_client_hub_request_accepts_matching_direct_response() {
     // listener continues accepting, while discovery is now disabled.
     parts.transport = parts.transport.with_direct_discovery(false);
     let port = parts.into_port();
-    let mut client = BACnetClient::start(ClientConfig::default(), port)
+    let client = BACnetClient::start(ClientConfig::default(), port)
         .await
         .unwrap();
     let request = client.read_property(&REMOTE, csv_oid(), PropertyIdentifier::OBJECT_NAME, None);

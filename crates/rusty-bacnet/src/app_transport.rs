@@ -23,6 +23,10 @@ pub(crate) enum AppTransport {
     Link(AnyTransport),
     /// A share of a running router's application entity.
     Router(RouterApplicationPort),
+    /// The shared test link, for a test to fail a stop where a real link
+    /// would (#2637).
+    #[cfg(test)]
+    Test(Box<bacnet_transport::test_transport::TestTransport>),
 }
 
 impl AppTransport {
@@ -31,6 +35,8 @@ impl AppTransport {
         match self {
             Self::Link(transport) => Some(transport),
             Self::Router(_) => None,
+            #[cfg(test)]
+            Self::Test(_) => None,
         }
     }
 }
@@ -63,6 +69,8 @@ macro_rules! each {
         match $self {
             AppTransport::Link($t) => $call,
             AppTransport::Router($t) => $call,
+            #[cfg(test)]
+            AppTransport::Test($t) => $call,
         }
     };
 }

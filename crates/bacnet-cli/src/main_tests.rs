@@ -186,7 +186,7 @@ async fn a_bip6_address_target_resolves_to_the_vmac_there() {
     let mut server = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(1234));
     let _server_rx = server.start().await.unwrap();
     let port = server.local_address().unwrap().port();
-    let mut client = BACnetClient::bip6_builder()
+    let client = BACnetClient::bip6_builder()
         .interface(Ipv6Addr::LOCALHOST)
         .port(0)
         // An instance VMAC: a random one needs a multicast probe at start,

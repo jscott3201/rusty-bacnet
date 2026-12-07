@@ -32,7 +32,7 @@ async fn routed_segmented_complex_ack_replies_carry_dnet_dadr() {
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -133,7 +133,7 @@ async fn routed_reassembly_abort_carries_dnet_dadr() {
         LoopbackTransport::pair(client_mac.clone(), router_mac.clone());
     let mut router_rx = router_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()
@@ -251,7 +251,7 @@ async fn routed_unsolicited_segmented_ack_abort_carries_dnet_dadr() {
         LoopbackTransport::pair(client_mac.clone(), router_mac);
     let mut router_rx = router_transport.start().await.unwrap();
 
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(client_transport)
         .apdu_timeout_ms(2000)
         .build()

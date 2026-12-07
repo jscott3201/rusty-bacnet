@@ -154,7 +154,7 @@ async fn a_request_dropped_while_its_frame_is_held_leaves_nothing_registered() {
     )
     .await;
     assert!(next.await.unwrap().unwrap().is_empty());
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 
@@ -193,7 +193,7 @@ async fn a_segmented_request_dropped_while_its_first_segment_is_held_leaves_noth
     })
     .await
     .expect("the dropped request's SegmentACK route was never removed");
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 
@@ -239,7 +239,7 @@ async fn eleven_negative_acknowledgements_in_a_row_end_a_segmented_request() {
     let route = (MacAddr::from_slice(SERVER_MAC), invoke_id.unwrap());
     assert!(!client.seg_ack_senders.lock().contains_key(&route));
     wait_until_released(&client).await;
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 
@@ -282,7 +282,7 @@ async fn a_positive_acknowledgement_starts_the_negative_count_again() {
         .unwrap();
     assert!(result.unwrap().is_empty());
     assert_eq!(handle.sent().len(), 13);
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 
@@ -321,7 +321,7 @@ async fn a_segmented_request_to_a_silent_peer_ends_after_its_last_retry_at_255()
         Apdu::ConfirmedRequest(segment) if segment.segmented && segment.sequence_number == Some(0)
     )));
     wait_until_released(&client).await;
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();
 }
 

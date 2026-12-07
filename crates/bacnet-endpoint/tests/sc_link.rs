@@ -195,7 +195,7 @@ async fn sc_failover_and_primary_restore_read_as_the_clients_do() {
     // Subscribed before start, so it holds the first connect.
     let mut events = monitor.connection_events();
     session.start().await.unwrap();
-    let (mut client, mut client_events) = BACnetClient::sc_builder()
+    let (client, mut client_events) = BACnetClient::sc_builder()
         .hub_url(&url(&primary))
         .failover_hub_url(&url(&failover))
         .reconnect(reconnect(1))
@@ -611,7 +611,7 @@ async fn sc_a_dial_that_fails_hands_the_database_back() {
         .await
         .unwrap();
     session.start().await.unwrap();
-    let mut client = BACnetClient::sc_builder()
+    let client = BACnetClient::sc_builder()
         .hub_url(&url(&hub))
         .tls_config(pki.node.clone())
         .vmac([0x02, 0, 0, 0, 0, 0x38])

@@ -105,7 +105,7 @@ async fn renewals_wait_for_and_hold_the_gate() {
     assert_eq!(gate.available_permits(), 1);
     assert!(rx.try_recv().is_err());
 
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("managed subscription kept a client reference after stop");
     };
     client.stop().await.unwrap();

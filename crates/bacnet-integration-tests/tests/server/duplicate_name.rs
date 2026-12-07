@@ -48,7 +48,7 @@ fn refusal<T: std::fmt::Debug>(
 #[tokio::test]
 async fn a_name_in_use_is_property_duplicate_name_over_wp_wpm_and_create_object() {
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
     let mac = server.local_mac().to_vec();
     let ai = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
     let objects = server.database().read().await.len();

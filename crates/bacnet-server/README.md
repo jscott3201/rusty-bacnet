@@ -70,7 +70,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_apdu_retries(0),
         ..ClientConfig::default()
     };
-    let mut client = BACnetClient::start(config, client_port).await?;
+    let client = BACnetClient::start(config, client_port).await?;
     let object = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 7)?;
     let reply = timeout(
         Duration::from_secs(2),

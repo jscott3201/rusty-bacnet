@@ -174,7 +174,7 @@ impl Pair {
         );
     }
 
-    async fn stop(mut self) {
+    async fn stop(self) {
         self.client.stop().await.unwrap();
         self.peer.stop().await.unwrap();
     }

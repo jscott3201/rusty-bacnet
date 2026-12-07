@@ -98,7 +98,7 @@ async fn group_present_value_bip_wire_rebuilds_from_members() {
         .build()
         .await
         .unwrap();
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .build()

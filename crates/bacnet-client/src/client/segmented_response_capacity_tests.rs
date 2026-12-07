@@ -159,7 +159,7 @@ impl FullCapacityFixture {
         }
         assert_eq!(self.client.tsm.lock().pending_count(), 0);
 
-        let mut client = Arc::try_unwrap(self.client)
+        let client = Arc::try_unwrap(self.client)
             .unwrap_or_else(|_| panic!("request tasks retained the client"));
         client.stop().await.unwrap();
         self.server.stop().await.unwrap();

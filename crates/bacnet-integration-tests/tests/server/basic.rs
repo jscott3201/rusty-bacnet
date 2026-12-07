@@ -7,7 +7,7 @@ async fn rpm_default_work_budget_aborts_whole_service() {
     use bacnet_types::{enums::AbortReason, error::Error};
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
     let result = client
         .read_property_multiple(
             server.local_mac(),
@@ -34,7 +34,7 @@ async fn rpm_default_work_budget_aborts_whole_service() {
 #[tokio::test]
 async fn read_property_from_server() {
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let ai_oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
@@ -60,7 +60,7 @@ async fn read_property_from_server() {
 #[tokio::test]
 async fn read_device_object_name() {
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let dev_oid = ObjectIdentifier::new(ObjectType::DEVICE, 1234).unwrap();
@@ -84,7 +84,7 @@ async fn read_device_object_name() {
 #[tokio::test]
 async fn write_property_to_server() {
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let bv_oid = ObjectIdentifier::new(ObjectType::BINARY_VALUE, 1).unwrap();
@@ -125,7 +125,7 @@ async fn read_property_multiple_from_server() {
     use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let ai_oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).unwrap();
@@ -175,7 +175,7 @@ async fn who_is_through_server() {
     use tokio::time::Duration;
 
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     // Send WhoIs — the server should respond with IAm
     client.who_is(Broadcast::Global, None).await.unwrap();
@@ -199,7 +199,7 @@ async fn who_is_through_server() {
 #[tokio::test]
 async fn write_and_read_multiple_objects() {
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let bv_oid = ObjectIdentifier::new(ObjectType::BINARY_VALUE, 1).unwrap();
@@ -250,7 +250,7 @@ async fn write_and_read_multiple_objects() {
 #[tokio::test]
 async fn read_unknown_object_returns_error() {
     let mut server = make_server().await;
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let server_mac = server.local_mac().to_vec();
     let fake_oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 999).unwrap();

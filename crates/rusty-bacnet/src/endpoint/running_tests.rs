@@ -1,15 +1,17 @@
 //! The endpoint's client whose own stop fails (#2617), through the Python
-//! wrapper: a stray reference to the low-level client, which the bindings
-//! never hold, makes its stop fail as nothing else can. And the endpoint's
+//! wrapper: a seated client's stop does not fail on its own (#2637), so the
+//! failure is injected; and one a stray reference to the low-level client
+//! is still held to, which the bindings never hold. And the endpoint's
 //! server, which each call borrows through the session lock: a close and a
 //! call in flight, and a call while another thread holds the interpreter.
 
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+use bacnet_types::error::{Error, Lifecycle};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use crate::client::BACnetClient;
+use crate::client::{BACnetClient, ClientInner};
 use crate::endpoint::PyBipEndpoint;
 
 /// Run `script` with `globals`, failing the test on a Python error.
@@ -21,18 +23,26 @@ fn run(globals: &Py<PyDict>, script: &std::ffi::CStr) {
     });
 }
 
-/// A failed client stop leaves the cause where `endpoint.client()` reports
-/// it, and the endpoint's close still stops and releases its link, saying
-/// the client keeps its own state; once the reference goes, the client's
-/// stop finishes.
-#[test]
-fn a_client_whose_stop_fails_names_the_cause_and_the_endpoint_still_closes() {
+/// Run `future` to its end on a runtime of its own.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+/// Start a B/IP endpoint as `instance` and take its client: the globals
+/// (`endpoint`, `client`, and the endpoint's UDP `port`), and the client's
+/// state.
+fn endpoint_with_client(instance: u32) -> (Py<PyDict>, ClientInner) {
     Python::initialize();
     let globals = Python::attach(|py| {
         let globals = PyDict::new(py);
         globals
             .set_item("BipEndpoint", py.get_type::<PyBipEndpoint>())
             .unwrap();
+        globals.set_item("instance", instance).unwrap();
         globals.unbind()
     });
     run(
@@ -42,7 +52,7 @@ fn a_client_whose_stop_fails_names_the_cause_and_the_endpoint_still_closes() {
 import asyncio
 async def begin():
     global endpoint, client, port
-    endpoint = BipEndpoint(2617, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
+    endpoint = BipEndpoint(instance, interface="127.0.0.1", port=0, broadcast_address="127.0.0.1")
     await endpoint.start()
     client = await endpoint.client()
     port = int((await endpoint.local_address()).rsplit(":", 1)[1])
@@ -54,11 +64,19 @@ asyncio.run(begin())
         let client = globals.bind(py).get_item("client").unwrap().unwrap();
         client.cast::<BACnetClient>().unwrap().borrow().state()
     });
-    let held = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap()
-        .block_on(state.hold_core_for_test())
-        .expect("started");
+    (globals, state)
+}
+
+/// What the injected stop failures say.
+const STUCK: &str = "the link would not stop";
+
+/// A failed client stop leaves the cause where `endpoint.client()` reports
+/// it, and the endpoint's close still stops and releases its link, saying
+/// the client keeps its own state; the client's next stop finishes.
+#[test]
+fn a_client_whose_stop_fails_names_the_cause_and_the_endpoint_still_closes() {
+    let (globals, state) = endpoint_with_client(2617);
+    block_on(state.fail_next_stop_for_test(STUCK));
     run(
         &globals,
         pyo3::ffi::c_str!(
@@ -67,24 +85,34 @@ async def failing():
     try:
         await client.stop()
     except Exception as error:
-        assert "references remain" in str(error), repr(error)
+        assert "the link would not stop" in str(error), repr(error)
     else:
         raise AssertionError("the stop succeeded")
     try:
         await endpoint.client()
     except RuntimeError as error:
         assert "failed to stop" in str(error), repr(error)
-        assert "references remain" in str(error), repr(error)
+        assert "the link would not stop" in str(error), repr(error)
         # A stop that failed and awaits another (#2819).
         assert type(error).__name__ == "BacnetStateError", repr(error)
         assert error.state == "stopping", repr(error)
     else:
         raise AssertionError("client() handed out another")
+asyncio.run(failing())
+"#
+        ),
+    );
+    block_on(state.fail_next_stop_for_test(STUCK));
+    run(
+        &globals,
+        pyo3::ffi::c_str!(
+            r#"
+async def closing():
     try:
         await endpoint.close()
     except RuntimeError as error:
         assert "released its link" in str(error), repr(error)
-        assert "references remain" in str(error), repr(error)
+        assert "the link would not stop" in str(error), repr(error)
         # A stop's own failure, not a state refusal: plain RuntimeError.
         assert type(error) is RuntimeError, repr(error)
     else:
@@ -93,11 +121,10 @@ async def failing():
     again = BipEndpoint(2618, interface="127.0.0.1", port=port, broadcast_address="127.0.0.1")
     await again.start()
     await again.close()
-asyncio.run(failing())
+asyncio.run(closing())
 "#
         ),
     );
-    drop(held);
     run(
         &globals,
         pyo3::ffi::c_str!(
@@ -114,6 +141,44 @@ asyncio.run(finishing())
 "#
         ),
     );
+}
+
+/// A stray reference to the endpoint's low-level client holds up neither
+/// its stop nor the endpoint's one client seat (#2637): the stop succeeds,
+/// the reference's requests are refused as closed, and the endpoint hands
+/// out a new client, which sends.
+#[test]
+fn a_stray_reference_does_not_keep_the_endpoints_client_seat() {
+    let (globals, state) = endpoint_with_client(2622);
+    let held = block_on(state.hold_core_for_test()).expect("started");
+    run(
+        &globals,
+        pyo3::ffi::c_str!(
+            r#"
+async def again():
+    global client
+    first = client
+    await first.stop()
+    client = await endpoint.client()
+    assert client is not first
+    await client.who_is()
+asyncio.run(again())
+"#
+        ),
+    );
+    let device = ObjectIdentifier::new(ObjectType::DEVICE, 1).unwrap();
+    let refused = block_on(held.read_property(
+        &[127, 0, 0, 1, 0xBA, 0xC0][..],
+        device,
+        PropertyIdentifier::OBJECT_NAME,
+        None,
+    ));
+    assert!(
+        matches!(refused, Err(Error::State(Lifecycle::Closed, _))),
+        "{refused:?}"
+    );
+    drop(held);
+    close_endpoint(&globals);
 }
 
 /// Start a B/IP endpoint with AI 1 at 4.0 and take `server`, its

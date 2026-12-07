@@ -154,7 +154,7 @@ async fn main() {
         args.timeout
     );
 
-    let mut client = match build_client(interface, broadcast, bind_port).await {
+    let client = match build_client(interface, broadcast, bind_port).await {
         Ok(c) => c,
         Err(e) if bind_port == DEFAULT_BACNET_PORT => {
             eprintln!("ERROR: cannot bind UDP {interface}:{bind_port} ({e})");

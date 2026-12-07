@@ -61,7 +61,7 @@ fn routed_row(dnet: u16, dadr: &[u8]) -> DiscoveredDevice {
 /// entry exists, while an unconfirmed remote broadcast still goes out.
 #[tokio::test]
 async fn routed_confirmed_request_to_no_single_device_fails_before_any_state() {
-    let (mut client, _inbound, mut outbound) = client().await;
+    let (client, _inbound, mut outbound) = client().await;
     for (dnet, dadr) in not_one_device() {
         client.device_table.lock().upsert(routed_row(dnet, &dadr));
         let pv = PropertyIdentifier::PRESENT_VALUE;
@@ -169,7 +169,7 @@ async fn path_apis_and_routed_requests_share_the_remote_dnet_bound() {
     inject_simple_ack(&inbound, &ROUTER, highest, &DADR, request.invoke_id).await;
     assert!(task.await.unwrap().unwrap().is_empty());
 
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }
 
@@ -178,7 +178,7 @@ async fn path_apis_and_routed_requests_share_the_remote_dnet_bound() {
 /// 18-octet MAC.
 #[tokio::test]
 async fn add_routed_device_refuses_a_destination_no_request_could_reach() {
-    let (mut client, _inbound, _outbound) = client().await;
+    let (client, _inbound, _outbound) = client().await;
     let config = |remote_network, remote_mac: Vec<u8>| RoutedDeviceConfig {
         instance: ROUTED_DEVICE,
         router_mac: ROUTER.to_vec(),
@@ -216,7 +216,7 @@ async fn add_routed_device_refuses_a_destination_no_request_could_reach() {
 /// unchanged, and an 18-octet one is taken.
 #[tokio::test]
 async fn add_device_holds_its_mac_to_the_routed_bound() {
-    let (mut client, _inbound, _outbound) = client().await;
+    let (client, _inbound, _outbound) = client().await;
     let too_long = vec![3; bacnet_npdu::MAX_MAC_LEN + 1];
     let routed = client
         .add_routed_device(RoutedDeviceConfig {

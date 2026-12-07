@@ -214,6 +214,13 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         }
         self.check_start_settings()?;
 
+        // Taken before anything is replaced: a second start refuses here,
+        // leaving the running connection and admission as they are (#2637).
+        let primary_ws = self.ws.get_mut_locked().take().ok_or(Error::state(
+            Lifecycle::AlreadyStarted,
+            "BACnet/SC transport already started",
+        ))?;
+
         // The capacity is the admission's aggregate cap (256, as on B/IP).
         let (npdu_tx, npdu_rx) = mpsc::channel(npdu_admission::SC_NPDU_QUEUE_CAPACITY);
         let npdu_admission = Arc::new(npdu_admission::ScNpduAdmission::new(
@@ -226,11 +233,6 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         let connection = ScConnection::new(self.local_vmac, self.device_uuid);
         let conn = Arc::new(Mutex::new(connection));
         self.connection = Some(conn.clone());
-
-        let primary_ws = self.ws.get_mut_locked().take().ok_or(Error::state(
-            Lifecycle::AlreadyStarted,
-            "BACnet/SC transport already started",
-        ))?;
 
         // Every hub socket goes through the frame tap (tap.rs).
         let tap = &self.frame_tap;

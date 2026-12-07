@@ -182,7 +182,7 @@ fn assert_read(request: &ConfirmedRequest, access: &FileAccessMethod) {
 #[tokio::test(start_paused = true)]
 async fn device_file_reads_preserve_raw_and_decoded_stream_and_record_acks() {
     for routed in [true, false] {
-        let (mut client, mut peer) = site(routed).await;
+        let (client, mut peer) = site(routed).await;
         for (access, expected) in [(stream(), stream_ack()), (record(), record_ack())] {
             let bytes = encoded(&expected);
             let to = client.resolve_device(INSTANCE).await.unwrap();
@@ -220,7 +220,7 @@ async fn device_file_reads_preserve_raw_and_decoded_stream_and_record_acks() {
 
 #[tokio::test(start_paused = true)]
 async fn routed_decoded_file_read_refuses_wrong_arm_oversized_and_malformed_acks() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     let mut big_stream = stream_ack();
     let FileReadAckMethod::Stream { file_data, .. } = &mut big_stream.access else {
         unreachable!()
@@ -281,7 +281,7 @@ async fn routed_decoded_file_read_refuses_wrong_arm_oversized_and_malformed_acks
 #[tokio::test(start_paused = true)]
 async fn device_file_writes_preserve_stream_append_and_record_request_and_raw_ack() {
     for routed in [true, false] {
-        let (mut client, mut peer) = site(routed).await;
+        let (client, mut peer) = site(routed).await;
         for (access, ack) in [
             (
                 FileWriteAccessMethod::Stream {
@@ -337,7 +337,7 @@ async fn device_file_writes_preserve_stream_append_and_record_request_and_raw_ac
 
 #[tokio::test(start_paused = true)]
 async fn routed_file_services_preserve_protocol_errors_and_missing_device_sends_nothing() {
-    let (mut client, mut peer) = site(true).await;
+    let (client, mut peer) = site(true).await;
     let write = FileWriteAccessMethod::Stream {
         file_start_position: 0,
         file_data: vec![1],

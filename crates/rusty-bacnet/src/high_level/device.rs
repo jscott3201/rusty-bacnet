@@ -79,10 +79,10 @@ impl Core {
         // here: a station lookup down to a link's send. Unboxed, the
         // crate needed rustc's whole default recursion limit, 128, when
         // this was boxed (#2617), and boxed 109; the chain below has grown
-        // since, and boxed the crate now needs 115 (114 fails), as it did
-        // before this hold moved into `run`. Boxing it as a trait object
-        // needs the same. One allocation per Python Device call, off the
-        // Rust request path.
+        // since, and boxed the crate now needs 118 (117 fails), against the
+        // lower limit debug builds keep in `lib.rs` (#2637). Boxing it as a
+        // trait object needs the same. One allocation per Python Device
+        // call, off the Rust request path.
         let (held, style) = Box::pin(self.hold()).await?;
         // The call's own clone goes before the lease does: `held`
         // outlives the call's future.

@@ -128,7 +128,7 @@ fn is_password_failure(result: &Result<(), Error>) -> bool {
 async fn a_source_out_of_guesses_is_refused_the_right_password_on_both_services() {
     let mut server = guarded_server().await;
     let server_mac = server.local_mac().to_vec();
-    let mut guesser = make_client().await;
+    let guesser = make_client().await;
     // One wrong guess on each service spends the source's two.
     let first = dcc(&guesser, &server_mac, "guess-1").await;
     assert!(is_password_failure(&first), "{first:?}");
@@ -141,7 +141,7 @@ async fn a_source_out_of_guesses_is_refused_the_right_password_on_both_services(
     assert!(is_password_failure(&refused), "{refused:?}");
 
     // Another source, the same server: unaffected.
-    let mut operator = make_client().await;
+    let operator = make_client().await;
     dcc(&operator, &server_mac, RIGHT).await.unwrap();
     reinit(&operator, &server_mac, RIGHT).await.unwrap();
 
@@ -172,7 +172,7 @@ async fn a_source_out_of_guesses_is_refused_the_right_password_on_both_services(
 /// server's single token are still there afterwards (#2938).
 #[tokio::test]
 async fn an_excluded_host_is_denied_before_its_password_and_spends_nothing() {
-    let mut operator = make_client().await;
+    let operator = make_client().await;
     let allowed = DccSource::Direct(operator.local_mac().to_vec());
     let mut server = BACnetServer::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
@@ -189,7 +189,7 @@ async fn an_excluded_host_is_denied_before_its_password_and_spends_nothing() {
         .await
         .unwrap();
     let server_mac = server.local_mac().to_vec();
-    let mut excluded = make_client().await;
+    let excluded = make_client().await;
 
     let denied = all_denied(&excluded, &server_mac).await;
     // Nothing was spent: the excluded host's one token is there for a
@@ -238,7 +238,7 @@ async fn deny_all_is_denied_whatever_the_password_and_spends_nothing() {
         .await
         .unwrap();
     let server_mac = server.local_mac().to_vec();
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     let denied = all_denied(&client, &server_mac).await;
     assert_eq!(
@@ -278,7 +278,7 @@ async fn a_reinit_without_a_handler_is_denied_before_its_password_and_spends_not
         .await
         .unwrap();
     let server_mac = server.local_mac().to_vec();
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     for state in [
         ReinitializedState::WARMSTART,
@@ -339,7 +339,7 @@ async fn an_undefined_reinit_state_is_denied_before_its_password_and_spends_noth
         .await
         .unwrap();
     let server_mac = server.local_mac().to_vec();
-    let mut client = make_client().await;
+    let client = make_client().await;
 
     for raw in [8, u32::MAX] {
         let state = ReinitializedState::from_raw(raw);

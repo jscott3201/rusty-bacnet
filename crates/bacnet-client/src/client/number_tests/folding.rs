@@ -41,7 +41,7 @@ fn expect(
 /// instance whose claimants changed. A row on another network stays.
 #[tokio::test(start_paused = true)]
 async fn learning_the_number_folds_the_routed_rows_on_this_network() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     let relayed = |network, station: &[u8]| relayed_from(network, station);
     let inbound = &site.inbound;
     // Device 9 at PEER, also heard relayed back; device 10 only relayed;
@@ -103,7 +103,7 @@ async fn learning_the_number_folds_the_routed_rows_on_this_network() {
 /// instance the placeholder `Lost` and the device `Discovered`.
 #[tokio::test(start_paused = true)]
 async fn a_fold_keeps_what_the_device_announced_over_a_placeholder() {
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     site.client.add_device(9, &PEER).await.unwrap();
     site.client.add_device(8, &[5]).await.unwrap();
     let relayed = |station: &[u8]| relayed_from(THIS_NETWORK, station);
@@ -153,7 +153,7 @@ async fn a_fold_keeps_what_the_device_announced_over_a_placeholder() {
 #[tokio::test(start_paused = true)]
 async fn a_changed_number_drops_the_rows_local_by_the_old_one() {
     const NEW_NETWORK: u16 = THIS_NETWORK + 1;
-    let mut site = open_site(true).await;
+    let site = open_site(true).await;
     let relayed = |network, station: &[u8]| relayed_from(network, station);
     let inbound = &site.inbound;
     send_to_client(inbound, &i_am(9), &PEER, None).await;

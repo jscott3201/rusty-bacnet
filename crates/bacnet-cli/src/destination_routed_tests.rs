@@ -123,7 +123,7 @@ async fn site() -> (BACnetClient<TestTransport>, SendLog) {
 /// same way, #2824.)
 #[tokio::test(start_paused = true)]
 async fn a_queued_routed_answer_and_its_local_alias_match_the_canonical_destination() {
-    let (mut client, _) = site().await;
+    let (client, _) = site().await;
     let mut queued = client.get_device_at(DNET, &[STATION]).await.unwrap();
     let mut local = queued.clone();
     local.mac_address = queued.source_address.clone().unwrap();
