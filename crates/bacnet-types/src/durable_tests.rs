@@ -164,36 +164,167 @@ fn fixed<'a>(names: &'a [PathBuf], calls: &'a Cell<usize>) -> impl FnMut() -> Ca
     }
 }
 
-/// A temporary file left by an ended process that had this one's ID (a
-/// file, or a link planted there) is removed when its name comes up, and
-/// the name is used: never the link's target.
+/// The temporary name this process's next publish of `path` tries first,
+/// with its own count from 0.
+fn first_name(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap().to_str().unwrap();
+    path.with_file_name(format!(".{name}.{}.0.tmp", std::process::id()))
+}
+
+/// A temporary file left by an ended process that had this one's ID, and
+/// that no writer has locked, is removed when its name comes up, and the
+/// name is used.
 #[test]
 fn a_leftover_of_this_process_id_is_cleared_and_its_name_used() {
     let dir = Scratch::new();
     let path = dir.join("state");
+    fs::write(first_name(&path), b"stale").unwrap();
+    let count = AtomicU64::new(0);
+    let names = temporary_names(&path, &count).unwrap();
+    let sync = publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    assert!(synced(&sync), "{sync:?}");
+    assert_eq!(count.load(Ordering::Relaxed), 1, "the name was used");
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(dir.names(), ["state"]);
+}
+
+/// A link at a name of this process's ID is never opened through: it is
+/// passed over, and it and its target stay as they were.
+#[cfg(unix)]
+#[test]
+fn a_link_at_a_leftover_name_is_passed_over_never_followed() {
+    let dir = Scratch::new();
+    let path = dir.join("state");
     let victim = dir.join("victim");
     fs::write(&victim, b"untouched").unwrap();
-    let leftover = dir.join(format!(".state.{}.0.tmp", std::process::id()));
-    for as_link in [false, cfg!(unix)] {
-        if as_link {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&victim, &leftover).unwrap();
-        } else {
-            fs::write(&leftover, b"stale").unwrap();
-        }
-        let count = AtomicU64::new(0);
-        let names = temporary_names(&path, &count).unwrap();
-        let sync = publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
-        assert!(synced(&sync), "{sync:?}");
-        assert_eq!(
-            count.load(Ordering::Relaxed),
-            1,
-            "the leftover's name was used"
-        );
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
-        assert_eq!(dir.names(), ["state", "victim"]);
+    std::os::unix::fs::symlink(&victim, first_name(&path)).unwrap();
+    let count = AtomicU64::new(0);
+    let names = temporary_names(&path, &count).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+    assert!(
+        fs::symlink_metadata(first_name(&path))
+            .unwrap()
+            .is_symlink()
+    );
+}
+
+/// A live writer's temporary file, at a name another writer with this
+/// process's ID tries (one in another PID namespace, or another copy of
+/// this crate), is locked: that writer passes the name over and never
+/// removes the file.
+#[test]
+fn a_live_writers_temporary_file_is_never_removed() {
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    let first = AtomicU64::new(0);
+    let mut names = temporary_names(&path, &first).unwrap();
+    let (live, held) = create_temporary(&Options::replace(), &path, &mut names).unwrap();
+    assert_eq!(live, first_name(&path));
+    let second = AtomicU64::new(0);
+    let names = temporary_names(&path, &second).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    assert_eq!(second.load(Ordering::Relaxed), 2, "the next name was used");
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert!(
+        still_at(&held, &live),
+        "the live writer's file is there still"
+    );
+}
+
+thread_local! {
+    /// What the test creators below have done on this thread.
+    static CREATED: Cell<usize> = const { Cell::new(0) };
+    static PROBE: std::cell::RefCell<Option<File>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A creator whose first file a probe locks before the writer can: the
+/// probe's handle is kept on this thread.
+fn probed_first(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if CREATED.replace(CREATED.get() + 1) == 0 {
+        let probe = File::open(path).unwrap();
+        probe.try_lock().unwrap();
+        PROBE.set(Some(probe));
     }
+    Ok(file)
+}
+
+/// A writer that a probe locked out between creating its file and locking
+/// it leaves the name to that probe: it neither removes nor places the file
+/// there, and takes the next name.
+#[test]
+fn a_writer_probed_before_its_lock_leaves_the_name() {
+    CREATED.set(0);
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    let names = [dir.join(".probed.tmp"), dir.join(".free.tmp")];
+    let calls = Cell::new(0);
+    let options = Options::replace().created_by(probed_first);
+    publish_with(&path, b"new", options, fixed(&names, &calls), sync_parent).unwrap();
+    PROBE.take();
+    assert_eq!(calls.get(), 2, "the next name was used");
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(fs::read(&names[0]).unwrap(), b"", "left to the probe");
+}
+
+/// A creator whose first file a probe removes, and whose name another
+/// writer takes, before the writer locks it.
+#[cfg(unix)]
+fn replaced_first(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if CREATED.replace(CREATED.get() + 1) == 0 {
+        fs::remove_file(path).unwrap();
+        fs::write(path, b"another writer's").unwrap();
+    }
+    Ok(file)
+}
+
+/// A writer whose file a probe removed before the writer locked it finds,
+/// once it holds the lock, another file at the name: it leaves that file
+/// alone and takes the next name.
+#[cfg(unix)]
+#[test]
+fn a_writer_whose_name_was_taken_before_its_lock_leaves_it() {
+    CREATED.set(0);
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    let names = [dir.join(".replaced.tmp"), dir.join(".free.tmp")];
+    let calls = Cell::new(0);
+    let options = Options::replace().created_by(replaced_first);
+    publish_with(&path, b"new", options, fixed(&names, &calls), sync_parent).unwrap();
+    assert_eq!(calls.get(), 2, "the next name was used");
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(fs::read(&names[0]).unwrap(), b"another writer's");
+}
+
+/// A creator that, on its second call (the try after a leftover went),
+/// finds the name taken again.
+fn taken_again(path: &Path) -> io::Result<File> {
+    if CREATED.replace(CREATED.get() + 1) == 1 {
+        fs::write(path, b"again").unwrap();
+    }
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// A name taken again between its leftover's removal and the next try is
+/// passed over, its new file never removed in turn.
+#[test]
+fn a_name_taken_again_after_its_leftover_goes_is_passed_over() {
+    CREATED.set(0);
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    fs::write(first_name(&path), b"stale").unwrap();
+    let count = AtomicU64::new(0);
+    let names = temporary_names(&path, &count).unwrap();
+    let options = Options::replace().created_by(taken_again);
+    publish_with(&path, b"new", options, names, sync_parent).unwrap();
+    assert_eq!(CREATED.get(), 3, "the leftover's name twice, then the next");
+    assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(fs::read(first_name(&path)).unwrap(), b"again");
 }
 
 /// However many leftovers of this process's ID there are, a publish never

@@ -18,21 +18,32 @@
 //!   the process ID and a count kept per process: `.state.4242.7.tmp` for
 //!   `state`. Any failure before the new file is in place removes it.
 //! - **A leftover temporary file**, from a crash or power loss between its
-//!   creation and the rename, is cleared when its name comes up again. A
-//!   taken name that holds this process's ID can only be such a leftover: no
-//!   running process shares the ID, and the count never repeats within one.
-//!   It is removed (a link itself, never what it points to) and the name
-//!   tried once more, so a device whose program gets the same ID at every
-//!   start never runs out of names. A name still taken is passed over for
-//!   the next count; after a few, the publish fails with an error that says
-//!   so, never [`io::ErrorKind::AlreadyExists`], which means only that a
-//!   creation found its target there. The rule is wrong in one case: two
-//!   writers with one ID, each counting on its own, that save files of one
-//!   name in one directory. That is two programs in separate PID namespaces
-//!   (two containers, each its process 1) sharing a volume, or two copies of
-//!   this crate linked into one program. One may then remove the other's
-//!   temporary file while it is written, so give such writers directories
-//!   of their own.
+//!   creation and the rename, is cleared when its name comes up again, so a
+//!   device whose program gets the same ID at every start never runs out of
+//!   names. A writer holds an exclusive advisory lock on its temporary file
+//!   (`flock`, or `LockFileEx` on Windows) from just after creating it
+//!   until the file is in place. A taken name that holds this process's ID
+//!   is probed: opened as itself (never through a link) and its lock tried.
+//!   Held, the file is a live writer's and the name is passed over. Free, it
+//!   is a leftover: removed while the probe holds the lock, and the name
+//!   tried once more. A name still taken is passed over for the next count;
+//!   after a few, the publish fails with an error that says so, never
+//!   [`io::ErrorKind::AlreadyExists`], which means only that a creation
+//!   found its target there.
+//! - **What the lock covers.** Live writers that share one ID and count on
+//!   their own: programs in separate PID namespaces (two containers, each
+//!   its process 1) on one volume, or two copies of this crate linked into
+//!   one program. A writer probed in the moment between creating its file
+//!   and locking it finds, once it holds the lock, the file locked or gone
+//!   from its name, and leaves the name. On Windows, where std offers no
+//!   check of which file a name holds, that moment stays open, as does the
+//!   one between closing the file and the rename (the file closes first
+//!   there, since one opened shared with nobody, as MCP's are, moves only
+//!   once closed). Not covered: a filesystem without advisory locks, such
+//!   as an NFS or SMB share that doesn't carry them, where two hosts can run
+//!   writers with one ID. There the ID alone decides, and one writer may
+//!   remove another's temporary file while it is written, so give such
+//!   writers directories of their own.
 //! - **A filesystem that can't synchronize a directory** (some network and
 //!   FUSE mounts) answers the sync with `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`,
 //!   `ENOSYS` or `EBADF`. That is [`DirectorySync::Unsupported`], not an
@@ -66,7 +77,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -127,7 +138,8 @@ impl Options {
     /// owner-only security descriptor on Windows. `create` must create the
     /// file new, failing with [`io::ErrorKind::AlreadyExists`] when anything
     /// is at the path and never following a link there, and open it for
-    /// writing. [`owner_only`](Self::owner_only) has no effect then.
+    /// writing, which also lets the publish lock it.
+    /// [`owner_only`](Self::owner_only) has no effect then.
     pub const fn created_by(self, create: fn(&Path) -> io::Result<File>) -> Self {
         Self {
             create: Some(create),
@@ -248,13 +260,7 @@ fn publish_with(
 ) -> Result<DirectorySync, PublishError> {
     let (temporary, file) =
         create_temporary(&options, path, &mut names).map_err(before_in_place)?;
-    let placed = write_and_place(file, &temporary, path, bytes, options.place);
-    // A rename that succeeded took the temporary name with it; a link
-    // leaves it to remove either way.
-    if placed.is_err() || options.place == Place::CreateNew {
-        let _ = fs::remove_file(&temporary);
-    }
-    placed.map_err(before_in_place)?;
+    write_and_place(file, &temporary, path, bytes, options.place).map_err(before_in_place)?;
     sync(path).map_err(|error| PublishError {
         error,
         in_place: true,
@@ -277,13 +283,14 @@ const TEMPORARY_NAMES: usize = 8;
 struct Candidate {
     path: PathBuf,
     /// The name holds this process's ID and a count it hasn't used before,
-    /// so a file already there is a leftover of a process that has ended:
-    /// removed, and the name tried once more (see the [module](self)).
+    /// so a file already there that no writer has locked is a leftover of a
+    /// process that has ended: removed, and the name tried once more (see
+    /// the [module](self)).
     leftover_if_taken: bool,
 }
 
 /// The first of `names`' paths that `options` can create new, beside the
-/// target `path`, and the open file.
+/// target `path`, and the open file, locked.
 fn create_temporary(
     options: &Options,
     path: &Path,
@@ -291,10 +298,21 @@ fn create_temporary(
 ) -> io::Result<(PathBuf, File)> {
     for _ in 0..TEMPORARY_NAMES {
         let candidate = names();
-        match create_clearing_leftover(options, &candidate) {
-            Ok(file) => return Ok((candidate.path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+        let created = match create_locked(options, &candidate.path) {
+            Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
+                if candidate.leftover_if_taken && clear_leftover(&candidate.path) {
+                    // Once more. Any failure passes the name over: another
+                    // writer took it again, or on Windows the leftover is
+                    // still pending deletion behind a scanner's handle.
+                    create_locked(options, &candidate.path).ok().flatten()
+                } else {
+                    None
+                }
+            }
+            created => created?,
+        };
+        if let Some(file) = created {
+            return Ok((candidate.path, file));
         }
     }
     Err(io::Error::other(format!(
@@ -303,28 +321,87 @@ fn create_temporary(
     )))
 }
 
-/// Create `candidate`'s file new as `options` say. A leftover at its name
-/// is removed first and the name tried once more; one that can't be
-/// removed (a directory, say) leaves the name taken.
-fn create_clearing_leftover(options: &Options, candidate: &Candidate) -> io::Result<File> {
-    match options.create(&candidate.path) {
-        Err(taken)
-            if taken.kind() == io::ErrorKind::AlreadyExists && candidate.leftover_if_taken =>
-        {
-            // remove_file unlinks a link itself, never what it points to.
-            if let Err(error) = fs::remove_file(&candidate.path)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                return Err(taken);
-            }
-            options.create(&candidate.path)
+/// Create the temporary file `path` new as `options` say and lock it, so
+/// that a probe ([`clear_leftover`]) takes it for a live writer's. `None`
+/// when a probe got in between the creation and the lock: the probe may
+/// remove the file and take the name, so this writer leaves it. On a
+/// filesystem without locks the file goes unlocked.
+fn create_locked(options: &Options, path: &Path) -> io::Result<Option<File>> {
+    let file = options.create(path)?;
+    match file.try_lock() {
+        Ok(()) | Err(TryLockError::Error(_)) => {}
+        Err(TryLockError::WouldBlock) => return Ok(None),
+    }
+    Ok(still_at(&file, path).then_some(file))
+}
+
+/// Whether `file` is still the one at `path`: a probe that took the lock
+/// before this writer did removes the file before letting the lock go.
+/// Unix only; std offers no file identity on Windows.
+fn still_at(file: &File, path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        match (file.metadata(), fs::symlink_metadata(path)) {
+            (Ok(open), Ok(named)) => (open.dev(), open.ino()) == (named.dev(), named.ino()),
+            _ => false,
         }
-        created => created,
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, path);
+        true
     }
 }
 
-/// Write and synchronize `bytes` to `file`, at `temporary`, close it, and
-/// put it in place at `path`.
+/// Probe the taken temporary name `path` and remove the file there if no
+/// writer holds its lock: true when the name is free now. The file is
+/// opened as itself, never through a link (on Unix a link, which can't be
+/// a writer's, is passed over; on Windows the link itself is probed and
+/// removed), and removed while the probe holds its lock, so a writer that
+/// locks it later finds it gone ([`still_at`]). A filesystem without locks
+/// can't tell, so there the file goes as a leftover.
+fn clear_leftover(path: &Path) -> bool {
+    let probe = match open_probe(path) {
+        Ok(probe) => probe,
+        Err(error) => return error.kind() == io::ErrorKind::NotFound,
+    };
+    match probe.try_lock() {
+        Ok(()) | Err(TryLockError::Error(_)) => {}
+        Err(TryLockError::WouldBlock) => return false,
+    }
+    // The probe, and its lock, go only after this, as the function returns.
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// The file at `path` for a lock probe, opened as itself: not through a
+/// link, and without waiting on a FIFO.
+fn open_probe(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link opens as itself.
+        options.custom_flags(0x0020_0000);
+    }
+    options.open(path)
+}
+
+/// Write and synchronize `bytes` to `file`, at `temporary`, and put it in
+/// place at `path`; the temporary name goes when a rename didn't take it.
+/// The file stays open, and locked, until all that is done, so no probe
+/// takes it for a leftover. On Windows it closes just before the rename or
+/// link: a file opened shared with nobody (as MCP's are) moves only once
+/// closed.
 fn write_and_place(
     file: File,
     temporary: &Path,
@@ -332,19 +409,18 @@ fn write_and_place(
     bytes: &[u8],
     place: Place,
 ) -> io::Result<()> {
-    // The file closes at the end of this block, before it is put in place
-    // (Windows renames and links only a closed file). A block, not drop():
-    // on wasm32-unknown-unknown `File` has no Drop, and clippy refuses a
-    // drop() of it there.
-    {
-        let mut file = file;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    match place {
+    let mut file = file;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    #[cfg(windows)]
+    drop(file);
+    let placed = written.and_then(|()| match place {
         Place::Replace => fs::rename(temporary, path),
         Place::CreateNew => fs::hard_link(temporary, path),
+    });
+    if placed.is_err() || place == Place::CreateNew {
+        let _ = fs::remove_file(temporary);
     }
+    placed
 }
 
 /// The most of the target's name a temporary name repeats, in bytes: the

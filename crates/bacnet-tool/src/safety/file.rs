@@ -12,8 +12,8 @@ use bacnet_types::durable::{self, DirectorySync, Options};
 /// from its creation on Unix and synced, then a rename, or with `create` a
 /// hard link, so a concurrent creation never overwrites. Profiles, the
 /// session ledger and the MCP plan grant's write count are saved this way.
-/// The temporary file is named and cleaned up as [`durable::publish`]
-/// says: a file already at a temporary name is left alone.
+/// The temporary file is named, locked and cleaned up as
+/// [`durable::publish`] says.
 ///
 /// The directory is synced after the publish too, so the new name survives
 /// a power loss. A filesystem that can't sync a directory (some network and
