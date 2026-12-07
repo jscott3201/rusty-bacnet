@@ -4,28 +4,31 @@
 //! table's eviction, and revalidation. What binds a VMAC to its address is
 //! in `binding_tests`.
 
-use std::net::{Ipv6Addr, SocketAddrV6};
-use std::time::Duration;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::net::{Ipv6Addr, SocketAddrV6};
 
-use tokio::sync::oneshot::error::TryRecvError;
-use tokio::time::Instant;
+use bacnet_time::{Duration, Instant};
 
-use super::resolve::{
-    Closed, Failure, Limit, MAX_QUEUED, MAX_QUEUED_PER_VMAC, MAX_RESOLVING, MAX_VIRTUAL,
-    MAX_WAITERS, MAX_WAITERS_PER_VMAC, Neighbours, Route, VirtualRoute,
+use super::Bip6Vmac;
+use super::neighbours::{
+    Closed, Failure, Hold, Limit, MAX_QUEUED, MAX_QUEUED_PER_VMAC, MAX_RESOLVING, MAX_VIRTUAL,
+    MAX_WAITERS, MAX_WAITERS_PER_VMAC,
 };
-use super::resolve_counters::{Bip6ResolutionCounters, ResolutionCounts};
-use super::vmac_table::{
+use super::table::{
     Heard, Learn, MAX_UNREACHABLE, MAX_VMAC_TABLE_ENTRIES, REVALIDATE_AFTER, UNREACHABLE_FOR,
 };
-use super::{Bip6Vmac, UnresolvedSend};
+use super::testing::{
+    Host as Neighbours, ResolutionCounts, Route, Rx, T0, Totals as Bip6ResolutionCounters,
+    TryRecvError, VirtualRoute,
+};
 
 const OWN: Bip6Vmac = Bip6Vmac::new([0x00, 0x00, 0x0A]);
 const PEER: Bip6Vmac = Bip6Vmac::new([0x00, 0x04, 0xD2]);
 const OTHER: Bip6Vmac = Bip6Vmac::new([0x00, 0x04, 0xD3]);
 const NPDU: &[u8] = &[0x01, 0x00, 0x10, 0x08];
-const WAIT: UnresolvedSend = UnresolvedSend::Wait;
-const QUEUE: UnresolvedSend = UnresolvedSend::Queue;
+const WAIT: Hold = Hold::Wait;
+const QUEUE: Hold = Hold::Queue;
 
 fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -58,10 +61,7 @@ fn wait(
     vmac: Bip6Vmac,
     now: Instant,
     counts: &ResolutionCounts,
-) -> (
-    tokio::sync::oneshot::Receiver<Result<SocketAddrV6, Failure>>,
-    bool,
-) {
+) -> (Rx<SocketAddrV6>, bool) {
     match neighbours.route(vmac, NPDU, WAIT, now, counts) {
         Route::Wait { rx, wake } => (rx, wake),
         other => panic!("expected to wait, got {other:?}"),
@@ -81,7 +81,7 @@ fn counters(set: impl FnOnce(&mut Bip6ResolutionCounters)) -> Bip6ResolutionCoun
 fn a_miss_is_resolved_three_times_a_second_apart_then_fails() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     let (mut first, wake) = wait(&mut state, PEER, t0, &counts);
     assert!(wake, "a new resolution wakes the driver");
     let (mut second, wake) = wait(&mut state, PEER, t0, &counts);
@@ -122,7 +122,7 @@ fn any_learn_of_the_vmac_completes_its_waiters() {
     for heard in [Heard::Direct, Heard::Carried] {
         let counts = ResolutionCounts::default();
         let mut state = neighbours();
-        let t0 = Instant::now();
+        let t0 = T0;
         let (mut first, _) = wait(&mut state, PEER, t0, &counts);
         let (mut second, _) = wait(&mut state, PEER, t0, &counts);
         state.poll(t0, &counts);
@@ -153,7 +153,7 @@ fn any_learn_of_the_vmac_completes_its_waiters() {
 fn a_failed_vmac_fails_sends_at_once_for_a_while() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     let _ = wait(&mut state, PEER, t0, &counts);
     let failed_at = t0 + secs(3);
     state.poll(failed_at, &counts);
@@ -172,7 +172,10 @@ fn a_failed_vmac_fails_sends_at_once_for_a_while() {
     let (_rx, wake) = wait(&mut state, PEER, failed_at + UNREACHABLE_FOR, &counts);
     assert!(wake, "a new resolution once the VMAC is no longer held");
 
-    let _ = wait(&mut state, OTHER, t0, &counts);
+    // Later, since the state takes no step back in time.
+    let t1 = failed_at + UNREACHABLE_FOR;
+    let failed_at = t1 + secs(3);
+    let _ = wait(&mut state, OTHER, t1, &counts);
     state.poll(failed_at, &counts);
     assert!(matches!(
         state.route(OTHER, NPDU, WAIT, failed_at, &counts),
@@ -190,7 +193,7 @@ fn a_failed_vmac_fails_sends_at_once_for_a_while() {
 #[test]
 fn the_negative_cache_is_bounded() {
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     for n in 0..=MAX_UNREACHABLE {
         state
             .table
@@ -207,7 +210,7 @@ fn the_negative_cache_is_bounded() {
 /// once, sends waiting on one VMAC and in all.
 #[test]
 fn each_wait_bound_refuses_the_newest_send() {
-    let t0 = Instant::now();
+    let t0 = T0;
 
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
@@ -257,7 +260,7 @@ fn each_wait_bound_refuses_the_newest_send() {
 /// Queued NPDUs have their own bounds, per VMAC and in all.
 #[test]
 fn each_queue_bound_refuses_the_newest_send() {
-    let t0 = Instant::now();
+    let t0 = T0;
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
     for _ in 0..MAX_QUEUED_PER_VMAC {
@@ -288,7 +291,7 @@ fn each_queue_bound_refuses_the_newest_send() {
 fn a_queue_flushes_in_order_on_resolution_and_drops_on_failure() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     for (index, npdu) in [[1u8], [2], [3]].iter().enumerate() {
         let route = state.route(PEER, npdu, QUEUE, t0, &counts);
         assert!(matches!(route, Route::Queued { wake } if wake == (index == 0)));
@@ -322,7 +325,7 @@ fn a_queue_flushes_in_order_on_resolution_and_drops_on_failure() {
 fn a_refused_resolution_fails_as_refused() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     let (mut rx, _) = wait(&mut state, PEER, t0, &counts);
     state.poll(t0, &counts);
     state.refuse_resolutions();
@@ -343,7 +346,7 @@ fn a_refused_resolution_fails_as_refused() {
 fn this_nodes_own_vmac_is_never_learned() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     for heard in [Heard::Direct, Heard::Group, Heard::Carried] {
         assert_eq!(state.table.learn(OWN, addr(9), heard, t0), Learn::Own);
         let learned = state.learn(OWN, addr(9), heard, t0, &counts);
@@ -359,9 +362,9 @@ fn this_nodes_own_vmac_is_never_learned() {
 #[test]
 fn a_full_table_evicts_the_peer_heard_from_least_recently() {
     let mut state = neighbours();
-    let link = super::link::OnLink::new([(*addr(1).ip(), 64)]);
+    let link = super::table::OnLink::new([(*addr(1).ip(), 64)]);
     state.table.set_on_link(link);
-    let t0 = Instant::now();
+    let t0 = T0;
     for n in 0..MAX_VMAC_TABLE_ENTRIES {
         let at = t0 + Duration::from_millis(n as u64);
         let learned = state
@@ -390,7 +393,7 @@ fn a_full_table_evicts_the_peer_heard_from_least_recently() {
 #[test]
 fn an_address_has_one_owner_and_the_scope_tells_links_apart() {
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     let ip = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
     let on = |scope| SocketAddrV6::new(ip, 0xBAC0, 0, scope);
     state.table.learn(PEER, on(4), Heard::Direct, t0);
@@ -416,7 +419,7 @@ fn a_quiet_peer_is_checked_and_removed_when_silent() {
     for answered in [true, false] {
         let counts = ResolutionCounts::default();
         let mut state = neighbours();
-        let t0 = Instant::now();
+        let t0 = T0;
         state.learn(PEER, addr(4), Heard::Direct, t0, &counts);
         let quiet = |at| matches!(at, Route::Send { addr: to, wake: false } if to == addr(4));
         assert!(quiet(state.route(
@@ -467,7 +470,7 @@ fn a_quiet_peer_is_checked_and_removed_when_silent() {
 fn a_virtual_address_lookup_follows_the_same_schedule() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     state.table.learn(PEER, addr(4), Heard::Direct, t0);
     assert!(matches!(
         state.resolve_virtual(addr(4), t0),
@@ -541,7 +544,7 @@ fn a_virtual_address_lookup_follows_the_same_schedule() {
 fn clearing_fails_every_waiter() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     let (mut rx, _) = wait(&mut state, PEER, t0, &counts);
     let VirtualRoute::Wait { rx: mut lookup, .. } = state.resolve_virtual(addr(5), t0) else {
         panic!("a new lookup");
@@ -596,7 +599,7 @@ fn fill_queue(state: &mut Neighbours, first: usize, now: Instant, counts: &Resol
 fn a_full_queue_takes_as_many_again_once_it_empties() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     let per = MAX_QUEUED / MAX_QUEUED_PER_VMAC;
 
     fill_queue(&mut state, 0, t0, &counts);
@@ -627,7 +630,7 @@ fn a_full_queue_takes_as_many_again_once_it_empties() {
 fn a_check_with_no_room_is_tried_again_at_the_next_send() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     state.learn(PEER, addr(4), Heard::Direct, t0, &counts);
     let held: Vec<_> = (0..MAX_RESOLVING)
         .map(|n| wait(&mut state, nth(n), t0, &counts))
@@ -653,7 +656,7 @@ fn a_check_with_no_room_is_tried_again_at_the_next_send() {
 fn a_send_that_joins_a_check_counts_its_own_outcome() {
     let counts = ResolutionCounts::default();
     let mut state = neighbours();
-    let t0 = Instant::now();
+    let t0 = T0;
     state.learn(PEER, addr(4), Heard::Direct, t0, &counts);
     let at = t0 + REVALIDATE_AFTER;
     state.route(PEER, NPDU, WAIT, at, &counts);

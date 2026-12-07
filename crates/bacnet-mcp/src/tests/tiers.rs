@@ -308,9 +308,9 @@ fn old_command_entry(dir: &std::path::Path) -> u64 {
         gate: Gate::Allowed(Tier::T1),
         why: None,
     };
-    let mut ledger = Ledger::open(dir).unwrap().written_by(Origin::mcp("tester"));
+    let mut ledger = Ledger::open(dir).unwrap();
     let place = bacnet_tool::safety::ledger::Place::default();
-    let id = ledger.begin(&item, run_id(), "t", place);
+    let id = ledger.begin(&item, run_id(), "t", place, &Origin::mcp("tester"));
     ledger.save().unwrap();
     id
 }

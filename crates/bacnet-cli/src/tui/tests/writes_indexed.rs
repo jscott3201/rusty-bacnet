@@ -107,7 +107,8 @@ fn unknown() -> Entry {
 }
 
 fn leave_ledger(dir: &Path, entries: &[Entry]) {
-    let file = serde_json::json!({ "version": 1, "entries": entries });
+    let file =
+        serde_json::json!({ "version": crate::tui::safety::ledger::VERSION, "entries": entries });
     std::fs::write(dir.join("ledger.json"), file.to_string()).unwrap();
 }
 

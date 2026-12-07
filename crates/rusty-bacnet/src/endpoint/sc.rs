@@ -169,7 +169,8 @@ impl PyScEndpoint {
     ///     sc_heartbeat_interval_ms / sc_heartbeat_timeout_ms: Heartbeat timing
     ///         (defaults 30000/60000; interval 3000..=300000, timeout>interval).
     ///     network_number / network_port_instance: SC port entry (instance 2
-    ///         by convention, VIRTUAL type).
+    ///         by convention). Its Network_Type reads 64, a proprietary
+    ///         value, below protocol revision 24, and SECURE_CONNECT from 24.
     ///     max_apdu / segmentation / apdu_segment_timeout_ms / device name:
     ///         Identity knobs (same defaults as BIP). The raw receive ceiling
     ///         resolves against the SC link before Device construction or

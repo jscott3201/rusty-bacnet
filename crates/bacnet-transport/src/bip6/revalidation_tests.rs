@@ -15,9 +15,9 @@ use bacnet_types::error::Error;
 use tokio::net::UdpSocket;
 use tokio::time::Instant;
 
-use super::vmac_table::{REVALIDATE_AFTER, UNREACHABLE_FOR};
 use super::*;
 use crate::port::TransportPort;
+use bacnet_bip_core::bip6::{REVALIDATE_AFTER, UNREACHABLE_FOR};
 
 /// The peer's VMAC: device instance 1234.
 const PEER: [u8; 3] = [0x00, 0x04, 0xD2];
@@ -61,10 +61,8 @@ async fn settled(transport: &Bip6Transport) {
 }
 
 /// Let `by` go by in the table.
-fn backdate(transport: &Bip6Transport, by: Duration) {
-    transport
-        .resolver
-        .with_state(|state, _| state.table.backdate(by));
+fn backdate(transport: &Bip6Transport, by: bacnet_time::Duration) {
+    transport.resolver.with_state(|state, _| state.backdate(by));
 }
 
 fn kind(result: &Result<(), Error>) -> Option<std::io::ErrorKind> {
@@ -177,15 +175,14 @@ async fn a_quiet_peer_is_checked_by_unicast_and_removed_when_silent() {
 /// off-link /64 it would hold 1,024.
 #[tokio::test]
 async fn a_started_transport_counts_an_on_link_address_singly() {
-    use super::vmac_table::{Heard, Learn, MAX_PER_ADDRESS};
+    use bacnet_bip_core::bip6::{Heard, Learn, MAX_PER_ADDRESS};
     let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(10));
     let _rx = transport.start().await.unwrap();
-    let learned = transport.resolver.with_state(|state, _| {
-        let now = Instant::now();
+    let learned = transport.resolver.with_state(|state, now| {
         let learn = |n: usize| {
             let vmac = Bip6Vmac::new([0x10, 0, n as u8]);
             let source = std::net::SocketAddrV6::new(Ipv6Addr::LOCALHOST, 40_000 + n as u16, 0, 0);
-            state.table.learn(vmac, source, Heard::Direct, now)
+            state.learn(vmac, source, Heard::Direct, now).outcome
         };
         (0..=MAX_PER_ADDRESS).map(learn).collect::<Vec<_>>()
     });
@@ -201,20 +198,17 @@ async fn a_started_transport_counts_an_on_link_address_singly() {
 /// learned.
 #[tokio::test]
 async fn a_virtual_address_resolution_succeeds_against_a_source_over_its_share() {
-    use super::vmac_table::{Heard, Learn, MAX_PER_ADDRESS};
+    use bacnet_bip_core::bip6::{Heard, Learn, MAX_PER_ADDRESS};
     let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(10));
     let mut peer = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(1234));
     let _rx = transport.start().await.unwrap();
     let _peer_rx = peer.start().await.unwrap();
-    transport.resolver.with_state(|state, _| {
-        let now = Instant::now();
+    transport.resolver.with_state(|state, now| {
         for n in 0..MAX_PER_ADDRESS {
             let vmac = Bip6Vmac::new([0x10, 0, n as u8]);
             let source = std::net::SocketAddrV6::new(Ipv6Addr::LOCALHOST, 1 + n as u16, 0, 0);
-            assert_eq!(
-                state.table.learn(vmac, source, Heard::Direct, now),
-                Learn::Bound
-            );
+            let learned = state.learn(vmac, source, Heard::Direct, now);
+            assert_eq!(learned.outcome, Learn::Bound);
         }
     });
     let peer_address = peer.local_address().unwrap();

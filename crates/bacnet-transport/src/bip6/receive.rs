@@ -27,8 +27,8 @@ use super::receive_counters::{DropReason, ReceiveDrops};
 use super::reply_limit::ReplyLimiter;
 use super::resolver::Resolver;
 use super::socket::{Bip6Socket, Inbound};
-use super::vmac_table::{Heard, Learn};
 use super::{Bip6Vmac, Bvlc6Function, Bvlc6ResultCode, Bvll6, Bvll6Error, Bvll6Frame};
+use bacnet_bip_core::bip6::{Heard, Learn};
 
 /// Octets an NPDU starts with whatever else it holds: version and control
 /// (Clause 6.2).

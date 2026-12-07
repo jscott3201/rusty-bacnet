@@ -74,21 +74,19 @@ pub(super) fn state_text(index: Option<u32>, value: &[&str], before: Option<&[&s
 /// whole array, a resize, one left without an answer and kept on exit.
 fn every_kind(dir: &Path) -> Ledger {
     let mut ledger = Ledger::open(dir).unwrap();
-    let place = Place::default();
-    let id = ledger.begin(&command(real(42.0), None), "r", "t", place);
+    let (place, person) = (Place::default(), Origin::tui());
+    let id = ledger.begin(&command(real(42.0), None), "r", "t", place, &person);
     ledger.finish(id, Some(true), &[]);
     let mut other = command(real(7.5), Some(real(30.0)));
     other.priority = Some(12);
-    let id = ledger.begin(&other, "r", "t", place);
+    let id = ledger.begin(&other, "r", "t", place, &person);
     ledger.finish(id, None, &[]);
-    let mut ledger = ledger.written_by(Origin::mcp("agent"));
     let whole = state_text(None, &["X", "Y"], Some(&["S1", "S2"]));
-    let id = ledger.begin(&whole, "r", "t", place);
+    let id = ledger.begin(&whole, "r", "t", place, &Origin::mcp("agent"));
     ledger.finish(id, Some(true), &[]);
-    let mut ledger = ledger.written_by(Origin::default());
     let mut resize = state_text(Some(0), &[], None);
     resize.value = encoded(&[PropertyValue::Unsigned(4)]);
-    let id = ledger.begin(&resize, "r", "t", place);
+    let id = ledger.begin(&resize, "r", "t", place, &person);
     ledger.finish(id, Some(true), &[]);
     ledger.keep_all();
     ledger.save().unwrap();
@@ -304,10 +302,39 @@ fn a_file_that_is_not_the_ledgers_json_is_refused() {
 /// a later release's entries needn't parse as this one's.
 #[test]
 fn another_format_is_refused_for_its_format() {
-    for version in [0, 2, u32::MAX] {
+    for version in [0, VERSION + 1, u32::MAX] {
         let file = json!({ "version": version, "entries": "a later shape" });
         assert_eq!(refused(&file), Refusal::Version(version));
     }
+}
+
+/// A ledger 0.16 wrote (format 1, #2988): with entries, refused for its
+/// format however well formed they are, since one may hold two writers'
+/// changes under the later writer's name, and the reason says to revert
+/// them with that release; with none, it loads as an empty ledger, and is
+/// saved back in this release's format. Its two keys are all it may hold.
+#[test]
+fn a_ledger_from_0_16_loads_only_when_empty() {
+    let mut old = saved();
+    old["version"] = json!(1);
+    let refusal = refused(&old);
+    assert_eq!(refusal, Refusal::Version(1));
+    let why = refusal.to_string();
+    assert!(why.contains("0.16") && why.contains("two writers"), "{why}");
+    old["entries"] = json!(["not even an entry"]);
+    assert_eq!(refused(&old), Refusal::Version(1), "entries unread");
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(file(dir.path()), r#"{"version": 1, "entries": []}"#).unwrap();
+    let ledger = Ledger::open(dir.path()).unwrap();
+    assert!(ledger.entries().is_empty());
+    ledger.save().unwrap();
+    let text = std::fs::read_to_string(file(dir.path())).unwrap();
+    let again: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(again["version"], json!(VERSION));
+
+    let extra = json!({ "version": 1, "entries": [], "note": 1 });
+    assert!(matches!(refused(&extra), Refusal::Malformed { .. }));
 }
 
 /// More entries than the cap are refused; the cap itself loads.
@@ -323,7 +350,7 @@ fn more_entries_than_the_cap_are_refused() {
                 entry
             })
             .collect();
-        json!({ "version": 1, "entries": entries })
+        json!({ "version": VERSION, "entries": entries })
     };
     assert_eq!(
         refused(&many(MAX_ENTRIES + 1)),

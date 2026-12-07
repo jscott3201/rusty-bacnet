@@ -9,7 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use bacnet_tool::safety::ledger::{FILE, Ledger, Refusal};
+use bacnet_tool::safety::ledger::{FILE, Ledger, Refusal, VERSION};
 use serde_json::{Value, json};
 
 static LIVE: AtomicIsize = AtomicIsize::new(0);
@@ -87,7 +87,7 @@ fn a_key_the_ledger_does_not_know_is_refused_where_it_starts() {
     let _turn = one_at_a_time();
     let mut junk = entry(1, 1);
     junk["note"] = Value::Array(vec![json!([]); 2_000_000]);
-    let (dir, size) = written(&json!({ "version": 1, "entries": [junk] }));
+    let (dir, size) = written(&json!({ "version": VERSION, "entries": [junk] }));
     let (loaded, held) = peak(|| Ledger::open(dir.path()));
     let refusal = loaded.expect_err("refused");
     assert!(
@@ -129,7 +129,7 @@ fn a_ledger_loads_in_a_few_times_its_size() {
     };
     let digits: Vec<Value> = (1..=160).map(doubles).collect();
     for entries in [many, large, digits] {
-        let (dir, size) = written(&json!({ "version": 1, "entries": entries }));
+        let (dir, size) = written(&json!({ "version": VERSION, "entries": entries }));
         let (loaded, held) = peak(|| Ledger::open(dir.path()));
         let count = loaded.expect("loads").entries().len();
         assert!(

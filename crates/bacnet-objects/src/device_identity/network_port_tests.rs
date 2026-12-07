@@ -1,7 +1,7 @@
 //! `NetworkPortEntry`: the fields each constructor fills in, and the checks
 //! that keep a declared entry describing one configured port (#2183).
 use super::*;
-use crate::network_port::NetworkPortObject;
+use crate::network_port::{NetworkPortObject, SC_PROPRIETARY_NETWORK_TYPE};
 use bacnet_types::MacAddr;
 
 const LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 10);
@@ -69,16 +69,15 @@ fn a_bip6_entry_carries_a_zero_vmac_until_one_is_published() {
 }
 
 #[test]
-fn an_sc_entry_is_virtual_and_has_no_socket() {
+fn an_sc_entry_is_of_our_proprietary_type_and_has_no_socket() {
     let entry = NetworkPortEntry::sc(3, 30, [1, 2, 3, 4, 5, 6]);
-    assert_eq!(entry.network_type, NetworkType::VIRTUAL.to_raw());
+    assert_eq!(entry.network_type, 64);
+    assert_eq!(entry.network_type, SC_PROPRIETARY_NETWORK_TYPE.to_raw());
     assert_eq!(entry.mac.as_slice(), &[1, 2, 3, 4, 5, 6]);
     assert_eq!((entry.ip, entry.ipv6, entry.udp_port), ([0; 4], [0; 16], 0));
     let port = entry.build_object().unwrap();
-    assert_eq!(
-        read(&port, P::NETWORK_TYPE),
-        PropertyValue::Enumerated(NetworkType::VIRTUAL.to_raw())
-    );
+    // Not yet in a database: the default claim, 22.
+    assert_eq!(read(&port, P::NETWORK_TYPE), PropertyValue::Enumerated(64));
     assert_eq!(read(&port, P::NETWORK_NUMBER), PropertyValue::Unsigned(30));
     assert_eq!(
         read(&port, P::OBJECT_NAME),

@@ -60,6 +60,56 @@ pub const CHANGED: &str = "the target no longer holds the value written: putting
      back would overwrite what it holds now, so nothing was sent and the entry stays; a fresh \
      write puts the old value back, confirmed at that write's own tier";
 
+/// The start of why revert leaves an entry that another writer's entry for
+/// the same target, written after it, stands in the way of (#2988): the
+/// writer and that entry follow ([`Ledger::later`]).
+pub const OVERTAKEN: &str = "changed by someone else since";
+
+/// Why revert leaves `entry` while `later`, another writer's entry for its
+/// target written after it, is in the ledger: the old value would put back
+/// what was there before that writer's change too. Nothing is sent, not
+/// even a read. The ledger matches entries by device instance, not
+/// address, so the message names that entry's own target and address.
+fn overtaken(later: &Entry) -> String {
+    format!(
+        "{OVERTAKEN}: {} wrote {} {} after this change (ledger entry {}); putting the old value \
+         back would undo their change too, so nothing was sent and the entry stays until \
+         theirs is reverted",
+        later.origin.who(),
+        later.label(),
+        written_at(later),
+        later.id
+    )
+}
+
+/// The start of why revert leaves an entry that a later entry for the same
+/// device instance, object and property stands in the way of, its own
+/// writer's or anyone's: reverts go newest first (#2988). That entry, its
+/// target and its address follow ([`Ledger::newer`]).
+pub const NEWER_FIRST: &str =
+    "a later change for the same device instance, object and property is still in effect";
+
+/// Why revert leaves `entry` while `newer`, an entry over its target
+/// written after it, is in the ledger. Nothing is sent, not even a read.
+fn newer_first(newer: &Entry) -> String {
+    format!(
+        "{NEWER_FIRST}: ledger entry {}, {} {}; putting this change's old value back would undo \
+         it too, so nothing was sent and the entry stays until that one is reverted",
+        newer.id,
+        newer.label(),
+        written_at(newer)
+    )
+}
+
+/// Where `entry` was written, for a message: at its address, or by its
+/// device instance alone for an entry kept without one.
+fn written_at(entry: &Entry) -> String {
+    match &entry.address {
+        Some(address) => format!("at {address}"),
+        None => "by device instance alone".into(),
+    }
+}
+
 /// Why a request isn't sent once the caller has gone.
 pub const ENDED: &str = "the session ended first";
 
@@ -208,7 +258,7 @@ impl Desk {
         match Ledger::open(dir) {
             Ok(ledger) => {
                 desk._lock = Some(held);
-                desk.ledger = Some(ledger.written_by(origin));
+                desk.ledger = Some(ledger);
             }
             Err(error) => {
                 tracing::error!("{error}");
@@ -227,9 +277,6 @@ impl Desk {
         if let Some(audit) = self.audit.take() {
             let audit = audit.written_by(origin.front_end.clone(), origin.principal.clone());
             self.audit = Some(audit);
-        }
-        if let Some(ledger) = self.ledger.take() {
-            self.ledger = Some(ledger.written_by(origin.clone()));
         }
         std::mem::replace(&mut self.origin, origin)
     }
@@ -352,8 +399,8 @@ impl Desk {
         None
     }
 
-    /// Read what `specs` need and plan them, the slots this ledger holds
-    /// counted as ours. Stops once the caller goes.
+    /// Read what `specs` need and plan them, the slots this desk's writer
+    /// holds in the ledger counted as ours. Stops once the caller goes.
     pub async fn prepare<T: TransportPort + 'static>(
         &self,
         client: &BACnetClient<T>,
@@ -363,7 +410,7 @@ impl Desk {
         batch: bool,
         dangerous: bool,
     ) -> Result<Preview, String> {
-        let ledger = self.ledger.as_ref();
+        let ledger = self.ledger.as_ref().map(|ledger| (ledger, &self.origin));
         prepare(client, rate, caller, specs, batch, dangerous, ledger).await
     }
 
@@ -448,10 +495,11 @@ impl Desk {
         };
         let backup = ledger.entries().to_vec();
         let at = utc_now();
+        let writer = &self.origin;
         let ids: Vec<u64> = preview
             .items
             .iter()
-            .map(|item| ledger.begin(item, run_id(), &at, place))
+            .map(|item| ledger.begin(item, run_id(), &at, place, writer))
             .collect();
         // Nothing goes out that the ledger couldn't record first, nor
         // anything it couldn't load again (#2985).
@@ -496,7 +544,7 @@ impl Desk {
             if let Some(ledger) = &mut self.ledger {
                 ledger.finish(*id, outcome.applied(), &backup);
                 if *id == COVERED && outcome.applied() == Some(true) {
-                    ledger.covered(item, place);
+                    ledger.covered(item, place, &self.origin);
                 }
             }
             let event = if item.relinquishes() {
@@ -547,7 +595,10 @@ impl Desk {
     }
 
     /// Undo the entries `chosen` picks, latest write first, each recorded;
-    /// each with its outcome. An entry undone leaves the ledger.
+    /// each with its outcome. An entry undone leaves the ledger. One that
+    /// another writer's later entry for its target stands in the way of
+    /// ([`Ledger::later`]) is left, with nothing sent ([`OVERTAKEN`]), and
+    /// so is one a later entry of its own writer does ([`NEWER_FIRST`]).
     pub async fn revert<T: TransportPort + 'static>(
         &mut self,
         client: &BACnetClient<T>,
@@ -567,10 +618,21 @@ impl Desk {
         // One identity read per address with no row, for all the entries.
         let mut asked = Asked::default();
         for entry in entries {
-            let outcome = match entry.undo() {
+            // Asked of the ledger as it stands now: an entry reverted just
+            // before, newest first, no longer stands in the way (#2988).
+            // Another writer's is named first: that change is theirs.
+            let waits = self.ledger.as_ref().and_then(|l| {
+                l.later(&entry)
+                    .map(overtaken)
+                    .or_else(|| l.newer(&entry).map(newer_first))
+            });
+            let outcome = match (entry.undo(), waits) {
                 _ if caller.gone() => Outcome::NotSent(ENDED.into()),
-                Some(undo) => revert_entry(client, rate, caller, (&entry, undo), &mut asked).await,
-                None => Outcome::NotSent(UNKNOWN_PRE_IMAGE.into()),
+                (None, _) => Outcome::NotSent(UNKNOWN_PRE_IMAGE.into()),
+                (Some(_), Some(why)) => Outcome::NotSent(why),
+                (Some(undo), None) => {
+                    revert_entry(client, rate, caller, (&entry, undo), &mut asked).await
+                }
             };
             if outcome.applied() == Some(true) {
                 if let Some(ledger) = &mut self.ledger {
@@ -631,8 +693,9 @@ async fn revert_entry<T: TransportPort + 'static>(
     Outcome::of(&result)
 }
 
-/// Read what `specs` need and plan them, the slots `ledger` holds counted
-/// as ours (a front end without the workspace's lock reads the file).
+/// Read what `specs` need and plan them, the slots the writer `ledger`
+/// names holds there counted as ours (a front end without the workspace's
+/// lock reads the file); another writer's are another commander's (#2988).
 /// Every spec names one device at one address, where the pre-images are
 /// read. Stops once the caller goes.
 pub async fn prepare<T: TransportPort + 'static>(
@@ -642,7 +705,7 @@ pub async fn prepare<T: TransportPort + 'static>(
     specs: &[WriteSpec],
     batch: bool,
     dangerous: bool,
-    ledger: Option<&Ledger>,
+    ledger: Option<(&Ledger, &Origin)>,
 ) -> Result<Preview, String> {
     let first = specs.first().ok_or("nothing to write")?;
     let (address, device) = (&first.address, first.device);
@@ -701,9 +764,9 @@ pub async fn prepare<T: TransportPort + 'static>(
         };
         reads.push(PreRead { rows, element });
     }
-    let place = place(client, ledger, address, device).await;
+    let place = place(client, ledger.map(|(l, _)| l), address, device).await;
     let ours = |spec: &WriteSpec, priority, now: &[u8]| {
-        ledger.is_some_and(|l| l.owns(spec, priority, now, place))
+        ledger.is_some_and(|(l, writer)| l.owns(spec, priority, now, place, writer))
     };
     plan::preview(specs, &reads, ours, dangerous, batch)
 }

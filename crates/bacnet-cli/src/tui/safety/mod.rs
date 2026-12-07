@@ -19,8 +19,8 @@ pub(crate) mod manage;
 pub(crate) mod revert;
 
 pub(crate) use bacnet_tool::safety::{
-    DEFAULT_MINUTES, Effect, FrontEnd, Gate, Level, MAX_MINUTES, Occupancy, Outcome, Planned,
-    Preview, Tier, WriteSpec, ledger,
+    DEFAULT_MINUTES, Effect, Gate, Level, MAX_MINUTES, Occupancy, Outcome, Planned, Preview, Tier,
+    WriteSpec, ledger,
 };
 #[cfg(test)]
 pub(crate) use bacnet_tool::safety::{Stored, plan};
@@ -204,5 +204,8 @@ pub(crate) enum SafetyEvent {
         req: u64,
         /// Entries that could not be reverted.
         failed: usize,
+        /// Each entry confirmed but not reverted, by its label, with the
+        /// outcome that says why (#2988).
+        left: Vec<(String, Outcome)>,
     },
 }

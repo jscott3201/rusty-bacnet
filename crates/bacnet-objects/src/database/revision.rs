@@ -20,11 +20,13 @@
 //! what it states as Protocol_Revision is its own to keep in step, and a
 //! server refuses to start on one that differs from its identity.
 //!
-//! One limit is not the database's to see: a device on a BACnet/SC link
-//! can't claim revision 24 yet (#2852). The declared port of such a device
-//! has the same Network_Type as a loopback's, so the server refuses that
-//! claim at start, where the link is known
-//! ([`ProtocolRevision::check_data_link`]).
+//! One limit is not the database's to see yet: a device on a BACnet/SC
+//! link can't claim revision 24 (#2852). The server refuses that claim at
+//! start, where the link is known ([`ProtocolRevision::check_data_link`]).
+//! The declared port of such a device has a Network_Type of its own
+//! ([`SC_PROPRIETARY_NETWORK_TYPE`](crate::network_port::SC_PROPRIETARY_NETWORK_TYPE)
+//! below 24), so the port can refuse the claim itself once it has its
+//! BACnet/SC rows.
 
 use alloc::sync::Arc;
 

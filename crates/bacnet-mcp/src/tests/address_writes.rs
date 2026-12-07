@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use bacnet_encoding::npdu::NpduAddress;
-use bacnet_tool::safety::ledger::{FILE, Ledger};
+use bacnet_tool::safety::ledger::{FILE, Ledger, VERSION};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -72,7 +72,7 @@ fn ledger(entries: &[(u64, u32, Option<&str>)]) -> String {
             entry
         })
         .collect();
-    json!({ "version": 1, "entries": entries }).to_string()
+    json!({ "version": VERSION, "entries": entries }).to_string()
 }
 
 /// Device 1201 moves between the preview and the confirmation: its

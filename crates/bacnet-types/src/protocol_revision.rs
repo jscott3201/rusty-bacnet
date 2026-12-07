@@ -71,10 +71,10 @@ impl ProtocolRevision {
     /// link is known: a server's and an endpoint's own transport at start,
     /// and each port of a router whose application port hosts a device.
     /// One case is out of its reach: a device on another link that only
-    /// declares a BACnet/SC port in its identity. That declaration is a
-    /// Network Port of type VIRTUAL, as a loopback's is, so nothing can
-    /// tell the two apart until #2852 gives the BACnet/SC port its own
-    /// properties.
+    /// declares a BACnet/SC port in its identity. That port now has a
+    /// network type of its own (a proprietary one below revision 24), no
+    /// longer a loopback's VIRTUAL, so the port itself can refuse the
+    /// claim once #2852 gives it its BACnet/SC properties.
     pub const HIGHEST_WITH_SECURE_CONNECT: Self = Self::R23;
 
     /// Every revision a device built on this stack may claim, lowest first.

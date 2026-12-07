@@ -708,6 +708,9 @@ impl App {
         // An answer to a request the ended session had out is dropped by the
         // generation filter, so nothing would clear this later.
         self.safety.pending = None;
+        // A revert the exit guard started ends with the session and its
+        // dialog: a later revert-all must not quit (#2988).
+        self.safety.quitting = false;
         self.duplicates = Duplicates::default();
         self.op = None;
         self.last_spec = None;

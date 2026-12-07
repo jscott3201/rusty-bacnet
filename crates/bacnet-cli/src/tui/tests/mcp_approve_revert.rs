@@ -22,13 +22,13 @@ use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::safety::{Change, Gate, SafetyCommand, Tier};
 
 /// `bacnet_revert` of the entries `ids`, as request `id`.
-fn revert(id: u64, ids: &[u64]) -> Value {
+pub(super) fn revert(id: u64, ids: &[u64]) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
         "name": "bacnet_revert", "arguments": { "entries": ids } } })
 }
 
 /// Confirm the T2 dialog on screen once its guard has passed.
-async fn confirm_t2(site: &mut Site) {
+pub(super) async fn confirm_t2(site: &mut Site) {
     advance(&mut site.app, CONFIRM_GUARD);
     site.press(KeyCode::Char('y')).await;
 }
@@ -39,7 +39,7 @@ fn reason(answer: &Value) -> &Value {
 }
 
 /// An agent's confirmed write of AO:1 = `value` at `priority`.
-async fn written(site: &mut Site, dir: &std::path::Path, value: u32, priority: u8) {
+pub(super) async fn written(site: &mut Site, dir: &std::path::Path, value: u32, priority: u8) {
     let mut call = asking(dir, write(2, value, priority)).await;
     site.pump_until(|app| shown(app).is_some()).await;
     confirm_t2(site).await;

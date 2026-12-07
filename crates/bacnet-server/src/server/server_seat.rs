@@ -133,7 +133,11 @@ pub(super) trait Link<T: TransportPort + 'static>: Send + Sized + 'static {
     /// Where its APDUs come from.
     type Apdus: Apdus;
 
-    /// The transport, before the link is up.
+    /// Whether the transport is already running when the server checks its
+    /// settings against it: a node's seat, whose node started the link.
+    const STARTED: bool;
+
+    /// The transport, before the server's side of the link is up.
     fn transport(&self) -> &T;
 
     /// Bring the link up, with the registered Network Port and the Audit
@@ -154,6 +158,8 @@ pub(super) struct Own<T>(pub(super) T);
 
 impl<T: TransportPort + 'static> Link<T> for Own<T> {
     type Apdus = ApduReceiver;
+
+    const STARTED: bool = false;
 
     fn transport(&self) -> &T {
         &self.0
@@ -199,6 +205,8 @@ pub(super) struct Seat<T: TransportPort>(ServerSeat<T>, Option<oneshot::Receiver
 
 impl<T: TransportPort + 'static> Link<T> for Seat<T> {
     type Apdus = SeatApdus;
+
+    const STARTED: bool = true;
 
     fn transport(&self) -> &T {
         self.0.network.transport()
