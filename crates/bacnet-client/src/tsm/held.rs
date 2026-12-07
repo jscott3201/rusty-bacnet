@@ -72,8 +72,9 @@ pub(crate) struct HeldLeases(Option<Held>);
 struct Held {
     coordinator: Arc<OutboundTransactionCoordinator>,
     tokens: Vec<LeaseToken>,
-    /// The transactions' owners, in the tokens' order; none for a lease
-    /// whose request has ended.
+    /// The transactions' owners, one per token and in the tokens' order,
+    /// as a cancel hands them over. Empty only in the one-token hold a
+    /// [`ParkedLease`] makes for its timer, whose owners have all gone.
     owners: Vec<TransactionOwner>,
 }
 
@@ -167,6 +168,9 @@ impl std::fmt::Debug for ParkedLease {
 }
 
 impl Drop for ParkedLease {
+    // Out of line, so the spawn's frame stays out of the drop of the
+    // shared state every transaction makes.
+    #[inline(never)]
     fn drop(&mut self) {
         let Some(parked) = self.0.take() else {
             return;

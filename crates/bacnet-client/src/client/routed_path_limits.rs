@@ -702,9 +702,15 @@ impl Drop for RoutedPathLease {
     fn drop(&mut self) {
         let horizon = self.limits.quarantine_horizon;
         let mut state = self.limits.state();
+        let mut busy = None;
         if let Some(entry) = state.entries.get_mut(&self.key) {
             entry.active = None;
             entry.opening = None;
+            // A busy note is the active request's alone, so it goes with
+            // it. Left here it would keep that transaction's owner for as
+            // long as the client lives, and a lease held past a stop waits
+            // for the owner to go (#3024).
+            busy = entry.busy.take();
             match (entry.generation_end, entry.generation_attempts) {
                 (_, 0) | (GenerationEnd::Answered, 1) | (GenerationEnd::Refused, _) => {}
                 (GenerationEnd::Answered, _) => {
@@ -725,6 +731,9 @@ impl Drop for RoutedPathLease {
             }
             entry.reset_generation();
         }
+        drop(state);
+        // With the lock let go of: its owner may be the transaction's last.
+        drop(busy);
     }
 }
 

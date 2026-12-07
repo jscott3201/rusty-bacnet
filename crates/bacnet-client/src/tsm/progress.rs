@@ -18,7 +18,7 @@ use super::TransactionOwner;
 use super::held::ParkedLease;
 use bacnet_transport::port::DataAttribute;
 use bacnet_types::sync::MutexExt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::Notify;
 
 /// Request-side timer state delivered to the task waiting for a response.
@@ -113,7 +113,29 @@ impl TransactionShared {
     }
 }
 
+/// Which transaction something is for, without being one of its owners.
+///
+/// A [`TransactionOwner`] kept somewhere that can outlive the request
+/// would hold up what waits for the last owner to go (a lease on hold
+/// after a stop, #3024). This names the same allocation and keeps only
+/// its address reserved, so, as with an owner, no later transaction can
+/// be taken for this one while it is kept.
+#[derive(Debug, Clone)]
+pub(crate) struct TransactionIdentity(Weak<TransactionShared>);
+
+impl TransactionIdentity {
+    /// Whether this names `owner`'s transaction.
+    pub(crate) fn same_as(&self, owner: &TransactionOwner) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&owner.0))
+    }
+}
+
 impl TransactionOwner {
+    /// This transaction's identity, which is no owner of it.
+    pub(crate) fn identity(&self) -> TransactionIdentity {
+        TransactionIdentity(Arc::downgrade(&self.0))
+    }
+
     /// Leave `parked` with this transaction's shared state, to be dropped
     /// with its last owner (#3024). Each send of the request borrows an
     /// owner, so none is in progress once the last has gone.

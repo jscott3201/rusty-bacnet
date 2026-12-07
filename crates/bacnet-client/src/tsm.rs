@@ -33,7 +33,7 @@ pub(crate) use coordinated::{
     SegmentedAckArrival,
 };
 use progress::TransactionShared;
-pub(crate) use progress::{ProgressReceiver, TransactionProgress};
+pub(crate) use progress::{ProgressReceiver, TransactionIdentity, TransactionProgress};
 
 /// The settings the TSM itself reads. A client makes them from its
 /// [`ClientConfig`](crate::client::ClientConfig) once, when it starts. The

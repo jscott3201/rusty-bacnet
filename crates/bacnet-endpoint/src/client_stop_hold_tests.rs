@@ -291,7 +291,11 @@ async fn a_nodes_stop_or_drop_ends_a_stopped_clients_hold_there() {
         let queued = request(&client, 0x01);
         link.wait_blocked().await;
         client.stop().await.unwrap();
-        assert_eq!(coordinator.active_count().unwrap(), 1, "held, on its timer");
+        assert_eq!(
+            coordinator.active_count().unwrap(),
+            1,
+            "held, parked with the blocked request"
+        );
 
         let before = tokio::time::Instant::now();
         if dropped {
@@ -329,5 +333,113 @@ async fn a_dropped_clients_open_request_holds_its_invoke_id_too() {
     tokio::time::sleep(hold).await;
     settle().await;
     assert_eq!(session.active_leases(), 0);
+    session.stop().await.unwrap();
+}
+
+/// A routed request whose router said it was busy (reason 2), then the
+/// client's stop. The path's note of that reject names the transaction; it
+/// goes with the request, so the invoke ID comes back one APDU timeout
+/// after the request ends, with the client's value still alive.
+#[tokio::test(start_paused = true)]
+async fn a_busy_routers_note_does_not_keep_a_stopped_requests_invoke_id() {
+    const ROUTER: &[u8] = &[0x0C];
+    const DNET: u16 = 7;
+    let (mut session, link) = node(SessionRole::Both).await;
+    let client = Arc::new(session.client().unwrap());
+    let hold = client.apdu_timeout();
+    let routed = Arc::clone(&client);
+    let open: Request = tokio::spawn(async move {
+        let far = bacnet_client::client::Station::routed(ROUTER, DNET, &[0x21]);
+        routed
+            .confirmed_request(&far, ConfirmedServiceChoice::WRITE_PROPERTY, &[1])
+            .await
+    });
+    link.sent().wait_for_len(1).await;
+
+    // Reject-Message-To-Network, reason 2, for the request's network.
+    let [high, low] = DNET.to_be_bytes();
+    let mut reject = bytes::BytesMut::new();
+    bacnet_encoding::npdu::encode_npdu(
+        &mut reject,
+        &bacnet_encoding::npdu::Npdu {
+            message_type: Some(bacnet_npdu::NetworkMessageType::REJECT_MESSAGE_TO_NETWORK),
+            payload: bytes::Bytes::copy_from_slice(&[2, high, low]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    link.inbound()
+        .unwrap()
+        .send(bacnet_transport::port::ReceivedNpdu {
+            direct_response: None,
+            npdu: reject.freeze(),
+            source_mac: bacnet_types::MacAddr::from_slice(ROUTER),
+            link_layer_group: false,
+            data_attributes: Vec::new(),
+            provenance: bacnet_transport::port::TransportProvenance::unverified(),
+            reply_tx: None,
+        })
+        .await
+        .unwrap();
+    settle().await;
+    assert!(!open.is_finished(), "a busy router ends nothing");
+
+    client.stop().await.unwrap();
+    let ended = open.await.unwrap();
+    assert!(
+        matches!(ended, Err(Error::RequestCutOff { sent: true })),
+        "{ended:?}"
+    );
+    assert_eq!(session.active_leases(), 1);
+    tokio::time::sleep(hold).await;
+    settle().await;
+    assert_eq!(session.active_leases(), 0, "the client is still alive");
+    drop(client);
+    session.stop().await.unwrap();
+}
+
+/// A segmented request waiting for its first SegmentACK, the client's
+/// stop, and then the request's future dropped: the client's tasks have
+/// ended, so nobody is left to take the request's SegmentACK route out for
+/// it. The route that stays keeps nothing of the transaction, and the
+/// invoke ID comes back one APDU timeout later, with the client's value
+/// still alive.
+#[tokio::test(start_paused = true)]
+async fn a_segmented_request_dropped_after_the_stop_gives_its_invoke_id_back() {
+    let transport = TestTransport::builder().start(StartMode::Fresh(64)).build();
+    let link = transport.handle();
+    // An APDU small enough that 200 octets of service data go in segments.
+    let identity = crate::DeviceIdentity::new(123, 42)
+        .unwrap()
+        .with_max_apdu(50)
+        .unwrap();
+    let mut session = EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())
+        .unwrap()
+        .device(identity);
+    session.start().await.unwrap();
+    let client = session.client().unwrap();
+    let hold = client.apdu_timeout();
+    {
+        let (data, sent) = ([0x41; 200], link.sent());
+        let request = client.confirmed_request(PEER, ConfirmedServiceChoice::WRITE_PROPERTY, &data);
+        tokio::pin!(request);
+        tokio::select! {
+            biased;
+            ended = &mut request => panic!("no SegmentACK came: {ended:?}"),
+            () = sent.wait_for_len(1) => {}
+        }
+        let Apdu::ConfirmedRequest(first) = link.sent().unicasts()[0].apdu() else {
+            panic!("expected segment zero")
+        };
+        assert!(first.segmented);
+        client.stop().await.unwrap();
+        assert_eq!(session.active_leases(), 1);
+    }
+    settle().await;
+    assert_eq!(session.active_leases(), 1, "held from the request's end");
+    tokio::time::sleep(hold).await;
+    settle().await;
+    assert_eq!(session.active_leases(), 0, "the client is still alive");
+    drop(client);
     session.stop().await.unwrap();
 }
