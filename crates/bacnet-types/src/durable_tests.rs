@@ -445,7 +445,8 @@ fn leftovers_never_lock_a_file_out() {
 }
 
 /// A leftover that can't be removed (a directory with something in it)
-/// leaves its name taken: passed over, and kept as it was.
+/// leaves its name taken: passed over, and kept as it was. Windows refuses
+/// the creation there as access denied, not as a name that exists.
 #[test]
 fn a_leftover_that_cannot_be_removed_is_passed_over() {
     let dir = Scratch::new();
@@ -459,6 +460,30 @@ fn a_leftover_that_cannot_be_removed_is_passed_over() {
     assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert_eq!(fs::read(leftover.join("inside")).unwrap(), b"kept");
+}
+
+/// A directory this process can't write to fails the publish at once with
+/// its own error: a refused name that nothing holds is not taken.
+#[cfg(unix)]
+#[test]
+fn an_unwritable_directory_fails_at_once() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new();
+    let path = dir.join("state");
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(dir.join("writable"), b"").is_ok() {
+        // Root, or a file system that ignores modes: nothing to show here.
+        return;
+    }
+    let count = AtomicU64::new(0);
+    let names = temporary_names(&path, &count).unwrap();
+    let result = publish_with(&path, b"new", Options::replace(), names, sync_parent);
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    assert!(!error.in_place());
+    assert_eq!(count.load(Ordering::Relaxed), 1, "one name was tried");
+    assert!(dir.names().is_empty());
 }
 
 /// A file already at a temporary name is never written through or reused:

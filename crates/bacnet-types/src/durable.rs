@@ -30,10 +30,13 @@
 //!   once more. A probe whose lock fails for any reason but a filesystem
 //!   without locks passes the name over; a writer whose lock fails so never
 //!   writes an unlocked file: it removes its new file and the publish fails
-//!   with that error. A name still taken is passed over for the next
-//!   count; after a few, the publish fails with an error that says so, never
-//!   [`io::ErrorKind::AlreadyExists`], which means only that a creation
-//!   found its target there.
+//!   with that error. A creation refused as access denied (Windows answers
+//!   so at a directory or a file pending deletion) counts as taken only
+//!   when something holds the name; in a directory this process can't
+//!   write to, the publish fails with that error. A name still taken is
+//!   passed over for the next count; after a few, the publish fails with an
+//!   error that says so, never [`io::ErrorKind::AlreadyExists`], which means
+//!   only that a creation found its target there.
 //! - **What the lock covers.** Live writers that share one ID and count on
 //!   their own: programs in separate PID namespaces (two containers, each
 //!   its process 1) on one volume, or two copies of this crate linked into
@@ -320,6 +323,19 @@ fn create_temporary(
                 } else {
                     None
                 }
+            }
+            // Windows refuses a creation at a name that holds a directory, or
+            // a file pending deletion, with ERROR_ACCESS_DENIED rather than
+            // ERROR_FILE_EXISTS. Such a name is taken too, and never probed.
+            // (std's metadata falls back to a directory listing when the open
+            // is refused, so a file pending deletion still shows.) A refusal
+            // where nothing has the name (a directory this process can't
+            // write to) keeps its own error.
+            Err(denied)
+                if denied.kind() == io::ErrorKind::PermissionDenied
+                    && fs::symlink_metadata(&candidate.path).is_ok() =>
+            {
+                None
             }
             created => created?,
         };
