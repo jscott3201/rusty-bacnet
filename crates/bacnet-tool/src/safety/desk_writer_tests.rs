@@ -1,7 +1,8 @@
 //! Each writer's own ledger entries (#2988), against the scripted device:
 //! the person commands a slot, an agent the desk is lent to commands it
 //! after them, and the person's revert waits for the agent's, with nothing
-//! sent.
+//! sent. And which writer's desk opens while a server serves the profile
+//! (#2979), and an audit record that wasn't written, saying why.
 
 use super::*;
 
@@ -100,4 +101,46 @@ async fn relinquishing_another_writers_slot_is_another_commanders() {
             .unwrap();
         assert_eq!(preview.gate, Gate::Allowed(tier), "{writer:?}");
     }
+}
+
+/// A server on the profile (`bacnet mcp serve`) holds its marker from
+/// start to exit, idle or not (#2979). Meanwhile the one-shot CLI's desk is
+/// refused, naming it, with no ledger, while the TUI's and the server's own
+/// per-write desk open beside it as before. Once the server is gone the
+/// CLI's desk opens, and keeps the profile to itself until dropped.
+#[test]
+fn a_one_shot_desk_is_refused_while_a_server_serves_the_profile() {
+    use crate::safety::lock::serving;
+    let dir = tempfile::tempdir().unwrap();
+    let server = serving(dir.path()).unwrap();
+    let cli = Desk::open(Some(dir.path()), context(), Origin::cli("ops"));
+    let why = cli.missing().expect("refused");
+    assert!(why.contains("served by bacnet mcp serve"), "{why}");
+    assert!(cli.ledger().is_none());
+    drop(cli);
+    for origin in [Origin::tui(), Origin::mcp("agent")] {
+        let desk = Desk::open(Some(dir.path()), context(), origin.clone());
+        assert_eq!(desk.missing(), None, "{origin:?}");
+    }
+    drop(server);
+    let cli = Desk::open(Some(dir.path()), context(), Origin::cli("ops"));
+    assert_eq!(cli.missing(), None);
+    assert!(serving(dir.path()).is_err(), "the write has the profile");
+    drop(cli);
+    serving(dir.path()).unwrap();
+}
+
+/// A record that wasn't written says why: here the desk has no workspace,
+/// so no audit log. With one it is written.
+#[tokio::test]
+async fn a_record_not_written_says_why() {
+    let desk = Desk::open(None, context(), Origin::cli("ops"));
+    let error = desk
+        .try_record(&Armed, "write", json!({}))
+        .await
+        .unwrap_err();
+    assert!(error.contains(NO_WORKSPACE), "{error}");
+    let dir = tempfile::tempdir().unwrap();
+    let desk = Desk::open(Some(dir.path()), context(), Origin::cli("ops"));
+    desk.try_record(&Armed, "write", json!({})).await.unwrap();
 }

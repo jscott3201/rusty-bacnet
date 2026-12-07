@@ -31,9 +31,10 @@ use bacnet_client::client::BACnetClient;
 use bacnet_transport::port::TransportPort;
 use serde_json::{Map, Value, json};
 
+use super::FrontEnd;
 use super::audit::{Audit, Context, utc_now};
 use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin, Place};
-use super::lock::{WorkspaceLock, lock};
+use super::lock::{Marker, WorkspaceLock, alone, lock};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
 use super::plan::{self, PRE_READ, PreRead};
 use super::send::{item_json, send, write_property};
@@ -231,6 +232,8 @@ pub struct Desk {
     ledger: Option<Ledger>,
     audit: Option<Audit>,
     _lock: Option<WorkspaceLock>,
+    /// A one-shot write's hold on the profile ([`alone`]).
+    _alone: Option<Marker>,
     /// Why there is no ledger to write to.
     missing: String,
     /// The ledger file's own error, when that is why (#2985).
@@ -245,17 +248,21 @@ pub const NO_WORKSPACE: &str =
 
 impl Desk {
     /// Open `workspace`'s audit log, then take its lock and open its
-    /// ledger, for `origin`'s front end. Without a workspace, when another
-    /// process holds the lock, or when the ledger file can't be read or is
-    /// refused (#2985), the desk has no ledger and
-    /// [`missing`](Self::missing) says why; the audit log is still open.
-    /// Without a ledger it records no write, so it sends none and never
-    /// writes over a refused file, and it lets the lock go.
+    /// ledger, for `origin`'s front end; the one-shot CLI's takes the
+    /// profile to itself too ([`alone`]), since its transport is the one a
+    /// server on the profile has up, idle or not (#2979). Without a
+    /// workspace, when another process holds the lock (or a server the
+    /// profile), or when the ledger file can't be read or is refused
+    /// (#2985), the desk has no ledger and [`missing`](Self::missing) says
+    /// why; the audit log is still open. Without a ledger it records no
+    /// write, so it sends none and never writes over a refused file, and it
+    /// lets the lock go.
     pub fn open(workspace: Option<&Path>, context: Context, origin: Origin) -> Self {
         let mut desk = Self {
             ledger: None,
             audit: None,
             _lock: None,
+            _alone: None,
             missing: String::new(),
             refused: None,
             origin: origin.clone(),
@@ -284,9 +291,21 @@ impl Desk {
                 return desk;
             }
         };
+        let to_itself = match origin.front_end {
+            FrontEnd::Cli => match alone(dir) {
+                Ok(marker) => Some(marker),
+                Err(error) => {
+                    tracing::warn!("{error}");
+                    desk.missing = error;
+                    return desk;
+                }
+            },
+            _ => None,
+        };
         match Ledger::open(dir) {
             Ok(ledger) => {
                 desk._lock = Some(held);
+                desk._alone = to_itself;
                 desk.ledger = Some(ledger);
             }
             Err(error) => {
@@ -350,17 +369,32 @@ impl Desk {
 
     /// Append an audit record for `caller`, with its fields; a failure is
     /// logged, never fatal.
-    pub async fn record(&self, caller: &dyn Caller, event: &str, mut fields: Value) {
+    pub async fn record(&self, caller: &dyn Caller, event: &str, fields: Value) {
+        if self.audit.is_some()
+            && let Err(error) = self.try_record(caller, event, fields).await
+        {
+            tracing::error!("{error}");
+        }
+    }
+
+    /// [`record`](Self::record), saying why when the record wasn't
+    /// written: the desk has no audit log ([`missing`](Self::missing) says
+    /// why), or writing it failed. For a caller with no log to report to.
+    pub async fn try_record(
+        &self,
+        caller: &dyn Caller,
+        event: &str,
+        mut fields: Value,
+    ) -> Result<(), String> {
+        let Some(audit) = &self.audit else {
+            return Err(format!("no audit log is open: {}", self.missing));
+        };
         if let Value::Object(map) = &mut fields {
             for (key, value) in caller.fields() {
                 map.entry(key).or_insert(value);
             }
         }
-        if let Some(audit) = &self.audit
-            && let Err(error) = audit.record(caller.level(), event, fields).await
-        {
-            tracing::error!("{error}");
-        }
+        audit.record(caller.level(), event, fields).await
     }
 
     /// Save the ledger; false (and logged) when that failed.

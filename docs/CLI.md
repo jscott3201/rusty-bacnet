@@ -454,9 +454,11 @@ entries and audit records: the TUI on that profile lists them, marked
 `[cli: "NAME"]` with the OS user who ran the command, and reverts them (see
 [Ledger](#write-sessions)). The profile must allow writes (`writes =
 "session"`) and carry the TUI's authorization attestation for that policy;
-priority 6 needs it marked `dangerous`. While a TUI or an MCP server holds
-the profile's workspace, a write on it is refused, naming the process that
-holds it. Without the default `tui` feature, which holds the profiles, the
+priority 6 needs it marked `dangerous`. While a TUI holds the profile's
+workspace, a write on it is refused, naming the process that holds it, and
+so it is while `bacnet mcp serve` serves the profile, idle or not: the
+server's transport is the profile's own, which the write would build
+again. Without the default `tui` feature, which holds the profiles, the
 CLI refuses both commands, naming the feature.
 
 Each write is planned as the TUI plans it: the CLI reads the target first
@@ -490,9 +492,9 @@ refused at any tier.
 | `profile-not-authorized` | the TUI never attested its authorization, or its write policy was raised since |
 | `writes-never` | the profile sets `writes = "never"` |
 | `principal-unusable` | the OS user (`USER`, or `USERNAME`) can't be named in the ledger: it holds a control character or is over 256 bytes |
-| `workspace-locked` | a TUI or an MCP server holds its workspace |
+| `workspace-locked` | a TUI holds its workspace, or an MCP server (`bacnet mcp serve`) serves the profile, idle or not |
 | `ledger-unusable` | its `ledger.json` can't be used |
-| `blocked` | the planner refused the write (a relinquish of a property with no priority array, a batch to more than one device), or priority 6 without `dangerous` |
+| `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), or priority 6 without `dangerous` |
 | `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`) |
 | `tier-not-accepted` | above T1, stdin is not a terminal, and `--accept-tier` doesn't cover the tier (`missing` names the flag, `tier` the tier) |
 

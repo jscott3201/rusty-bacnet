@@ -12,6 +12,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -218,8 +219,8 @@ const FLAGS_WITH_PROFILE: &str = "transport flags can't change an authorized pro
 
 /// The profile's transport and policy, checked: it must be authorized for
 /// MCP, for this table and these transport settings, and the command line
-/// may not change them.
-fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy), String> {
+/// may not change them. And its workspace, made if missing.
+fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy, PathBuf), String> {
     if has_transport_flags(cli) {
         return Err(FLAGS_WITH_PROFILE.into());
     }
@@ -231,10 +232,11 @@ fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy), String
     }
     let args = profile.transport_args()?;
     let mut policy = policy(&section, false)?;
+    let dir = store.workspace(name)?;
     if section.mcp_writes == McpChoice::Elicit {
         let (transport, local) = local(&args);
         let workspace = Workspace {
-            dir: store.workspace(name)?,
+            dir: dir.clone(),
             profile: Some(name.to_string()),
             transport,
             local,
@@ -248,7 +250,7 @@ fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy), String
             );
         }
     }
-    Ok((args, policy))
+    Ok((args, policy, dir))
 }
 
 async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliResult {
@@ -270,7 +272,11 @@ async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliRes
     let Some(name) = profile else {
         return Err(NEEDS_PROFILE.into());
     };
-    let (args, policy) = from_profile(cli, name)?;
+    let (args, policy, dir) = from_profile(cli, name)?;
+    // Held from before the transport is built until the server exits,
+    // writing or idle: a one-shot write on the profile, which would build
+    // this same transport, is refused meanwhile (#2979).
+    let _serving = bacnet_tool::safety::lock::serving(&dir)?;
     if args.mstp.is_some() {
         return serve_mstp(cli, &args, policy).await;
     }

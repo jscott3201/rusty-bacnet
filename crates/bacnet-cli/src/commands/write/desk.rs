@@ -322,21 +322,26 @@ pub(crate) fn open(
 }
 
 /// Record a `write` event with `fields` on `desk` now, before any runtime
-/// is built: the audit log writes on Tokio's blocking pool, so the record
-/// runs on a runtime of its own, on a thread of its own. A failure is
-/// logged, never fatal, as the desk's records are.
+/// is built ([`recorded_now`]). A record that wasn't written is printed on
+/// stderr, beside the refusal, since no log subscriber is set up this
+/// early; the refusal stands either way.
 fn record_now(desk: Desk, caller: OneShot, fields: Value) {
-    let recorded = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-        runtime.block_on(desk.record(&caller, "write", fields));
-        Ok::<(), std::io::Error>(())
-    })
-    .join();
-    match recorded {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => tracing::error!("cannot record the refusal: {error}"),
-        Err(_) => tracing::error!("cannot record the refusal: its thread panicked"),
+    if let Err(why) = recorded_now(desk, caller, fields) {
+        eprintln!("error: the refusal was not recorded in the audit log: {why}");
     }
+}
+
+/// [`record_now`]'s record, or why it wasn't written. The audit log writes
+/// on Tokio's blocking pool, so the record runs on a runtime of its own,
+/// on a thread of its own.
+fn recorded_now(desk: Desk, caller: OneShot, fields: Value) -> Result<(), String> {
+    std::thread::spawn(move || {
+        let runtime = (tokio::runtime::Builder::new_current_thread().build())
+            .map_err(|e| format!("cannot start a runtime for it: {e}"))?;
+        runtime.block_on(desk.try_record(&caller, "write", fields))
+    })
+    .join()
+    .unwrap_or_else(|_| Err("its thread panicked".into()))
 }
 
 /// Record `refusal` of `preview` in the audit log: declined when the
@@ -388,3 +393,7 @@ async fn instance<T: TransportPort + 'static>(
         )
     })
 }
+
+#[cfg(test)]
+#[path = "desk_tests.rs"]
+mod tests;

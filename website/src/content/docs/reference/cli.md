@@ -21,7 +21,7 @@ Some commands and options need a Cargo feature; their entries below say which. T
 | 1 | It failed while running, for example a timeout or an error from the device |
 | 2 | The arguments did not parse, or a password from `--password-stdin`, `BACNET_PASSWORD` or the password prompt was refused; nothing is sent. Also plain `bacnet` where the terminal UI can't open |
 | 3 | `sc-check` could not complete |
-| 4 | The write guard refused the command (`--allow-write` or `--yes` missing; for `write` and `writem`, also no usable `--profile`, its workspace in use, a write for a person only off a terminal, or a T2 or T3 change `--accept-tier` doesn't cover off a terminal); nothing is written |
+| 4 | The write guard refused the command (`--allow-write` or `--yes` missing; for `write` and `writem`, also no usable `--profile`, its workspace in use or the profile served by `bacnet mcp serve`, a write for a person only off a terminal, or a T2 or T3 change `--accept-tier` doesn't cover off a terminal); nothing is written |
 | 5 | `sc-check --connect`: the credentials passed the offline checks, but the dial, or its configuration, failed |
 
 ## Names and targets

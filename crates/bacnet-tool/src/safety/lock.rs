@@ -6,10 +6,17 @@
 //! id into the file (`tui 4242`); another process reads them to say who
 //! holds the lock, `bacnet tui (pid 4242)`, where the platform lets it read
 //! a locked file (Windows does not).
+//!
+//! Beside it, `serving.lock` marks a profile served (#2979): `bacnet mcp
+//! serve` holds it shared from start to exit, since its transport, the
+//! profile's own address or identity on the network, is up all that time,
+//! idle or not, while it takes `ledger.lock` only for each write. A
+//! one-shot write, which builds that same transport, takes it exclusive
+//! ([`alone`]) and so is refused while a server runs on the profile.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The lock file in the workspace.
 pub const FILE: &str = "ledger.lock";
@@ -55,6 +62,63 @@ pub fn lock(workspace: &Path, front_end: &str) -> Result<WorkspaceLock, String> 
     }
 }
 
+/// The marker a server on the profile holds, shared, for its whole run.
+pub const SERVING: &str = "serving.lock";
+
+/// A hold on a workspace's serving marker, shared ([`serving`]) or
+/// exclusive ([`alone`]); dropping it lets go.
+#[derive(Debug)]
+pub struct Marker {
+    _file: File,
+}
+
+/// Mark `workspace`'s profile served for as long as the hold lives, as
+/// `bacnet mcp serve` does from before its transport is built to its exit.
+/// Any number of servers hold it at once, and the TUI's and the server's
+/// own desks open beside it; only a one-shot write that has the profile to
+/// itself ([`alone`]) refuses it.
+pub fn serving(workspace: &Path) -> Result<Marker, String> {
+    let (file, path) = marker(workspace)?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Marker { _file: file }),
+        Err(TryLockError::WouldBlock) => Err(format!(
+            "a one-shot bacnet write is running on this profile (it holds {}); start the server \
+             once it ends",
+            path.display()
+        )),
+        Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
+    }
+}
+
+/// Have `workspace`'s profile to itself for as long as the hold lives, as
+/// a one-shot write does: the transport it builds is the profile's own,
+/// which a server on the profile ([`serving`]) has up, idle or not.
+pub fn alone(workspace: &Path) -> Result<Marker, String> {
+    let (file, path) = marker(workspace)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Marker { _file: file }),
+        Err(TryLockError::WouldBlock) => Err(format!(
+            "this profile is served by bacnet mcp serve, idle or not, on the profile's own \
+             transport (it holds {}); stop the server first",
+            path.display()
+        )),
+        Err(TryLockError::Error(error)) => Err(format!("cannot lock {}: {error}", path.display())),
+    }
+}
+
+/// The serving marker in `workspace`, opened (made if missing).
+fn marker(workspace: &Path) -> Result<(File, PathBuf), String> {
+    let path = workspace.join(SERVING);
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map(|file| (file, path.clone()))
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))
+}
+
 /// The front end and process id a lock file names: `tui 4242`, or a bare
 /// id, which earlier releases wrote and only the TUI took.
 fn holder(text: &str) -> Option<(String, u32)> {
@@ -92,6 +156,26 @@ mod tests {
         );
         drop(first);
         lock(dir.path(), "mcp").unwrap();
+    }
+
+    /// Servers share the marker; a one-shot write is refused while any
+    /// holds it, and a server while the write has it, until each lets go.
+    #[test]
+    fn servers_share_the_marker_and_a_one_shot_has_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = serving(dir.path()).unwrap();
+        let second = serving(dir.path()).unwrap();
+        let refused = alone(dir.path()).unwrap_err();
+        assert!(refused.contains("served by bacnet mcp serve"), "{refused}");
+        drop(first);
+        assert!(alone(dir.path()).is_err(), "one server still holds it");
+        drop(second);
+        let write = alone(dir.path()).unwrap();
+        let refused = serving(dir.path()).unwrap_err();
+        assert!(refused.contains("one-shot bacnet write"), "{refused}");
+        assert!(alone(dir.path()).is_err(), "one write at a time");
+        drop(write);
+        serving(dir.path()).unwrap();
     }
 
     #[test]

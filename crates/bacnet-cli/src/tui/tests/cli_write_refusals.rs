@@ -10,6 +10,7 @@ use bacnet_ops::DeviceAddress;
 use bacnet_tool::safety::Tier;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::ObjectIdentifier;
+use serde_json::Value;
 
 use super::cli_writes::{av1, one_shot, pv, records, refusal, request, sent_to, workspace, wrote};
 use super::site::{ClientLimits, Server, Site};
@@ -87,7 +88,8 @@ async fn a_write_for_a_person_only_goes_at_a_terminal_alone() {
 }
 
 /// A write the planner refuses (a relinquish of a Present_Value with no
-/// priority array) is a refusal, audited, with nothing written.
+/// priority array, or a writem naming one property twice) is a refusal,
+/// audited, with nothing written.
 #[tokio::test(start_paused = true)]
 async fn a_write_the_planner_refuses_is_a_refusal() {
     let dir = tempfile::tempdir().unwrap();
@@ -103,17 +105,31 @@ async fn a_write_the_planner_refuses_is_a_refusal() {
         "{}",
         refused.message
     );
+    let twice = vec![pv(av1(), "7", None), pv(av1(), "8", None)];
+    let asked = request(twice, Some(Tier::T3), false);
+    let refused = refusal(wrote(&client, dir.path(), false, asked, &mut piped).await);
+    assert_eq!(refused.reason, Reason::Blocked);
+    assert!(
+        refused.message.contains("appears twice"),
+        "{}",
+        refused.message
+    );
     assert_eq!(writes_sent(&site), 0);
-    let [record] = <[_; 1]>::try_from(records(dir.path(), "write")).unwrap();
-    assert_eq!(record["outcome"]["why"]["reason"], "blocked", "{record}");
-    assert_eq!(record["device"], LAB, "{record}");
+    let records = records(dir.path(), "write");
+    assert_eq!(records.len(), 2, "{records:?}");
+    for record in records {
+        assert_eq!(record["outcome"]["why"]["reason"], "blocked", "{record}");
+        assert_eq!(record["device"], LAB, "{record}");
+    }
     client.stop().await.unwrap();
     site.stop().await;
 }
 
 /// A device that doesn't answer at the target's address: reading which
-/// device it is fails, and that is an error, not a refusal, recorded in the
-/// audit log as not sent.
+/// device it is fails, or, with its instance given, reading the target
+/// before the plan (`Unplanned::Unread`). Either is an error, not a
+/// refusal, recorded in the audit log as not sent, the second naming the
+/// device.
 #[tokio::test(start_paused = true)]
 async fn a_failed_read_is_an_error_recorded_as_not_sent() {
     let dir = tempfile::tempdir().unwrap();
@@ -143,6 +159,26 @@ async fn a_failed_read_is_an_error_recorded_as_not_sent() {
     assert!(error.to_string().contains("nothing was written"), "{error}");
     let [record] = <[_; 1]>::try_from(records(dir.path(), "write")).unwrap();
     assert_eq!(record["outcome"]["result"], "not-sent", "{record}");
+    assert_eq!(record["device"], Value::Null, "{record}");
+
+    let known = Destination {
+        address: DeviceAddress::local(&[10, 0, 0, 99, 0xBA, 0xC0]).unwrap(),
+        instance: Some(LAB),
+    };
+    let asked = request(vec![pv(av1(), "7", None)], None, false);
+    let workspace = workspace(dir.path(), false);
+    let failed = sent_to(&client, &workspace, known, asked, &mut piped).await;
+    let error = failed.expect_err("the target can't be read");
+    let refusal = error.downcast_ref::<crate::core::guard::Refusal>();
+    assert!(refusal.is_none(), "{error}");
+    assert!(
+        error.to_string().ends_with("; nothing was written"),
+        "{error}"
+    );
+    let records = records(dir.path(), "write");
+    let record = records.last().unwrap();
+    assert_eq!(record["outcome"]["result"], "not-sent", "{record}");
+    assert_eq!(record["device"], LAB, "{record}");
     assert_eq!(writes_sent(&site), 0);
     client.stop().await.unwrap();
     site.stop().await;
