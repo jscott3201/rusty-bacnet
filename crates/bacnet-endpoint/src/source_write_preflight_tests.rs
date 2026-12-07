@@ -117,7 +117,7 @@ async fn source_write_before_admission_cancel_and_after_admission_retry_are_boun
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(write_database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_retries = 1;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
     let db = Arc::clone(session.database.as_ref().unwrap());
@@ -245,7 +245,7 @@ async fn source_write_wrong_service_error_cannot_finish_or_steal_retry_identity(
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(write_database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_retries = 1;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
     let pending = start_write(

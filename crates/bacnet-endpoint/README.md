@@ -56,8 +56,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database = build_database_with_extra(&identity, vec![Box::new(analog)])?;
     let config = SessionConfig {
         queue_capacity: 16,
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_endpoint::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(1))
+            .with_apdu_retries(0),
         max_apdu_length: 480,
         ..SessionConfig::default()
     };

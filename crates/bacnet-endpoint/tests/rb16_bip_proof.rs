@@ -51,8 +51,9 @@ fn oid(t: ObjectType, i: u32) -> ObjectIdentifier {
 fn session_config() -> SessionConfig {
     SessionConfig {
         queue_capacity: 32,
-        apdu_timeout_ms: 2_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(2))
+            .with_apdu_retries(0),
         max_apdu_length: 480,
         ..SessionConfig::default()
     }

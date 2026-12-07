@@ -11,8 +11,9 @@ const NOWHERE: u16 = 7;
 #[tokio::test(start_paused = true)]
 async fn an_audited_write_the_router_refuses_is_recorded_with_the_reason() {
     let config = SessionConfig {
-        apdu_timeout_ms: 3_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(3))
+            .with_apdu_retries(0),
         ..SessionConfig::default()
     };
     let mut site = Site::start_with(

@@ -18,8 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 fn config() -> SessionConfig {
     SessionConfig {
-        apdu_timeout_ms: 1_000,
-        apdu_retries: 0,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0),
         ..SessionConfig::default()
     }
 }
@@ -383,8 +384,9 @@ async fn the_servers_dcc_reaches_the_audited_client() {
         &sink,
         allowing().dcc_policy(DccPolicy::LegacyPermissive),
         SessionConfig {
-            apdu_timeout_ms: 1_000,
-            apdu_retries: 2,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_apdu_timeout(std::time::Duration::from_secs(1))
+                .with_apdu_retries(2),
             ..SessionConfig::default()
         },
     );

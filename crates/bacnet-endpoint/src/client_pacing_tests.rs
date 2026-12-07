@@ -118,9 +118,10 @@ async fn paced(
     let sends = Sends::default();
     let devices = devices(&sends, unanswered, reply_after);
     let config = SessionConfig {
-        apdu_timeout_ms: 100,
-        apdu_retries: retries,
-        min_request_interval_ms: interval_ms,
+        requests: bacnet_types::request_settings::RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(retries)
+            .with_min_request_interval(Duration::from_millis(interval_ms)),
         ..SessionConfig::default()
     };
     let mut session = EndpointSession::new(devices, SessionRole::ClientOnly, config).unwrap();
@@ -279,17 +280,22 @@ async fn an_open_endpoint_request_is_cut_off_as_sent_when_the_session_stops() {
 fn an_endpoint_interval_past_an_hour_is_refused() {
     let new = |interval_ms| {
         let config = SessionConfig {
-            min_request_interval_ms: interval_ms,
+            requests: bacnet_types::request_settings::RequestSettings::new()
+                .with_min_request_interval(Duration::from_millis(interval_ms)),
             ..SessionConfig::default()
         };
         let devices = devices(&Sends::default(), 0, Duration::ZERO);
         EndpointSession::new(devices, SessionRole::ClientOnly, config).map(drop)
     };
-    let hour = bacnet_client::client::MAX_MIN_REQUEST_INTERVAL_MS;
+    let hour = 3_600_000;
+    assert_eq!(
+        Duration::from_millis(hour),
+        crate::RequestSettings::MAX_MIN_REQUEST_INTERVAL
+    );
     assert!(new(hour).is_ok());
     assert!(matches!(
         new(hour + 1),
         Err(Error::InvalidConfig(text)) if text.to_string()
-            == "endpoint session min-request-interval 3600001 ms is more than 3600000 ms"
+            == "minimum request interval 3600001 ms: must be at most 3600000 ms"
     ));
 }

@@ -22,7 +22,10 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
     let (sink, mut records) = network().await;
     for cut in ["session stop", "client stop", "client drop"] {
         let mut session = session(database(false), SessionRole::Both, &sink);
-        session.client_config.apdu_timeout_ms = 60_000;
+        session.client_config.requests = session
+            .client_config
+            .requests
+            .with_apdu_timeout(std::time::Duration::from_secs(60));
         session.start().await.unwrap();
         let client = client_of(&session);
         let read = start_read(
@@ -376,8 +379,11 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::ClientOnly, &sink);
-    session.client_config.apdu_retries = 2;
-    session.client_config.apdu_timeout_ms = 3_000;
+    session.client_config.requests = session.client_config.requests.with_apdu_retries(2);
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(3));
     session.start().await.unwrap();
     let client = client_of(&session);
     // DeviceCommunicationControl, ENABLE for no set time.
@@ -476,7 +482,10 @@ async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut session = session(database(false), SessionRole::Both, &sink);
-    session.client_config.apdu_timeout_ms = 60_000;
+    session.client_config.requests = session
+        .client_config
+        .requests
+        .with_apdu_timeout(std::time::Duration::from_secs(60));
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = start_read(
