@@ -66,7 +66,11 @@ mod tests;
 /// Every spec but the BACnet/SC hub link also has an inherent `open_now`,
 /// which opens without waiting; its [`open`](Self::open) returns that
 /// result at once.
-pub trait LinkSpec: Send + Sized {
+///
+/// The trait is sealed: only this module's specs implement it, so a spec
+/// can gain a method without breaking anyone. A transport an application
+/// built itself goes through [`Prebuilt`].
+pub trait LinkSpec: sealed::Sealed + Send + Sized {
     /// The transport this link opens.
     type Transport: TransportPort + 'static;
     /// How a setting names one station on this link.
@@ -83,6 +87,10 @@ pub trait LinkSpec: Send + Sized {
     /// The unstarted transport and the handles taken from it. Only a
     /// BACnet/SC hub link touches the network here: it dials.
     ///
+    /// `node` is read before this returns and the future borrows nothing
+    /// of it, so a builder may fill a [`LinkNode`] from a local port list
+    /// and hand the future to another task.
+    ///
     /// # Errors
     ///
     /// What [`validate`](Self::validate) refuses, and for a link that
@@ -90,7 +98,7 @@ pub trait LinkSpec: Send + Sized {
     fn open(
         self,
         node: LinkNode<'_>,
-    ) -> impl Future<Output = Result<OpenLink<Self::Transport>, Error>> + Send;
+    ) -> impl Future<Output = Result<OpenLink<Self::Transport>, Error>> + Send + use<Self>;
 
     /// What a source Audit binding on this link is checked against before
     /// the link is open: the address a binding must not name. `None` when
@@ -164,7 +172,16 @@ impl<'a> LinkNode<'a> {
     }
 }
 
+/// The seal on [`LinkSpec`]: a supertrait no other crate can name.
+mod sealed {
+    pub trait Sealed {}
+}
+pub(crate) use sealed::Sealed;
+
 /// An opened link: the unstarted transport and what was taken from it.
+///
+/// Only a link spec makes one. `Debug` shows the handles, not the
+/// transport.
 #[non_exhaustive]
 pub struct OpenLink<T> {
     /// The transport, not yet started.
@@ -180,10 +197,18 @@ impl<T> OpenLink<T> {
     }
 }
 
+impl<T> std::fmt::Debug for OpenLink<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenLink")
+            .field("handles", &self.handles)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a link gives beside [`TransportPort`]. A field is `None` on a link
 /// that has no such thing.
 #[non_exhaustive]
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LinkHandles {
     /// A B/IP link's BVLC status and table reader.
     pub bip: Option<BipHandles>,

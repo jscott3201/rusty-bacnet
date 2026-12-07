@@ -11,7 +11,9 @@ use crate::port::TransportPort;
 ///
 /// It checks nothing and reads nothing of the node. Its handles are empty
 /// unless [`handles`](Self::handles) gives the ones taken from the
-/// transport.
+/// transport. It does not check that the transport is unstarted either: a
+/// transport that has been started refuses the second
+/// [`start`](TransportPort::start) its new owner makes.
 ///
 /// ```
 /// use bacnet_transport::link::{LinkNode, Prebuilt};
@@ -54,6 +56,8 @@ impl<T: TransportPort + 'static> Prebuilt<T> {
     }
 }
 
+impl<T: TransportPort + 'static> super::Sealed for Prebuilt<T> {}
+
 impl<T: TransportPort + 'static> LinkSpec for Prebuilt<T> {
     type Transport = T;
     type Peer = MacAddr;
@@ -62,7 +66,10 @@ impl<T: TransportPort + 'static> LinkSpec for Prebuilt<T> {
         Ok(())
     }
 
-    fn open(self, node: LinkNode<'_>) -> impl Future<Output = Result<OpenLink<T>, Error>> + Send {
+    fn open(
+        self,
+        node: LinkNode<'_>,
+    ) -> impl Future<Output = Result<OpenLink<T>, Error>> + Send + use<T> {
         std::future::ready(self.open_now(node))
     }
 

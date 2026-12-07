@@ -120,6 +120,8 @@ impl Bip6Link {
     }
 }
 
+impl super::Sealed for Bip6Link {}
+
 impl LinkSpec for Bip6Link {
     type Transport = Bip6Transport;
     type Peer = Bip6Vmac;
@@ -131,7 +133,7 @@ impl LinkSpec for Bip6Link {
     fn open(
         self,
         node: LinkNode<'_>,
-    ) -> impl Future<Output = Result<OpenLink<Bip6Transport>, Error>> + Send {
+    ) -> impl Future<Output = Result<OpenLink<Bip6Transport>, Error>> + Send + use<> {
         std::future::ready(self.open_now(node))
     }
 

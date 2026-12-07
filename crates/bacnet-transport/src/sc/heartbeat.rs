@@ -7,8 +7,8 @@ use tokio::time::{Duration, Instant};
 use super::{ScConnection, WebSocketPort};
 use crate::sc_frame::{ScFunction, ScMessage, encode_sc_message};
 
-pub(super) const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 30_000;
-pub(super) const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 60_000;
+pub(crate) const DEFAULT_HEARTBEAT_INTERVAL_MS: u64 = 30_000;
+pub(crate) const DEFAULT_HEARTBEAT_TIMEOUT_MS: u64 = 60_000;
 
 /// When the node's heartbeat timer next fires, from the last accepted inbound
 /// BVLC (#2124): one interval after it while no heartbeat is outstanding (send

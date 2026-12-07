@@ -35,6 +35,18 @@ pub struct MstpLink<S: SerialPort> {
 }
 
 impl<S: SerialPort> MstpLink<S> {
+    /// An MS/TP link over `serial` with the whole link configuration
+    /// `config`, for a caller that already holds one: every field is the
+    /// caller's, none this spec's default. Runs on Tokio unless
+    /// [`execution_mode`](Self::execution_mode) says otherwise.
+    pub fn from_config(serial: S, config: MstpConfig) -> Self {
+        Self {
+            serial,
+            config,
+            execution_mode: MstpExecutionMode::default(),
+        }
+    }
+
     /// An MS/TP link over `serial` for the station `station`.
     pub fn new(serial: S, station: u8) -> Self {
         let link = MstpConfig::default();
@@ -139,6 +151,8 @@ impl<S: SerialPort> MstpLink<S> {
     }
 }
 
+impl<S: SerialPort> super::Sealed for MstpLink<S> {}
+
 impl<S: SerialPort> LinkSpec for MstpLink<S> {
     type Transport = MstpTransport<S>;
     type Peer = u8;
@@ -150,7 +164,7 @@ impl<S: SerialPort> LinkSpec for MstpLink<S> {
     fn open(
         self,
         node: LinkNode<'_>,
-    ) -> impl Future<Output = Result<OpenLink<MstpTransport<S>>, Error>> + Send {
+    ) -> impl Future<Output = Result<OpenLink<MstpTransport<S>>, Error>> + Send + use<S> {
         std::future::ready(self.open_now(node))
     }
 

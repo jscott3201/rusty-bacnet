@@ -22,12 +22,21 @@ fn link() -> ScSocketLink<LoopbackWebSocket> {
     ScSocketLink::new(socket(), VMAC, UUID)
 }
 
+fn admission(per_origin_limit: usize, control_rate: ScControlRateLimit) -> ScNpduAdmissionPolicy {
+    ScNpduAdmissionPolicy {
+        per_origin_limit,
+        control_rate,
+    }
+}
+
 /// What the endpoint builder's composition sets on a transport.
 fn configuration<W: WebSocketPort>(transport: &ScTransport<W>) -> String {
     format!(
-        "{:?} {:?} {} {} {} {:?} {:?} {} {}",
+        "{:?} {:?} {:?} {:?} {} {} {} {:?} {:?} {} {}",
         transport.local_vmac,
         transport.device_uuid,
+        transport.npdu_admission_policy,
+        transport.advertised_uris,
         transport.connect_timeout_ms,
         transport.heartbeat_interval_ms,
         transport.heartbeat_timeout_ms,
@@ -53,18 +62,23 @@ fn the_socket_link_builds_the_transport_a_builder_builds() {
     let _frames = tap.subscribe();
     assert!(open.transport.frame_tap().is_active());
 
-    // Every setting.
+    // Every setting, as `ScClientBuilder::sc_settings` applies them.
     let reconnect = ScReconnectConfig {
         initial_delay_ms: 2_000,
         ..ScReconnectConfig::default()
     };
+    let policy = admission(7, ScControlRateLimit::new(11, 5));
     let by_hand = ScTransport::new(socket(), VMAC)
         .with_device_uuid(UUID)
+        .with_npdu_per_origin_limit(policy.per_origin_limit)
+        .with_control_rate_limit(policy.control_rate)
         .with_heartbeat_interval_ms(5_000)
         .with_heartbeat_timeout_ms(9_000)
         .with_reconnect(reconnect.clone());
+    assert_ne!(policy, ScNpduAdmissionPolicy::default());
     let open = link()
         .heartbeat(Duration::from_secs(5), Duration::from_secs(9))
+        .npdu_admission_policy(policy)
         .reconnect(reconnect)
         .open_now(LinkNode::silent())
         .unwrap();
@@ -201,6 +215,37 @@ fn the_identity_checks_are_the_endpoint_builder_s() {
     assert!(link().validate(LinkNode::silent()).is_ok());
 }
 
+/// A policy the transport's start would refuse is refused by `validate`,
+/// with the policy's own text, after the heartbeat and before the identity.
+#[test]
+fn the_admission_policy_s_own_check_is_made() {
+    let zero = admission(0, ScControlRateLimit::default());
+    let expected = zero.validate().unwrap_err().to_string();
+    let wrong_node = LinkNode::device(7).with_device_uuid([0x43; 16]);
+    let refused = link()
+        .npdu_admission_policy(zero)
+        .validate(wrong_node)
+        .unwrap_err();
+    assert_eq!(refused.to_string(), expected);
+    let opened = link()
+        .npdu_admission_policy(zero)
+        .open_now(LinkNode::silent())
+        .expect_err("a zero quota is refused");
+    assert_eq!(opened.to_string(), expected);
+    // The heartbeat still comes first.
+    let heartbeat = link()
+        .npdu_admission_policy(zero)
+        .heartbeat(Duration::from_millis(1), Duration::from_millis(1))
+        .validate(wrong_node)
+        .unwrap_err();
+    assert_eq!(
+        heartbeat.to_string(),
+        heartbeat::validate_heartbeat_timing_ms(1, 1)
+            .unwrap_err()
+            .to_string()
+    );
+}
+
 #[test]
 fn a_heartbeat_of_part_of_a_millisecond_is_refused_not_rounded() {
     let refused = link()
@@ -315,6 +360,7 @@ mod hub {
         .await
         .unwrap();
         let url = format!("wss://127.0.0.1:{}", hub.local_addr().unwrap().port());
+        let policy = admission(7, ScControlRateLimit::default());
         for reconnect in [None, Some(ScReconnectConfig::default())] {
             let hubs = dialer(&url, &site).connect_timeout_ms(4_000);
             // `ScEndpointBuilder::compose` over `ScHubDialer::connect`.
@@ -322,9 +368,12 @@ mod hub {
                 .await
                 .unwrap()
                 .with_device_uuid(UUID)
+                .with_npdu_per_origin_limit(policy.per_origin_limit)
+                .with_control_rate_limit(policy.control_rate)
                 .with_heartbeat_interval_ms(5_000)
                 .with_heartbeat_timeout_ms(9_000);
             let mut link = ScHubLink::new(hubs, VMAC, UUID)
+                .npdu_admission_policy(policy)
                 .heartbeat(Duration::from_secs(5), Duration::from_secs(9));
             if let Some(config) = reconnect {
                 link = link.reconnect(config);

@@ -65,6 +65,12 @@ fn every_setter_reaches_the_transport() {
         .transmit_latency_pad(Duration::from_millis(2))
         .execution_mode(mode.clone());
     assert_eq!(link.config(), &config);
+    // A whole configuration given at once is kept as given.
+    let whole = MstpLink::from_config(serial(), config.clone()).execution_mode(mode.clone());
+    assert_eq!(whole.config(), &config);
+    let whole = whole.open_now(LinkNode::silent()).unwrap();
+    assert_eq!(whole.transport.config, config);
+    assert_eq!(whole.transport.execution_mode, mode);
     let open = link.open_now(LinkNode::silent()).unwrap();
     let by_hand = MstpTransport::new(serial(), config).with_execution_mode(mode);
     assert_eq!(open.transport.config, by_hand.config);

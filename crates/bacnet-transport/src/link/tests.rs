@@ -16,23 +16,28 @@ fn loopback() -> LoopbackTransport {
     LoopbackTransport::pair(vec![1], vec![2]).0
 }
 
-/// What a builder generic over the link does: check, then open, on a task.
-async fn build<L: LinkSpec + 'static>(
-    link: L,
-    node: LinkNode<'static>,
-) -> Result<LinkHandles, Error>
+/// What a builder generic over the link does: fill the node from a port
+/// list it holds, check, then open on another task. The future borrows
+/// nothing of the node, so the list can be a local.
+async fn build<L: LinkSpec + 'static>(link: L, instance: u32) -> Result<LinkHandles, Error>
 where
     L::Transport: Send,
 {
-    link.validate(node)?;
-    let opening = link.open(node);
+    let opening = {
+        let ports = vec![(NetworkType::IPV4, MacAddr::from_slice(&[1; 6]))];
+        let node = LinkNode::device(instance)
+            .with_device_uuid([0x42; 16])
+            .with_port_macs(&ports);
+        link.validate(node)?;
+        link.open(node)
+    };
     let open = tokio::spawn(opening).await.expect("the open task ran")?;
     Ok(open.handles)
 }
 
 #[tokio::test]
 async fn one_generic_builder_opens_every_link() {
-    let node = LinkNode::device(7).with_device_uuid([0x42; 16]);
+    let node = 7;
     let bip = BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST);
     assert!(build(bip, node).await.unwrap().bip.is_some());
     let mstp = MstpLink::new(LoopbackSerial::pair().0, 3);
@@ -93,6 +98,12 @@ fn a_prebuilt_link_gives_back_its_transport_and_handles() {
         .open_now(LinkNode::device(1))
         .unwrap();
     assert!(open.handles.frame_tap.is_some());
+    // Debug names the handles and prints nothing of the transport.
+    let shown = format!("{open:?}");
+    assert!(
+        shown.starts_with("OpenLink { handles: LinkHandles {"),
+        "{shown}"
+    );
     let mac = MacAddr::from_slice(&[4, 5]);
     assert_eq!(Prebuilt::<LoopbackTransport>::peer_mac(&mac), mac);
 }

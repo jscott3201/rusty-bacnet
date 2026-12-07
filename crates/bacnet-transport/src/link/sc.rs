@@ -7,11 +7,12 @@ use bacnet_types::enums::NetworkType;
 use bacnet_types::error::Error;
 
 use super::{LinkHandles, LinkNode, LinkSpec, OpenLink};
-use crate::sc::{ScReconnectConfig, ScTransport, WebSocketPort};
+use crate::sc::heartbeat::{DEFAULT_HEARTBEAT_INTERVAL_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS};
+use crate::sc::{ScNpduAdmissionPolicy, ScReconnectConfig, ScTransport, WebSocketPort};
 use crate::sc_frame::{BROADCAST_VMAC, UNKNOWN_VMAC, Vmac};
 
 /// What both SC links hold: the node's VMAC and device UUID, the heartbeat
-/// timing and the reconnect configuration.
+/// timing, the reconnect configuration and the NPDU admission policy.
 #[derive(Clone)]
 struct ScSettings {
     vmac: Vmac,
@@ -19,6 +20,7 @@ struct ScSettings {
     heartbeat_interval: Duration,
     heartbeat_timeout: Duration,
     reconnect: Option<ScReconnectConfig>,
+    npdu_admission_policy: ScNpduAdmissionPolicy,
 }
 
 impl ScSettings {
@@ -26,9 +28,11 @@ impl ScSettings {
         Self {
             vmac,
             device_uuid,
-            heartbeat_interval: Duration::from_secs(30),
-            heartbeat_timeout: Duration::from_secs(60),
+            // The transport's own defaults: 30 s and 60 s.
+            heartbeat_interval: Duration::from_millis(DEFAULT_HEARTBEAT_INTERVAL_MS),
+            heartbeat_timeout: Duration::from_millis(DEFAULT_HEARTBEAT_TIMEOUT_MS),
             reconnect: None,
+            npdu_admission_policy: ScNpduAdmissionPolicy::default(),
         }
     }
 
@@ -50,6 +54,9 @@ impl ScSettings {
         let (interval_ms, timeout_ms) = self.heartbeat_ms()?;
         // The transport's own range check, the one its start makes.
         crate::sc::heartbeat::validate_heartbeat_timing_ms(interval_ms, timeout_ms)?;
+        // The policy's own check, next in the order the transport's start
+        // makes them.
+        self.npdu_admission_policy.validate()?;
         self.check_node(node)
     }
 
@@ -99,8 +106,9 @@ impl ScSettings {
         Ok(())
     }
 
-    /// Give `transport` the UUID and heartbeat timing, and the reconnect
-    /// configuration when this link still holds it, and take its handles.
+    /// Give `transport` the UUID, the NPDU admission policy and the
+    /// heartbeat timing, and the reconnect configuration when this link
+    /// still holds it, and take its handles.
     fn finish<W: WebSocketPort>(
         self,
         transport: ScTransport<W>,
@@ -108,6 +116,8 @@ impl ScSettings {
         let (interval_ms, timeout_ms) = self.heartbeat_ms()?;
         let mut transport = transport
             .with_device_uuid(self.device_uuid)
+            .with_npdu_per_origin_limit(self.npdu_admission_policy.per_origin_limit)
+            .with_control_rate_limit(self.npdu_admission_policy.control_rate)
             .with_heartbeat_interval_ms(interval_ms)
             .with_heartbeat_timeout_ms(timeout_ms);
         if let Some(config) = self.reconnect {
@@ -147,8 +157,9 @@ pub struct ScSocketLink<W: WebSocketPort> {
 
 impl<W: WebSocketPort> ScSocketLink<W> {
     /// A BACnet/SC link over `socket` for the node `vmac` with
-    /// `device_uuid`. The heartbeat is sent every 30 s and times out after
-    /// 60 s; there is no reconnect.
+    /// `device_uuid`. The other settings start at the transport's
+    /// defaults: a heartbeat every 30 s that times out after 60 s, the
+    /// default NPDU admission policy and no reconnect.
     pub fn new(socket: W, vmac: Vmac, device_uuid: [u8; 16]) -> Self {
         Self {
             socket,
@@ -172,6 +183,16 @@ impl<W: WebSocketPort> ScSocketLink<W> {
         self
     }
 
+    /// How many NPDUs one origin may hold in the receive queue, and the
+    /// rate of network-layer messages taken from one source. See
+    /// [`ScTransport::with_npdu_per_origin_limit`] and
+    /// [`ScTransport::with_control_rate_limit`];
+    /// [`validate`](LinkSpec::validate) makes the policy's own check.
+    pub fn npdu_admission_policy(mut self, policy: ScNpduAdmissionPolicy) -> Self {
+        self.settings.npdu_admission_policy = policy;
+        self
+    }
+
     /// Open the link without waiting: the unstarted transport over the
     /// socket, with its link monitor and frame tap.
     ///
@@ -185,6 +206,8 @@ impl<W: WebSocketPort> ScSocketLink<W> {
     }
 }
 
+impl<W: WebSocketPort> super::Sealed for ScSocketLink<W> {}
+
 impl<W: WebSocketPort> LinkSpec for ScSocketLink<W> {
     type Transport = ScTransport<W>;
     type Peer = Vmac;
@@ -196,7 +219,7 @@ impl<W: WebSocketPort> LinkSpec for ScSocketLink<W> {
     fn open(
         self,
         node: LinkNode<'_>,
-    ) -> impl Future<Output = Result<OpenLink<ScTransport<W>>, Error>> + Send {
+    ) -> impl Future<Output = Result<OpenLink<ScTransport<W>>, Error>> + Send + use<W> {
         std::future::ready(self.open_now(node))
     }
 
@@ -252,8 +275,9 @@ mod hub {
 
     impl ScHubLink {
         /// A BACnet/SC link to the hubs `hubs` names, for the node `vmac`
-        /// with `device_uuid`. The heartbeat is sent every 30 s and times
-        /// out after 60 s; there is no reconnect.
+        /// with `device_uuid`. The other settings start at the
+        /// transport's defaults: a heartbeat every 30 s that times out
+        /// after 60 s, the default NPDU admission policy and no reconnect.
         pub fn new(hubs: ScHubDialer, vmac: Vmac, device_uuid: [u8; 16]) -> Self {
             Self {
                 hubs,
@@ -278,12 +302,24 @@ mod hub {
             self
         }
 
+        /// How many NPDUs one origin may hold in the receive queue, and
+        /// the rate of network-layer messages taken from one source. See
+        /// [`ScTransport::with_npdu_per_origin_limit`] and
+        /// [`ScTransport::with_control_rate_limit`];
+        /// [`validate`](LinkSpec::validate) makes the policy's own check.
+        pub fn npdu_admission_policy(mut self, policy: ScNpduAdmissionPolicy) -> Self {
+            self.settings.npdu_admission_policy = policy;
+            self
+        }
+
         /// This link's checks, then the dialer's own.
         fn check(&self, node: LinkNode<'_>) -> Result<(), Error> {
             self.settings.check(node)?;
             self.hubs.validate(self.settings.reconnect.as_ref())
         }
     }
+
+    impl crate::link::Sealed for ScHubLink {}
 
     impl LinkSpec for ScHubLink {
         type Transport = ScTransport<TlsWebSocket>;
@@ -296,7 +332,7 @@ mod hub {
         fn open(
             self,
             node: LinkNode<'_>,
-        ) -> impl Future<Output = Result<OpenLink<ScTransport<TlsWebSocket>>, Error>> + Send
+        ) -> impl Future<Output = Result<OpenLink<ScTransport<TlsWebSocket>>, Error>> + Send + use<>
         {
             // Checked here, before the future exists, so it borrows nothing
             // of the node.

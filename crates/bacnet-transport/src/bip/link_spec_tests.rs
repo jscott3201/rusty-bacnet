@@ -263,7 +263,7 @@ fn the_spec_refuses_the_group_the_transport_refuses() {
             .unwrap_or_else(|| panic!("{name}: the transport takes the group"));
         let link = settings.link();
         let validated = link.validate(LinkNode::silent()).expect_err(name);
-        let opened = link.open_now(LinkNode::silent()).err().expect(name);
+        let opened = link.open_now(LinkNode::silent()).expect_err(name);
         assert_eq!(validated.to_string(), by_hand.to_string(), "{name}");
         assert_eq!(opened.to_string(), by_hand.to_string(), "{name}");
     }

@@ -375,14 +375,7 @@ impl<S: SerialPort> MstpEndpointBuilder<S> {
         // Through the link spec ([`MstpLink`], #2928), which makes the
         // checks above again and builds the one transport. An MS/TP link
         // reads nothing of the node's identity.
-        MstpLink::new(serial, config.this_station)
-            .max_master(config.max_master)
-            .max_info_frames(config.max_info_frames)
-            .baud_rate(config.baud_rate)
-            .extended_frames(config.extended_frames)
-            .usage_timeout(config.usage_timeout)
-            .reply_timeout(config.reply_timeout)
-            .transmit_latency_pad(config.transmit_latency_pad)
+        MstpLink::from_config(serial, config)
             .execution_mode(self.execution_mode)
             .open_now(LinkNode::silent())
             .map(|open| open.transport)

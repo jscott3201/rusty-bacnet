@@ -151,6 +151,8 @@ impl BipLink {
     }
 }
 
+impl super::Sealed for BipLink {}
+
 impl LinkSpec for BipLink {
     type Transport = BipTransport;
     type Peer = SocketAddrV4;
@@ -162,7 +164,7 @@ impl LinkSpec for BipLink {
     fn open(
         self,
         node: LinkNode<'_>,
-    ) -> impl Future<Output = Result<OpenLink<BipTransport>, Error>> + Send {
+    ) -> impl Future<Output = Result<OpenLink<BipTransport>, Error>> + Send + use<> {
         std::future::ready(self.open_now(node))
     }
 
