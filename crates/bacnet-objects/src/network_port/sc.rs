@@ -3,8 +3,9 @@
 //!
 //! Annex AB.1.8, as Addendum 135-2020cc amends it, has an SC port carry a
 //! vendor's own network type for claims up to 23 and SECURE_CONNECT from 24.
-//! Ours is [`SC_PROPRIETARY_NETWORK_TYPE`]. VIRTUAL is then a loopback's type
-//! only, so the identity checks can tell the two apart
+//! Ours is [`SC_PROPRIETARY_NETWORK_TYPE`]. An SC port no longer reads
+//! VIRTUAL, the type of a virtual network (Clause H.2), which this stack
+//! gives its loopback ports, so the identity checks can tell the two apart
 //! ([`sc_link_ports`](crate::device_identity::sc_link_ports)). The port
 //! serves the common application rows; its BACnet/SC rows come later
 //! (#2852).

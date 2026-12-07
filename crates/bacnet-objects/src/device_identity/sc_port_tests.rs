@@ -224,3 +224,35 @@ fn a_virtual_entry_with_a_six_octet_mac_is_refused_by_name() {
         assert_eq!(listed, [2], "{mac:?}");
     }
 }
+
+/// The start check: on a link whose VMAC is known, every SC port must carry
+/// it, and the refusal names the first that doesn't; beside one whose VMAC
+/// is a router's, only the VIRTUAL refusal is made.
+#[test]
+fn every_sc_port_must_carry_a_known_vmac() {
+    let ours = NetworkPortEntry::sc(2, 20, VMAC);
+    let other = NetworkPortEntry {
+        instance: 3,
+        ..retyped(&ours, NetworkType::SECURE_CONNECT, &[9; 6])
+    };
+    let refusal = |ports: &[NetworkPortEntry], vmac| match check_sc_link_ports(ports, vmac) {
+        Err(Error::InvalidConfig(why)) => why.to_string(),
+        other => panic!("expected a configuration refusal, got {other:?}"),
+    };
+    for ports in [[ours.clone(), other.clone()], [other.clone(), ours.clone()]] {
+        let why = refusal(&ports, Some(&VMAC[..]));
+        assert!(
+            why.contains("Network Port 3 is a BACnet/SC port whose VMAC is not the link's"),
+            "{why}"
+        );
+        // The router's VMAC is not known here, so neither is compared.
+        check_sc_link_ports(&ports, None).unwrap();
+    }
+    check_sc_link_ports(std::slice::from_ref(&ours), Some(&VMAC[..])).unwrap();
+    check_sc_link_ports(&[], Some(&VMAC[..])).unwrap();
+    let old = retyped(&ours, NetworkType::VIRTUAL, &VMAC);
+    for vmac in [Some(&VMAC[..]), None] {
+        let why = refusal(std::slice::from_ref(&old), vmac);
+        assert!(why.contains("Network Port 2 is VIRTUAL"), "{why}");
+    }
+}

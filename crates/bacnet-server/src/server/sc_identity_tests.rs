@@ -1,0 +1,130 @@
+//! A server on a BACnet/SC link holds its identity's BACnet/SC ports to the
+//! link's VMAC at start (#2852), and the SC server builder does so, with the
+//! identity's UUID, before it dials.
+
+use super::*;
+use crate::server::test_transport::TestTransport;
+use bacnet_objects::DeviceIdentity;
+use bacnet_objects::device_identity::{NetworkPortEntry, build_database_with_extra};
+use bacnet_types::data_link::DataLink;
+use bacnet_types::enums::NetworkType;
+
+const VMAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
+
+fn identity(port: NetworkPortEntry) -> DeviceIdentity {
+    DeviceIdentity::new(2852, 0)
+        .unwrap()
+        .with_network_port(port)
+        .unwrap()
+}
+
+/// The SC port declared the old way: VIRTUAL with the VMAC.
+fn virtual_port() -> NetworkPortEntry {
+    NetworkPortEntry {
+        network_type: NetworkType::VIRTUAL.to_raw(),
+        ..NetworkPortEntry::sc(2, 20, VMAC)
+    }
+}
+
+/// Start a server with `identity` on a link of kind `link` whose MAC is
+/// `VMAC`, and stop it again.
+async fn start_on(link: DataLink, identity: DeviceIdentity) -> Result<(), Error> {
+    // The link stays open while its sender is held.
+    let (_inbound, rx) = tokio::sync::mpsc::channel(4);
+    let transport = TestTransport::builder()
+        .local_mac(&VMAC)
+        .data_link(link)
+        .inbound(rx)
+        .build();
+    let db = build_database_with_extra(&identity, Vec::new()).unwrap();
+    let config = ServerConfig {
+        device: identity,
+        ..Default::default()
+    };
+    match BACnetServer::start(config, db, transport).await {
+        Ok(mut server) => server.stop().await,
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[tokio::test]
+async fn a_start_on_an_sc_link_holds_the_identity_s_sc_ports_to_its_vmac() {
+    let refused = start_on(DataLink::Sc, identity(NetworkPortEntry::sc(2, 20, [9; 6])))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("Network Port 2 is a BACnet/SC port whose VMAC is not the link's"),
+        "{refused}"
+    );
+    let refused = start_on(DataLink::Sc, identity(virtual_port()))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("Network Port 2 is VIRTUAL"),
+        "{refused}"
+    );
+    start_on(DataLink::Sc, identity(NetworkPortEntry::sc(2, 20, VMAC)))
+        .await
+        .unwrap();
+    // Another link has no VMAC to hold the port to, and no SC link beside
+    // it to make a six-octet VIRTUAL port suspect.
+    start_on(DataLink::Bip, identity(NetworkPortEntry::sc(2, 20, [9; 6])))
+        .await
+        .unwrap();
+    start_on(DataLink::Bip, identity(virtual_port()))
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "sc-tls")]
+mod sc_builder {
+    use super::*;
+    use crate::server::sc_builder::{TEST_DEVICE_UUID, test_tls_config};
+
+    /// The refusal `build` gives for `identity` on a hub URL no dial can
+    /// use, so a refusal before the dial reads differently from the dial's.
+    async fn build(identity: DeviceIdentity) -> String {
+        BACnetServer::sc_builder()
+            .hub_url("not-a-websocket-url")
+            .tls_config(test_tls_config())
+            .vmac(VMAC)
+            .device_uuid(TEST_DEVICE_UUID)
+            .device(identity)
+            .build()
+            .await
+            .map_err(Error::from)
+            .err()
+            .expect("no hub to dial")
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn the_sc_server_builder_checks_the_identity_before_it_dials() {
+        let refused = build(identity(NetworkPortEntry::sc(2, 20, [9; 6]))).await;
+        assert!(
+            refused.contains("Network Port 2 is a BACnet/SC port whose VMAC is not the link's"),
+            "{refused}"
+        );
+        let refused = build(identity(virtual_port())).await;
+        assert!(refused.contains("Network Port 2 is VIRTUAL"), "{refused}");
+        let other_uuid = identity(NetworkPortEntry::sc(2, 20, VMAC)).with_device_uuid([0x42; 16]);
+        let refused = build(other_uuid).await;
+        assert!(
+            refused.contains("identity device UUID must equal builder device_uuid"),
+            "{refused}"
+        );
+        // An identity that agrees goes on to the dial, which fails.
+        for agrees in [
+            identity(NetworkPortEntry::sc(2, 20, VMAC)),
+            identity(NetworkPortEntry::sc(2, 20, VMAC)).with_device_uuid(TEST_DEVICE_UUID),
+        ] {
+            let dial = build(agrees).await;
+            assert!(
+                !dial.contains("Network Port") && !dial.contains("identity device UUID"),
+                "{dial}"
+            );
+        }
+    }
+}

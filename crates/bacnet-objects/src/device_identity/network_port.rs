@@ -19,7 +19,8 @@ pub struct NetworkPortEntry {
     /// Network-Port object instance (caller-stable; B/IP=1, SC=2 by convention).
     pub instance: u32,
     /// Clause 12.56 Network_Type as declared: IPV4 (5) for B/IP, IPV6 (9)
-    /// for B/IPv6, ETHERNET (0), VIRTUAL (7, a loopback), and for a BACnet/SC
+    /// for B/IPv6, ETHERNET (0), VIRTUAL (7, a virtual network, as this
+    /// stack's loopback ports are), and for a BACnet/SC
     /// port [`SC_PROPRIETARY_NETWORK_TYPE`] (64, what [`sc`](Self::sc)
     /// gives) or SECURE_CONNECT (11). An SC port's object reads 64 below
     /// claim 24 and SECURE_CONNECT from 24, whichever of the two the entry
@@ -182,8 +183,8 @@ impl NetworkPortEntry {
     /// 24 and SECURE_CONNECT from 24 (#2852).
     ///
     /// IP octets stay zero and the UDP port stays 0: SC has no B/IP socket.
-    /// The VMAC must equal the SC link's: the identity checks
-    /// ([`sc_link_ports`]) refuse another.
+    /// The VMAC must equal the SC link's: a start on that link
+    /// ([`check_sc_link_ports`]) refuses another.
     ///
     /// ```
     /// use bacnet_objects::device_identity::NetworkPortEntry;
@@ -209,7 +210,8 @@ impl NetworkPortEntry {
     /// type is one an SC port is declared with
     /// ([`SC_PROPRIETARY_NETWORK_TYPE`] or SECURE_CONNECT) and its MAC is a
     /// six-octet VMAC. Every entry [`sc`](Self::sc) builds is one. A
-    /// VIRTUAL entry never is: that is a loopback's type.
+    /// VIRTUAL entry never is: VIRTUAL is the type of a virtual network
+    /// (Clause H.2), which this stack gives its loopback ports.
     pub fn is_sc_port(&self) -> bool {
         is_sc_type(self.network_type) && self.mac.len() == 6
     }
@@ -234,11 +236,10 @@ fn is_sc_type(network_type: u32) -> bool {
 }
 
 /// The declared ports of `ports` that belong to a BACnet/SC link (#2852):
-/// those [`NetworkPortEntry::is_sc_port`] takes. The one rule both identity
-/// checks of a device on such a link follow, the SC endpoint builder's and
-/// the SC link spec's (the builder hands the link these ports' MACs). Every
-/// port it gives must carry the link's VMAC, however many there are; each
-/// check compares and refuses in its own words.
+/// those [`NetworkPortEntry::is_sc_port`] takes. The one rule for which
+/// ports those are; [`check_sc_link_ports`] holds them to the link's VMAC,
+/// and the SC endpoint builder hands their MACs to the SC link spec, which
+/// compares them again (the transport is below this crate).
 ///
 /// ```
 /// use bacnet_objects::device_identity::{NetworkPortEntry, sc_link_ports};
@@ -276,4 +277,42 @@ pub fn sc_link_ports(
         ));
     }
     Ok(ports.iter().filter(|port| port.is_sc_port()))
+}
+
+/// The start check of a device on or beside a BACnet/SC link (#2852): every
+/// port [`sc_link_ports`] picks from `ports` must carry `vmac`, the link's
+/// VMAC, however many there are. `None` when the device stands beside such
+/// a link without knowing its VMAC (a router's application port, whose
+/// BACnet/SC port is one of the router's): only the refusal
+/// [`sc_link_ports`] makes then.
+///
+/// The SC endpoint builder, an endpoint session's start, the SC server
+/// builder and a server's start each run it, so a port declared for
+/// another node is refused on every path.
+///
+/// ```
+/// use bacnet_objects::device_identity::{NetworkPortEntry, check_sc_link_ports};
+///
+/// let ports = [NetworkPortEntry::sc(2, 20, [2; 6])];
+/// assert!(check_sc_link_ports(&ports, Some(&[2; 6])).is_ok());
+/// assert!(check_sc_link_ports(&ports, Some(&[9; 6])).is_err());
+/// assert!(check_sc_link_ports(&ports, None).is_ok());
+/// ```
+///
+/// # Errors
+///
+/// [`sc_link_ports`]'s, then [`Error::InvalidConfig`] naming the first
+/// BACnet/SC port whose MAC is not `vmac`.
+pub fn check_sc_link_ports(ports: &[NetworkPortEntry], vmac: Option<&[u8]>) -> Result<(), Error> {
+    let mut sc_ports = sc_link_ports(ports)?;
+    let Some(vmac) = vmac else {
+        return Ok(());
+    };
+    match sc_ports.find(|port| port.mac.as_slice() != vmac) {
+        Some(other) => Err(Error::InvalidConfig(
+            Refusal::new("Network Port {} is a BACnet/SC port whose VMAC is not the link's")
+                .with_value(u64::from(other.instance)),
+        )),
+        None => Ok(()),
+    }
 }

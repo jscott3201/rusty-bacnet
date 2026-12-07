@@ -438,6 +438,9 @@ pub struct EndpointSession<T: TransportPort + 'static = bacnet_transport::any::A
     /// application port stands on, which limit the Protocol_Revision a
     /// device on them may claim (#2846).
     data_links: Vec<bacnet_types::data_link::DataLink>,
+    /// The link's VMAC when the link is BACnet/SC itself, which the
+    /// identity's BACnet/SC ports must carry (#2852).
+    sc_vmac: Option<bacnet_types::MacAddr>,
     bip_local_address: Option<std::net::SocketAddrV4>,
     registered_network_port: Option<ObjectIdentifier>,
     registered_port_lease: std::sync::Weak<()>,
@@ -509,6 +512,8 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             .into_iter()
             .chain(transport.attached_data_links().iter().copied())
             .collect();
+        let sc_vmac = (transport.data_link() == Some(bacnet_types::data_link::DataLink::Sc))
+            .then(|| bacnet_types::MacAddr::from_slice(transport.local_mac()));
         // Answers to the session's own leases come before answers no lease
         // holds when the answer queue runs short (#2635).
         let ingress = EndpointIngress::new(transport, config.queue_capacity)
@@ -516,6 +521,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         Ok(Self {
             local_receive_capacity,
             data_links,
+            sc_vmac,
             shared: Arc::new(SessionShared {
                 counters: std::sync::Mutex::new(PolicyCounters {
                     ingress_policy: 0,

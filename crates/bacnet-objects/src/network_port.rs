@@ -135,8 +135,9 @@ impl NetworkPortObject {
     /// Common application rows for Ethernet or VIRTUAL configuration. This is not a
     /// complete link-specific profile. In particular it exposes no IP fields.
     /// IPV4 must use `new_bip` and IPV6 `new_bip6`; the flat B/IP instance
-    /// policy does not apply here. VIRTUAL is a loopback port's type; a
-    /// BACnet/SC port is built with [`new_sc`](Self::new_sc) (#2852).
+    /// policy does not apply here. VIRTUAL is the type of a virtual network
+    /// (Clause H.2), which this stack gives its loopback ports; a BACnet/SC
+    /// port is built with [`new_sc`](Self::new_sc) (#2852).
     pub fn new_non_bip(
         instance: u32,
         name: impl Into<String>,

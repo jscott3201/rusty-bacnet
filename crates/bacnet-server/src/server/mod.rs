@@ -707,6 +707,8 @@ mod remote_write_discovery_tests;
 #[cfg(test)]
 mod run_cycle_tests;
 #[cfg(test)]
+mod sc_identity_tests;
+#[cfg(test)]
 mod schedule_create_retry_tests;
 #[cfg(test)]
 mod schedule_delete_tests;

@@ -268,11 +268,13 @@ impl ScEndpointBuilder {
     /// Validates concrete SC configuration without hub I/O.
     ///
     /// Checks VMAC reservation, UUID presence, heartbeat range, reconnect
-    /// config, source Audit bindings and the session settings (queue
-    /// capacity, pacing interval). Returns [`Error::InvalidConfig`] on the
-    /// first violation, before any dial.
+    /// config, source Audit bindings, the session settings (queue
+    /// capacity, pacing interval) and a composed identity against the
+    /// builder's UUID and VMAC (#2852), as every build does. Returns
+    /// [`Error::InvalidConfig`] on the first violation, before any dial.
     pub fn validate_only(&self) -> Result<(), Error> {
-        self.validate()
+        self.validate()?;
+        self.check_identity().map(drop)
     }
 
     /// Builds an unstarted Loopback-SC session for unit composition.
@@ -290,12 +292,12 @@ impl ScEndpointBuilder {
         ws: bacnet_transport::sc::LoopbackWebSocket,
     ) -> Result<EndpointSession<ScTransport<bacnet_transport::sc::LoopbackWebSocket>>, StartError>
     {
-        if let Err(error) = self.validate() {
-            return Err(self.refused(error));
-        }
-        // This path has never checked the identity against the link, so
-        // the link is told of none.
-        match self.socket_link(ws).open_now(LinkNode::silent()) {
+        let ports = match self.validate().and_then(|()| self.check_identity()) {
+            Ok(ports) => ports,
+            Err(error) => return Err(self.refused(error)),
+        };
+        let node = self.link_node(&ports);
+        match self.socket_link(ws).open_now(node) {
             Ok(open) => self.compose(open, std::convert::identity),
             Err(error) => Err(self.refused(error)),
         }
@@ -424,8 +426,9 @@ impl ScEndpointBuilder {
     /// A composed identity must carry this builder's device UUID and this
     /// builder's VMAC on every BACnet/SC port it declares (#2852). Gives
     /// those ports' MACs, which the link is told
-    /// ([`link_node`](Self::link_node)) and checks again.
-    #[cfg(feature = "sc-tls")]
+    /// ([`link_node`](Self::link_node)) and checks again. The session's
+    /// start makes the VMAC check once more, for an identity given to the
+    /// session after the build.
     fn check_identity(&self) -> Result<Vec<MacAddr>, Error> {
         let Some(identity) = self.identity.as_ref() else {
             return Ok(Vec::new());
@@ -436,20 +439,11 @@ impl ScEndpointBuilder {
                 "SC endpoint: identity device UUID must equal builder device_uuid",
             ));
         }
-        // The identity's rule for which ports are this link's, shared with
-        // every SC identity check; it refuses a port declared VIRTUAL with
-        // a VMAC-sized MAC, which it would otherwise not compare.
-        let mut sc_macs = Vec::new();
-        for port in bacnet_objects::device_identity::sc_link_ports(identity.network_ports())? {
-            if port.mac.as_slice() != self.vmac {
-                return Err(Error::InvalidConfig(
-                    Refusal::new("SC endpoint: identity SC port {} VMAC must equal builder vmac")
-                        .with_value(u64::from(port.instance)),
-                ));
-            }
-            sc_macs.push(port.mac.clone());
-        }
-        Ok(sc_macs)
+        let ports = identity.network_ports();
+        bacnet_objects::device_identity::check_sc_link_ports(ports, Some(&self.vmac))?;
+        Ok(bacnet_objects::device_identity::sc_link_ports(ports)?
+            .map(|port| port.mac.clone())
+            .collect())
     }
 
     /// A build refused for `error`, handing back the database (#2766).
@@ -478,7 +472,6 @@ impl ScEndpointBuilder {
     /// two checks.
     ///
     /// [`check_identity`]: Self::check_identity
-    #[cfg(feature = "sc-tls")]
     fn link_node<'a>(&self, sc_ports: &'a [MacAddr]) -> LinkNode<'a> {
         match &self.identity {
             Some(identity) => LinkNode::device(identity.instance())
@@ -522,6 +515,6 @@ impl ScEndpointBuilder {
     }
 }
 
-#[cfg(all(test, feature = "sc-tls"))]
+#[cfg(test)]
 #[path = "sc_identity_tests.rs"]
 mod identity_tests;

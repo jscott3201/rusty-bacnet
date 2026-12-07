@@ -15,7 +15,7 @@ use bacnet_types::{
     protocol_revision::{ProtocolRevision, RevisionError},
 };
 use core::net::{Ipv4Addr, Ipv6Addr};
-pub use network_port::{NetworkPortEntry, sc_link_ports};
+pub use network_port::{NetworkPortEntry, check_sc_link_ports, sc_link_ports};
 
 /// Single Device identity source.
 ///

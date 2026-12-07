@@ -66,6 +66,27 @@ pub(crate) fn check_claim_on_links(
     Ok(())
 }
 
+/// Refuse an identity whose BACnet/SC ports don't fit the links it starts
+/// on (#2852): on a BACnet/SC link of its own (`link`), whose VMAC is
+/// `local_mac`, each must carry that VMAC; beside one a router's
+/// application port stands on (`attached`), whose VMAC is the router's,
+/// only a port declared VIRTUAL with a six-octet MAC is refused.
+pub(crate) fn check_sc_ports_on_links(
+    identity: &DeviceIdentity,
+    link: Option<DataLink>,
+    attached: &[DataLink],
+    local_mac: &[u8],
+) -> Result<(), Error> {
+    let own = link == Some(DataLink::Sc);
+    if own || attached.contains(&DataLink::Sc) {
+        bacnet_objects::device_identity::check_sc_link_ports(
+            identity.network_ports(),
+            own.then_some(local_mac),
+        )?;
+    }
+    Ok(())
+}
+
 /// Check the global selected Device once before I/O; do not change
 /// selection. The database must claim the identity's Protocol_Revision, so
 /// that it has kept out every object newer than it (#2846).

@@ -219,9 +219,10 @@ identity checks and #2975 cannot tell the two apart
 
 Decided (§10.1): below 24 the SC port reads one fixed proprietary value
 of ours, **64**, named as a constant beside the SC port; from 24 it reads
-SECURE_CONNECT. `new_non_bip` stops taking VIRTUAL for SC ports;
-VIRTUAL then means loopback only. This lands first, with the identity
-helper (§9, PR 0).
+SECURE_CONNECT. SC ports are built with `new_sc`, no longer with
+`new_non_bip` and VIRTUAL; VIRTUAL, the type of a virtual network
+(Clause H.2), is then left to the stack's loopback ports. This lands
+first, with the identity helper (§9, PR 0).
 
 ### 4.2 Rows by claim, and `tell_claim`
 
@@ -962,19 +963,32 @@ requests trusts the hub with that identity.
 
 ### 7.1 One helper
 
-Both identity checks (`transport/link/sc.rs:84-107`,
-`endpoint/sc.rs:427-453`) call one helper in `bacnet-objects`, beside
-`NetworkPortEntry`, that says which declared ports belong to an SC link.
-An entry built as an SC port (the SC profile of §4.2) always does, at
-every claim. A hand-built entry does when its raw type is SECURE_CONNECT
-or 64 and its MAC has six octets. VIRTUAL leaves the set with the type
-change of §4.1 and means loopback only. A hand-built VIRTUAL entry with a
-six-octet MAC on a device with an SC link is refused at start, naming
-the entry: it is almost certainly an SC port declared the old way, and
-the identity check would otherwise skip it without a word. The tests the
-#2852 comment lists come with it: a SECURE_CONNECT port with another
-VMAC (refused), one with the same VMAC (accepted), and a VIRTUAL port
-with a loopback MAC (not compared).
+One helper in `bacnet-objects`, beside `NetworkPortEntry`, says which
+declared ports belong to an SC link (`sc_link_ports`), and a second holds
+them to the link's VMAC (`check_sc_link_ports`). An entry built as an SC
+port (the SC profile of §4.2) always belongs, at every claim. A
+hand-built entry does when its raw type is SECURE_CONNECT or 64 and its
+MAC has six octets. VIRTUAL, the type of a virtual network (Clause H.2),
+which this stack gives its loopback ports, leaves the set with the type
+change of §4.1. A hand-built VIRTUAL entry with a six-octet MAC on a
+device with an SC link is refused at start, naming the entry: it is
+almost certainly an SC port declared the old way, and the identity check
+would otherwise skip it without a word. The tests the #2852 comment
+lists come with it: a SECURE_CONNECT port with another VMAC (refused),
+one with the same VMAC (accepted), and a VIRTUAL port with a loopback
+MAC (not compared).
+
+As built (PR 0): the transport cannot depend on `bacnet-objects`, so the
+link spec (`transport/link/sc.rs`, `check_node`) does not call the helper.
+The endpoint and the server run it: the SC endpoint builder and the SC
+server builder before they dial, and every endpoint session and server
+start on an SC link, against the transport's VMAC. The SC endpoint
+builder hands the link the MACs of the ports the helper chose
+(`LinkNode::with_sc_port_macs`), and the link compares each with its own
+VMAC. Beside a router's SC port the device's own link is not SC and the
+router port's VMAC is not known at start, so only the VIRTUAL refusal is
+made there. Ports of a database the application supplies are not checked
+until PR 1 registers SC ports from the database.
 
 ### 7.2 Two candidate ports declared
 

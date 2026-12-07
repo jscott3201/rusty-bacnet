@@ -22,7 +22,8 @@ pub(in crate::server) struct StartSettings {
 /// server's life (a later fall in the transport's capacity leaves it as is,
 /// and each reply is sized to its route instead, #2093); [`settle`] with the
 /// link's group rule; `db`'s Device and claimed revision against the
-/// identity; and the claim against the link (#2846).
+/// identity; the claim against the link (#2846); and the identity's
+/// BACnet/SC ports against the link (#2852).
 pub(in crate::server) fn check<T: TransportPort>(
     config: &mut ServerConfig,
     db: &ObjectDatabase,
@@ -33,6 +34,12 @@ pub(in crate::server) fn check<T: TransportPort>(
         &config.device,
         transport.data_link(),
         transport.attached_data_links(),
+    )?;
+    crate::local_device::check_sc_ports_on_links(
+        &config.device,
+        transport.data_link(),
+        transport.attached_data_links(),
+        transport.local_mac(),
     )?;
     super::super::network_port::validate_apdu_capacity(config, transport)?;
     let settled = settle(config, configured, |mac| {
