@@ -1,11 +1,11 @@
 # Design: the node facade, `Node` and `BACnetNode` (#2617 step 5)
 
-Status: **draft for review** (2026-12-06). It builds on the maintainer's
-decisions of 2026-12-05 on #2617 (§2) and ends with the questions still open
-(§14). Line references are to dev at `3f9f6326f`; paths without a crate are
-in `crates/bacnet-endpoint/src/`. BACnet references are clause numbers in
-ANSI/ASHRAE 135-2020. The shared types this note builds on, `LinkSpec` and
-`RequestSettings`, are specified in [request-settings.md](request-settings.md).
+Status: **decided** (2026-12-06), except the one question in §14. It
+builds on the decisions on #2617 listed in §2. Line references are to dev
+at `3f9f6326f`; paths without a crate are in `crates/bacnet-endpoint/src/`.
+BACnet references are clause numbers in ANSI/ASHRAE 135-2020. The shared
+types this note builds on, `LinkSpec` and `RequestSettings`, are specified
+in [request-settings.md](request-settings.md).
 
 ## 1. Summary
 
@@ -27,19 +27,43 @@ calls, and in Python among three endpoint classes whose defaults differ from
 - **The router:** its application entity is one port, and a node runs on it.
   The router's own client/server split is deleted.
 
-Nothing changes on the wire except where a default changes (§8.3, §14 Q1).
+Three things change on the wire, each with a migration row (§9): a node
+given a device and no server settings accepts writes and time
+synchronization, where an endpoint refused both (§4.3, §8.3); a program that
+was `ServerOnly` now states the client's services in its Device's
+Protocol_Services_Supported (§4.2); and a `ClientOnly` session that carried
+a device now serves it.
 
 ## 2. Decisions this note builds on
 
-The maintainer's eight decisions of 2026-12-05 on #2617 are not re-opened
-here. In short: roles follow what is given, and a node without a device must
-be asked for as a silent client (1); the names are `Node` and `NodeBuilder`,
-and the crates keep theirs (2); Python has per-link constructors, flat
-server keywords that match `BACnetServer`, and `node.client` and
-`node.server` as attributes (3), with `BACnetServer()`'s defaults (4);
-`LinkSpec` and `RequestSettings` land first (5); the standalone client and
-server keep their internals (6); the router's `into_application_ports` is
-removed outright (7); source Audit's remaining services are #2972 (8).
+None is re-opened here.
+
+**Maintainer, 2026-12-05 (#2617):** roles follow what is given, and a node
+without a device must be asked for explicitly (1); the names are `Node` and
+`NodeBuilder`, and the crates keep theirs (2); Python has per-link
+constructors, flat server keywords that match `BACnetServer`, and
+`node.client` and `node.server` as attributes (3), with `BACnetServer()`'s
+defaults (4); `LinkSpec` and `RequestSettings` land first (5); the
+standalone client and server keep their internals (6); the router's
+`into_application_ports` is removed outright (7); source Audit's remaining
+services are #2972 (8).
+
+**Maintainer, 2026-12-06 (#2617):**
+
+| Subject | Decision |
+|---|---|
+| A Rust node with a device and no `server(..)` | runs the standalone default, what `BACnetServer::generic_builder()` builds, as Python. `read_only_server()` stays as a stance to pass in. This replaces the read-only default of 2026-11-16 |
+| The form without a device | `silent_client()` in Rust, `silent=True` in Python |
+| Python read-only stance | a new literal, `mutation_policy="read_only"`, on `BACnetNode` and `BACnetServer` |
+| `node.client.stop()` in Python | raises RuntimeError, as `node.server.stop()` does |
+| The Python router's keyword | `application: bool`; the strings `"client"` and `"client_and_server"` and `BACnetServer(router=...)` are removed |
+| The instruction-count gate | the facade PR is two PRs, and so is the builder reshape: the first adds the new builder and makes the old ones thin wrappers over it, the second moves the counts harness and deletes them (§10). The old API is on dev for one PR and in no release |
+
+**Lead, 2026-12-06 (#2617):** the router PR lands after the Python
+`BACnetNode` and carries the Python and website changes (§7); `Node` lives
+in `bacnet-endpoint`, nothing public is added to `bacnet-endpoint-core`, and
+its home after the cores track is decided in the 1.0 crate-naming pass
+(§11); a Python node's restart keeps the endpoint classes' behaviour (§5).
 
 Earlier decisions still bind the node: one set of device settings for both
 roles and node-wide DeviceCommunicationControl (2026-11-15); an APDU timeout
@@ -56,26 +80,30 @@ full `BACnetClient` (2026-11-22).
 | `SessionConfig` | `session.rs:197` | queue capacity, timers in ms, max APDU, one client flag |
 | `EndpointSession::new` | `session.rs:491` | the generic path, then six `with_*` and `device` calls |
 | `client()`, `client_with()` | `session_seat.rs:165`, `:173` | an owned `BACnetClient<T>`, one at a time |
-| `with_server()`, `server()` | `session_server_seat.rs:161`, `:175` | the session owns the server; `read_only_server()` (`:463`) without a builder |
+| `with_server()`, `server()` | `session_server_seat.rs:161`, `:175` | the session owns the server; the free function `read_only_server()` (`:463`) builds the read-only stance |
 | `BipEndpointBuilder` | `bip.rs:60` | `build_session` (`:338`), `build_session_wrapped` (`:352`) |
 | `ScEndpointBuilder` | `sc.rs:67` | `build_loopback_session` (`:285`), `build_hub_session` (`:320`), `connect_hub_session` (`:371`, dials), its `_wrapped` form (`:389`) |
 | `MstpEndpointBuilder<S>` | `mstp.rs:87` | `build_session` (`:394`), `build_session_wrapped` (`:406`) |
 | Router application entity | `crates/bacnet-network/src/router/application.rs` | `into_application_port` (`:240`): one port; `into_application_ports` (`:249`): two, with invoke-ID tracking between them |
 | Python endpoint classes | `crates/rusty-bacnet/src/endpoint/` (5,655 lines); stub `rusty_bacnet.pyi:11498`, `:11906`, `:12207` | 34 to 37 keywords each; `await endpoint.client()`, `await endpoint.server()` |
 
-One builder removes what the three do differently: `client_timers` is on
+The three builders differ where they should not: `client_timers` is on
 B/IP (`bip.rs:150`) and MS/TP (`mstp.rs:272`) and not on BACnet/SC;
-`min_request_interval_ms` is written three times; the SC builder copies the
-transport's heartbeat range check; a source Audit device binding takes a
-socket address, a VMAC or a station number in three methods of one name.
-There is no B/IPv6 builder: `EndpointSession::new` takes a `Bip6Transport`
-the user built by hand.
+`min_request_interval_ms` is written three times; a source Audit device
+binding takes a socket address, a VMAC or a station number in three methods
+of one name. There is no B/IPv6 builder.
 
-Users of the surface, by grep: 45 source and 33 test files in
-`bacnet-endpoint`, 2 files in `rusty-bacnet`, the counts harness, 6 examples,
-5 files in `docs/` and 5 website pages. `SessionRole::Both` is written 244
-times, `ClientOnly` 197 and `ServerOnly` 40. The tools (`bacnet-cli`,
-`bacnet-mcp`, `bacnet-ops`, `bacnet-tool`) never name `EndpointSession`.
+Users of the surface, by grep over `.rs` files: 45 source and 33 test files
+in `bacnet-endpoint`; in `rusty-bacnet`, 7 files import the crate and 5
+name the API; `bacnet-integration-tests` (`endpoint_full_client.rs`,
+`shared_endpoint.rs`, `shared_endpoint_source.rs`); the counts harness (two
+constructions, `benchmarks/counts/src/bin/node_counts.rs:172-176` and
+`:187-191`); 6 examples, 5 files in `docs/` and 5 website pages.
+`SessionRole::Both` is written about 240 times, `ClientOnly` 194 and
+`ServerOnly` 38. `ClientOnly` with a device (the source Audit shape, §4.2)
+is in 38 files of `bacnet-endpoint`, 34 of them tests. The tools
+(`bacnet-cli`, `bacnet-mcp`, `bacnet-ops`, `bacnet-tool`) never name
+`EndpointSession`.
 
 ## 4. The Rust facade
 
@@ -113,11 +141,10 @@ impl<L: LinkSpec> NodeBuilder<L> {
     pub fn max_apdu_length(self, len: u16) -> Self;
     pub fn queue_capacity(self, capacity: usize) -> Self;
 
-    // Source Audit, as today's with_source_audit_reporter and bindings.
+    // Source Audit, as today's with_source_audit_reporter and bindings;
+    // the two routed bindings keep their signatures.
     pub fn source_audit_reporter(self, reporter: ObjectIdentifier) -> Self;
     pub fn source_audit_device_binding(self, device: ObjectIdentifier, peer: L::Peer) -> Self;
-    pub fn source_audit_routed_device_binding(/* as today */) -> Self;
-    pub fn source_audit_routed_one_station_binding(/* as today */) -> Self;
 
     // A binding's own transport type around the link's (§4.5).
     pub fn map_transport<U, F>(self, wrap: F) -> NodeBuilder<Mapped<L, F>>
@@ -125,29 +152,32 @@ impl<L: LinkSpec> NodeBuilder<L> {
         U: TransportPort + 'static,
         F: FnOnce(L::Transport) -> U + Send;
 
-    /// Checks all that needs no I/O, opens the link (a BACnet/SC link
-    /// dials here) and returns an unstarted node.
+    // Checks, opens the link (BACnet/SC dials) and returns an unstarted node.
     pub async fn build(self) -> Result<Node<L::Transport>, StartError>;
-    /// `build()` then `Node::start()`.
+    // build() then Node::start().
     pub async fn start(self) -> Result<Node<L::Transport>, StartError>;
 }
 
 impl<T: TransportPort + 'static> Node<T> {
-    // EndpointSession's methods (start, stop, can_start, is_running, client,
-    // client_with, server, identity, broadcast_i_am, bip_local_address,
-    // active_leases), and:
+    // EndpointSession's methods, unchanged: start, stop, can_start,
+    // is_running, client, client_with, server, identity, broadcast_i_am,
+    // bip_local_address, active_leases, frames, write_audit_recipient,
+    // report_device_reset_local. And:
     pub async fn stop(&mut self) -> Result<NodeExit, Error>;            // was SessionExit
     pub async fn into_database(self) -> Result<ObjectDatabase, Self>;   // §5
     pub fn link(&self) -> &LinkHandles;                                 // §4.4
-    pub fn counters(&self) -> NodeCounters;                             // §4.6
+    pub fn counters(&self) -> NodeCounters;                             // §4.5
 }
 ```
 
-Setters are bare names taking `self`, the one convention
-[request-settings.md](request-settings.md) §6 sets for every builder.
-Removed from the type: `session_role()`, the `#[doc(hidden)]`
-`coordinator()` (`session.rs:959`; tests reach it through `test-support`),
-and the per-link accessors, which move behind `link()`.
+Builder setters are bare names taking `self`
+([request-settings.md](request-settings.md) §6). `frames`
+(`session/frame_observation.rs:15`), `write_audit_recipient` and
+`report_device_reset_local` (`source_profile.rs:50`, `:97`) act on a running
+node and stay as they are. Removed from the type: `session_role()`, the
+`#[doc(hidden)]` `coordinator()` (`session.rs:959`; tests reach it through
+`test-support`), and the four per-link accessors, which move behind
+`link()`.
 
 ### 4.2 Roles follow what is given
 
@@ -169,13 +199,18 @@ both:
 
 - **`ServerOnly`.** A node with a device can always ask. Its Device lists
   the services the node's client executes (Clause 12.11.14) whether or not
-  the application calls `client()`, and the server's share of the invoke-ID
-  pool is at most 128, where a `ServerOnly` session could take all 256. A
-  program that wants a server alone can run a standalone `BACnetServer`.
+  the application calls `client()`: today the seated server is told
+  `client: matches!(role, Both)` (`session_server_seat.rs:191`), so a
+  `ServerOnly` program that moves to `device()` states more services than
+  it did. The server's share of the invoke-ID pool is at most 128, where a
+  `ServerOnly` session could take all 256. A program that wants a server
+  alone runs a standalone `BACnetServer`.
 - **`ClientOnly` with a Device.** A session could carry an identity and a
   database and serve neither (the source Audit example at `session.rs:628`
-  does). A node given a device serves it, so a source-audited node always
-  runs a server whose policy decides mutations, as `Both` requires today.
+  does). A node given a device serves it. Since the default server now
+  accepts writes (§4.3), a source-audited node must pass `server(..)` with
+  a policy that decides mutations; the check that requires one for `Both`
+  today applies to every node with a reporter.
 
 `server(..)` on a silent client, and `database`, `device_storage_path`,
 `registered_network_port` or `source_audit_reporter` without a device, are
@@ -183,34 +218,36 @@ refused by `build()`: each would be accepted and then do nothing (#2886).
 
 ### 4.3 The server's settings
 
-A node with a device always runs a full server. `server(builder)` takes what
-`with_server` takes: a `ServerBuilder<T>` from
-`BACnetServer::generic_builder()` with no transport, database, registered
-Network Port or storage path of its own. The checks in
-`check_server_builder` (`session_server_seat.rs:214`) and
+A node with a device always runs a full server. Without a `server(..)` call
+it is the standalone default: what `BACnetServer::generic_builder()` builds,
+so a Rust node, a Python node and a standalone server share one set of
+defaults. `server(read_only_server())` is the stance an endpoint had without
+a builder: writes and object changes refused, the COV subscription services
+allowed, time synchronization off.
+
+`server(builder)` takes what `with_server` takes: a `ServerBuilder<T>` with
+no transport, database, registered Network Port or storage path of its own.
+The checks in `check_server_builder` (`session_server_seat.rs:214`) and
 `ServerBuilder::check_node`
 (`crates/bacnet-server/src/server/server_seat.rs:340`) carry over; those
-that need no link move from `start()` to `build()`. What the server is when
-no builder is given is §14 Q1.
+that need no link move from `start()` to `build()`.
 
-When the server builder is reshaped (#2928, PR 14) the argument becomes a
-`ServerBuilder` whose link is the node's seat, from a constructor that
-cannot set a transport, a database, a port or a storage path, so those four
-refusals become compile errors. Node users then change one constructor
-name. A settings type invented in PR 5 only to avoid that would be written
-twice.
+When the server builder is reshaped (#2928, PRs 14a and 14b) the argument
+becomes `ServerBuilder<OnNode>`, from a constructor that cannot set those
+four things, so the four refusals become compile errors and node users
+change one constructor name. A settings type invented now only to avoid
+that would be written twice.
 
 ### 4.4 One place for a link's own handles
 
 The session has five `Option` fields filled by whichever builder made it
 (`session.rs:446-453`) and an accessor for each; a session made with
-`EndpointSession::new` has none, and each accessor's rustdoc explains how to
-take the handle from the transport first. `LinkSpec::open` returns the
-transport with a `LinkHandles` ([request-settings.md](request-settings.md)
-§3.1: the BVLC status and table reader, the frame tap, the MS/TP
-diagnostics, the SC link monitor), the node keeps it, and `Node::link()`
-borrows it. `map_transport` takes the handles before the wrap, as
-`build_session_wrapped` does, so a wrapped node keeps them.
+`EndpointSession::new` has none. `LinkSpec::open` returns the transport with
+a `LinkHandles` ([request-settings.md](request-settings.md) §3.1: the BVLC
+status and table reader, the frame tap, the MS/TP diagnostics, the SC link
+monitor), the node keeps it, and `Node::link()` borrows it. `Node::frames`
+reads its tap from there. `map_transport` takes the handles before the
+wrap, as `build_session_wrapped` does, so a wrapped node keeps them.
 
 ### 4.5 One, two and no roles
 
@@ -228,7 +265,7 @@ let server = node.server().unwrap();    // &BACnetServer<BipTransport>
 // A silent client: no Device, no answers.
 let mut scanner = Node::builder(BipLink::new(interface, 0, broadcast))
     .silent_client()
-    .requests(RequestSettings::new().apdu_timeout(Duration::from_secs(2)).apdu_retries(0))
+    .requests(RequestSettings::new().with_apdu_timeout(Duration::from_secs(2)).with_apdu_retries(0))
     .start()
     .await?;
 let ops = bacnet_ops::Client::over(scanner.client()?);
@@ -239,28 +276,33 @@ A server that never asks is the first node with `client()` never called.
 `bacnet_ops::Client::over` takes it by value
 (`crates/bacnet-ops/src/client/connect.rs:170`); `server()` keeps borrowing.
 
-`Prebuilt(transport)` is the link spec for a transport the caller built (a
-`LoopbackTransport`, the shared `TestTransport`, a router's application
+`Prebuilt::new(transport)` is the link spec for a transport the caller built
+(a `LoopbackTransport`, the shared `TestTransport`, a router's application
 port, and Ethernet, which has no builder anywhere today and gets no spec
-until one is asked for) and replaces `EndpointSession::new`. `map_transport`
-replaces the three `*_wrapped` methods; the Python crate uses it to put
-every link behind its `AppTransport` enum
-(`crates/rusty-bacnet/src/endpoint/running.rs:42`), so one `BACnetClient`
-class serves a node's client and a standalone one.
+until one is asked for) and replaces `EndpointSession::new`.
+
+`map_transport` replaces the three `*_wrapped` methods. The Python crate
+uses it to put every link behind its `AppTransport` enum
+(`crates/rusty-bacnet/src/app_transport.rs:21`; its `Session` alias is at
+`endpoint/running.rs:42`), so one `BACnetClient` class serves a node's
+client and a standalone one. **It is called before `server(..)`.** A server
+builder is typed by the transport it will run on, so one given first is a
+`ServerBuilder<L::Transport>` and cannot become a `ServerBuilder<U>`.
+`map_transport` on a builder that already holds server settings keeps the
+call chain compiling and makes `build()` refuse, naming the order; the
+Python crate already works in that order (`build_session_wrapped`, then
+`with_server`, `crates/rusty-bacnet/src/endpoint/server_role.rs:116`). The
+rule ends with PR 14b: `ServerBuilder<OnNode>` names no transport.
 
 **"A node with one role" is a statement about the API** (decision 6). A
 standalone client or server owns its transport and reads its own receive
 queue; a role on a node reads a seat's queue that the node's classifier
 fills, one more queue hop per request and per answer. Nothing in the facade
-routes a standalone type through a node. The docs say so where the ways to
-run are compared: standalone is the lightest way to run one role; a node is
-the way to run both on one address; a silent node's client behaves as a
-standalone one on the wire, costs the hop, and can gain a server later
-without a second socket.
+routes a standalone type through a node, and the docs say so where the ways
+to run are compared: standalone is the lightest way to run one role, a node
+the way to run both on one address.
 
-### 4.6 Counters
-
-`policy_counters()`, `client_seat_counters()` and `server_seat_counters()`
+**Counters.** `policy_counters()`, `client_seat_counters()` and `server_seat_counters()`
 become one `counters() -> NodeCounters` with three public fields of today's
 snapshot types (`PolicyCountersSnapshot` renamed `ClassifierCounters`), as
 the Python `status()` already merges them.
@@ -271,7 +313,7 @@ The lifecycle is `EndpointSession`'s, with the build step made uniform.
 
 | Step | What happens | On refusal |
 |---|---|---|
-| `NodeBuilder::build()` | settings checked (request settings, queue capacity, the link spec, source Audit routes, the server builder's facts); the link opened: BACnet/SC dials its hub, no other link touches the network | `StartError` hands back the database as given |
+| `NodeBuilder::build()` | settings checked (request settings, queue capacity, the link spec against the identity, source Audit routes, the server builder's facts); the link opened: BACnet/SC dials its hub, no other link touches the network | `StartError` hands back the database as given |
 | `Node::start()` | identity resolved against the link, the server's settings checked; then the link started, the server seat attached before the first request is classified, the registered port published, the server built, the roles started (`session_server_seat.rs:299`) | before the link starts the node keeps the database and `can_start()` is true; after, `StartError` hands it back and the node is closed |
 | `Node::stop()` | the server first, then source Audit, dispatch, ingress and the link; one call, a live client included | the first error, once the teardown has finished |
 | drop without stop | aborts the link at once; nothing graceful is sent | |
@@ -282,32 +324,32 @@ caller that needs the unstarted node: to subscribe to `link().sc` events
 before the first connection, or to correct a setting and retry with the
 database kept.
 
-**Restart.** A node starts once. After `stop()` it is closed: `start()` and
-`client()` return `Error::State` with `Lifecycle::Closed`. To run again,
-build a new node; `into_database()` carries the objects over. It gives the
-database of a stopped node once every other handle has gone, reusing the
-hand-back a refused start performs (`hand_back_database`, `session.rs:777`).
-The Python `BACnetNode` restarts by building a new Rust node at each
-`start()`, as the endpoint classes do.
+**Restart.** A node starts once. A second `start()`, after a stop too,
+returns `Error::State` with `Lifecycle::AlreadyStarted`, as today
+(`session.rs:727`). To run again, build a new node; `into_database()`
+carries the objects over. It gives the database of a stopped node once
+every other handle has gone, reusing the hand-back a refused start performs
+(`hand_back_database`, `session.rs:777`). A restartable `Node` is left out:
+the SC dial, the registered port's reservation and the source Audit
+installation each have an undo path only for a refused start.
 
-A restartable `Node` is left out: the SC dial, the registered port's
-reservation and the source Audit installation each have an undo path only
-for a refused start.
+A Python `BACnetNode` does restart, as the endpoint classes do: `close()`
+then `start()` builds a new Rust node from the objects the node was given.
+Values that peers wrote during the earlier run are not carried over.
+Whether they should be is a follow-up (§14), not part of the rename.
 
 ## 6. Errors
 
-No new error type.
-
-| Where | Type | Notes |
-|---|---|---|
-| `build()`, the builder's `start()`, `Node::start()` | `StartError` (`crates/bacnet-server/src/server/start_error.rs:54`) | carries the `Error` and, when it can, the database; `?` turns it into `Error`; re-exported from `bacnet_endpoint` as today |
-| A refused setting | `Error::InvalidConfig(Refusal)` inside it | the message names the setter to call |
-| `stop()`, `client()`, `broadcast_i_am()` | `Error`; `Error::State(Lifecycle::..)` for a call in the wrong state (#1833) | unchanged |
-
-Every refusal that needs no I/O happens in `build()`. Two checks stay in
-`start()` because they need the opened or started link: the identity
-resolved against the link's receive capacity, and target Audit's recipient
-as the bound link sees it.
+No new error type. `build()`, the builder's `start()` and `Node::start()`
+return `StartError` (`crates/bacnet-server/src/server/start_error.rs:54`),
+which carries the `Error` and, when it can, the database; a refused setting
+is `Error::InvalidConfig(Refusal)` inside it, naming the setter to call.
+`stop()`, `client()` and `broadcast_i_am()` return `Error`, with
+`Error::State(Lifecycle::..)` for a call in the wrong state (#1833), as
+today. Every refusal that needs no I/O happens in `build()`. Two checks
+stay in `start()` because they need the opened or started link: the
+identity resolved against the link's receive capacity, and target Audit's
+recipient as the bound link sees it.
 
 ## 7. The router's application entity runs a node
 
@@ -321,7 +363,7 @@ the node's classifier written a second time. After PR 7:
 ```rust
 let started = BACnetRouter::start(ports, RouterOptions::new()).await?;
 let (router, port, _controls) = started.into_application_port();
-let mut node = Node::builder(Prebuilt(port)).device(identity).start().await?;
+let mut node = Node::builder(Prebuilt::new(port)).device(identity).start().await?;
 ```
 
 - `into_application_ports`, `RouterApplicationPorts`, the `Side` split and
@@ -334,13 +376,24 @@ let mut node = Node::builder(Prebuilt(port)).device(identity).start().await?;
   session already reads the links for the Protocol_Revision limit
   (`session.rs:507`). The node's Device is the router's (Clause 6.1).
 
-The tests that pin behaviour on the split move to a node on the one port
-and are the PR's acceptance tests:
-`crates/bacnet-server/src/server/*router_app*_tests.rs`,
-`claim_on_router_tests.rs`,
-`crates/bacnet-integration-tests/tests/router_application_shared.rs` and
-`crates/bacnet-network/src/router/application_feed_tests.rs`. The Python
-router's `application=` keyword is §14 Q5.
+**PR 7 lands after the Python `BACnetNode` (PR 11), in one PR with
+everything that uses what it deletes:**
+
+- Rust: the tests that pin behaviour on the split move to a node on the one
+  port and are the PR's acceptance tests:
+  `crates/bacnet-server/src/server/*router_app*_tests.rs`,
+  `claim_on_router_tests.rs`, `claim_on_link_tests.rs`,
+  `crates/bacnet-integration-tests/tests/router_application_shared.rs` and
+  `crates/bacnet-network/src/router/application_feed_tests.rs`.
+- Python: `BACnetRouter(application=...)` becomes `application: bool =
+  False`. `True` keeps the application entity for one stack:
+  `BACnetNode.router(router, ...)`, which this PR adds, or a
+  `BACnetClient(router=...)`. The two strings and `BACnetServer(router=...)`
+  are removed. `crates/rusty-bacnet/src/router/` and `src/server/mod.rs`,
+  the stub and `tests/test_router_application.py` move in the same PR.
+- Website: `website/src/content/docs/integrate/router.mdx` and
+  `website/tests/unit/server-router.test.mjs`, so the PR's merge gate
+  includes Docs validation.
 
 ## 8. Python: `BACnetNode`
 
@@ -363,18 +416,19 @@ class BACnetNode:
     def mstp(cls, device_instance=None, *, silent=False, serial_port: str,
              mac: int = 1, baud: int = 38400, ...): ...
     @classmethod
-    def router(cls, router: BACnetRouter, device_instance=None, *, silent=False, ...): ...
+    def router(cls, router: BACnetRouter, device_instance=None, *, silent=False, ...): ...  # PR 7
 
     client: BACnetClient            # always present
     server: BACnetServer | None     # None on a silent node
 
-    # start, close, async with, status, local_address, broadcast_i_am
+    # Properties, None on a silent node: device_instance, vendor_id, protocol_revision
+    # Methods: start, close, async with, status, local_address, broadcast_i_am
 ```
 
 The stub spells every keyword out; `...` stands for the groups in §8.2.
-`BACnetNode(...)` itself raises TypeError naming the five constructors.
-Exactly one of `device_instance` and `silent=True` is given, or the
-constructor raises ValueError.
+`BACnetNode(...)` itself raises TypeError naming the constructors. Exactly
+one of `device_instance` and `silent=True` is given, or the constructor
+raises ValueError.
 
 Each constructor takes only its link's keywords, without the `sc_`, `mstp_`
 and `ipv6_` prefixes the flat constructors need: inside `.sc(...)` the
@@ -392,14 +446,13 @@ the node's life:
 - `node.client` is a `BACnetClient`. Its calls before `start()` and after
   `close()` raise `BacnetStateError`, as a stopped client's do.
 - Both objects' own `start()` and `stop()` raise RuntimeError: the node
-  starts and stops them (§14 Q4). The server's already do on an endpoint.
+  starts and stops them. The server's already do on an endpoint.
+- The endpoint classes' three read-only properties, `device_instance`,
+  `vendor_id` and `protocol_revision`, stay on the node.
 - Methods the endpoint classes duplicate from the client go: `read_bdt`,
   `read_fdt`, `frames`, `i_am_arrivals` and `foreign_registration` are
   `node.client`'s (`rusty_bacnet.pyi:8122`, `:8134`, `:7278`, `:7287`,
   `:8165`). `local_address()` stays on the node; the client has none.
-
-A node restarts: `close()` then `start()` builds a new Rust node over the
-same objects.
 
 ### 8.2 Keywords
 
@@ -407,7 +460,7 @@ same objects.
 |---|---|---|
 | Link | per constructor | the endpoint classes' and `BACnetClient`'s link keywords, unprefixed |
 | Node | `device_instance`, `silent`, `device_name`, `vendor_id`, `device_uuid`, `network_number`, `network_port_instance`, `registered_network_port`, `max_apdu`, `segmentation_supported`, `apdu_timeout_ms`, `apdu_retries`, `apdu_segment_timeout_ms`, `min_request_interval_ms`, `queue_capacity`, `protocol_revision`, `device_storage_path`, `source_audit_reporter`, `audit_recipient`, `audit_device_bindings` | the endpoint classes; `segmentation` takes `BACnetServer`'s name |
-| Server | every non-link keyword of `BACnetServer.__init__` (`rusty_bacnet.pyi:8536`): `mutation_policy`, the DCC keywords, `reinit_password`, `password_throttle`, the admission limits, the service budgets, `cov_policy`, `time_sync_policy`, the clock keywords, `on_reinitialize`, `after_reinitialize` | `BACnetServer`, same names and defaults |
+| Server | every non-link keyword of `BACnetServer.__init__` (`rusty_bacnet.pyi:8598`; the class is at `:8536`): `mutation_policy`, the DCC keywords, `reinit_password`, `password_throttle`, the admission limits, the service budgets, `cov_policy`, `time_sync_policy`, the clock keywords, `on_reinitialize`, `after_reinitialize` | `BACnetServer`, same names and defaults |
 | Client | `accept_complex_ack_for_simple_services`, `write_policy`, `resolve_scope`, the watch keywords | `BACnetClient` |
 
 This closes the list #1138's Python bullet left open (DCC settings,
@@ -428,61 +481,44 @@ that describes a Device, and every Server keyword, raises ValueError.
 
 The first two rows change what a peer may do to a program that moves from
 an endpoint class and sets neither keyword. The migration note leads with
-them. How a user asks for the old stance in one keyword is §14 Q3.
+them. `mutation_policy="read_only"`, new on `BACnetNode` and `BACnetServer`
+in PR 11, is the policy of `read_only_server()`; with a disabled
+`time_sync_policy` it is the old stance. `"deny_all"` is not: it refuses
+the COV subscription services too.
 
 ### 8.4 Removal of the endpoint classes
 
 `BipEndpoint`, `ScEndpoint`, `MstpEndpoint` and `EndpointStatus` are removed
-in the PR after `BACnetNode` lands (PR 12), with no alias. That PR moves the
-Python tests (about 210 constructor calls), the docs and the website pages,
-and `test_endpoint_stub_parity.py` becomes a node parity test. The flat
+in PR 12, with no alias. That PR moves the Python tests (about 210
+constructor calls), the docs and the website pages, and
+`test_endpoint_stub_parity.py` becomes a node parity test. The flat
 `BACnetClient(...)` and `BACnetServer(...)` constructors take the same
 per-link classmethods in PR 13 (#2930), reusing the link keyword groups
-`BACnetNode` defines, so Python users see one grammar.
+`BACnetNode` defines, so Python users see one grammar. #2930 says the enum
+model (six `IntEnum` types beside about 21 classes with `from_raw` and
+`to_raw`) is settled in that change too, so PR 13 carries it.
 
 ## 9. Migration
 
 ### 9.1 Rust
 
-```rust
-// Before
-let mut session = BipEndpointBuilder::new(interface, 47808, broadcast)
-    .role(SessionRole::Both)
-    .client_timers(3_000, 1)
-    .database(db)
-    .device(identity)
-    .build_session()?
-    .with_server(BACnetServer::generic_builder().policy(policy));
-session.start().await?;
-let tables = session.bvlc_tables();
-
-// After
-let node = Node::builder(BipLink::new(interface, 47808, broadcast))
-    .device(identity)
-    .database(db)
-    .requests(RequestSettings::new().apdu_timeout(Duration::from_secs(3)).apdu_retries(1))
-    .server(BACnetServer::generic_builder().policy(policy))
-    .start()
-    .await?;
-let tables = node.link().bip.as_ref().map(|bip| bip.tables.clone());
-```
-
 | Before | After |
 |---|---|
+| a session with a device and no `with_server` call: read-only, time synchronization off | **the node accepts writes and time synchronization.** Pass `.server(read_only_server())` to keep the old stance |
 | `EndpointSession<T>`, `SessionExit` | `Node<T>`, `NodeExit` |
-| `EndpointSession::new(transport, role, config)` | `Node::builder(Prebuilt(transport))` |
+| `EndpointSession::new(transport, role, config)` | `Node::builder(Prebuilt::new(transport))` |
 | `BipEndpointBuilder::new(i, p, b)`, `MstpEndpointBuilder::new(serial, station)` | `Node::builder(BipLink::new(i, p, b))`, `MstpLink::new(serial, station)`; link setters move to the link spec |
 | `ScEndpointBuilder::new(vmac, uuid).connect_hub_session(hubs)` | `Node::builder(ScHubLink::new(hubs, vmac, uuid)).build()` |
 | `build_hub_session(ws)`, `build_loopback_session(ws)` | `Node::builder(ScSocketLink::new(ws, vmac, uuid))` |
 | `.role(SessionRole::Both)`, or no `role` call | `.device(identity)` |
 | `.role(SessionRole::ClientOnly)` without a device | `.silent_client()` |
-| `.role(SessionRole::ClientOnly)` with a device | `.device(identity)`: the node now serves it (§4.2) |
-| `.role(SessionRole::ServerOnly)` | `.device(identity)`, or a standalone `BACnetServer` |
+| `.role(SessionRole::ClientOnly)` with a device | `.device(identity)`: the node now serves it; with a source Audit reporter, pass a `server(..)` whose policy decides mutations (§4.2) |
+| `.role(SessionRole::ServerOnly)` | `.device(identity)`: the Device then lists the client's services (§4.2); or a standalone `BACnetServer` |
 | `SessionConfig`'s timers, `client_timers(ms, n)`, `min_request_interval_ms(ms)` | `.requests(RequestSettings::new()..)` |
 | `SessionConfig::queue_capacity`, `max_apdu_length` | `.queue_capacity(n)`, `.max_apdu_length(n)` |
 | `with_server`, `with_database`, `with_source_audit_reporter`, `with_registered_network_port`, `with_device_storage_path` after `build_session()` | builder setters without `with_`, before `build()` |
-| `build_session_wrapped(wrap)`, `connect_hub_session_wrapped(hubs, wrap)` | `.map_transport(wrap)` |
-| `build_transport()` | `link.open().await?.transport` |
+| `build_session_wrapped(wrap)`, `connect_hub_session_wrapped(hubs, wrap)` | `.map_transport(wrap)`, before `.server(..)` |
+| `build_transport()` | `link.open_now(LinkNode::silent())?.transport` |
 | `foreign_registration()`, `bvlc_tables()`, `mstp_diagnostics()`, `sc_link()` | `node.link()` |
 | the three counter calls | `node.counters()` |
 | `session_role()` | removed; `node.server().is_some()` |
@@ -490,31 +526,19 @@ let tables = node.link().bip.as_ref().map(|bip| bip.tables.clone());
 
 ### 9.2 Python
 
-```python
-# Before
-async with BipEndpoint(1001, port=47808, mutation_policy="permissive") as endpoint:
-    endpoint.add_analog_value(1, "setpoint")
-    client = await endpoint.client()
-    value = await client.read_property("192.0.2.9:47808", oid, prop)
-
-# After
-node = BACnetNode.bip(1001, port=47808)
-node.server.add_analog_value(1, "setpoint")
-async with node:
-    value = await node.client.read_property("192.0.2.9:47808", oid, prop)
-```
-
 | Before | After |
 |---|---|
+| no `mutation_policy`: read-only | **permissive.** Pass `mutation_policy="read_only"` to keep the old stance |
+| no `time_sync_policy`: off | **accepted.** Pass a disabled policy to keep it off |
 | `BipEndpoint(...)`, `ScEndpoint(...)`, `MstpEndpoint(...)` | `BACnetNode.bip(...)`, `.sc(...)`, `.mstp(...)` |
 | `sc_hub=`, `sc_vmac=`, `mstp_mac=`, `mstp_baud=` and the like | `hub=`, `vmac=`, `mac=`, `baud=` inside the link's constructor |
 | `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server` |
+| `client.stop()` on an endpoint's client, then a fresh `await endpoint.client()` | RuntimeError; the node stops both roles |
 | `endpoint.add_*(...)` | `node.server.add_*(...)` |
 | `endpoint.read_bdt(...)`, `.read_fdt(...)`, `.frames()`, `.i_am_arrivals()`, `.foreign_registration()` | the same call on `node.client` |
-| `endpoint.status()`, `.local_address()`, `.broadcast_i_am()` | the same call on the node; `EndpointStatus` becomes `NodeStatus` |
-| no `mutation_policy`: read-only | permissive; ask for read-only explicitly (§14 Q3) |
-| no `time_sync_policy`: off | accepted; pass a disabled policy to keep it off |
+| `endpoint.status()`, `.local_address()`, `.broadcast_i_am()`, the three properties | the same on the node; `EndpointStatus` becomes `NodeStatus` |
 | `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
+| `BACnetRouter(application="client")`, `application="client_and_server"` | `application=True` |
 | `BACnetClient(transport="router", router=r)` beside `BACnetServer(transport="router", router=r)` | `BACnetNode.router(r, device_instance)` |
 
 ## 10. Instruction counts
@@ -524,28 +548,46 @@ The baseline is the six node rows merged in #2976: `node-rp`, `node-wp` and
 which sends the standalone rows' requests from one node's seated client to
 another node's seated server. The six standalone rows stand beside them.
 
-| PR | Expectation | Run |
-|---|---|---|
-| 4, shared types | `RequestSettings` in `ClientConfig` puts a `Duration` where `request_wait.rs:43` converts milliseconds on each request: equal or a few instructions lower on every row. The struct's layout changes, so it is measured, not assumed | `rp,wp,rpm,node`, `aim=none` |
-| 5, `Node` and `NodeBuilder` | the same seats, classifier and coordinator under a new builder, and no code on the request path changes: every row within the current-thread floor (4 to 10 instructions) | the same; see below for the node rows |
-| 6, rename | no code change | the build only |
-| 7, router | not on a counted row; the `router` stress scenario is compared before and after | none |
-| 10, `BACnetClient::stop(&self)` | the client's task handles move behind a lock that the request path must not read | `rp,wp,rpm,node`, `aim=none` |
-| 14, builders | construction only, but `ClientConfig` and `ServerConfig` change shape again | the same |
+**The gate builds one harness source, the candidate's, against both trees**
+(#2918), and refuses a compat setup for round-trip rows
+(`scripts/perf/perf_counts.py:861`). The harness makes its nodes with
+`BipEndpointBuilder`, `SessionRole`, `build_session` and `with_server`
+(`node_counts.rs:172-176`, `:187-191`) and its standalone pair with the
+server's and the client's `bip_builder()`
+(`benchmarks/counts/src/setup.rs:60`, `:73`). A PR that deleted any of
+those could not be compared with its base. So each change that replaces a
+builder the harness calls is two PRs (decision of 2026-12-06):
 
-**The node rows across PR 5.** One harness source, the candidate's, is
-built against both trees (#2918), and `node_counts.rs` makes its nodes with
-`BipEndpointBuilder` and `SessionRole` (`:186-193`), which PR 5 deletes. No
-single source compiles against dev and against PR 5, and the script refuses
-a compat setup for round-trip rows (`scripts/perf/perf_counts.py:861`). PR 5
-therefore includes the harness change that lets each tree build the node
-binary with its own way of making a node, the request loop staying one
-source, and reports the node rows from that. The standalone rows are not
-affected: PR 5 changes nothing `setup.rs` calls.
+| Step | Harness source | Builds against | What the comparison shows |
+|---|---|---|---|
+| 5a: `NodeBuilder` added; the old endpoint surface kept as thin wrappers over it | unchanged | dev (old internals) and 5a (old calls, new internals) | the cost of the facade's internals: the gate that matters |
+| 5b: the harness moves to `NodeBuilder`; the wrappers are deleted | new | 5a and 5b, which both have `NodeBuilder` | that the harness change and the deletion moved nothing |
+| 14a: `ClientBuilder<L>` and `ServerBuilder<L>` added; `bip_builder()` and the other per-link builders kept as thin wrappers | unchanged | dev and 14a | the cost of the reshaped configs and build path |
+| 14b: the harness moves to `BACnetClient::builder`, `BACnetServer::builder` and `on_node()`; the wrappers are deleted | new | 14a and 14b | as 5b |
+
+A wrapper is thin when it only translates its arguments and calls the new
+builder: it holds no settings and no checks of its own, so the first PR of
+each pair measures the code that stays.
+
+Expectations, each run with `rp,wp,rpm,node` and `aim=none`:
+
+- **PR 4:** `RequestSettings` in `ClientConfig` puts a `Duration` where
+  `request_wait.rs:43` converts milliseconds on each request: equal or a
+  few instructions lower on every row. The struct's layout changes, so it
+  is measured, not assumed.
+- **5a:** the same seats, classifier and coordinator under a new builder;
+  every row within the current-thread floor (4 to 10 instructions).
+- **5b, 14b:** no library code on a request path changes.
+- **PR 10** (`BACnetClient::stop(&self)`): the client's task handles move
+  behind a lock that the request path must not read.
+- **14a:** construction only, but `ClientConfig` and `ServerConfig` change
+  shape again.
+- PR 6 changes no code (the build only). PR 7 is on no counted row; the
+  `router` stress scenario is compared before and after.
 
 A rise on a gated row is attributed with `perf_counts.py attribute` before
-anything else. The codegen lessons in the project notes apply to PRs 4 and
-5: a refusal built inline in a small per-request function (#2817), a
+anything else. The codegen lessons in the project notes apply to PRs 4, 5a
+and 14a: a refusal built inline in a small per-request function (#2817), a
 `#[cold]` constructor inside a send future (#2820), a second caller of a hot
 helper (#2913). The facade's refusals are all at build time, so none should
 sit on a request path. The node rows are not expected to approach the
@@ -554,160 +596,119 @@ accepts it.
 
 ## 11. Where `Node` lives
 
-`Node` and `NodeBuilder` go into `bacnet-endpoint`, where `EndpointSession`
-is: decision 2 keeps the crate names. `bacnet-endpoint-core` keeps the
-seats, the ingress, the egress and the routing rule.
-
-The sans-IO cores track changes what `bacnet-endpoint-core` holds. Its step
-A1 moves the invoke-ID coordinator and the segmented-request receiver into
-a new portable crate: about 1,740 of the crate's 4,900 non-test lines. What
-stays is Tokio code that only `bacnet-endpoint` and the two seats use, and
-that track's note proposes folding it into the facade's crate. For this
-plan:
-
-- the facade adds no public API to `bacnet-endpoint-core`; `Node`,
-  `NodeBuilder` and `NodeCounters` are in `bacnet-endpoint`;
-- a fold cannot be a plain move. `bacnet-client` and `bacnet-server` depend
-  on `bacnet-endpoint-core` for the seat types, and `bacnet-endpoint`
-  depends on both, so the seat types must sit below the client and the
-  server, or each seat's half must move into its role's crate;
-- step A1 must not overlap PRs 5 and 6, which own the endpoint files.
-
-Whether to fold, and when, is §14 Q6.
+`Node`, `NodeBuilder` and `NodeCounters` go into `bacnet-endpoint`, and the
+facade adds no public API to `bacnet-endpoint-core`. The sans-IO cores
+track's step A1 moves the invoke-ID coordinator and the segmented-request
+receiver out of that crate (about 1,740 of its 4,900 non-test lines);
+whether the Tokio remainder is then folded into the facade's crate is
+decided in the 1.0 crate-naming pass (lead, 2026-12-06). A fold is not a
+plain move: `bacnet-client` and `bacnet-server` depend on
+`bacnet-endpoint-core` for the seat types, and `bacnet-endpoint` on both.
+Step A1 must not overlap PRs 5a, 5b and 6, which own the endpoint files.
 
 ## 12. PR sequence
 
-PR 1 of the plan on #2617 (the node count rows) is merged as #2976. PRs 2
-(stubtest and the `watch_*` units) and 3 (acceptance tests for #2050 and
-#2405) do not depend on this note.
+The numbers are the plan's on #2617, kept as names; the table is in landing
+order. PR 1 (the node count rows) is merged as #2976. PRs 2 (stubtest and
+the `watch_*` units) and 3 (acceptance tests for #2050 and #2405) do not
+depend on this note. Each PR is green alone.
 
-| PR | What | Deletes | After |
+| PR | What | Deletes | Depends on |
 |---|---|---|---|
-| 4 | `LinkSpec` with `BipLink`, `Bip6Link`, `ScHubLink`, `ScSocketLink`, `MstpLink`, `Prebuilt`; `RequestSettings` in the client's, the session's and the seat's configs ([request-settings.md](request-settings.md) §8) | the timer fields of `SessionConfig`, `ClientConfig`, `TsmConfig` and `NodeDevice`; the copied SC heartbeat check | this note |
-| 5 | `Node`, `NodeBuilder`, `LinkHandles`, `NodeCounters`, `into_database`; the crate's examples and README | the three endpoint builders, `SessionRole`, `SessionConfig`, `EndpointSession::new` and its `with_*` methods, the per-link accessors, `coordinator()` | 4 |
-| 6 | the mechanical rename across tests, the counts harness, examples, `docs/` and the website | the `EndpointSession` name; `session*.rs` file and module names | 5 |
-| 7 | a node on the router's one application port; the split's tests moved onto it | `into_application_ports`, `RouterApplicationPorts`, `application_transactions.rs`, the `Side` split | 5 |
+| 4 | `LinkSpec` and the link specs; `RequestSettings` in the client's, the session's and the seat's configs ([request-settings.md](request-settings.md) §8). Breaking: public config fields change | the timer fields of `SessionConfig`, `ClientConfig`, `TsmConfig` and `NodeDevice`; the copied SC heartbeat check | this note |
+| 5a | `Node` (the struct renamed in place), `NodeBuilder`, `LinkHandles` on the node, `NodeCounters`, `into_database`; builder and stance tests; the old surface as wrappers (below) | the bodies of the three endpoint builders; nothing public | 4 |
+| 5b | everything that calls the wrappers moves to `NodeBuilder`: the crate's tests, examples and README, `bacnet-integration-tests`, the 7 `rusty-bacnet` files, the counts harness | the three endpoint builders, `SessionRole`, `SessionConfig`, the `EndpointSession` alias, `EndpointSession::new` and the `with_*` methods, the per-link accessors, `session_role()`, `coordinator()` | 5a |
+| 6 | file and module names (`session*.rs`), "session" in rustdoc, `docs/` and the website; no API | the old file and module names | 5b |
 | 8, 9 | #2929: documented host modules | the eight `__endpoint_*` aliases (`crates/bacnet-server/src/server/mod.rs:363`, `:448-455`), `__endpoint_into_database` (`shutdown.rs:385`), the duplicated audit-notification literal, `ObjectDatabase`'s `*_internal` methods | 6 |
-| 10 | `BACnetClient::stop(&self)` (#2637 item 1; it is `&mut self` at `crates/bacnet-client/src/client/lifecycle.rs:773`) | the TUI's shared-stop polling, the Python client's `Arc::get_mut` | |
-| 11 | Python `BACnetNode` beside the endpoint classes, with `password_throttle` and the missing server keywords | nothing yet | 5, 10 |
-| 12 | Python tests, docs and website moved to `BACnetNode` | `BipEndpoint`, `ScEndpoint`, `MstpEndpoint`, `EndpointStatus` and their modules | 11 |
-| 13 | #2930: `BACnetClient` and `BACnetServer` per-link classmethods | the flat constructors' link keywords and `transport=` | 11 |
-| 14 | #2928: `ClientBuilder<L>`, then `ServerBuilder<L>` ([request-settings.md](request-settings.md) §9) | the per-link client and server builders, `SeatedServerBuilder`, the link fields of `ClientConfig` and `ServerConfig` | 4, 6 |
+| 10 | `BACnetClient::stop(&self)` (#2637 item 1; it is `&mut self` at `crates/bacnet-client/src/client/lifecycle.rs:773`) | the TUI's shared-stop polling, the Python client's `Arc::get_mut` | none |
+| 11 | Python `BACnetNode` (`.bip`, `.ipv6`, `.sc`, `.mstp`) beside the endpoint classes; `mutation_policy="read_only"`; `password_throttle` and the missing server keywords | nothing yet | 2, 5b, 10 |
+| 7 | a node on the router's one application port; `BACnetNode.router`; `application: bool`; the Python and website changes of §7 (Docs validation gate) | `into_application_ports`, `RouterApplicationPorts`, `application_transactions.rs`, the `Side` split; Python's two `application` strings and `BACnetServer(router=...)` | 5b, 11 |
+| 12 | Python tests, docs and website moved to `BACnetNode` | `BipEndpoint`, `ScEndpoint`, `MstpEndpoint`, `EndpointStatus` and their modules | 7 (both edit the stub and the router tests) |
+| 13 | #2930: `BACnetClient` and `BACnetServer` per-link classmethods; the enum model | the flat constructors' link keywords and `transport=` | 12 |
+| 14a | #2928: `ClientBuilder<L>`, `ServerBuilder<L>`, `on_node()`, `ServiceBudgets`, the server's timers in `RequestSettings` with the two default changes ([request-settings.md](request-settings.md) §9); the per-link builders as wrappers | the link fields of `ClientConfig` and `ServerConfig`; the server's two timer fields; the seven budget setters | 4, 6 |
+| 14b | callers and the counts harness moved to the new builders | `BipClientBuilder`, `Bip6ClientBuilder`, `ScClientBuilder`, `BipServerBuilder`, `ScServerBuilder`, `SeatedServerBuilder`; every `bip_builder()`, `bip6_builder()`, `sc_builder()` and `generic_builder()` | 14a |
 
-PR 5 keeps the file names and the word "session" inside the crate so its
-diff is the API change; PR 6 is then a rename a reviewer checks with a word
-diff, and nothing else touches the endpoint files during it. PRs 7 and 11
-run side by side after 5. Each PR that removes or renames public API
-carries a `changelog.d` fragment marked Breaking and a `-migration.md`
-fragment with its rows of §9.
+**What 5a keeps, and for how long.** The harness names `EndpointSession`,
+`BipEndpointBuilder` and `SessionRole`, so 5a keeps the whole old surface
+compiling: the three builders, `EndpointSession::new` and the `with_*`
+methods forward to `NodeBuilder`, and `pub type EndpointSession<T> =
+Node<T>` is the one alias. No other alias for the name exists at any point,
+and it goes in 5b with the wrappers; nothing of the old surface is in a
+release. The wrappers must keep `ServerOnly`, and `ClientOnly` with a
+device, working for one PR, which `NodeBuilder`'s public API refuses: they
+set them through a crate-private field that 5b deletes. The wrappers pass
+`read_only_server()` where a session had no builder, so no existing test
+changes behaviour in 5a.
+
+**Sizes.** 5a is the design: about the size of the three builders it
+replaces (roughly 1,500 lines) plus tests. 5b is wide and mechanical: 78
+files in `bacnet-endpoint`, about 470 `SessionRole` uses, and the 38 files
+with `ClientOnly` and a device, which change what they are (they gain a
+server with a deciding policy) and are listed in the PR one by one. #2972
+edits `session_seat.rs` and stays out of 5a, 5b and 6: it lands before 5a
+or after 6. PR 6 keeps its diff to names, so a reviewer checks it with a
+word diff, and nothing else touches the endpoint files during it.
+
+Each PR that removes or renames public API carries a `changelog.d` fragment
+marked Breaking and a `-migration.md` fragment with its rows of §9. 5a adds
+API and removes none; 5b carries the Rust rows.
 
 ## 13. Test strategy
 
-- **PR 5 changes what no test asserts.** Every endpoint test is rebuilt on
-  `NodeBuilder` in the same PR and passes with its assertions untouched,
-  except tests that set `ServerOnly`, or `ClientOnly` with a device: the PR
-  lists each with what it now asserts.
-- **Builder tests** (`node_builder_tests.rs`): one per row of §4.2 and per
-  refusal of §6; a refused build hands back the database as given; a
-  refusal before the link starts leaves `can_start()` true.
-- **One start test per link spec**, over the shared `TestTransport` where
-  the link allows and over real loopback sockets where the existing tests
-  already do (B/IP, B/IPv6, SC with the test PKI).
+- **5a changes no existing test:** the endpoint suite runs through the
+  wrappers. New (`node_builder_tests.rs`): a test per row of §4.2 and per
+  refusal of §6, the `map_transport` order refusal, a refused build handing
+  back the database, a refusal before the link starts leaving `can_start()`
+  true, and a start test per link spec (a B/IPv6 silent node takes a random
+  VMAC, one with a device its instance's).
+- **Both stances are pinned in 5a**, on raw reply PDUs: a node with a
+  device and no `server(..)` accepts a WriteProperty and a time
+  synchronization; with `server(read_only_server())` it refuses the write
+  and accepts a SubscribeCOV, and its clock is not set.
+- **5b moves tests without changing assertions**, except those that set
+  `ServerOnly` or `ClientOnly` with a device: the PR lists each with what
+  it now asserts.
 - **Lifecycle:** stop, `into_database`, and a second node serves the same
-  objects; `start()` on a stopped node is `Lifecycle::Closed`; a drop
-  without stop frees the B/IP port.
+  objects; `start()` on a stopped node is `AlreadyStarted`; a drop without
+  stop frees the B/IP port.
 - **Router (PR 7):** the split's tests on one port; a confirmed request to
   the router's Device from each attached network; a COV notification to the
   node's client; both roles with timeouts above 60 seconds.
-- **Python (PRs 11, 12):** the endpoint suite moved to `BACnetNode`; a test
-  per default of §8.3 that asserts the raw reply PDU; a TypeError test per
-  link for another link's keyword; a silent node has no `server` and
-  answers no Who-Is.
+- **Python (PRs 11, 12):** the endpoint suite moved to `BACnetNode`; a raw
+  reply PDU test per default of §8.3 and for `mutation_policy="read_only"`;
+  a TypeError test per link for another link's keyword; a silent node has
+  no `server` and answers no Who-Is; `node.client.stop()` raises.
 - **Mutation checks**, reported in each PR: the neither-call refusal
-  removed, the reserves swapped, and the server seat attached after the
-  link's start each make their test fail.
+  removed, the reserves swapped, the default server made read-only, and the
+  server seat attached after the link's start each make their test fail.
 - Paused time and the shared test transport throughout; no new
   `impl TransportPort`.
 
 ## 14. Open questions
 
-Each is the maintainer's to decide. The recommended option is first.
+The six questions of the draft are decided (§2). One remains, and it
+blocks nothing in this plan.
 
-**Q1. What server does a Rust node with a device run when `server(..)` is
-not called?** Decision 4 settles Python ("one set of defaults everywhere")
-and does not name Rust, where the decision of 2026-11-16 made the server
-read-only without a builder.
+**Should a Python node's restart keep the values peers wrote?** Today a
+restart rebuilds from the objects the program gave, and this plan keeps
+that (lead, 2026-12-06).
 
-1. *(Recommended)* The standalone default: what
-   `BACnetServer::generic_builder()` builds, as Python's node now does.
-   `read_only_server()` stays as a named stance to pass to `server(..)`.
-   The 2026-11-16 default existed so that a 0.15.0 endpoint upgraded
-   without code changes would not become writable. With the rename no
-   endpoint program compiles unchanged, so the user is already in the code,
-   and the migration note's first row tells them. One consequence: a
-   source-audited node must then call `server(..)` with a policy that
-   decides mutations, where today the read-only default passes that check.
-2. Keep read-only as the Rust default. The Python binding then passes the
-   permissive builder explicitly, and Rust and Python nodes differ by
-   default.
-
-**Q2. The name of the silent form.**
-
-1. *(Recommended)* `silent_client()` in Rust and `silent=True` in Python:
-   it says what a peer sees.
-2. `client_only()` and `client_only=True`: closer to the old
-   `SessionRole::ClientOnly`, but that role could carry a Device.
-3. No flag, only a missing device: less to type, but a forgotten instance
-   then makes a silent node, which decision 1 rules out.
-
-**Q3. One keyword for the read-only stance in Python.**
-`mutation_policy="deny_all"` is not the old endpoint default: it also denies
-COV subscriptions, which the read-only server allows.
-
-1. *(Recommended)* Add `mutation_policy="read_only"` to `BACnetNode` and
-   `BACnetServer`, backed by `read_only_server()`'s policy, so the migration
-   is one keyword plus a disabled `time_sync_policy`.
-2. No new literal: the migration note gives a `MutationHandler` callable
-   that allows the three subscription services.
-
-**Q4. `node.client.stop()` in Python.** Today `client.stop()` on an endpoint
-ends the client role alone, and `await endpoint.client()` then gives a fresh
-one.
-
-1. *(Recommended)* It raises RuntimeError, as `node.server.stop()` does: the
-   node owns both lifecycles, and `node.client` is one object for the
-   node's life.
-2. It stops the client role, and `node.client` is a fresh object afterwards.
-   An attribute that changes identity is surprising, and stopping one role
-   has no user that this note found.
-
-**Q5. The Python router's `application=` keyword** once the split is gone.
-
-1. *(Recommended)* `application: bool = False`. `True` keeps the router's
-   application entity for one stack: a `BACnetNode.router(router, ...)`, or
-   a `BACnetClient` built with `router=`. `"client"` and
-   `"client_and_server"` are removed, and `BACnetServer(router=...)` with
-   them, with a migration row.
-2. Keep the two strings as spellings of `True`: an option whose two values
-   mean the same thing.
-
-**Q6. Where `Node` lives once the cores track has taken the coordinator and
-the segmented receiver out of `bacnet-endpoint-core`.**
-
-1. *(Recommended)* Decide it in the 1.0 crate-naming pass that decision 2
-   already defers to. Until then `Node` is in `bacnet-endpoint` and nothing
-   public is added to `bacnet-endpoint-core`. A fold needs the seat types
-   below the client and the server (§11), a dependency change best made
-   once, with the rename.
-2. Fold the remainder into `bacnet-endpoint` as part of step 5. That adds a
-   crate move to PRs that already rename a type, before the cores track has
-   removed what it will remove.
-3. Keep `bacnet-endpoint-core` for good as the hosted seat crate.
+1. *(Recommended)* A follow-up issue after PR 12: carrying the database
+   over needs `into_database` to succeed on every stop path, which is not
+   verified (below).
+2. Carry it over in PR 11.
 
 ### Not verified
 
 - **Nothing was built.** The signatures were checked by reading the callers
-  named in this note; no prototype was compiled.
+  named in this note; no prototype was compiled. That includes the 5a
+  wrappers (in particular that a sync `build_session` can forward to the
+  builder through a link's `open_now`,
+  [request-settings.md](request-settings.md) §3.1).
+- **`NodeBuilder::server` across 14a.** After 5b the harness passes
+  `BACnetServer::generic_builder()` to `server(..)`; 14a must accept that
+  call unchanged beside `on_node()`. The candidate is a parameter of
+  `impl Into<ServerBuilder<OnNode>>` for that one PR; it was not tried.
 - **`L::Peer` for source Audit bindings.** The session keeps B/IP bindings
   (socket addresses) apart from other links' (MACs). Whether one builder
   method over an associated peer type can feed both without changing
@@ -718,12 +719,12 @@ the segmented receiver out of `bacnet-endpoint-core`.**
 - **What a serving node answers to a ConfirmedCOVNotification while no
   client is attached.** Every serving node lists the client's services
   (§4.2); the classifier's path with an empty client seat was not traced,
-  and PR 5's tests should pin it.
-- **`into_database` after a clean stop.** `stop()`'s rustdoc says a stopped
-  server has let go of its handle, except for settling handed to a task; in
-  that case the call would return the node.
-- **The counts** in §10 are predictions; none was measured. How the
-  harness builds the node binary against a tree with `EndpointSession` and
-  one with `Node` is stated as a need, not designed.
-- **The Python figures** (about 210 constructor calls, 67 and 11 `add_*`
-  methods) come from grep and include docstrings.
+  and 5a's tests should pin it.
+- **`into_database` after a clean stop:** `stop()`'s rustdoc says settling
+  may be handed to a task that still holds the server's handle; the call
+  would then return the node. What `client()` returns on a stopped node was
+  not read either; the note keeps whatever it is.
+- **The counts** in §10 are predictions; none was measured.
+- **The sizes** in §12 and the Python figures (about 210 constructor calls,
+  67 and 11 `add_*` methods) come from grep and include docstrings; the
+  1,500 lines for 5a is an estimate from the three builders' files.
