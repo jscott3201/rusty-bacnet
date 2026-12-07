@@ -93,7 +93,7 @@ async fn publish_connected_ws<W: WebSocketPort>(
     probe_conn: &Arc<Mutex<ScConnection>>,
     state_tx: &watch::Sender<ScConnectionState>,
     hub_limits: &HubLimits,
-) -> Option<Vmac> {
+) -> (Option<Vmac>, Vmac) {
     let restored = probe_conn.lock().await.clone();
     let mut current = active_ws.lock().await;
     let mut c = conn.lock().await;
@@ -103,7 +103,7 @@ async fn publish_connected_ws<W: WebSocketPort>(
     hub_limits.publish(&c);
     hub_limits.returned();
     state_tx.send_replace(c.state);
-    c.hub_vmac
+    (c.hub_vmac, c.local_vmac)
 }
 
 enum Step<W> {
@@ -422,7 +422,7 @@ impl<W: WebSocketPort> Recovery<'_, W> {
     }
 
     async fn publish(&self, ws: &Arc<W>, probe: &Arc<Mutex<ScConnection>>, hub: ScActiveHub) {
-        let hub_vmac = publish_connected_ws(
+        let (hub_vmac, local_vmac) = publish_connected_ws(
             self.conn,
             self.active_ws,
             ws,
@@ -431,7 +431,8 @@ impl<W: WebSocketPort> Recovery<'_, W> {
             self.hub_limits,
         )
         .await;
-        self.observer.connected(hub, hub_vmac, ws.link_tls());
+        self.observer
+            .connected(hub, hub_vmac, local_vmac, ws.link_tls());
     }
 }
 

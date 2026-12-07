@@ -7201,6 +7201,24 @@ object's address and UDP port against the transport's, then publishes the bound
 port and the VMAC the server uses (its device instance). The Python B/IPv6 server
 runs in normal mode only, so BACnet_IPv6_Mode reads 0.
 
+`add_sc_network_port` adds a `transport="sc"` server's BACnet/SC port (#2852):
+
+```python
+server.add_sc_network_port(instance=2, name="SC Port", network_number=7)
+```
+
+It takes keyword-only `network_number`, `apdu_length` and the three certificate
+File instances its rows name, `operational_certificate_file`,
+`issuer_certificate_files` (a pair) and `certificate_signing_request_file`, each
+defaulting to the last four addressable File instances, all distinct. Its VMAC
+is `sc_vmac`; at start the port is lent the link's view, so MAC_Address reads the
+VMAC the link connected with, which a hub's duplicate refusal can change.
+Network_Type reads 64, a proprietary value, below protocol revision 24, which a
+BACnet/SC device can't claim yet. Another transport, a missing `sc_vmac`, or a
+repeated or unaddressable File instance raises `ValueError`. `ScEndpoint` takes the same
+three File keywords for its port. An SC server's Device reports `sc_device_uuid`
+as Device_UUID.
+
 ### Registered B/IP Network Port
 
 A registered port follows its owner's B/IP mode (#939): `BACnet_IP_Mode` reads

@@ -114,6 +114,24 @@ pub(super) fn publish<T: TransportPort + 'static>(
     Ok(())
 }
 
+/// Publish the database's BACnet/SC ports once their link runs (#2852):
+/// each is lent the link's view, which a link that is not BACnet/SC
+/// doesn't have, and at claim 24 its certificate Files are added. The link
+/// keeps no certificate in a form the Files take yet, so they start empty.
+/// An endpoint publishes its own link's ports the same way, before it seats
+/// a server.
+pub(super) fn publish_sc<T: TransportPort>(
+    db: &mut ObjectDatabase,
+    transport: &T,
+    identity: &bacnet_objects::DeviceIdentity,
+) -> Result<(), Error> {
+    db.publish_sc_ports_internal(
+        transport.sc_port_status(),
+        &Default::default(),
+        identity.device_uuid(),
+    )
+}
+
 /// Failed/cancelled startup still owns cleanup. Capturing the runtime at creation
 /// lets Drop transfer the network even when its caller drops the future elsewhere.
 pub(super) struct StartingNetwork<T: TransportPort + 'static> {
@@ -217,6 +235,7 @@ pub(super) async fn start<T: TransportPort + 'static>(
             config.registered_network_port,
             config.on_reinitialize.is_some(),
         )?;
+        publish_sc(db, starting.network().transport(), &config.device)?;
         let routes = audit_routes.finish(db, config, starting.network()).await?;
         let controls = starting
             .network()

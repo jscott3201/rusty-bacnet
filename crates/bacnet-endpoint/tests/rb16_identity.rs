@@ -478,6 +478,8 @@ fn configured_port_both_database_builders_keep_capacity_separate_from_device() {
         .unwrap()
         .with_max_apdu(50)
         .unwrap()
+        // A device with a BACnet/SC port has a Device_UUID (#2852).
+        .with_device_uuid([7; 16])
         .with_bip_port(255, 65534, Ipv4Addr::new(192, 0, 2, 10), 0)
         .unwrap()
         .with_sc_port(0, 0, [2; 6])

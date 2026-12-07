@@ -144,6 +144,13 @@ impl TransportPort for AnyTransport {
             _ => None,
         }
     }
+    fn sc_port_status(&self) -> Option<std::sync::Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        match self {
+            #[cfg(feature = "sc-tls")]
+            Self::Sc(transport) => transport.sc_port_status(),
+            _ => None,
+        }
+    }
     fn bip_broadcast_endpoint(&self) -> Option<std::net::SocketAddrV4> {
         match self {
             Self::Bip(transport) => transport.bip_broadcast_endpoint(),

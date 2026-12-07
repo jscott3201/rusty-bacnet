@@ -7,10 +7,24 @@ use bacnet_types::MacAddr;
 const VMAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
 const SECURE_CONNECT: u32 = NetworkType::SECURE_CONNECT.to_raw();
 
+/// A device claiming `claimed`, with the Device_UUID a device with a
+/// BACnet/SC port needs (Table 12-13, footnote 21).
 fn identity(claimed: ProtocolRevision) -> DeviceIdentity {
     DeviceIdentity::new(2852, 42)
         .unwrap()
         .with_protocol_revision(claimed)
+        .with_device_uuid([7; 16])
+}
+
+/// `identity`'s database at 23, claiming `claimed` past the SC port's
+/// refusal of 24 when `claimed` is 24 (design note §4.3).
+fn built(identity: &DeviceIdentity, claimed: ProtocolRevision) -> ObjectDatabase {
+    let below = identity
+        .clone()
+        .with_protocol_revision(claimed.min(ProtocolRevision::R23));
+    let mut db = below.build_database().unwrap();
+    db.claim_past_sc_refusal_for_tests(claimed);
+    db
 }
 
 fn network_type(db: &ObjectDatabase, instance: u32) -> PropertyValue {
@@ -26,14 +40,15 @@ fn retyped(entry: &NetworkPortEntry, network_type: NetworkType, mac: &[u8]) -> N
     NetworkPortEntry {
         network_type: network_type.to_raw(),
         mac: MacAddr::from_slice(mac),
+        // Only an SC entry carries a profile; `None` on one is the default.
+        sc: None,
         ..entry.clone()
     }
 }
 
 /// Annex AB.1.8 as Addendum cc amends it: our proprietary type below 24
-/// and SECURE_CONNECT from 24. Claim 24 on an SC link is still refused at
-/// start (#2852), so the port is read from the identity's own databases,
-/// which take every claim.
+/// and SECURE_CONNECT from 24. The port refuses claim 24 for now (#2852),
+/// so at 24 it is read past that refusal.
 #[test]
 fn an_sc_port_reads_64_below_24_and_secure_connect_from_24() {
     assert_eq!(SC_PROPRIETARY_NETWORK_TYPE.to_raw(), 64);
@@ -43,13 +58,16 @@ fn an_sc_port_reads_64_below_24_and_secure_connect_from_24() {
         (ProtocolRevision::R24, SECURE_CONNECT),
     ] {
         let identity = identity(claimed).with_sc_port(2, 20, VMAC).unwrap();
-        let built = identity.build_database().unwrap();
         assert_eq!(
-            network_type(&built, 2),
+            network_type(&built(&identity, claimed), 2),
             PropertyValue::Enumerated(expected),
             "{claimed}"
         );
-        let assembled = build_database_with_extra(&identity, Vec::new()).unwrap();
+        let below = identity
+            .clone()
+            .with_protocol_revision(claimed.min(ProtocolRevision::R23));
+        let mut assembled = build_database_with_extra(&below, Vec::new()).unwrap();
+        assembled.claim_past_sc_refusal_for_tests(claimed);
         assert_eq!(
             network_type(&assembled, 2),
             PropertyValue::Enumerated(expected),
@@ -70,30 +88,25 @@ fn a_secure_connect_entry_builds_the_same_port() {
     for &claimed in ProtocolRevision::LADDER {
         let by_hand = identity(claimed)
             .with_network_port(declared.clone())
-            .unwrap()
-            .build_database()
             .unwrap();
-        let by_sc = identity(claimed)
-            .with_sc_port(2, 20, VMAC)
-            .unwrap()
-            .build_database()
-            .unwrap();
+        let by_sc = identity(claimed).with_sc_port(2, 20, VMAC).unwrap();
         assert_eq!(
-            network_type(&by_hand, 2),
-            network_type(&by_sc, 2),
+            network_type(&built(&by_hand, claimed), 2),
+            network_type(&built(&by_sc, claimed), 2),
             "{claimed}"
         );
     }
 }
 
-/// The claim a database tells the port moves its type both ways.
+/// The claim a database tells the port moves its type both ways (24
+/// past the port's refusal of it for now).
 #[test]
 fn the_type_follows_the_database_s_claim_up_and_down() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     let port = NetworkPortObject::new_sc(2, "port-2", 20, VMAC, 1476).unwrap();
     db.add(Box::new(port)).unwrap();
     assert_eq!(network_type(&db, 2), PropertyValue::Enumerated(64));
-    db.set_protocol_revision(ProtocolRevision::R24).unwrap();
+    db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
     assert_eq!(
         network_type(&db, 2),
         PropertyValue::Enumerated(SECURE_CONNECT)

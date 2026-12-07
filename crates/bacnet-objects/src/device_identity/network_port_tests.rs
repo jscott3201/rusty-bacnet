@@ -138,6 +138,9 @@ fn a_network_number_past_sixteen_bits_is_refused_for_every_type() {
 fn other_link_types_build_only_where_the_port_object_takes_them() {
     let mut ethernet = NetworkPortEntry::sc(4, 40, [2; 6]);
     ethernet.network_type = NetworkType::ETHERNET.to_raw();
+    // Only an SC port carries an SC profile; building one with it is refused.
+    assert!(ethernet.build_object().is_err());
+    ethernet.sc = None;
     let port = ethernet.build_object().unwrap();
     assert_eq!(
         read(&port, P::NETWORK_TYPE),
@@ -148,6 +151,7 @@ fn other_link_types_build_only_where_the_port_object_takes_them() {
     let mut mstp = NetworkPortEntry::sc(5, 50, [3; 6]);
     mstp.network_type = NetworkType::MSTP.to_raw();
     mstp.mac = MacAddr::from_slice(&[3]);
+    mstp.sc = None;
     match mstp.build_object() {
         Err(Error::Remote(bacnet_types::error::RemoteError::Error {
             class: bacnet_types::enums::ErrorClass::PROPERTY,

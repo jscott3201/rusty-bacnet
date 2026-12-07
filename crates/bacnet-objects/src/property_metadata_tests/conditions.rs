@@ -45,7 +45,10 @@ fn requires(condition: PropertyPresenceCondition) -> bool {
         | C::UtcTimeSynchronization
         | C::BackupAndRestore
         | C::CovSubscriptionService
-        | C::AuditSendDelay => true,
+        | C::AuditSendDelay
+        | C::BacnetScDevice
+        | C::ScDirectInitiate
+        | C::ScDirectAccept => true,
     }
 }
 
@@ -85,6 +88,9 @@ fn an_optional_row_is_required_exactly_under_a_requiring_condition() {
         C::CovSubscriptionService,
         C::AuditSendDelay,
         C::LiftGroup,
+        C::BacnetScDevice,
+        C::ScDirectInitiate,
+        C::ScDirectAccept,
     ];
     let property = PropertyIdentifier::DESCRIPTION;
     for condition in all {

@@ -45,6 +45,7 @@ fn start() -> (Link, LoopbackWebSocket) {
         None,
         (1476, 1476),
         (INTERVAL.as_millis() as u64, TIMEOUT.as_millis() as u64),
+        crate::sc::CLOSE_GRACE,
     );
     (
         Link {

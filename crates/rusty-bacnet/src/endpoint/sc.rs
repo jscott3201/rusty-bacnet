@@ -171,6 +171,14 @@ impl PyScEndpoint {
     ///     network_number / network_port_instance: SC port entry (instance 2
     ///         by convention). Its Network_Type reads 64, a proprietary
     ///         value, below protocol revision 24, and SECURE_CONNECT from 24.
+    ///         Its MAC_Address is the VMAC the link connected with, which a
+    ///         hub's duplicate refusal can change (#2852).
+    ///     operational_certificate_file / issuer_certificate_files /
+    ///         certificate_signing_request_file: Keyword-only (default
+    ///         None), the File instances the port's certificate rows name
+    ///         (#2852): one, a pair and one, all four distinct; each left out
+    ///         keeps its default, 4194299, (4194300, 4194301) and 4194302.
+    ///         The Files themselves come with protocol revision 24.
     ///     max_apdu / segmentation / apdu_segment_timeout_ms / device name:
     ///         Identity knobs (same defaults as BIP). The raw receive ceiling
     ///         resolves against the SC link before Device construction or
@@ -227,6 +235,9 @@ impl PyScEndpoint {
         sc_heartbeat_timeout_ms=60000,
         network_number=0,
         network_port_instance=2,
+        operational_certificate_file=None,
+        issuer_certificate_files=None,
+        certificate_signing_request_file=None,
         max_apdu=1476,
         segmentation=None,
         apdu_segment_timeout_ms=5000,
@@ -267,6 +278,9 @@ impl PyScEndpoint {
         sc_heartbeat_timeout_ms: u64,
         network_number: u32,
         network_port_instance: u32,
+        operational_certificate_file: Option<u32>,
+        issuer_certificate_files: Option<(u32, u32)>,
+        certificate_signing_request_file: Option<u32>,
         max_apdu: u16,
         segmentation: Option<PySegmentation>,
         apdu_segment_timeout_ms: u64,
@@ -381,7 +395,18 @@ impl PyScEndpoint {
             >::LOCAL_RECEIVE_APDU_CAPACITY,
         )
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        let identity = with_sc_port(identity, network_port_instance, network_number, vmac)?;
+        let profile = crate::sc_identity::port_profile(
+            operational_certificate_file,
+            issuer_certificate_files,
+            certificate_signing_request_file,
+        )?;
+        let identity = with_sc_port(
+            identity,
+            network_port_instance,
+            network_number,
+            vmac,
+            profile,
+        )?;
         let source_audit = super::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,
             audit_recipient,
