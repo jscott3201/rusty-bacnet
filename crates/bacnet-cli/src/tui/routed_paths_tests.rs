@@ -95,7 +95,7 @@ async fn hint_of(
 /// other than a timeout, or a device on this network, never has one.
 #[tokio::test(start_paused = true)]
 async fn a_timeout_after_a_small_request_refused_hints_at_the_path_limit() {
-    let mut client = site().await;
+    let client = site().await;
     let station = DeviceAddress::new(DNET, &[STATION]).unwrap();
     let error = client
         .confirmed_request(
@@ -163,7 +163,7 @@ async fn hint_then_failure(read: crate::tui::point::BrowseRead) {
     use crate::tui::message::{Command, WorkerEvent};
     use crate::tui::point::BrowseResult;
 
-    let mut client = site().await;
+    let client = site().await;
     let rate = bacnet_ops::limits::RequestLimits::new(0);
     let (sink, mut events) = crate::tui::worker::EventSink::channel(16);
     let (commands, commands_rx) = mpsc::channel(4);
@@ -208,7 +208,7 @@ async fn hint_then_failure(read: crate::tui::point::BrowseRead) {
 /// too small for any request, and a router given as a device.
 #[tokio::test(start_paused = true)]
 async fn the_command_reports_what_it_refused() {
-    let mut client = site().await;
+    let client = site().await;
     let tiny = PathLimit::parse(&["10.0.0.9:47808/2=10"]).unwrap();
     let said = tiny.apply(&client).await;
     assert!(
@@ -288,7 +288,7 @@ fn the_command_takes_a_limit_or_clear() {
 /// the client no longer knows is refused; neither changes anything.
 #[tokio::test(start_paused = true)]
 async fn a_device_names_the_path_it_is_reached_by() {
-    let mut client = site().await;
+    let client = site().await;
     let device = |instance, at| PathLimit {
         path: PathTo::Device { instance, at },
         max_npdu: Some(128),

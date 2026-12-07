@@ -13,7 +13,7 @@ use bacnet_benchmarks::helpers::{current_rss_bytes, make_bip_client, make_bip_se
 fn bench_read_property_latency(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
 
-    let (mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut server, client, server_mac) = rt.block_on(async {
         let server = make_bip_server().await.unwrap();
         let client = make_bip_client().await.unwrap();
         let mac = server.local_mac().to_vec();
@@ -49,7 +49,7 @@ fn bench_read_property_latency(c: &mut Criterion) {
 fn bench_write_property_latency(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
 
-    let (mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut server, client, server_mac) = rt.block_on(async {
         let server = make_bip_server().await.unwrap();
         let client = make_bip_client().await.unwrap();
         let mac = server.local_mac().to_vec();
@@ -89,7 +89,7 @@ fn bench_write_property_latency(c: &mut Criterion) {
 fn bench_rpm_latency(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
 
-    let (mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut server, client, server_mac) = rt.block_on(async {
         let server = make_bip_server().await.unwrap();
         let client = make_bip_client().await.unwrap();
         let mac = server.local_mac().to_vec();

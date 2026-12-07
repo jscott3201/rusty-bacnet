@@ -30,7 +30,7 @@ fn routed_row(router: &[u8], mac: &[u8]) -> DiscoveredDevice {
 /// and six octets of a broadcast form stay refused either way.
 #[tokio::test(start_paused = true)]
 async fn the_one_station_mark_lifts_exactly_its_forms_in_every_form() {
-    let (mut client, sent, _inbound) = client_on(
+    let (client, sent, _inbound) = client_on(
         DataLink::Mstp,
         &[1],
         no_groups(),
@@ -95,7 +95,7 @@ async fn the_one_station_mark_lifts_exactly_its_forms_in_every_form() {
 /// the mark lifts, and a marked address still refused says so.
 #[tokio::test(start_paused = true)]
 async fn a_refusal_names_the_mark_only_where_it_lifts_the_form() {
-    let (mut client, _sent, _inbound) = client_on(
+    let (client, _sent, _inbound) = client_on(
         DataLink::Mstp,
         &[1],
         no_groups(),

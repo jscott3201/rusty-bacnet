@@ -127,12 +127,6 @@ impl<T: TransportPort + 'static> StartingNetwork<T> {
             runtime: tokio::runtime::Handle::current(),
         }
     }
-    pub(super) fn from_network(network: NetworkLayer<T>) -> Self {
-        Self {
-            network: Some(network),
-            runtime: tokio::runtime::Handle::current(),
-        }
-    }
     pub(super) fn network(&mut self) -> &mut NetworkLayer<T> {
         self.network.as_mut().expect("startup network owned")
     }
@@ -141,17 +135,27 @@ impl<T: TransportPort + 'static> StartingNetwork<T> {
     }
     pub(super) async fn cleanup(mut self) -> Result<(), Error> {
         let network = self.network.take().expect("startup network owned");
-        self.runtime
-            .spawn(async move { network.stop().await })
-            .await
-            .map_err(|error| {
-                // The cleanup task panicked or was aborted (#1833).
-                Error::State(
-                    bacnet_types::error::Lifecycle::Closed,
-                    bacnet_types::error::Refusal::text(format!("startup cleanup failed: {error}")),
-                )
-            })?
+        stop_on_task(&self.runtime, Arc::new(network)).await
     }
+}
+
+/// Stop `network` through its shared reference (#2637) on a task of
+/// `runtime`, whoever else still holds it, so a wait that is dropped
+/// doesn't cut the stop short.
+pub(super) async fn stop_on_task<T: TransportPort + 'static>(
+    runtime: &tokio::runtime::Handle,
+    network: Arc<NetworkLayer<T>>,
+) -> Result<(), Error> {
+    runtime
+        .spawn(async move { network.stop().await })
+        .await
+        .map_err(|error| {
+            // The cleanup task panicked or was aborted (#1833).
+            Error::State(
+                bacnet_types::error::Lifecycle::Closed,
+                bacnet_types::error::Refusal::text(format!("startup cleanup failed: {error}")),
+            )
+        })?
 }
 impl<T: TransportPort + 'static> Drop for StartingNetwork<T> {
     fn drop(&mut self) {

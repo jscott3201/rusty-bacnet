@@ -6,7 +6,7 @@ use support::*;
 /// answers a question sent to it with that number.
 #[tokio::test(start_paused = true)]
 async fn client_number_learns_and_answers_through_network_intake() {
-    let (mut client, inbound, mut outbound, _) = harness(false).await;
+    let (client, inbound, mut outbound, _) = harness(false).await;
     teach(&client, &inbound, &mut outbound, 77, 1).await;
     inject(&inbound, QUERY, false).await;
     let sent = bounded(outbound.recv()).await.unwrap();
@@ -30,7 +30,7 @@ mod windows;
 /// malformed, routed or unicast teaches or is answered.
 #[tokio::test(start_paused = true)]
 async fn client_number_fifo_unknown_precedence_and_invalid_recovery() {
-    let (mut client, inbound, mut outbound, _) = harness(false).await;
+    let (client, inbound, mut outbound, _) = harness(false).await;
     for group in [false, true] {
         inject(&inbound, QUERY, group).await;
     }

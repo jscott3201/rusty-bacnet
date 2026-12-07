@@ -409,7 +409,7 @@ mod tests {
     async fn a_name_that_does_not_resolve_starts_and_fails_the_wait() {
         let bbmd = parse_foreign_bbmd_arg("bbmd.invalid").unwrap();
         let mode = BipMode::Foreign(config(Some(bbmd.clone()), 60, None).unwrap());
-        let mut client = BACnetClient::bip_builder()
+        let client = BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .mode(mode)
@@ -445,7 +445,7 @@ mod tests {
         let port = silent.local_addr().unwrap().port();
         let bbmd = parse_foreign_bbmd_arg(&format!("bbmd.example:{port}")).unwrap();
         let mode = BipMode::Foreign(config(Some(bbmd.clone()), 60, None).unwrap());
-        let mut client = BACnetClient::bip_builder()
+        let client = BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .mode(mode)
@@ -521,7 +521,7 @@ mod tests {
     /// the registration (#2388).
     #[tokio::test]
     async fn a_bip6_one_shot_waits_for_its_bbmds_name() {
-        let mut client = bip6_client("bbmd.invalid", Arc::new(NoNames)).await;
+        let client = bip6_client("bbmd.invalid", Arc::new(NoNames)).await;
         let bbmd = client.transport().foreign_device_config().unwrap().bbmd;
         let error = await_bip6_registration(&client, &bbmd).await.unwrap_err();
         assert!(
@@ -533,7 +533,7 @@ mod tests {
 
         let port = answering_bbmd(0x0000).await;
         let named = format!("bbmd.example:{port}");
-        let mut client = bip6_client(&named, Arc::new(Loopback6)).await;
+        let client = bip6_client(&named, Arc::new(Loopback6)).await;
         let bbmd: bacnet_transport::bip6::Bip6ForeignBbmd = named.parse().unwrap();
         let found = await_bip6_registration(&client, &bbmd).await.unwrap();
         assert_eq!(
@@ -548,7 +548,7 @@ mod tests {
     async fn a_bip6_bbmds_refusal_fails_the_one_shot() {
         let port = answering_bbmd(0x0090).await;
         let at = format!("[::1]:{port}");
-        let mut client = bip6_client(&at, Arc::new(NoNames)).await;
+        let client = bip6_client(&at, Arc::new(NoNames)).await;
         let bbmd = client.transport().foreign_device_config().unwrap().bbmd;
         let error = await_bip6_registration(&client, &bbmd).await.unwrap_err();
         assert_eq!(
@@ -566,7 +566,7 @@ mod tests {
     async fn a_silent_bip6_bbmd_fails_the_one_shot() {
         let silent = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
         let at = format!("[::1]:{}", silent.local_addr().unwrap().port());
-        let mut client = bip6_client(&at, Arc::new(NoNames)).await;
+        let client = bip6_client(&at, Arc::new(NoNames)).await;
         let bbmd = client.transport().foreign_device_config().unwrap().bbmd;
         let error = await_bip6_registration(&client, &bbmd).await.unwrap_err();
         assert_eq!(

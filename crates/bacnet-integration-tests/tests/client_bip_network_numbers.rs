@@ -74,7 +74,7 @@ async fn own_number(peer: &UdpSocket, local: SocketAddrV4, function: u8, value: 
 }
 /// Stops `client`, and rebinds its port to show the stop released the UDP
 /// socket before the client's Drop.
-async fn stop(mut client: Client, local: SocketAddrV4) -> std::io::Result<()> {
+async fn stop(client: Client, local: SocketAddrV4) -> std::io::Result<()> {
     bounded(client.stop()).await.unwrap();
     std::net::UdpSocket::bind(local).map(drop)
 }

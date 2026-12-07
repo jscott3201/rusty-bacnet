@@ -117,7 +117,7 @@ fn run(args: &TransportArgs) -> Result<Option<ScTlsReport>, Error> {
     // On the heap, as `cli_main`'s state is: the main thread's stack is
     // 1 MiB on Windows (#950).
     runtime.block_on(Box::pin(async {
-        let mut client = build_sc_client(args).await?;
+        let client = build_sc_client(args).await?;
         let tls = client
             .transport()
             .tls_session()

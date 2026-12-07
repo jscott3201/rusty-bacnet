@@ -207,7 +207,7 @@ async fn managed_cov_subscription_uses_notification_observed_during_initial_subs
     .await;
 
     managed.stop().await;
-    let mut client = match Arc::try_unwrap(client) {
+    let client = match Arc::try_unwrap(client) {
         Ok(client) => client,
         Err(_) => panic!("managed subscription kept a client reference after stop"),
     };
@@ -299,7 +299,7 @@ async fn managed_cov_subscription_renews_before_requested_lifetime() {
     );
 
     managed.stop().await;
-    let mut client = match Arc::try_unwrap(client) {
+    let client = match Arc::try_unwrap(client) {
         Ok(client) => client,
         Err(_) => panic!("managed subscription kept a client reference after stop"),
     };
@@ -412,7 +412,7 @@ async fn managed_cov_subscription_uses_observed_time_remaining() {
     );
 
     managed.stop().await;
-    let mut client = match Arc::try_unwrap(client) {
+    let client = match Arc::try_unwrap(client) {
         Ok(client) => client,
         Err(_) => panic!("managed subscription kept a client reference after stop"),
     };
@@ -477,7 +477,7 @@ async fn managed_cov_subscription_stop_cancels_in_flight_renewal() {
         .expect("managed stop should cancel in-flight renewal promptly");
     assert_eq!(client.tsm.lock().pending_count(), 0);
 
-    let mut client = match Arc::try_unwrap(client) {
+    let client = match Arc::try_unwrap(client) {
         Ok(client) => client,
         Err(_) => panic!("managed subscription kept a client reference after stop"),
     };
@@ -551,7 +551,7 @@ async fn managed_cov_subscription_records_failure_without_event_receiver() {
     assert_eq!(client.tsm.lock().pending_count(), 0);
 
     managed.stop().await;
-    let mut client = match Arc::try_unwrap(client) {
+    let client = match Arc::try_unwrap(client) {
         Ok(client) => client,
         Err(_) => panic!("managed subscription kept a client reference after stop"),
     };
@@ -637,7 +637,7 @@ async fn managed_cov_subscription_validates_finite_lifetime_options() {
         );
     }
 
-    let mut client = match Arc::try_unwrap(client) {
+    let client = match Arc::try_unwrap(client) {
         Ok(client) => client,
         Err(_) => panic!("validation kept a client reference"),
     };
@@ -714,7 +714,7 @@ async fn managed_cov_property_subscription_renews_with_subscribe_cov_property() 
     }
     let managed = start.await.unwrap().unwrap();
     managed.stop().await;
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("managed subscription kept a client reference after stop");
     };
     client.stop().await.unwrap();

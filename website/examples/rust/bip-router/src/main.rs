@@ -100,7 +100,7 @@ async fn serve_and_read(near: &[u8], far: &[u8]) -> Result<(), Error> {
         .build()
         .await?;
     let outcome = async {
-        let mut client = BACnetClient::bip_builder()
+        let client = BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .broadcast_address(Ipv4Addr::LOCALHOST)

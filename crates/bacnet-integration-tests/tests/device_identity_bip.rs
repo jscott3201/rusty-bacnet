@@ -206,7 +206,7 @@ async fn bip_identity_matches_discovery_reads_and_preserves_supplied_device_stat
         )
         .await
         .unwrap();
-        let mut client = BACnetClient::bip_builder()
+        let client = BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .broadcast_address(Ipv4Addr::LOCALHOST)

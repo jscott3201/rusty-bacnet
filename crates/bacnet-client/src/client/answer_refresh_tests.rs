@@ -150,7 +150,7 @@ async fn write(client: &BACnetClient<LoopbackTransport>, len: usize) -> Result<B
 
 #[tokio::test]
 async fn an_acknowledged_segmented_request_restarts_the_age() {
-    let (mut client, task, seen) = harness(Answer::SimpleAck, 128).await;
+    let (client, task, seen) = harness(Answer::SimpleAck, 128).await;
     let result = write(&client, 400).await;
     assert!(result.is_ok(), "{result:?}");
     assert!(last_seen(&client, 0, DEVICE_MAC) > seen, "no refresh");
@@ -170,7 +170,7 @@ async fn an_acknowledged_segmented_request_restarts_the_age() {
 #[tokio::test]
 async fn an_error_answer_restarts_the_age() {
     for max_apdu in [1476, 128] {
-        let (mut client, task, seen) = harness(Answer::Error, max_apdu).await;
+        let (client, task, seen) = harness(Answer::Error, max_apdu).await;
         let result = write(&client, 400).await;
         assert!(matches!(result, Err(Error::Remote(_))), "{result:?}");
         assert!(
@@ -184,7 +184,7 @@ async fn an_error_answer_restarts_the_age() {
 
 #[tokio::test]
 async fn a_timeout_leaves_the_age() {
-    let (mut client, task, seen) = harness(Answer::Silent, 1476).await;
+    let (client, task, seen) = harness(Answer::Silent, 1476).await;
     let result = write(&client, 10).await;
     assert!(result.is_err());
     assert_eq!(
@@ -245,6 +245,6 @@ async fn a_routers_refusal_leaves_the_age() {
         seen,
         "a router's refusal refreshed"
     );
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
 }

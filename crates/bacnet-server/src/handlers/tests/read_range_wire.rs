@@ -155,7 +155,7 @@ async fn read_range_segmented_complete_page_keeps_config_cap_and_actual_identity
             .build()
             .await
             .unwrap();
-        let mut client = BACnetClient::bip_builder()
+        let client = BACnetClient::bip_builder()
             .interface(Ipv4Addr::LOCALHOST)
             .port(0)
             .max_apdu_length(50)

@@ -229,7 +229,7 @@ fn device() -> ObjectIdentifier {
 /// manager's timeout, whose timer never started.
 #[tokio::test(start_paused = true)]
 async fn a_request_to_an_unknown_vmac_fails_with_a_transport_timeout() {
-    let mut client = client().await;
+    let client = client().await;
     let start = Instant::now();
     let result = client
         .read_property(
@@ -266,7 +266,7 @@ async fn a_request_waiting_on_resolution_goes_out_once_the_vmac_resolves() {
     let server_address = server.transport().unwrap().local_address().unwrap();
     let server_vmac = server.local_mac().to_vec();
     assert_eq!(server_vmac, PEER_VMAC);
-    let mut client = client().await;
+    let client = client().await;
     let read = client.read_property(
         &server_vmac,
         device(),

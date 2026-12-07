@@ -82,7 +82,7 @@ async fn a_confirmed_request_from_a_group_source_is_ignored_and_counted() {
     let (inbound_tx, inbound_rx) = mpsc::channel(8);
     let (sends, mut sent) = mpsc::unbounded_channel();
     let link = group_source_link(inbound_rx, sends);
-    let mut client = BACnetClient::start(ClientConfig::default(), link)
+    let client = BACnetClient::start(ClientConfig::default(), link)
         .await
         .unwrap();
     let mut notifications = client.cov_notifications();

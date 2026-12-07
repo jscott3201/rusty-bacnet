@@ -186,7 +186,7 @@ async fn write_text(client: &BACnetClient<LoopbackTransport>, text: &str) -> Res
 async fn this_workspaces_client_sends_each_segment_once() {
     for window in [1u8, 2, 8] {
         for length in [700, 4_500] {
-            let (mut server, mut client, sent, taken) = server_and_client(window).await;
+            let (mut server, client, sent, taken) = server_and_client(window).await;
             let text = "w".repeat(length);
             write_text(&client, &text).await.unwrap();
             assert_eq!(present_value(&server).await, text);
@@ -359,7 +359,7 @@ async fn a_server_that_missed_segment_zero_once_is_forgotten_at_its_next_answer(
         ["in 0", "ack 0", "in 1", "in 2", "ack 2", "answer"]
     );
     assert_eq!(present_value(&server).await, text);
-    let mut client = Arc::try_unwrap(client).ok().unwrap();
+    let client = Arc::try_unwrap(client).ok().unwrap();
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }

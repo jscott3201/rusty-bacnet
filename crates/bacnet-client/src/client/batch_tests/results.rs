@@ -100,7 +100,7 @@ async fn outcomes(
 async fn reversed(service: u8, reject: bool) {
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut rx = peer.start().await.unwrap();
-    let mut client = BACnetClient::generic_builder()
+    let client = BACnetClient::generic_builder()
         .transport(transport)
         .build()
         .await

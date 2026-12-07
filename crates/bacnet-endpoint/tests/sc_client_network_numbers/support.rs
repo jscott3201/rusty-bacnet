@@ -181,7 +181,7 @@ impl Fixture {
     /// [`rerun_on_lost_port`](crate::port_retry::rerun_on_lost_port), since
     /// another process can take a port between a stop and its bind (#1070).
     pub async fn shutdown(mut self, bare_drop: bool) -> std::io::Result<()> {
-        let mut client = self.client.take().unwrap();
+        let client = self.client.take().unwrap();
         if !bare_drop {
             bounded(client.stop()).await.unwrap();
         }

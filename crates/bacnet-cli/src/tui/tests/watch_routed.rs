@@ -127,7 +127,7 @@ async fn a_routed_row_is_cancelled_after_its_device_leaves_the_table() {
 
     assert!(hub.shutdown(Duration::from_secs(5)).await);
     drop(hub);
-    let Ok(mut client) = Arc::try_unwrap(client) else {
+    let Ok(client) = Arc::try_unwrap(client) else {
         panic!("client still retained");
     };
     client.stop().await.unwrap();

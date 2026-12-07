@@ -45,7 +45,7 @@ async fn cov_subscribe_and_notification() {
     let server_mac = server.local_mac().to_vec();
 
     // Start a client
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(2000)
@@ -212,7 +212,7 @@ async fn next_multiple(
 #[tokio::test]
 async fn cov_property_multiple_notifies_and_cancels() {
     let (mut server, server_mac) = ao_server().await;
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .apdu_timeout_ms(2000)

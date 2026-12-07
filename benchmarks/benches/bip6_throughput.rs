@@ -10,7 +10,7 @@ use bacnet_benchmarks::helpers::{make_bip6_client, make_bip6_server, resolve_bip
 fn bench_read_property_throughput(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
 
-    let (mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut server, client, server_mac) = rt.block_on(async {
         let server = make_bip6_server().await.unwrap();
         let client = make_bip6_client().await.unwrap();
         let mac = resolve_bip6_server(&client, &server).await.unwrap();
@@ -52,7 +52,7 @@ fn bench_read_property_throughput(c: &mut Criterion) {
 fn bench_write_property_throughput(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
 
-    let (mut server, mut client, server_mac) = rt.block_on(async {
+    let (mut server, client, server_mac) = rt.block_on(async {
         let server = make_bip6_server().await.unwrap();
         let client = make_bip6_client().await.unwrap();
         let mac = resolve_bip6_server(&client, &server).await.unwrap();

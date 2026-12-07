@@ -396,9 +396,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             i_have_tx: self.i_have_tx.clone(),
             network_report_tx: self.network_report_tx.clone(),
             routing_query: Arc::clone(&self.routing_query),
-            dispatch_task: None,
-            network_number_task: None,
-            device_purge_task: None,
+            tasks: None,
             seg_ack_senders: Arc::clone(&self.seg_ack_senders),
             cleanup_tx: self.cleanup_tx.clone(),
             #[cfg(test)]

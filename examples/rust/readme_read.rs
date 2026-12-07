@@ -12,7 +12,7 @@ use std::net::Ipv4Addr;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let oid = ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1)?;
-    let mut client = BACnetClient::bip_builder()
+    let client = BACnetClient::bip_builder()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)
         .broadcast_address(Ipv4Addr::LOCALHOST)

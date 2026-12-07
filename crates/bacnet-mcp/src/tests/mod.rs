@@ -574,7 +574,7 @@ impl Lab {
             self.serving.await.unwrap();
         }
         drop(self.mcp);
-        let Ok(mut low) = Arc::try_unwrap(self.low) else {
+        let Ok(low) = Arc::try_unwrap(self.low) else {
             panic!("the server let go of the client");
         };
         low.stop().await.unwrap();

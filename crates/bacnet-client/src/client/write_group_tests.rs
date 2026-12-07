@@ -81,7 +81,7 @@ const APDU: [u8; 24] = [
 
 #[tokio::test]
 async fn write_group_sends_the_request_to_a_device_or_a_broadcast() {
-    let (mut client, _inbound, mut sent) = client().await;
+    let (client, _inbound, mut sent) = client().await;
     let cases = [
         (None, Some(&PEER[..]), None),
         (Some(Broadcast::Local), None, None),
@@ -118,7 +118,7 @@ async fn write_group_sends_the_request_to_a_device_or_a_broadcast() {
 
 #[tokio::test]
 async fn write_group_refuses_a_bad_request_or_network_before_sending() {
-    let (mut client, _inbound, mut sent) = client().await;
+    let (client, _inbound, mut sent) = client().await;
     for network in [0, u16::MAX] {
         let result = client
             .write_group(Broadcast::Network(network), &request())

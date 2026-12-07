@@ -26,7 +26,7 @@ async fn segment_timer_timeout_ends_the_reassembly_session() {
     send_to_client(&server, &response_segment(invoke_id, 0, true, &[0x01; 8])).await;
     expect_segment_ack(&mut rx, invoke_id, 0).await;
 
-    let (mut client, result) = timeout(Duration::from_secs(2), task)
+    let (client, result) = timeout(Duration::from_secs(2), task)
         .await
         .unwrap()
         .unwrap();
@@ -77,7 +77,7 @@ async fn response_segment_restarts_segment_timer_from_its_arrival() {
     expect_segment_ack(&mut rx, invoke_id, 1).await;
     let restarted = tokio::time::Instant::now();
 
-    let (mut client, result) = task.await.unwrap();
+    let (client, result) = task.await.unwrap();
     let waited = restarted.elapsed();
     assert!(matches!(
         result,
@@ -156,8 +156,7 @@ async fn segmented_request_without_segment_ack_returns_local_tsm_timeout() {
         "SegmentTimer expiry sent an unexpected peer PDU"
     );
 
-    let mut client =
-        Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request task retained client"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request task retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }
@@ -250,7 +249,7 @@ async fn delayed_timeout_cleanup_preserves_newer_segmented_response() {
         "old timeout cleanup sent an unexpected peer PDU"
     );
 
-    let mut client = match Arc::try_unwrap(client) {
+    let client = match Arc::try_unwrap(client) {
         Ok(client) => client,
         Err(_) => panic!("request tasks retained the client"),
     };
@@ -340,7 +339,7 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
 
     send_to_client(&server, &response_segment(invoke_id, 1, true, b"late")).await;
     expect_client_abort(&mut rx, invoke_id, "a segment after caller cancellation").await;
-    let mut client =
+    let client =
         Arc::try_unwrap(client).unwrap_or_else(|_| panic!("the dropped request retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
@@ -401,7 +400,7 @@ async fn caller_cancellation_reclaims_segmented_request_sender() {
         "cancellation cleanup sent an unexpected peer PDU"
     );
 
-    let mut client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("task retained client"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("task retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }
@@ -454,8 +453,7 @@ async fn a_set_segment_timeout_paces_a_segmented_request() {
         result,
         Err(Error::Remote(RemoteError::Abort { reason })) if reason == AbortReason::TSM_TIMEOUT
     ));
-    let mut client =
-        Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request task retained client"));
+    let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("request task retained client"));
     client.stop().await.unwrap();
     server.stop().await.unwrap();
 }
@@ -475,7 +473,7 @@ async fn a_set_segment_timeout_bounds_an_answers_pause() {
     send_to_client(&server, &response_segment(invoke_id, 0, true, &[0x01; 8])).await;
     expect_segment_ack(&mut rx, invoke_id, 0).await;
     let acked = tokio::time::Instant::now();
-    let (mut client, result) = task.await.unwrap();
+    let (client, result) = task.await.unwrap();
     let waited = acked.elapsed();
     assert!(matches!(
         result,
@@ -570,7 +568,7 @@ async fn a_client_start_makes_the_request_settings_checks() {
             requests: RequestSettings::new().with_apdu_timeout(timeout),
             ..ClientConfig::default()
         };
-        let mut client = BACnetClient::start(config, transport).await.unwrap();
+        let client = BACnetClient::start(config, transport).await.unwrap();
         assert_eq!(client.apdu_timeout(), timeout);
         client.stop().await.unwrap();
     }

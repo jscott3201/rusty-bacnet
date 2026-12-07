@@ -213,7 +213,7 @@ async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
         .expect("a COV notification of one object");
     assert_eq!(changed.notification.monitored_object_identifier, ai1());
 
-    let mut peer = peer;
+    let peer = peer;
     peer.stop().await.unwrap();
     session.stop().await.unwrap();
 }
@@ -292,7 +292,7 @@ async fn a_server_only_session_runs_the_read_only_server() {
             .any(|found| found.object_identifier == device)
     })
     .await;
-    let mut peer = peer;
+    let peer = peer;
     peer.stop().await.unwrap();
     session.stop().await.unwrap();
 }
@@ -469,7 +469,7 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
     // The node still initiates: no DeviceCommunicationControl took hold.
     session.broadcast_i_am().await.unwrap();
 
-    let mut peer = peer;
+    let peer = peer;
     peer.stop().await.unwrap();
     session.stop().await.unwrap();
 }
@@ -721,7 +721,7 @@ async fn a_binary_inputs_physical_side_and_polarity_reach_subscribers() {
     }
     assert_eq!(present_value().await, PropertyValue::Enumerated(0));
 
-    let mut peer = peer;
+    let peer = peer;
     peer.stop().await.unwrap();
     session.stop().await.unwrap();
 }

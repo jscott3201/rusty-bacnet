@@ -166,7 +166,7 @@ async fn both_roles_receive_and_send_segments_at_once() {
         identity(PEER_DEVICE, Segmentation::SEGMENTED_BOTH),
     )
     .await;
-    let mut other = reader(&wire, OTHER).await;
+    let other = reader(&wire, OTHER).await;
     // The identity's default: segmented both ways.
     let node_identity = DeviceIdentity::new(NODE_DEVICE, 42)
         .unwrap()
@@ -247,7 +247,7 @@ async fn both_roles_send_and_receive_segmented_requests_at_once() {
         identity(PEER_DEVICE, Segmentation::SEGMENTED_BOTH),
     )
     .await;
-    let mut other = reader(&wire, OTHER).await;
+    let other = reader(&wire, OTHER).await;
     let (mut session, node_sent, _link) = node(
         &wire,
         SessionRole::Both,
@@ -319,7 +319,7 @@ async fn one_role_sessions_segment_both_ways() {
 
     // A reader reads from a server-only node.
     let wire = Wire::new();
-    let mut other = reader(&wire, OTHER).await;
+    let other = reader(&wire, OTHER).await;
     let (mut session, _sent, _link) = node(
         &wire,
         SessionRole::ServerOnly,
@@ -387,7 +387,7 @@ async fn the_device_states_what_the_session_does() {
             identity(PEER_DEVICE, Segmentation::SEGMENTED_BOTH),
         )
         .await;
-        let mut other = reader(&wire, OTHER).await;
+        let other = reader(&wire, OTHER).await;
         let (mut session, node_sent, _link) =
             node(&wire, SessionRole::Both, identity(NODE_DEVICE, mode)).await;
         let client = session.client().unwrap();
@@ -507,11 +507,11 @@ async fn the_device_states_what_the_session_does() {
 #[tokio::test(start_paused = true)]
 async fn a_conservative_peer_gets_answers_within_its_limits() {
     let wire = Wire::new();
-    let mut careful = reader_with(&wire, OTHER, |builder| {
+    let careful = reader_with(&wire, OTHER, |builder| {
         builder.max_segments(Some(4)).proposed_window_size(1)
     })
     .await;
-    let mut stingy = reader_with(&wire, OTHER + 1, |builder| {
+    let stingy = reader_with(&wire, OTHER + 1, |builder| {
         builder.max_segments(Some(2)).proposed_window_size(1)
     })
     .await;

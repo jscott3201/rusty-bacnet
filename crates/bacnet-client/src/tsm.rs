@@ -288,15 +288,19 @@ pub struct Tsm {
     /// The coordinator a new transaction leases from: `coordinator` itself,
     /// except while the node this client is seated on restricts initiation
     /// (DeviceCommunicationControl), while the client's requests are its
-    /// node's to audit (source Audit), and once its seat has closed (#2617).
-    /// Registration reads only this, so neither costs a request anything it
-    /// didn't already check; `restricted` and `diverted` say, on the cold
-    /// path of a refused registration, which emptied it.
+    /// node's to audit (source Audit), once its seat has closed (#2617), and
+    /// once the client stopped (#2637). Registration reads only this, so
+    /// none costs a request anything it didn't already check; `stopped`,
+    /// `restricted` and `diverted` say, on the cold path of a refused
+    /// registration, which emptied it.
     leasing: Option<Arc<bacnet_endpoint_core::coordinator::OutboundTransactionCoordinator>>,
     /// The node restricts initiation (DeviceCommunicationControl).
     restricted: bool,
     /// The client's registrations go to its node's source Audit.
     diverted: bool,
+    /// The client has stopped, or is stopping (#2637): no transaction is
+    /// registered again.
+    stopped: bool,
     /// The task reassembling the segmented requests this client answers,
     /// once the first came (#2646). Only the cold branches of the dispatch,
     /// `stop`, the drop and a closing seat touch it.
