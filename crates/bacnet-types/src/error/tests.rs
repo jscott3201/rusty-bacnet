@@ -338,7 +338,8 @@ fn only_a_decoding_error_becomes_a_reject() {
 /// niche, with persisted state's [`PersistenceError`] beside it, its
 /// context boxed so it is no wider than its static form: removing the two
 /// owned-text variants (#1833) left the error as it was, since the decoding
-/// error sets the size. A 32-bit target's 48 is checked in `decode.rs`.
+/// error sets the size. A 32-bit target's 48 without `std` is checked in
+/// `decode.rs`.
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn the_error_is_64_octets_on_a_64_bit_host() {
