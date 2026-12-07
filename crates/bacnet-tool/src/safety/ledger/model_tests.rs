@@ -7,8 +7,9 @@
 //! Writes go to the device at either of two addresses (a second route to
 //! it), and one run in three also has element writes whose old value
 //! couldn't be read: their entries never revert, so at the end a person
-//! deletes each entry that stays from the file, and the reverts under it
-//! are then left to the read-first check.
+//! deletes each entry that stays from the file. The read before a revert
+//! may then find a target changed, but only one a deleted entry written
+//! after it was over.
 //!
 //! The model keeps, for each place in the device (the array's two elements
 //! and the slot), the changes made there, oldest first: each write adds
@@ -28,6 +29,9 @@ use super::*;
 const PLACES: usize = 3;
 const SLOT: usize = 2;
 const BASE: [&str; PLACES] = ["S1", "S2", "NULL"];
+
+/// No writer's number: [`Model::standing`] for nobody's revert.
+const NOBODY: usize = 3;
 
 /// The device's second address: the same device by another route.
 fn second() -> DeviceAddress {
@@ -91,8 +95,8 @@ struct Model {
     seen: Seen,
     /// Element writes may have an unknown old value.
     rough: bool,
-    /// A person deleted an entry from the file.
-    forgot: bool,
+    /// The entries a person deleted from the file.
+    forgotten: Vec<Entry>,
 }
 
 impl Model {
@@ -104,10 +108,10 @@ impl Model {
             writers: [person(), agent(), Origin::mcp("another")],
             next: 0,
             rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
-            steps: Vec::new(),
+            steps: vec![format!("seed {seed}")],
             seen: Seen::default(),
             rough: seed.is_multiple_of(3),
-            forgot: false,
+            forgotten: Vec::new(),
         }
     }
 
@@ -194,9 +198,21 @@ impl Model {
             if !self.revert(&entry, true) {
                 self.steps.push(format!("forget {}", entry.id));
                 self.ledger.remove(entry.id);
-                self.forgot = true;
+                self.forgotten.push(entry);
                 self.seen.forgotten += 1;
             }
+        }
+    }
+
+    /// With every entry reverted and none deleted, no change stands at any
+    /// place: what is left is writes that left a place as they found it.
+    fn settled(&self) {
+        let base = BASE.map(String::from);
+        assert_eq!(self.device, base, "{}", self.trail());
+        for place in 0..PLACES {
+            let left = self.standing(place, NOBODY);
+            let changes = &self.changes[place];
+            assert!(left.is_empty(), "{changes:?} at {place}: {}", self.trail());
         }
     }
 
@@ -223,7 +239,12 @@ impl Model {
     /// Writer `w`'s write of `item` (at either address), which leaves
     /// `changes` when applied, recorded as the desk records it.
     fn write(&mut self, w: usize, item: Planned, changes: &[(usize, String)], applied: bool) {
-        let item = &self.placed(item);
+        let item = self.placed(item);
+        self.record(w, &item, changes, applied);
+    }
+
+    /// [`write`](Self::write) of `item` where it is.
+    fn record(&mut self, w: usize, item: &Planned, changes: &[(usize, String)], applied: bool) {
         let writer = self.writers[w].clone();
         let at_second = item.spec.address == second();
         let step = format!("{w} writes {changes:?} (second address: {at_second})");
@@ -291,7 +312,9 @@ impl Model {
     /// whose entry the ledger closed), since no change of theirs is then
     /// in effect. Taking one out can join the runs around it into one that
     /// did too, so this goes on until none is left; `w`'s own runs stay,
-    /// since its other entries may still put back what they wrote.
+    /// since its other entries may still put back what they wrote. This
+    /// guards what a revert puts back, not the order of reverts: the read
+    /// before each revert does that.
     fn standing(&self, place: usize, w: usize) -> Vec<(usize, usize, String)> {
         let changes = self.changes[place].iter().enumerate();
         let mut left: Vec<(usize, usize, String)> = changes
@@ -356,9 +379,12 @@ impl Model {
         let places = places(entry);
         let now = self.encoded(entry, &places);
         // An entry nothing came after holds what the device does: the read
-        // refuses only once a person has deleted an entry over it.
+        // refuses only once a person has deleted an entry over it, written
+        // after it, whose change then stands.
         if now != entry.written.bytes {
-            assert!(self.forgot, "the read: {}", self.trail());
+            let over = |f: &Entry| f.overlaps(entry) && (f.seq, f.id) > (entry.seq, entry.id);
+            let explained = self.forgotten.iter().any(over);
+            assert!(explained, "the read: {}", self.trail());
             self.seen.read_refused += 1;
             return false;
         }
@@ -470,24 +496,28 @@ impl Entry {
     }
 }
 
-/// Random runs of up to 40 steps by the person and two agents, each then
-/// reverted newest first; every revert on the way is checked as above.
-/// Unless a person deleted an entry, the device ends as it began.
+/// Seed `seed`'s run of up to 40 random steps, then reverted newest first,
+/// every revert on the way checked as above. Unless a person deleted an
+/// entry, the device ends as it began and no change stands.
+fn run(seed: u64) -> Model {
+    let mut model = Model::new(seed);
+    let steps = 4 + model.roll(37);
+    for _ in 0..steps {
+        model.step();
+    }
+    model.revert_all();
+    if model.forgotten.is_empty() {
+        model.settled();
+    }
+    model
+}
+
+/// Random runs by the person and two agents ([`run`]).
 #[test]
 fn reverts_never_undo_another_writers_change() {
     let mut total = Seen::default();
     for seed in 1..=10_000 {
-        let mut model = Model::new(seed);
-        let steps = 4 + model.roll(37);
-        for _ in 0..steps {
-            model.step();
-        }
-        model.revert_all();
-        if !model.forgot {
-            let base = BASE.map(String::from);
-            assert_eq!(model.device, base, "{}", model.trail());
-        }
-        total.add(&model.seen);
+        total.add(&run(seed).seen);
     }
     let each = [
         total.covered,
@@ -514,4 +544,23 @@ fn reverts_never_undo_another_writers_change() {
         total.closed_by_cover > 0 && total.read_refused > 0,
         "{total:?}"
     );
+}
+
+/// A deleted entry excuses a revert's read finding its target changed only
+/// for an entry it was over: an agent's slot entry, then the person's
+/// element entry with an unknown old value, which the person deletes. The
+/// slot found holding another value (as a ledger fault would leave it)
+/// fails the model, the deleted entry being for another target.
+#[test]
+#[should_panic(expected = "the read: seed 3")]
+fn a_deleted_entry_excuses_only_a_read_it_was_over() {
+    let mut model = Model::new(3);
+    assert!(model.rough);
+    let slot = at(12, Some(5.0), None);
+    model.record(1, &slot, &[(SLOT, "5".into())], true);
+    let mut unknown = element(0, "v1", BASE[0]);
+    unknown.before = None;
+    model.record(0, &unknown, &[(0, "v1".into())], true);
+    model.device[SLOT] = "7".into();
+    model.revert_all();
 }

@@ -1407,7 +1407,9 @@ or with a control character); an entry naming a front end this release
 doesn't know loads as no writer's. An entry that can't be reverted (its old
 value unknown, or its target changed since) holds back every older entry
 for the same target. To let them go, delete it from `ledger.json` while no
-TUI or MCP server has the workspace open: the ledger then forgets that
+TUI or MCP server has the workspace open (one still running saves its own
+copy over the file, so the deletion may be lost; that is safe, since each
+revert reads its target first): the ledger then forgets that
 change, so put its target back by hand if it needs it, and each older
 entry's revert still reads its target first.
 `u` lists the ledger, and `R` reverts everything (below), latest write first:

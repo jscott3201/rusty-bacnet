@@ -722,7 +722,9 @@ so it takes back that one change and nothing another commander did.
   reverted (its old value unknown, or its target changed since) holds back
   every older entry for its target; deleting it from `ledger.json`, while
   no server or TUI has the workspace open, lets them go, and that change
-  is then forgotten, to be put back by hand if it needs it. A plan grant's budget is spent before
+  is then forgotten, to be put back by hand if it needs it. A server or
+  TUI still running saves its own copy over the file, so the deletion may
+  be lost; that is safe, since each revert reads its target first. A plan grant's budget is spent before
   that read, so an entry left this way still counts against it. The
   result names each entry's outcome, how many were `reverted` and how
   many are `left`. An entry not approved is listed under `skipped` with a
