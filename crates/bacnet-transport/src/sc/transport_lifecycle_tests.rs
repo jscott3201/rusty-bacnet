@@ -71,6 +71,14 @@ async fn wait_for_hub_vmac(conn: &Arc<Mutex<ScConnection>>, expected: Vmac, time
     );
 }
 
+/// A start whose connect failed keeps no connection, and its state reads
+/// as before it (#3027).
+fn assert_kept_nothing(transport: &ScTransport<LoopbackWebSocket>) {
+    assert!(transport.connection().is_none(), "the failed start kept it");
+    let state = *transport.connection_state_changes().borrow();
+    assert_eq!(state, ScConnectionState::Disconnected);
+}
+
 #[tokio::test(start_paused = true)]
 async fn sc_connect_timeout() {
     let (ws_client, _ws_server) = LoopbackWebSocket::pair();
@@ -83,10 +91,7 @@ async fn sc_connect_timeout() {
     assert!(
         matches!(result, Err(Error::Timeout(duration)) if duration == Duration::from_millis(200))
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
 }
 
 #[tokio::test(start_paused = true)]
@@ -134,15 +139,12 @@ async fn sc_connect_rejects_mismatched_accept_message_id() {
         "Expected Connect-Accept mismatch error, got: {}",
         err_msg
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
     hub_task.await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn sc_connect_decode_error_clears_pending_request() {
+async fn sc_connect_decode_error_keeps_no_connection() {
     let (ws_client, ws_server) = LoopbackWebSocket::pair();
     let vmac = [0x01; 6];
     let mut transport = ScTransport::new(ws_client, vmac)
@@ -172,15 +174,12 @@ async fn sc_connect_decode_error_clears_pending_request() {
         err_msg.contains("reserved BACnet/SC control bits"),
         "Expected decode error, got: {err_msg}"
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
     hub_task.await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn sc_connect_send_error_clears_pending_request() {
+async fn sc_connect_send_error_keeps_no_connection() {
     let (ws_client, ws_server) = LoopbackWebSocket::pair();
     drop(ws_server);
     let vmac = [0x01; 6];
@@ -195,14 +194,11 @@ async fn sc_connect_send_error_clears_pending_request() {
         err_msg.contains("loopback ws send failed"),
         "Expected send error, got: {err_msg}"
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
 }
 
 #[tokio::test(start_paused = true)]
-async fn sc_connect_recv_error_clears_pending_request() {
+async fn sc_connect_recv_error_keeps_no_connection() {
     let (ws_client, ws_server) = LoopbackWebSocket::pair();
     let vmac = [0x01; 6];
     let mut transport = ScTransport::new(ws_client, vmac)
@@ -222,10 +218,7 @@ async fn sc_connect_recv_error_clears_pending_request() {
         err_msg.contains("loopback ws channel closed"),
         "Expected recv error, got: {err_msg}"
     );
-    let conn = transport.connection().unwrap();
-    let c = conn.lock().await;
-    assert_eq!(c.state, ScConnectionState::Disconnected);
-    assert_eq!(c.pending_connect_message_id, None);
+    assert_kept_nothing(&transport);
     hub_task.await.unwrap();
 }
 
