@@ -254,9 +254,9 @@ impl Desk {
     /// (#2979). Without a workspace, when another process holds the lock
     /// (or a session the profile), or when the ledger file can't be read
     /// or is refused (#2985), the desk has no ledger and
-    /// [`missing`](Self::missing) says why; the audit log is still open. Without a ledger it records no
-    /// write, so it sends none and never writes over a refused file, and it
-    /// lets the lock go.
+    /// [`missing`](Self::missing) says why; the audit log is still open.
+    /// Without a ledger it records no write, so it sends none and never
+    /// writes over a refused file, and it lets the lock go.
     pub fn open(workspace: Option<&Path>, context: Context, origin: Origin) -> Self {
         let mut desk = Self {
             ledger: None,

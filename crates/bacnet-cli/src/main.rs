@@ -392,9 +392,37 @@ async fn run<T: TransportPort + 'static>(
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let command = boxed(|| execute_command(&client, cli, format));
-    let ran = boxed(|| routed_paths::around(&client, cli, format, command)).await;
-    // Stopped whether the command ran or failed: a write's desk, and the
-    // profile's locks with it, outlive the transport (#2979).
+    boxed(|| stop_after(&client, cli, format, command)).await
+}
+
+/// [`run`] on B/IP: its own commands (BBMD tables, discovery through a
+/// BBMD), else the rest.
+async fn run_bip(
+    client: BACnetClient<bacnet_transport::bip::BipTransport>,
+    cli: &Cli,
+    format: OutputFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cmd = cli.command.as_ref().expect("a command after parsing");
+    let command = boxed(|| async {
+        if !boxed(|| execute_bip_command(&client, cmd, cli.ttl, format)).await? {
+            boxed(|| execute_command(&client, cli, format)).await?;
+        }
+        Ok(())
+    });
+    boxed(|| stop_after(&client, cli, format, command)).await
+}
+
+/// Run `command` on `client` within the routed path limits `cli` names,
+/// then stop the client whether the command ran or failed, and return the
+/// command's error first: a write's desk, and the profile's locks with it,
+/// outlive the transport (#2979).
+async fn stop_after<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    cli: &Cli,
+    format: OutputFormat,
+    command: impl Future<Output = CliResult>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ran = boxed(|| routed_paths::around(client, cli, format, command)).await;
     let stopped = client.stop().await;
     ran?;
     stopped?;
@@ -735,7 +763,6 @@ async fn cli_main(cli: Box<Cli>) -> CliResult {
         boxed(|| run(client, &cli, format)).await?;
     } else {
         let client = transport::build_bip_client(&args).await?;
-        let cmd = cli.command.as_ref().expect("a command after parsing");
         // Broadcasts reach the remote network once the BBMD has taken the
         // registration (#938).
         if let Some(bbmd) = args.foreign_device.as_ref().map(|config| &config.bbmd) {
@@ -751,14 +778,7 @@ async fn cli_main(cli: Box<Cli>) -> CliResult {
                 }
             }
         }
-        let command = boxed(|| async {
-            if !boxed(|| execute_bip_command(&client, cmd, cli.ttl, format)).await? {
-                boxed(|| execute_command(&client, &cli, format)).await?;
-            }
-            Ok(())
-        });
-        boxed(|| routed_paths::around(&client, &cli, format, command)).await?;
-        client.stop().await?;
+        boxed(|| run_bip(client, &cli, format)).await?;
     }
 
     Ok(())

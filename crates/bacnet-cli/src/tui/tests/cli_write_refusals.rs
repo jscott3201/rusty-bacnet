@@ -3,21 +3,27 @@
 //! the in-memory site: a write for a person only goes after the typed
 //! instance at a terminal alone (maintainer decision, 2026-12-07), a write
 //! the planner refuses is a refusal, and a failed read is an error. Each
-//! is in the audit log. On paused time.
+//! is in the audit log, and a refusal the log can't take says why. On
+//! paused time.
 
 use bacnet_objects::command::CommandObject;
 use bacnet_ops::DeviceAddress;
 use bacnet_tool::safety::Tier;
+use bacnet_tool::safety::audit::Context;
+use bacnet_tool::safety::desk::Desk;
+use bacnet_tool::safety::ledger::Origin;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::ObjectIdentifier;
 use serde_json::Value;
 
 use super::cli_writes::{av1, one_shot, pv, records, refusal, request, sent_to, workspace, wrote};
 use super::site::{ClientLimits, Server, Site};
-use super::writes::{LAB, writes_sent};
+use super::writes::{LAB, LAB_MAC, ao1, writes_sent};
+use crate::commands::write::desk::send;
 use crate::core::guard::Reason;
 use crate::core::guard::tier_tests::Typed;
 use crate::destination::Destination;
+use crate::heap::boxed;
 
 /// The lab site, its device with a Command object, Command:1.
 async fn with_command() -> Site {
@@ -121,6 +127,51 @@ async fn a_write_the_planner_refuses_is_a_refusal() {
         assert_eq!(record["outcome"]["why"]["reason"], "blocked", "{record}");
         assert_eq!(record["device"], LAB, "{record}");
     }
+    client.stop().await.unwrap();
+    site.stop().await;
+}
+
+/// A refusal the audit log can't take once the runtime is up says why in
+/// its `audit` field, whether it came after the plan or from the planner
+/// (a `writem` naming one property twice). The desk here has no audit log,
+/// so each record fails as one that can't be written does, and no ledger,
+/// which is the refusal after the plan. A refusal that was recorded has no
+/// such field.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_not_recorded_once_running_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = with_command().await;
+    let client = one_shot(&site).await;
+    let profile = workspace(dir.path(), false);
+    let context = Context {
+        profile: Some("lab".into()),
+        transport: profile.transport,
+        local: profile.local.clone(),
+    };
+    let mut desk = Desk::open(None, context, Origin::cli("ops"));
+    let to = Destination {
+        address: DeviceAddress::local(&LAB_MAC).unwrap(),
+        instance: None,
+    };
+    let t2 = || request(vec![pv(ao1(), "42", Some(8))], None, false);
+    let twice = vec![pv(av1(), "7", None), pv(av1(), "8", None)];
+    let twice = request(twice, Some(Tier::T3), false);
+    for (asked, said) in [(t2(), "need a profile"), (twice, "appears twice")] {
+        let mut piped = Typed::new(false, &[]);
+        let sent = boxed(|| send(&client, &profile, &mut desk, &to, asked, &mut piped)).await;
+        let refused = refusal(sent);
+        assert_eq!(refused.reason, Reason::Blocked);
+        assert!(refused.message.contains(said), "{}", refused.message);
+        let why = refused
+            .audit
+            .as_deref()
+            .unwrap_or_else(|| panic!("{refused:?}"));
+        assert!(why.contains("no audit log is open"), "{why}");
+    }
+    let mut piped = Typed::new(false, &[]);
+    let refused = refusal(wrote(&client, dir.path(), false, t2(), &mut piped).await);
+    assert_eq!(refused.audit, None, "recorded");
+    assert_eq!(writes_sent(&site), 0);
     client.stop().await.unwrap();
     site.stop().await;
 }

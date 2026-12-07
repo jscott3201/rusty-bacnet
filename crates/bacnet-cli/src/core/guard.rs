@@ -200,8 +200,6 @@ impl Refusal {
     }
 }
 
-/// A write refused once it was planned (#2979) comes back from the network
-/// path as an error, which `main` prints as a refusal.
 /// A refusal's tier as its name, `T1` to `T3`.
 fn tier_name<S: serde::Serializer>(tier: &Option<Tier>, serializer: S) -> Result<S::Ok, S::Error> {
     match tier {
@@ -210,6 +208,8 @@ fn tier_name<S: serde::Serializer>(tier: &Option<Tier>, serializer: S) -> Result
     }
 }
 
+/// A write refused once it was planned (#2979) comes back from the network
+/// path as an error, which `main` prints as a refusal.
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
