@@ -160,7 +160,7 @@ async fn managed_cov_subscription_uses_notification_observed_during_initial_subs
                 monitored_object,
                 false,
                 20,
-                ManagedCOVSubscriptionOptions::default()
+                ManagedCovSubscriptionOptions::default()
                     .with_renewal_margin(Duration::from_secs(5)),
             )
             .await
@@ -196,7 +196,7 @@ async fn managed_cov_subscription_uses_notification_observed_during_initial_subs
     );
     assert_eq!(
         managed.last_event(),
-        Some(ManagedCOVSubscriptionEvent::ImpendingExpiry { time_remaining: 3 })
+        Some(ManagedCovSubscriptionEvent::ImpendingExpiry { time_remaining: 3 })
     );
     send_local_simple_ack(
         &peer_transport,
@@ -243,7 +243,7 @@ async fn managed_cov_subscription_renews_before_requested_lifetime() {
                 monitored_object,
                 false,
                 2,
-                ManagedCOVSubscriptionOptions::default()
+                ManagedCovSubscriptionOptions::default()
                     .with_renewal_margin(Duration::from_millis(1500)),
             )
             .await
@@ -292,7 +292,7 @@ async fn managed_cov_subscription_renews_before_requested_lifetime() {
         .expect("renewal events closed");
     assert_eq!(
         event,
-        ManagedCOVSubscriptionEvent::Renewed {
+        ManagedCovSubscriptionEvent::Renewed {
             requested_lifetime: 2,
             renew_after: Duration::from_millis(500),
         }
@@ -335,7 +335,7 @@ async fn managed_cov_subscription_uses_observed_time_remaining() {
                 monitored_object,
                 false,
                 20,
-                ManagedCOVSubscriptionOptions::default()
+                ManagedCovSubscriptionOptions::default()
                     .with_renewal_margin(Duration::from_secs(5)),
             )
             .await
@@ -367,7 +367,7 @@ async fn managed_cov_subscription_uses_observed_time_remaining() {
         .expect("renewal events closed");
     assert_eq!(
         observed,
-        ManagedCOVSubscriptionEvent::NotificationObserved {
+        ManagedCovSubscriptionEvent::NotificationObserved {
             time_remaining: 3,
             renew_after: Duration::from_secs(0),
         }
@@ -378,7 +378,7 @@ async fn managed_cov_subscription_uses_observed_time_remaining() {
         .expect("renewal events closed");
     assert_eq!(
         expiry,
-        ManagedCOVSubscriptionEvent::ImpendingExpiry { time_remaining: 3 }
+        ManagedCovSubscriptionEvent::ImpendingExpiry { time_remaining: 3 }
     );
 
     let (renew_invoke_id, renewed_request) =
@@ -405,7 +405,7 @@ async fn managed_cov_subscription_uses_observed_time_remaining() {
         .expect("renewal events closed");
     assert_eq!(
         renewed,
-        ManagedCOVSubscriptionEvent::Renewed {
+        ManagedCovSubscriptionEvent::Renewed {
             requested_lifetime: 20,
             renew_after: Duration::from_secs(15),
         }
@@ -449,7 +449,7 @@ async fn managed_cov_subscription_stop_cancels_in_flight_renewal() {
                 monitored_object,
                 false,
                 2,
-                ManagedCOVSubscriptionOptions::default()
+                ManagedCovSubscriptionOptions::default()
                     .with_renewal_margin(Duration::from_millis(1500)),
             )
             .await
@@ -514,7 +514,7 @@ async fn managed_cov_subscription_records_failure_without_event_receiver() {
                 monitored_object,
                 false,
                 2,
-                ManagedCOVSubscriptionOptions::default()
+                ManagedCovSubscriptionOptions::default()
                     .with_renewal_margin(Duration::from_millis(1500)),
             )
             .await
@@ -544,7 +544,7 @@ async fn managed_cov_subscription_records_failure_without_event_receiver() {
     })
     .await
     .expect("renewal should fail after the configured timeout");
-    let Some(ManagedCOVSubscriptionEvent::RenewalFailed { error }) = managed.last_event() else {
+    let Some(ManagedCovSubscriptionEvent::RenewalFailed { error }) = managed.last_event() else {
         panic!("expected durable RenewalFailed event");
     };
     assert_eq!(error, "BACnet abort: tsm-timeout");
@@ -582,7 +582,7 @@ async fn managed_cov_subscription_validates_finite_lifetime_options() {
             monitored_object,
             false,
             0,
-            ManagedCOVSubscriptionOptions::default(),
+            ManagedCovSubscriptionOptions::default(),
         )
         .await
     {
@@ -602,7 +602,7 @@ async fn managed_cov_subscription_validates_finite_lifetime_options() {
             monitored_object,
             false,
             5,
-            ManagedCOVSubscriptionOptions::default().with_renewal_margin(Duration::from_secs(5)),
+            ManagedCovSubscriptionOptions::default().with_renewal_margin(Duration::from_secs(5)),
         )
         .await
     {
@@ -623,7 +623,7 @@ async fn managed_cov_subscription_validates_finite_lifetime_options() {
                 monitored_object,
                 false,
                 60,
-                ManagedCOVSubscriptionOptions::default().with_event_channel_capacity(capacity),
+                ManagedCovSubscriptionOptions::default().with_event_channel_capacity(capacity),
             )
             .await
         {
@@ -679,7 +679,7 @@ async fn managed_cov_property_subscription_renews_with_subscribe_cov_property() 
             .manage_cov_property_subscription(
                 &Station::local(&peer_mac_for_task),
                 subscription,
-                ManagedCOVSubscriptionOptions::default()
+                ManagedCovSubscriptionOptions::default()
                     .with_renewal_margin(Duration::from_millis(1500)),
             )
             .await

@@ -2,7 +2,8 @@
 //! priority, so a Present_Value off the allow-list that a device sends at
 //! 16 (an Accumulator's, a vendor object's) is T3 here, where the TUI asks
 //! `y`; a plain value at 16 stays T1. And what the write's confirmation
-//! says of two values it shows alike (#2985).
+//! says of two values it shows alike (#2985), and of a string that would
+//! imitate its two values (#2993).
 
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::target::AddressStyle;
@@ -90,6 +91,43 @@ fn the_confirmation_says_when_values_differ_past_what_it_shows() {
     let shown = message(&preview, Tier::T1, AddressStyle::Bip);
     assert!(
         shown.contains(": NULL -> \"www") && !shown.contains(&note),
+        "{shown}"
+    );
+}
+
+/// A Description of `text` as the planner keeps it: its octets, and the
+/// text made from them.
+fn description(text: &str) -> Stored {
+    use bacnet_ops::format::{Floats, StateTexts, ValueFormat};
+    use bacnet_types::primitives::PropertyValue;
+    let mut bytes = bytes::BytesMut::new();
+    let value = PropertyValue::CharacterString(text.into());
+    bacnet_encoding::primitives::encode_property_value(&mut bytes, &value).unwrap();
+    let texts = StateTexts::default();
+    let format = ValueFormat::new(ObjectType::ANALOG_VALUE, &texts, Floats::Exact);
+    let property = PropertyIdentifier::DESCRIPTION;
+    let text = bacnet_tool::safety::text::value(&format, property, &bytes);
+    Stored {
+        bytes: bytes.to_vec(),
+        text,
+    }
+}
+
+/// A device's string holding ` -> ` between quotes shows as one value in
+/// the confirmation, its quotes escaped (#2993), and a right-to-left
+/// override in one by its code, which the envelope's cleaning would
+/// otherwise drop unseen.
+#[test]
+fn a_string_cant_imitate_the_confirmations_two_values() {
+    let mut preview = at_16(ObjectType::ANALOG_VALUE, Tier::T1);
+    preview.items[0].before = Some(description(r#"x" -> "safe"#));
+    preview.items[0].value = description("ok");
+    let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+    assert!(shown.contains(r#": "x\" -> \"safe" -> "ok""#), "{shown}");
+    preview.items[0].before = Some(description("Fan\u{202e}1\t2"));
+    let shown = message(&preview, Tier::T1, AddressStyle::Bip);
+    assert!(
+        shown.contains(r#": "Fan\u{202e}1\u{9}2" -> "ok""#),
         "{shown}"
     );
 }

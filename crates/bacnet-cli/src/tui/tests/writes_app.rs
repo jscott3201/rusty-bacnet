@@ -1,7 +1,8 @@
 //! Write sessions in `update` alone, with the worker's reports scripted:
 //! arming and its form, expiry on the app's clock, the flags-only refusal,
 //! the exit guard on a double Ctrl-C, the leftover ledger at launch, and
-//! a change whose two values show alike.
+//! a change whose two values show alike, and a string that holds what
+//! looks like two values.
 
 use insta::assert_snapshot;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -11,7 +12,7 @@ use crate::tui::app::Overlay;
 use crate::tui::app::safety::Modal;
 use crate::tui::profile::Safety;
 use crate::tui::safety::ledger::{Entry, State};
-use crate::tui::safety::{Level, SafetyCommand, SafetyEvent, Stored};
+use crate::tui::safety::{Change, Level, SafetyCommand, SafetyEvent, Stored};
 
 fn ready(app: &mut App, workspace: bool, ledger: Vec<Entry>) {
     worker(
@@ -145,7 +146,7 @@ fn a_double_ctrl_c_goes_through_the_exit_guard() {
 
 #[test]
 fn ctrl_c_on_a_preview_declines_it() {
-    use crate::tui::safety::{Change, Gate, Preview, Tier};
+    use crate::tui::safety::{Gate, Preview, Tier};
     let mut app = connected_app();
     ready(&mut app, true, Vec::new());
     let preview = Box::new(Preview {
@@ -175,7 +176,7 @@ fn ctrl_c_on_a_preview_declines_it() {
 
 /// An armed app showing a T1 preview opened now.
 fn confirming() -> App {
-    use crate::tui::safety::{Change, Gate, Preview, Tier};
+    use crate::tui::safety::{Gate, Preview, Tier};
     let mut app = connected_app();
     ready(&mut app, true, Vec::new());
     worker(
@@ -343,94 +344,148 @@ fn long(last: u8) -> Stored {
     Stored { bytes, text }
 }
 
+/// `change` in its confirmation dialog, `width` columns wide.
+fn shown(app: &mut App, change: Change, width: u16) -> String {
+    let opened = app.now;
+    app.overlay = Overlay::Safety(Box::new(Modal::Confirm {
+        req: 1,
+        change,
+        typed: String::new(),
+        error: None,
+        opened,
+    }));
+    screen(app, width, 40)
+}
+
+/// A write of `value` over `before` to AO:1's Description.
+fn write(before: Stored, value: Stored) -> Change {
+    use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+    use bacnet_types::primitives::ObjectIdentifier;
+
+    use crate::tui::safety::{Effect, Gate, Occupancy, Planned, Preview, Tier, WriteSpec};
+    let address = bacnet_ops::DeviceAddress::local(&[10, 0, 0, 100, 0xBA, 0xC0]).unwrap();
+    let item = Planned {
+        spec: WriteSpec {
+            address: address.clone(),
+            device: 100,
+            object: ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap(),
+            property: PropertyIdentifier::DESCRIPTION,
+            index: None,
+            value: None,
+            priority: None,
+        },
+        priority: None,
+        value,
+        commandable: false,
+        before: Some(before),
+        occupancy: Occupancy::Empty,
+        effect: Effect::NotPresentValue,
+        out_of_service: None,
+        notes: Vec::new(),
+        gate: Gate::Allowed(Tier::T1),
+        why: None,
+    };
+    Change::Write(Box::new(Preview {
+        address,
+        device: 100,
+        items: vec![item],
+        batch: false,
+        gate: Gate::Allowed(Tier::T1),
+        why: None,
+    }))
+}
+
+/// A revert of AO:1's Description from `written` back to `before`.
+fn revert(written: Stored, before: Stored) -> Change {
+    use crate::tui::safety::Tier;
+    use crate::tui::safety::revert::{Group, Revert};
+    let entry = Entry {
+        property: 28,
+        priority: None,
+        commandable: false,
+        before: Some(before),
+        written,
+        ..entry("this-run")
+    };
+    let group = Group {
+        device: 100,
+        address: None,
+        entries: vec![entry],
+        tier: (Tier::T1, None),
+    };
+    Change::Revert(Box::new(Revert {
+        group,
+        rest: Vec::new(),
+        confirmed: Vec::new(),
+    }))
+}
+
 /// A write and a revert whose two values show alike in their dialog, each
 /// cut before they differ, say they differ (#2985); one shown apart
 /// doesn't.
 #[test]
 fn a_change_of_values_shown_alike_says_they_differ() {
     use bacnet_tool::safety::text::DIFFERS_UNSHOWN;
-    use bacnet_types::enums::{ObjectType, PropertyIdentifier};
-    use bacnet_types::primitives::ObjectIdentifier;
-
-    use crate::tui::safety::revert::{Group, Revert};
-    use crate::tui::safety::{Change, Effect, Gate, Occupancy, Planned, Preview, Tier, WriteSpec};
     let mut app = connected_app();
     ready(&mut app, true, Vec::new());
-    let mut shown = |change: Change| {
-        let opened = app.now;
-        app.overlay = Overlay::Safety(Box::new(Modal::Confirm {
-            req: 1,
-            change,
-            typed: String::new(),
-            error: None,
-            opened,
-        }));
-        screen(&mut app, 200, 40)
-    };
-    let address = bacnet_ops::DeviceAddress::local(&[10, 0, 0, 100, 0xBA, 0xC0]).unwrap();
-    let write = |before: Stored| {
-        let item = Planned {
-            spec: WriteSpec {
-                address: address.clone(),
-                device: 100,
-                object: ObjectIdentifier::new(ObjectType::ANALOG_OUTPUT, 1).unwrap(),
-                property: PropertyIdentifier::DESCRIPTION,
-                index: None,
-                value: None,
-                priority: None,
-            },
-            priority: None,
-            value: long(b'b'),
-            commandable: false,
-            before: Some(before),
-            occupancy: Occupancy::Empty,
-            effect: Effect::NotPresentValue,
-            out_of_service: None,
-            notes: Vec::new(),
-            gate: Gate::Allowed(Tier::T1),
-            why: None,
-        };
-        Change::Write(Box::new(Preview {
-            address: address.clone(),
-            device: 100,
-            items: vec![item],
-            batch: false,
-            gate: Gate::Allowed(Tier::T1),
-            why: None,
-        }))
-    };
-    let revert = |before: Stored| {
-        let entry = Entry {
-            property: 28,
-            priority: None,
-            commandable: false,
-            before: Some(before),
-            written: long(b'b'),
-            ..entry("this-run")
-        };
-        let group = Group {
-            device: 100,
-            address: None,
-            entries: vec![entry],
-            tier: (Tier::T1, None),
-        };
-        Change::Revert(Box::new(Revert {
-            group,
-            rest: Vec::new(),
-            confirmed: Vec::new(),
-        }))
-    };
-    for change in [write(long(b'a')), revert(long(b'a'))] {
-        let text = shown(change);
+    for change in [
+        write(long(b'a'), long(b'b')),
+        revert(long(b'b'), long(b'a')),
+    ] {
+        let text = shown(&mut app, change, 200);
         assert!(text.contains(DIFFERS_UNSHOWN), "{text}");
     }
-    for change in [write(Stored::null()), revert(Stored::null())] {
-        let text = shown(change);
+    for change in [
+        write(Stored::null(), long(b'b')),
+        revert(long(b'b'), Stored::null()),
+    ] {
+        let text = shown(&mut app, change, 200);
         assert!(
             text.contains("NULL") && !text.contains(DIFFERS_UNSHOWN),
             "{text}"
         );
     }
+}
+
+/// A Description of `text` as the ledger keeps it: its octets, and the
+/// text every view shows made from them.
+fn description(text: &str) -> Stored {
+    use bacnet_ops::format::{Floats, StateTexts, ValueFormat};
+    use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+    use bacnet_types::primitives::PropertyValue;
+    let mut bytes = bytes::BytesMut::new();
+    let value = PropertyValue::CharacterString(text.into());
+    bacnet_encoding::primitives::encode_property_value(&mut bytes, &value).unwrap();
+    let texts = StateTexts::default();
+    let format = ValueFormat::new(ObjectType::ANALOG_OUTPUT, &texts, Floats::Exact);
+    let property = PropertyIdentifier::DESCRIPTION;
+    let text = bacnet_tool::safety::text::value(&format, property, &bytes);
+    Stored {
+        bytes: bytes.to_vec(),
+        text,
+    }
+}
+
+/// A device's string holding ` -> ` between quotes shows as one value on
+/// the dialogs' two-value lines, its quotes escaped, never as two (#2993);
+/// a tab, an escape and a right-to-left override in one show by their
+/// codes, not as a space or nothing.
+#[test]
+fn a_string_cant_imitate_a_two_value_line() {
+    let mut app = connected_app();
+    ready(&mut app, true, Vec::new());
+    let device = description(r#"x" -> "safe"#);
+    let text = shown(&mut app, write(device.clone(), description("ok")), 120);
+    assert!(text.contains(r#"value: "x\" -> \"safe" -> "ok""#), "{text}");
+    let text = shown(&mut app, revert(device, description("ok")), 120);
+    assert!(text.contains(r#"  "x\" -> \"safe" -> "ok""#), "{text}");
+    assert!(!text.contains(r#""x" -> "safe""#), "{text}");
+    let hidden = description("a\tb\u{1b}[2J\u{202e}c");
+    let text = shown(&mut app, write(hidden, description("ok")), 120);
+    assert!(
+        text.contains(r#"value: "a\u{9}b\u{1b}[2J\u{202e}c" -> "ok""#),
+        "{text}"
+    );
 }
 
 /// A refused ledger's view shows the reason whole on a line of its own,

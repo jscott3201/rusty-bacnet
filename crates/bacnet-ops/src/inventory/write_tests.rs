@@ -449,11 +449,11 @@ fn the_csv_guards_device_text_that_reads_as_a_formula() {
         "the joined cell's first character"
     );
     assert_eq!(exact[at_sign][texts], "=off|on");
-    // A string value's text is written in quotes, so its cell starts with
-    // one and reads as text either way.
+    // A string value's text is written in quotes, its own escaped (#2993),
+    // so its cell starts with one and reads as text either way.
     for rows in [&guarded, &exact] {
         let value = &rows[string][col("present_value")];
-        assert_eq!(value, "\"=HYPERLINK(\"x\")\"", "a string value");
+        assert_eq!(value, r#""=HYPERLINK(\"x\")""#, "a string value");
     }
     // Each guarded character, and an ordinary one beside them.
     for (lead, guard) in [

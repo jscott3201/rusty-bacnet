@@ -513,7 +513,8 @@ fn event_notification(notification: &EventNotificationRequest) -> String {
         object(notification.event_object_identifier)
     );
     if let Some(message) = &notification.message_text {
-        text.push_str(&format!(" \"{message}\""));
+        text.push(' ');
+        text.push_str(&bacnet_ops::quoted::quote(message));
     }
     text
 }

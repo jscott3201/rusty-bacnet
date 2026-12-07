@@ -20,7 +20,9 @@ use bacnet_client::client::BACnetClient;
 use bacnet_client::tags::{TagsRead, decode_tags_read};
 use bacnet_encoding::primitives::decode_application_value;
 use bacnet_ops::Value;
-use bacnet_ops::format::{Floats, PropertyError, RawRow, StateTexts, ValueFormat, raw_text};
+use bacnet_ops::format::{
+    Floats, PropertyError, RawRow, StateTexts, ValueFormat, name_value_text, raw_text,
+};
 use bacnet_ops::parse;
 use bacnet_services::rpm::ReadAccessResult;
 use bacnet_transport::port::TransportPort;
@@ -28,7 +30,6 @@ use bacnet_types::constructed::BACnetNameValue;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
-use bacnet_types::primitives::PropertyValue;
 
 use crate::output::{self, OutputFormat};
 
@@ -347,37 +348,23 @@ fn read_value(
 ) -> Value {
     let mut value = Value::new(format, property, index, raw, None);
     if property == PropertyIdentifier::TAGS {
-        value.text = tags_text(index, &value.raw);
+        value.text = tags_text(format, index, &value.raw);
     }
     value
 }
 
-/// A read of Tags as named values.
-fn tags_text(index: Option<u32>, data: &[u8]) -> String {
+/// A read of Tags as named values, each as the shared formatter shows a
+/// Tags element ([`name_value_text`]): `"name"=value`, the name quoted and
+/// escaped as any string value is.
+fn tags_text(format: &ValueFormat<'_>, index: Option<u32>, data: &[u8]) -> String {
+    let tag = |tag: &BACnetNameValue| name_value_text(format, tag);
     match decode_tags_read(index, data) {
-        Ok(TagsRead::Whole(tags)) => format!(
-            "[{}]",
-            tags.iter().map(format_tag).collect::<Vec<_>>().join(", ")
-        ),
-        Ok(TagsRead::Element(tag)) => format_tag(&tag),
+        Ok(TagsRead::Whole(tags)) => {
+            format!("[{}]", tags.iter().map(tag).collect::<Vec<_>>().join(", "))
+        }
+        Ok(TagsRead::Element(element)) => tag(&element),
         Ok(TagsRead::Size(size)) => size.to_string(),
         Err(_) => format!("[invalid Tags] {}", raw_text(data)),
-    }
-}
-
-fn format_tag(tag: &BACnetNameValue) -> String {
-    let name = serde_json::to_string(&tag.name).expect("serialize tag name");
-    match &tag.value {
-        None => name,
-        Some(value) => {
-            let value = match value {
-                PropertyValue::CharacterString(text) => {
-                    serde_json::to_string(text).expect("serialize tag text")
-                }
-                value => bacnet_ops::format::format_property_value(value),
-            };
-            format!("{name}={value}")
-        }
     }
 }
 
