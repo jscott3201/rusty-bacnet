@@ -1,0 +1,38 @@
+[package]
+name = "bacnet-sc-codec"
+description = "Portable no-std BACnet/SC (Annex AB) BVLC message codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["bacnet", "bacnet-sc", "bvlc", "websocket", "no-std"]
+categories = ["embedded", "network-programming", "no-std"]
+
+# no_std with a global allocator, always: a message owns its payload and its
+# header options. There is no `std` or `alloc` feature to choose.
+[features]
+default = []
+# Not a stable API: wire fixtures of malformed Connect, heartbeat and
+# Disconnect messages, for the tests of the receive paths built on this
+# crate (bacnet-transport's node and hub). Dev-dependencies only.
+test-support = []
+
+[dependencies]
+# Without `alloc`: only the error codes and the decoder's static errors.
+bacnet-types = { workspace = true }
+bytes = { workspace = true }
+
+[package.metadata.docs.rs]
+# A bare-metal target too, to show the crate builds without std.
+targets = ["x86_64-unknown-linux-gnu", "thumbv7em-none-eabihf"]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true
+
+# The release that first publishes this crate. Until the website names that
+# release, its crate map links the source here instead of docs.rs (#1989).
+[package.metadata.website]
+first-release = "0.17.0"

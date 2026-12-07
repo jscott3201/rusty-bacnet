@@ -45,14 +45,15 @@ on:
       - crates/bacnet-npdu/**
       # The router core's network messages and engine (#2851).
       - crates/bacnet-router-core/**
-      # The transport's BACnet/SC frame codec and the admission checks the
-      # node runs on what it decodes, the node connection that applies them,
-      # and the Ethernet LLC codec; its features, as the fuzz crate builds
-      # the hidden test-support one; and the fuzz crate (#2851). Other
-      # transport changes wait for the scheduled run.
+      # The BACnet/SC message codec and the admission checks a node runs on
+      # what it decodes (bacnet-sc-codec, #2995), the transport's re-export
+      # of it, the node connection that applies the checks, and the Ethernet
+      # LLC codec; the transport's features, which the fuzz crate builds
+      # with; and the fuzz crate (#2851). Other transport changes wait for
+      # the scheduled run.
       - crates/bacnet-transport/fuzz/**
+      - crates/bacnet-sc-codec/**
       - crates/bacnet-transport/src/sc_frame.rs
-      - crates/bacnet-transport/src/sc_frame/**
       - crates/bacnet-transport/src/sc/connection.rs
       - crates/bacnet-transport/src/sc/diagnostic_throttle.rs
       - crates/bacnet-transport/src/sc/source_admission.rs

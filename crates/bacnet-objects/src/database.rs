@@ -149,7 +149,12 @@ impl ObjectDatabase {
     /// introduced, such as a Color object or a Lighting Output with a trim
     /// under a claim below 24. The error names the revision to claim. A
     /// [`DeviceObject`](crate::device::DeviceObject) must have been built
-    /// for the database's claim, and is refused otherwise.
+    /// for the database's claim, and is refused otherwise. The object is
+    /// judged as it stands, and asked whether it takes the claim
+    /// ([`BACnetObject::check_claim`]), then told it
+    /// ([`BACnetObject::tell_claim`]). Only an object that goes back on its
+    /// answer refuses there, past [`check_addable`](Self::check_addable),
+    /// and is dropped like any object `add` refuses.
     ///
     /// Returns PROPERTY / DUPLICATE_NAME if another object already has the
     /// same `object_name()`, as
@@ -184,7 +189,7 @@ impl ObjectDatabase {
     pub fn add(&mut self, mut object: Box<dyn BACnetObject>) -> Result<(), Error> {
         // Nothing newer than the claimed revision comes in (#2846).
         self.check_addable(object.as_ref())?;
-        self.tell_claim(object.as_mut());
+        self.tell_claim(object.as_mut())?;
         if let Some(timed) = object.timed() {
             timed.bind_clocks(&self.clocks);
         }
@@ -444,38 +449,48 @@ impl ObjectDatabase {
     ) -> Result<Option<Box<dyn BACnetObject>>, Error> {
         self.check_removable(oid)?;
         self.trend_poll.retire(oid);
-        if self.objects.contains_key(oid) {
-            self.invalidate_enrollments_monitoring(oid);
+        let Some(mut obj) = self.objects.remove(oid) else {
+            return Ok(None);
+        };
+        self.name_index.remove(obj.object_name());
+        if let Some(type_set) = self.type_index.get_mut(&oid.object_type()) {
+            type_set.retain(|o| o != oid);
         }
-        match self.objects.remove(oid) {
-            Some(mut obj) => {
-                if let Some(reporter) = obj.audit_reporter() {
-                    reporter.status_internal().configuration_changed();
-                }
-                self.enrollment_eval_sources.remove(oid);
-                if let Some(eval) = obj.enrollment_eval_mut() {
-                    if eval.set_eval_state(Default::default()).is_err() {
-                        self.invalid_enrollment_eval_state.insert(*oid);
-                    } else {
-                        self.invalid_enrollment_eval_state.remove(oid);
-                    }
-                    let _ = eval.set_eval_source(None);
-                } else {
-                    self.invalid_enrollment_eval_state.remove(oid);
-                }
-                self.name_index.remove(obj.object_name());
-                if let Some(type_set) = self.type_index.get_mut(&oid.object_type()) {
-                    type_set.retain(|o| o != oid);
-                }
-                self.list_removed(oid);
-                self.audit_membership_changed(*oid, false);
-                retire(obj.as_mut(), Retirement::Removed);
-                self.commander_removed(*oid, obj.as_mut());
-                self.membership_changed(*oid, false);
-                Ok(Some(obj))
-            }
-            _ => Ok(None),
+        self.list_removed(oid);
+        self.audit_membership_changed(*oid, false);
+        self.end_removed(*oid, obj.as_mut());
+        self.membership_changed(*oid, false);
+        Ok(Some(obj))
+    }
+
+    /// End `object`, out of the database from under `oid`, as an object
+    /// leaving it for good: what [`remove`](Self::remove) and
+    /// [`retire_refused`](Self::retire_refused) both do (#2882). An Audit
+    /// Reporter's status is told; an Event Enrollment's evaluator state is
+    /// reset and its source cleared; a timed object retires as
+    /// [`Retirement::Removed`]; a Schedule or Staging object's NULLs for the
+    /// slots it holds are queued. The records kept under `oid` move only
+    /// while nothing else has been added there since: the enrollments
+    /// that monitored the object are marked for a reset, its database-held
+    /// evaluator source goes, and a reset of its own that failed
+    /// (Event_Detection_Enable FALSE) is recorded, so that the object added
+    /// back under `oid` is reset before it evaluates.
+    fn end_removed(&mut self, oid: ObjectIdentifier, object: &mut dyn BACnetObject) {
+        if let Some(reporter) = object.audit_reporter() {
+            reporter.status_internal().configuration_changed();
         }
+        let reset = object.enrollment_eval_mut().map(|eval| {
+            let reset = eval.set_eval_state(Default::default()).is_ok();
+            let _ = eval.set_eval_source(None);
+            reset
+        });
+        if !self.objects.contains_key(&oid) {
+            self.invalidate_enrollments_monitoring(&oid);
+            self.enrollment_eval_sources.remove(&oid);
+            self.set_enrollment_eval_state_invalidated(oid, reset == Some(false));
+        }
+        retire(object, Retirement::Removed);
+        self.commander_removed(oid, object);
     }
 
     /// Whether [`remove`](Self::remove) would take the object at `oid` out:
@@ -741,6 +756,9 @@ fn retire(object: &mut dyn BACnetObject, retirement: Retirement) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod test_wrapper;
 
 #[cfg(test)]
 mod network_port_tests;

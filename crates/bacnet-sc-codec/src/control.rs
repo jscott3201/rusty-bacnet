@@ -4,13 +4,18 @@ use super::{
     BROADCAST_VMAC, ScFunction, ScMessage, UNKNOWN_VMAC, encode_sc_message,
     first_must_understand_destination_option_marker,
 };
+use alloc::vec;
+use alloc::vec::Vec;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bytes::{Bytes, BytesMut};
 
-#[derive(Clone, Copy)]
-pub(crate) enum ControlRecipient {
+/// Which end of a hub connection received a control message, for
+/// [`validate_control`]: the two differ in when a refusal may be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlRecipient {
+    /// A node's hub connector, which stays silent to an addressed message.
     HubConnector,
-    #[cfg(feature = "sc-tls")]
+    /// A hub, on a connection it accepted.
     AcceptingHub,
 }
 
@@ -45,7 +50,7 @@ pub fn control_envelope_error(msg: &ScMessage) -> Option<ErrorCode> {
 
 /// An error always discards the envelope; its optional NAK is connection-local.
 /// Supply a successfully decoded message and its original wire bytes.
-pub(crate) fn validate_control(
+pub fn validate_control(
     msg: &ScMessage,
     wire: &[u8],
     recipient: ControlRecipient,
@@ -110,7 +115,7 @@ mod tests {
         // marker, which cannot arise from the receive loops' paired inputs.
         for function in [0x08, 0x0A] {
             let wire = [function, 2, 0x22, 0x33, 0xFE, 0, 0, 0x1E];
-            let msg = crate::sc_frame::decode_sc_message(&wire).unwrap();
+            let msg = crate::decode_sc_message(&wire).unwrap();
             assert_eq!(
                 validate_control(&msg, &[], ControlRecipient::HubConnector),
                 Err(None)

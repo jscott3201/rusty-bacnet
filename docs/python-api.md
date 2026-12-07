@@ -5442,6 +5442,21 @@ server.add_event_enrollment(
 )
 ```
 
+A Schedule writes its references when its value changes. On a server
+claiming protocol revision 24, `add_schedule(...,
+write_every_scheduled_action=True)` sets Write_Every_Scheduled_Action (#2853),
+and the Schedule then writes at every scheduled action: each time another
+time-value or Schedule_Default comes into effect, even with the value already
+written, including one that a change of the server's clock brings into
+effect (seen at the next once-a-minute pass). A NULL entry is an action too:
+one that hands control to Schedule_Default writes it again even when it was
+in effect already, and an exception's NULL that hands control back to a weekly
+entry already in effect writes that entry's value again, so an exception made
+only of NULLs rewrites the weekly value at each of its entries. The property
+reads False
+unless set and a client may write it. Below 24 the Schedule has no such
+property, and `True` raises `ValueError` naming revision 24.
+
 A Notification Class with `storage_path` keeps the Recipient_List a client
 writes in that file and serves it again after a restart, and a written
 Description too (#2364); without it they live in memory only. The file is replaced whole on each list write, and the

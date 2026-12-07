@@ -601,6 +601,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bacnet-sc-codec"
+version = "0.16.0"
+dependencies = [
+ "bacnet-types",
+ "bytes",
+]
+
+[[package]]
 name = "bacnet-server"
 version = "0.16.0"
 dependencies = [
@@ -682,6 +690,7 @@ dependencies = [
  "bacnet-mstp-codec",
  "bacnet-mstp-core",
  "bacnet-npdu",
+ "bacnet-sc-codec",
  "bacnet-test-pki",
  "bacnet-time",
  "bacnet-types",

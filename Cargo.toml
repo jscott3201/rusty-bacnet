@@ -11,6 +11,7 @@ members = [
     "crates/bacnet-mstp-sim",
     "crates/bacnet-bip-codec",
     "crates/bacnet-bip-core",
+    "crates/bacnet-sc-codec",
     "crates/bacnet-router-core",
     "crates/bacnet-transport",
     "crates/bacnet-network",
@@ -65,6 +66,7 @@ default-members = [
     "crates/bacnet-mstp-sim",
     "crates/bacnet-bip-codec",
     "crates/bacnet-bip-core",
+    "crates/bacnet-sc-codec",
     "crates/bacnet-router-core",
     "crates/bacnet-transport",
     "crates/bacnet-network",
@@ -110,6 +112,7 @@ bacnet-mstp-codec = { version = "0.16.0", path = "crates/bacnet-mstp-codec", def
 bacnet-mstp-core = { version = "0.16.0", path = "crates/bacnet-mstp-core", default-features = false }
 bacnet-bip-codec = { version = "0.16.0", path = "crates/bacnet-bip-codec", default-features = false }
 bacnet-bip-core = { version = "0.16.0", path = "crates/bacnet-bip-core" }
+bacnet-sc-codec = { version = "0.16.0", path = "crates/bacnet-sc-codec" }
 bacnet-router-core = { version = "0.16.0", path = "crates/bacnet-router-core" }
 bacnet-transport = { version = "0.16.0", path = "crates/bacnet-transport" }
 bacnet-network = { version = "0.16.0", path = "crates/bacnet-network" }

@@ -28,18 +28,6 @@ pub(super) fn sent(lab: &Lab, service: u8) -> usize {
     lab.services().iter().filter(|s| **s == service).count()
 }
 
-/// Wait, on the real clock, for the client's pooled hubs to go, their
-/// tasks ended, so the lab can take its client back.
-pub(super) async fn hubs_gone(lab: &Lab) {
-    for _ in 0..500 {
-        if super::stream_tests::pooled(&lab.client) == 0 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("a pooled hub outlived its watches");
-}
-
 /// Whether `update` is of `point`, subscribed.
 fn subscribed(update: &Update, point: &Point) -> bool {
     update.point == *point && update.state == State::Subscribed
@@ -112,7 +100,7 @@ async fn a_removal_beside_a_waiting_next_lets_nothing_through_after() {
                 if after && update.point == one {
                     late.push(update);
                 } else if update.point == two && number(&update) == Some(-1.0) {
-                    return late;
+                    return (late, watch);
                 }
             }
         })
@@ -132,14 +120,15 @@ async fn a_removal_beside_a_waiting_next_lets_nothing_through_after() {
     removed.store(true, Ordering::SeqCst);
     writer.await.unwrap();
     set(&lab, 2, -1.0).await;
-    let late = tokio::time::timeout(wait, reader)
+    let (late, watch) = tokio::time::timeout(wait, reader)
         .await
         .expect("the reader saw the last change")
         .unwrap();
     assert!(late.is_empty(), "after the removal: {late:?}");
-    drop((control, device));
+    // Joins the hub's tasks, its receiver included (see `Lab::stop`).
+    assert!(lab.client.shutdown_watches(wait).await);
+    drop((watch, control, device));
     let lab = Arc::try_unwrap(lab).ok().expect("the lab's last holder");
-    hubs_gone(&lab).await;
     lab.stop().await;
 }
 

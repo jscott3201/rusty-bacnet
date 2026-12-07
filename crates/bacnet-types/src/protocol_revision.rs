@@ -20,7 +20,7 @@
 //! |---|---|---|
 //! | 22 | 135-2020 | the default |
 //! | 23 | Addendum 135-2020cd: one required TLS 1.3 suite, signature and key exchange for BACnet/SC | nothing to declare; the BACnet/SC transport offers all three |
-//! | 24 | Addenda 135-2020bv, ca, cc and ce | Color and Color Temperature (types 63 and 64), the Lighting Output trims and the lighting colour links |
+//! | 24 | Addenda 135-2020bv, ca, cc and ce | Color and Color Temperature (types 63 and 64), the Lighting Output trims, the lighting colour links and the Schedule's Write_Every_Scheduled_Action |
 //!
 //! Everything here is `no_std` and allocation-free, so a firmware Device
 //! builds its bit strings with the same code a hosted one does.

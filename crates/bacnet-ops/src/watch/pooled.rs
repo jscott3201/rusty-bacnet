@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bacnet_transport::port::TransportPort;
 
-use super::hub::{Hub, PROCESS_RANGES};
+use super::hub::{Hub, PROCESS_RANGES, abort_and_join};
 use super::{Point, Watch, WatchError, WatchSettings};
 use crate::client::{Client, lock};
 use crate::device::Device;
@@ -106,10 +106,20 @@ impl<T: TransportPort + 'static> Client<T> {
     /// [`Hub::shutdown`] does: each watch on them ends at once (its `next`
     /// gives `None`), every point stops, and this waits up to `wait` for
     /// the cancels, all hubs at once. True when every cancel finished in
-    /// time; the subscriptions of the others lapse with their lifetime. A
-    /// watch made after makes a new hub.
+    /// time; the subscriptions of the others lapse with their lifetime.
+    ///
+    /// Whatever it returns, the hubs' own tasks, their notification
+    /// receivers and device schedulers, have ended by then, those of a hub
+    /// that ended with its last watch too, whose receiver goes a moment
+    /// after the hub (#3007). Each task left is aborted and then joined, and
+    /// an aborted task ends at its next poll, so the joins wait on the
+    /// runtime, not on the task's work, and the call keeps to `wait` as
+    /// before. A subscription's renewal is not one of them: one stopped
+    /// without a join (its scheduler aborted past `wait`, or its point
+    /// moved or left to lapse) lets go of the low-level client a moment
+    /// later. A watch made after makes a new hub.
     pub async fn shutdown_watches(&self, wait: Duration) -> bool {
-        let hubs = lock(&self.shared.watch_pool).drain();
+        let (hubs, tasks) = lock(&self.shared.watch_pool).drain();
         let mut shutting = tokio::task::JoinSet::new();
         for hub in hubs {
             shutting.spawn(async move { hub.shutdown(wait).await });
@@ -118,6 +128,10 @@ impl<T: TransportPort + 'static> Client<T> {
         while let Some(done) = shutting.join_next().await {
             all &= done.unwrap_or(false);
         }
+        // A hub shut above took its own; a hub gone left its receiver, and
+        // the scheduler that let the hub go may still be ending.
+        let left: Vec<_> = tasks.iter().flat_map(|held| lock(held).close()).collect();
+        abort_and_join(left).await;
         all
     }
 

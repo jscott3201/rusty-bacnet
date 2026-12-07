@@ -205,7 +205,8 @@ but not `[workspace.lints]`, since samples print to the terminal.
 when `alloc` replaces their default `std` feature, and without an allocator
 when neither is on (#1614). `bacnet-objects` builds without `std` with
 `alloc` (#1615), on targets with atomic compare-and-swap (so not
-`thumbv6m-none-eabi`); it has no build without an allocator. The MS/TP and B/IP
+`thumbv6m-none-eabi`); it has no build without an allocator. `bacnet-sc-codec`
+never uses `std` and always needs an allocator. The MS/TP and B/IP
 crates (`bacnet-mstp-codec`, `bacnet-mstp-core`, `bacnet-bip-codec` and
 `bacnet-bip-core`), the router core (`bacnet-router-core`), the cores'
 time type (`bacnet-time`) and the network-layer vocabulary (`bacnet-npdu`)
@@ -1499,9 +1500,9 @@ calls themselves, and fails unless both come to the same outcome.
 The NPDU, router core and transport fuzz crates (#2851) each hold a
 reference reading of their wire layouts, written without the crate's code,
 and compare the decoders against it. The transport's builds the crate
-without `sc-tls`, so none of the TLS stack, and reaches the BACnet/SC
-receive-admission checks through its hidden `test-support` feature
-(`bacnet_transport::sc_frame::admission`, not a stable API).
+without `sc-tls`, so none of the TLS stack, and takes the BACnet/SC message
+codec and its receive-admission checks from `bacnet-sc-codec`
+(`bacnet_sc_codec::admission`, hidden and not a stable API).
 The oracle of each target is in the doc comment at the top of its file (for
 the object crate's targets, of its `src/lib.rs`; for the NPDU, router core
 and transport targets, of the module in `src/` that the target calls).
@@ -1576,11 +1577,11 @@ Postponed handled as an abandoned request within five.
 `crates/bacnet-time/**`, `crates/bacnet-npdu/**`,
 `crates/bacnet-router-core/**`,
 `crates/bacnet-encoding/**`, `crates/bacnet-services/**`,
-`crates/bacnet-types/**`, the transport's BACnet/SC and Ethernet code (its
-fuzz crate, `src/sc_frame.rs` and `src/sc_frame/**`,
+`crates/bacnet-types/**`, `crates/bacnet-sc-codec/**`, the transport's
+BACnet/SC and Ethernet code (its fuzz crate, `src/sc_frame.rs`,
 `src/sc/connection.rs`, `src/sc/source_admission.rs`, `src/sc_limits.rs`,
-`src/ethernet/**`, and its `Cargo.toml`, which holds the `test-support`
-feature), the object crate's persistence code (its fuzz
+`src/ethernet/**`, and its `Cargo.toml`, which holds the features the fuzz
+crate builds with), the object crate's persistence code (its fuzz
 crate, `tests/support/restore*.rs`, `src/**/*persistence*.rs`,
 `src/log_persistence/**`, `src/audit/persistence/**`, the durable file
 plumbing in `src/durable.rs` and `src/durable/**`, and its `Cargo.toml`,
@@ -1833,7 +1834,7 @@ Clippy runs seven ways:
 - `bacnet-cli` with no default features (without the TUI), on Linux, macOS and Windows;
 - the `no_std` crates (`bacnet-time`, `bacnet-npdu`, `bacnet-mstp-codec`,
   `bacnet-mstp-core`, `bacnet-bip-codec`, `bacnet-bip-core`,
-  `bacnet-router-core`, and `bacnet-types`,
+  `bacnet-router-core`, `bacnet-sc-codec`, and `bacnet-types`,
   `bacnet-encoding` and `bacnet-services` with `alloc` in place of their
   default `std`, and with neither, and `bacnet-objects` with `alloc`,
   except on `thumbv6m-none-eabi`) on
@@ -2998,7 +2999,8 @@ permissions it declares (the workflow's default is none):
   `bacnet-bip-core` and `bacnet-router-core`, which a token scoped to
   existing crates couldn't publish, as 0.12.0 was for `bacnet-endpoint` and
   `bacnet-cli`. 0.15.0 is the first release of `bacnet-ops` and
-  `bacnet-mcp`, so its token must be able to publish new crates too.
+  `bacnet-mcp`, so its token must be able to publish new crates too, as
+  must 0.17.0's for `bacnet-sc-codec`.
   crates.io trusted publishing may replace it later.
 - **PyPI trusted publishing.** PyPI accepts the PyPI job's OIDC token for
   `rusty-bacnet` when the project's trusted publisher names owner

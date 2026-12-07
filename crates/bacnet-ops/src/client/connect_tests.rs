@@ -122,7 +122,7 @@ async fn a_watch_renews_early_enough_for_the_clients_own_timers() {
     assert_eq!(client.request_budget(), Duration::from_secs(80));
     let watch = client.watch([]).unwrap();
     let control = watch.control();
-    let hubs = client.shared.watch_pool.lock().unwrap().drain();
+    let (hubs, _) = client.shared.watch_pool.lock().unwrap().drain();
     assert_eq!(hubs.len(), 1);
     assert_eq!(hubs[0].options().renewal_margin, Duration::from_secs(150));
     drop((hubs, control, watch));
