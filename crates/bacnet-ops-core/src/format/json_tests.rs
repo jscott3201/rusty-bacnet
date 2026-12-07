@@ -223,6 +223,24 @@ fn a_raw_fragment_is_escaped_as_a_string_is() {
     }
 }
 
+/// A raw fragment that breaks serde_json's contract (one built without
+/// its check) still passes no control but JSON's whitespace: ESC and a C0
+/// control come out escaped, tab, line feed and carriage return as they
+/// are.
+#[test]
+fn an_unchecked_raw_fragment_passes_only_json_whitespace() {
+    let fragment = format!("{}[2J{}\t\n\r", '\u{1b}', '\u{7}');
+    let mut out = Vec::new();
+    Escaping(CompactFormatter)
+        .write_raw_fragment(&mut out, &fragment)
+        .unwrap();
+    let written = String::from_utf8(out).unwrap();
+    assert_eq!(
+        written,
+        format!("{}[2J{}\t\n\r", esc(&["001b"]), esc(&["0007"]))
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 

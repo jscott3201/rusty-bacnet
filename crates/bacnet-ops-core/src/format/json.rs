@@ -10,8 +10,9 @@
 //! [`is_unsafe_on_screen`] matches, a UTF-16 surrogate pair above U+FFFF:
 //! the set the CLI's tables and the TUI clean, so they agree. A JSON reader
 //! reads the same strings back; only the bytes change. The `bacnet` CLI
-//! prints all of its JSON through it, and `bacnet_ops`' inventory writes
-//! its JSON with it.
+//! prints all of its JSON through it (`bacnet mcp`'s JSON-RPC, which an
+//! agent host reads, goes through rmcp instead), and `bacnet_ops`'
+//! inventory writes its JSON with it.
 //!
 //! ```
 //! use bacnet_ops_core::format::json;
@@ -127,13 +128,15 @@ impl<F> Escaping<F> {
 }
 
 /// Whether the writer escapes `ch`: a character [`is_unsafe_on_screen`]
-/// matches, but a control below U+0020. A string fragment never holds one
-/// (serde_json escapes those itself), and in a raw fragment one can only be
-/// JSON's whitespace between tokens, where an escape would be invalid.
-/// Valid JSON holds every other unsafe character only inside a string, so
-/// its escape is valid wherever it stands.
+/// matches, but JSON's whitespace (tab, line feed, carriage return), which
+/// in a raw fragment stands between tokens, where an escape would be
+/// invalid. A string fragment never holds those three (serde_json escapes
+/// them itself). Valid JSON holds every other unsafe character only inside
+/// a string, so its escape is valid wherever it stands; and a raw fragment
+/// built outside serde_json's contract still can't pass another control
+/// (ESC included) to the terminal.
 fn escaped(ch: char) -> bool {
-    ch >= ' ' && is_unsafe_on_screen(ch)
+    !matches!(ch, '\t' | '\n' | '\r') && is_unsafe_on_screen(ch)
 }
 
 /// Forward each named [`Formatter`] call to the wrapped formatter.
@@ -173,11 +176,13 @@ impl<F: Formatter> Formatter for Escaping<F> {
         })
     }
 
-    // The rest of serde_json's `Formatter`, as of serde_json 1.0.154 (31
-    // methods, the two above included): a method missing here would fall
-    // back to the trait's default and lose `F`'s layout, which
-    // `layouts_match_serde_json_when_nothing_is_unsafe` catches for the
-    // methods the pretty formatter overrides.
+    // The rest of serde_json's `Formatter`, checked against serde_json
+    // 1.0.154 (31 methods, the two above included). A method missing here
+    // falls back to the trait's default and loses `F`'s layout.
+    // `layouts_match_serde_json_when_nothing_is_unsafe` catches that only
+    // for today's methods the pretty formatter overrides: a method a later
+    // serde_json adds needs adding here by hand. Escaping doesn't depend
+    // on this list; every string still reaches `write_string_fragment`.
     forward! {
         write_null();
         write_bool(value: bool);
