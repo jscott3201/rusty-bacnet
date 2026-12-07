@@ -67,7 +67,7 @@ Three more guards stop a write you didn't mean:
 - A preview left for two minutes is declined.
 - Just before sending, the TUI reads the target again. If the old value or the slot's holder changed since the preview, nothing is sent and the result asks you to review it again.
 
-Esc declines. Nothing is sent, and the audit log records the decline.
+Esc declines. Nothing is sent, and the audit log records the decline. A confirmation that is still open when its session ends, on a disconnect or a reconnect, is declined too, and its record gives the reason `session-ended`. Quitting with one open also declines it.
 
 ## The result
 

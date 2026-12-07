@@ -168,7 +168,8 @@ fn ctrl_c_on_a_preview_declines_it() {
     assert_eq!(
         commands,
         [Command::Safety(SafetyCommand::Declined {
-            change: Change::Write(preview)
+            change: Change::Write(preview),
+            ended: false,
         })]
     );
     assert_eq!(app.overlay, Overlay::None);

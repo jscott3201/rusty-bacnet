@@ -26,7 +26,10 @@ use crate::tui::safety::{
 };
 use bacnet_tool::safety::FrontEnd;
 
+mod declined;
 pub(crate) mod revert;
+
+use self::declined::declined;
 
 /// How long after a preview opens its confirmation is ignored, so a
 /// repeating key can't confirm a write nobody has seen.
@@ -390,8 +393,13 @@ impl App {
     }
 
     /// Quit, through the exit guard when the ledger holds changes or a
-    /// write session request is still out.
-    pub(super) fn request_quit(&mut self) {
+    /// write session request is still out. A confirmation on screen (one
+    /// opened between two Ctrl-Cs) is declined first, as Esc declines it;
+    /// a revert-all the exit guard started goes with it.
+    pub(super) fn request_quit(&mut self, out: &mut Vec<Command>) {
+        if self.decline_shown(false, out) {
+            self.safety.quitting = false;
+        }
         let guarding =
             matches!(&self.overlay, Overlay::Safety(m) if matches!(**m, Modal::ExitGuard(_)));
         let open = !self.safety.ledger.is_empty() || self.safety.pending.is_some();
@@ -588,7 +596,7 @@ impl App {
                 if self.agent_answer(req, AgentAnswer::Declined) {
                     return None;
                 }
-                declined(change, out);
+                declined(change, false, out);
                 self.flash("Declined: nothing was sent.", FLASH_FOR);
                 return self.after_declined();
             }
@@ -638,7 +646,7 @@ impl App {
                 "The write session has expired; nothing was sent.",
                 FLASH_FOR,
             );
-            declined(change, out);
+            declined(change, false, out);
             return self.after_declined();
         }
         // An agent's write goes back to its session, which sends it.
@@ -784,15 +792,6 @@ impl App {
             });
         }
     }
-}
-
-/// Record a declined change, a device management request without its
-/// password: the password goes no further than the dialog.
-fn declined(mut change: Change, out: &mut Vec<Command>) {
-    if let Change::Device(request) = &mut change {
-        request.forget_password();
-    }
-    out.push(Command::Safety(SafetyCommand::Declined { change }));
 }
 
 /// The form's write, checked with the one-shot CLI's parsers.

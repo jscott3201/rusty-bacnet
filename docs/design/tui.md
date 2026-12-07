@@ -478,7 +478,13 @@ Hardening after review (#964):
 - The worker reads the targets again just before sending and refuses a
   preview whose pre-image or slot holder changed (audited as a stale
   decline). The app ignores Enter and `y` for 300 ms after a preview opens
-  and declines a preview left for 120 s.
+  and declines a preview left for 120 s. A person's confirmation still open
+  when its session ends is declined through the same `Declined` command,
+  marked `why: "session-ended"` (#3022): `disconnect()` sends it ahead of
+  `Disconnect`, so the ending session's write worker takes it from its
+  queue, and `SessionStarted` sends it to the new session's worker. A quit
+  from an open confirmation declines it as Esc does. An agent's request is
+  left to the agent's own session, which records it.
 - The ledger update goes to the UI right after it is saved, and the exit
   guard also waits on an unanswered Prepare, Execute or Revert. Keep works
   without a session: the passive session or the coordinator flags the entries

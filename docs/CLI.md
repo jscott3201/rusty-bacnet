@@ -1430,6 +1430,9 @@ declined. Just before sending, the TUI reads the targets again; if a pre-image
 or a slot's holder changed since the preview, nothing is sent and the result
 says to review it again. A priority array that was read but isn't 16 values
 refuses the write. Esc declines; nothing is sent and the audit log records it.
+A confirmation still open when its session ends (a disconnect or a
+reconnect) is recorded as declined with the reason `session-ended`, and
+quitting from one declines it (#3022).
 The result shows
 each write's outcome; one the device's policy refuses
 (SERVICE_REQUEST_DENIED) is shown as `DENIED by the device's policy`, apart

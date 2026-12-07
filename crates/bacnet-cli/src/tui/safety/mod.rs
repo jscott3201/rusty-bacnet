@@ -101,11 +101,15 @@ pub(crate) enum SafetyCommand {
         /// The session ran out.
         expired: bool,
     },
-    /// The user declined a confirmation; recorded, nothing sent. A device
-    /// management request comes without its password.
+    /// The user declined a confirmation, or it closed unanswered; recorded,
+    /// nothing sent. A device management request comes without its
+    /// password.
     Declined {
         /// What was declined.
         change: Change,
+        /// Its session ended while it was open: a reconnect or a disconnect
+        /// cleared it (#3022). Recorded with the reason `session-ended`.
+        ended: bool,
     },
     /// Read what the writes need and preview them.
     Prepare {

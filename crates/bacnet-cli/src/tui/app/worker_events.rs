@@ -120,6 +120,11 @@ impl App {
                 }
             }
             WorkerEvent::SessionStarted { generation } => {
+                // A confirmation still open was the ended session's: it is
+                // recorded as declined (`session-ended`) by the new
+                // session's write worker, which takes commands from now on
+                // (#3022).
+                self.decline_shown(true, out);
                 self.generation = generation;
                 if let Some(monitor) = self.monitor.as_deref_mut() {
                     monitor.scan = None;

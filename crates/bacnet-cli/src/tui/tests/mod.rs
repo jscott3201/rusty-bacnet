@@ -159,6 +159,7 @@ mod writes_ledger_refused;
 mod writes_light;
 mod writes_outcomes;
 mod writes_revert;
+mod writes_session_end;
 mod writes_tiers;
 
 use std::net::Ipv4Addr;
