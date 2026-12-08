@@ -1138,7 +1138,9 @@ DNS, TCP, TLS, the WebSocket upgrade with the hub subprotocol, and
 Connect-Request/Accept), marks the one that failed and says what to try: an
 untrusted CA, an expired or future-dated certificate (with clock skew when it
 is close), a hub certificate for another host (the hint says every other check
-passed, and how to pin the hub's key if the check is turned off), a hub key
+passed, and how to pin the hub's key if the check is turned off, and a Names
+line under it lists the DNS names and IP addresses the certificate carries,
+at most 8, each cut at 64 characters and escaped; #2909), a hub key
 that matches no pin, a key mismatch, a missing client-authentication key usage, a proxy
 that drops the upgrade or refuses it with an HTTP status (which the hint
 names), an upgrade answer with a bad WebSocket header, a malformed one or

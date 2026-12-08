@@ -319,7 +319,10 @@ connection view shows them, and the hub check's line when it is not the
 default; on failure the limit the dial used, in the heading, the phase that
 failed (URL, DNS, TCP, TLS, WebSocket, Connect), each phase's mark, the TUI
 doctor's hint, the error's own text with its BACnet/SC error code, and any
-certificates a refused hub presented. A dial that fails, or whose
+certificates a refused hub presented. For a hub certificate for another host,
+a `Names:` line under the hint lists the DNS names and IP addresses the
+certificate carries (#2909), as the [hub name verification](#hub-name-verification)
+section says. A dial that fails, or whose
 configuration is refused before any socket opens, exits 5.
 
 In JSON the same document carries a `connection` object: string `hub_url`,
@@ -344,8 +347,10 @@ the hub's handshake signature by IANA name, such as
 `phase` (`url`, `dns`, `tcp`, `tls`, `websocket` or `connect`; null when the
 error does not say), strings `summary`, `hint` and `detail`, nullable string
 `error_code`, and array `presented` of objects with `subject`, `issuer`,
-integer `not_after_unix` and `signature_algorithm`, untrusted and not
-verified. A connection that succeeds says this node's credentials and
+integer `not_after_unix`, `signature_algorithm`, array `names` and integer
+`more_names`, untrusted and not verified. `names` holds the certificate's
+DNS names and IP addresses as the text shows them, at most 8, and
+`more_names` counts the rest (#2909). A connection that succeeds says this node's credentials and
 settings work with that hub now; it says nothing about other hubs, and the
 inventory's `unassessed` list still describes the offline checks.
 
@@ -425,9 +430,14 @@ By default this node's hub dial checks more than that:
 A hub certificate issued without the URL's host in its SAN is refused with a
 "hub certificate is for another host" diagnosis, even where a peer using only
 the default check would accept it. The TLS library checks the name last, so
-by then the certificate has passed every other check; the error's detail
-lists the names it carries. Reissue the hub's certificate with that name or
-address, or dial a name it already carries.
+by then the certificate has passed every other check. The diagnosis lists the
+DNS names and IP addresses the certificate carries, in `sc-check --connect`
+and in the TUI's connection doctor (#2909). They come from a certificate no
+one has verified, so they are shown bounded: at most 8 and a count of the
+rest, each DNS name cut at 64 characters (`…` after the closing quote) and in
+double quotes, with control and invisible characters escaped as `\u{..}`.
+Reissue the hub's certificate with that name or address, or dial a name it
+already carries.
 
 Where neither is possible, `--sc-hub-name-check off` (`hub_name_check = "off"`
 in a profile, `sc_hub_name_check="off"` in Python,

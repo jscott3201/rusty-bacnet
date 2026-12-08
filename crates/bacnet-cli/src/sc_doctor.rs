@@ -20,6 +20,7 @@ use bacnet_transport::sc::{
 use bacnet_types::enums::ErrorCode;
 
 mod fault;
+mod names;
 
 // The TUI shows the chains; `sc-check --connect` reads them off a failure.
 #[cfg(feature = "tui")]
@@ -27,6 +28,8 @@ pub(crate) use fault::CertSummary;
 #[cfg(all(feature = "sc-tls", feature = "tui"))]
 pub(crate) use fault::summarize;
 pub(crate) use fault::{Fault, ScFailure};
+#[cfg(all(test, feature = "tui"))]
+pub(crate) use names::CertNames;
 
 /// One phase of a hub dial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,8 +471,8 @@ pub(crate) fn tls(failure: ScTlsFailure) -> (String, String) {
         ScTlsFailure::PeerCertificate(R::NameMismatch) => (
             "hub certificate is for another host".into(),
             "The hub's certificate passed every other check (trusted, in date, for server \
-             use) but does not name the host in the URL; the names it carries are in the \
-             detail. Dial a name it carries, or have it reissued for this one. Where site \
+             use) but does not name the host in the URL; the names it carries are listed \
+             below. Dial a name it carries, or have it reissued for this one. Where site \
              policy allows, turn the check off (--sc-hub-name-check off, or hub_name_check \
              = \"off\" in the profile's [sc] table) and pin the hub's key: take the pin from \
              the hub's certificate file with bacnet sc-check --sc-cert FILE (spki_sha256), \

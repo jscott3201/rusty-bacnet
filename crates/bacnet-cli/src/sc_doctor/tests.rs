@@ -248,7 +248,7 @@ fn a_name_or_pin_miss_points_at_the_hubs_certificate_file() {
     assert_eq!(name.summary, "hub certificate is for another host");
     for part in [
         "passed every other check",
-        "names it carries are in the detail",
+        "names it carries are listed below",
         "--sc-hub-name-check off",
         "hub_name_check = \"off\"",
         "bacnet sc-check --sc-cert FILE (spki_sha256)",

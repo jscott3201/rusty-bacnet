@@ -63,6 +63,11 @@ struct Failure {
     error_code: Option<String>,
     /// The certificates a refused hub presented, leaf first; not verified.
     presented: Vec<Presented>,
+    /// For a hub certificate for another host, the names it carries, as
+    /// the text shows them under the hint (#2909); the JSON has them in
+    /// `presented`.
+    #[serde(skip)]
+    names: Option<String>,
     /// The phase that failed, and each phase's mark, for the human
     /// timeline.
     #[serde(skip)]
@@ -80,6 +85,11 @@ struct Presented {
     #[serde(skip)]
     not_after: String,
     signature_algorithm: String,
+    /// Its first DNS names and IP addresses as the text shows them:
+    /// bounded, a DNS name quoted and escaped (#2909).
+    names: Vec<String>,
+    /// How many more it carries.
+    more_names: usize,
 }
 
 /// Dial the hub once with the command line's SC settings, and disconnect.
@@ -132,6 +142,7 @@ fn run(args: &TransportArgs) -> Result<Option<ScTlsReport>, Error> {
 fn failure(error: &Error) -> Failure {
     let failure = ScFailure::from_error(error);
     let diagnosis = sc_doctor::diagnose(&failure.fault);
+    let names = failure.mismatched_names().map(ToString::to_string);
     Failure {
         phase: diagnosis.failed.map(phase_key),
         summary: diagnosis.summary,
@@ -141,14 +152,20 @@ fn failure(error: &Error) -> Failure {
         presented: failure
             .presented
             .into_iter()
-            .map(|cert| Presented {
-                subject: cert.subject,
-                issuer: cert.issuer,
-                not_after_unix: cert.not_after_unix,
-                not_after: cert.not_after,
-                signature_algorithm: cert.signature_algorithm,
+            .map(|cert| {
+                let names = cert.names.unwrap_or_default();
+                Presented {
+                    subject: cert.subject,
+                    issuer: cert.issuer,
+                    not_after_unix: cert.not_after_unix,
+                    not_after: cert.not_after,
+                    signature_algorithm: cert.signature_algorithm,
+                    names: names.shown,
+                    more_names: names.more,
+                }
             })
             .collect(),
+        names,
         at: diagnosis.failed,
         marks: diagnosis.marks,
     }
@@ -231,6 +248,9 @@ fn failed(failure: &Failure, output: &mut impl Write) -> io::Result<()> {
         writeln!(output, "  {}", timeline.join(", "))?;
     }
     writeln!(output, "  Hint: {}", failure.hint)?;
+    if let Some(names) = &failure.names {
+        writeln!(output, "  Names: {names} (as presented, not verified)")?;
+    }
     match &failure.error_code {
         Some(code) => writeln!(
             output,
