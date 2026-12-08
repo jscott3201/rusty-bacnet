@@ -113,6 +113,7 @@ fn weekday_is_monday_first_and_advances_one_per_day_over_every_date() {
             for d in month_days(year, month) {
                 assert_eq!(d.weekday(), expected, "{d:?}");
                 assert_eq!(d.days_since_1970(), number, "{d:?}");
+                assert_eq!(SpecificDate::from_days_since_1970(number), Some(d));
                 assert_eq!(SpecificDate::from_date(&d.to_date()), Some(d));
                 assert_eq!(d.to_date().day_of_week, expected);
                 expected = expected % 7 + 1;
@@ -124,6 +125,20 @@ fn weekday_is_monday_first_and_advances_one_per_day_over_every_date() {
     // 255 years, 62 of them leap years.
     assert_eq!(count, 255 * 365 + 62);
     assert_eq!(day(1970, 1, 1).days_since_1970(), 0);
+    // The first and last days, by number; then the day before 1900, the
+    // day after 2154 and the far ends.
+    assert_eq!(
+        SpecificDate::from_days_since_1970(-25_567),
+        Some(day(1900, 1, 1))
+    );
+    assert_eq!(
+        SpecificDate::from_days_since_1970(67_569),
+        Some(day(2154, 12, 31))
+    );
+    assert_eq!(number, 67_570);
+    for outside in [-25_568, 67_570, i64::MIN, i64::MAX] {
+        assert_eq!(SpecificDate::from_days_since_1970(outside), None);
+    }
 }
 
 #[test]

@@ -38,8 +38,8 @@ fn idle() -> (PropertyValue, PropertyValue) {
     (
         PropertyValue::Enumerated(INACTIVE.to_raw()),
         PropertyValue::List(vec![
-            PropertyValue::Date(UNSPECIFIED_DATETIME.0),
-            PropertyValue::Time(UNSPECIFIED_DATETIME.1),
+            PropertyValue::Date(UNSPECIFIED_DATE_TIME.0),
+            PropertyValue::Time(UNSPECIFIED_DATE_TIME.1),
         ]),
     )
 }

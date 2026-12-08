@@ -103,7 +103,7 @@ use super::{
     LoadControlObject, boolean_write, check_requested_level, check_start_time, choice_default,
     decode_date_time_write, decode_shed_level_write, shed_levels_write, unsigned_write,
 };
-use crate::clock::UNSPECIFIED_DATETIME;
+use crate::clock::UNSPECIFIED_DATE_TIME;
 use crate::common;
 #[cfg(feature = "durable-writes")]
 use crate::durable::staged;
@@ -595,7 +595,7 @@ fn next_request(
             if enable {
                 next.start_time = start;
                 // ReceiveShedRequest: a Start_Time starts a request.
-                if next.state == ShedState::SHED_INACTIVE && start != UNSPECIFIED_DATETIME {
+                if next.state == ShedState::SHED_INACTIVE && start != UNSPECIFIED_DATE_TIME {
                     next.state = ShedState::SHED_REQUEST_PENDING;
                 }
             }
@@ -646,7 +646,7 @@ fn decided(request: &mut LoadControlSnapshot, now: Option<i64>) {
     if !request.enable || over {
         request.state = ShedState::SHED_INACTIVE;
         request.requested_shed_level = choice_default(&request.requested_shed_level);
-        request.start_time = UNSPECIFIED_DATETIME;
+        request.start_time = UNSPECIFIED_DATE_TIME;
         request.shed_duration = 0;
         request.duty_window = request.agreed_duty_window;
     }

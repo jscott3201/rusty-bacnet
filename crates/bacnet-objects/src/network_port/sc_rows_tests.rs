@@ -128,6 +128,13 @@ fn expected(kind: Kind, claimed: ProtocolRevision) -> Vec<(P, bool, Option<C>)> 
         P::SC_DISCONNECT_WAIT_TIMEOUT,
         P::SC_HEARTBEAT_TIMEOUT,
         P::SC_HUB_CONNECTOR_STATE,
+    ] {
+        rows.push((property, true, None));
+    }
+    // The table leaves the two hub connection records optional.
+    rows.push((P::SC_PRIMARY_HUB_CONNECTION_STATUS, false, None));
+    rows.push((P::SC_FAILOVER_HUB_CONNECTION_STATUS, false, None));
+    for property in [
         P::OPERATIONAL_CERTIFICATE_FILE,
         P::ISSUER_CERTIFICATE_FILES,
         P::CERTIFICATE_SIGNING_REQUEST_FILE,
@@ -153,6 +160,14 @@ fn expected(kind: Kind, claimed: ProtocolRevision) -> Vec<(P, bool, Option<C>)> 
             P::SC_DIRECT_CONNECT_ACCEPT_URIS,
             false,
             Some(C::ScDirectAccept),
+        ));
+    }
+    // Footnote 7.
+    if initiates(kind) || accepts(kind) {
+        rows.push((
+            P::SC_DIRECT_CONNECT_CONNECTION_STATUS,
+            false,
+            Some(C::ScDirectConnect),
         ));
     }
     rows
@@ -195,6 +210,10 @@ fn the_rows_follow_the_claim_and_the_kind() {
                 P::SC_DIRECT_CONNECT_INITIATE_ENABLE,
                 P::SC_DIRECT_CONNECT_ACCEPT_URIS,
                 P::SC_HUB_FUNCTION_ENABLE,
+                P::SC_PRIMARY_HUB_CONNECTION_STATUS,
+                P::SC_DIRECT_CONNECT_CONNECTION_STATUS,
+                P::SC_HUB_FUNCTION_CONNECTION_STATUS,
+                P::SC_FAILED_CONNECTION_REQUESTS,
             ] {
                 let listed = expected(kind, claimed).iter().any(|row| row.0 == property);
                 assert_eq!(

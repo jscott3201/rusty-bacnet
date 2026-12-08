@@ -562,6 +562,7 @@ impl ObjectDatabase {
     pub fn set_clock_reader(&mut self, clock: Option<Arc<dyn ClockReader>>) {
         self.clocks.clock = clock;
         self.rebind_clocks();
+        self.lend_sc_clock_internal();
     }
 
     /// Bind one process-local monotonic source to the database and every

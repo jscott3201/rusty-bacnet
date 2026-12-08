@@ -29,6 +29,7 @@
 use super::*;
 use crate::sc::CLOSE_NORMAL;
 use crate::sc::npdu_admission::DirectPeer;
+use crate::sc::{ScDisconnectCause as Cause, ScWebSocketErrorKind as Kind};
 
 pub(super) async fn serve_npdu_loop<W>(
     write: &mut W,
@@ -50,6 +51,9 @@ pub(super) async fn serve_npdu_loop<W>(
         mut shutdown,
     } = peer;
     let mut retired = member.retirement();
+    // An end that is a failure says so to the connection's record (#2852);
+    // one after the member was retired changes nothing there.
+    let sending = Cause::WebSocket(Kind::Send);
     let mut prefer_send = false;
     let mut idle_deadline = tokio::time::Instant::now() + config.idle_timeout;
     // Whether this side wrote since the last frame it received, and the
@@ -59,6 +63,7 @@ pub(super) async fn serve_npdu_loop<W>(
         let now = tokio::time::Instant::now();
         if now >= idle_deadline {
             debug!("direct idle timeout, closing {peer_addr}");
+            member.lost(&Cause::HeartbeatTimeout);
             socket::close_with(write, Some(CLOSE_NORMAL)).await;
             return;
         }
@@ -85,6 +90,7 @@ pub(super) async fn serve_npdu_loop<W>(
             };
             if !matches!(sent, Ok(Ok(()))) {
                 warn!("direct liveness probe send error for {peer_addr}");
+                member.lost(&sending);
                 return;
             }
             probed = Some(id);
@@ -128,6 +134,7 @@ pub(super) async fn serve_npdu_loop<W>(
                 let _ = request.done.send(result);
                 // A cancelled/failed partial write is never reused.
                 if failed {
+                    member.lost(&sending);
                     return;
                 }
                 // A write is no sign of the peer (#2954): the bound stays
@@ -162,13 +169,18 @@ pub(super) async fn serve_npdu_loop<W>(
                     "direct non-binary frame from {peer_addr}, closing with 1003"
                 );
                 socket::refuse_non_binary(write).await;
+                member.lost(&Cause::WebSocket(Kind::NonBinaryFrame));
                 return;
             }
             Ok(Some(Err(e))) => {
                 crate::warn_throttled!(warnings.frame, "direct recv error from {peer_addr}: {e}");
+                member.lost(&Cause::WebSocket(Kind::Receive));
                 return;
             }
-            Ok(None) => return,
+            Ok(None) => {
+                member.lost(&Cause::WebSocket(Kind::StreamEnded));
+                return;
+            }
             // The probe or the idle bound is due: the top of the loop acts.
             Err(_) => continue,
         };
@@ -204,6 +216,7 @@ pub(super) async fn serve_npdu_loop<W>(
                             Ok(Ok(()))
                         ) {
                             warn!("direct destination-option NAK send error for {peer_addr}");
+                            member.lost(&sending);
                             return;
                         }
                         continue;
@@ -272,6 +285,7 @@ pub(super) async fn serve_npdu_loop<W>(
                     Ok(Ok(()))
                 ) {
                     warn!("direct heartbeat reply send error for {peer_addr}");
+                    member.lost(&sending);
                     return;
                 }
             }

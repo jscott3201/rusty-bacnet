@@ -2,7 +2,7 @@
 //! hand-set monotonic clock and Device clock (#2192).
 
 use super::*;
-use crate::clock::{ClockFrame, UNSPECIFIED_DATETIME};
+use crate::clock::{ClockFrame, UNSPECIFIED_DATE_TIME};
 use crate::traits::Timed;
 use bacnet_types::calendar::SpecificDate;
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier as P};
@@ -296,7 +296,7 @@ fn every_write_in_every_state_follows_the_state_machine() {
                         assert_eq!(fixture.read(P::UPDATE_TIME), datetime(at(1, 0)));
                         assert_eq!(
                             fixture.read(P::EXPIRATION_TIME),
-                            datetime(UNSPECIFIED_DATETIME)
+                            datetime(UNSPECIFIED_DATE_TIME)
                         );
                         assert_eq!(fixture.timer.next_monotonic_deadline(), None);
                     }
@@ -379,7 +379,7 @@ fn without_a_monotonic_clock_elapsed_time_drives_the_countdown() {
     // No Device clock: the transition stamps are unspecified.
     assert_eq!(
         timer.read_property(P::UPDATE_TIME, None).unwrap(),
-        datetime(UNSPECIFIED_DATETIME)
+        datetime(UNSPECIFIED_DATE_TIME)
     );
 }
 
@@ -490,8 +490,8 @@ fn a_new_timer_is_idle_with_the_documented_range() {
             P::MAX_PRES_VALUE,
             PropertyValue::Unsigned(u64::from(u32::MAX)),
         ),
-        (P::UPDATE_TIME, datetime(UNSPECIFIED_DATETIME)),
-        (P::EXPIRATION_TIME, datetime(UNSPECIFIED_DATETIME)),
+        (P::UPDATE_TIME, datetime(UNSPECIFIED_DATE_TIME)),
+        (P::EXPIRATION_TIME, datetime(UNSPECIFIED_DATE_TIME)),
         (
             P::OBJECT_TYPE,
             PropertyValue::Enumerated(ObjectType::TIMER.to_raw()),

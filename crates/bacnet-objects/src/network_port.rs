@@ -39,6 +39,7 @@ mod pending;
 mod registration;
 mod sc;
 mod sc_profile;
+mod sc_records;
 mod sc_rows;
 use bacnet_types::network_number::NetworkNumber;
 pub use bip_config::BipPortConfig;
@@ -363,6 +364,8 @@ mod registration_tests;
 mod required_rows_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod sc_records_tests;
 #[cfg(test)]
 mod sc_rows_tests;
 #[cfg(test)]

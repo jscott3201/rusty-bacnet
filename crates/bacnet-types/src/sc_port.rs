@@ -2,24 +2,86 @@
 //!
 //! An SC port's rows (Addendum 135-2020cc, Clause 12.56 and Table 12-71.8)
 //! report the link: the hub URIs and timers it was started with, the
-//! connector's state now, and the VMAC its latest connection used. The
-//! transport layer owns all of that and the object layer serves it, and
-//! neither crate depends on the other, so the contract between them lives
-//! here, as the B/IP one does ([`bip_port`](crate::bip_port)).
+//! connector's state now, the VMAC its latest connection used, and a record
+//! of each hub and direct connection. The transport layer owns all of that
+//! and the object layer serves it, and neither crate depends on the other,
+//! so the contract between them lives here, as the B/IP one does
+//! ([`bip_port`](crate::bip_port)).
 //!
 //! The link lends a live view, [`ScPortStatus`], which the object reads on
 //! each property read: under the database guard, so it answers at once,
 //! does no I/O and holds its own lock only for a copy. The settings the
 //! link started with don't change while it runs, so the object copies them
 //! once, when the port is published ([`ScPortStatus::settings`]); the
-//! connector state and the VMAC are read live. Two rows read in one request
-//! are two reads and may straddle a change, as the BBMD rows may.
+//! connector state, the VMAC and the connection records are read live.
+//!
+//! **One row, one snapshot.** Each read of a row takes its own copy, so a
+//! connection record never mixes two connections. Two rows read in one
+//! request are two copies and may straddle a change: the connector state
+//! can say connected while the primary hub's record, copied a moment
+//! earlier, still says otherwise. The BBMD rows give the same guarantee.
+//!
+//! **What a peer can put in a record.** A hub, a direct peer or anyone who
+//! can open a connection decides some of what the records hold: an error,
+//! a VMAC, a device UUID (each as the peer claimed it, not verified), an
+//! address, and for a connection the link dialled, the URI, which came from
+//! the peer's Address-Resolution-ACK. An implementation keeps every string
+//! bounded ([`MAX_URI_OCTETS`], [`MAX_ERROR_DETAILS`]) and every list
+//! bounded by what its operator configured, never by what peers do, and
+//! the object bounds them again when it serves them
+//! ([`MAX_DIRECT_CONNECTIONS_SERVED`]). Any reader of the port learns those
+//! addresses and identifiers.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
 
+use crate::constructed::{BACnetSCDirectConnection, BACnetSCHubConnection};
 use crate::enums::ScHubConnectorState;
+use crate::primitives::{Date, Time};
+
+/// The longest URI a BACnet/SC port's row shows, in octets.
+pub const MAX_URI_OCTETS: usize = 256;
+
+/// The longest error detail a connection record carries, in characters.
+pub const MAX_ERROR_DETAILS: usize = 64;
+
+/// The most direct connection records a port's
+/// SC_Direct_Connect_Connection_Status serves, whatever its link hands it.
+/// A link's own bound is its configuration: the connections it may hold
+/// and a fixed few that have ended, and no more than this. Handed more,
+/// the object serves connections that are up before any other record,
+/// and of the others the latest. Handed more that are up than this, it
+/// serves the first of them in the list's order, the longest-standing,
+/// and none of the others: the newest connections are then not shown.
+pub const MAX_DIRECT_CONNECTIONS_SERVED: usize = 1024;
+
+/// Whether a row can show `uri`: at most [`MAX_URI_OCTETS`] of printable
+/// ASCII, with no user information (an `@`), which could carry a password
+/// to every peer that reads the row. A URI that fails is shown as an empty
+/// string.
+pub fn uri_fits_row(uri: &str) -> bool {
+    uri.len() <= MAX_URI_OCTETS && uri.bytes().all(|b| b.is_ascii_graphic() && b != b'@')
+}
+
+/// Which of the two configured hubs a hub connection is to (Annex AB.5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScActiveHub {
+    /// The primary hub.
+    Primary,
+    /// The failover hub, used while the primary cannot be reached.
+    Failover,
+}
+
+/// The clock a device lends its BACnet/SC link to date its connection
+/// records with: the device's local date and time as it was the given time
+/// ago, or `None` with no wall clock.
+///
+/// The link calls it from its own tasks, which may run while a request
+/// holds the object database, so the function must never take the database
+/// guard or any lock a request holds.
+pub type ScPortClock = Box<dyn Fn(Duration) -> Option<(Date, Time)> + Send + Sync>;
 
 /// The settings a BACnet/SC link runs with, as its Network Port reports
 /// them: the values behind the port's configuration rows (Addendum
@@ -103,4 +165,32 @@ pub trait ScPortStatus: Send + Sync {
 
     /// The settings the link started with; `None` before it starts.
     fn settings(&self) -> Option<ScPortSettings>;
+
+    /// The record of the connector's connection to `hub` (Clauses
+    /// 12.56.Y12 and Y13), one consistent copy. The default is a link that
+    /// keeps none: never connected.
+    fn hub_connection(&self, hub: ScActiveHub) -> BACnetSCHubConnection {
+        let _ = hub;
+        BACnetSCHubConnection::NEVER
+    }
+
+    /// The records of the direct connections the link initiated and
+    /// accepted (Clause 12.56.Y22), one consistent copy, bounded by the
+    /// link's configuration, in the order of each record's latest event:
+    /// the record whose latest event is the earliest comes first. The
+    /// object relies on that order where it has to cut the list
+    /// ([`MAX_DIRECT_CONNECTIONS_SERVED`]). The default is a link that
+    /// keeps none.
+    fn direct_connections(&self) -> Vec<BACnetSCDirectConnection> {
+        Vec::new()
+    }
+
+    /// Lend the link `clock`, the device's, to date its records with. A
+    /// record made before any clock was lent is dated then, from its age;
+    /// with no clock lent, every date and time reads unspecified. A clock
+    /// lent later replaces this one for the records still to come. The
+    /// default is a link that keeps no records and drops the clock.
+    fn lend_clock(&self, clock: ScPortClock) {
+        drop(clock);
+    }
 }
