@@ -1,10 +1,11 @@
-//! The revert dialogs, paged (#3021): a confirmation covers only what was
-//! shown, so the ledger's light `y` and each device's group in a
-//! revert-all list every entry they send, as many to a page as the
-//! terminal holds. What the dialog is, the page line and the keys are
-//! pinned above and below the page, so a long value never pushes them out
-//! of view; the app takes the confirming key only once every page has
-//! been drawn ([`Pages`](crate::tui::app::safety::pages::Pages)).
+//! The confirmation dialogs, paged (#3021, #3050): a confirmation covers
+//! only what was shown, so a write (an attached agent's batch included),
+//! a device management request, the ledger's light `y` and each device's
+//! group in a revert-all list everything they send, as many entries to a
+//! page as the terminal holds. What the dialog is, the page line and the
+//! keys are pinned above and below the page, so a long value never pushes
+//! them out of view; the app takes the confirming key only once every
+//! page has been drawn ([`Pages`](crate::tui::app::safety::pages::Pages)).
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -12,11 +13,43 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 
 use super::super::{Theme, centered};
+use super::{item_lines, request_lines, write_head};
 use super::{marks, text_lines, unshown, value_text, written_by};
 use crate::tui::app::App;
 use crate::tui::app::safety::pages::{Dialog, Page, Seen};
+use crate::tui::safety::Change;
 use crate::tui::safety::ledger::Entry;
 use crate::tui::safety::revert::{Revert, tier};
+
+/// The confirmation dialog, request `req`, under `head` (the agent's
+/// banner, if any) with the tier's `keys` below: a write's items in the
+/// order the worker sends them, one entry each; a device management
+/// request as one entry; a revert's group as [`revert`] draws it.
+pub(super) fn confirmation(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    (req, change): (u64, &Change),
+    (title, mut head, keys): (String, Vec<Line<'static>>, Vec<Line<'static>>),
+    theme: &Theme,
+) {
+    let entries: Vec<Vec<Line<'static>>> = match change {
+        Change::Revert(group) => {
+            return revert(frame, area, app, (req, group), (title, head, keys), theme);
+        }
+        Change::Write(preview) => {
+            head.push(write_head(preview, app.style));
+            (preview.items.iter())
+                .map(|item| item_lines(item, theme))
+                .collect()
+        }
+        Change::Device(request) => vec![request_lines(request, app.style, theme)],
+    };
+    let dialog = (title, Dialog::Confirm(req));
+    let order = || (0..entries.len()).collect();
+    let entry = |at: usize| entries[at].clone();
+    draw(frame, area, app, dialog, (head, keys), order, entry, theme);
+}
 
 /// The ledger's light `y`, with no armed session: every change it
 /// reverts, newest first as they are sent, each with its target, the value
@@ -100,11 +133,11 @@ fn light_entry(app: &App, entry: &Entry, theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
-/// The positions of `entries`, newest first as revert sends them: by
-/// sequence number, then by id.
+/// The positions of `entries`, newest first as revert sends them
+/// ([`Entry::revert_order`], the desk's own order).
 fn newest_first(entries: &[Entry]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..entries.len()).collect();
-    order.sort_by_key(|&at| std::cmp::Reverse((entries[at].seq, entries[at].id)));
+    order.sort_by_key(|&at| entries[at].revert_order());
     order
 }
 
@@ -113,7 +146,7 @@ fn newest_first(entries: &[Entry]) -> Vec<usize> {
 /// that set the group's tier first (then the rest, each newest first),
 /// and how many devices are still to confirm. `head` is the agent's
 /// banner, if any; `keys` the tier's.
-pub(super) fn revert(
+fn revert(
     frame: &mut Frame,
     area: Rect,
     app: &App,

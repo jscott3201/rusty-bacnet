@@ -1,9 +1,11 @@
-//! A confirmation covers only what was shown (#3021): a revert's dialog
-//! (the ledger's light `y`, and each device's group in a revert-all) pages
-//! through every entry it will send, and takes its confirming key only
-//! once each entry has been on screen. The view lays the pages out for the
-//! terminal it draws on, then says whether the page went on screen whole;
-//! the app turns the pages, and asks here before it acts on a confirm.
+//! A confirmation covers only what was shown (#3021, #3050): every
+//! confirming dialog (a write's preview, an attached agent's included, a
+//! device management request, the ledger's light `y`, and each device's
+//! group in a revert-all) pages through every entry it will send, and
+//! takes its confirming key only once each entry has been on screen. The
+//! view lays the pages out for the terminal it draws on, then says whether
+//! the page went on screen whole; the app turns the pages, and asks here
+//! before it acts on a confirm.
 //!
 //! The layout is kept until the dialog, its entries or the room for them
 //! change, so a long ledger isn't laid out again on every frame.
@@ -22,8 +24,10 @@ pub(crate) enum Dialog {
     /// [number](super::SafetyState::light): asked again, or over a ledger
     /// reported since, it is a new dialog.
     Light(u64),
-    /// A confirmation, by its request; the paged one is a device's group
-    /// in a revert-all, whose entries never change.
+    /// A confirmation, by its request: a write's preview, a device
+    /// management request or a device's group in a revert-all, whose
+    /// entries never change while it is open (a new one takes a new
+    /// request).
     Confirm(u64),
 }
 

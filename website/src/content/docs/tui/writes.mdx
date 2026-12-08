@@ -40,6 +40,8 @@ Before every write the TUI reads the object's priority array, Present_Value, Rel
 - who holds the slot now: nobody, an earlier write of yours, or another commander, whose value yours replaces without telling them;
 - whether Present_Value will change. A write at a lower priority than the one in control won't change it.
 
+A preview lists every write it sends, in the order they are sent: an agent's revert lists its changes newest first, each a WriteProperty of its own. A preview longer than the screen, such as a long `writem` batch or an agent's batch of up to 20 writes, is split into pages: `PgDn` and `PgUp` move between them, and the line above the keys says which page you are on. What the write is and the keys stay in view on every page. A confirmation covers only what you were shown, so Enter, `y` or the typed instance sends only once every page has been on screen whole (you can type the instance before then). Until then the page line says how many pages you have seen, and if a write not yet shown doesn't fit on the screen it says so: enlarge the terminal.
+
 ![A T1 write preview at priority 12: the slot changes but Present_Value does not.](../../../assets/tui/writes-preview-t1.webp)
 
 ## Confirm by tier

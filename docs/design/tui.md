@@ -452,10 +452,14 @@ profile's `dangerous`), and sends nothing until the last is confirmed. Its
 dialog lists every entry of the group, those that set its tier first, which
 is not the send order (the worker sends newest first). A
 confirmation covers only what the person was shown (decision, 2026-12-07):
-both dialogs page a list longer than the screen (`PgDn`, `PgUp`), keep the
-header, the page line and the keys outside the paged rows
-(`view::safety::paged`), and take the confirming key only once every page
-has been drawn whole. The view lays the page out (`app::safety::pages`),
+both dialogs, and every write and device management confirmation (#3050:
+a write's items in the order the worker sends them, an attached agent's
+batch of up to bacnet-mcp's 20 included), page a list longer than the
+screen (`PgDn`, `PgUp`), keep the header (the agent's banner and what the
+write is), the page line and the keys outside the paged rows
+(`view::safety::paged`), and take the confirming key (Enter, `y`, or the
+typed instance's Enter) only once every page has been drawn whole. The
+view lays the page out (`app::safety::pages`),
 measures the head, the page, the page line and the keys again in the areas
 the layout gave them, at the width drawn, and reports the page seen only
 when all of them fit; seen pages are a prefix of the order shown, so a
@@ -480,8 +484,7 @@ revert's answer must never quit with a write still out. At T3 the
 instance's digits are taken on any page, since the tier line and the typed
 line are pinned and only Enter acts; Enter itself waits for the last page.
 The exit guard's `r` opens the same dialogs as `R` (the light one when every
-entry is light), and its quit follows the revert. Write previews are not
-paged yet. Esc
+entry is light), and its quit follows the revert. Esc
 sends nothing; a decline audits every entry of the revert with the device
 declined. The worker reverts only the entries confirmed, as they were
 shown (one the ledger changed since stays, audited as a stale decline and

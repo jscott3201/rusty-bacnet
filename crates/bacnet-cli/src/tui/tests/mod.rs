@@ -88,6 +88,8 @@ mod mcp_approve;
 #[cfg(feature = "mcp")]
 mod mcp_approve_keys;
 #[cfg(feature = "mcp")]
+mod mcp_approve_pages;
+#[cfg(feature = "mcp")]
 mod mcp_approve_revert;
 #[cfg(feature = "mcp")]
 mod mcp_attach;
@@ -154,6 +156,7 @@ mod writes_app;
 mod writes_arrays;
 mod writes_by_instance;
 mod writes_by_name;
+mod writes_confirm_pages;
 mod writes_indexed;
 mod writes_ledger;
 mod writes_ledger_refused;
