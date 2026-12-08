@@ -20,6 +20,7 @@ use bacnet_client::client::BACnetClient;
 use bacnet_mcp::policy::{ArmMode, Caps, PlanGrant, Rates, Workspace, WriteMode, WritePolicy};
 use bacnet_mcp::{McpServer, Policy};
 use bacnet_ops::Client;
+use bacnet_tool::safety::FrontEnd;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::port::TransportPort;
 
@@ -274,9 +275,11 @@ async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliRes
     };
     let (args, policy, dir) = from_profile(cli, name)?;
     // Held from before the transport is built until the server exits,
-    // writing or idle: a one-shot write on the profile, which would build
-    // this same transport, is refused meanwhile (#2979).
-    let _serving = bacnet_tool::safety::lock::serving(&dir)?;
+    // writing or idle: one front end serves a profile at a time, so a TUI
+    // session or a one-shot write on it, which would build this same
+    // transport, is refused meanwhile, and the server doesn't start while
+    // either has it, naming which (#2979, #3038).
+    let _serving = bacnet_tool::safety::lock::serving(&dir, &FrontEnd::Mcp)?;
     if args.mstp.is_some() {
         return serve_mstp(cli, &args, policy).await;
     }

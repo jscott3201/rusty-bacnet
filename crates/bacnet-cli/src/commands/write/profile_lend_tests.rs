@@ -8,16 +8,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bacnet_client::client::BACnetClient;
-use bacnet_tool::safety::lock::{alone, lock};
+use bacnet_tool::safety::FrontEnd;
+use bacnet_tool::safety::lock::{lock, serving};
 use bacnet_transport::test_transport::TestTransport;
 
 use super::*;
 use crate::output::OutputFormat;
 
-/// Whether `dir`'s profile is held to itself and its ledger locked, each
-/// probe let go at once.
+/// Whether `dir`'s profile is served and its ledger locked, each probe let
+/// go at once.
 fn held(dir: &std::path::Path) -> (bool, bool) {
-    (alone(dir).is_err(), lock(dir, "probe").is_err())
+    (
+        serving(dir, &FrontEnd::Tui).is_err(),
+        lock(dir, "probe").is_err(),
+    )
 }
 
 /// A write that fails (no device answers its read) is stopped by `run`

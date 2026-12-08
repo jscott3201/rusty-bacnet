@@ -471,13 +471,20 @@ entries and audit records: the TUI on that profile lists them, marked
 [Ledger](#write-sessions)). The profile must allow writes (`writes =
 "session"`) and carry the TUI's authorization attestation for that policy;
 priority 6 needs it marked `dangerous`. While a TUI session or `bacnet mcp
-serve` is connected on the profile, idle or not, a write on it is refused:
-their transport is the profile's own, which the write would build again.
-So it is while a TUI holds the profile's workspace, naming the process
-that holds it. A write keeps the profile to itself from before it builds
-its transport until that has stopped and the process exits; meanwhile a
-TUI on the profile doesn't connect, saying why, and connects when tried
-again, and a server doesn't start. Without the default `tui` feature,
+serve` is connected on the profile, idle or not, a write on it is refused,
+naming that process and its id (`this profile is served by bacnet tui (pid
+4242)`; on Windows, which can't read the locked file, only that another
+bacnet process has it): their transport is the profile's own, which the
+write would build again. A write keeps the profile to itself from before
+it builds its transport until that has stopped and the process exits;
+meanwhile a TUI on the profile doesn't connect, saying why, and connects
+when tried again, and a server doesn't start. One front end has a profile
+at a time, so a TUI session and `bacnet mcp serve` don't share one either
+(#3038). A passive TUI session takes no hold, but it is B/IP only and
+listens on the profile's own port: beside a server or a write on the same
+profile the port must be shared (`share_port = true` in the profile), and
+it sees only the traffic that reaches its own socket (see
+[Port sharing](#port-sharing)). Without the default `tui` feature,
 which holds the profiles, the CLI refuses both commands, naming the
 feature.
 
@@ -512,7 +519,7 @@ refused at any tier.
 | `profile-not-authorized` | the TUI never attested its authorization, or its write policy was raised since |
 | `writes-never` | the profile sets `writes = "never"` |
 | `principal-unusable` | the OS user (`USER`, or `USERNAME`) can't be named in the ledger: it holds a control character or is over 256 bytes |
-| `workspace-locked` | a TUI session or an MCP server (`bacnet mcp serve`) is connected on the profile, idle or not, or a TUI holds its workspace |
+| `workspace-locked` | a TUI session, an MCP server (`bacnet mcp serve`) or another write has the profile, idle or not, or a TUI holds its workspace; the message names the process and its id (not on Windows) |
 | `ledger-unusable` | its `ledger.json` can't be used |
 | `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), or priority 6 without `dangerous` |
 | `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`) |
@@ -1373,8 +1380,10 @@ workspace holds the ledger and the audit log; a flags-only session can't arm.
 The arm dialog shows the site and network, takes an optional reason or ticket,
 and a length in minutes (default 15, at most 480). While armed the status bar
 is red with a countdown; at zero the session disarms itself, and `W` disarms
-it early. Only one session at a time may change a profile's ledger: a second
-`bacnet tui` on the same profile can't arm, and says which process holds it.
+it early. Only one session at a time may change a profile's ledger, and only
+one front end at a time connects on a profile (#3038): a second `bacnet tui`
+on it doesn't connect while the first is connected, nor beside `bacnet mcp
+serve`, and says which process has the profile.
 Raising a profile's write policy (`never` to `session`, or `dangerous` to
 true), or using a profile saved before write policies existed, asks for the
 authorization attestation again before connecting.
