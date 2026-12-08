@@ -825,8 +825,14 @@ connections. A profile sets them with `hub_name_check = "off"` and
 `hub_key_pins = ["spki-sha256:..."]` in its `[sc]` table; the defaults are
 left out of a saved file, any other value is part of what an MCP consent
 covers, the flags override them (pins given on the command line replace the
-profile's), and the connection view shows both. The profile editor has no
-field for them. The preview asks for `y` on "Hub name check off" and, without
+profile's), and the connection view shows both. The profile editor's "Name
+check" field takes `required` or `off`, with a one-line warning under it when
+off, and its "Hub key pins" field takes the pins separated by commas or
+spaces, held to the profile file's rules (#2903). On that field Ctrl-F asks
+for the path of the hub's certificate file (a leading `~/` is the home
+directory) and adds the pin `sc-check` computes for it, naming the
+certificate's subject, so a CA's pin taken by mistake shows; the file must be
+a regular file, and is read while a session is up too. The preview asks for `y` on "Hub name check off" and, without
 a pin, on "No key pin". Both flags are refused wherever `--sc-key-exchange`
 is, a ninth or repeated pin at parse time, and an MCP server takes them from
 its profile only.
@@ -1154,7 +1160,9 @@ DNS, TCP, TLS, the WebSocket upgrade with the hub subprotocol, and
 Connect-Request/Accept), marks the one that failed and says what to try: an
 untrusted CA, an expired or future-dated certificate (with clock skew when it
 is close), a hub certificate for another host (the hint says every other check
-passed, and how to pin the hub's key if the check is turned off), a hub key
+passed, and how to pin the hub's key if the check is turned off, and a Names
+line under it lists the DNS names and IP addresses the certificate carries,
+at most 8, each cut at 64 characters and escaped; #2909), a hub key
 that matches no pin, a key mismatch, a missing client-authentication key usage, a proxy
 that drops the upgrade or refuses it with an HTTP status (which the hint
 names), an upgrade answer with a bad WebSocket header, a malformed one or

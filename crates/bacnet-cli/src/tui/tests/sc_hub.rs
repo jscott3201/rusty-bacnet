@@ -45,7 +45,7 @@ const HUB_NOT_AFTER: i64 = 1_924_992_000;
 
 /// A site CA that issues leaves.
 pub(super) struct Site {
-    ca: Ca,
+    pub(super) ca: Ca,
 }
 
 impl Site {
@@ -337,7 +337,7 @@ async fn stopping_the_primary_fails_over_and_its_return_restores_it_in_order() {
 }
 
 /// A TLS server on loopback presenting `cert`, for hubs this node refuses.
-async fn presenting(cert: &Leaf) -> (String, tokio::task::JoinHandle<()>) {
+pub(super) async fn presenting(cert: &Leaf) -> (String, tokio::task::JoinHandle<()>) {
     let config = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
         .with_single_cert(cert.chain(), cert.key().der())

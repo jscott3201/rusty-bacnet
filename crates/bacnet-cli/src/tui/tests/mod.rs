@@ -133,8 +133,12 @@ mod routed_path_hint;
 mod sc_codes;
 #[cfg(feature = "sc-tls")]
 mod sc_hub;
+#[cfg(feature = "sc-tls")]
+mod sc_hub_names;
 mod sc_layout;
 mod sc_lint;
+mod sc_pin_file;
+mod sc_profile_hub;
 mod sc_profile_tls;
 mod sc_profiles;
 #[cfg(feature = "sc-tls")]

@@ -80,6 +80,7 @@ pub mod mstp;
 #[cfg_attr(docsrs, doc(cfg(feature = "serial")))]
 pub mod mstp_serial;
 mod npdu_channel;
+mod peer_text;
 pub mod port;
 mod port_ownership;
 /// Reruns a test whose reserved port another process takes (#2225).

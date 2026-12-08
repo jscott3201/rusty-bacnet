@@ -54,6 +54,7 @@ if-addrs = { version = "0.15", optional = true }
 pcap = { version = "2", optional = true }
 # `termination`: `capture` stops on SIGTERM and SIGHUP as on Ctrl-C (#2783).
 ctrlc = { version = "3", optional = true, features = ["termination"] }
+# Capture's timestamps, and the TUI's non-blocking file opens.
 libc = { version = "0.2", optional = true }
 owo-colors = "4.3.0"
 
@@ -122,6 +123,9 @@ tui = [
     "dep:directories",
     "dep:if-addrs",
     "dep:tui-tree-widget",
+    # O_NONBLOCK, so the profile checks and the editor's pin file open a
+    # FIFO or a terminal without waiting for its other end (#2903).
+    "dep:libc",
 ]
 sc-tls = [
     "bacnet-client/sc-tls",

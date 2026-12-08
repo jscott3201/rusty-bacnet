@@ -153,6 +153,11 @@ impl App {
                     connection.reply(result);
                 }
             }
+            WorkerEvent::KeyPin(result) => {
+                if let Some(connection) = &mut self.connection {
+                    connection.reply(result);
+                }
+            }
             WorkerEvent::PathLimit(text) => self.flash(text, FLASH_FOR),
             WorkerEvent::Rejected { error } if self.monitor_join_refused(&error) => {}
             WorkerEvent::Rejected { error } => {

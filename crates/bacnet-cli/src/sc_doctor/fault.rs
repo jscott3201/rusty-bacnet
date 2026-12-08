@@ -4,11 +4,14 @@
 //! read these (#2889).
 
 use bacnet_transport::sc::{
-    ScConnectError, ScDialStage, ScDisconnectCause, ScTlsFailure, ScWebSocketErrorKind,
+    ScCertificateRejection, ScConnectError, ScDialStage, ScDisconnectCause, ScTlsFailure,
+    ScWebSocketErrorKind,
 };
 use bacnet_transport::sc_frame::ScFunction;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
+
+use super::names::CertNames;
 
 /// Why a connection failed or ended, sorted for the doctor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +130,9 @@ pub(crate) struct CertSummary {
     pub(crate) not_after: String,
     /// The signature algorithm, by the transport's name for it.
     pub(crate) signature_algorithm: String,
+    /// The DNS names and IP addresses it carries, bounded and escaped
+    /// (#2909); `None` when the certificate could not be read.
+    pub(crate) names: Option<CertNames>,
 }
 
 /// A failed client build, for the doctor.
@@ -151,6 +157,23 @@ impl ScFailure {
             detail: error.to_string(),
             presented: presented(error),
         }
+    }
+
+    /// The names the hub's certificate carries, to show beside the hint
+    /// when the dial was refused because it names another host (#2909).
+    /// `None` for any other failure, or when the certificate the hub sent
+    /// first could not be read.
+    pub(crate) fn mismatched_names(&self) -> Option<&CertNames> {
+        let mismatch = matches!(
+            self.fault,
+            Fault::Tls(ScTlsFailure::PeerCertificate(
+                ScCertificateRejection::NameMismatch
+            ))
+        );
+        self.presented
+            .first()
+            .filter(|_| mismatch)
+            .and_then(|leaf| leaf.names.as_ref())
     }
 }
 
@@ -182,6 +205,7 @@ pub(crate) fn summarize(
                 not_after_unix: meta.not_after_unix(),
                 not_after: crate::sc_check::date(meta.not_after_unix()),
                 signature_algorithm: meta.signature_algorithm().to_string(),
+                names: Some(CertNames::of(meta.subject_alt_names())),
             },
             None => CertSummary {
                 subject: "(unparsed certificate)".into(),
@@ -189,6 +213,7 @@ pub(crate) fn summarize(
                 not_after_unix: 0,
                 not_after: String::new(),
                 signature_algorithm: String::new(),
+                names: None,
             },
         })
         .collect()

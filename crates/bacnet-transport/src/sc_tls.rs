@@ -224,19 +224,32 @@ impl TlsWebSocket {
         .await;
         let tls_stream = result.map_err(|e| {
             let tls = tls_failure::classify_dial(&e, local, observed.chain.is_some());
+            let untrusted_peer = observed.chain.map(|chain| {
+                std::sync::Arc::new(ScUntrustedPeerInfo::new(
+                    peer_address,
+                    intended_server_name.clone(),
+                    chain,
+                ))
+            });
+            // The names the refused leaf carries, as already read for the
+            // error's evidence; none when it was not seen or not read.
+            let leaf_names = untrusted_peer
+                .as_deref()
+                .and_then(|peer| peer.certificates().first())
+                .and_then(ScPeerCertificate::metadata)
+                .map(ScCertificateMetadata::subject_alt_names);
             // A refusal one of this end's settings made names the setting.
-            let detail = tls_failure::dial_detail(tls, &e, hub.as_ref().map(|hub| hub.name_check));
+            let detail = tls_failure::dial_detail(
+                tls,
+                &e,
+                hub.as_ref().map(|hub| hub.name_check),
+                leaf_names,
+            );
             ScConnectError::WebSocket {
                 http_status: None,
                 close_status: None,
                 tls,
-                untrusted_peer: observed.chain.map(|chain| {
-                    std::sync::Arc::new(ScUntrustedPeerInfo::new(
-                        peer_address,
-                        intended_server_name.clone(),
-                        chain,
-                    ))
-                }),
+                untrusted_peer,
                 kind: ScWebSocketErrorKind::TlsHandshake,
                 message: format!("WebSocket TLS handshake with {addr} failed: {detail}"),
             }

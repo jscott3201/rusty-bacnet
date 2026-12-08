@@ -61,7 +61,12 @@ pub(super) async fn accept(
                     "direct listener refused the TLS handshake from {peer_addr}: {refusal}"
                 );
             } else {
-                crate::warn_throttled!(warning, "direct TLS handshake failed for {peer_addr}: {e}");
+                // The library's text can hold the client's certificate names (#2909).
+                crate::warn_throttled!(
+                    warning,
+                    "direct TLS handshake failed for {peer_addr}: {}",
+                    crate::peer_text::bounded(&e, tls_failure::LIBRARY_CHARS)
+                );
             }
             // The socket comes back after every failure (see
             // `ServerAcceptor::accept`), so each refusal closes here.
