@@ -98,6 +98,7 @@ version = "0.16.0"
 dependencies = [
  "bacnet-npdu",
  "bitflags",
+ "libc",
  "smallvec",
  "thiserror",
 ]

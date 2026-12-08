@@ -24,7 +24,6 @@
 //! activation in place: the BBMD runs on the new table either way, and only
 //! a restart would lose it.
 
-use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use bytes::BytesMut;
 use tracing::{debug, warn};
 
+use bacnet_types::durable;
 use bacnet_types::error::{DecodeError, DecodingKind, Error};
 use bacnet_types::sync::MutexExt;
 
@@ -223,34 +223,22 @@ impl BdtFile {
     }
 }
 
-/// Replace the file at `path` with `octets` whole: written to a temporary
-/// file beside it, synced, then renamed over it, and on Unix the directory
-/// synced, so a reader or a crash sees the old contents or the new.
+/// Replace the file at `path` with `octets` whole ([`durable::publish`]):
+/// written to a temporary file beside it, synced, then renamed over it, and
+/// the directory synced, so a reader or a crash sees the old contents or
+/// the new.
+///
+/// These files are best effort past a power loss, as they always were: a
+/// directory sync that fails or can't be done once the new file is in
+/// place is logged at debug level, and the save counts as made.
 pub(crate) fn write_atomically(path: &Path, octets: &[u8]) -> std::io::Result<()> {
-    static TEMPORARY: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "the path names no file")
-    })?;
-    // Unique to this process and save, so two writers of one path never
-    // share a temporary file.
-    let mut temporary = name.to_owned();
-    temporary.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        TEMPORARY.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temporary = path.with_file_name(temporary);
-    let written = (|| {
-        let mut file = std::fs::File::create(&temporary)?;
-        file.write_all(octets)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    written?;
-    sync_directory(path);
+    let unsynced = match durable::publish(path, octets, durable::Options::replace()) {
+        Ok(durable::DirectorySync::Unsupported(error)) => error,
+        Ok(_) => return Ok(()),
+        Err(error) if error.in_place() => error.into_io_error(),
+        Err(error) => return Err(error.into_io_error()),
+    };
+    debug!(error = %unsynced, "Could not sync the directory of {}", path.display());
     Ok(())
 }
 
@@ -290,20 +278,3 @@ impl Drop for PendingSave {
         }
     }
 }
-
-/// Sync the directory holding `path`, so a rename into it survives a crash;
-/// best effort.
-#[cfg(unix)]
-fn sync_directory(path: &Path) {
-    let directory = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    if let Err(error) = std::fs::File::open(directory).and_then(|dir| dir.sync_all()) {
-        debug!(%error, "Could not sync the persisted BDT's directory");
-    }
-}
-
-/// Other platforms offer no portable directory sync; skipped there.
-#[cfg(not(unix))]
-fn sync_directory(_path: &Path) {}

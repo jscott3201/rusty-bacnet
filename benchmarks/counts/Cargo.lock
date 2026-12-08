@@ -155,7 +155,6 @@ dependencies = [
  "bacnet-time",
  "bacnet-types",
  "bytes",
- "libc",
  "tracing",
 ]
 
@@ -238,6 +237,7 @@ version = "0.16.0"
 dependencies = [
  "bacnet-npdu",
  "bitflags",
+ "libc",
  "smallvec",
  "thiserror",
 ]
