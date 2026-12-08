@@ -67,17 +67,19 @@ pub(crate) enum Reply {
 /// The key pin of the hub certificate file at `path`, as `bacnet sc-check
 /// --sc-cert` computes it (#2903): the pin of the file's first
 /// certificate, the hub's own in a chain file. A leading `~/` is the home
-/// directory. Only a regular file is opened, and only read: opening a FIFO
-/// or a terminal would wait for its other end. Without `sc-tls` there is
-/// no certificate parser, so it is refused.
+/// directory. The file is opened once, without waiting on a FIFO or a
+/// terminal, and read only when it is a regular file
+/// ([`super::checks::open_regular`]). Without `sc-tls` there is no
+/// certificate parser, so it is refused.
 pub(crate) fn key_pin(path: &Path) -> Result<Reply, String> {
     #[cfg(feature = "sc-tls")]
     {
         let home = directories::BaseDirs::new();
         let path = home_relative(path, home.as_ref().map(directories::BaseDirs::home_dir));
-        super::checks::readable(&path)
+        let file = super::checks::open_regular(&path)
             .map_err(|why| format!("Hub certificate file {} {why}", path.display()))?;
-        crate::sc_check::certificate_pin(&path).map(|(pin, subject)| Reply::KeyPin { pin, subject })
+        crate::sc_check::certificate_pin(file, &path)
+            .map(|(pin, subject)| Reply::KeyPin { pin, subject })
     }
     #[cfg(not(feature = "sc-tls"))]
     {

@@ -103,24 +103,45 @@ fn lint(sc: &Sc, checks: &mut Checks, at_unix: Option<i64>) {
     }
 }
 
-/// Open the file for reading; a directory, a FIFO, a device or an
-/// unreadable file fails. The path is checked for a regular file before
-/// the file is opened: opening a FIFO or a terminal waits for the other
-/// end, and these checks run on the TUI's coordinator, which every key
-/// waits for.
+/// Whether the file opens for reading; a directory, a FIFO, a device or an
+/// unreadable file fails, as [`open_regular`] says.
 pub(crate) fn readable(path: &Path) -> Result<(), String> {
+    open_regular(path).map(drop)
+}
+
+/// The file opened for reading, when it is a regular file; the error says
+/// why not, to follow its path.
+///
+/// These run on the TUI's coordinator, which every key waits for, and
+/// opening a FIFO or a terminal waits for its other end. On Unix the file
+/// is opened with `O_NONBLOCK`, so such an open returns at once, and the
+/// open file is what is checked, so a path swapped for a FIFO after any
+/// earlier look can't stall it. Reads from a regular file ignore the flag.
+pub(crate) fn open_regular(path: &Path) -> Result<File, String> {
     let refused = |e: std::io::Error, doing: &str| match e.kind() {
         std::io::ErrorKind::NotFound => "does not exist".to_owned(),
         std::io::ErrorKind::PermissionDenied => "is not readable".to_owned(),
         _ => format!("cannot be {doing}: {e}"),
     };
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Err("is not a regular file".into()),
-        Err(e) => return Err(refused(e, "inspected")),
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
     }
-    File::open(path).map_err(|e| refused(e, "opened"))?;
-    Ok(())
+    let file = options.open(path).map_err(|e| {
+        // Windows refuses to open a directory; say what it is, as on Unix.
+        match std::fs::metadata(path) {
+            Ok(meta) if !meta.is_file() => "is not a regular file".to_owned(),
+            _ => refused(e, "opened"),
+        }
+    })?;
+    match file.metadata() {
+        Ok(meta) if meta.is_file() => Ok(file),
+        Ok(_) => Err("is not a regular file".into()),
+        Err(e) => Err(refused(e, "inspected")),
+    }
 }
 
 /// A private key that the group or other users can read.

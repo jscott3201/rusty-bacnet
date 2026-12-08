@@ -361,25 +361,32 @@ pub(super) fn execute(
     }
 }
 
-/// The key pin of the first certificate in the PEM file at `path`: the
-/// `spki_sha256` that `sc-check --sc-cert path` prints for `identity[0]`,
-/// from the same bounded read and inspection, so the TUI's profile editor
-/// adds the pin sc-check shows (#2903). In a chain file the first
+/// The key pin of the first certificate in the PEM file `file`, opened from
+/// `path`: the `spki_sha256` that `sc-check --sc-cert path` prints for
+/// `identity[0]`, from the same bound and inspection, so the TUI's profile
+/// editor adds the pin sc-check shows (#2903). In a chain file the first
 /// certificate is the hub's own. With it, that certificate's subject,
 /// escaped and bounded as the inspection gives it, so the editor can say
 /// whose pin it added. A file sc-check can't inspect is refused with its
 /// message; one it can't read, with the system's.
+///
+/// The caller opens the file, so it is opened once, as the caller checked
+/// it (`tui::profile::checks::open_regular`).
 #[cfg(all(feature = "sc-tls", feature = "tui"))]
 pub(crate) fn certificate_pin(
+    file: std::fs::File,
     path: &std::path::Path,
 ) -> Result<(bacnet_transport::sc::ScKeyPin, String), String> {
-    use bacnet_transport::sc_tls::inspection::{ScInspectionError, inspect_sc_pem_files};
-    let report = inspect_sc_pem_files(path, None, None, None).map_err(|error| match error {
-        ScInspectionError::Io { source, .. } => {
-            format!("Cannot read {}: {source}", path.display())
-        }
-        error => projection::input_error(error).message.to_owned(),
-    })?;
+    use bacnet_transport::sc_tls::inspection::{MAX_INPUT_BYTES, inspect_sc_pem};
+    use std::io::Read as _;
+    // One byte past the bound, so the inspection refuses a larger file as
+    // sc-check does.
+    let mut pem = Vec::new();
+    file.take(MAX_INPUT_BYTES as u64 + 1)
+        .read_to_end(&mut pem)
+        .map_err(|source| format!("Cannot read {}: {source}", path.display()))?;
+    let report = inspect_sc_pem(&pem, None, None, None)
+        .map_err(|error| projection::input_error(error).message.to_owned())?;
     let first = report.certificates.first();
     let pin = first
         .and_then(|certificate| certificate.spki_sha256)
