@@ -38,7 +38,10 @@ pub(crate) use progress::{ProgressReceiver, TransactionIdentity, TransactionProg
 /// The settings the TSM itself reads. A client makes them from its
 /// [`ClientConfig`](crate::client::ClientConfig) once, when it starts. The
 /// APDU timeout and retries a request waits by are not here: the request
-/// reads them from the client's configuration (#2896).
+/// reads them from the client's configuration (#2896). The one copy of the
+/// APDU timeout here, [`dropped_request_hold`](Self::dropped_request_hold),
+/// is for the TSM's own use: how long a dropped request's invoke ID is held
+/// (#3037).
 #[derive(Debug, Clone)]
 pub struct TsmConfig {
     /// Segment timeout (default 6 s). The TSM uses it when it reassembles

@@ -619,6 +619,15 @@ struct SegmentAckRoute {
 /// so `BACnetClient` alone names a client over any built-in transport;
 /// `BACnetClient<BipTransport>` and the like name one over a concrete
 /// transport.
+///
+/// # Dropping a request
+///
+/// Every confirmed call, typed or not, is a
+/// [`confirmed_request`](Self::confirmed_request), and dropping its future
+/// keeps the request's invoke ID out of the client's pool for one APDU
+/// timeout (#3037). That pool is shared by every device, so a caller that
+/// drops requests quickly can use it up: see that method's "Dropping the
+/// future".
 //
 // A new field here must be considered in `source_audit::runner` (#2617),
 // which builds from these fields the copy of a client that runs an audited

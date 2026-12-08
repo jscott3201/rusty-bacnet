@@ -181,8 +181,9 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
             .is_err()
     );
 
-    // An answer gives its invoke ID back at once; a request dropped by its
-    // caller would hold it for an APDU timeout (#3037).
+    // An answer gives its invoke ID back at once, and the next request, to
+    // another device, takes it: one pool for every device. A request
+    // dropped by its caller would hold it for an APDU timeout (#3037).
     let released_invoke_id = 0;
     let mut reject = bytes::BytesMut::new();
     apdu::encode_apdu(
@@ -213,7 +214,7 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
     let replacement_client = Arc::clone(&client);
     let replacement = tokio::spawn(async move {
         replacement_client
-            .confirmed_request(ROUTER_MAC, ConfirmedServiceChoice::READ_PROPERTY, &[0x0D])
+            .confirmed_request(&[0, 0], ConfirmedServiceChoice::READ_PROPERTY, &[0x0D])
             .await
     });
     assert_eq!(receive_invoke_id(&mut peer_rx).await, released_invoke_id);
@@ -235,6 +236,17 @@ async fn client_uses_one_global_generation_safe_pool_across_direct_and_routed_pe
     .await
     .expect("every transaction ends");
     assert_eq!(client.tsm.lock().coordinated_active_count(), 256);
+    // One APDU timeout on, every hold has ended. The clock is paused only
+    // here, so the waits above run on real time.
+    tokio::time::pause();
+    tokio::time::sleep(client.apdu_timeout()).await;
+    timeout(Duration::from_secs(1), async {
+        while client.tsm.lock().coordinated_active_count() != 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("every held invoke ID is given back");
 
     let client = Arc::try_unwrap(client).unwrap_or_else(|_| panic!("client still shared"));
     client.stop().await.unwrap();

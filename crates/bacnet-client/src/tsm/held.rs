@@ -63,8 +63,16 @@
 //! transaction's shared state, then timed for one APDU timeout from the
 //! request's end, or until the node's link stops. A client with a link of
 //! its own holds it too: its own later requests to the same device lease
-//! from the same pool. Only the drop does this; a request that ends with
-//! an answer, a timeout or a failed send gives its ID back as before.
+//! from the same pool. A request dropped before its frame went out, such
+//! as one waiting for a full egress queue, is held as well: the guard
+//! can't tell the two apart. A request that ends with an answer, a timeout
+//! or a failed send gives its ID back as before. So does any error of its
+//! own after its transaction is open, except one: an APDU the encoder
+//! refuses (`?` on `encode_apdu` in the request path) drops the guard
+//! unmarked and is held as a drop is. That refusal can't happen there:
+//! every way a client is made checks its max-segments first, and the
+//! advertised max-APDU is always a valid bucket. So the path keeps its `?`
+//! rather than another release call.
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -136,7 +136,7 @@ fn segmented_config() -> ClientConfig {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_request_dropped_while_its_frame_is_held_leaves_nothing_registered() {
+async fn a_request_dropped_while_its_frame_is_held_ends_and_holds_its_invoke_id() {
     let (client, handle) = client(ClientConfig::default()).await;
     handle.block_next_send();
     let request_client = Arc::clone(&client);
@@ -177,7 +177,8 @@ async fn a_request_dropped_while_its_frame_is_held_leaves_nothing_registered() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_segmented_request_dropped_while_its_first_segment_is_held_leaves_nothing_registered() {
+async fn a_segmented_request_dropped_while_its_first_segment_is_held_ends_and_holds_its_invoke_id()
+{
     let (client, handle) = client(segmented_config()).await;
     handle.block_next_send();
     let request_client = Arc::clone(&client);

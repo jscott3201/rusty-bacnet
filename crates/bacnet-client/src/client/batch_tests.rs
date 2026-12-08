@@ -125,9 +125,11 @@ async fn batch_limit_and_drop_release_all_active_leases() {
                 _ = tokio::time::sleep(Duration::from_millis(10)) => {}
             }
             drop(pending);
+            // Sleeps, not yields: on paused time only an idle runtime moves
+            // the clock, so a yield loop would hang rather than time out.
             timeout(Duration::from_secs(1), async {
                 while client.tsm.lock().pending_count() != 0 {
-                    tokio::task::yield_now().await;
+                    tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             })
             .await

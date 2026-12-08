@@ -200,8 +200,29 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// answer that still comes is not taken, and the request's invoke ID
     /// stays taken for one APDU timeout ([`Self::apdu_timeout`]) from the
     /// drop, or until its node's link has stopped, since a link such as
-    /// MS/TP may still hold its frame (#3037). A request that ends with its
-    /// answer gives the ID back at once.
+    /// MS/TP may still hold its frame (#3037). A request dropped before its
+    /// frame went out, such as one waiting for room in a full egress queue,
+    /// holds its ID the same way. A request that ends by itself (its
+    /// answer, its own timeout, a failed send) gives the ID back when it
+    /// ends.
+    ///
+    /// The pool those IDs come from is the client's, not one per device:
+    /// 256 IDs for a client with a link of its own, and for a seated one
+    /// its role's share of the node's pool (all 256 when it is the node's
+    /// only role, 192 beside a server). So an ID held for one device is
+    /// held for all of them. A caller that drops requests faster than about
+    /// (that pool less the requests in flight) per APDU timeout uses the
+    /// pool up, and its next request fails at once with
+    /// [`Error::LimitReached`]: at the default 6 s, from about 30 to 40
+    /// drops a second. A caller timeout of 1 s around requests to devices
+    /// that don't answer, at 37 or more at once, gets there, since each ID
+    /// is then out for 7 s. A request left to its own timeout keeps its ID
+    /// longer still, through its retries, but a timeout of the caller's
+    /// own never frees it sooner than one APDU timeout after the drop: to
+    /// get more requests through, set the APDU timeout and retries
+    /// ([`ClientConfig::requests`](crate::client::ClientConfig::requests))
+    /// to what the devices need, rather than a shorter timeout around each
+    /// call. Holding IDs per device instead is #3051.
     ///
     /// [`BACnetAddress`]: bacnet_types::constructed::BACnetAddress
     pub async fn confirmed_request(

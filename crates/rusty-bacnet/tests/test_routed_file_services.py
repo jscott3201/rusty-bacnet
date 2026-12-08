@@ -315,9 +315,9 @@ class RoutedFileWireTests(unittest.IsolatedAsyncioTestCase):
                 pending.cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await pending
-            async with asyncio.timeout(5):
-                while (await endpoint.status())["active_leases"]:
-                    await asyncio.sleep(0)
+            # The cancelled read's invoke ID stays leased for the APDU
+            # timeout, 30 s here, while its frame may still go out (#3037).
+            self.assertEqual((await endpoint.status())["active_leases"], 1)
             self.wire.script = lambda request, invoke, service, body: [
                 bytes([0x30, invoke, service]) + stream_ack(0, b"ok", True)]
             # A cancelled routed request holds its route for the APDU window.
@@ -325,7 +325,8 @@ class RoutedFileWireTests(unittest.IsolatedAsyncioTestCase):
             result = await asyncio.wait_for(
                 client.atomic_read_file(self.router.address, FILE_1, "stream", requested_octet_count=2), 5)
             self.assertEqual(result["data"], b"ok")
-            self.assertEqual((await endpoint.status())["active_leases"], 0)
+            # The answered read's lease is back at once; the held one remains.
+            self.assertEqual((await endpoint.status())["active_leases"], 1)
             self.assertEqual(self.router.received[-1][1], source)
 
     async def test_a_routed_write_names_the_station(self):
