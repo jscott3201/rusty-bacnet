@@ -45,7 +45,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// default 32). The nonzero limit prevents a stalled batch. Results are
     /// returned in completion order; `request_index` identifies the original input
     /// occurrence, including duplicates. Dropping the future cancels pending requests
-    /// and returns no partial vector.
+    /// and returns no partial vector; each one it cancels once open holds its
+    /// invoke ID, up to `max_concurrent` of them, as
+    /// [`Self::confirmed_request`] says under "Dropping the future".
     pub async fn read_property_from_devices(
         &self,
         requests: Vec<DeviceReadRequest>,
@@ -88,7 +90,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// a single device, and this method batches across devices. A nonzero limit
     /// bounds concurrency (None uses 32). Results use completion order and carry the
     /// original input occurrence in `request_index`. Dropping the future cancels
-    /// pending requests and returns no partial vector.
+    /// pending requests and returns no partial vector; each one it cancels once
+    /// open holds its invoke ID, up to `max_concurrent` of them, as
+    /// [`Self::confirmed_request`] says under "Dropping the future".
     pub async fn read_property_multiple_from_devices(
         &self,
         requests: Vec<DeviceRpmRequest>,
@@ -156,7 +160,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// default 32). The nonzero limit prevents a stalled batch. Results are
     /// returned in completion order; `request_index` identifies the original input
     /// occurrence, including duplicates. Dropping the future cancels pending requests
-    /// and returns no partial vector.
+    /// and returns no partial vector; each one it cancels once open holds its
+    /// invoke ID, up to `max_concurrent` of them, as
+    /// [`Self::confirmed_request`] says under "Dropping the future".
     pub async fn write_property_to_devices(
         &self,
         requests: Vec<DeviceWriteRequest>,

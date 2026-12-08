@@ -26,6 +26,8 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// The supplied local VMAC must be neither all-zero nor broadcast.
     pub fn new(ws: W, local_vmac: Vmac) -> Self {
         let (state_tx, _) = watch::channel(ScConnectionState::Disconnected);
+        let observer = Arc::new(ScObserver::new());
+        let direct_membership = direct_membership::DirectMembership::recording(observer.records());
         Self {
             ws: StdMutex::new(Some(ws)),
             ws_shared: None,
@@ -54,8 +56,8 @@ impl<W: WebSocketPort> ScTransport<W> {
             npdu_admission_policy: ScNpduAdmissionPolicy::default(),
             npdu_admission: None,
             restore_disconnect_task: Arc::new(StdMutex::new(None)),
-            observer: Arc::new(ScObserver::new()),
-            direct_membership: Arc::new(direct_membership::DirectMembership::default()),
+            observer,
+            direct_membership: Arc::new(direct_membership),
             direct: None,
             frame_tap: crate::tap::FrameTap::new(),
             #[cfg(test)]

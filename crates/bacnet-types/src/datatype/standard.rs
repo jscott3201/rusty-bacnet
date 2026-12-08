@@ -470,6 +470,10 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         P::ACCESS_EVENT_AUTHENTICATION_FACTOR => single(D::AuthenticationFactor),
         P::LANDING_CALL_CONTROL => single(D::LandingCallStatus),
         P::FD_BBMD_ADDRESS | P::BACNET_IP_GLOBAL_ADDRESS => single(D::HostNPort),
+        P::SC_PRIMARY_HUB_CONNECTION_STATUS | P::SC_FAILOVER_HUB_CONNECTION_STATUS => {
+            single(D::ScHubConnection)
+        }
+        P::CURRENT_HEALTH | P::COMMAND_VALIDATION_RESULT => single(D::Health),
         P::AUDIT_NOTIFICATION_RECIPIENT => single(D::Recipient),
         P::CURRENT_COMMAND_PRIORITY => single(D::OptionalUnsigned),
         P::CLIENT_COV_INCREMENT => single(D::ClientCov),
@@ -566,6 +570,9 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         P::LOG_BUFFER => list(D::LogRecord),
         P::BBMD_BROADCAST_DISTRIBUTION_TABLE => list(D::BdtEntry),
         P::BBMD_FOREIGN_DEVICE_TABLE => list(D::FdtEntry),
+        P::SC_HUB_FUNCTION_CONNECTION_STATUS => list(D::ScHubFunctionConnection),
+        P::SC_DIRECT_CONNECT_CONNECTION_STATUS => list(D::ScDirectConnection),
+        P::SC_FAILED_CONNECTION_REQUESTS => list(D::ScFailedConnectionRequest),
         P::VIRTUAL_MAC_ADDRESS_TABLE => list(D::VmacEntry),
         P::ROUTING_TABLE => list(D::RouterEntry),
         P::LANDING_CALLS => list(D::LandingCallStatus),

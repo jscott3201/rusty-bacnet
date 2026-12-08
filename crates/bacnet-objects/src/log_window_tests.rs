@@ -22,7 +22,7 @@ use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{Date, PropertyValue, Time};
 use bytes::BytesMut;
 
-use crate::clock::{ClockFrame, ClockReader, UNSPECIFIED_DATETIME};
+use crate::clock::{ClockFrame, ClockReader, UNSPECIFIED_DATE_TIME};
 use crate::event_log::EventLogObject;
 use crate::traits::BACnetObject;
 use crate::trend::{TrendLogMultipleObject, TrendLogObject};
@@ -284,7 +284,7 @@ fn records_outside_the_window_are_ignored_and_each_change_is_logged() {
 
         // A write that opens the window logs it at once, and one that shuts
         // it again too.
-        log.write(P::STOP_TIME, datetime(UNSPECIFIED_DATETIME))
+        log.write(P::STOP_TIME, datetime(UNSPECIFIED_DATE_TIME))
             .unwrap();
         log.add(at(11, 0));
         assert_eq!(log.seen()[4..], [ENABLED, Seen::Record], "{kind:?}");
@@ -342,8 +342,8 @@ fn window_values_that_name_no_moment_are_value_out_of_range() {
             },
         ),
         (date, Time { hour: 24, ..time }),
-        (date, UNSPECIFIED_DATETIME.1),
-        (UNSPECIFIED_DATETIME.0, time),
+        (date, UNSPECIFIED_DATE_TIME.1),
+        (UNSPECIFIED_DATE_TIME.0, time),
     ];
     for kind in KINDS {
         let mut log = Log::new(kind);
@@ -355,7 +355,10 @@ fn window_values_that_name_no_moment_are_value_out_of_range() {
                 );
             }
             // The local setters refuse it too.
-            for (start, stop) in [(value, UNSPECIFIED_DATETIME), (UNSPECIFIED_DATETIME, value)] {
+            for (start, stop) in [
+                (value, UNSPECIFIED_DATE_TIME),
+                (UNSPECIFIED_DATE_TIME, value),
+            ] {
                 assert_refused(
                     Log::configured(kind, start, stop).map(|_| ()),
                     ErrorCode::VALUE_OUT_OF_RANGE,
@@ -370,7 +373,7 @@ fn window_values_that_name_no_moment_are_value_out_of_range() {
         for property in [P::START_TIME, P::STOP_TIME] {
             assert_eq!(
                 log.read(property),
-                datetime(UNSPECIFIED_DATETIME),
+                datetime(UNSPECIFIED_DATE_TIME),
                 "{kind:?}"
             );
         }
@@ -409,7 +412,7 @@ fn a_window_opened_at_both_ends_logs_its_opening_at_the_write() {
         // With a clock, the write that leaves both ends open logs it.
         let mut log = Log::new(kind);
         log.write(P::START_TIME, datetime(at(10, 0))).unwrap();
-        log.write(P::START_TIME, datetime(UNSPECIFIED_DATETIME))
+        log.write(P::START_TIME, datetime(UNSPECIFIED_DATE_TIME))
             .unwrap();
         assert_eq!(log.seen(), [DISABLED, ENABLED], "{kind:?}");
         assert!(!log.pass(), "{kind:?}");
@@ -423,7 +426,7 @@ fn a_window_opened_at_both_ends_without_a_clock_logs_it_at_the_next_pass() {
         let mut log = Log::new(kind);
         log.write(P::START_TIME, datetime(at(10, 0))).unwrap();
         log.clear_clock();
-        log.write(P::START_TIME, datetime(UNSPECIFIED_DATETIME))
+        log.write(P::START_TIME, datetime(UNSPECIFIED_DATE_TIME))
             .unwrap();
         assert!(!log.pass(), "{kind:?}");
         assert_eq!(log.seen(), [DISABLED], "{kind:?}");

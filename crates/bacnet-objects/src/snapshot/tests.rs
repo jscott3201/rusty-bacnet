@@ -10,7 +10,7 @@ use bacnet_types::enums::{LoggingType, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
 use super::{PersistenceError, PersistenceErrorKind, log, write_config};
-use crate::clock::UNSPECIFIED_DATETIME;
+use crate::clock::UNSPECIFIED_DATE_TIME;
 use crate::durable::crc32;
 use crate::log_persistence::{LogAcquisitionSettings, LogReportingSettings, LogSnapshot};
 use crate::write_config::{
@@ -62,7 +62,7 @@ fn log_snapshot<R>(kind: ObjectType, records: Vec<R>) -> LogSnapshot<R> {
         records_since_notification_from: 9,
         notification_threshold: 2,
         start_time: (DATE, at(1)),
-        stop_time: UNSPECIFIED_DATETIME,
+        stop_time: UNSPECIFIED_DATE_TIME,
         acquisition: trend.then_some(LogAcquisitionSettings {
             logging_type: LoggingType::POLLED,
             log_interval: 100,
