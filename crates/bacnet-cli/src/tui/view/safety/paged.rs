@@ -133,11 +133,11 @@ fn light_entry(app: &App, entry: &Entry, theme: &Theme) -> Vec<Line<'static>> {
     lines
 }
 
-/// The positions of `entries`, newest first as revert sends them: by
-/// sequence number, then by id.
+/// The positions of `entries`, newest first as revert sends them
+/// ([`Entry::revert_order`], the desk's own order).
 fn newest_first(entries: &[Entry]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..entries.len()).collect();
-    order.sort_by_key(|&at| std::cmp::Reverse((entries[at].seq, entries[at].id)));
+    order.sort_by_key(|&at| entries[at].revert_order());
     order
 }
 

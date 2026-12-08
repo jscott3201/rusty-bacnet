@@ -1424,7 +1424,8 @@ location, state texts and units, at any priority (an Access Door's
 Present_Value at 16 included). The preview says why a write is above T1. The
 full lists are in `crates/bacnet-tool/src/safety/tiers.rs`.
 
-A preview lists every write it sends, in the order they are sent. One
+A preview lists every write it sends, in the order they are sent (an
+agent's revert newest first, each a WriteProperty of its own). One
 longer than the screen (a long `writem`, or an agent's batch of up to 20
 writes) pages as a revert's list does (`PgDn`, `PgUp`, with a page line
 above the keys): what the write is and the keys stay in view, and Enter,

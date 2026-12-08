@@ -322,18 +322,13 @@ fn change_why(change: &Change) -> Option<&'static str> {
 }
 
 /// What a write sends, and where (the device and its address, the one
-/// the change is bound to, #2560): the line above its items.
+/// the change is bound to, #2560), as the tool says it for every front end
+/// (#3050): the line above its items.
 fn write_head(preview: &Preview, style: AddressStyle) -> Line<'static> {
-    let at = preview.address.styled(style);
-    Line::raw(if preview.batch {
-        format!(
-            "One WritePropertyMultiple of {} write(s) to device {} at {at}:",
-            preview.items.len(),
-            preview.device
-        )
-    } else {
-        format!("One WriteProperty to device {} at {at}:", preview.device)
-    })
+    let requests = preview.requests(&preview.address.styled(style));
+    let mut chars = requests.chars();
+    let first: String = (chars.next().map(|c| c.to_uppercase().collect())).unwrap_or_default();
+    Line::raw(format!("{first}{}:", chars.as_str()))
 }
 
 /// A confirmation's keys at its tier, and why it is above T1, after a

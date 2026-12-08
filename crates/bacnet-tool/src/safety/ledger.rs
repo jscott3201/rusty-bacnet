@@ -256,6 +256,16 @@ fn shown(text: &str) -> String {
 }
 
 impl Entry {
+    /// Its place in a revert, as a sort key: the latest write first, by
+    /// sequence number and then id. The desk undoes entries in this order
+    /// ([`Desk::revert`](super::desk::Desk::revert)), and every list a
+    /// person confirms a revert from is in it too (a revert's preview,
+    /// [`undo_preview`](super::plan::undo_preview)), so a revert is listed
+    /// as it goes (#3050).
+    pub fn revert_order(&self) -> std::cmp::Reverse<(u64, u64)> {
+        std::cmp::Reverse((self.seq, self.id))
+    }
+
     /// The object.
     pub fn object(&self) -> Option<ObjectIdentifier> {
         ObjectIdentifier::new(ObjectType::from_raw(self.object_type), self.instance).ok()
@@ -713,10 +723,11 @@ impl Ledger {
         }
     }
 
-    /// The entries, latest write first: the order revert undoes them in.
+    /// The entries, latest write first: the order revert undoes them in
+    /// ([`Entry::revert_order`]).
     pub(crate) fn newest_first(&self) -> Vec<Entry> {
         let mut entries = self.entries.clone();
-        entries.sort_by(|a, b| b.seq.cmp(&a.seq).then(b.id.cmp(&a.id)));
+        entries.sort_by_key(Entry::revert_order);
         entries
     }
 

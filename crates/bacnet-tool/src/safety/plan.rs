@@ -26,6 +26,7 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::PropertyValue;
 use bytes::BytesMut;
 
+use super::ledger::Entry;
 use super::{Effect, Gate, Occupancy, Planned, Preview, Stored, Tier, WriteSpec, tiers};
 
 /// What is read before a write, besides the target property.
@@ -84,7 +85,9 @@ const BATCH: &str = "a WritePropertyMultiple batch is at least T2";
 
 /// The revert of `entries`, all to the device at `address`, as a preview
 /// of the writes that put their pre-images back, for a person to confirm
-/// (#2185): each at the tier of the write it undoes, at least T1. `None`
+/// (#2185): each at the tier of the write it undoes, at least T1, listed
+/// newest first, the order the desk sends them in ([`Entry::revert_order`],
+/// #3050), whatever order `entries` come in. `None`
 /// when they span devices (two instances, or an entry that went to another
 /// address) or there are none; an entry whose old value is unknown is left
 /// out, as revert leaves it. An entry written before #2560 keeps no
@@ -92,7 +95,7 @@ const BATCH: &str = "a WritePropertyMultiple batch is at least T2";
 /// and the preview names its address, in their local form on a client
 /// whose own network is numbered `own` ([`DeviceAddress::localized`]).
 pub fn undo_preview(
-    entries: &[super::ledger::Entry],
+    entries: &[Entry],
     address: &DeviceAddress,
     own: Option<u16>,
 ) -> Option<Preview> {
@@ -106,8 +109,10 @@ pub fn undo_preview(
     }) {
         return None;
     }
+    let mut entries: Vec<&Entry> = entries.iter().collect();
+    entries.sort_by_key(|entry| entry.revert_order());
     let items: Vec<Planned> = entries
-        .iter()
+        .into_iter()
         .filter_map(|entry| {
             let (undo, object) = (entry.undo()?, entry.object()?);
             let relinquish = undo.bytes == super::NULL;
@@ -154,7 +159,7 @@ pub fn undo_preview(
 /// slot counted as ours. It is planned as `dangerous`, since a priority 6
 /// entry was written so, and undoing it is T3. `None` when the old value
 /// is unknown or the object doesn't parse: nothing is sent then.
-pub fn undo_gate(entry: &super::ledger::Entry) -> Option<(Gate, Option<&'static str>)> {
+pub fn undo_gate(entry: &Entry) -> Option<(Gate, Option<&'static str>)> {
     let (undo, object) = (entry.undo()?, entry.object()?);
     let target = (object.object_type(), entry.property());
     let relinquish = undo.bytes == super::NULL;
@@ -164,7 +169,7 @@ pub fn undo_gate(entry: &super::ledger::Entry) -> Option<(Gate, Option<&'static 
 
 /// The slot an entry's revert writes: ours (what the entry wrote) for a
 /// commandable write; none to hold for another property.
-fn undo_occupancy(entry: &super::ledger::Entry) -> Occupancy {
+fn undo_occupancy(entry: &Entry) -> Occupancy {
     if entry.commandable {
         Occupancy::Ours
     } else {
@@ -490,3 +495,7 @@ mod tests;
 #[cfg(test)]
 #[path = "plan_batch_tests.rs"]
 mod batch_tests;
+
+#[cfg(test)]
+#[path = "plan_undo_tests.rs"]
+mod undo_tests;

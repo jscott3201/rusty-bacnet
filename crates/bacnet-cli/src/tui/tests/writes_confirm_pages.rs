@@ -72,6 +72,13 @@ fn described(n: u32, tier: Tier) -> Planned {
 /// An armed app showing, as confirmation 1, a batch of `count` [`described`]
 /// writes at `tier`.
 fn confirming(count: u32, tier: Tier) -> App {
+    let items = (1..=count).map(|n| described(n, tier)).collect();
+    showing(items, count > 1, tier)
+}
+
+/// An armed app showing `items` as confirmation 1, as one batch or one
+/// WriteProperty, at `tier`.
+fn showing(items: Vec<Planned>, batch: bool, tier: Tier) -> App {
     let mut app = connected_app();
     let ready = SafetyEvent::Ready {
         policy: Safety::default(),
@@ -87,8 +94,8 @@ fn confirming(count: u32, tier: Tier) -> App {
     let preview = Preview {
         address,
         device: LAB,
-        items: (1..=count).map(|n| described(n, tier)).collect(),
-        batch: true,
+        items,
+        batch,
         gate: Gate::Allowed(tier),
         why: None,
     };
@@ -223,6 +230,43 @@ fn every_height_keeps_the_keys_in_view() {
         let commands = press(&mut app, key);
         assert!(executed(&commands).is_some(), "80x{height}: {commands:?}");
     }
+}
+
+/// One T3 write whose rows outrun the room at 80x24 (its value, a change
+/// to Present_Value and sixteen notes, as a long agent's request might
+/// carry): its only page never counts, the page line asks for a larger
+/// screen, the keys stay in view, and the typed instance's Enter sends
+/// nothing. At 80x40 it fits, and Enter sends it.
+#[test]
+fn a_write_taller_than_the_room_never_confirms() {
+    let item = Planned {
+        effect: Effect::Changes {
+            from: long(1),
+            to: long(2),
+        },
+        notes: (1..=16).map(|n| format!("note {n}")).collect(),
+        ..described(1, Tier::T3)
+    };
+    let mut app = showing(vec![item], false, Tier::T3);
+    let (line, key) = keys(Tier::T3);
+    let shown = read(&mut app, 80, 24);
+    for want in [
+        "The screen is too small to show entry 1; enlarge it.",
+        "One WriteProperty to device 100",
+        line,
+    ] {
+        assert!(shown.contains(want), "{want:?} in\n{shown}");
+    }
+    assert!(!shown.contains("note 16"), "cut short:\n{shown}");
+    type_text(&mut app, "100");
+    refused(&mut app, key, "taller than the room");
+    let shown = read(&mut app, 80, 40);
+    assert!(
+        shown.contains("note 16") && !shown.contains("too small"),
+        "{shown}"
+    );
+    let commands = press(&mut app, key);
+    assert!(executed(&commands).is_some(), "{commands:?}");
 }
 
 /// The lab as `count` analog values, discovered, with a write session

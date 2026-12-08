@@ -393,6 +393,25 @@ impl Preview {
             "WriteProperty"
         }
     }
+
+    /// What goes out and where, as a confirmation says it above the writes
+    /// (#3050): one WritePropertyMultiple of them, one WriteProperty, or a
+    /// WriteProperty for each, one after another, newest first, as a
+    /// revert's preview lists them ([`plan::undo_preview`]). `at` is the
+    /// address as the front end writes it.
+    pub fn requests(&self, at: &str) -> String {
+        let (count, device) = (self.items.len(), self.device);
+        if self.batch {
+            format!("one WritePropertyMultiple of {count} write(s) to device {device} at {at}")
+        } else if count > 1 {
+            format!(
+                "{count} WriteProperty requests to device {device} at {at}, one after another, \
+                 newest first"
+            )
+        } else {
+            format!("one WriteProperty to device {device} at {at}")
+        }
+    }
 }
 
 /// How a confirmed request ended, for the audit log and the result view.

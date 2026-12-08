@@ -45,9 +45,10 @@ pub fn differs_unshown(a: &Stored, b: &Stored, shown: impl Fn(&str) -> String) -
 }
 
 /// What the confirmation of `preview` at `tier` says, as MCP's
-/// confirmation form and the one-shot CLI's preview show it (#2979): the
-/// service, the device and its address (written as `style` writes it; the
-/// confirmation is bound to it, #2560), then each write's target, old and
+/// confirmation form and the one-shot CLI's preview show it (#2979): what
+/// goes out ([`Preview::requests`]), to the device at its address (written
+/// as `style` writes it; the confirmation is bound to it, #2560), then each
+/// write, in the order sent: its target, old and
 /// new values, what Present_Value does, and its notes. Each value goes
 /// through `shown`, the front end's own cleaning and cut, and a change whose
 /// old and new values show alike though their bytes differ says so.
@@ -57,11 +58,10 @@ pub fn confirmation(
     style: AddressStyle,
     shown: impl Fn(&str) -> String,
 ) -> String {
+    let at = preview.address.styled(style);
     let mut message = format!(
-        "Confirm this {tier:?} BACnet write ({}) to device {} at {}:\n",
-        preview.service(),
-        preview.device,
-        preview.address.styled(style)
+        "Confirm this {tier:?} BACnet write, {}:\n",
+        preview.requests(&at)
     );
     for item in &preview.items {
         let before = item.before.as_ref().map_or("NULL", |b| b.text.as_str());

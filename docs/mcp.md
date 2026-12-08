@@ -1047,7 +1047,11 @@ stderr; when the TUI ends the session it exits cleanly.
     banner naming the agent (its connection number, and the name its
     client claims). The dialog is the TUI's own: a key within 300 ms of it
     opening is ignored, T1 takes Enter, T2 `y` and T3 the device instance
-    typed out, and after 120 s it is declined.
+    typed out, and after 120 s it is declined. It lists every write in the
+    order it goes (a revert's newest first, a WriteProperty each), and a
+    list longer than the screen pages (`PgDn`, `PgUp`) under the banner,
+    with the keys in view: Enter, `y` or the typed instance counts only
+    once every page has been shown whole (#3050).
   - The TUI's write session must be armed (`W`), and its profile mustn't
     set `writes = "never"`; otherwise the request is refused at once
     (`not-armed`, `write-not-granted`), unshown.

@@ -152,17 +152,21 @@ fn digest(entries: &[Entry]) -> String {
     hex(&Sha256::digest(Value::Array(items).to_string().as_bytes()))
 }
 
-/// What the client is asked to confirm: each entry's revert, its target at
+/// What the client is asked to confirm: each entry's revert, newest first
+/// as the desk sends them ([`Entry::revert_order`], #3050), its target at
 /// its address (as the link writes it, `style`), from the value its write
 /// left to the one put back. Values came from devices, so are cleaned; a
 /// change whose two values show alike here though their bytes differ says
 /// so.
 fn message(entries: &[Entry], style: AddressStyle) -> String {
     let mut message = String::from(
-        "Confirm this T1 revert (WriteProperty): put back what these writes replaced. Each \
-         target is read first, and one that no longer holds the value written is left:\n",
+        "Confirm this T1 revert, a WriteProperty for each change, newest first as listed: put \
+         back what these writes replaced. Each target is read first, and one that no longer \
+         holds the value written is left:\n",
     );
-    for entry in entries {
+    let mut listed: Vec<&Entry> = entries.iter().collect();
+    listed.sort_by_key(|entry| entry.revert_order());
+    for entry in listed {
         let at = entry
             .address
             .as_ref()
