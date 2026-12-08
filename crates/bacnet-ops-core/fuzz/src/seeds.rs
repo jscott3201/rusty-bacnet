@@ -1,0 +1,513 @@
+//! The seed inputs in `seeds/ops_decode/`: every file replayed through
+//! [`check`](crate::check), and the generated ones built here.
+//!
+//! Each seed is a selector octet (0 for B/IP, 1 for B/IPv6, 2 for
+//! BACnet/SC, 3 for MS/TP, as [`LINKS`](crate::LINKS) orders them) and a
+//! frame built with ops-core's decode builders
+//! (`bacnet_ops_core::decode::testing`), or an NPDU or an APDU on its own
+//! for the bare readers. The APDUs of the services the tree names field by
+//! field are built with the stack's own encoders, as ops-core's service
+//! tests build theirs, and each goes in three seeds: in a B/IP frame, as an
+//! NPDU and as an APDU. The rest cover every link, a routed NPDU, a
+//! segment, a NAK on each BVLC link, and frames the decode refuses.
+//! [`generated_seeds_are_saved`] holds the files to what this module
+//! builds: `SEEDS_WRITE=1 cargo test` writes them again. A minimized
+//! failing input saved under `seeds/ops_decode/` is replayed like any
+//! other seed.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use bacnet_encoding::apdu::{Apdu, ComplexAck, ConfirmedRequest, UnconfirmedRequest, encode_apdu};
+use bacnet_encoding::constructed::encode_event_notification;
+use bacnet_mstp_codec::FrameType;
+use bacnet_ops_core::decode::testing;
+use bacnet_services::alarm_event::{
+    EventNotificationRequest, EventSummary, GetEventInformationAck, GetEventInformationRequest,
+    NotificationParameters,
+};
+use bacnet_services::cov::CovNotificationRequest;
+use bacnet_services::device_mgmt::{DeviceCommunicationControlRequest, ReinitializeDeviceRequest};
+use bacnet_services::read_property::ReadPropertyRequest;
+use bacnet_services::rpm::{
+    ReadAccessResult, ReadPropertyMultipleACK, ReadPropertyMultipleRequest, ReadResultElement,
+};
+use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_types::bitstring::EventTransitionBits;
+use bacnet_types::constructed::{BACnetPropertyValue, PropertyReference, ReadAccessSpecification};
+use bacnet_types::enums::{
+    ConfirmedServiceChoice as Confirmed, EnableDisable, ErrorClass, ErrorCode, EventState,
+    EventType, NotifyType, ObjectType, PropertyIdentifier as P, ReinitializedState,
+    UnconfirmedServiceChoice as Unconfirmed,
+};
+use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, StatusFlags};
+use bytes::{Bytes, BytesMut};
+
+const BIP: u8 = 0;
+const BIP6: u8 = 1;
+const SC: u8 = 2;
+const MSTP: u8 = 3;
+
+/// A Real of 72.5, application-tagged.
+const REAL_72_5: [u8; 5] = [0x44, 0x42, 0x91, 0x00, 0x00];
+/// Status flags with none set.
+const NO_FLAGS: [u8; 3] = [0x82, 0x04, 0x00];
+
+fn directory() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("seeds/ops_decode")
+}
+
+/// `octets` after the selector octet `link`.
+fn input(link: u8, octets: &[u8]) -> Vec<u8> {
+    let mut input = vec![link];
+    input.extend_from_slice(octets);
+    input
+}
+
+fn oid(object_type: ObjectType, instance: u32) -> ObjectIdentifier {
+    ObjectIdentifier::new(object_type, instance).expect("an instance in range")
+}
+
+fn encoded(apdu: &Apdu) -> Vec<u8> {
+    let mut out = BytesMut::new();
+    encode_apdu(&mut out, apdu).expect("an APDU the encoder takes");
+    out.to_vec()
+}
+
+fn request(service: Confirmed, params: BytesMut) -> Apdu {
+    Apdu::ConfirmedRequest(ConfirmedRequest {
+        segmented: false,
+        more_follows: false,
+        segmented_response_accepted: true,
+        max_segments: None,
+        max_apdu_length: 1476,
+        invoke_id: 1,
+        sequence_number: None,
+        proposed_window_size: None,
+        service_choice: service,
+        service_request: params.freeze(),
+    })
+}
+
+fn unconfirmed(service: Unconfirmed, params: BytesMut) -> Apdu {
+    Apdu::UnconfirmedRequest(UnconfirmedRequest {
+        service_choice: service,
+        service_request: params.freeze(),
+    })
+}
+
+fn ack(service: Confirmed, params: BytesMut) -> Apdu {
+    Apdu::ComplexAck(ComplexAck {
+        segmented: false,
+        more_follows: false,
+        invoke_id: 1,
+        sequence_number: None,
+        proposed_window_size: None,
+        service_choice: service,
+        service_ack: params.freeze(),
+    })
+}
+
+fn rpm_request() -> Apdu {
+    let mut params = BytesMut::new();
+    ReadPropertyMultipleRequest {
+        list_of_read_access_specs: vec![ReadAccessSpecification {
+            object_identifier: oid(ObjectType::ANALOG_INPUT, 1),
+            list_of_property_references: vec![
+                PropertyReference {
+                    property_identifier: P::PRESENT_VALUE,
+                    property_array_index: None,
+                },
+                PropertyReference {
+                    property_identifier: P::PRIORITY_ARRAY,
+                    property_array_index: Some(3),
+                },
+            ],
+        }],
+    }
+    .encode(&mut params)
+    .expect("a request the encoder takes");
+    request(Confirmed::READ_PROPERTY_MULTIPLE, params)
+}
+
+fn rpm_ack() -> Apdu {
+    let element = |property, value: Option<&[u8]>, error| ReadResultElement {
+        property_identifier: property,
+        property_array_index: None,
+        property_value: value.map(Bytes::copy_from_slice),
+        error,
+    };
+    let mut params = BytesMut::new();
+    ReadPropertyMultipleACK {
+        list_of_read_access_results: vec![ReadAccessResult {
+            object_identifier: oid(ObjectType::ANALOG_INPUT, 1),
+            list_of_results: vec![
+                element(P::PRESENT_VALUE, Some(&REAL_72_5), None),
+                element(P::STATUS_FLAGS, Some(&NO_FLAGS), None),
+                element(
+                    P::DESCRIPTION,
+                    None,
+                    Some((ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY)),
+                ),
+            ],
+        }],
+    }
+    .encode(&mut params)
+    .expect("an ACK the encoder takes");
+    ack(Confirmed::READ_PROPERTY_MULTIPLE, params)
+}
+
+fn write_property() -> Apdu {
+    let mut params = BytesMut::new();
+    WritePropertyRequest {
+        object_identifier: oid(ObjectType::ANALOG_OUTPUT, 1),
+        property_identifier: P::PRESENT_VALUE,
+        property_array_index: None,
+        property_value: REAL_72_5.to_vec(),
+        priority: Some(8),
+    }
+    .encode(&mut params)
+    .expect("a request the encoder takes");
+    request(Confirmed::WRITE_PROPERTY, params)
+}
+
+fn cov_params() -> BytesMut {
+    let value = |property, value: &[u8]| BACnetPropertyValue {
+        property_identifier: property,
+        property_array_index: None,
+        value: value.to_vec(),
+        priority: None,
+    };
+    let mut params = BytesMut::new();
+    CovNotificationRequest {
+        subscriber_process_identifier: 7,
+        initiating_device_identifier: oid(ObjectType::DEVICE, 5),
+        monitored_object_identifier: oid(ObjectType::BINARY_INPUT, 1),
+        time_remaining: 300,
+        list_of_values: vec![
+            value(P::PRESENT_VALUE, &[0x91, 0x00]),
+            value(P::STATUS_FLAGS, &NO_FLAGS),
+        ],
+    }
+    .encode(&mut params)
+    .expect("a notification the encoder takes");
+    params
+}
+
+fn event_params(message: Option<&str>) -> BytesMut {
+    let mut params = BytesMut::new();
+    encode_event_notification(
+        &EventNotificationRequest {
+            process_identifier: 1,
+            initiating_device_identifier: oid(ObjectType::DEVICE, 5),
+            event_object_identifier: oid(ObjectType::ANALOG_INPUT, 2),
+            timestamp: BACnetTimeStamp::SequenceNumber(42),
+            notification_class: 10,
+            priority: 100,
+            event_type: EventType::OUT_OF_RANGE,
+            message_text: message.map(str::to_string),
+            notify_type: NotifyType::ALARM,
+            ack_required: true,
+            from_state: EventState::NORMAL,
+            to_state: EventState::HIGH_LIMIT,
+            event_values: Some(NotificationParameters::OutOfRange {
+                exceeding_value: 101.5,
+                status_flags: StatusFlags::IN_ALARM,
+                deadband: 1.0,
+                exceeded_limit: 100.0,
+            }),
+        },
+        &mut params,
+    )
+    .expect("a notification the encoder takes");
+    params
+}
+
+fn get_event_information() -> Apdu {
+    let mut params = BytesMut::new();
+    GetEventInformationRequest {
+        last_received_object_identifier: Some(oid(ObjectType::ANALOG_INPUT, 3)),
+    }
+    .encode(&mut params);
+    request(Confirmed::GET_EVENT_INFORMATION, params)
+}
+
+fn get_event_information_ack() -> Apdu {
+    let mut params = BytesMut::new();
+    GetEventInformationAck {
+        list_of_event_summaries: vec![EventSummary {
+            object_identifier: oid(ObjectType::ANALOG_INPUT, 2),
+            event_state: EventState::HIGH_LIMIT,
+            acknowledged_transitions: EventTransitionBits::TO_FAULT
+                | EventTransitionBits::TO_NORMAL,
+            event_timestamps: [
+                BACnetTimeStamp::SequenceNumber(42),
+                BACnetTimeStamp::SequenceNumber(0),
+                BACnetTimeStamp::SequenceNumber(7),
+            ],
+            notify_type: NotifyType::ALARM,
+            event_enable: EventTransitionBits::all(),
+            event_priorities: [3, 5, 200],
+        }],
+        more_events: false,
+    }
+    .encode(&mut params)
+    .expect("an ACK the encoder takes");
+    ack(Confirmed::GET_EVENT_INFORMATION, params)
+}
+
+fn device_communication_control() -> Apdu {
+    let mut params = BytesMut::new();
+    DeviceCommunicationControlRequest {
+        time_duration: Some(60),
+        enable_disable: EnableDisable::DISABLE_INITIATION,
+        password: Some("Zq7-hunter2".into()),
+    }
+    .encode(&mut params)
+    .expect("a request the encoder takes");
+    request(Confirmed::DEVICE_COMMUNICATION_CONTROL, params)
+}
+
+fn reinitialize_device() -> Apdu {
+    let mut params = BytesMut::new();
+    ReinitializeDeviceRequest {
+        reinitialized_state: ReinitializedState::WARMSTART,
+        password: Some("Zq7-hunter2".into()),
+    }
+    .encode(&mut params)
+    .expect("a request the encoder takes");
+    request(Confirmed::REINITIALIZE_DEVICE, params)
+}
+
+/// The first segment of a ReadProperty-ACK.
+fn segment() -> Apdu {
+    let mut params = BytesMut::new();
+    ReadPropertyRequest {
+        object_identifier: oid(ObjectType::ANALOG_INPUT, 1),
+        property_identifier: P::PRESENT_VALUE,
+        property_array_index: None,
+    }
+    .encode(&mut params);
+    Apdu::ComplexAck(ComplexAck {
+        segmented: true,
+        more_follows: true,
+        invoke_id: 1,
+        sequence_number: Some(0),
+        proposed_window_size: Some(4),
+        service_choice: Confirmed::READ_PROPERTY,
+        service_ack: params.freeze(),
+    })
+}
+
+/// The APDUs of the services the tree names field by field, and a segment.
+fn named() -> Vec<(&'static str, Apdu)> {
+    vec![
+        ("rp-request", testing::rp_request(1)),
+        ("rp-ack", testing::rp_ack(1)),
+        ("rpm-request", rpm_request()),
+        ("rpm-ack", rpm_ack()),
+        ("write-property", write_property()),
+        (
+            "cov-confirmed",
+            request(Confirmed::CONFIRMED_COV_NOTIFICATION, cov_params()),
+        ),
+        (
+            "cov-unconfirmed",
+            unconfirmed(Unconfirmed::UNCONFIRMED_COV_NOTIFICATION, cov_params()),
+        ),
+        (
+            "event-confirmed",
+            request(
+                Confirmed::CONFIRMED_EVENT_NOTIFICATION,
+                event_params(Some("Zone hot")),
+            ),
+        ),
+        (
+            "event-unconfirmed",
+            unconfirmed(
+                Unconfirmed::UNCONFIRMED_EVENT_NOTIFICATION,
+                event_params(None),
+            ),
+        ),
+        ("gei-request", get_event_information()),
+        ("gei-ack", get_event_information_ack()),
+        ("dcc", device_communication_control()),
+        ("reinitialize", reinitialize_device()),
+        ("segment", segment()),
+        ("error", testing::error(1, Confirmed::READ_PROPERTY)),
+        ("i-am", testing::i_am(1234)),
+    ]
+}
+
+/// An MS/TP frame of `npdu` with its last octet, part of its data check,
+/// changed.
+fn bad_data_check(frame_type: FrameType, npdu: &[u8]) -> Vec<u8> {
+    let mut frame = testing::mstp(frame_type, 1, 2, npdu);
+    if let Some(last) = frame.last_mut() {
+        *last ^= 0xFF;
+    }
+    frame
+}
+
+/// Every generated seed: its file name and octets.
+fn generated() -> Vec<(String, Vec<u8>)> {
+    let mut seeds = Vec::new();
+    for (name, apdu) in named() {
+        let npdu = testing::npdu(&apdu, matches!(apdu, Apdu::ConfirmedRequest(_)));
+        seeds.push((
+            format!("bip-{name}"),
+            input(BIP, &testing::bip(&npdu, false)),
+        ));
+        seeds.push((format!("npdu-{name}"), input(BIP, &npdu)));
+        seeds.push((format!("apdu-{name}"), input(BIP, &encoded(&apdu))));
+    }
+
+    let request = testing::npdu(&testing::rp_request(7), true);
+    let i_am = testing::npdu(&testing::i_am(1234), false);
+    let bip_mac = [192, 0, 2, 9, 0xBA, 0xC0];
+    let routed = testing::routed_npdu(&testing::i_am(5), false, Some((2, &bip_mac)));
+    // Private transfer parameters the tree walks tag by tag: a context
+    // tag, a constructed one holding a Real and a character string, and
+    // an unclosed opening tag.
+    let tags = testing::unconfirmed(&[
+        0x09, 0x05, 0x2E, 0x44, 0x42, 0x91, 0x00, 0x00, 0x75, 0x03, 0x00, 0x48, 0x69, 0x2F, 0x3E,
+        0x21, 0x01,
+    ]);
+    // A ReadProperty-ACK of an octet string long enough to need an
+    // extended frame.
+    let mut long_value = vec![0x65, 0xFE, 0x02, 0x08];
+    long_value.extend((0..520u16).map(|n| n.to_le_bytes()[0]));
+    let long = testing::npdu(&testing::rp_ack_with(9, long_value), false);
+    let mut forwarded = vec![0x81, 0x04, 0x00, 0x00];
+    forwarded.extend_from_slice(&bip_mac);
+    forwarded.extend_from_slice(&i_am);
+    let length = u16::try_from(forwarded.len()).expect("a short frame");
+    forwarded[2..4].copy_from_slice(&length.to_be_bytes());
+    let unicast = testing::bip(&request, false);
+
+    seeds.extend([
+        (
+            "bip-routed-i-am".to_string(),
+            input(BIP, &testing::bip(&routed, true)),
+        ),
+        ("bip-forwarded".to_string(), input(BIP, &forwarded)),
+        (
+            "bip-private-transfer-tags".to_string(),
+            input(BIP, &testing::bip(&testing::npdu(&tags, false), false)),
+        ),
+        ("bip-nak".to_string(), input(BIP, &testing::bip_nak())),
+        (
+            "bip-short-length".to_string(),
+            input(BIP, &unicast[..unicast.len() - 2]),
+        ),
+        (
+            "bip6-i-am".to_string(),
+            input(BIP6, &testing::bip6_broadcast(&i_am)),
+        ),
+        (
+            "sc-request".to_string(),
+            input(SC, &testing::sc_npdu(&request, Some([2, 0, 0, 0, 0, 9]))),
+        ),
+        (
+            "sc-broadcast".to_string(),
+            input(SC, &testing::sc_npdu(&i_am, Some([0xFF; 6]))),
+        ),
+        ("sc-nak".to_string(), input(SC, &testing::sc_nak(0x0009))),
+        (
+            "mstp-data".to_string(),
+            input(
+                MSTP,
+                &testing::mstp(FrameType::BACNET_DATA_EXPECTING_REPLY, 1, 2, &request),
+            ),
+        ),
+        (
+            "mstp-token".to_string(),
+            input(MSTP, &testing::mstp(FrameType::TOKEN, 1, 2, &[])),
+        ),
+        (
+            "mstp-extended".to_string(),
+            input(
+                MSTP,
+                &testing::mstp(
+                    FrameType::BACNET_EXTENDED_DATA_NOT_EXPECTING_REPLY,
+                    0xFF,
+                    2,
+                    &long,
+                ),
+            ),
+        ),
+        (
+            "mstp-bad-data-crc".to_string(),
+            input(
+                MSTP,
+                &bad_data_check(FrameType::BACNET_DATA_EXPECTING_REPLY, &request),
+            ),
+        ),
+        (
+            "mstp-bad-crc32k".to_string(),
+            input(
+                MSTP,
+                &bad_data_check(FrameType::BACNET_EXTENDED_DATA_NOT_EXPECTING_REPLY, &long),
+            ),
+        ),
+        ("empty".to_string(), vec![BIP]),
+    ]);
+    seeds
+}
+
+#[test]
+fn generated_seeds_are_saved() {
+    let write = std::env::var_os("SEEDS_WRITE").is_some();
+    for (name, octets) in generated() {
+        let path = directory().join(&name);
+        if write {
+            fs::create_dir_all(directory()).unwrap();
+            fs::write(&path, &octets).unwrap();
+        }
+        let saved = fs::read(&path).unwrap_or_else(|error| {
+            panic!(
+                "{}: {error}; SEEDS_WRITE=1 cargo test writes it",
+                path.display()
+            )
+        });
+        assert_eq!(saved, octets, "{} is stale", path.display());
+    }
+}
+
+/// The frame seeds decode as their link without a parse error, but for
+/// those built to be refused, and every named APDU decodes on its own.
+#[test]
+fn generated_seeds_decode_as_built() {
+    use bacnet_ops_core::decode::frame::summarize_frame;
+
+    let refused = ["bip-short-length", "mstp-bad-data-crc", "mstp-bad-crc32k"];
+    for (name, octets) in generated() {
+        let (&selector, frame) = octets.split_first().unwrap();
+        let (framing, _) = crate::LINKS[usize::from(selector)];
+        if name.starts_with("npdu-") || name.starts_with("apdu-") || name == "empty" {
+            continue;
+        }
+        let summary = summarize_frame(framing, frame);
+        assert_eq!(
+            summary.parse_error.is_some(),
+            refused.contains(&name.as_str()),
+            "{name}: {summary:?}"
+        );
+    }
+    for (name, apdu) in named() {
+        let tree = bacnet_ops_core::decode::tree::decode_apdu_tree(&encoded(&apdu));
+        assert!(!tree.label.contains("malformed"), "{name}: {}", tree.label);
+    }
+}
+
+/// Every seed file, generated or not, runs the check clean.
+#[test]
+fn every_seed_passes() {
+    let mut replayed = 0;
+    for entry in fs::read_dir(directory()).expect("the seeds directory") {
+        let path = entry.expect("a directory entry").path();
+        crate::check(&fs::read(&path).expect("a seed input"));
+        replayed += 1;
+    }
+    assert!(replayed > 0, "no seeds");
+}

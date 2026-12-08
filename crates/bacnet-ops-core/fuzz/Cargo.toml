@@ -1,0 +1,38 @@
+[package]
+name = "ops-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.95"
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own, outside the root one: it builds only with cargo-fuzz
+# on the pinned nightly, from its own Cargo.lock (docs/ci.md, "Fuzzing").
+[workspace]
+members = []
+
+# The frame decode the CLI, TUI, MCP server and Python read captures
+# through (#2851). The target builds ops-core with its default features.
+[dependencies]
+bacnet-ops-core = { path = ".." }
+bytes = "1"
+libfuzzer-sys = "0.4"
+
+# The seeds module builds its frames with ops-core's decode builders (the
+# hidden `test-support` feature, not a stable API) and the stack's own
+# encoders. Dev-dependencies only, so the target builds without them.
+[dev-dependencies]
+bacnet-encoding = { path = "../../bacnet-encoding" }
+bacnet-mstp-codec = { path = "../../bacnet-mstp-codec" }
+bacnet-ops-core = { path = "..", features = ["test-support"] }
+bacnet-services = { path = "../../bacnet-services" }
+bacnet-types = { path = "../../bacnet-types" }
+
+[[bin]]
+name = "ops_decode"
+path = "fuzz_targets/ops_decode.rs"
+test = false
+doc = false
+bench = false
