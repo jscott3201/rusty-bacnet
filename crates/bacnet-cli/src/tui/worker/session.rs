@@ -10,6 +10,7 @@ use bacnet_client::client::BACnetClient;
 use bacnet_ops::limits::RequestLimits;
 use bacnet_ops::target::AddressStyle;
 use bacnet_ops::{Client, DeviceAddress, Scope};
+use bacnet_tool::safety::FrontEnd;
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::sc::ScEvent;
 use bacnet_types::error::Error;
@@ -146,16 +147,17 @@ async fn connect(
         Box::pin(passive::serve(&plan, &sink, commands, &options.safety)).await;
         return Ok(());
     }
-    // A session on a profile marks it served from before it builds the
-    // profile's transport until that has stopped, here at the end (#2979):
-    // a one-shot write on the profile, which would build the same
-    // transport, is refused meanwhile, and while one runs the session
-    // doesn't connect, for the user to try again. A passive session and the
+    // A session on a profile serves it alone from before it builds the
+    // profile's transport until that has stopped, here at the end (#2979,
+    // #3038): another session, `bacnet mcp serve` or a one-shot write on
+    // the profile, which would build the same transport, is refused
+    // meanwhile, and while one of them has it the session doesn't connect,
+    // saying which, for the user to try again. A passive session and the
     // monitor send nothing, so they take none, as a passive server takes
     // none.
     let workspace = options.safety.workspace.as_deref();
     let _serving = match workspace
-        .map(bacnet_tool::safety::lock::serving)
+        .map(|dir| bacnet_tool::safety::lock::serving(dir, &FrontEnd::Tui))
         .transpose()
     {
         Ok(held) => held,

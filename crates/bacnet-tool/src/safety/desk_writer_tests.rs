@@ -104,19 +104,32 @@ async fn relinquishing_another_writers_slot_is_another_commanders() {
     }
 }
 
+/// What a refusal names for the serving marker's holder, `named` (`bacnet
+/// mcp serve`) in this process: Windows can't read a locked file, so there
+/// the holder goes unnamed (see `safety::lock`).
+fn served_by(named: &str) -> String {
+    if cfg!(windows) {
+        "served by another bacnet process".into()
+    } else {
+        format!("served by {named} (pid {})", std::process::id())
+    }
+}
+
 /// A server on the profile (`bacnet mcp serve`) holds its marker from
 /// start to exit, idle or not (#2979). Meanwhile the one-shot CLI's desk is
 /// refused, naming it, with no ledger, while the TUI's and the server's own
 /// per-write desk open beside it as before. Once the server is gone the
-/// CLI's desk opens, and keeps the profile to itself until dropped.
+/// CLI's desk opens, and keeps the profile to itself until dropped: no
+/// server or TUI session starts on it meanwhile, told why (#3038).
 #[test]
 fn a_one_shot_desk_is_refused_while_a_server_serves_the_profile() {
+    use crate::safety::FrontEnd;
     use crate::safety::lock::serving;
     let dir = tempfile::tempdir().unwrap();
-    let server = serving(dir.path()).unwrap();
+    let server = serving(dir.path(), &FrontEnd::Mcp).unwrap();
     let cli = Desk::open(Some(dir.path()), context(), Origin::cli("ops"));
     let why = cli.missing().expect("refused");
-    assert!(why.contains("connected on this profile"), "{why}");
+    assert!(why.contains(&served_by("bacnet mcp serve")), "{why}");
     assert!(cli.ledger().is_none());
     drop(cli);
     for origin in [Origin::tui(), Origin::mcp("agent")] {
@@ -126,9 +139,13 @@ fn a_one_shot_desk_is_refused_while_a_server_serves_the_profile() {
     drop(server);
     let cli = Desk::open(Some(dir.path()), context(), Origin::cli("ops"));
     assert_eq!(cli.missing(), None);
-    assert!(serving(dir.path()).is_err(), "the write has the profile");
+    for front_end in [FrontEnd::Mcp, FrontEnd::Tui] {
+        let refused = serving(dir.path(), &front_end).unwrap_err();
+        let named = served_by("a one-shot bacnet write");
+        assert!(refused.contains(&named), "{refused}");
+    }
     drop(cli);
-    serving(dir.path()).unwrap();
+    serving(dir.path(), &FrontEnd::Mcp).unwrap();
 }
 
 /// The one-shot's desk asks for the profile before the ledger's lock, so
@@ -137,14 +154,15 @@ fn a_one_shot_desk_is_refused_while_a_server_serves_the_profile() {
 /// its refusal names the server, not the lock's holder.
 #[test]
 fn a_one_shot_asks_for_the_profile_before_the_ledger() {
+    use crate::safety::FrontEnd;
     use crate::safety::lock::serving;
     let dir = tempfile::tempdir().unwrap();
-    let server = serving(dir.path()).unwrap();
+    let server = serving(dir.path(), &FrontEnd::Mcp).unwrap();
     let tui = Desk::open(Some(dir.path()), context(), Origin::tui());
     assert_eq!(tui.missing(), None, "the TUI's desk holds the lock");
     let cli = Desk::open(Some(dir.path()), context(), Origin::cli("ops"));
     let why = cli.missing().expect("refused");
-    assert!(why.contains("connected on this profile"), "{why}");
+    assert!(why.contains(&served_by("bacnet mcp serve")), "{why}");
     drop((cli, tui, server));
 }
 

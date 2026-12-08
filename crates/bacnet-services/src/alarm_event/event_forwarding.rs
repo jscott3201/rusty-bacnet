@@ -140,7 +140,8 @@ impl ForwardedEventNotification {
             priority,
             notify_type,
             to_state,
-            tail: Bytes::copy_from_slice(&data[tail_start..]),
+            // `tail_start` is where the first member ended, inside `data`.
+            tail: Bytes::copy_from_slice(data.get(tail_start..).unwrap_or_default()),
         })
     }
 

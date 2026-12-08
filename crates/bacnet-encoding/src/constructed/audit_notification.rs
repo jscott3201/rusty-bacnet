@@ -366,7 +366,7 @@ fn decode_canonical_timestamp(
     let (timestamp, next) = primitives::decode_timestamp(data, offset, tag_number)?;
     let mut canonical = BytesMut::with_capacity(next - offset);
     primitives::encode_timestamp(&mut canonical, tag_number, &timestamp)?;
-    if canonical.as_ref() != &data[offset..next] {
+    if data.get(offset..next) != Some(canonical.as_ref()) {
         return Err(not_canonical(offset, what));
     }
     Ok((timestamp, next))

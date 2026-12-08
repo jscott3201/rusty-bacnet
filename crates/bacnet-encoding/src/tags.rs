@@ -10,6 +10,7 @@ use bacnet_types::error::{DecodeError, DecodingKind, Error};
 mod encode;
 pub mod tree;
 
+pub(crate) use encode::tag_header;
 #[cfg(feature = "alloc")]
 pub use encode::{encode_closing_tag, encode_opening_tag, encode_tag};
 pub use encode::{encode_closing_tag_to_sink, encode_opening_tag_to_sink, encode_tag_to_sink};
@@ -119,14 +120,12 @@ pub const MAX_CONTEXT_NESTING_DEPTH: usize = 32;
 /// [`DecodingKind::Missing`]: bacnet_types::error::DecodingKind::Missing
 /// [`DecodingKind::InvalidTag`]: bacnet_types::error::DecodingKind::InvalidTag
 pub fn decode_tag(data: &[u8], offset: usize) -> Result<(Tag, usize), Error> {
-    if offset >= data.len() {
+    let Some(&initial) = data.get(offset) else {
         return Err(Error::missing(
             offset,
             "tag decode: offset beyond buffer length",
         ));
-    }
-
-    let initial = data[offset];
+    };
     let mut pos = offset + 1;
 
     let mut tag_number = (initial >> 4) & 0x0F;
@@ -141,10 +140,10 @@ pub fn decode_tag(data: &[u8], offset: usize) -> Result<(Tag, usize), Error> {
     }
 
     if tag_number == 0x0F {
-        if pos >= data.len() {
+        let Some(&extended) = data.get(pos) else {
             return Err(Error::missing(pos, "truncated extended tag number"));
-        }
-        tag_number = data[pos];
+        };
+        tag_number = extended;
         if !(15..=254).contains(&tag_number) {
             return Err(header_fault(
                 pos,
@@ -185,10 +184,9 @@ pub fn decode_tag(data: &[u8], offset: usize) -> Result<(Tag, usize), Error> {
     let length = if lvt < 5 {
         lvt as u32
     } else {
-        if pos >= data.len() {
+        let Some(&ext) = data.get(pos) else {
             return Err(Error::missing(pos, "truncated extended length"));
-        }
-        let ext = data[pos];
+        };
         pos += 1;
 
         match ext {
@@ -201,10 +199,10 @@ pub fn decode_tag(data: &[u8], offset: usize) -> Result<(Tag, usize), Error> {
             }
             5..=253 => ext as u32,
             254 => {
-                if pos + 2 > data.len() {
+                let Some(octets) = data.get(pos..).and_then(<[u8]>::first_chunk) else {
                     return Err(Error::missing(pos, "truncated 2-byte extended length"));
-                }
-                let len = u16::from_be_bytes([data[pos], data[pos + 1]]) as u32;
+                };
+                let len = u16::from_be_bytes(*octets) as u32;
                 if len < 254 {
                     return Err(header_fault(
                         pos,
@@ -216,11 +214,10 @@ pub fn decode_tag(data: &[u8], offset: usize) -> Result<(Tag, usize), Error> {
                 len
             }
             255 => {
-                if pos + 4 > data.len() {
+                let Some(octets) = data.get(pos..).and_then(<[u8]>::first_chunk) else {
                     return Err(Error::missing(pos, "truncated 4-byte extended length"));
-                }
-                let len =
-                    u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+                };
+                let len = u32::from_be_bytes(*octets);
                 if len < 65_536 {
                     return Err(header_fault(
                         pos,
@@ -304,7 +301,9 @@ pub fn extract_context_value(
         let (tag, new_pos) = decode_tag(data, pos)?;
 
         if tag.is_opening {
-            if depth == MAX_CONTEXT_NESTING_DEPTH {
+            // `depth` never passes the array's length, so the array has no
+            // slot exactly when the nesting is at its limit.
+            let Some(slot) = open_tags.get_mut(depth) else {
                 return Err(DecodeError::new(
                     DecodingKind::InvalidTag,
                     pos,
@@ -312,12 +311,16 @@ pub fn extract_context_value(
                 )
                 .with_value(MAX_CONTEXT_NESTING_DEPTH as u64)
                 .into());
-            }
-            open_tags[depth] = tag.number;
+            };
+            *slot = tag.number;
             depth += 1;
             pos = new_pos;
         } else if tag.is_closing {
-            let expected = open_tags[depth - 1];
+            // The loop runs while `depth` is at least 1, and the opening arm
+            // keeps it within the array, so the frame is always there.
+            let Some(&expected) = open_tags.get(depth - 1) else {
+                return Err(unclosed(offset, tag_number));
+            };
             if tag.number != expected {
                 return Err(DecodeError::new(
                     DecodingKind::InvalidTag,
@@ -329,8 +332,11 @@ pub fn extract_context_value(
             }
             depth -= 1;
             if depth == 0 {
-                let value_end = pos;
-                return Ok((&data[value_start..value_end], new_pos));
+                // `pos` starts at `value_start` and only grows, inside `data`.
+                let Some(value) = data.get(value_start..pos) else {
+                    return Err(unclosed(offset, tag_number));
+                };
+                return Ok((value, new_pos));
             }
             pos = new_pos;
         } else if tag.class == TagClass::Application && tag.number == app_tag::BOOLEAN {
@@ -379,8 +385,7 @@ pub fn extract_raw_context(
     let mut pos = offset;
     let mut depth: usize = 1;
 
-    while pos < data.len() {
-        let b = data[pos];
+    while let Some(&b) = data.get(pos) {
         if b == open_first && (!wide || data.get(pos + 1) == Some(&tag_number)) {
             depth += 1;
             pos += width;
@@ -389,7 +394,11 @@ pub fn extract_raw_context(
         if b == close_first && (!wide || data.get(pos + 1) == Some(&tag_number)) {
             depth -= 1;
             if depth == 0 {
-                return Ok((&data[value_start..pos], pos + width));
+                // `pos` starts at `value_start` and only grows, inside `data`.
+                let value = data.get(value_start..pos);
+                return value
+                    .map(|value| (value, pos + width))
+                    .ok_or_else(|| unclosed(value_start, tag_number));
             }
             pos += width;
             continue;

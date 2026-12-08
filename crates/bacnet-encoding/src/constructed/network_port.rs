@@ -183,7 +183,8 @@ pub fn decode_bdt_entry(data: &[u8], offset: usize) -> Result<(BACnetBDTEntry, u
     let (mask, pos) = decode_optional_ctx(data, pos, 1, what, |data, at, tag, what| {
         decode_ctx_fixed(data, at, tag, MASK, what)
     })?;
-    let broadcast_mask = mask.map(|octets| [octets[0], octets[1], octets[2], octets[3]]);
+    // The fixed-length reader returned exactly the mask's four octets.
+    let broadcast_mask = mask.and_then(|octets| <[u8; 4]>::try_from(octets).ok());
     Ok((
         BACnetBDTEntry {
             bbmd_address,
@@ -208,7 +209,9 @@ pub fn encode_fdt_entry(buf: &mut BytesMut, entry: &BACnetFDTEntry) {
             18
         }
     };
-    primitives::encode_ctx_octet_string(buf, 0, &address[..len]);
+    // `len` is 6 or 18, within the array.
+    let address = address.get(..len).unwrap_or(&address);
+    primitives::encode_ctx_octet_string(buf, 0, address);
     primitives::encode_ctx_unsigned(buf, 1, entry.time_to_live.into());
     primitives::encode_ctx_unsigned(buf, 2, entry.remaining_time_to_live.into());
 }
@@ -226,22 +229,19 @@ pub fn decode_fdt_entry(data: &[u8], offset: usize) -> Result<(BACnetFDTEntry, u
         );
     }
     let (octets, pos) = contents(data, start, tag.length)?;
-    let address = match octets.len() {
-        6 => SocketAddr::V4(SocketAddrV4::new(
-            Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]),
-            u16::from_be_bytes([octets[4], octets[5]]),
+    let address = match (octets.split_first_chunk::<16>(), octets) {
+        (_, &[a, b, c, d, high, low]) => SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::new(a, b, c, d),
+            u16::from_be_bytes([high, low]),
         )),
-        18 => {
-            let mut ip = [0u8; 16];
-            ip.copy_from_slice(&octets[..16]);
-            SocketAddr::V6(SocketAddrV6::new(
-                Ipv6Addr::from(ip),
-                u16::from_be_bytes([octets[16], octets[17]]),
-                0,
-                0,
-            ))
-        }
-        other => {
+        (Some((&ip, &[high, low])), _) => SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::from(ip),
+            u16::from_be_bytes([high, low]),
+            0,
+            0,
+        )),
+        _ => {
+            let other = octets.len();
             return Err(DecodeError::new(
                 DecodingKind::InvalidEncoding,
                 offset,

@@ -221,7 +221,7 @@ fn enrollment_summary(
     index: bool,
 ) -> Outcome {
     let mut encoded = BytesMut::new();
-    request.encode(&mut encoded);
+    request.encode(&mut encoded).unwrap();
     let mut ack = BytesMut::new();
     let budget = crate::server::GetEnrollmentSummaryBudget::default();
     let result = if index {
