@@ -19,7 +19,7 @@ use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue}
 use bacnet_types::protocol_revision::{ProtocolRevision, SupportedBits};
 use bytes::BytesMut;
 
-use crate::clock::{ClockFrame, ClockReader, UNSPECIFIED_DATETIME};
+use crate::clock::{ClockFrame, ClockReader, UNSPECIFIED_DATE_TIME};
 use crate::common::{
     invalid_data_type_error, property_is_not_an_array_error, read_array, value_out_of_range_error,
 };
@@ -353,7 +353,7 @@ impl DeviceObject {
                 PropertyValue::List(Vec::new()),
             );
             // No restore has happened yet.
-            let (date, time) = UNSPECIFIED_DATETIME;
+            let (date, time) = UNSPECIFIED_DATE_TIME;
             properties.insert(
                 PropertyIdentifier::LAST_RESTORE_TIME,
                 timestamp_value(&BACnetTimeStamp::DateTime { date, time }),

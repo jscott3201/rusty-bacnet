@@ -15,7 +15,7 @@ use super::codec::{self, HEADER_LEN, TRAILER_LEN};
 use super::tests::TempBase;
 use super::tests::{DATE, at, event_record};
 use super::*;
-use crate::clock::UNSPECIFIED_DATETIME;
+use crate::clock::UNSPECIFIED_DATE_TIME;
 use crate::durable::crc32;
 
 fn snapshot(generation: u64) -> LogSnapshot<BACnetEventLogRecord> {
@@ -30,7 +30,7 @@ fn snapshot(generation: u64) -> LogSnapshot<BACnetEventLogRecord> {
         last_notify_record: 0,
         records_since_notification_from: 0,
         notification_threshold: 0,
-        start_time: UNSPECIFIED_DATETIME,
+        start_time: UNSPECIFIED_DATE_TIME,
         stop_time: (DATE, at(23)),
         acquisition: None,
         log_device_object_property: Vec::new(),
@@ -114,8 +114,8 @@ fn a_record_longer_than_a_slot_element_is_never_written() {
         last_notify_record: 0,
         records_since_notification_from: 0,
         notification_threshold: 0,
-        start_time: UNSPECIFIED_DATETIME,
-        stop_time: UNSPECIFIED_DATETIME,
+        start_time: UNSPECIFIED_DATE_TIME,
+        stop_time: UNSPECIFIED_DATE_TIME,
         acquisition: Some(LogAcquisitionSettings {
             logging_type: bacnet_types::enums::LoggingType::POLLED,
             log_interval: 100,
@@ -233,8 +233,8 @@ fn a_saved_record_nested_too_deep_is_dropped_and_the_rest_restores() {
         last_notify_record: 0,
         records_since_notification_from: 0,
         notification_threshold: 0,
-        start_time: UNSPECIFIED_DATETIME,
-        stop_time: UNSPECIFIED_DATETIME,
+        start_time: UNSPECIFIED_DATE_TIME,
+        stop_time: UNSPECIFIED_DATE_TIME,
         acquisition: Some(LogAcquisitionSettings {
             logging_type: bacnet_types::enums::LoggingType::POLLED,
             log_interval: 100,

@@ -5,12 +5,18 @@
 //! as required of an SC port, where the base table makes each conditional,
 //! and adds the rows every SC port has (Clauses 12.56.Y2 to Y11 and Y24 to
 //! Y26) and those that depend on what it can do. This port serves the
-//! direct-connect enable and accept-URI rows (footnotes 4 and 5) for a link
-//! that initiates or accepts direct connections. Not yet: the hub
-//! connection records (Y12, Y13), the hub function rows (footnotes 2 and
-//! 3), the bindings (footnote 6), the direct connection records (footnote
-//! 7) and the failed requests (footnote 8). Every row is read-only until
-//! the writable phase.
+//! two hub connection records (Y12, Y13), which the table leaves optional,
+//! on every SC port, and the direct-connect enable and accept-URI rows
+//! (footnotes 4 and 5) and the direct connection records (Y22, footnote 7)
+//! for a link that initiates or accepts direct connections. Not yet: the
+//! hub function rows (footnotes 2 and 3), the bindings (footnote 6) and the
+//! failed requests (footnote 8). Every row is read-only until the writable
+//! phase.
+//!
+//! Each read of a record row is one copy of the link's records
+//! (`sc_records`), so a record is consistent with itself; two rows read in
+//! one request are two copies and may straddle a change, as the BBMD rows
+//! may.
 
 use alloc::borrow::Cow;
 use core::time::Duration;
@@ -18,13 +24,15 @@ use core::time::Duration;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier as P, ScHubConnectorState};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_types::sc_port::{ScActiveHub, ScPortSettings};
 
 use super::sc::ScPort;
+use super::sc_records;
 use crate::common;
 use crate::property_metadata::{
     PropertyConformance::{Optional, RequiredRead},
     PropertyMetadata,
-    PropertyPresenceCondition::{ScDirectAccept, ScDirectInitiate},
+    PropertyPresenceCondition::{ScDirectAccept, ScDirectConnect, ScDirectInitiate},
     PropertyWriteCapability::ReadOnly,
 };
 
@@ -40,6 +48,18 @@ const EVERY_PORT: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::SC_DISCONNECT_WAIT_TIMEOUT, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::SC_HEARTBEAT_TIMEOUT, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::SC_HUB_CONNECTOR_STATE, RequiredRead, None, ReadOnly),
+    PropertyMetadata::new(
+        P::SC_PRIMARY_HUB_CONNECTION_STATUS,
+        Optional,
+        None,
+        ReadOnly,
+    ),
+    PropertyMetadata::new(
+        P::SC_FAILOVER_HUB_CONNECTION_STATUS,
+        Optional,
+        None,
+        ReadOnly,
+    ),
     PropertyMetadata::new(
         P::OPERATIONAL_CERTIFICATE_FILE,
         RequiredRead,
@@ -79,6 +99,19 @@ const DIRECT_ACCEPT: &[PropertyMetadata] = &[
     ),
 ];
 
+/// Footnote 7: a port that initiates or accepts direct connections.
+const DIRECT_CONNECT: &[PropertyMetadata] = &[PropertyMetadata::new(
+    P::SC_DIRECT_CONNECT_CONNECTION_STATUS,
+    Optional,
+    Some(ScDirectConnect),
+    ReadOnly,
+)];
+
+/// Whether the link makes direct connections at all, either way.
+fn direct_connect(settings: &ScPortSettings) -> bool {
+    settings.direct_initiate || settings.direct_accept_uris.is_some()
+}
+
 /// The rows of an SC port at claim 24 and later: `common` with Table
 /// 12-71.8's codes, then the SC rows its link supports.
 pub(super) fn metadata<'a>(
@@ -92,6 +125,11 @@ pub(super) fn metadata<'a>(
     };
     let accept: &[PropertyMetadata] = if sc.settings.direct_accept_uris.is_some() {
         DIRECT_ACCEPT
+    } else {
+        &[]
+    };
+    let direct: &[PropertyMetadata] = if direct_connect(&sc.settings) {
+        DIRECT_CONNECT
     } else {
         &[]
     };
@@ -112,6 +150,7 @@ pub(super) fn metadata<'a>(
             .chain(EVERY_PORT.iter().copied())
             .chain(initiate.iter().copied())
             .chain(accept.iter().copied())
+            .chain(direct.iter().copied())
             .collect(),
     )
 }
@@ -154,6 +193,15 @@ pub(super) fn read(
                 })
                 .to_raw(),
         ),
+        P::SC_PRIMARY_HUB_CONNECTION_STATUS => {
+            return Some(sc_records::hub_connection(sc, ScActiveHub::Primary));
+        }
+        P::SC_FAILOVER_HUB_CONNECTION_STATUS => {
+            return Some(sc_records::hub_connection(sc, ScActiveHub::Failover));
+        }
+        P::SC_DIRECT_CONNECT_CONNECTION_STATUS if direct_connect(settings) => {
+            return Some(sc_records::direct_connections(sc));
+        }
         P::OPERATIONAL_CERTIFICATE_FILE => return Some(file(files.operational)),
         P::ISSUER_CERTIFICATE_FILES => {
             let issuers = files.issuers.map(file);

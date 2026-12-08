@@ -12,10 +12,11 @@
 //! Below claim 24 the port serves the common application rows: the SC
 //! property identifiers are revision 24 ones. From 24 it serves the rows of
 //! Table 12-71.8 (`sc_rows`): the link's settings, copied when the port is
-//! published, the hub connector state, read live from the link, and the
-//! identifiers of its certificate Files. A port with no link lent (a test,
-//! or one a device on another link declares) reports the settings'
-//! defaults and NO_HUB_CONNECTION.
+//! published, the hub connector state and the connection records
+//! (`sc_records`), read live from the link, and the identifiers of its
+//! certificate Files. A port with no link lent (a test, or one a device on
+//! another link declares) reports the settings' defaults, NO_HUB_CONNECTION
+//! and hubs never connected.
 //!
 //! Revision 24 also has the port take writes to those Files and to its
 //! direct-connect settings, waiting for activation, which it does not yet
@@ -32,7 +33,7 @@ use bacnet_types::data_link::DataLink;
 use bacnet_types::enums::NetworkType;
 use bacnet_types::error::Error;
 use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
-use bacnet_types::sc_port::{ScPortSettings, ScPortStatus};
+use bacnet_types::sc_port::{ScPortSettings, ScPortStatus, uri_fits_row};
 
 use super::{NetworkPortObject, PortType, ScPortProfile};
 use crate::prelude::*;
@@ -42,10 +43,6 @@ use crate::prelude::*;
 /// vendors (Table 23-1 reserves 0 to 63). From 24 the port reads
 /// SECURE_CONNECT.
 pub const SC_PROPRIETARY_NETWORK_TYPE: NetworkType = NetworkType::from_raw(64);
-
-/// The longest URI an SC port's row shows, in octets; a longer one, or one
-/// that is not printable ASCII, shows as an empty string (design note §5.7).
-pub(super) const MAX_URI_OCTETS: usize = 256;
 
 /// The most direct-connect accept URIs the port shows.
 pub(super) const MAX_ACCEPT_URIS: usize = 16;
@@ -162,6 +159,11 @@ impl NetworkPortObject {
         self.sc_port().map(|sc| &sc.profile)
     }
 
+    /// The link's view an SC port was lent, if any.
+    pub(crate) fn sc_status_internal(&self) -> Option<Arc<dyn ScPortStatus>> {
+        self.sc.as_deref()?.status.clone()
+    }
+
     /// Lend an SC port its link's view, `None` for none, and copy the
     /// settings the link started with (their defaults when it reports
     /// none). A URI that doesn't fit a row is shown empty, and said once
@@ -177,7 +179,7 @@ impl NetworkPortObject {
             .unwrap_or_default();
         let mut blanked = 0usize;
         let mut fit = |uri: &mut String| {
-            if !shows(uri) {
+            if !uri_fits_row(uri) {
                 uri.clear();
                 blanked += 1;
             }
@@ -216,11 +218,4 @@ impl NetworkPortObject {
     pub(crate) fn claim_for_tests(&mut self, claimed: ProtocolRevision) {
         self.claimed = claimed;
     }
-}
-
-/// Whether a row can show `uri`: at most [`MAX_URI_OCTETS`] of printable
-/// ASCII, with no user information (an `@`), which could carry a password
-/// to every peer that reads the row.
-pub(super) fn shows(uri: &str) -> bool {
-    uri.len() <= MAX_URI_OCTETS && uri.bytes().all(|b| b.is_ascii_graphic() && b != b'@')
 }

@@ -441,11 +441,47 @@ first, relinquishes our slots (or gives back another commander's value we
 overwrote) and rewrites old property values; it needs a connection. Each
 entry's revert is the write that puts its old value back, at that write's
 tier (`plan::undo_gate`, #2968; `tui::safety::revert`): when every entry is
-the TUI's own and T1, the ledger's `y` reverts them, armed or not; otherwise
+the TUI's own and T1, the ledger's `y` reverts them, armed or not, under a
+dialog listing every entry newest first by `(seq, id)`, the order they are
+sent (target, value written, value the revert sends; values through the
+shared formatter and `sanitize`); otherwise
 revert-all needs an armed session and opens the confirmation dialog once per
 device and address, at the tier of that group's strongest entry (Enter, `y`,
 or the device instance typed; a priority 6 entry is T3 whatever the
-profile's `dangerous`), and sends nothing until the last is confirmed. Esc
+profile's `dangerous`), and sends nothing until the last is confirmed. Its
+dialog lists every entry of the group, those that set its tier first, which
+is not the send order (the worker sends newest first). A
+confirmation covers only what the person was shown (decision, 2026-12-07):
+both dialogs page a list longer than the screen (`PgDn`, `PgUp`), keep the
+header, the page line and the keys outside the paged rows
+(`view::safety::paged`), and take the confirming key only once every page
+has been drawn whole. The view lays the page out (`app::safety::pages`),
+measures the head, the page, the page line and the keys again in the areas
+the layout gave them, at the width drawn, and reports the page seen only
+when all of them fit; seen pages are a prefix of the order shown, so a
+resize that moves a page boundary past an unseen entry keeps it unseen. An
+entry taller than the rows left has a page to itself that never counts, and
+the page line names it and asks for a larger terminal (once every page has
+been seen, a page cut by a smaller terminal hides nothing unseen, and the
+line says every page was shown); below the TUI's 80x24 floor no dialog is
+drawn, so nothing is seen. The light dialog shows at most three rows of
+the notice it carries (a revert's left entries, one line each; it only
+informs) and a count of the rest, so the list keeps its room, and with that
+cap no page at 80x24 is left without rows. The record is keyed by the
+dialog (`pages::Dialog`; a light dialog by a counter bumped on each ledger
+change and each `R`, so a new ledger starts unseen), and the pages are laid
+out again only when the dialog, the width or the rows change. The same key
+starts the key guard: `y` in the light dialog is dropped until 300 ms
+after its first frame, as a confirmation's Enter and `y` are, so `R y` or
+`Ctrl-C Ctrl-C r y` typed ahead confirms nothing. A revert-all waits while
+a Prepare, Execute or other request is out (`R` and the guard's `r` say
+so): that request's change reaches the ledger only with its answer, and a
+revert's answer must never quit with a write still out. At T3 the
+instance's digits are taken on any page, since the tier line and the typed
+line are pinned and only Enter acts; Enter itself waits for the last page.
+The exit guard's `r` opens the same dialogs as `R` (the light one when every
+entry is light), and its quit follows the revert. Write previews are not
+paged yet. Esc
 sends nothing; a decline audits every entry of the revert with the device
 declined. The worker reverts only the entries confirmed, as they were
 shown (one the ledger changed since stays, audited as a stale decline and
@@ -454,7 +490,7 @@ listed with why in the result), and refuses one above the light
 (`safety::undo`) and leaves an entry whose target holds neither the value
 written nor the old one (another writer changed it, or the device keeps the
 value otherwise than it was written). Quitting with entries left opens a
-modal: revert all (`r`, through the same confirmations), keep and log, or
+modal: revert all (`r`, through the same dialogs as `R`), keep and log, or
 cancel. The next session on the same profile lists entries an earlier run
 left, marking the kept ones, and entries another front end wrote (an MCP
 agent's, #2068) with that front end and its principal (`[mcp: "user"]`);
@@ -475,7 +511,20 @@ Hardening after review (#964):
 - The worker reads the targets again just before sending and refuses a
   preview whose pre-image or slot holder changed (audited as a stale
   decline). The app ignores Enter and `y` for 300 ms after a preview opens
-  and declines a preview left for 120 s.
+  and declines a preview left for 120 s. No key reaches a disconnect or a
+  new session while a confirmation is open; as a guard for a session that
+  ends under one anyway, a person's confirmation is declined through the
+  same `Declined` command, marked `why: "session-ended"` (#3022):
+  `disconnect()` sends it ahead of `Disconnect`, so the ending session's
+  write worker takes it from its queue, and `SessionStarted` sends it to the
+  new session's worker. That decline is lost if the new session never
+  connects, as a plain Esc after a dead session already is. A quit from an
+  open confirmation declines it as Esc does, and closes it; the UI loop
+  ending any other way (a signal, a fatal error, the worker stopping, input
+  ending, the terminal failing to draw or to read) declines what is still
+  open on its way out, best effort: `event_loop::run` wraps the loop and
+  declines whatever its result. An
+  agent's request is left to the agent's own session, which records it.
 - The ledger update goes to the UI right after it is saved, and the exit
   guard also waits on an unanswered Prepare, Execute or Revert. Keep works
   without a session: the passive session or the coordinator flags the entries

@@ -22,8 +22,8 @@
 //! - `to-fix`: our table is wrong at revision 22; the reason names the follow-up.
 
 pub(super) const ALLOWED: &str = "
-later-addition network-port additional-reference-ports,command-validation-result | Addendum 135-2020cc rows the SC port doesn't serve yet
-later-addition network-port current-health,sc-direct-connect-binding,sc-direct-connect-connection-status,sc-failed-connection-requests,sc-failover-hub-connection-status,sc-hub-function-accept-uris,sc-hub-function-binding,sc-hub-function-connection-status,sc-hub-function-enable,sc-primary-hub-connection-status | BACnet/SC port rows added after 2020 that come with the status feed and the lent hub (#2852)
+later-addition network-port additional-reference-ports | an Addendum 135-2020cc row the SC port doesn't serve yet
+later-addition network-port sc-direct-connect-binding,sc-hub-function-accept-uris,sc-hub-function-binding,sc-hub-function-enable | BACnet/SC port rows added after 2020 that come with the lent hub (#2852)
 
 not-modelled access-credential absentee-limit,belongs-to,days-remaining,extended-time-enable,last-access-event,last-access-point,last-use-time,threat-authority,trace-flag,uses-remaining | Table 12-40 rows
 not-modelled access-door door-unlock-delay-time | Table 12-30 row

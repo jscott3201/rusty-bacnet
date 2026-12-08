@@ -162,7 +162,9 @@ mod writes_indexed;
 mod writes_ledger;
 mod writes_ledger_refused;
 mod writes_outcomes;
+mod writes_pages;
 mod writes_revert;
+mod writes_session_end;
 mod writes_tiers;
 
 use std::net::Ipv4Addr;

@@ -154,13 +154,18 @@ impl ObjectDatabase {
     /// Publish the BACnet/SC ports held, once their link has started: lend
     /// each `status`, the link's view (`None` for a link that lends none),
     /// and, at claim 24 and later, add its four certificate Files holding
-    /// `pems`. A File replaces one a previous start added; an instance
-    /// another object holds is refused, and so is one two ports name. A
-    /// link whose device UUID is not `device_uuid`, the identity's, is
-    /// refused too when both are set. Every File is checked as
-    /// [`add`](Self::add) will take it before the first is changed, and
-    /// nothing is lent before every check passes, so a refusal leaves the
-    /// ports and the database as they were.
+    /// `pems`. A database with a clock
+    /// ([`set_clock_reader`](Self::set_clock_reader)) lends the link that
+    /// clock, to date its connection records with, and lends it again
+    /// when a later reader is bound; with none nothing is lent, and their
+    /// times read unspecified until one is bound. Taking the reader away
+    /// afterwards takes the link's clock away too. A File replaces one a
+    /// previous start added; an instance another object holds is refused,
+    /// and so is one two ports name. A link whose device UUID is not
+    /// `device_uuid`, the identity's, is refused too when both are set.
+    /// Every File is checked as [`add`](Self::add) will take it before the
+    /// first is changed, and nothing is lent before every check passes, so
+    /// a refusal leaves the ports and the database as they were.
     #[doc(hidden)]
     pub fn publish_sc_ports_internal(
         &mut self,
@@ -221,7 +226,35 @@ impl ObjectDatabase {
                 port.lend_sc_status_internal(status.clone());
             }
         }
+        if self.clocks.clock.is_some() {
+            self.lend_sc_clock_internal();
+        }
         Ok(())
+    }
+
+    /// Lend the clock reader the database is bound to now to the link of
+    /// every BACnet/SC port published, which dates its connection records
+    /// with it. It reads the reader alone, never the database, whose guard
+    /// a request may hold while the link records an event. Run at
+    /// publication and whenever a reader is bound, so a link follows one
+    /// bound later (a device core lends a new copy of its clock after each
+    /// time synchronization). With no reader, a clock that has no date is
+    /// lent: the link's new records then read unspecified, as the
+    /// database's own times do, until a reader is bound again. A publication with no reader does not come
+    /// here, so that link keeps its events to date once one is bound.
+    pub(super) fn lend_sc_clock_internal(&mut self) {
+        let clock = self.clocks.clock.clone();
+        for oid in self.sc_port_oids() {
+            let status =
+                (self.builtin_sc_port_mut(&oid)).and_then(|port| port.sc_status_internal());
+            if let Some(status) = status {
+                let clock = clock.clone();
+                status.lend_clock(Box::new(move |age| {
+                    let now = crate::clock::current_datetime(Some(clock.as_deref()?))?;
+                    crate::clock::datetime_before(now, age)
+                }));
+            }
+        }
     }
 
     /// Refuse File `instance` for the port `port`: another object than a

@@ -89,8 +89,9 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
 }
 
 /// With no source Audit a write is its caller's alone: when the caller
-/// goes away its lease is released and its request, queued or in the
-/// link's hands, doesn't reach the peer.
+/// goes away its request, queued or in the link's hands, doesn't reach the
+/// peer, and its lease is held as any dropped request's is (#3037), until
+/// the node stops.
 #[tokio::test(start_paused = true)]
 async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends() {
     for queued in [true, false] {
@@ -142,7 +143,11 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
         }
         task.abort();
         let _ = task.await;
-        assert_eq!(session.active_leases(), 0);
+        eventually(WAIT, "the request's lease is held", async || {
+            session.coordinator().held_count() == 1
+        })
+        .await;
+        assert_eq!(session.active_leases(), 1);
         // Flush with an owned completion so absence is not a scheduling guess.
         let marker = session
             .egress
@@ -179,6 +184,7 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
             "only explicit markers may remain"
         );
         session.stop().await.unwrap();
+        assert_eq!(session.active_leases(), 0, "the node's stop ends the hold");
         peer.stop().await.unwrap();
     }
 }
