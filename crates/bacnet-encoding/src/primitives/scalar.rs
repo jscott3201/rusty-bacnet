@@ -184,7 +184,7 @@ pub fn encode_unsigned_to_sink<S: EncodeSink + ?Sized>(
     sink: &mut S,
     value: u64,
 ) -> Result<usize, SinkFull> {
-    write_scalar(sink, low_octets(&value.to_be_bytes(), unsigned_len(value)))
+    write_scalar(sink, tail_octets(&value.to_be_bytes(), unsigned_len(value)))
 }
 
 /// Append a signed integer in the minimum two's-complement width without a tag.
@@ -194,7 +194,7 @@ pub fn encode_signed_to_sink<S: EncodeSink + ?Sized>(
     sink: &mut S,
     value: i32,
 ) -> Result<usize, SinkFull> {
-    write_scalar(sink, low_octets(&value.to_be_bytes(), signed_len(value)))
+    write_scalar(sink, tail_octets(&value.to_be_bytes(), signed_len(value)))
 }
 
 /// Append the four IEEE-754 octets of a Real in big-endian order without a tag.
@@ -221,7 +221,7 @@ pub fn encode_double_to_sink<S: EncodeSink + ?Sized>(
 ///
 /// Stages the whole value for one write, with the [scalar sink contract](super).
 pub fn encode_app_null_to_sink<S: EncodeSink + ?Sized>(sink: &mut S) -> Result<usize, SinkFull> {
-    write_tagged(sink, app_tag::NULL, TagClass::Application, 0, &[])
+    write_tagged(sink, app_tag::NULL, TagClass::Application, 0, [0; 8], 0)
 }
 
 /// Append an application-tagged Boolean with its value in the header and no contents.
@@ -236,7 +236,8 @@ pub fn encode_app_boolean_to_sink<S: EncodeSink + ?Sized>(
         app_tag::BOOLEAN,
         TagClass::Application,
         u32::from(value),
-        &[],
+        [0; 8],
+        0,
     )
 }
 
@@ -252,7 +253,8 @@ pub fn encode_app_unsigned_to_sink<S: EncodeSink + ?Sized>(
         app_tag::UNSIGNED,
         TagClass::Application,
         unsigned_len(value),
-        low_octets(&value.to_be_bytes(), unsigned_len(value)),
+        low_octets(value, unsigned_len(value)),
+        unsigned_len(value) as usize,
     )
 }
 
@@ -268,7 +270,8 @@ pub fn encode_app_signed_to_sink<S: EncodeSink + ?Sized>(
         app_tag::SIGNED,
         TagClass::Application,
         signed_len(value),
-        low_octets(&value.to_be_bytes(), signed_len(value)),
+        low_octets(u64::from(value.cast_unsigned()), signed_len(value)),
+        signed_len(value) as usize,
     )
 }
 
@@ -284,7 +287,8 @@ pub fn encode_app_real_to_sink<S: EncodeSink + ?Sized>(
         app_tag::REAL,
         TagClass::Application,
         4,
-        &value.to_bits().to_be_bytes(),
+        four(value.to_bits().to_be_bytes()),
+        4,
     )
 }
 
@@ -300,7 +304,8 @@ pub fn encode_app_double_to_sink<S: EncodeSink + ?Sized>(
         app_tag::DOUBLE,
         TagClass::Application,
         8,
-        &value.to_bits().to_be_bytes(),
+        value.to_bits().to_be_bytes(),
+        8,
     )
 }
 
@@ -316,7 +321,8 @@ pub fn encode_app_enumerated_to_sink<S: EncodeSink + ?Sized>(
         app_tag::ENUMERATED,
         TagClass::Application,
         unsigned_len(u64::from(value)),
-        low_octets(&value.to_be_bytes(), unsigned_len(u64::from(value))),
+        low_octets(u64::from(value), unsigned_len(u64::from(value))),
+        unsigned_len(u64::from(value)) as usize,
     )
 }
 
@@ -332,7 +338,8 @@ pub fn encode_app_date_to_sink<S: EncodeSink + ?Sized>(
         app_tag::DATE,
         TagClass::Application,
         4,
-        &date.encode(),
+        four(date.encode()),
+        4,
     )
 }
 
@@ -348,7 +355,8 @@ pub fn encode_app_time_to_sink<S: EncodeSink + ?Sized>(
         app_tag::TIME,
         TagClass::Application,
         4,
-        &time.encode(),
+        four(time.encode()),
+        4,
     )
 }
 
@@ -364,7 +372,8 @@ pub fn encode_app_object_id_to_sink<S: EncodeSink + ?Sized>(
         app_tag::OBJECT_IDENTIFIER,
         TagClass::Application,
         4,
-        &oid.encode(),
+        four(oid.encode()),
+        4,
     )
 }
 
@@ -393,7 +402,8 @@ pub fn encode_ctx_unsigned_to_sink<S: EncodeSink + ?Sized>(
         tag,
         TagClass::Context,
         unsigned_len(value),
-        low_octets(&value.to_be_bytes(), unsigned_len(value)),
+        low_octets(value, unsigned_len(value)),
+        unsigned_len(value) as usize,
     )
 }
 
@@ -411,7 +421,8 @@ pub fn encode_ctx_signed_to_sink<S: EncodeSink + ?Sized>(
         tag,
         TagClass::Context,
         signed_len(value),
-        low_octets(&value.to_be_bytes(), signed_len(value)),
+        low_octets(u64::from(value.cast_unsigned()), signed_len(value)),
+        signed_len(value) as usize,
     )
 }
 
@@ -429,7 +440,8 @@ pub fn encode_ctx_real_to_sink<S: EncodeSink + ?Sized>(
         tag,
         TagClass::Context,
         4,
-        &value.to_bits().to_be_bytes(),
+        four(value.to_bits().to_be_bytes()),
+        4,
     )
 }
 
@@ -447,7 +459,8 @@ pub fn encode_ctx_double_to_sink<S: EncodeSink + ?Sized>(
         tag,
         TagClass::Context,
         8,
-        &value.to_bits().to_be_bytes(),
+        value.to_bits().to_be_bytes(),
+        8,
     )
 }
 
@@ -465,7 +478,8 @@ pub fn encode_ctx_enumerated_to_sink<S: EncodeSink + ?Sized>(
         tag,
         TagClass::Context,
         unsigned_len(u64::from(value)),
-        low_octets(&value.to_be_bytes(), unsigned_len(u64::from(value))),
+        low_octets(u64::from(value), unsigned_len(u64::from(value))),
+        unsigned_len(u64::from(value)) as usize,
     )
 }
 
@@ -478,7 +492,14 @@ pub fn encode_ctx_boolean_to_sink<S: EncodeSink + ?Sized>(
     tag: u8,
     value: bool,
 ) -> Result<usize, SinkFull> {
-    write_tagged(sink, tag, TagClass::Context, 1, &[u8::from(value)])
+    write_tagged(
+        sink,
+        tag,
+        TagClass::Context,
+        1,
+        [u8::from(value), 0, 0, 0, 0, 0, 0, 0],
+        1,
+    )
 }
 
 /// Append a context-tagged ObjectIdentifier preserving its 10-bit type and 22-bit instance.
@@ -490,7 +511,7 @@ pub fn encode_ctx_object_id_to_sink<S: EncodeSink + ?Sized>(
     tag: u8,
     oid: &ObjectIdentifier,
 ) -> Result<usize, SinkFull> {
-    write_tagged(sink, tag, TagClass::Context, 4, &oid.encode())
+    write_tagged(sink, tag, TagClass::Context, 4, four(oid.encode()), 4)
 }
 
 /// Append a context-tagged Date preserving its four fields without validation.
@@ -502,44 +523,68 @@ pub fn encode_ctx_date_to_sink<S: EncodeSink + ?Sized>(
     tag: u8,
     date: &Date,
 ) -> Result<usize, SinkFull> {
-    write_tagged(sink, tag, TagClass::Context, 4, &date.encode())
+    write_tagged(sink, tag, TagClass::Context, 4, four(date.encode()), 4)
 }
 
-// Scalar contents are at most eight bytes. Their header needs at most
-// three: an extended context tag and an extended one-byte content length.
+// Stage one tag header and its contents, and append them in one write.
+// `contents` holds the value's `len` octets first, at most eight, then
+// zeros; `length` is the header's length field, which for an application
+// Boolean is the value instead.
+//
+// Every store here has a fixed size: the header's seven octets, then all
+// eight of `contents` right after the header's real length, so the zeros
+// fall past `used`. A copy of `len` octets into a zeroed buffer instead
+// made the optimizer clear the buffer's tail with a `memset` call a value
+// (#2916), and a refusal built here stopped this body inlining into an
+// encoder; the one refusal left, which can't come, is built out of line.
 fn write_tagged<S: EncodeSink + ?Sized>(
     sink: &mut S,
     tag: u8,
     class: TagClass,
     length: u32,
-    contents: &[u8],
+    contents: [u8; 8],
+    len: usize,
 ) -> Result<usize, SinkFull> {
-    // The staging buffer starts as the header, which can't be refused, and
-    // has room after the longest one for the longest contents. The one
-    // refusal left, which can't come, is built out of line, so this body
-    // stays small enough to inline into an encoder (#2916: refusals built
-    // here cost ReadProperty 50 instructions a request).
-    const STAGED: usize = 15;
+    // The longest header, seven octets, and eight of contents fit.
+    const STAGED: usize = 16;
     let ([h0, h1, h2, h3, h4, h5, h6], header) = tags::tag_header(tag, class, length);
-    let mut encoded: [u8; STAGED] = [h0, h1, h2, h3, h4, h5, h6, 0, 0, 0, 0, 0, 0, 0, 0];
-    let used = header + contents.len();
-    // The slot is as long as `contents`: it runs from `header` to `used`.
-    let Some(slot) = encoded.get_mut(header..used) else {
-        return Err(crate::sink::staging_overrun(used, STAGED));
+    let mut encoded: [u8; STAGED] = [h0, h1, h2, h3, h4, h5, h6, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let used = header + len;
+    let Some(slot) = encoded
+        .get_mut(header..)
+        .and_then(|rest| rest.first_chunk_mut())
+    else {
+        return Err(crate::sink::staging_overrun(header + 8, STAGED));
     };
-    slot.copy_from_slice(contents);
+    *slot = contents;
     let Some(staged) = encoded.get(..used) else {
         return Err(crate::sink::staging_overrun(used, STAGED));
     };
     write_scalar(sink, staged)
 }
 
+/// The low `len` octets of `value`, most significant first, then zeros:
+/// the contents of a minimum-width integer as [`write_tagged`] takes them.
+/// `len` is 1 to 8; any other gives zeros or the whole value.
+fn low_octets(value: u64, len: u32) -> [u8; 8] {
+    let unused_bits = 8u32.saturating_sub(len) * 8;
+    value
+        .checked_shl(unused_bits)
+        .unwrap_or_default()
+        .to_be_bytes()
+}
+
 /// The low `len` octets of a big-endian value, or all of it when `len` is
 /// past its width.
-fn low_octets<const N: usize>(octets: &[u8; N], len: u32) -> &[u8] {
+fn tail_octets<const N: usize>(octets: &[u8; N], len: u32) -> &[u8] {
     octets
         .get(N.saturating_sub(len as usize)..)
         .unwrap_or(octets)
+}
+
+/// Four octets of contents, then zeros.
+fn four([a, b, c, d]: [u8; 4]) -> [u8; 8] {
+    [a, b, c, d, 0, 0, 0, 0]
 }
 
 fn write_scalar<S: EncodeSink + ?Sized>(sink: &mut S, encoded: &[u8]) -> Result<usize, SinkFull> {
