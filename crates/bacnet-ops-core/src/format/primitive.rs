@@ -1,7 +1,7 @@
 //! Application values as text: numbers, enumerations and bit strings named
 //! for their property in kebab case, dates and times readable.
 
-use bacnet_types::enums::{PropertyIdentifier, ResolvedBits, resolve_bits, resolve_enum};
+use bacnet_types::enums::{PropertyIdentifier, ResolvedBits, ResolvedEnum, resolve_bits};
 use bacnet_types::primitives::{Date, PropertyValue, Time};
 
 use super::Floats;
@@ -74,10 +74,8 @@ pub(super) fn text(property: PropertyIdentifier, value: &PropertyValue, floats: 
         // reads back and can't imitate the end of its quotes (#2993).
         PropertyValue::CharacterString(s) => crate::quoted::quote(s),
         PropertyValue::BitString { .. } => bits(property, value),
-        PropertyValue::Enumerated(raw) => match resolve_enum(property, value) {
-            Some(bacnet_types::enums::ResolvedEnum::Unknown(_)) | None => raw.to_string(),
-            Some(named) => kebab(named),
-        },
+        // With no object to go by, only the property's own enumeration.
+        PropertyValue::Enumerated(raw) => enumerated(super::property_enumeration(property), *raw),
         PropertyValue::Date(date) => date_text(date),
         PropertyValue::Time(time) => time_text(time),
         PropertyValue::ObjectIdentifier(object) => object_label(*object),
@@ -90,6 +88,20 @@ pub(super) fn text(property: PropertyIdentifier, value: &PropertyValue, floats: 
                 .join(", ")
         ),
         PropertyValue::ApplicationData(bytes) => raw(bytes),
+    }
+}
+
+/// An Enumerated as text. In its `enumeration`, when that is known
+/// ([`super::enumeration_of`]): its name there in kebab case, or the number
+/// when the enumeration names none (a vendor's extension value), which the
+/// value parser reads back as an Enumerated for the same property. With
+/// none known (a Tags value, an ANY-typed value, a proprietary property):
+/// `enumerated:N`, the value grammar's explicit form, since a bare number
+/// there would read back as an Unsigned (#3046).
+pub(super) fn enumerated(enumeration: Option<ResolvedEnum>, raw: u32) -> String {
+    match enumeration {
+        Some(known) => known.value_name(raw).map_or_else(|| raw.to_string(), kebab),
+        None => format!("enumerated:{raw}"),
     }
 }
 

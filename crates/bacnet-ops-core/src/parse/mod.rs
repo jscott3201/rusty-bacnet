@@ -33,6 +33,8 @@ use crate::write::Priority;
 #[cfg(test)]
 mod datetime_tests;
 #[cfg(test)]
+mod enumerated_tests;
+#[cfg(test)]
 mod json_tests;
 #[cfg(test)]
 mod rdf_tests;

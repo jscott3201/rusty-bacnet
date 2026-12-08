@@ -255,7 +255,13 @@ impl ValueFormat<'_> {
         let (format, property) = self.for_column(column);
         let text = format.element(property, value);
         match value {
-            PropertyValue::Enumerated(raw) if text == raw.to_string() => format!("enum {raw}"),
+            // Unnamed, the element is the number or, with no enumeration
+            // to go by, `enumerated:N`; a log shows either as `enum N`.
+            PropertyValue::Enumerated(raw)
+                if text.strip_prefix("enumerated:").unwrap_or(&text) == raw.to_string() =>
+            {
+                format!("enum {raw}")
+            }
             _ => text,
         }
     }

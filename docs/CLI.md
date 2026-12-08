@@ -1891,8 +1891,10 @@ object and property they belong to, the same way the terminal UI does; see
 prints the count. An empty array prints `[]`. Names and text values are quoted
 and escaped as any character string is ([Value output](#value-output)); a
 semantic tag has no equals sign, while a valued NULL prints
-`"name"=null`. Invalid Tags bytes produce one `[invalid Tags] [raw ...]`
-marker for the complete payload. JSON keeps the `object`, `property` and
+`"name"=null`, and an enumerated value `"mode"=enumerated:2`, since nothing
+names a Tags value's enumeration. Invalid Tags bytes produce one
+`[invalid Tags] [raw ...]` marker for the complete payload. JSON keeps the
+`object`, `property` and
 string `value` fields, with an array index included in the property name, and
 adds the typed `decoded` form.
 
@@ -1901,8 +1903,19 @@ adds the typed `decoded` form.
 Text output names what the device sent:
 
 - enumerations by name in kebab case: `offnormal`, `open-loop`,
-  `degrees-fahrenheit`; a binary object's state as `active` or `inactive`. A
-  number the property's enumeration doesn't name prints as the number;
+  `degrees-fahrenheit`; a binary object's state as `active` or `inactive`,
+  and the states whose enumeration the object type sets by the same means: a
+  life safety point's or zone's (`alarm`), a Binary Lighting Output's
+  (`warn-relinquish`), an Access Door's command and alarm values
+  (`pulse-unlock`) and a Load Control's Present_Value (`shed-compliant`). A
+  number the enumeration doesn't name (a vendor's Event_State
+  value) prints as the number, which a write of that property reads back as
+  an enumeration. Where no enumeration is known, as for a Tags value, a
+  value of a property that takes any datatype (a Schedule's Present_Value
+  and Weekly_Schedule entries, a Channel's value) or a proprietary property,
+  an enumerated value prints as `enumerated:3`, the explicit form of the
+  [value grammar](#writing-properties), so it isn't taken for the Unsigned
+  `3` and writes back as an enumeration (#3046);
 - with `read` and `readm`, a binary or multi-state object's state (its
   Present_Value, Relinquish_Default, a Priority_Array slot and the like)
   followed by the object's own text: `active (Running)`, `2 (Low)`. The
