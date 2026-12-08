@@ -117,13 +117,17 @@ impl SpecificDate {
     /// The day `days` after 1970-01-01 (before it when negative), the
     /// inverse of [`days_since_1970`](Self::days_since_1970); `None` for a
     /// day outside 1900 to 2154.
+    ///
+    /// The arithmetic is in 32 bits, which the range allows: firmware
+    /// targets have no 64-bit divide.
     pub fn from_days_since_1970(days: i64) -> Option<Self> {
-        // 1900-01-01 to 2154-12-31, so nothing below can overflow.
+        // 1900-01-01 to 2154-12-31, so `shifted` is positive and nothing
+        // below can overflow.
         if !(-25_567..=67_569).contains(&days) {
             return None;
         }
-        let shifted = days + 719_468;
-        let era = shifted.div_euclid(146_097);
+        let shifted = u32::try_from(days + 719_468).ok()?;
+        let era = shifted / 146_097;
         let day_of_era = shifted - era * 146_097;
         let year_of_era =
             (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
@@ -135,7 +139,7 @@ impl SpecificDate {
         } else {
             month_prime - 9
         };
-        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        let year = year_of_era + era * 400 + u32::from(month <= 2);
         Self::new(
             u16::try_from(year).ok()?,
             u8::try_from(month).ok()?,

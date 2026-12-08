@@ -122,7 +122,14 @@ const HUNDREDTHS_PER_DAY: i64 = 24 * 60 * 60 * 100;
 /// may be unspecified or disagree with the date, but must be in range: it
 /// never changes the day named. Anything else partly unspecified, and the
 /// wholly unspecified value, name no moment.
-pub(crate) fn local_moment((date, time): (Date, Time)) -> Option<i64> {
+pub(crate) fn local_moment(value: (Date, Time)) -> Option<i64> {
+    let (day, of_day) = local_day_and_time(value)?;
+    Some(day.days_since_1970() * HUNDREDTHS_PER_DAY + i64::from(of_day))
+}
+
+/// The day `value` names and the hundredths of a second into it, by
+/// [`local_moment`]'s rule.
+fn local_day_and_time((date, time): (Date, Time)) -> Option<(SpecificDate, u32)> {
     let weekday = date.day_of_week == Date::UNSPECIFIED || (1..=7).contains(&date.day_of_week);
     let day = SpecificDate::from_date(&date).filter(|_| weekday)?;
     let or_zero = |field: u8| if field == Time::UNSPECIFIED { 0 } else { field };
@@ -135,24 +142,38 @@ pub(crate) fn local_moment((date, time): (Date, Time)) -> Option<i64> {
         return None;
     }
     let of_day =
-        ((i64::from(time.hour) * 60 + i64::from(time.minute)) * 60 + i64::from(time.second)) * 100
-            + i64::from(time.hundredths);
-    Some(day.days_since_1970() * HUNDREDTHS_PER_DAY + of_day)
+        ((u32::from(time.hour) * 60 + u32::from(time.minute)) * 60 + u32::from(time.second)) * 100
+            + u32::from(time.hundredths);
+    Some((day, of_day))
 }
 
 /// The local date and time `age` before `now`, to the hundredth of a
-/// second; `None` when `now` names no moment or the answer is a day outside
-/// 1900 to 2154. Plain local arithmetic: a zone or daylight-saving change
-/// in between is not undone.
+/// second; `None` when `now` names no moment, the answer is a day outside
+/// 1900 to 2154, or `age` is more seconds than 32 bits hold (136 years).
+/// Plain local arithmetic: a zone or daylight-saving change in between is
+/// not undone.
+///
+/// Every division here is of a 32-bit value: the firmware images link this
+/// through the database, and their targets have no 64-bit divide
+/// (`div64_functions` in `firmware/link/size-budget.toml`).
 pub(crate) fn datetime_before(
     now: (Date, Time),
     age: core::time::Duration,
 ) -> Option<(Date, Time)> {
-    let age = i64::try_from(age.as_millis() / 10).ok()?;
-    let then = local_moment(now)?.checked_sub(age)?;
-    let day = SpecificDate::from_days_since_1970(then.div_euclid(HUNDREDTHS_PER_DAY))?;
-    let of_day = then.rem_euclid(HUNDREDTHS_PER_DAY);
-    let field = |value: i64| u8::try_from(value).ok();
+    const SECONDS_PER_DAY: u32 = 24 * 60 * 60;
+    const PER_DAY: u32 = SECONDS_PER_DAY * 100;
+    let (day, of_day) = local_day_and_time(now)?;
+    let age_seconds = u32::try_from(age.as_secs()).ok()?;
+    let age_days = age_seconds / SECONDS_PER_DAY;
+    let age_of_day = (age_seconds % SECONDS_PER_DAY) * 100 + age.subsec_nanos() / 10_000_000;
+    // The part of a day goes back first, borrowing a day when it must.
+    let (of_day, borrowed) = match of_day.checked_sub(age_of_day) {
+        Some(of_day) => (of_day, 0),
+        None => (of_day + PER_DAY - age_of_day, 1),
+    };
+    let days = day.days_since_1970() - i64::from(age_days) - borrowed;
+    let day = SpecificDate::from_days_since_1970(days)?;
+    let field = |value: u32| u8::try_from(value).ok();
     Some((
         day.to_date(),
         Time {
@@ -254,6 +275,14 @@ mod tests {
         assert_eq!((date.year, date.month, date.day), (123, 2, 28));
         assert_eq!((time.hour, time.second, time.hundredths), (23, 1, 5));
         assert_eq!(datetime_before(now, Duration::MAX), None);
+        // Whole days, the same time of day; a century back is still a day
+        // the calendar has, and more seconds than 32 bits hold is not.
+        let (date, time) = before(Duration::from_secs(2 * 86_400));
+        assert_eq!((date.month, date.day, time), (2, 28, now.1));
+        let (date, time) = before(Duration::from_secs(36_525 * 86_400));
+        assert_eq!((date.year, date.month, date.day, time), (24, 3, 1, now.1));
+        let past_32_bits = Duration::from_secs(u64::from(u32::MAX) + 1);
+        assert_eq!(datetime_before(now, past_32_bits), None);
         assert_eq!(
             datetime_before(now, Duration::from_secs(200 * 366 * 86_400)),
             None
