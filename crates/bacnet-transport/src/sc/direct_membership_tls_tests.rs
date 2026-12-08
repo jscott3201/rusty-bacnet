@@ -24,6 +24,8 @@ struct Fixture {
     /// The dialled peer's certificate: the holder of the outbound entry.
     remote_tls: crate::sc_tls::ScNodeTlsConfig,
     uri: String,
+    /// The connection records the registry feeds (#2852).
+    records: Arc<crate::sc::port_records::ScPortRecorder>,
 }
 fn url(listener: &DirectListener) -> String {
     format!(
@@ -34,7 +36,8 @@ fn url(listener: &DirectListener) -> String {
 impl Fixture {
     async fn new(limit: usize) -> Self {
         let ca = TestCa::generate();
-        let membership = Arc::new(DirectMembership::default());
+        let records = Arc::new(crate::sc::port_records::ScPortRecorder::new());
+        let membership = Arc::new(DirectMembership::recording(records.clone()));
         let tls = ca.node_config(vec!["localhost".into()]);
         let config = |vmac, uuid| {
             DirectAcceptConfig::new("127.0.0.1:0".parse().unwrap(), vmac, uuid, tls.clone())
@@ -66,12 +69,18 @@ impl Fixture {
             remote_rx,
             remote_tls: tls,
             uri,
+            records,
         }
     }
     async fn send(&self) -> Result<(), ()> {
+        self.send_to(&self.uri).await
+    }
+    /// Send to the remote node at `uri`, as an Address-Resolution-ACK
+    /// might have given it.
+    async fn send_to(&self, uri: &String) -> Result<(), ()> {
         self.direct
             .try_direct_uris(
-                std::slice::from_ref(&self.uri),
+                std::slice::from_ref(uri),
                 REMOTE,
                 NPDU,
                 &[],
@@ -351,6 +360,9 @@ async fn idle_outbound_remote_eof_releases_identity_and_physical_slot() {
 
 #[path = "direct_remote_control_tests.rs"]
 mod direct_remote_control_tests;
+
+#[path = "direct_records_tls_tests.rs"]
+mod direct_records_tls_tests;
 
 #[path = "direct_outbound_race_tests.rs"]
 mod direct_outbound_race_tests;

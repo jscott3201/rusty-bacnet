@@ -48,7 +48,8 @@ fn requires(condition: PropertyPresenceCondition) -> bool {
         | C::AuditSendDelay
         | C::BacnetScDevice
         | C::ScDirectInitiate
-        | C::ScDirectAccept => true,
+        | C::ScDirectAccept
+        | C::ScDirectConnect => true,
     }
 }
 
@@ -91,6 +92,7 @@ fn an_optional_row_is_required_exactly_under_a_requiring_condition() {
         C::BacnetScDevice,
         C::ScDirectInitiate,
         C::ScDirectAccept,
+        C::ScDirectConnect,
     ];
     let property = PropertyIdentifier::DESCRIPTION;
     for condition in all {

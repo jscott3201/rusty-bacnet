@@ -13,7 +13,7 @@ use bacnet_types::primitives::ObjectIdentifier;
 use super::codec::{self, HEADER_LEN, SCHEMA_VERSION_1, TRAILER_LEN};
 use super::tests::{event_record, reference, trend_record};
 use super::*;
-use crate::clock::UNSPECIFIED_DATETIME;
+use crate::clock::UNSPECIFIED_DATE_TIME;
 use crate::durable::crc32;
 
 fn oid(kind: ObjectType) -> ObjectIdentifier {
@@ -52,8 +52,8 @@ pub(super) fn trend(reporting: LogReportingSettings) -> LogSnapshot<BACnetLogRec
         last_notify_record: 1,
         records_since_notification_from: 1,
         notification_threshold: 2,
-        start_time: UNSPECIFIED_DATETIME,
-        stop_time: UNSPECIFIED_DATETIME,
+        start_time: UNSPECIFIED_DATE_TIME,
+        stop_time: UNSPECIFIED_DATE_TIME,
         acquisition: Some(LogAcquisitionSettings {
             logging_type: LoggingType::POLLED,
             log_interval: 100,
@@ -87,8 +87,8 @@ pub(super) fn event(reporting: LogReportingSettings) -> LogSnapshot<BACnetEventL
         last_notify_record: 0,
         records_since_notification_from: 0,
         notification_threshold: 0,
-        start_time: UNSPECIFIED_DATETIME,
-        stop_time: UNSPECIFIED_DATETIME,
+        start_time: UNSPECIFIED_DATE_TIME,
+        stop_time: UNSPECIFIED_DATE_TIME,
         acquisition: None,
         log_device_object_property: Vec::new(),
         reporting,

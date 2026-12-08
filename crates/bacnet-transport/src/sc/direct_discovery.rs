@@ -53,7 +53,7 @@ use crate::sc_frame::{
     decode_sc_bvlc_result, encode_sc_message, is_valid_wss_uri,
 };
 
-use super::{ScConnection, ScConnectionState, WebSocketPort};
+use super::{ScConnection, ScConnectionState, ScDisconnectCause as Cause, WebSocketPort};
 
 /// Maximum cached direct-connection URI entries (owner-local bound).
 pub(crate) const DIRECT_URI_CACHE_MAX_ENTRIES: usize = 32;
@@ -92,94 +92,9 @@ pub(crate) struct DirectTiming {
     pub(crate) disconnect_wait: Duration,
 }
 
-/// Backoff delay for `consecutive_failures` (1-indexed) direct failures.
-///
-/// Exponential `200ms, 400ms, 800ms, ...` capped at 5s. Pure and
-/// time-virtualized: tests assert progression without sleeping.
-pub(crate) fn redial_backoff_delay(consecutive_failures: u32) -> Duration {
-    let shift = consecutive_failures.saturating_sub(1).min(5);
-    DIRECT_REDIAL_INITIAL_BACKOFF
-        .saturating_mul(1u32 << shift)
-        .min(DIRECT_REDIAL_MAX_BACKOFF)
-}
-
-#[derive(Debug, Clone)]
-struct BackoffEntry {
-    consecutive_failures: u32,
-    not_before: Instant,
-}
-
-/// Bounded per-URI redial backoff table with FIFO eviction.
-///
-/// `is_backed_off` is a pure `Instant` comparison (no timers); failures
-/// advance the exponential delay, successes remove the entry.
-pub(crate) struct RedialBackoff {
-    entries: HashMap<String, BackoffEntry>,
-    order: VecDeque<String>,
-}
-
-impl RedialBackoff {
-    pub(crate) fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub(crate) fn is_backed_off(&self, uri: &str, now: Instant) -> bool {
-        self.entries
-            .get(uri)
-            .is_some_and(|entry| now < entry.not_before)
-    }
-
-    pub(crate) fn record_failure(&mut self, uri: String, now: Instant) {
-        let failures = self
-            .entries
-            .get(&uri)
-            .map(|entry| entry.consecutive_failures.saturating_add(1))
-            .unwrap_or(1);
-        if !self.entries.contains_key(&uri) {
-            self.order.push_back(uri.clone());
-        }
-        let delay = redial_backoff_delay(failures);
-        self.entries.insert(
-            uri,
-            BackoffEntry {
-                consecutive_failures: failures,
-                not_before: now + delay,
-            },
-        );
-        while self.entries.len() > DIRECT_REDIAL_MAX_ENTRIES {
-            match self.order.pop_front() {
-                Some(oldest) => {
-                    self.entries.remove(&oldest);
-                }
-                None => break,
-            }
-        }
-    }
-
-    /// Count `uri`'s current delay again from `now`, with no failure
-    /// added: for a failure recorded before a goodbye that outlasted the
-    /// delay (#2852). Never shortens a delay; an unknown URI is left alone.
-    pub(crate) fn restart_delay(&mut self, uri: &str, now: Instant) {
-        if let Some(entry) = self.entries.get_mut(uri) {
-            let restarted = now + redial_backoff_delay(entry.consecutive_failures);
-            entry.not_before = entry.not_before.max(restarted);
-        }
-    }
-
-    pub(crate) fn record_success(&mut self, uri: &str) {
-        if self.entries.remove(uri).is_some() {
-            self.order.retain(|existing| existing != uri);
-        }
-    }
-}
+pub(crate) use super::direct_backoff::RedialBackoff;
+#[cfg(test)]
+pub(crate) use super::direct_backoff::redial_backoff_delay;
 
 #[derive(Debug, Clone)]
 struct CacheEntry {
@@ -557,7 +472,10 @@ impl<W: WebSocketPort> DirectShared<W> {
             .collect()
     }
 
-    async fn note_direct_failure(&self, uri: &str) {
+    /// Back `uri` off after a dial of it for `dest` failed with `cause`,
+    /// which the connection's record keeps (#2852).
+    async fn note_direct_failure(&self, uri: &str, dest: Vmac, cause: &Cause) {
+        self.membership.dial_failed(dest, uri, cause);
         let now = Instant::now();
         self.backoff
             .lock()
@@ -571,8 +489,17 @@ impl<W: WebSocketPort> DirectShared<W> {
     /// that waits for each reply doesn't redial. A goodbye that outlasts the
     /// delay (a peer that never answers) leaves its end open to a concurrent
     /// send, whose failed dial then lengthens the delay (#2852).
-    async fn give_up(&self, uri: &str, ws: &DirectSocket<W>, wait: Duration, answer: Duration) {
-        self.note_direct_failure(uri).await;
+    async fn give_up(
+        &self,
+        (uri, dest): (&str, Vmac),
+        ws: &DirectSocket<W>,
+        wait: Duration,
+        answer: Duration,
+    ) {
+        // Either way the Connect-Accept was not the peer's to give: it
+        // named another node, or an identity another certificate holds.
+        let cause = Cause::UnexpectedConnectReply;
+        self.note_direct_failure(uri, dest, &cause).await;
         LinkEnd::Retired.say_goodbye(ws, wait, answer).await;
         self.backoff.lock().await.restart_delay(uri, Instant::now());
     }
@@ -769,8 +696,12 @@ impl<W: WebSocketPort> DirectShared<W> {
                 .map_err(|_| Failure::Unavailable)?;
             let ws = match tokio::time::timeout(wait, dialer.dial(uri.clone())).await {
                 Ok(Ok(ws)) => ws,
-                _ => {
-                    self.note_direct_failure(&uri).await;
+                failed => {
+                    let cause = match failed {
+                        Ok(Err(error)) => Cause::from_error(&error),
+                        _ => Cause::DialTimeout { stage: None },
+                    };
+                    self.note_direct_failure(&uri, dest, &cause).await;
                     continue;
                 }
             };
@@ -786,7 +717,8 @@ impl<W: WebSocketPort> DirectShared<W> {
                     .await
             {
                 super::handshake::close_failed_connect(&ws, &error).await;
-                self.note_direct_failure(&uri).await;
+                let cause = Cause::from_error(&error);
+                self.note_direct_failure(&uri, dest, &cause).await;
                 continue;
             }
             // A connected socket this dial gives up from here on ends in
@@ -813,7 +745,7 @@ impl<W: WebSocketPort> DirectShared<W> {
             let Some(identity) = identity else {
                 // The URI answers with another VMAC: it backs off as after
                 // any failed dial (#2852).
-                self.give_up(&uri, &ws, wait, goodbye_wait).await;
+                self.give_up((&uri, dest), &ws, wait, goodbye_wait).await;
                 continue;
             };
             let Some((limits, local_limits, uuid, local_uuid, local_vmac)) = identity else {
@@ -866,7 +798,8 @@ impl<W: WebSocketPort> DirectShared<W> {
                         break 'pooled Err(Failure::Unavailable);
                     }
                 };
-                let member = reservation.commit_with_limits(limits, wait);
+                let reached = socket.as_ref().and_then(DirectSocket::peer_address);
+                let member = (reservation.dialled(&uri, reached)).commit_with_limits(limits, wait);
                 pool.prune(Instant::now());
                 let (pooled, worker) = PooledDirect::start(
                     socket.take().expect("the socket goes to its worker once"),
@@ -894,7 +827,7 @@ impl<W: WebSocketPort> DirectShared<W> {
                     // The other holder's member may stay for long, so this
                     // URI backs off on the redial curve, as after a failed
                     // handshake: 200 ms, doubling to at most 5 s (#2954).
-                    self.give_up(&uri, &ws, wait, goodbye_wait).await;
+                    self.give_up((&uri, dest), &ws, wait, goodbye_wait).await;
                     let holder = holder.map_or_else(
                         || "no certificate".to_owned(),
                         |principal| format!("{principal:?}"),

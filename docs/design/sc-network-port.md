@@ -356,6 +356,110 @@ As built (PR 1):
   passes on. An application's port whose Network_Type changes after it is
   added is noticed by neither until one of those events.
 
+As built (PR 2a, the status feed of §5 without the lent hub):
+
+- PR 2 is split. 2a has the types and codecs, the recorder, its dates and
+  the rows Y12, Y13 and Y22. 2b has the lent hub and the hub host kind
+  (Y14, Y15, Y17), the failed-request rings (Y23) and the decoders of
+  `bacnet-ops`; the typed values of the Python surface wait for those.
+- All five constructed types of the addendum's Clause 21 additions are
+  defined and have codecs now (`types/constructed/sc_port.rs`,
+  `encoding/constructed/sc_port.rs`), the hub function connection, the
+  failed request and BACnetHealth included, though no row serves those
+  three yet.
+- The recorder (`transport/sc/port_records.rs`) is not a field of
+  `LinkHandles`. `ScObserver` owns it and feeds it from its own entry
+  points, so no caller can record an event and forget the row, and the
+  view PR 1 lends (`ScLinkMonitor`) reads it. The direct membership
+  registry holds the same recorder and tells it of each member it
+  establishes and of each end, which covers dialled and accepted
+  connections alike; §5.3's copy of the listener's sessions is not needed
+  for Y22. Nothing is recorded per frame.
+- `ScPortStatus` gains `hub_connection`, `direct_connections` and
+  `lend_clock`, each with a default (never connected, none, dropped), so
+  a view written for PR 1 still builds.
+- The clock function takes an age (`Fn(Duration) -> Option<(Date,
+  Time)>`), not §5.4's `Fn()`: an event from before publication is dated
+  by asking the clock what the local time was that long ago, which the
+  recorder could not work out itself without calendar arithmetic. The
+  subtraction is plain local time, so a zone or daylight-saving change in
+  between is not undone. A database with no clock lends none, and the
+  early events stay waiting for a later publication's.
+- An event reads the clock under the clock's own leaf mutex and then
+  takes the records' mutex, so a clock lent while an event is recorded
+  cannot leave that event undated; a row's read takes only the records'
+  mutex.
+- A cause with no Annex AB.7.5 code (`error_code()` gives `None`: a
+  timeout of ours, a WebSocket or TLS failure, an unexpected reply) reads
+  COMMUNICATION / TIMEOUT when a wait ran out and COMMUNICATION / OTHER
+  when not, since a record in an error state has to carry an error. The
+  details are built from the cause's kind and numbers and never from the
+  text of `ScDisconnectCause::Other`, which may hold a peer's words.
+- A start that fails before its first connection resets the records
+  (#3027: such a start keeps nothing), so its FAILED_TO_CONNECT is not
+  shown; a port is not published for a start that failed anyway. A
+  restart that fails resets them too, and so loses the earlier run's
+  times, as #3027 has it lose the rest of that run. When
+  the primary is restored the failover hub's record ends as
+  NOT_CONNECTED, though no event says it disconnected.
+- Direct records are keyed by the peer and by who dialled. The list has
+  room for every connection the link may hold at once (the pool's 16 and
+  the listener's configured cap, told to the recorder when the listener
+  starts) and 16 more for those that ended or never connected, so its
+  size follows the operator's configuration and never what peers do. A
+  full list gives up the record that ended longest ago for a new one
+  (the list is in the order of each record's last event); a live
+  connection's record is never given up, and a failure that arrives
+  while at least as many connections are up as the list holds is not
+  recorded. A record that ends moves to the list's last place, so Y22's
+  order changes at an end: a client reading the array by index across
+  one can skip or repeat a record. A record is not replaced by
+  one of an earlier connection to the same peer (generations only grow),
+  nor a live one by a failed dial. A failed dial's record names the URI
+  and no peer, since none confirmed who it was. The count of records
+  kept with an empty URI is `ScLinkMonitor::direct_uris_not_shown`.
+- A queued send the socket refuses, or that runs out of time, ends a
+  dialled connection's record with an error, as it does an accepted
+  one's. The worker still tries its goodbye afterwards, as before: the
+  write may have reached the peer (`direct_send_disposition_tests` pins
+  the Disconnect-Request).
+- The object applies the bounds again when it serves a record
+  (`network_port/sc_records.rs`): the view is a trait, and another link's
+  implementation is not ours to trust. It serves at most 1024 direct
+  records (`MAX_DIRECT_CONNECTIONS_SERVED`): the recorder's capacity is
+  clamped to that, so a churn of peers can't push a live record out of
+  what is served, and a longer list (more connections up than that, or
+  another view's) is cut with CONNECTED records served first and then
+  the latest others. Past 1024 live records the object serves the first
+  1024 of them in list order, the longest-standing, and the newest are
+  not shown. It leaves out a peer's host name longer than 255
+  octets or not printable. With every string bounded no record can fail
+  to encode; one that did would be left out, not fail the read.
+- `set_clock_reader` lends the new reader to every published SC port's
+  link again, so a device core that lends a new copy of its clock after
+  a time synchronization (`DeviceClock::lend`) is followed without a
+  change to the device core, and a reader first bound after publication
+  dates the events recorded before it. Binding no reader lends the links
+  a clock with no date, so their new records read unspecified as the
+  database's own times do. The rule is uniform: an event the link has no
+  date for (no clock yet, or one with no date to give) keeps its instant
+  and is dated from its age by the next clock lent that has a date. The
+  database holds no extra field for
+  this (`Node<BipTransport>`'s pinned size is unchanged).
+- One enum names a hub: `ScActiveHub` now lives in
+  `bacnet_types::sc_port`, and the transport re-exports it at its old
+  path. One constant is the unspecified date and time:
+  `bacnet_types::constructed::UNSPECIFIED_DATE_TIME`, which the objects
+  crate uses in place of its own.
+- For 2b: the decoders of a single value (`decode_sc_hub_connection`,
+  `decode_health` and the other three) return the value and the offset
+  past it and do not refuse trailing octets, so a caller that holds one
+  whole value, as the `bacnet-ops` decoders will, must check the offset
+  reached the end. The list decoders already do.
+- Y22's footnote 7 is one new presence condition (`ScDirectConnect`);
+  Y12 and Y13 are optional rows with no condition, served by every SC
+  port.
+
 ## 5. The status feed
 
 ### 5.1 The view

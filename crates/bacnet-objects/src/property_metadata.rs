@@ -175,6 +175,10 @@ pub enum PropertyPresenceCondition {
     /// SC_Direct_Connect_Accept_Enable and SC_Direct_Connect_Accept_URIs
     /// (Addendum 135-2020cc, Table 12-71.8 footnote 5, #2852).
     ScDirectAccept,
+    /// A BACnet/SC port that initiates or accepts direct connections, which
+    /// requires SC_Direct_Connect_Connection_Status (Addendum 135-2020cc,
+    /// Table 12-71.8 footnote 7, #2852).
+    ScDirectConnect,
 }
 
 /// The write capability implemented by an object's property-write routes.
@@ -292,6 +296,7 @@ impl PropertyMetadata {
                         | PropertyPresenceCondition::BacnetScDevice
                         | PropertyPresenceCondition::ScDirectInitiate
                         | PropertyPresenceCondition::ScDirectAccept
+                        | PropertyPresenceCondition::ScDirectConnect
                 )
             )
     }

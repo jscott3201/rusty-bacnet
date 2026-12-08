@@ -316,7 +316,7 @@ async fn a_stop_ends_a_read_whose_caller_stopped_polling() {
 /// unaudited request does, whether its caller planned it (the database
 /// free) or its task did and handed it back (the database busy): dropping
 /// the caller once it is sent ends its transaction, with no answer and no
-/// record.
+/// record, and its invoke ID comes back one APDU timeout later (#3037).
 #[tokio::test(start_paused = true)]
 async fn a_read_the_reporter_does_not_select_stays_its_callers() {
     let mut endpoint = source(SessionRole::ClientOnly, false).await;
@@ -347,6 +347,11 @@ async fn a_read_the_reporter_does_not_select_stays_its_callers() {
         read.abort();
         let _ = read.await;
         eventually(WAIT, "the transaction ended with its caller", async || {
+            endpoint.session.coordinator.held_count() == 1
+        })
+        .await;
+        let hold = endpoint.session.client_config.requests.apdu_timeout();
+        eventually(hold + WAIT, "its invoke ID came back", async || {
             endpoint.session.coordinator.active_count().unwrap() == 0
         })
         .await;
