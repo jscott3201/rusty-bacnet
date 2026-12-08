@@ -231,5 +231,43 @@ impl EncodeSink for bytes::BytesMut {
     }
 }
 
+/// What an encoder returned from a `BytesMut`.
+///
+/// The `BytesMut` sink above advertises no bound and its `write` only
+/// returns `Ok`, and the sink encoders report nothing but what the sink
+/// reports or a staging overrun, which the buffer sizes rule out, so there
+/// is no refusal to pass on.
+#[cfg(feature = "alloc")]
+#[inline]
+#[allow(
+    clippy::expect_used,
+    reason = "the BytesMut sink has no refusing path: see its `write` above"
+)]
+pub(crate) fn grown<T>(written: Result<T, SinkFull>) -> T {
+    written.expect("the BytesMut sink cannot return SinkFull")
+}
+
+/// The first `used` octets of a staging buffer.
+///
+/// An encoder that stages a value sizes its buffer for the largest one, so
+/// `used` is always within it; were it not, the encoder reports the staging
+/// buffer as the sink that was full instead of panicking.
+#[inline]
+pub(crate) fn staged(buffer: &[u8], used: usize) -> Result<&[u8], SinkFull> {
+    match buffer.get(..used) {
+        Some(filled) => Ok(filled),
+        None => Err(staging_overrun(used, buffer.len())),
+    }
+}
+
+/// The refusal of a value that would run past its staging buffer of
+/// `available` octets. No encoder reaches it; it is built out of line so
+/// the encoders that name it keep inlining (#2916).
+#[cold]
+#[inline(never)]
+pub(crate) fn staging_overrun(needed: usize, available: usize) -> SinkFull {
+    SinkFull { needed, available }
+}
+
 #[cfg(test)]
 mod tests;

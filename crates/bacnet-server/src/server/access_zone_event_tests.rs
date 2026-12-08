@@ -290,7 +290,8 @@ async fn access_zone_in_alarm_is_listed_by_the_summary_services() {
         priority_filter: None,
         notification_class_filter: None,
     }
-    .encode(&mut request);
+    .encode(&mut request)
+    .unwrap();
     let mut ack = BytesMut::new();
     handle_get_enrollment_summary(&db, &request, &mut ack).unwrap();
     let enrollments = GetEnrollmentSummaryAck::decode(&ack).unwrap().entries;
