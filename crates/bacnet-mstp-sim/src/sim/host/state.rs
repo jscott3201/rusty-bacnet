@@ -45,9 +45,6 @@ pub(super) struct Decision {
 }
 
 pub(crate) struct HostState {
-    /// Opt-in, bounded read recorder for simulator/public-transport pairs.
-    #[cfg(test)]
-    pub(super) read_capture: Option<Vec<(Instant, Vec<Received>)>>,
     pub(super) local_echo: VecDeque<Return>,
     /// One invariant report per sustained full-queue episode, with every
     /// refused character still counted in the run's compact diagnostics.
@@ -83,8 +80,6 @@ impl HostState {
 
     pub(crate) fn new(frame_abort: Duration) -> Self {
         Self {
-            #[cfg(test)]
-            read_capture: None,
             local_echo: VecDeque::new(),
             local_echo_overflow: false,
             input: VecDeque::new(),

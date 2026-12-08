@@ -208,14 +208,6 @@ impl Sim {
         let host = self.master_mut(node).unwrap().host.as_mut().unwrap();
         let count = size.min(host.input.len());
         let characters: Vec<_> = host.input.drain(..count).collect();
-        #[cfg(test)]
-        if let Some(reads) = &mut host.read_capture {
-            assert!(
-                reads.len() < 64,
-                "differential read capture exceeded its bound"
-            );
-            reads.push((now, characters.clone()));
-        }
         host.ready = (!host.input.is_empty()).then_some(now);
         host.stats.reads += 1;
         host.stats.characters += count as u64;
