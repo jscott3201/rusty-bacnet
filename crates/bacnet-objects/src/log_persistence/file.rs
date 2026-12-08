@@ -21,7 +21,7 @@ use crate::snapshot::log::{self, LogRecord};
 /// and each one fully writes and synchronizes its slot, so a commit cut off
 /// part way leaves the other slot's snapshot to load. The first commit to a
 /// slot also synchronizes its directory (on Unix; see
-/// [`durable`](crate::durable)).
+/// [`bacnet_types::durable::sync_parent`]).
 ///
 /// Loading takes the newer valid slot. A slot that is damaged (truncated,
 /// a bad checksum, or contents that don't decode or don't hold together) is

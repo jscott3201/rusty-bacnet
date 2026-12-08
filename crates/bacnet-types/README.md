@@ -44,7 +44,7 @@ an allocator (#1614), for firmware with no heap.
 
 | Profile | Features | What it has |
 | --- | --- | --- |
-| Hosted | `std` (default) | Everything, including `error::Error::Transport` and `sync`, which takes std's locks whether a panic poisoned them or not. Enables `alloc`. |
+| Hosted | `std` (default) | Everything, including `error::Error::Transport`, `sync`, which takes std's locks whether a panic poisoned them or not, and `durable`, which replaces a file whole through a synchronized temporary file. Enables `alloc`. |
 | `no_std` with a heap | `alloc` | Everything but `Error::Transport`. Firmware must supply a global allocator. `bip_port` needs atomic compare-and-swap too, so ARMv6-M goes without it (#1615). |
 | No allocator | neither | The enums, `ObjectIdentifier`, `Date`, `Time`, `BACnetTimeStamp`, the bit-string flag types, the `text` table of hidden characters and the error type. The owned values (`PropertyValue`, the `constructed` types, `MacAddr`, the `calendar` matching, the `points` list) need `alloc`. |
 | | `qudt` | The engineering-units table as QUDT unit and quantity-kind local names, with lookups both ways. Const data, no allocation, no dependency; works in every profile. |
@@ -61,8 +61,8 @@ the owned `Error::Encoding`, `Error::OutOfRange` and `Error::Structured` return.
 
 Enum newtypes support `FromStr` for their named constants in common case styles,
 such as `analog-input` and `ANALOG_INPUT`. The normal runtime dependencies are
-`bacnet-npdu`, `bitflags` and `thiserror`, plus `smallvec` with `alloc` and `serde` when
-selected.
+`bacnet-npdu`, `bitflags` and `thiserror`, plus `smallvec` with `alloc`, `libc` with
+`std` on Unix (for `durable`'s errno values), and `serde` when selected.
 
 For an alloc-only dependency build, replace the dependency block with:
 
