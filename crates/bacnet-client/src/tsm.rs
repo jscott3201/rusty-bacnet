@@ -23,6 +23,8 @@ mod segmented_response;
 pub(crate) use segmented_response::SegmentedResponseAdmission;
 mod completion;
 mod coordinated;
+mod held;
+pub(crate) use held::HeldLeases;
 mod progress;
 use bacnet_endpoint_core::coordinator::LeaseToken;
 use coordinated::PendingRelease;
@@ -31,7 +33,7 @@ pub(crate) use coordinated::{
     SegmentedAckArrival,
 };
 use progress::TransactionShared;
-pub(crate) use progress::{ProgressReceiver, TransactionProgress};
+pub(crate) use progress::{ProgressReceiver, TransactionIdentity, TransactionProgress};
 
 /// The settings the TSM itself reads. A client makes them from its
 /// [`ClientConfig`](crate::client::ClientConfig) once, when it starts. The
