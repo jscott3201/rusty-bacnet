@@ -84,10 +84,11 @@ impl<W: WebSocketPort> DirectSocket<W> {
                 }),
         }
     }
-    #[cfg(feature = "sc-tls")]
+    /// The address a TLS dial reached; `None` for a custom socket.
     pub(crate) fn peer_address(&self) -> Option<std::net::SocketAddr> {
         match self {
             Self::Custom(_) => None,
+            #[cfg(feature = "sc-tls")]
             Self::Verified(ws) => Some(ws.peer_address),
         }
     }

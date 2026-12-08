@@ -13,10 +13,14 @@
 //! low-level client, the limits and the per-address memory of RPM
 //! refusals, and hands out [`Device`] handles, whose methods are the read
 //! operations as plain async calls. Cancelling a call means dropping its
-//! future: a turn's wait is cancel-safe, and a request already sent is
-//! abandoned to the client's transaction state machine. A `Client` is
-//! cheap to clone: clones share one client, one set of limits and one
-//! memory.
+//! future: a turn's wait is cancel-safe, and a request already open is
+//! given up, its invoke ID kept out of the client's pool for one APDU
+//! timeout (#3037). That pool serves every device, so a front end that
+//! cancels calls faster than about the pool per APDU timeout gets
+//! `LimitReached` refusals; the low-level client's
+//! [`confirmed_request`](bacnet_client::client::BACnetClient::confirmed_request)
+//! gives the figures, under "Dropping the future". A `Client` is cheap to
+//! clone: clones share one client, one set of limits and one memory.
 //!
 //! An application connects with a builder that names its link
 //! ([`Client::bip`], [`Client::bip6`], `Client::sc` with `sc-tls`,

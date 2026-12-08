@@ -673,7 +673,7 @@ so it takes back that one change and nothing another commander did.
   are refused and audited, with nothing sent. A declined or cancelled form
   is audited `declined`. The confirmed write runs on a task of its own: it
   takes the workspace's lock (refused `workspace-locked`, naming the
-  holder, when the TUI has it), reads the targets again, refuses a preview
+  holder, when another process holds it), reads the targets again, refuses a preview
   that changed (`stale`, audited as a stale decline), records each write as
   `sending` in the ledger and the audit log, sends, and settles; a timeout
   leaves the entry `unknown`. The lock is released after. A planned write
@@ -975,13 +975,23 @@ it sent nothing, else `timeout`.
   device at shutdown. The `bacnet_mcp::reads` target stays on at info
   whatever `-v` or `RUST_LOG` say; they set the rest. They are not written
   to the TUI's `audit.jsonl`.
-- A live server marks its profile served from before its transport is
+- A live server serves its profile alone from before its transport is
   built until it exits, writing or idle: it holds `serving.lock` in the
-  profile's workspace, shared, as a TUI session on the profile does, so
-  servers and TUIs run side by side. A one-shot `bacnet write` on that
-  profile, which would build the same transport, is refused meanwhile
-  (`workspace-locked`), and a server doesn't start while such a write runs
-  (#2979).
+  profile's workspace exclusively, as a TUI session on the profile and a
+  one-shot `bacnet write` do, since each builds the profile's own
+  transport (the same port, VMAC and Device UUID). So one front end runs
+  on a profile at a time (#2979, #3038): a server doesn't start while a
+  TUI session or a write has the profile, exiting non-zero with a message
+  naming it and its process id (`this profile is served by bacnet tui
+  (pid 4242)`; on Windows, which can't read the locked file, only that
+  another bacnet process has it); a TUI session doesn't connect while a
+  server runs; and a write is refused (`workspace-locked`). A passive TUI
+  session takes no hold, but it is B/IP only and listens on the profile's
+  own port: beside a server on the same profile both must share it
+  (`share_port = true` in the profile), and it sees only the traffic that
+  reaches its own socket (see Port sharing in [CLI.md](CLI.md#port-sharing)).
+  To watch an agent's work, give the TUI a profile of its own, or attach
+  the agent to the TUI ([below](#attached-to-the-tui)).
 - `--passive` builds no client; only `bacnet_discover` (which refuses to
   send) and `bacnet_decode` are listed, and only the session and ledger
   resources.
@@ -1215,8 +1225,10 @@ stderr; when the TUI ends the session it exits cleanly.
 - **The lock.** A listener holds an exclusive lock on `mcp.lock` in the
   workspace for its whole life, taken before it touches the socket path
   or makes the pipe.
-  A second TUI on the same profile finds it held and doesn't listen; the
-  first keeps serving. On Unix, holding the lock, any socket at the path
+  A second TUI on the same profile is refused when it connects, before it
+  would listen, since the first holds the profile's serving marker
+  (#3038); the lock still keeps any second listener out, and the first
+  keeps serving. On Unix, holding the lock, any socket at the path
   is one a crashed TUI left, and it is removed; a symbolic link or any other file
   there is neither followed nor removed.
 - **Audit.** Each connection's open (`mcp-connect`), close

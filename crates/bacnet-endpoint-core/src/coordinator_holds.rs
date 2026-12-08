@@ -1,12 +1,13 @@
 //! Leases held past their transactions' end (#3024).
 //!
 //! A role that cancels its open transactions in one go (a client's stop,
-//! its drop, its seat's close) can't give their invoke IDs back at once: a
-//! frame of one may still be on its way out through the node's link, and
-//! another role leasing the ID for the same device would take the old
-//! request's answer as its own. The role keeps such a lease active and
-//! records it here with [`hold`](OutboundTransactionCoordinator::hold),
-//! then ends the hold itself, on its own timer
+//! its drop, its seat's close), or a request whose caller dropped it
+//! (#3037), can't give the invoke IDs back at once: a frame may still be on
+//! its way out through the node's link, and another role leasing the ID
+//! for the same device would take the old request's answer as its own.
+//! The role keeps such a lease active and records it here with
+//! [`hold`](OutboundTransactionCoordinator::hold), then ends the hold
+//! itself, on its own timer
 //! ([`end_hold`](OutboundTransactionCoordinator::end_hold)).
 //!
 //! The record is for the one moment the role can't see: the node's link

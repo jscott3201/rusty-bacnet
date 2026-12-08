@@ -586,6 +586,48 @@ impl Tsm {
         };
     }
 
+    /// End the transaction `owner` names, whose request's caller dropped
+    /// it, as [`Self::cancel_transaction_for_owner`] would, but keep its
+    /// invoke ID leased (#3037): a frame of the request may still be
+    /// queued on the link, and the ID given back now could go to the next
+    /// request to the same device, whose answer the old frame's would then
+    /// be taken for. The lease is held as a stopped client's are
+    /// ([`held`](super::held)): for the
+    /// [`dropped_request_hold`](TsmConfig::dropped_request_hold) from the
+    /// request's end, or until the node's link stops. A transaction that
+    /// ended some other way first, an answer's included, is left alone, as
+    /// is a later one keyed the same. Returns whether `owner`'s
+    /// transaction was still open.
+    ///
+    /// Out of line: only a dropped request's cleanup, on the client's
+    /// dispatch task, comes here.
+    #[inline(never)]
+    pub(crate) fn end_dropped_transaction(
+        &mut self,
+        destination_mac: &[u8],
+        invoke_id: u8,
+        owner: &TransactionOwner,
+    ) -> bool {
+        let key = (MacAddr::from_slice(destination_mac), invoke_id);
+        let Entry::Occupied(entry) = self.pending.entry(key) else {
+            return false;
+        };
+        if !entry.get().owner.same_as(owner) {
+            return false;
+        }
+        let pending = entry.remove();
+        // As in `release_lease`: with the seat closed, nothing is leased.
+        if let Some(coordinator) = self.coordinator.as_ref() {
+            super::held::hold_dropped(
+                coordinator,
+                pending.lease,
+                &pending.owner,
+                self.config.dropped_request_hold,
+            );
+        }
+        true
+    }
+
     /// End every open transaction: each waiter ends at once. The leases
     /// are not given back here but handed to the caller, which holds them
     /// until the transactions' frames can no longer be sent

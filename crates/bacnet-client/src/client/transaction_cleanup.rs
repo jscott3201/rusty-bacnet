@@ -15,6 +15,9 @@ pub(super) struct TransactionCleanup {
     pub(super) mac: MacAddr,
     pub(super) invoke_id: u8,
     pub(super) owner: TransactionOwner,
+    /// Set only by a [`TransactionGuard`] dropped before its request was
+    /// done: the request's caller dropped it, and the dispatch task ends
+    /// the transaction with its invoke ID held (#3037).
     pub(super) cancel_tsm: bool,
     pub(super) seg_ack_sender: Option<mpsc::Sender<SegmentAckPdu>>,
 }
@@ -58,6 +61,11 @@ impl Drop for TransactionGuard {
             return;
         };
         if let Err(error) = self.cleanup_tx.send(cleanup) {
+            // The dispatch task has gone, and with it any need to hold the
+            // invoke ID (#3037): on a seat the close that went with it
+            // ended every transaction and holds their IDs itself, a
+            // client's stop did as much, and otherwise the receive queue
+            // closed because the client's network layer stopped.
             let cleanup = error.0;
             if let Some(mut tsm) = self.tsm.try_lock() {
                 tsm.cancel_transaction_for_owner(&cleanup.mac, cleanup.invoke_id, &cleanup.owner);

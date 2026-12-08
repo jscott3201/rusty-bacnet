@@ -20,7 +20,7 @@ use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
 use super::*;
 #[cfg(feature = "std")]
-use crate::clock::UNSPECIFIED_DATETIME;
+use crate::clock::UNSPECIFIED_DATE_TIME;
 use crate::clock::{ClockFrame, ClockReader};
 #[cfg(feature = "std")]
 use crate::durable::crc32;
@@ -197,7 +197,7 @@ fn trend_snapshot(generation: u64) -> LogSnapshot<BACnetLogRecord> {
         records_since_notification_from: 6,
         notification_threshold: 4,
         start_time: (DATE, at(1)),
-        stop_time: UNSPECIFIED_DATETIME,
+        stop_time: UNSPECIFIED_DATE_TIME,
         acquisition: Some(LogAcquisitionSettings {
             logging_type: LoggingType::POLLED,
             log_interval: 500,
@@ -223,7 +223,7 @@ fn event_snapshot(generation: u64) -> LogSnapshot<BACnetEventLogRecord> {
         last_notify_record: 0,
         records_since_notification_from: 0,
         notification_threshold: 0,
-        start_time: UNSPECIFIED_DATETIME,
+        start_time: UNSPECIFIED_DATE_TIME,
         stop_time: (DATE, at(23)),
         acquisition: None,
         log_device_object_property: Vec::new(),
@@ -246,8 +246,8 @@ fn multiple_snapshot(generation: u64) -> LogSnapshot<BACnetLogMultipleRecord> {
         last_notify_record: u32::MAX,
         records_since_notification_from: 1,
         notification_threshold: 0,
-        start_time: UNSPECIFIED_DATETIME,
-        stop_time: UNSPECIFIED_DATETIME,
+        start_time: UNSPECIFIED_DATE_TIME,
+        stop_time: UNSPECIFIED_DATE_TIME,
         acquisition: Some(LogAcquisitionSettings {
             logging_type: LoggingType::TRIGGERED,
             log_interval: 0,

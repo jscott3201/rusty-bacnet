@@ -231,7 +231,7 @@ fn a_write_that_cannot_be_saved_is_refused_and_changes_nothing() {
         if class == ErrorClass::DEVICE && code == ErrorCode::OPERATIONAL_PROBLEM)
     );
     assert_eq!(present_value(&lc), INACTIVE);
-    assert_eq!(start_time(&lc), UNSPECIFIED_DATETIME);
+    assert_eq!(start_time(&lc), UNSPECIFIED_DATE_TIME);
     assert!(app.take().iter().all(|told| !matches!(told, Told::Shed(_))));
     // A value the object refuses is refused as it always is, before any save.
     assert!(matches!(
@@ -453,7 +453,7 @@ fn a_request_restored_disabled_ends_as_a_written_false_ends_one() {
     assert_eq!(app.take(), [Told::Stop]);
     write_start(&mut lc, at(1));
     assert_eq!(present_value(&lc), INACTIVE);
-    assert_eq!(start_time(&lc), UNSPECIFIED_DATETIME);
+    assert_eq!(start_time(&lc), UNSPECIFIED_DATE_TIME);
 }
 
 #[test]
@@ -518,7 +518,7 @@ fn a_staged_save_is_what_the_object_serves_after_the_writes() {
     lc.release_staged_write(&wait);
     assert_eq!(present_value(&lc), INACTIVE);
     assert_eq!(staged.state, INACTIVE);
-    assert_eq!(staged.start_time, UNSPECIFIED_DATETIME);
+    assert_eq!(staged.start_time, UNSPECIFIED_DATE_TIME);
     assert_eq!(staged.shed_duration, 30);
     lc.wait_for_saves();
     assert_eq!(store.held(), staged);

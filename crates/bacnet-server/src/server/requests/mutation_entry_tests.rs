@@ -353,7 +353,8 @@ async fn read_only_controls_unaffected_under_deny_all() {
         priority_filter: None,
         notification_class_filter: None,
     }
-    .encode(&mut enrollment);
+    .encode(&mut enrollment)
+    .unwrap();
     let response = fixture
         .dispatch(
             ConfirmedServiceChoice::GET_ENROLLMENT_SUMMARY,

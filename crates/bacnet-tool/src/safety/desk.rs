@@ -34,7 +34,7 @@ use serde_json::{Map, Value, json};
 use super::FrontEnd;
 use super::audit::{Audit, Context, utc_now};
 use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin, Place};
-use super::lock::{Marker, WorkspaceLock, alone, lock};
+use super::lock::{Marker, WorkspaceLock, lock, serving};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
 use super::plan::{self, PRE_READ, PreRead};
 use super::send::{item_json, send, write_property};
@@ -232,8 +232,8 @@ pub struct Desk {
     ledger: Option<Ledger>,
     audit: Option<Audit>,
     _lock: Option<WorkspaceLock>,
-    /// A one-shot write's hold on the profile ([`alone`]).
-    _alone: Option<Marker>,
+    /// A one-shot write's hold on the profile ([`serving`]).
+    _serving: Option<Marker>,
     /// Why there is no ledger to write to.
     missing: String,
     /// The ledger file's own error, when that is why (#2985).
@@ -249,10 +249,10 @@ pub const NO_WORKSPACE: &str =
 impl Desk {
     /// Open `workspace`'s audit log, then take its lock and open its
     /// ledger, for `origin`'s front end; the one-shot CLI's first takes the
-    /// profile to itself ([`alone`]), since its transport is the one a
-    /// session on the profile (a TUI's, a server's) has up, idle or not
-    /// (#2979). Without a workspace, when another process holds the lock
-    /// (or a session the profile), or when the ledger file can't be read
+    /// profile's serving marker ([`serving`]), since its transport is the
+    /// one a session on the profile (a TUI's, a server's) has up, idle or
+    /// not (#2979). Without a workspace, when another process holds the
+    /// lock (or the marker), or when the ledger file can't be read
     /// or is refused (#2985), the desk has no ledger and
     /// [`missing`](Self::missing) says why; the audit log is still open.
     /// Without a ledger it records no write, so it sends none and never
@@ -262,7 +262,7 @@ impl Desk {
             ledger: None,
             audit: None,
             _lock: None,
-            _alone: None,
+            _serving: None,
             missing: String::new(),
             refused: None,
             origin: origin.clone(),
@@ -285,7 +285,7 @@ impl Desk {
         // The one-shot's hold on the profile first, so that a write racing
         // a running server's never takes the lock the server's write needs.
         let to_itself = match origin.front_end {
-            FrontEnd::Cli => match alone(dir) {
+            FrontEnd::Cli => match serving(dir, &origin.front_end) {
                 Ok(marker) => Some(marker),
                 Err(error) => {
                     tracing::warn!("{error}");
@@ -307,7 +307,7 @@ impl Desk {
         match Ledger::open(dir) {
             Ok(ledger) => {
                 desk._lock = Some(held);
-                desk._alone = to_itself;
+                desk._serving = to_itself;
                 desk.ledger = Some(ledger);
             }
             Err(error) => {

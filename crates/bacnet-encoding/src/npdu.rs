@@ -162,7 +162,9 @@ pub fn encode_npdu(buf: &mut BytesMut, npdu: &Npdu) -> Result<(), Error> {
     let view = npdu.view();
     let start = buf.len();
     buf.resize(start + view.encoded_len(), 0);
-    match view.encode_into(&mut buf[start..]) {
+    // `resize` made the buffer at least `start` long; an empty slice would
+    // be refused below as too small.
+    match view.encode_into(buf.get_mut(start..).unwrap_or_default()) {
         Ok(_) => Ok(()),
         Err(refused) => {
             buf.truncate(start);
@@ -184,15 +186,17 @@ fn encode_error(npdu: &Npdu, refused: EncodeError) -> Error {
             .with_value(source.map_or(0, |s| s.network).into()),
         EncodeError::EmptySource => RangeError::new("NPDU SLEN must not be 0"),
         EncodeError::AddressTooLong => {
-            let (label, address) = match destination {
-                Some(d) if d.mac_address.len() > MAX_MAC_LEN => (
+            // An over-long address is one of the two.
+            let (label, address) = match (destination, source) {
+                (Some(d), _) if d.mac_address.len() > MAX_MAC_LEN => (
                     "NPDU destination address of {} octets exceeds the {}-octet limit",
                     d,
                 ),
-                _ => (
+                (_, Some(s)) => (
                     "NPDU source address of {} octets exceeds the {}-octet limit",
-                    source.expect("an over-long address is one of the two"),
+                    s,
                 ),
+                _ => return RangeError::new("NPDU encoding refused").into(),
             };
             RangeError::new(label).with_values(address.mac_address.len() as u64, MAX_MAC_LEN as u64)
         }

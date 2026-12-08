@@ -18,7 +18,7 @@ The arm dialog names the site and the network, and takes an optional reason (a t
 
 ![The dialog that arms a write session, with a reason and a length in minutes.](../../../assets/tui/writes-arm-dialog.webp)
 
-While the session is armed, the status bar turns red and counts down, `WRITE 14:58`. At zero the session disarms itself; `W` disarms it early. A profile's ledger has one writer at a time, and `bacnet mcp serve` shares the lock with the TUI: a second `bacnet tui` on the same profile can't arm, and an MCP write to that profile is refused while the TUI holds it. Each is told which process holds the lock, such as `bacnet tui (pid 4242)`.
+While the session is armed, the status bar turns red and counts down, `WRITE 14:58`. At zero the session disarms itself; `W` disarms it early. A profile's ledger has one writer at a time, and one front end at a time connects on a profile: while the TUI is connected, a second `bacnet tui` on the same profile doesn't connect and `bacnet mcp serve` on it doesn't start. Each is told which process has the profile, such as `bacnet tui (pid 4242)`; on Windows, which can't read the lock file another process holds, only that another bacnet process has it.
 
 ## Write a property
 

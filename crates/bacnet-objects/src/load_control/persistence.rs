@@ -21,7 +21,7 @@ use bacnet_types::enums::ShedState;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
-use crate::clock::UNSPECIFIED_DATETIME;
+use crate::clock::UNSPECIFIED_DATE_TIME;
 #[cfg(feature = "std")]
 use crate::durable::file::ObjectFile;
 #[cfg(feature = "std")]
@@ -83,7 +83,7 @@ impl Default for LoadControlSnapshot {
         Self {
             state: ShedState::SHED_INACTIVE,
             requested_shed_level: BACnetShedLevel::Level(0),
-            start_time: UNSPECIFIED_DATETIME,
+            start_time: UNSPECIFIED_DATE_TIME,
             shed_duration: 0,
             duty_window: 0,
             agreed_duty_window: 0,

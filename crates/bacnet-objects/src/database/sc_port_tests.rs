@@ -653,3 +653,6 @@ fn a_port_that_panics_on_a_read_leaves_no_object_told_24() {
     assert_eq!(db.protocol_revision(), ProtocolRevision::R23);
     assert!(!lists_a_24_row(&db, &schedule), "the Schedule was told 24");
 }
+
+#[path = "sc_port_clock_tests.rs"]
+mod clock;

@@ -80,6 +80,7 @@ alloc_only! {
     mod read_access;
     pub mod recipient;
     mod reference_sinks;
+    pub mod sc_port;
     mod scale;
     pub mod schedule;
     mod shed_level;
@@ -167,6 +168,14 @@ alloc_only! {
         decode_recipient, encode_destination, encode_destination_list, encode_recipient,
     };
     pub use reference_sinks::encode_device_object_property_reference_to_sink;
+    pub use sc_port::{
+        decode_health, decode_sc_direct_connection, decode_sc_direct_connection_list,
+        decode_sc_failed_connection_request, decode_sc_failed_connection_request_list,
+        decode_sc_hub_connection, decode_sc_hub_function_connection,
+        decode_sc_hub_function_connection_list, encode_health, encode_sc_direct_connection,
+        encode_sc_direct_connection_list, encode_sc_failed_connection_request,
+        encode_sc_hub_connection, encode_sc_hub_function_connection,
+    };
     pub use scale::{decode_prescale, decode_scale, encode_prescale, encode_scale};
     pub use schedule::{
         decode_daily_schedule, decode_exception_schedule, decode_special_event,
@@ -336,7 +345,7 @@ pub fn decode_property_state(
     };
     let state = match tag.number {
         0 => {
-            if content.len() != 1 {
+            let &[octet] = content else {
                 return Err(DecodeError::new(
                     DecodingKind::InvalidEncoding,
                     offset,
@@ -344,8 +353,8 @@ pub fn decode_property_state(
                 )
                 .with_value(content.len() as u64)
                 .into());
-            }
-            match content[0] {
+            };
+            match octet {
                 0 => S::BooleanValue(false),
                 1 => S::BooleanValue(true),
                 value => {
@@ -434,6 +443,13 @@ pub fn decode_property_state(
     Ok((state, end))
 }
 
+/// What an encoder appended to `buf` after it was `start` octets long.
+#[cfg(feature = "alloc")]
+fn written_from(buf: &BytesMut, start: usize) -> &[u8] {
+    // The encoders only append, so `buf` is still at least `start` long.
+    buf.get(start..).unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------
 // BACnetDeviceObjectPropertyReference (Clause 21 SEQUENCE)
 // ---------------------------------------------------------------------------
@@ -444,8 +460,7 @@ pub fn decode_property_state(
 /// that sits between the enclosing field's opening/closing tags.
 #[cfg(feature = "alloc")]
 pub(crate) fn encode_dopr_body(buf: &mut BytesMut, r: &BACnetDeviceObjectPropertyReference) {
-    encode_device_object_property_reference_to_sink(buf, r)
-        .expect("BytesMut accepts each reference");
+    crate::sink::grown(encode_device_object_property_reference_to_sink(buf, r));
 }
 
 /// Decode the members written by [`encode_dopr_body`], stopping before the
@@ -561,5 +576,7 @@ pub(crate) fn validate_extended_parameters(data: &[u8], what: &'static str) -> R
     Ok(())
 }
 
+#[cfg(all(test, feature = "alloc"))]
+mod checked_access_tests;
 #[cfg(all(test, feature = "alloc"))]
 pub(crate) mod tests;

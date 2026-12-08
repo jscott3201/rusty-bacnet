@@ -1,9 +1,12 @@
 //! A one-shot `write` on a profile `bacnet mcp serve` serves (#2979):
 //! while the server runs, idle, the write is refused with status 4,
-//! `workspace-locked`, before it builds the transport the server has up;
-//! the refusal is audited and nothing is written. Once the server exits,
-//! the same write goes. The profile's port is 0, so the two transports
-//! never contend for one: without the marker the write would go at once.
+//! `workspace-locked`, before it builds the transport the server has up,
+//! naming the server (#3038); the refusal is audited and nothing is
+//! written. Once the server exits, the same write goes. And the server
+//! and a TUI session take the profile in turn (#3038), the TUI's hold
+//! taken here as its session takes it. The profile's port is 0, so no two
+//! transports contend for one: without the marker each would start at
+//! once.
 #![cfg(all(feature = "tui", feature = "mcp"))]
 #[allow(dead_code)]
 mod support;
@@ -14,6 +17,8 @@ use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use bacnet_server::server::BACnetServer;
+use bacnet_tool::safety::FrontEnd;
+use bacnet_tool::safety::lock::serving;
 use bacnet_transport::bip::BipTransport;
 use serde_json::{Value, json};
 use support::lab::{lab_database, lab_identity};
@@ -50,6 +55,20 @@ async fn lab() -> (BACnetServer<BipTransport>, String) {
     (server, target)
 }
 
+/// The server's command line, on profile `lab`.
+const SERVE: [&str; 5] = ["mcp", "serve", "--stdio", "--profile", "lab"];
+
+/// What a refusal names for the profile's serving marker held by `named`
+/// (`bacnet tui`) as process `pid`: Windows can't read a locked file, so
+/// there the holder goes unnamed (`bacnet_tool::safety::lock`).
+fn served_by(named: &str, pid: u32) -> String {
+    if cfg!(windows) {
+        "served by another bacnet process".into()
+    } else {
+        format!("served by {named} (pid {pid})")
+    }
+}
+
 /// `bacnet mcp serve --stdio --profile lab`, started and answering, then
 /// idle: no call is sent. Killed if the test ends without stopping it.
 struct Served {
@@ -66,7 +85,7 @@ impl Served {
         let log = config.join("mcp-stderr.log");
         let mut child = support::command()
             .env("BACNET_CONFIG_DIR", config)
-            .args(["mcp", "serve", "--stdio", "--profile", "lab"])
+            .args(SERVE)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(std::fs::File::create(&log).unwrap())
@@ -141,7 +160,8 @@ async fn a_write_waits_for_mcp_serve_on_the_profile_to_end() {
     let refused: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(refused["reason"], "workspace-locked", "{refused}");
     let message = refused["message"].as_str().unwrap();
-    assert!(message.contains("connected on this profile"), "{message}");
+    let named = served_by("bacnet mcp serve", server.child.id());
+    assert!(message.contains(&named), "{message}");
     let ledger = workspace(config.path()).join("ledger.json");
     assert!(!ledger.exists(), "nothing written");
     let records = audit(config.path());
@@ -158,4 +178,32 @@ async fn a_write_waits_for_mcp_serve_on_the_profile_to_end() {
     assert_eq!(sent["results"][0]["applied"], true, "{sent}");
     assert!(ledger.exists());
     device.stop().await.unwrap();
+}
+
+/// One front end serves a profile at a time (#3038). While a TUI session
+/// holds the profile (its call, made here), `bacnet mcp serve` on it
+/// doesn't start: it exits with status 1 and names the TUI, before its
+/// transport is built. Once the TUI has let go the server starts, and then
+/// the TUI's call is refused, naming the server and its process id; after
+/// the server exits it is taken.
+#[tokio::test]
+async fn mcp_serve_and_a_tui_session_take_the_profile_in_turn() {
+    let config = store_text(&profile());
+    let dir = workspace(config.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let tui = serving(&dir, &FrontEnd::Tui).unwrap();
+    let output = run_in(config.path(), SERVE).await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty());
+    let named = served_by("bacnet tui", std::process::id());
+    assert!(stderr.contains(&named), "{stderr}");
+    drop(tui);
+
+    let server = Served::start(config.path());
+    let refused = serving(&dir, &FrontEnd::Tui).unwrap_err();
+    let named = served_by("bacnet mcp serve", server.child.id());
+    assert!(refused.contains(&named), "{refused}");
+    server.stop();
+    serving(&dir, &FrontEnd::Tui).unwrap();
 }

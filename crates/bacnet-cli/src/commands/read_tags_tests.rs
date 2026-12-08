@@ -78,6 +78,48 @@ fn tags_formatter_preserves_names_values_and_shapes() {
     );
 }
 
+/// A Tags element's value of each primitive a NameValue holds, as `read`
+/// shows it since Tags went through the shared formatter (#2993), beside
+/// the form it printed before (`format_property_value`, and serde_json for
+/// a string). Most are unchanged; six now read as any read shows the type:
+/// an octet string in hex, an enumeration by its number, a date with its
+/// weekday, an unspecified date or time in words, and an object as the
+/// browser labels it.
+#[test]
+fn tags_values_of_each_type_show_as_the_shared_formatter_shows_them() {
+    // (the value's application encoding, `read` now, `read` before #2993)
+    let cases: [(&[u8], &str, &str); 19] = [
+        (&[0x00], "null", "null"),
+        (&[0x11], "true", "true"),
+        (&[0x10], "false", "false"),
+        (&[0x21, 3], "3", "3"),
+        (&[0x31, 0xFB], "-5", "-5"),
+        (&[0x44, 0x42, 0x91, 0, 0], "72.5", "72.5"),
+        (&[0x44, 0xC1, 0x20, 0, 0], "-10", "-10"),
+        (&[0x55, 0x08, 0x3F, 0xF4, 0, 0, 0, 0, 0, 0], "1.25", "1.25"),
+        (&[0x72, 0, b'x'], "\"x\"", "\"x\""),
+        (&[0x82, 0x05, 0xA0], "bits(101)", "bits(101)"),
+        (&[0xA4, 0xFF, 10, 8, 0xFF], "*-10-08", "*-10-08"),
+        (&[0xB4, 12, 34, 56, 7], "12:34:56.07", "12:34:56.07"),
+        (&[0xB4, 12, 34, 56, 0xFF], "12:34:56.*", "12:34:56.*"),
+        // Changed: each as any read of its type shows it.
+        (&[0x62, 0x01, 0xAB], "0x01ab", "[01 ab]"),
+        (&[0x91, 3], "3", "enumerated(3)"),
+        (&[0xA4, 126, 10, 8, 4], "2026-10-08 Thu", "2026-10-08"),
+        (&[0xA4, 0xFF, 0xFF, 0xFF, 0xFF], "any date", "*-*-*"),
+        (&[0xB4, 0xFF, 0xFF, 0xFF, 0xFF], "any time", "*:*:*.*"),
+        (&[0xC4, 0, 0, 0, 1], "analog-input 1", "ANALOG_INPUT:1"),
+    ];
+    for (value, now, before) in cases {
+        let element = [&[0x0a, 0, b'v'][..], value].concat();
+        assert_eq!(
+            format_read_value(&formatter(AI), PropertyIdentifier::TAGS, Some(1), &element),
+            format!("\"v\"={now}"),
+            "before #2993: \"v\"={before}"
+        );
+    }
+}
+
 #[test]
 fn tags_formatter_reports_whole_failure_and_preserves_other_formatters() {
     let valid = [0x0a, 0, b'a'];

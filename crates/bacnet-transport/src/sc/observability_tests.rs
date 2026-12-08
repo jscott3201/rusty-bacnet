@@ -701,3 +701,6 @@ mod restore_failed;
 
 #[path = "recovery_round_tests.rs"]
 mod rounds;
+
+#[path = "port_records_link_tests.rs"]
+mod port_records_link_tests;

@@ -576,8 +576,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
                         let Some(cleanup) = cleanup else {
                             break;
                         };
+                        // The request's caller dropped it: its transaction
+                        // ends, and its invoke ID stays leased while a
+                        // frame of it may still go out (#3037).
                         if cleanup.cancel_tsm {
-                            task.tsm.lock().cancel_transaction_for_owner(
+                            task.tsm.lock().end_dropped_transaction(
                                 &cleanup.mac,
                                 cleanup.invoke_id,
                                 &cleanup.owner,

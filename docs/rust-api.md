@@ -14141,6 +14141,10 @@ return; `OpsError` takes one with `?` as its `Parse`) and
 `error::PagingFault`. `format::is_binary`, `format::is_multistate` and
 `format::unit_symbol` say which object types have named states and how a
 unit is abbreviated, for a front end that lays out its own columns.
+`format::json` writes JSON that is safe to print to a terminal:
+serde_json's layout, with DEL, the C1 controls and the invisible format
+characters written as `\uXXXX` (`json::pretty`, `json::compact`, or
+`json::write` to a writer); the CLI and `Inventory::to_json` use it.
 
 The modules of `bacnet-ops`, its own and the re-exported ones, cover the
 target grammar

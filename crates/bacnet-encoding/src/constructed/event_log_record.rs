@@ -47,7 +47,7 @@ pub fn encode_event_log_record(
     // Straight into `buf`, cut back on failure: no staging buffer (#2233).
     let start = buf.len();
     write_event_log_record(record, buf)
-        .and_then(|()| check_record(&buf[start..], IN_ITEM_DATA, RECORD))
+        .and_then(|()| check_record(super::written_from(buf, start), IN_ITEM_DATA, RECORD))
         .inspect_err(|_| buf.truncate(start))
 }
 

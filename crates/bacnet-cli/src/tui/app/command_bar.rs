@@ -19,9 +19,11 @@
 //!   alone, or with `--dnet N` first on one remote network and with
 //!   `--global` on every network (#2596); in passive mode search local
 //!   observed names. NAME is the rest of the line as typed after any flag
-//!   (one quoted word is unwrapped, so a name that starts `--` is quoted),
-//!   and list the answers below the device table; `find` alone, or
-//!   `find ""`, closes the list.
+//!   (one quoted word is unwrapped, so a name that starts `--` is quoted;
+//!   in one double-quoted word, `\"`, `\\` and `\u{..}` are read as a read
+//!   shows a string, so a name copied from a Who-Has title finds what the
+//!   title shows), and list the answers below the device table; `find`
+//!   alone, or `find ""`, closes the list.
 //! - `mstp rotation MS`, `mstp hold MS`, `mstp listen SECS`: the MS/TP
 //!   monitor's thresholds, and how long its join wizard listens.
 //! - `path-limit DEVICE SIZE|clear`, `path-limit ROUTER/NETWORK=SIZE` and
