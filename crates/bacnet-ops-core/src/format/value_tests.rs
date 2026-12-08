@@ -290,7 +290,9 @@ fn application_cases() -> Vec<(Vec<u8>, &'static str, serde_json::Value)> {
         (vec![0x60], "(no octets)", json!({"octets": ""})),
         (vec![0x73, 0x00, b'h', b'i'], "\"hi\"", json!("hi")),
         (vec![0x82, 0x05, 0xE0], "bits(111)", json!({"bits": "111"})),
-        (vec![0x91, 0x03], "3", json!({"value": 3})),
+        // Present_Value holds a REAL here, so no enumeration names it, and
+        // the text says it was an Enumerated (#3046); the data already did.
+        (vec![0x91, 0x03], "enumerated:3", json!({"value": 3})),
         (
             vec![0xA4, 126, 10, 3, 6],
             "2026-10-03 Sat",

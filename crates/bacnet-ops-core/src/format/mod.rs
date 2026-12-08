@@ -52,7 +52,8 @@ use bacnet_encoding::primitives::{decode_application_value, decode_priority_date
 use bacnet_encoding::tags::TagClass;
 use bacnet_encoding::tags::tree::decode_tag_tree;
 use bacnet_types::enums::{
-    EngineeringUnits, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier,
+    BinaryPV, EngineeringUnits, ErrorClass, ErrorCode, LifeSafetyState, ObjectType,
+    PropertyIdentifier, ResolvedEnum,
 };
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{Date, PropertyValue, Time};
@@ -296,6 +297,56 @@ pub(crate) fn holds_state(property: PropertyIdentifier) -> bool {
     .contains(&property)
 }
 
+/// Whether an object type is a life safety point or zone.
+fn is_life_safety(object_type: ObjectType) -> bool {
+    [ObjectType::LIFE_SAFETY_POINT, ObjectType::LIFE_SAFETY_ZONE].contains(&object_type)
+}
+
+/// The life safety properties whose values are a BACnetLifeSafetyState.
+fn holds_life_safety_state(object_type: ObjectType, property: PropertyIdentifier) -> bool {
+    is_life_safety(object_type)
+        && [
+            PropertyIdentifier::PRESENT_VALUE,
+            PropertyIdentifier::ALARM_VALUES,
+            PropertyIdentifier::FAULT_VALUES,
+            PropertyIdentifier::LIFE_SAFETY_ALARM_VALUES,
+        ]
+        .contains(&property)
+}
+
+/// The enumeration a value of `property` of an `object_type` object is
+/// from, when that is known: a binary object's state is a BACnetBinaryPV,
+/// a life safety point's or zone's state a BACnetLifeSafetyState, and any
+/// other property's is its own ([`ResolvedEnum::from_property`]), but for
+/// a multi-state object's state, which is an Unsigned, and Tracking_Value,
+/// a BACnetLifeSafetyState only on the life safety objects (a Lighting
+/// Output's is a REAL). The value parser reads a name or a number typed
+/// for a property with one as an Enumerated, so the formatter shows an
+/// Enumerated of such a property by name, or as the bare number when the
+/// enumeration names none, and of any other property (Tags, an ANY-typed
+/// property, a proprietary one) as `enumerated:N` (#3046).
+pub(crate) fn enumeration_of(
+    object_type: ObjectType,
+    property: PropertyIdentifier,
+) -> Option<ResolvedEnum> {
+    if holds_state(property) && is_multistate(object_type) {
+        return None;
+    }
+    if holds_state(property) && is_binary(object_type) {
+        return Some(ResolvedEnum::BinaryPV(BinaryPV::INACTIVE));
+    }
+    if holds_life_safety_state(object_type, property) {
+        return Some(ResolvedEnum::LifeSafetyState(LifeSafetyState::QUIET));
+    }
+    if property == PropertyIdentifier::TRACKING_VALUE && !is_life_safety(object_type) {
+        return None;
+    }
+    match ResolvedEnum::from_property(property, 0) {
+        ResolvedEnum::Unknown(_) => None,
+        known => Some(known),
+    }
+}
+
 /// Formats the values of one object.
 #[derive(Debug, Clone, Copy)]
 pub struct ValueFormat<'a> {
@@ -486,7 +537,11 @@ impl<'a> ValueFormat<'a> {
         }
     }
 
-    /// One application value of `property`.
+    /// One application value of `property`. An Enumerated shows by name,
+    /// or as the bare number its enumeration doesn't name, where the
+    /// property's enumeration is known (by the property, or for a binary or
+    /// life safety object's state by the object type), and as
+    /// `enumerated:N` where it isn't, so it can't be taken for an Unsigned.
     pub fn element(&self, property: PropertyIdentifier, value: &PropertyValue) -> String {
         if holds_state(property)
             && let Some(state) = self.state(value)
@@ -495,6 +550,10 @@ impl<'a> ValueFormat<'a> {
         }
         if let Some((date, time)) = self.priority_date_time(property, value) {
             return primitive::date_time(&date, &time);
+        }
+        if let PropertyValue::Enumerated(raw) = value {
+            let known = enumeration_of(self.object_type, property).is_some();
+            return primitive::enumerated(property, *raw, known);
         }
         primitive::text(property, value, self.floats)
     }
