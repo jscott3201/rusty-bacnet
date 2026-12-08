@@ -49,6 +49,11 @@ pub struct TsmConfig {
     /// See [`ClientConfig::accept_complex_ack_for_simple_services`](crate::client::ClientConfig::accept_complex_ack_for_simple_services)
     /// (default `false`).
     pub accept_complex_ack_for_simple_services: bool,
+    /// How long the invoke ID of a request its caller dropped stays leased
+    /// once the request has ended (default 6 s, #3037): a client sets it to
+    /// the APDU timeout in force in its
+    /// [`requests`](crate::client::ClientConfig::requests).
+    pub dropped_request_hold: std::time::Duration,
 }
 
 impl Default for TsmConfig {
@@ -56,6 +61,7 @@ impl Default for TsmConfig {
         Self {
             segment_timeout: std::time::Duration::from_secs(6),
             accept_complex_ack_for_simple_services: false,
+            dropped_request_hold: std::time::Duration::from_secs(6),
         }
     }
 }

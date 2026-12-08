@@ -269,6 +269,7 @@ pub(crate) fn new_coordinated_tsm(
         TsmConfig {
             segment_timeout: config.requests.segment_timeout(),
             accept_complex_ack_for_simple_services: config.accept_complex_ack_for_simple_services,
+            dropped_request_hold: config.requests.apdu_timeout(),
         },
         coordinator,
     )

@@ -194,6 +194,15 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// out, cuts off fails with [`Error::RequestCutOff`]: `sent: false`
     /// while it waited for its turn, `sent: true` once it was open.
     ///
+    /// # Dropping the future
+    ///
+    /// A request whose future is dropped once it is open is given up: an
+    /// answer that still comes is not taken, and the request's invoke ID
+    /// stays taken for one APDU timeout ([`Self::apdu_timeout`]) from the
+    /// drop, or until its node's link has stopped, since a link such as
+    /// MS/TP may still hold its frame (#3037). A request that ends with its
+    /// answer gives the ID back at once.
+    ///
     /// [`BACnetAddress`]: bacnet_types::constructed::BACnetAddress
     pub async fn confirmed_request(
         &self,

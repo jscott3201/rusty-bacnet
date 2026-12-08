@@ -213,3 +213,9 @@ mod tests;
 #[cfg(test)]
 #[path = "client_stop_hold_tests.rs"]
 mod stop_hold_tests;
+
+/// A request dropped by its caller keeps its invoke ID while its frame may
+/// still go out (#3037).
+#[cfg(test)]
+#[path = "client_drop_hold_tests.rs"]
+mod drop_hold_tests;

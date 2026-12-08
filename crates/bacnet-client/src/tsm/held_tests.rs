@@ -275,3 +275,145 @@ fn a_dropped_tsm_still_gives_its_open_leases_back() {
     drop(tsm);
     assert_eq!(coordinator.active_count().unwrap(), 0);
 }
+
+// One request dropped by its caller (#3037).
+
+/// The transaction of a request whose caller dropped it ends at once, and
+/// its invoke ID stays leased, on the coordinator's record, for the hold
+/// from the request's end: to the tick, and free from then on.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_requests_invoke_id_is_held_for_the_hold_from_its_end() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let (invoke_id, request) = read(&mut tsm);
+    let super::super::TransactionRegistration {
+        owner,
+        mut response,
+        progress,
+    } = request;
+
+    assert!(tsm.end_dropped_transaction(PEER, invoke_id, &owner));
+    assert_eq!(tsm.pending_count(), 0);
+    assert!(matches!(response.try_recv(), Err(TryRecvError::Closed)));
+    assert_eq!(coordinator.active_count().unwrap(), 1);
+    assert_eq!(coordinator.held_count(), 1, "on the record");
+
+    // A send of the request still holds an owner: no timer yet.
+    drop((response, progress));
+    tokio::time::sleep(HOLD * 10).await;
+    assert_eq!(coordinator.active_count().unwrap(), 1, "a send borrows it");
+
+    drop(owner);
+    tokio::time::sleep(HOLD - Duration::from_millis(1)).await;
+    assert_eq!(coordinator.active_count().unwrap(), 1, "held to the end");
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    assert_eq!(coordinator.held_count(), 0);
+}
+
+/// While a dropped request's hold lasts no role is leased its invoke ID,
+/// however many it leases; the hold's end gives it back.
+#[tokio::test(start_paused = true)]
+async fn no_role_is_leased_a_dropped_requests_invoke_id_while_it_is_held() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let (held_id, request) = read(&mut tsm);
+    assert!(tsm.end_dropped_transaction(PEER, held_id, &request.owner));
+    drop(request);
+
+    let others: Vec<u8> = (0..255).map(|_| lease(&coordinator).unwrap()).collect();
+    assert!(!others.contains(&held_id));
+    assert_eq!(lease(&coordinator), Err(ReserveError::Exhausted));
+
+    tokio::time::sleep(HOLD).await;
+    tokio::task::yield_now().await;
+    assert_eq!(lease(&coordinator), Ok(held_id));
+}
+
+/// The cleanup of a request dropped after its answer came finds nothing to
+/// hold: the answer gave the invoke ID back, and a later transaction keyed
+/// the same, which the cleanup's owner doesn't name, is left alone.
+#[test]
+fn a_dropped_requests_cleanup_after_its_answer_holds_nothing() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let (invoke_id, answered) = read(&mut tsm);
+    tsm.complete_transaction_for_owner(
+        PEER,
+        invoke_id,
+        &answered.owner,
+        Some(ConfirmedServiceChoice::READ_PROPERTY),
+        super::super::TsmResponse::SimpleAck,
+    );
+    assert_eq!(
+        coordinator.active_count().unwrap(),
+        0,
+        "the answer released it"
+    );
+    assert!(!tsm.end_dropped_transaction(PEER, invoke_id, &answered.owner));
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    assert_eq!(coordinator.held_count(), 0);
+
+    let mut later = super::super::test_support::register_on(
+        &mut tsm,
+        PEER,
+        CanonicalPeer::direct(PEER),
+        invoke_id,
+        ConfirmedServiceChoice::READ_PROPERTY,
+        false,
+    );
+    assert!(!tsm.end_dropped_transaction(PEER, invoke_id, &answered.owner));
+    assert_eq!(tsm.pending_count(), 1, "the later transaction is open");
+    assert!(matches!(
+        later.response.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
+    assert_eq!(coordinator.active_count().unwrap(), 1);
+    assert_eq!(coordinator.held_count(), 0);
+}
+
+/// A dropped request's hold is let go of by its exact lease: once the
+/// node's link has stopped and released it, a later lease of the same
+/// invoke ID outlives the hold's timer.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_requests_hold_leaves_a_later_lease_of_its_invoke_id_alone() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let (invoke_id, request) = read(&mut tsm);
+    assert!(tsm.end_dropped_transaction(PEER, invoke_id, &request.owner));
+
+    coordinator.link_stopped();
+    assert_eq!(coordinator.active_count().unwrap(), 0, "the link's stop");
+    let taken: Vec<u8> = (0..256).map(|_| lease(&coordinator).unwrap()).collect();
+    assert!(taken.contains(&invoke_id));
+
+    drop(request);
+    tokio::time::sleep(HOLD * 2).await;
+    tokio::task::yield_now().await;
+    assert_eq!(coordinator.active_count().unwrap(), 256);
+}
+
+/// A dropped request's timer that is waiting ends when the node's link
+/// stops, and the invoke ID is free there and then.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_requests_hold_ends_with_the_nodes_link() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let (invoke_id, request) = read(&mut tsm);
+    assert!(tsm.end_dropped_transaction(PEER, invoke_id, &request.owner));
+    drop(request);
+    tokio::task::yield_now().await;
+    assert_eq!(coordinator.active_count().unwrap(), 1);
+
+    let asked = tokio::time::Instant::now();
+    coordinator.link_stopped();
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    assert_eq!(tokio::time::Instant::now(), asked);
+}
+
+/// Outside a runtime nothing can time a dropped request's hold, so its
+/// invoke ID goes back at once.
+#[test]
+fn a_dropped_requests_hold_outside_a_runtime_ends_at_once() {
+    let (mut tsm, coordinator) = coordinated_tsm();
+    let (invoke_id, request) = read(&mut tsm);
+    assert!(tsm.end_dropped_transaction(PEER, invoke_id, &request.owner));
+    assert_eq!(coordinator.active_count().unwrap(), 0);
+    assert_eq!(coordinator.held_count(), 0);
+}

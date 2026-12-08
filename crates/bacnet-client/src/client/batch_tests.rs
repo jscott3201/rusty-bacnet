@@ -92,7 +92,10 @@ async fn batch_empty_default_and_positive_complete() {
     client.stop().await.unwrap();
 }
 
-#[tokio::test]
+/// A batch dropped with requests open ends their transactions at once and
+/// holds their invoke IDs for one APDU timeout (#3037), then gives every
+/// one back. On paused time, so the hold passes at once.
+#[tokio::test(start_paused = true)]
 async fn batch_limit_and_drop_release_all_active_leases() {
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut received = peer.start().await.unwrap();
@@ -123,13 +126,16 @@ async fn batch_limit_and_drop_release_all_active_leases() {
             }
             drop(pending);
             timeout(Duration::from_secs(1), async {
-                while client.tsm.lock().coordinated_active_count() != 0 {
+                while client.tsm.lock().pending_count() != 0 {
                     tokio::task::yield_now().await;
                 }
             })
             .await
             .unwrap();
-            assert_eq!(client.tsm.lock().pending_count(), 0);
+            assert_eq!(client.tsm.lock().coordinated_active_count(), active);
+            tokio::time::sleep(client.apdu_timeout()).await;
+            tokio::task::yield_now().await;
+            assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
             assert!(received.try_recv().is_err());
         }
     }

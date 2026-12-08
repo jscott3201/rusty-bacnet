@@ -2,7 +2,8 @@
 //! a segmented request's negative acknowledgements (#2558). The request
 //! path's transaction guard covers the send from the moment the
 //! transaction is registered: a request dropped while its frame is held
-//! leaves no transaction, no invoke ID and no SegmentACK route behind. A
+//! leaves no transaction and no SegmentACK route behind, and its invoke ID
+//! only for one APDU timeout, while the frame may still go out (#3037). A
 //! segmented request fails after more than ten negative acknowledgements
 //! in a row, and a positive one in between starts the count again.
 
@@ -75,10 +76,10 @@ async fn sent_request(handle: &TestTransportHandle, index: usize) -> ConfirmedRe
     }
 }
 
-/// Wait until the dispatch task has applied a dropped request's cleanup:
-/// no transaction pending and no invoke ID held. The loop sleeps rather
-/// than yields: on paused time the clock moves only while the runtime is
-/// idle, so a yield loop would never let the timeout run out.
+/// Wait until a request's end has reached the TSM: no transaction pending
+/// and no invoke ID held. The loop sleeps rather than yields: on paused
+/// time the clock moves only while the runtime is idle, so a yield loop
+/// would never let the timeout run out.
 async fn wait_until_released(client: &BACnetClient<TestTransport>) {
     timeout(Duration::from_secs(5), async {
         loop {
@@ -92,7 +93,24 @@ async fn wait_until_released(client: &BACnetClient<TestTransport>) {
         }
     })
     .await
-    .expect("the dropped request's transaction was never released");
+    .expect("the request's transaction was never released");
+}
+
+/// Wait until the dispatch task has applied a dropped request's cleanup:
+/// no transaction pending, and its invoke ID still held while the frame
+/// may go out (#3037). One APDU timeout on, the invoke ID is free.
+async fn wait_until_held_then_released(client: &BACnetClient<TestTransport>) {
+    timeout(Duration::from_secs(5), async {
+        while client.tsm.lock().pending_count() != 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the dropped request's transaction was never ended");
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 1, "held");
+    tokio::time::sleep(client.apdu_timeout()).await;
+    tokio::task::yield_now().await;
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
 }
 
 fn segment_ack(invoke_id: u8, sequence_number: u8, negative_ack: bool) -> Apdu {
@@ -135,7 +153,7 @@ async fn a_request_dropped_while_its_frame_is_held_leaves_nothing_registered() {
 
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
-    wait_until_released(&client).await;
+    wait_until_held_then_released(&client).await;
 
     // The client goes on: the next request is sent and answered.
     let request_client = Arc::clone(&client);
@@ -185,7 +203,7 @@ async fn a_segmented_request_dropped_while_its_first_segment_is_held_leaves_noth
 
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
-    wait_until_released(&client).await;
+    wait_until_held_then_released(&client).await;
     timeout(Duration::from_secs(5), async {
         while client.seg_ack_senders.lock().contains_key(&route) {
             tokio::time::sleep(Duration::from_millis(1)).await;
