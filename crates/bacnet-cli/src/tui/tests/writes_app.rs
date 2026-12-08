@@ -154,6 +154,7 @@ fn ctrl_c_on_a_preview_declines_it() {
         device: 100,
         items: Vec::new(),
         batch: false,
+        reverts: false,
         gate: Gate::Allowed(Tier::T1),
         why: None,
     });
@@ -191,6 +192,7 @@ fn confirming() -> App {
             device: 100,
             items: Vec::new(),
             batch: false,
+            reverts: false,
             gate: Gate::Allowed(Tier::T1),
             why: None,
         })),
@@ -428,6 +430,7 @@ fn write(before: Stored, value: Stored) -> Change {
         device: 100,
         items: vec![item],
         batch: false,
+        reverts: false,
         gate: Gate::Allowed(Tier::T1),
         why: None,
     }))

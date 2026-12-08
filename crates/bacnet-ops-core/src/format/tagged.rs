@@ -159,6 +159,8 @@ mod tests {
     }
 
     /// Pinned before the walk moved to the shared tag-tree decoder (#2618).
+    /// An Enumerated has no enumeration to name it here, so it shows as
+    /// `enumerated:3`, not a bare `3` an Unsigned would also show (#3046).
     #[test]
     fn fields_keep_their_text() {
         // Every application datatype inside [3] ( ... ).
@@ -171,7 +173,7 @@ mod tests {
         data.extend_from_slice(&[0xC4, 0x00, 0x00, 0x00, 0x07, 0x3F]);
         assert_eq!(
             fields_text(&data, Floats::Exact),
-            "[3] (null, true, 72, -72, 72.5, 72.5, 0x1234, \"hi\", bits(111), 3, \
+            "[3] (null, true, 72, -72, 72.5, 72.5, 0x1234, \"hi\", bits(111), enumerated:3, \
              2026-10-03 Sat, 12:30, analog-input 7)"
         );
         // Extended tag numbers (Clause 20.2.1.2): [20] primitive, [200]

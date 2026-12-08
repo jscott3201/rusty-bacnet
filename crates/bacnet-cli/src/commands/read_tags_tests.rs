@@ -82,9 +82,11 @@ fn tags_formatter_preserves_names_values_and_shapes() {
 /// shows it since Tags went through the shared formatter (#2993), beside
 /// the form it printed before (`format_property_value`, and serde_json for
 /// a string). Most are unchanged; six now read as any read shows the type:
-/// an octet string in hex, an enumeration by its number, a date with its
-/// weekday, an unspecified date or time in words, and an object as the
-/// browser labels it.
+/// an octet string in hex, an enumeration in the value grammar's explicit
+/// form (a Tags value has no enumeration to name it by, and a bare `3`
+/// would read back as an Unsigned, #3046), a date with its weekday, an
+/// unspecified date or time in words, and an object as the browser labels
+/// it.
 #[test]
 fn tags_values_of_each_type_show_as_the_shared_formatter_shows_them() {
     // (the value's application encoding, `read` now, `read` before #2993)
@@ -104,7 +106,7 @@ fn tags_values_of_each_type_show_as_the_shared_formatter_shows_them() {
         (&[0xB4, 12, 34, 56, 0xFF], "12:34:56.*", "12:34:56.*"),
         // Changed: each as any read of its type shows it.
         (&[0x62, 0x01, 0xAB], "0x01ab", "[01 ab]"),
-        (&[0x91, 3], "3", "enumerated(3)"),
+        (&[0x91, 3], "enumerated:3", "enumerated(3)"),
         (&[0xA4, 126, 10, 8, 4], "2026-10-08 Thu", "2026-10-08"),
         (&[0xA4, 0xFF, 0xFF, 0xFF, 0xFF], "any date", "*-*-*"),
         (&[0xB4, 0xFF, 0xFF, 0xFF, 0xFF], "any time", "*:*:*.*"),

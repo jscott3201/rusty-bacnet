@@ -1,7 +1,8 @@
 //! The confirmation dialog's keys, at its tier: Esc declines; once its key
 //! guard has passed, Enter (T1), `y` (T2) or the device instance typed
-//! (T3) confirms. A revert's dialog pages (PgDn, PgUp) and confirms only
-//! once every entry it sends has been shown (#3021).
+//! (T3) confirms. The dialog pages (PgDn, PgUp) and confirms only once
+//! every entry it sends has been shown (#3021, #3050): a write's items, an
+//! attached agent's batch included, as well as a revert's.
 
 use std::time::Instant;
 
@@ -65,9 +66,9 @@ impl App {
             }
             _ => false,
         };
-        // A revert confirms only what was shown: each of its entries.
-        let unseen = || !self.safety.pages.confirmable(Dialog::Confirm(req));
-        if !confirmed || matches!(change, Change::Revert(_)) && unseen() {
+        // It confirms only what was shown: every page of it, drawn whole
+        // (#3021, #3050).
+        if !confirmed || !self.safety.pages.confirmable(Dialog::Confirm(req)) {
             return Some(Modal::Confirm {
                 req,
                 change,

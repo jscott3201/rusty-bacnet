@@ -60,6 +60,7 @@ fn preview() -> Change {
         device: LAB,
         items: Vec::new(),
         batch: false,
+        reverts: false,
         gate: Gate::Allowed(Tier::T1),
         why: None,
     }))

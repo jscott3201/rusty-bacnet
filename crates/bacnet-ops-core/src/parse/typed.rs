@@ -6,8 +6,7 @@ use bacnet_encoding::constructed::{ConstructedElement, ElementShape, property_el
 use bacnet_encoding::primitives::{encode_priority_date_time, encode_timestamp_choice};
 use bacnet_types::bitstring::{EventTransitionBits, LimitEnable, StatusFlags};
 use bacnet_types::enums::{
-    BinaryPV, LifeSafetyState, ObjectType, PropertyIdentifier, ResolvedBits, ResolvedEnum,
-    ServiceSupported,
+    ObjectType, PropertyIdentifier, ResolvedBits, ResolvedEnum, ServiceSupported,
 };
 use bacnet_types::primitives::{Date, PropertyValue, Time};
 use bacnet_types::protocol_revision::ProtocolRevision;
@@ -17,7 +16,7 @@ use super::datetime::{parse_date_time, parse_time, parse_timestamp};
 use super::numeric::{Number, coerce, finite, numeric};
 use super::renamed::now_called;
 use super::{json, parse_value, split_priority};
-use crate::format::{holds_state, is_binary, is_date_time_value, is_multistate};
+use crate::format::{enumeration_of, holds_state, is_binary, is_date_time_value, is_multistate};
 use crate::label::kebab;
 use crate::write::Priority;
 
@@ -165,23 +164,6 @@ fn holds_date_time(object_type: ObjectType, property: PropertyIdentifier) -> boo
     }
 }
 
-/// Whether an object type is a life safety point or zone.
-fn is_life_safety(object_type: ObjectType) -> bool {
-    [ObjectType::LIFE_SAFETY_POINT, ObjectType::LIFE_SAFETY_ZONE].contains(&object_type)
-}
-
-/// The life safety properties whose values are a BACnetLifeSafetyState.
-fn holds_life_safety_state(object_type: ObjectType, property: PropertyIdentifier) -> bool {
-    is_life_safety(object_type)
-        && [
-            PropertyIdentifier::PRESENT_VALUE,
-            PropertyIdentifier::ALARM_VALUES,
-            PropertyIdentifier::FAULT_VALUES,
-            PropertyIdentifier::LIFE_SAFETY_ALARM_VALUES,
-        ]
-        .contains(&property)
-}
-
 fn kind(object_type: ObjectType, property: PropertyIdentifier, index: Option<u32>) -> Kind {
     // Index 0 is an array's size, a count.
     if index == Some(0) {
@@ -196,34 +178,18 @@ fn kind(object_type: ObjectType, property: PropertyIdentifier, index: Option<u32
     {
         return Kind::PriorityDateTime;
     }
-    if holds_state(property) && is_binary(object_type) {
-        let enumeration = enumeration(ResolvedEnum::BinaryPV(BinaryPV::INACTIVE));
-        return enumeration.map_or(Kind::Untyped, |enumeration| Kind::Enum {
-            enumeration,
-            states: true,
-        });
-    }
     if holds_state(property) && is_multistate(object_type) {
         return Kind::State;
     }
-    if holds_life_safety_state(object_type, property) {
-        let state = ResolvedEnum::LifeSafetyState(LifeSafetyState::QUIET);
-        if let Some(enumeration) = enumeration(state) {
-            return Kind::Enum {
-                enumeration,
-                states: false,
-            };
-        }
-    }
-    // Tracking_Value is a BACnetLifeSafetyState only on the life safety
-    // objects; a Lighting Output's is a REAL.
-    let tracking = property == PropertyIdentifier::TRACKING_VALUE;
-    if (!tracking || is_life_safety(object_type))
-        && let Some(enumeration) = enumeration(ResolvedEnum::from_property(property, 0))
+    // The enumeration the formatter goes by, so a number it shows bare
+    // reads back as an Enumerated. A binary state's name may have the
+    // object's text after it.
+    if let Some(known) = enumeration_of(object_type, property)
+        && let Some(enumeration) = enumeration(known)
     {
         return Kind::Enum {
             enumeration,
-            states: false,
+            states: holds_state(property) && is_binary(object_type),
         };
     }
     if let Some(bits) = named_bits(property) {

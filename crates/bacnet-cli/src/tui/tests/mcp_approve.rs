@@ -32,6 +32,11 @@ use crate::tui::worker::session::SessionOptions;
 /// The lab, a session armed for writes on a workspace in `dir`, and the
 /// listener offering agents writes.
 pub(super) async fn armed_site(dir: &Path) -> Site {
+    armed_site_with(dir, Server::lab(100, LAB)).await
+}
+
+/// [`armed_site`] with `server` for the lab.
+pub(super) async fn armed_site_with(dir: &Path, server: Server) -> Site {
     #[cfg(unix)]
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut listening: Plan = plan(dir);
@@ -44,8 +49,7 @@ pub(super) async fn armed_site(dir: &Path) -> Site {
         attach: Some(listening),
         ..super::writes::options(dir, Safety::default(), false)
     };
-    let servers = vec![Server::lab(100, LAB)];
-    let mut site = Site::start_with_options(servers, ClientLimits::default(), options).await;
+    let mut site = Site::start_with_options(vec![server], ClientLimits::default(), options).await;
     site.pump_until(|app| app.safety.policy.is_some()).await;
     // A ledger an earlier run left opens at once; close it.
     if matches!(modal(&site.app), Some(Modal::Ledger { .. })) {

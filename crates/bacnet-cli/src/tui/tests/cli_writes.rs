@@ -231,7 +231,8 @@ async fn at_a_terminal_t2_and_t3_are_typed_as_in_the_tui() {
         let [prompt] = tty.prompts.as_slice() else {
             panic!("{:?}", tty.prompts);
         };
-        let head = format!("Confirm this {tier} BACnet write (WriteProperty) to device {LAB} at ");
+        let head =
+            format!("Confirm this {tier} BACnet write, one WriteProperty to device {LAB} at ");
         assert!(prompt.starts_with(&head), "{prompt}");
         let target = format!("- device {LAB} analog-output 1 present-value @{priority}: ");
         assert!(prompt.contains(&target), "{prompt}");
