@@ -70,9 +70,9 @@ pub trait AuditLogPersistence: Send + Sync {
 ///
 /// Each commit fully writes and synchronizes one slot, and the first commit to
 /// a slot also synchronizes its directory (on Unix; see
-/// [`durable`](crate::durable)). This protects the previous valid slot from a
-/// failed commit, but does not provide multi-process coordination or stronger
-/// portable power-loss guarantees than `sync_all`.
+/// [`bacnet_types::durable::sync_parent`]). This protects the previous valid
+/// slot from a failed commit, but does not provide multi-process coordination
+/// or stronger portable power-loss guarantees than `sync_all`.
 ///
 /// Each slot holds what [`snapshot::audit_log::encode`] returns, and loading
 /// picks a slot as [`snapshot::audit_log::newest`] does; that module

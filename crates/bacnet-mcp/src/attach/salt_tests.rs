@@ -4,6 +4,7 @@
 //! descriptor.
 
 use std::fs::File;
+use std::io::Write as _;
 use std::sync::{Arc, Barrier};
 
 use super::*;
