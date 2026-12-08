@@ -50,6 +50,22 @@ starts it: `async with` only enters it, and once stopped it stays
 stopped (ask the endpoint for another). Its `stop()` ends the client
 role alone.
 
+Cancelling a confirmed call (a task cancelled, `asyncio.wait_for`
+running out) gives its request up and keeps the request's invoke ID out
+of use for one APDU timeout (#3037), even if its frame never went out.
+The client's pool of invoke IDs serves every device: 256, or 192 for a
+client beside an endpoint's server. Cancelling faster than about that
+pool per APDU timeout uses it up, and the next request then fails at
+once with a `BacnetError` saying the invoke IDs are exhausted: at the
+default 6 s, from about 30 to 40 cancels a second, as with
+`asyncio.wait_for(read, 1.0)` at 37 or more at once over devices that
+don't answer. A request left to its own timeout keeps its ID longer
+still, through its retries, but a timeout around each call never frees
+an ID sooner than one APDU timeout after the cancel: to get more
+requests through, set the APDU timeout (`apdu_timeout_ms`, or an
+endpoint's request settings) to what the devices need. Holding IDs per
+device instead is #3051.
+
 Usage:
 
 ```python
@@ -530,7 +546,9 @@ not a coroutine for asyncio.create\_task. Results are returned in completion
 order; request\_index is the zero-based
 input occurrence, including identical duplicates. Errors are BacnetError
 instances with their protocol attributes. Python construction failures
-raise from the whole call; cancellation returns no partial list.
+raise from the whole call; cancellation returns no partial list, and
+each request it cancels once open holds its invoke ID, up to
+`max_concurrent` of them (see the class notes on cancelling).
 Returns `[{"request_index": int, "device_instance": int, "value": PropertyValue | None, "error": BacnetError | None}, ...]`.
 
 ### BACnetClient.read_property_multiple_from_devices
@@ -552,7 +570,9 @@ not a coroutine for asyncio.create\_task. Results are returned in completion
 order; request\_index is the zero-based
 input occurrence, including identical duplicates. Errors are BacnetError
 instances with their protocol attributes. Python construction failures
-raise from the whole call; cancellation returns no partial list.
+raise from the whole call; cancellation returns no partial list, and
+each request it cancels once open holds its invoke ID, up to
+`max_concurrent` of them (see the class notes on cancelling).
 Returns `[{"request_index": int, "device_instance": int, "results": list[ReadAccessResult] | None, "error": BacnetError | None}, ...]`.
 
 ### BACnetClient.write_property_to_devices
@@ -579,7 +599,9 @@ not a coroutine for asyncio.create\_task. Results are returned in completion
 order; request\_index is the zero-based
 input occurrence, including identical duplicates. Errors are BacnetError
 instances with their protocol attributes. Python construction failures
-raise from the whole call; cancellation returns no partial list.
+raise from the whole call; cancellation returns no partial list, and
+each request it cancels once open holds its invoke ID, up to
+`max_concurrent` of them (see the class notes on cancelling).
 Returns `[{"request_index": int, "device_instance": int, "error": BacnetError | None}, ...]`.
 
 ### BACnetClient.who_is

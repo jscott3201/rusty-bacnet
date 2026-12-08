@@ -13,6 +13,16 @@ use super::segmented_receive_lifecycle_tests::{
 };
 use super::{BACnetClient, ClientConfig};
 
+/// `config` with an APDU timeout far past any of these tests' waits: a
+/// request its caller drops keeps its invoke ID for that long (#3037), so a
+/// test on real time sees it held however slowly it runs.
+fn held_long(config: ClientConfig) -> ClientConfig {
+    ClientConfig {
+        requests: config.requests.with_apdu_timeout(Duration::from_secs(600)),
+        ..config
+    }
+}
+
 #[tokio::test]
 async fn segment_timer_timeout_ends_the_reassembly_session() {
     let config = ClientConfig {
@@ -272,7 +282,7 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
         LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
     let mut rx = server.start().await.unwrap();
     let client = Arc::new(
-        BACnetClient::start(ClientConfig::default(), client_transport)
+        BACnetClient::start(held_long(ClientConfig::default()), client_transport)
             .await
             .unwrap(),
     );
@@ -331,7 +341,7 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
         "cancellation cleanup did not remove the matching reassembly"
     );
     assert_eq!(client.tsm.lock().pending_count(), 0);
-    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 1, "held");
     assert!(
         timeout(Duration::from_millis(50), rx.recv()).await.is_err(),
         "cancellation cleanup sent an unexpected peer PDU"
@@ -347,11 +357,11 @@ async fn caller_cancellation_reclaims_reassembly_after_tsm_lock_contention() {
 
 #[tokio::test]
 async fn caller_cancellation_reclaims_segmented_request_sender() {
-    let config = ClientConfig {
+    let config = held_long(ClientConfig {
         max_apdu_length: 50,
         proposed_window_size: 1,
         ..ClientConfig::default()
-    };
+    });
     let (client_transport, mut server) =
         LoopbackTransport::pair(CLIENT_MAC.to_vec(), SERVER_MAC.to_vec());
     let mut rx = server.start().await.unwrap();
@@ -387,7 +397,7 @@ async fn caller_cancellation_reclaims_segmented_request_sender() {
         "outgoing request unexpectedly owned receive reassembly state"
     );
     assert_eq!(client.tsm.lock().pending_count(), 0);
-    assert_eq!(client.tsm.lock().coordinated_active_count(), 0);
+    assert_eq!(client.tsm.lock().coordinated_active_count(), 1, "held");
     assert!(
         !client
             .seg_ack_senders

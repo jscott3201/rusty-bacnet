@@ -53,6 +53,26 @@
 //! A request future that is neither polled nor dropped keeps its invoke ID
 //! until the node's link stops: nothing says that its send, left half
 //! done, won't be finished.
+//!
+//! # One request dropped by its caller
+//!
+//! A request whose caller drops its future (#3037) may leave a frame
+//! behind as a stopped one does: a link such as MS/TP takes a frame at
+//! once and keeps it queued until it holds the token. Its lease is held the
+//! same way, one at a time ([`hold_dropped`]): parked with the
+//! transaction's shared state, then timed for one APDU timeout from the
+//! request's end, or until the node's link stops. A client with a link of
+//! its own holds it too: its own later requests to the same device lease
+//! from the same pool. A request dropped before its frame went out, such
+//! as one waiting for a full egress queue, is held as well: the guard
+//! can't tell the two apart. A request that ends with an answer, a timeout
+//! or a failed send gives its ID back as before. So does any error of its
+//! own after its transaction is open, except one: an APDU the encoder
+//! refuses (`?` on `encode_apdu` in the request path) drops the guard
+//! unmarked and is held as a drop is. That refusal can't happen there:
+//! every way a client is made checks its max-segments first, and the
+//! advertised max-APDU is always a valid bucket. So the path keeps its `?`
+//! rather than another release call.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -145,6 +165,34 @@ impl Drop for HeldLeases {
         if let Some(held) = self.0.take() {
             held.coordinator.end_hold(&held.tokens);
         }
+    }
+}
+
+/// Hold `token`, the lease of the transaction `owner` names, which ended
+/// because its request's caller dropped it (#3037): see the
+/// [module docs](self). As [`HeldLeases::release_after`] does for one
+/// lease, without the lists: the lease is on the coordinator's record at
+/// once and left with the transaction's owners, and its timer of `hold`
+/// starts when the last of them is dropped. Outside a runtime, which could
+/// time nothing, it goes back at once.
+pub(super) fn hold_dropped(
+    coordinator: &Arc<OutboundTransactionCoordinator>,
+    token: LeaseToken,
+    owner: &TransactionOwner,
+    hold: Duration,
+) {
+    coordinator.hold(&[token]);
+    let lease = OneLease {
+        coordinator: Arc::clone(coordinator),
+        token,
+    };
+    match Handle::try_current() {
+        Ok(runtime) => owner.park(ParkedLease(Some(Parked {
+            lease,
+            hold,
+            runtime,
+        }))),
+        Err(_) => drop(lease),
     }
 }
 

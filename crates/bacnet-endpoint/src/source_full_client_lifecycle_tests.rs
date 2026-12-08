@@ -416,9 +416,20 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
     let _first = receive(&mut requests).await;
     call.abort();
     let _ = call.await;
-    eventually(WAIT, "invoke IDs are free", async || {
-        session.coordinator.active_count().unwrap() == 0
-    })
+    // Its invoke ID is held for one APDU timeout, while the frame may still
+    // go out (#3037).
+    eventually(
+        WAIT,
+        "the transaction ended, its invoke ID held",
+        async || session.coordinator.held_count() == 1,
+    )
+    .await;
+    assert_eq!(session.coordinator.active_count().unwrap(), 1);
+    eventually(
+        client.apdu_timeout() + WAIT,
+        "invoke IDs are free",
+        async || session.coordinator.active_count().unwrap() == 0,
+    )
     .await;
     assert!(
         timeout(Duration::from_secs(20), requests.recv())
