@@ -147,7 +147,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             self.seg_ack_senders.lock().insert(
                 key,
                 SegmentAckRoute {
-                    owner: owner.clone(),
+                    owner: owner.identity(),
                     sender: seg_ack_tx.clone(),
                 },
             );

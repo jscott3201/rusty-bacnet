@@ -13,7 +13,7 @@ use bacnet_types::MacAddr;
 use bacnet_types::enums::ConfirmedServiceChoice;
 
 use super::{
-    CompletionOutcome, FinalSegmentIssue, PendingTransaction, SegmentAckPhase,
+    CompletionOutcome, FinalSegmentIssue, HeldLeases, PendingTransaction, SegmentAckPhase,
     SegmentedResponseAdmission, TransactionOwner, TransactionPhase, TransactionRegistration, Tsm,
     TsmConfig, TsmResponse,
 };
@@ -574,7 +574,7 @@ impl Tsm {
     }
 
     /// Give `lease` back to the coordinator as `release` says; nothing
-    /// once the seat has closed, which ended every lease.
+    /// once the seat has closed, which ended every transaction.
     pub(super) fn release_lease(&self, lease: LeaseToken, release: PendingRelease) {
         let Some(coordinator) = self.coordinator.as_ref() else {
             return;
@@ -586,34 +586,38 @@ impl Tsm {
         };
     }
 
-    pub(crate) fn cancel_all_transactions(&mut self) {
-        let coordinated: Vec<_> = self
+    /// End every open transaction: each waiter ends at once. The leases
+    /// are not given back here but handed to the caller, which holds them
+    /// until the transactions' frames can no longer be sent
+    /// ([`HeldLeases`], #3024).
+    pub(crate) fn cancel_all_transactions(&mut self) -> HeldLeases {
+        // Each transaction's owner goes with its lease: while a request
+        // still holds one, a send of it may be in progress.
+        let (tokens, owners) = self
             .pending
             .drain()
-            .map(|(_, pending)| pending.lease)
-            .collect();
-        if let Some(coordinator) = self.coordinator.as_ref() {
-            for token in coordinated {
-                let _ = coordinator.cancel(token);
-            }
-        }
+            .map(|(_, pending)| (pending.lease, pending.owner))
+            .unzip();
+        HeldLeases::of(self.coordinator.as_ref(), tokens, owners)
     }
 
-    /// The client is stopping (#2637): every open transaction ends now and
-    /// gives its invoke ID back, and every later registration is refused at
-    /// once. A request still sending its frame may yet put it on the wire.
-    /// The coordinator stays, so a seat's close still finds it to let go of.
-    pub(crate) fn stop_client(&mut self) {
+    /// The client is stopping (#2637): every open transaction ends now, and
+    /// every later registration is refused at once. A request still sending
+    /// its frame may yet put it on the wire, so the invoke IDs stay leased
+    /// until the caller lets the returned leases go (#3024). The
+    /// coordinator stays, so a seat's close still finds it to let go of.
+    pub(crate) fn stop_client(&mut self) -> HeldLeases {
         self.stopped = true;
         self.leasing = None;
-        self.cancel_all_transactions();
+        self.cancel_all_transactions()
     }
 
     /// End every open transaction and let go of the coordinator, so each
     /// later registration is refused at once: the seat this TSM's client
-    /// ran on has closed (#2617).
-    pub(crate) fn close_coordinated(&mut self) {
-        self.cancel_all_transactions();
+    /// ran on has closed (#2617). The caller holds the transactions'
+    /// leases, as after [`Self::stop_client`].
+    pub(crate) fn close_coordinated(&mut self) -> HeldLeases {
+        let held = self.cancel_all_transactions();
         self.coordinator = None;
         self.leasing = None;
         // The node has stopped: so does the reassembly task (#2646). Its
@@ -621,6 +625,7 @@ impl Tsm {
         if let Some(reassembly) = &self.request_reassembly {
             reassembly.abort();
         }
+        held
     }
 
     /// The coordinator's count of active leases. It panics once the seat has
