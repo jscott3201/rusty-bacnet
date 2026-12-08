@@ -117,6 +117,8 @@ pub(crate) fn readable(path: &Path) -> Result<(), String> {
 /// is opened with `O_NONBLOCK`, so such an open returns at once, and the
 /// open file is what is checked, so a path swapped for a FIFO after any
 /// earlier look can't stall it. Reads from a regular file ignore the flag.
+/// `O_NOCTTY` keeps a terminal named by mistake (a serial adapter given as
+/// a certificate path) from becoming the process's controlling terminal.
 pub(crate) fn open_regular(path: &Path) -> Result<File, String> {
     let refused = |e: std::io::Error, doing: &str| match e.kind() {
         std::io::ErrorKind::NotFound => "does not exist".to_owned(),
@@ -128,7 +130,7 @@ pub(crate) fn open_regular(path: &Path) -> Result<File, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
     }
     let file = options.open(path).map_err(|e| {
         // Windows refuses to open a directory; say what it is, as on Unix.
