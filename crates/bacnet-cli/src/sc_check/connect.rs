@@ -85,8 +85,9 @@ struct Presented {
     #[serde(skip)]
     not_after: String,
     signature_algorithm: String,
-    /// Its first DNS names and IP addresses as the text shows them:
-    /// bounded, a DNS name quoted and escaped (#2909).
+    /// Its first DNS names and IP addresses, bounded (#2909): each as the
+    /// certificate has it, a DNS name cut at 64 characters with `…` after
+    /// it. Not escaped: the JSON writer escapes.
     names: Vec<String>,
     /// How many more it carries.
     more_names: usize,
@@ -160,7 +161,7 @@ fn failure(error: &Error) -> Failure {
                     not_after_unix: cert.not_after_unix,
                     not_after: cert.not_after,
                     signature_algorithm: cert.signature_algorithm,
-                    names: names.shown,
+                    names: names.names.iter().map(|name| name.raw()).collect(),
                     more_names: names.more,
                 }
             })
@@ -251,13 +252,12 @@ fn failed(failure: &Failure, output: &mut impl Write) -> io::Result<()> {
     if let Some(names) = &failure.names {
         writeln!(output, "  Names: {names} (as presented, not verified)")?;
     }
+    // A hub's reason for a NAK is its own text; printed escaped and
+    // bounded, as a fatal error is.
+    let detail = crate::screen_text::printable(&failure.detail);
     match &failure.error_code {
-        Some(code) => writeln!(
-            output,
-            "  Detail: {} (BACnet/SC error code {code})",
-            failure.detail
-        )?,
-        None => writeln!(output, "  Detail: {}", failure.detail)?,
+        Some(code) => writeln!(output, "  Detail: {detail} (BACnet/SC error code {code})")?,
+        None => writeln!(output, "  Detail: {detail}")?,
     }
     for (index, cert) in failure.presented.iter().enumerate() {
         writeln!(

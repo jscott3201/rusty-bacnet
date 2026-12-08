@@ -272,6 +272,12 @@ fn a_fatal_error_reports_with_display_and_its_sources() {
     );
     let held = bacnet_types::error::Error::Transport(std::io::Error::other("denied"));
     assert_eq!(reported(&held), "Error: transport error: denied\n");
+    // What a peer put in a source can't drive the terminal (#2909).
+    let hostile = Outer(std::io::Error::other("\u{1b}[2J\u{202e}gone"));
+    assert_eq!(
+        reported(&hostile),
+        "Error: could not open the store: \\u{1b}[2J\\u{202e}gone\n"
+    );
 }
 
 /// A broadcast refused on a loopback interface names the CLI's own option,

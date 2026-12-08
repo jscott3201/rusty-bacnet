@@ -349,8 +349,13 @@ error does not say), strings `summary`, `hint` and `detail`, nullable string
 `error_code`, and array `presented` of objects with `subject`, `issuer`,
 integer `not_after_unix`, `signature_algorithm`, array `names` and integer
 `more_names`, untrusted and not verified. `names` holds the certificate's
-DNS names and IP addresses as the text shows them, at most 8, and
-`more_names` counts the rest (#2909). A connection that succeeds says this node's credentials and
+first 8 DNS names and IP addresses as the certificate has them, not quoted
+and not escaped beyond JSON's own escaping, a DNS name cut at 64 characters
+with `…` after it, and `more_names` counts the rest (#2909). For a hub
+certificate for another host, `detail` names the host dialled and leaves out
+the names the certificate carries; the TLS library's own text in `detail`
+is cut at 512 characters, with every character outside printable ASCII
+written as `\u{..}`. A connection that succeeds says this node's credentials and
 settings work with that hub now; it says nothing about other hubs, and the
 inventory's `unassessed` list still describes the offline checks.
 
@@ -435,9 +440,12 @@ DNS names and IP addresses the certificate carries, in `sc-check --connect`
 and in the TUI's connection doctor (#2909). They come from a certificate no
 one has verified, so they are shown bounded: at most 8 and a count of the
 rest, each DNS name cut at 64 characters (`…` after the closing quote) and in
-double quotes, with control and invisible characters escaped as `\u{..}`.
-Reissue the hub's certificate with that name or address, or dial a name it
-already carries.
+double quotes, with every character outside printable ASCII escaped as
+`\u{..}`. A DNS name in a certificate is ASCII and the check matches no
+other, so a look-alike letter from another script shows as its code point.
+The error's own text names the host dialled and leaves the certificate's
+names out. Reissue the hub's certificate with that name or address, or dial
+a name it already carries.
 
 Where neither is possible, `--sc-hub-name-check off` (`hub_name_check = "off"`
 in a profile, `sc_hub_name_check="off"` in Python,

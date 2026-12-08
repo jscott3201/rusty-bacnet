@@ -45,6 +45,7 @@ mod sc_check;
 #[cfg(any(feature = "tui", feature = "sc-tls"))]
 #[cfg_attr(not(all(feature = "tui", feature = "sc-tls")), allow(dead_code))]
 mod sc_doctor;
+mod screen_text;
 mod timestamp;
 mod transport;
 #[cfg(feature = "tui")]
@@ -478,12 +479,13 @@ fn main() -> std::process::ExitCode {
     })
 }
 
-/// Write a fatal error as `Error: ` and its [`error_text`].
+/// Write a fatal error as `Error: ` and its [`error_text`], escaped and
+/// bounded ([`screen_text::printable`]).
 fn report(
     error: &(dyn std::error::Error + 'static),
     out: &mut dyn std::io::Write,
 ) -> std::io::Result<()> {
-    writeln!(out, "Error: {}", error_text(error))
+    writeln!(out, "Error: {}", screen_text::printable(&error_text(error)))
 }
 
 /// A fatal error's text: its Display text, then each source whose text the

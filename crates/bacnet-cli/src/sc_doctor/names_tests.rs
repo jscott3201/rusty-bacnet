@@ -39,7 +39,7 @@ fn a_certificate_without_names_says_so() {
 #[test]
 fn the_names_go_with_the_name_mismatch_alone() {
     let names = CertNames {
-        shown: vec!["\"hub.elsewhere.example\"".into()],
+        names: vec![CertName::dns("hub.elsewhere.example")],
         more: 0,
     };
     let mismatch = failure(
@@ -70,9 +70,13 @@ mod from_a_certificate {
         San::Dns(name.into())
     }
 
+    fn raw(names: &CertNames) -> Vec<String> {
+        names.names.iter().map(CertName::raw).collect()
+    }
+
     /// DNS names and IP addresses, in certificate order; the name check
     /// reads no URI or email name, so those are left out. A DNS name is
-    /// quoted, an address is not.
+    /// quoted, an address is not; the JSON's form is the name alone.
     #[test]
     fn dns_names_and_addresses_show_in_order() {
         let names = CertNames::of(&[
@@ -88,6 +92,15 @@ mod from_a_certificate {
             names.to_string(),
             "\"hub.elsewhere.example\", 10.9.8.7, fd00::7, \"*.elsewhere.example\""
         );
+        assert_eq!(
+            raw(&names),
+            [
+                "hub.elsewhere.example",
+                "10.9.8.7",
+                "fd00::7",
+                "*.elsewhere.example"
+            ]
+        );
         let none = CertNames::of(&[San::Uri("urn:site:hub".into())]);
         assert_eq!(none, CertNames::default());
     }
@@ -102,9 +115,9 @@ mod from_a_certificate {
             sans.push(San::Uri(format!("urn:site:{i}")));
         }
         let names = CertNames::of(&sans);
-        assert_eq!(names.shown.len(), MAX_NAMES);
-        assert_eq!(names.shown[0], "\"n0.elsewhere.example\"");
-        assert_eq!(names.shown[7], "\"n7.elsewhere.example\"");
+        assert_eq!(names.names.len(), MAX_NAMES);
+        assert_eq!(names.names[0].to_string(), "\"n0.elsewhere.example\"");
+        assert_eq!(names.names[7].to_string(), "\"n7.elsewhere.example\"");
         assert_eq!(names.more, 12);
         let text = names.to_string();
         assert!(
@@ -113,23 +126,32 @@ mod from_a_certificate {
         );
         // Exactly eight: nothing more to count.
         let eight = CertNames::of(&sans[..16]);
-        assert_eq!((eight.shown.len(), eight.more), (8, 0));
+        assert_eq!((eight.names.len(), eight.more), (8, 0));
         assert!(!eight.to_string().contains("more"));
     }
 
     /// A name past 64 characters is cut there, with `…` after the closing
-    /// quote; one of 64 is whole. A cut never splits a character.
+    /// quote, and after the name in the JSON's form; one of 64 is whole. A
+    /// cut never splits a character.
     #[test]
     fn a_long_name_is_cut_at_64_characters() {
         let at = "a".repeat(MAX_NAME_CHARS);
-        assert_eq!(super::super::dns(&at), format!("\"{at}\""));
-        let past = format!("{at}b.example");
-        assert_eq!(super::super::dns(&past), format!("\"{at}\"…"));
-        let wide = "é".repeat(100);
-        let cut = super::super::dns(&wide);
-        assert_eq!(cut, format!("\"{}\"…", "é".repeat(MAX_NAME_CHARS)));
+        assert_eq!(CertName::dns(&at).to_string(), format!("\"{at}\""));
+        assert_eq!(CertName::dns(&at).raw(), at);
+        let past = CertName::dns(&format!("{at}b.example"));
+        assert_eq!(past.to_string(), format!("\"{at}\"…"));
+        assert_eq!(past.raw(), format!("{at}…"));
+        let wide = CertName::dns(&"é".repeat(100));
+        assert_eq!(
+            wide.to_string(),
+            format!("\"{}\"…", r"\u{e9}".repeat(MAX_NAME_CHARS))
+        );
+        assert_eq!(wide.raw(), format!("{}…", "é".repeat(MAX_NAME_CHARS)));
         let long = CertNames::of(&[dns(&"x".repeat(100_000))]);
-        assert_eq!(long.shown[0].chars().count(), MAX_NAME_CHARS + 3);
+        assert_eq!(
+            long.names[0].to_string().chars().count(),
+            MAX_NAME_CHARS + 3
+        );
     }
 
     /// Control and invisible characters show as `\u{..}`, so a name can't
@@ -143,24 +165,48 @@ mod from_a_certificate {
             ("a\nb.example", "\"a\\u{a}b.example\""),
             ("a\u{202e}b.example", "\"a\\u{202e}b.example\""),
             ("bell\u{7}.example", "\"bell\\u{7}.example\""),
+            ("del\u{7f}.example", "\"del\\u{7f}.example\""),
             ("x\", \"y", "\"x\\\", \\\"y\""),
+            ("back\\slash", "\"back\\\\slash\""),
         ];
         for (name, shown) in cases {
             let names = CertNames::of(&[dns(name)]);
-            assert_eq!(names.shown, [shown], "{name:?}");
-            let text = names.to_string();
-            assert!(!text.chars().any(char::is_control), "{text:?}");
+            assert_eq!(names.to_string(), shown, "{name:?}");
+            assert_eq!(raw(&names), [name]);
         }
         // The worst case: every character escaped at its longest.
         let hostile = "\u{1b}\u{10ffff}\u{202e}".repeat(10_000);
         let names = CertNames::of(&vec![dns(&hostile); 50]);
-        assert_eq!((names.shown.len(), names.more), (8, 42));
-        for shown in &names.shown {
+        assert_eq!((names.names.len(), names.more), (8, 42));
+        for name in &names.names {
+            let shown = name.to_string();
             assert!(
                 shown.len() <= 2 + MAX_NAME_CHARS * 10 + '…'.len_utf8(),
                 "{shown}"
             );
         }
-        assert!(!names.to_string().chars().any(char::is_control));
+        let text = names.to_string();
+        assert!(text.chars().all(|ch| ch == '…' || matches!(ch, ' '..='~')));
+    }
+
+    /// A name in look-alike letters from another script shows each of them
+    /// as its code point, so it can't pass for the ASCII name it imitates:
+    /// a certificate's DNS names are ASCII, and the name check matches no
+    /// other. The JSON keeps the letters, for its writer to escape.
+    #[test]
+    fn a_look_alike_name_shows_its_code_points() {
+        // A Cyrillic "а" (U+0430) and "е" (U+0435) in a Latin name.
+        let imitation = "hub.sit\u{435}.\u{430}xample";
+        let names = CertNames::of(&[dns(imitation), dns("hub.site.example")]);
+        assert_eq!(
+            names.to_string(),
+            "\"hub.sit\\u{435}.\\u{430}xample\", \"hub.site.example\""
+        );
+        assert_eq!(raw(&names), [imitation, "hub.site.example"]);
+        // Accented Latin letters are outside ASCII too.
+        assert_eq!(
+            CertName::dns("caf\u{e9}.example").to_string(),
+            "\"caf\\u{e9}.example\""
+        );
     }
 }

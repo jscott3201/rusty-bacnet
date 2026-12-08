@@ -248,7 +248,7 @@ fn a_name_or_pin_miss_points_at_the_hubs_certificate_file() {
     assert_eq!(name.summary, "hub certificate is for another host");
     for part in [
         "passed every other check",
-        "names it carries are listed below",
+        "Dial a name it carries",
         "--sc-hub-name-check off",
         "hub_name_check = \"off\"",
         "bacnet sc-check --sc-cert FILE (spki_sha256)",
@@ -256,6 +256,8 @@ fn a_name_or_pin_miss_points_at_the_hubs_certificate_file() {
     ] {
         assert!(name.hint.contains(part), "{part}: {}", name.hint);
     }
+    // The JSON carries the hint too, and has no Names line under it.
+    assert!(!name.hint.contains("below"), "{}", name.hint);
 
     let presented = bacnet_transport::sc::ScKeyPin::from_sha256([0x5a; 32]);
     let pin = diagnose(&tls_fault(ScCertificateRejection::KeyNotPinned {

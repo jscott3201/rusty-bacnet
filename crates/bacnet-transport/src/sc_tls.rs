@@ -22,6 +22,7 @@ pub use subject_alt_name::ScSubjectAltName;
 mod attempt_capture;
 pub(crate) mod authentication;
 pub(crate) mod chain_limit;
+mod failure_text;
 pub(crate) mod hub_identity;
 pub(crate) mod tls_failure;
 mod untrusted_peer;

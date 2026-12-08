@@ -8,6 +8,7 @@ use std::time::Duration;
 use bacnet_types::error::Error;
 use rustls::{AlertDescription, CertificateError};
 
+use super::failure_text::bounded;
 use super::session::Local;
 use crate::sc::{
     ScAuthenticationFailure, ScAuthenticationPolicy, ScCertificateRejection, ScConnectError,
@@ -76,33 +77,57 @@ pub(crate) fn classify_dial(
 /// [`classify_dial`] sorted as `tls`: a refusal that one of this end's own
 /// settings made is told in this stack's words. `hub_name_check` is the
 /// setting a hub dial ran under, `None` for a direct dial.
+///
+/// The library's own text can hold what the peer sent, so it is kept
+/// bounded and escaped (#2909), and a refused name leaves out the names
+/// the peer's certificate carries: the refused chain
+/// ([`ScConnectError::untrusted_peer_info`]) has them.
 pub(crate) fn dial_detail(
     tls: Option<ScTlsFailure>,
     error: &io::Error,
     hub_name_check: Option<ScHubNameCheck>,
 ) -> String {
     use ScCertificateRejection as R;
+    let library = || bounded(&error.to_string());
     match tls {
-        Some(ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({error})"),
-        Some(ScTlsFailure::Authentication(failure)) => format!("{failure} ({error})"),
+        Some(ScTlsFailure::KeyExchange(failure)) => format!("{failure} ({})", library()),
+        Some(ScTlsFailure::Authentication(failure)) => format!("{failure} ({})", library()),
         // The library prints these errors' inner values raw; the sentence
         // says all they hold.
         Some(ScTlsFailure::PeerCertificate(R::TooManyCertificates { .. })) => {
-            super::chain_limit::refusal(error)
-                .map_or_else(|| error.to_string(), |refused| refused.to_string())
+            super::chain_limit::refusal(error).map_or_else(library, |refused| refused.to_string())
         }
         Some(ScTlsFailure::PeerCertificate(R::KeyNotPinned { .. })) => {
-            super::hub_identity::refusal(error)
-                .map_or_else(|| error.to_string(), |refused| refused.to_string())
+            super::hub_identity::refusal(error).map_or_else(library, |refused| refused.to_string())
         }
-        // The setting that made it (#2855): only a hub dial has one.
-        Some(ScTlsFailure::PeerCertificate(R::NameMismatch))
-            if hub_name_check == Some(ScHubNameCheck::Required) =>
-        {
-            format!("{error} (this node's hub name check is required)")
+        Some(ScTlsFailure::PeerCertificate(R::NameMismatch)) => {
+            let refused = not_named(error, hub_name_check.is_some());
+            // The setting that made it (#2855): only a hub dial has one.
+            if hub_name_check == Some(ScHubNameCheck::Required) {
+                format!("{refused} (this node's hub name check is required)")
+            } else {
+                refused
+            }
         }
-        _ => error.to_string(),
+        _ => library(),
     }
+}
+
+/// A refused name, told without the library's list of the names the
+/// peer's certificate carries: it gives every one as the peer wrote it.
+/// The name dialled, which this end chose, stays.
+fn not_named(error: &io::Error, hub: bool) -> String {
+    let dialled = match certificate_error(error) {
+        Some(CertificateError::NotValidForNameContext { expected, .. }) => {
+            format!(" {}", bounded(&format!("{:?}", expected.to_str())))
+        }
+        _ => String::new(),
+    };
+    let whose = if hub { "the hub's" } else { "the peer's" };
+    format!(
+        "invalid peer certificate: certificate not valid for name{dialled}; {whose} certificate \
+         does not name the host dialled"
+    )
 }
 
 /// The certificate error inside a failed handshake's I/O error, when it
