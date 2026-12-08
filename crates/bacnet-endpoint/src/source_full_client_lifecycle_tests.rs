@@ -476,7 +476,8 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
 /// A client dropped with an audited request in flight, then a new client
 /// on the same session: the first request, which went out, is recorded
 /// with its outcome unknown (#1833), the new client's with its success,
-/// each once, and every invoke ID comes back.
+/// each once, and every invoke ID comes back, the dropped client's once
+/// its hold has passed.
 #[tokio::test(start_paused = true)]
 async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
     let (peer, mut requests) = network().await;
@@ -528,6 +529,13 @@ async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
             .await
             .is_err()
     );
+    // The dropped client's request keeps its invoke ID for one APDU
+    // timeout from the drop (#3024): the node still runs, so a frame of
+    // that request could yet leave through its link, and the new client
+    // and the server lease from the same pool.
+    assert_eq!(session.coordinator.active_count().unwrap(), 1);
+    assert_eq!(session.coordinator.held_count(), 1);
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     eventually(WAIT, "invoke IDs are free", async || {
         session.coordinator.active_count().unwrap() == 0
     })

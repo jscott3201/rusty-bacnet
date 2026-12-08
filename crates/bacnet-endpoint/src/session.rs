@@ -906,11 +906,21 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             }
         }
         if !self.ingress_stopped {
-            if let Some(ingress) = self.ingress.as_mut()
-                && let Err(error) = ingress.stop().await
-                && self.stop_exit.as_ref().is_some_and(Result::is_ok)
-            {
-                self.stop_exit = Some(Err(error));
+            let stopped = match self.ingress.as_mut() {
+                Some(ingress) => ingress.stop().await.map(drop),
+                None => Ok(()),
+            };
+            match stopped {
+                // The seats have closed and the link takes no more frames,
+                // so the invoke IDs a seated client's ended requests still
+                // held go back now (#3024), not at their timers. A link
+                // whose stop failed may still send: there the timers stand.
+                Ok(()) => self.coordinator.link_stopped(),
+                Err(error) => {
+                    if self.stop_exit.as_ref().is_some_and(Result::is_ok) {
+                        self.stop_exit = Some(Err(error));
+                    }
+                }
             }
             self.ingress_stopped = true;
         }
@@ -965,7 +975,10 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         }
     }
 
-    /// Samples the shared outbound lease count.
+    /// Samples the shared outbound lease count. It includes the invoke IDs
+    /// of the requests a seated client's stop or drop ended, for one APDU
+    /// timeout after each request's end or until this session stops,
+    /// whichever comes first (#3024).
     ///
     /// Returns `usize::MAX` only when the coordinator lock is poisoned
     /// (internal invariant violation surfaced honestly, never hidden).
@@ -1249,6 +1262,11 @@ impl<T: TransportPort + 'static> Drop for Node<T> {
         // The server's own drop aborts its work and lets go of the node's
         // DeviceCommunicationControl hold.
         drop(self.server.take());
+        // Aborts the link, here and not with the fields, so that what a
+        // seated client's ended requests held can go back (#3024): an
+        // aborted link sends nothing more.
+        drop(self.ingress.take());
+        self.coordinator.link_stopped();
         // The session's own handle, kept through stop(), goes off the
         // runtime if it is the last (#1561). Every other endpoint holder
         // (the server, source Audit, the aborted tasks' handles) lets go the
