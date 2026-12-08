@@ -35,6 +35,9 @@ serde_json.workspace = true
 bacnet-bip-codec = { workspace = true, features = ["bytes"] }
 # The text-form round trips of the parsers (`parse::rdf_tests`).
 proptest.workspace = true
+# `RawValue`, so the JSON writer's raw fragments are tested
+# (`format::json`): another crate in a build may turn the feature on.
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [features]
 # Decode frame builders for front-end tests (`decode::testing`). Not a
