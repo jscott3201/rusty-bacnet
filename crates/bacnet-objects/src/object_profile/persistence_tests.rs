@@ -247,10 +247,18 @@ fn exact_persisted_size_cap_succeeds_and_over_cap_never_replaces_old_file() {
 fn refused_file_save_leaves_previous_snapshot_and_memory_only_has_no_byte_cap() {
     let case = FileCase::new();
     case.store.save(oid(), &snapshot("old")).unwrap();
-    // A directory at the backend's temporary path makes file creation fail.
-    let temporary = case.store.path().with_file_name("tags.bin.tmp");
-    std::fs::create_dir(&temporary).unwrap();
+    // A directory with something in it where the file was, the file moved
+    // aside, makes the save's rename fail once its temporary file is
+    // written; that file goes, and the saved file comes back after.
+    let path = case.store.path().to_path_buf();
+    let aside = case.directory.with_extension("aside");
+    std::fs::rename(&path, &aside).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("inside"), b"kept").unwrap();
     assert!(case.store.save(oid(), &snapshot("new")).is_err());
+    assert_eq!(std::fs::read_dir(&case.directory).unwrap().count(), 1);
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
     assert_eq!(case.store.load(oid()).unwrap(), Some(snapshot("old")));
     let mut memory = ProfileState::default();
     memory.provision(profile("configured")).unwrap();

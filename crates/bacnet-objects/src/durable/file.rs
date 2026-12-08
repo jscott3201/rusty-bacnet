@@ -4,13 +4,14 @@
 //! save. The octets are the format's, from its codec in [`crate::snapshot`].
 
 use crate::prelude::*;
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+use bacnet_types::durable;
 use bacnet_types::error::{Error, Refusal};
 
-use super::sync_parent_dir;
+use super::log_directory_sync;
 
 /// Test support, not a stable API: the octets a file backend keeps in
 /// memory instead of on disk, so a fuzz target restores without the file
@@ -118,13 +119,15 @@ impl ObjectFile {
         Ok(Some(bytes))
     }
 
-    /// Durably replace the file with `bytes`, header and all.
+    /// Durably replace the file with `bytes`, header and all, creating its
+    /// directory if need be.
     ///
-    /// A sibling `.tmp` file is written and synchronized, renamed over the
-    /// old one, and then the directory is synchronized, so a failed save
-    /// leaves the previous file in place and a completed one survives a power
-    /// loss. Once the rename succeeds the save has landed: a directory sync
-    /// that fails is logged, not returned (see [`sync_parent_dir`]).
+    /// The file is published through a synchronized temporary file beside
+    /// it and a rename, and then the directory is synchronized
+    /// ([`durable::publish`]), so a failed save leaves the previous file in
+    /// place and a completed one survives a power loss. Once the rename
+    /// succeeds the save has landed: a directory sync that fails is logged,
+    /// not returned (see [`log_directory_sync`]).
     pub(crate) fn save_octets(&self, bytes: Vec<u8>) -> Result<(), Error> {
         #[cfg(feature = "test-support")]
         if let Some(memory) = &self.memory {
@@ -138,29 +141,14 @@ impl ObjectFile {
         {
             fs::create_dir_all(parent)?;
         }
-        let temporary = self.temporary_path();
-        // The file closes at the end of this block, before the rename. A
-        // block rather than drop(): on wasm32-unknown-unknown `File` has no
-        // Drop, and clippy refuses a drop() of it there.
-        {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-        }
-        fs::rename(&temporary, &self.path)?;
-        // The new state is in place, so the save has landed whatever the
-        // directory sync finds.
-        sync_parent_dir(&self.path);
+        let synced = match durable::publish(&self.path, &bytes, durable::Options::replace()) {
+            Ok(synced) => Ok(synced),
+            // The new state is in place, so the save has landed whatever
+            // the directory sync found.
+            Err(error) if error.in_place() => Err(error.into_io_error()),
+            Err(error) => return Err(error.into_io_error().into()),
+        };
+        log_directory_sync(&self.path, synced);
         Ok(())
-    }
-
-    fn temporary_path(&self) -> PathBuf {
-        let mut temporary = self.path.as_os_str().to_os_string();
-        temporary.push(".tmp");
-        PathBuf::from(temporary)
     }
 }

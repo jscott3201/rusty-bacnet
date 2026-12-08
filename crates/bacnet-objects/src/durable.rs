@@ -126,7 +126,8 @@
 //!    listed there; any other write saves in place.
 //! 4. Give a file backend a `file::ObjectFile`, which tags the file with
 //!    the format and the object identifier, caps its size, and replaces it
-//!    through a synchronized temporary file, a rename and `sync_parent_dir`.
+//!    through a synchronized temporary file, a rename and a directory sync
+//!    (`bacnet_types::durable::publish`).
 //!
 //! The Notification Forwarder's `saving` module is the full example: a list
 //! write stages, and the operation task's saves coalesce. The Notification
@@ -451,44 +452,53 @@ impl SaveTicket {
     }
 }
 
-/// Make a rename or a newly created file in `path`'s directory durable by
-/// synchronizing the directory.
+/// Make a newly created file in `path`'s directory durable by synchronizing
+/// the directory ([`bacnet_types::durable::sync_parent`]), and log what came
+/// of it as [`log_directory_sync`] does.
 ///
 /// Call it once the file is in place. By then the save has landed: memory
 /// takes the saved state, so storage and memory agree, and this never fails
-/// the save. A filesystem that cannot synchronize a directory (`EINVAL`,
-/// `ENOTSUP`, `EOPNOTSUPP` or `EBADF`, as some network and FUSE filesystems
-/// answer) is passed over quietly, as PostgreSQL does. Any other error is
-/// logged as a warning: the save stands, but a power loss right after it
-/// may bring back the previous file.
-///
-/// On Unix this opens the directory and calls `fsync` on it. Windows cannot
-/// open a directory through `std::fs`, so there the call does nothing: NTFS
-/// journals the rename, but a power loss right after it may still bring back
-/// the previous file.
+/// the save.
 #[cfg(feature = "std")]
 pub(crate) fn sync_parent_dir(path: &Path) {
-    #[cfg(unix)]
-    {
-        let parent = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        let result = std::fs::File::open(parent).and_then(|directory| directory.sync_all());
-        if let Err(error) = result {
-            if directory_sync_unsupported(&error) {
-                log_debug!(directory = %parent.display(), %error, "Directory sync not supported here");
-            } else {
-                log_warn!(
-                    directory = %parent.display(),
-                    %error,
-                    "Could not synchronize the directory after a save; the save stands"
-                );
-            }
+    log_directory_sync(path, bacnet_types::durable::sync_parent(path));
+}
+
+/// Log what the directory sync after a save in `path`'s directory came to;
+/// it never fails the save, which has landed.
+///
+/// A filesystem that cannot synchronize a directory (see
+/// [`bacnet_types::durable`]) is passed over quietly, as PostgreSQL does,
+/// with a debug line. Any other error is logged as a warning: the save
+/// stands, but a power loss right after it may bring back the previous
+/// file. Windows has no directory sync through `std::fs`, so there nothing
+/// is synchronized or logged: NTFS journals the rename, but a power loss
+/// right after it may still bring back the previous file.
+#[cfg(feature = "std")]
+pub(crate) fn log_directory_sync(
+    path: &Path,
+    synced: std::io::Result<bacnet_types::durable::DirectorySync>,
+) {
+    use bacnet_types::durable::DirectorySync;
+    let directory = || {
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .display()
+    };
+    match synced {
+        Ok(DirectorySync::Synced | DirectorySync::NotOnThisPlatform) => {}
+        Ok(DirectorySync::Unsupported(error)) => {
+            log_debug!(directory = %directory(), %error, "Directory sync not supported here");
+        }
+        Err(error) => {
+            log_warn!(
+                directory = %directory(),
+                %error,
+                "Could not synchronize the directory after a save; the save stands"
+            );
         }
     }
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 /// The CRC-32 (IEEE 802.3, reflected) of `data`, which the two-slot
@@ -517,16 +527,6 @@ static CRC32_TABLE: [u32; 256] = {
     }
     table
 };
-
-/// Whether a directory sync failed only because the filesystem cannot
-/// synchronize a directory.
-#[cfg(all(feature = "std", unix))]
-fn directory_sync_unsupported(error: &std::io::Error) -> bool {
-    // ENOTSUP and EOPNOTSUPP are one value on Linux, two on macOS.
-    error.raw_os_error().is_some_and(|code| {
-        [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EBADF].contains(&code)
-    })
-}
 
 /// What [`DurableWrites::stage_write`] gave its caller.
 #[doc(hidden)]
