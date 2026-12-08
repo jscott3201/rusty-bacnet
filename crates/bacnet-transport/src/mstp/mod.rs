@@ -30,7 +30,6 @@ use bacnet_types::error::{Error, Refusal};
 pub use bacnet_mstp_codec as codec;
 mod adapter;
 mod diagnostics;
-mod echo;
 mod execution;
 pub mod monitor;
 mod queues;

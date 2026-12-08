@@ -252,7 +252,8 @@ fn a_complete_filter_match_is_an_explicit_disposition_not_a_missing_receipt() {
         .as_mut()
         .unwrap()
         .filter
-        .start(&first.octets, Instant::ZERO, Duration::from_millis(50));
+        .start(&first.octets, Instant::ZERO, Duration::from_millis(50))
+        .unwrap();
     send(&mut sim, 1, Instant::ZERO, first);
     send(&mut sim, 2, Instant::ZERO, frame(2, false, &[1, 0, 0xB2]));
     sim.run_until(us(20_000));

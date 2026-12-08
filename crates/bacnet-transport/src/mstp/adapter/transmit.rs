@@ -25,13 +25,14 @@
 //!    for the time its first octet took to leave. A write or drain error
 //!    aborts the frame.
 //! 4. [`MasterCore::on_transmit_complete`](bacnet_mstp_core::MasterCore::on_transmit_complete), stamped with the frame's end.
-//!    On a port with [`Echo::Full`] the echo filter (the `echo` module)
+//!    On a port with [`Echo::Full`] the core's echo filter
+//!    ([`EchoFilter`](bacnet_mstp_core::EchoFilter), on the task's clock)
 //!    hunts for the echo in what is read. Completion comes when the echo
 //!    has matched, at the first octet the filter passes on, or when the
 //!    grace runs out, whichever is first, and always before the core is fed
 //!    anything read after the frame: until completion the core takes every
 //!    octet for echo. The hunt goes on in the main loop after completion
-//!    (see the `echo` module), so the task is back to servicing deadlines
+//!    (see the filter's phases), so the task is back to servicing deadlines
 //!    as soon as the frame is complete.
 //!
 //! Per port kind: `TokioSerialPort` writes to the driver and drains with
@@ -64,8 +65,8 @@ impl<S: SerialPort> Mac<'_, S> {
         // Octets held in probe mode may be a peer's: line activity, before
         // the start. What the other phases hold waits for a confirmed start,
         // since the core may still take the frame back or refuse it.
-        let ended = self.filter.before_start(Instant::now());
         let now = self.clock.now();
+        let ended = self.filter.before_start(now);
         self.hunt_ended(core, ended, now);
         let Some(outgoing) = self.outgoing.take() else {
             return Ok(());
@@ -139,8 +140,16 @@ impl<S: SerialPort> Mac<'_, S> {
             Echo::None => self.complete(core, &outgoing, ended),
             Echo::Full { grace } => {
                 // The filter keeps its own copy of the octets to match the
-                // echo against, so the core is free again.
-                self.filter.start(frame, ended, grace);
+                // echo against, so the core is free again. It holds any frame
+                // the core sends: both are sized by the adapter's `FRAME`.
+                let hunt = self.filter.start(
+                    frame,
+                    self.clock.instant(ended.into_std()),
+                    bacnet_mstp_core::Duration::saturating_from_core(grace),
+                );
+                if let Err(error) = hunt {
+                    warn!("MS/TP echo not filtered: {error}");
+                }
                 self.strip_echo(core, &outgoing, ended, grace).await?;
             }
         }
@@ -184,11 +193,10 @@ impl<S: SerialPort> Mac<'_, S> {
                 // abort included, run.
                 Some(0) => tokio::task::yield_now().await,
                 Some(count) => {
-                    let read_at = Instant::now();
                     let now = self.clock.now();
                     for index in 0..count {
                         let octet = self.read_buf[index];
-                        let pushed = self.filter.push(octet, read_at);
+                        let pushed = self.filter.push(octet, now);
                         if pushed.echo || pushed.passes() {
                             self.complete(core, outgoing, ended);
                             self.pass_on(core, pushed, octet, now);
@@ -207,7 +215,7 @@ impl<S: SerialPort> Mac<'_, S> {
             // unreachable for them; a read of held echo octets that lands
             // after the grace still needs it.
             if Instant::now() >= grace_end {
-                let timed_out = self.filter.timer(Instant::now());
+                let timed_out = self.filter.timer(self.clock.now());
                 self.complete(core, outgoing, ended);
                 let now = self.clock.now();
                 self.hunt_ended(core, timed_out, now);

@@ -3748,6 +3748,17 @@ from the core's frame buffer copies nothing. The `inspect` feature adds a
 hidden view of the frame before its start, a test and fuzz hook outside
 the crate's semver.
 
+`EchoFilter<FRAME>` (#2933) strips the station's own echo for an adapter
+that can't tell when it has all come back, such as a host serial port read
+in chunks: after a frame, `start(frame, ended, grace)` hunts for its copy,
+`push(octet, now)` says what to pass on to the core, and `timer`,
+`before_start` and `confirmed_start` move the hunt along. It keeps the
+frame in an array of `FRAME` octets, sized as the core's frame buffer
+(a standard frame's by default, which applies where the type is written:
+`let filter: EchoFilter = EchoFilter::new(..)`), and `start` refuses a
+longer one with `EchoFrameTooLong`; `new` is a `const fn`. The Tokio
+transport above and `bacnet-mstp-sim` run it.
+
 The types that may grow are `#[non_exhaustive]` (#1684), so code outside the
 crate builds them like this:
 
@@ -3762,8 +3773,9 @@ crate builds them like this:
 
 `QueueStorage` is an extension point, and its methods are part of the
 crate's semver. The core builds the rest, which a caller reads but can't
-build, or match without `..`: `MstpCounters`, `QueueCounters` and
-`MasterSnapshot`. A `match` on these enums needs a wildcard arm:
+build, or match without `..`: `MstpCounters`, `QueueCounters`,
+`MasterSnapshot`, and the echo filter's `EchoPushed`, `EchoEnded` and
+`EchoFrameTooLong`. A `match` on these enums needs a wildcard arm:
 `ConfigError`, `TransmitError`, `RequestError`, `QueueRefusal`, `CoreBuffer`,
 `LocalDurationField`, `LocalLimitField`, `TransmitFailure` and
 `ReceiveError`. The enums an adapter acts on case by case, and the closed
