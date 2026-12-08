@@ -16,9 +16,11 @@ categories = ["network-programming", "no-std"]
 # error variants holding a String or a Box need `alloc`.
 [features]
 default = ["std"]
-# Hosted builds: adds what needs std, the transport I/O error. thiserror
-# needs no std for it: its derive implements core::error::Error.
-std = ["alloc"]
+# Hosted builds: adds what needs std, the transport I/O error, the lock
+# helpers (`sync`) and the durable file publish (`durable`, which reads
+# libc's errno values on Unix). thiserror needs no std for the error: its
+# derive implements core::error::Error.
+std = ["alloc", "dep:libc"]
 # no_std with a global allocator: the owned types, smallvec for MacAddr, and,
 # on targets with atomic compare-and-swap, the B/IP port contract (`bip_port`).
 alloc = ["dep:smallvec"]
@@ -33,6 +35,9 @@ bitflags = { workspace = true }
 smallvec = { workspace = true, optional = true }
 thiserror = { workspace = true }
 serde = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

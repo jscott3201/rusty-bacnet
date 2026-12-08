@@ -226,22 +226,6 @@ fn a_directory_sync_follows_a_rename() {
     sync_parent_dir(&path);
 }
 
-#[cfg(unix)]
-#[test]
-fn a_filesystem_that_cannot_sync_a_directory_is_passed_over() {
-    let error = std::io::Error::from_raw_os_error;
-    for code in [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EBADF] {
-        assert!(directory_sync_unsupported(&error(code)), "errno {code}");
-    }
-    // Other failures are real, and are logged as such.
-    for code in [libc::EIO, libc::ENOSPC, libc::EACCES] {
-        assert!(!directory_sync_unsupported(&error(code)), "errno {code}");
-    }
-    assert!(!directory_sync_unsupported(&std::io::Error::other(
-        "no errno"
-    )));
-}
-
 #[test]
 fn a_staged_lifetime_counts_from_the_end_of_the_save() {
     let (gate, handle) = gate();
