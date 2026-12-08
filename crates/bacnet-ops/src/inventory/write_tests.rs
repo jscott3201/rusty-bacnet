@@ -204,6 +204,33 @@ fn golden_files_match() {
     }
 }
 
+/// The JSON is safe to print (#3003): device text a terminal would act on
+/// or hide (a right-to-left override, the C1 control CSI, DEL) is a
+/// `\uXXXX` escape, and a JSON reader still gets the device's exact text.
+#[test]
+fn the_json_escapes_what_a_terminal_would_act_on() {
+    let name = "Zone\u{202e}A\u{9b}2J\u{7f}B \u{1F525}";
+    let mut inventory = sample();
+    inventory.points = vec![point(
+        ObjectType::ANALOG_INPUT,
+        7,
+        vec![row(P::OBJECT_NAME, text(name))],
+    )];
+    let json = inventory.to_json();
+    for raw in ['\u{202e}', '\u{9b}', '\u{7f}'] {
+        assert!(!json.contains(raw), "{raw:?} in {json}");
+    }
+    for code in ["202e", "009b", "007f"] {
+        assert!(json.contains(&format!(r"\u{code}")), "{code}: {json}");
+    }
+    assert!(
+        json.contains('\u{1F525}'),
+        "an emoji stays as it is: {json}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["points"][0]["name"], name);
+}
+
 /// What the JSON is for, pinned beside the golden text so a bless can't
 /// quietly lose it: the field names, a value's two forms, the object and
 /// units shapes, a problem as data, and device text exactly.

@@ -4,7 +4,8 @@
 //! family. A value prints escaped, in table output and JSON's `value`
 //! alike (#2993), and a name or state label cleaned, as the terminal UI
 //! shows it; both keep the joiner. JSON's `decoded` keeps the device's
-//! exact text.
+//! exact text, and the JSON writer puts DEL, the C1 controls and the
+//! invisible format characters on stdout as `\uXXXX` escapes (#3003).
 #[allow(dead_code)]
 mod support;
 
@@ -43,6 +44,13 @@ fn shown(word: &str) -> String {
     format!(r#""{word}\u{{202e}}A\u{{1b}}[2JB\u{{7}}C\u{{a}}D\u{{2028}}E {FAMILY}""#)
 }
 
+/// A name holding a right-to-left override, the C1 control CSI (U+009B,
+/// which opens an escape sequence on some terminals) and DEL, none of
+/// which serde_json escapes by itself, and the family.
+fn raw_to_serde() -> String {
+    format!("Zone\u{202E}A\u{9B}2JB\u{7F}C {FAMILY}")
+}
+
 /// Output with none of the hostile characters left, `words` in it as
 /// `form` prints them, and the joiner kept.
 fn assert_clean(table: &str, words: &[&str], form: fn(&str) -> String) {
@@ -59,7 +67,8 @@ fn assert_clean(table: &str, words: &[&str], form: fn(&str) -> String) {
 /// foreign device), with Multi-State Value 9 named `hostile("Name")`,
 /// described `hostile("Desc")`, at state 2 of State_Text `Off`,
 /// `hostile("State")`, `High`; and CharacterString Value 1 holding
-/// `hostile("Value")`.
+/// `hostile("Value")`; and CharacterString Value 2 named
+/// [`raw_to_serde`].
 async fn server() -> (BACnetServer<BipTransport>, SocketAddr) {
     let text = |text: String| PropertyValue::CharacterString(text);
     let mut msv = MultiStateValueObject::new(9, hostile("Name"), 3).unwrap();
@@ -93,6 +102,10 @@ async fn server() -> (BACnetServer<BipTransport>, SocketAddr) {
     let mut db = lab_database(INSTANCE);
     db.add(Box::new(msv)).unwrap();
     db.add(Box::new(csv)).unwrap();
+    db.add(Box::new(
+        CharacterStringValueObject::new(2, raw_to_serde()).unwrap(),
+    ))
+    .unwrap();
     let server = BACnetServer::bip_builder()
         .device(lab_identity(INSTANCE))
         .interface(Ipv4Addr::LOCALHOST)
@@ -215,6 +228,48 @@ async fn find_prints_the_object_name_cleaned_in_a_table() {
     let table = find("table").await;
     assert_clean(&table, &["Name"], cleaned);
     let json: Value = serde_json::from_str(&find("json").await).unwrap();
+    assert_eq!(json[0]["name"], name, "{json}");
+    server.stop().await.unwrap();
+}
+
+/// JSON output writes DEL, the C1 controls and the bidirectional controls
+/// as escapes in every string it prints (#3003), not only in a value's
+/// text: `read`'s `decoded` and `find`'s `name` reach stdout with none of
+/// them raw, the emoji family kept as it is, and a JSON reader gets the
+/// device's exact name back.
+#[tokio::test]
+async fn json_escapes_del_c1_and_bidi_controls_and_reads_back_exactly() {
+    let (mut server, device) = server().await;
+    let name = raw_to_serde();
+    let escapes = ["202e", "009b", "007f"].map(|hex| format!("\\u{hex}"));
+    let assert_escaped = |stdout: &str| {
+        for raw in ['\u{202E}', '\u{9B}', '\u{7F}'] {
+            assert!(!stdout.contains(raw), "{raw:?} in {stdout:?}");
+        }
+        for escape in &escapes {
+            assert!(stdout.contains(escape.as_str()), "{escape} in {stdout:?}");
+        }
+        assert!(stdout.contains(FAMILY), "{stdout:?}");
+    };
+
+    let target = device.to_string();
+    let read = cli(
+        "json",
+        &["read", &target, "characterstring-value:2", "object-name"],
+    )
+    .await;
+    assert_escaped(&read);
+    let json: Value = serde_json::from_str(&read).unwrap();
+    assert_eq!(json["decoded"], name, "{json}");
+
+    let bbmd = device.to_string();
+    let find = cli(
+        "json",
+        &["--foreign-bbmd", &bbmd, "find", &name, "--wait", "2"],
+    )
+    .await;
+    assert_escaped(&find);
+    let json: Value = serde_json::from_str(&find).unwrap();
     assert_eq!(json[0]["name"], name, "{json}");
     server.stop().await.unwrap();
 }
