@@ -72,7 +72,7 @@ pub async fn whois_router_cmd<T: TransportPort + 'static>(
         }
         OutputFormat::Json => println!(
             "{}",
-            serde_json::to_string_pretty(&routers).expect("serialize routers")
+            bacnet_ops::format::json::pretty(&routers).expect("serialize routers")
         ),
     }
     Ok(())
@@ -167,7 +167,7 @@ pub async fn routing_table_cmd<T: TransportPort + 'static>(
         }
         OutputFormat::Json => println!(
             "{}",
-            serde_json::to_string_pretty(&info).expect("serialize routing table")
+            bacnet_ops::format::json::pretty(&info).expect("serialize routing table")
         ),
     }
     Ok(())
@@ -210,7 +210,7 @@ pub async fn bdt_cmd(
                 .collect();
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json_entries).unwrap_or_default()
+                bacnet_ops::format::json::pretty(&json_entries).unwrap_or_default()
             );
         }
     }
@@ -256,7 +256,7 @@ pub async fn fdt_cmd(
                 .collect();
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json_entries).unwrap_or_default()
+                bacnet_ops::format::json::pretty(&json_entries).unwrap_or_default()
             );
         }
     }

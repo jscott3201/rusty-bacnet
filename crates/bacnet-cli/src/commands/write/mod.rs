@@ -207,7 +207,7 @@ fn print(done: &desk::Done, format: OutputFormat) -> Result<(), Box<dyn std::err
                 "tier": format!("{:?}", done.tier),
                 "results": results,
             });
-            println!("{}", serde_json::to_string_pretty(&body)?);
+            println!("{}", bacnet_ops::format::json::pretty(&body)?);
         }
     }
     Ok(())

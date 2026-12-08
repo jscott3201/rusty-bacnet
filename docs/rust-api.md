@@ -13735,8 +13735,10 @@ The file is a `FileTagsPersistence` (`RBNTAG01` to `RBNTAG03`; see
 
 - A missing file, or missing directories, starts the Device with nothing
   kept; the first save creates them.
-- Each save writes `<path>.tmp`, synchronizes it and renames it over the
-  file, so a failed save leaves the previous file whole.
+- Each save writes a hidden temporary file beside it (`.<name>.<pid>.<n>.tmp`,
+  created new, never through a link), synchronizes it and renames it over the
+  file (`bacnet_types::durable::publish`), so a failed save leaves the
+  previous file whole and no temporary file.
 - A file that can't be read, is damaged, was saved for another Device or by
   a newer release fails the build (in Python, `start()` raises
   `BacnetError` before it takes the registrations), with an error that
@@ -14139,6 +14141,10 @@ return; `OpsError` takes one with `?` as its `Parse`) and
 `error::PagingFault`. `format::is_binary`, `format::is_multistate` and
 `format::unit_symbol` say which object types have named states and how a
 unit is abbreviated, for a front end that lays out its own columns.
+`format::json` writes JSON that is safe to print to a terminal:
+serde_json's layout, with DEL, the C1 controls and the invisible format
+characters written as `\uXXXX` (`json::pretty`, `json::compact`, or
+`json::write` to a writer); the CLI and `Inventory::to_json` use it.
 
 The modules of `bacnet-ops`, its own and the re-exported ones, cover the
 target grammar

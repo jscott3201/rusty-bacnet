@@ -278,7 +278,7 @@ pub async fn create_object_cmd<T: TransportPort + 'static>(
         OutputFormat::Table => output::print_success(&message, format),
         OutputFormat::Json => println!(
             "{}",
-            serde_json::to_string_pretty(&json).expect("serialize create-object result")
+            bacnet_ops::format::json::pretty(&json).expect("serialize create-object result")
         ),
     }
     Ok(())

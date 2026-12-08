@@ -25,7 +25,6 @@ std = [
     "bacnet-encoding/std",
     "bytes/std",
     "dep:tracing",
-    "dep:libc",
     "event-reporting",
     "durable-writes",
     "zone-writes",
@@ -106,9 +105,6 @@ hashbrown = { workspace = true, optional = true }
 libm = { workspace = true, optional = true }
 spinning_top = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
-
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

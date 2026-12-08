@@ -10,6 +10,7 @@ use bacnet_ops::format::alarms::{
     AlarmSummaryData, EnrollmentSummaryData, EventInformationData, EventSummaryData,
     read_event_information,
 };
+use bacnet_ops::format::json;
 use bacnet_services::enrollment_summary::{GetEnrollmentSummaryRequest, PriorityFilter};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{AcknowledgmentFilter, EnrollmentSummaryEventStateFilter, EventType};
@@ -130,10 +131,7 @@ fn table<const N: usize>(headers: [&str; N], rows: impl Iterator<Item = Vec<Stri
 }
 
 fn print_json(value: &impl Serialize) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).expect("serialize alarm output")
-    );
+    println!("{}", json::pretty(value).expect("serialize alarm output"));
 }
 
 /// The `alarms` text: a table and a count, or a line saying there is
