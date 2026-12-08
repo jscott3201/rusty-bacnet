@@ -555,7 +555,6 @@ dependencies = [
  "bacnet-types",
  "bytes",
  "hashbrown",
- "libc",
  "libm",
  "proptest",
  "spinning_top",
@@ -738,6 +737,7 @@ version = "0.16.0"
 dependencies = [
  "bacnet-npdu",
  "bitflags 2.13.2",
+ "libc",
  "serde",
  "serde_json",
  "smallvec",

@@ -18,9 +18,10 @@
 //! its tests, with a 0600 mode standing in for the owner-only descriptor.
 
 use std::fmt;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
+use bacnet_types::durable::{self, Options};
 use sha2::{Digest as _, Sha256};
 
 use super::AttachError;
@@ -128,28 +129,21 @@ pub(crate) fn read_private<const N: usize>(path: &Path) -> Result<[u8; N], SaltE
     })
 }
 
-/// Write `bytes` whole and synced to a new private file of `dir` under a
-/// random temporary name beside `file`, and give that name: the salt is
-/// linked into place from it, the nonce renamed.
-pub(crate) fn write_temporary(dir: &Path, file: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let mut tag = [0u8; 8];
-    getrandom::fill(&mut tag).map_err(io::Error::other)?;
-    let tag = bacnet_ops::octets::hex(&tag);
-    let temporary = dir.join(format!("{file}.{tag}.tmp"));
-    // A file already at the name isn't this call's: left alone.
-    let mut made = platform::create_private(&temporary)?;
-    let written = made.write_all(bytes).and_then(|()| made.sync_all());
-    drop(made);
-    match written {
-        Ok(()) => Ok(temporary),
-        Err(e) => {
-            remove_temporary(&temporary);
-            Err(e)
-        }
+/// Publish the salt or the nonce at `path` ([`durable::publish`]): `place`
+/// says whether a file there is replaced, and the temporary file is made
+/// private from its creation ([`platform::create_private`]). Neither file
+/// needs to outlive a power loss, which ends every listener they name (the
+/// next one makes or publishes its own), so a directory sync that fails
+/// once the file is in place counts as published.
+pub(crate) fn publish_private(path: &Path, bytes: &[u8], place: Options) -> io::Result<()> {
+    match durable::publish(path, bytes, place.created_by(platform::create_private)) {
+        Ok(_) => Ok(()),
+        Err(error) if error.in_place() => Ok(()),
+        Err(error) => Err(error.into_io_error()),
     }
 }
 
-/// Remove the temporary file `path`, if it is there still.
+/// Remove the stale temporary file `path`, if it is there still.
 pub(crate) fn remove_temporary(path: &Path) {
     if let Err(e) = std::fs::remove_file(path)
         && e.kind() != io::ErrorKind::NotFound
@@ -174,14 +168,7 @@ fn create(dir: &Path) -> Result<Salt, SaltError> {
     let mut salt = [0u8; SALT_LEN];
     getrandom::fill(&mut salt)
         .map_err(|e| SaltError::Refused(format!("no random bytes for the MCP pipe's salt: {e}")))?;
-    let linked = write_temporary(dir, SALT_FILE, &salt).and_then(|temporary| {
-        let linked = std::fs::hard_link(&temporary, &path);
-        // Made or not, the temporary name goes; the file stays under the
-        // other name when linked.
-        remove_temporary(&temporary);
-        linked
-    });
-    match linked {
+    match publish_private(&path, &salt, Options::create_new()) {
         Ok(()) => Ok(Salt(salt)),
         // The race's loser takes the winner's salt; that one gone again
         // means another process removed it.
