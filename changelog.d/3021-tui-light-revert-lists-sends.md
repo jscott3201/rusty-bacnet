@@ -1,6 +1,7 @@
 ---
 section: Changed
 ---
-- The TUI ledger's light `y` revert lists the five newest changes it will
-  undo, each with its target, the value it wrote and the value its revert
-  sends, then counts the rest (#3021).
+- A TUI revert dialog lists every change it will undo, the light `y` newest
+  first in send order with each change's target, value written and value
+  sent; a long list pages with `PgDn` and `PgUp`, keeping the count and keys
+  in view, and is confirmed only once every page was shown (#3021).

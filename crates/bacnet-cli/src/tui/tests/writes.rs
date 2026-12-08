@@ -391,6 +391,7 @@ async fn revert_puts_back_another_commanders_value() {
     site.press(KeyCode::Esc).await;
     site.press(KeyCode::Char('u')).await;
     site.press(KeyCode::Char('R')).await;
+    screen(&mut site.app, 120, 40);
     site.press(KeyCode::Char('y')).await;
     site.pump_until(|app| app.safety.ledger.is_empty()).await;
     assert_eq!(slot(&site, 10).await, PropertyValue::Real(55.0));

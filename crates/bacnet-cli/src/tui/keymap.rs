@@ -578,6 +578,8 @@ fn safety(key: KeyEvent) -> Option<Action> {
         KeyCode::Tab | KeyCode::Down => ModalKey::Next,
         KeyCode::BackTab | KeyCode::Up => ModalKey::Prev,
         KeyCode::Backspace => ModalKey::Backspace,
+        KeyCode::PageDown => ModalKey::PageDown,
+        KeyCode::PageUp => ModalKey::PageUp,
         _ => ModalKey::Char(typed(key)?),
     }))
 }

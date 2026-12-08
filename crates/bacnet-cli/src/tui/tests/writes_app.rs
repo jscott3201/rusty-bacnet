@@ -602,6 +602,7 @@ fn later_revert_all(app: &mut App, entries: Vec<Entry>) -> (Option<Modal>, bool)
     press(app, KeyCode::Char('u'));
     let mut commands = press(app, KeyCode::Char('R'));
     if let Some(Modal::Ledger { confirm: true, .. }) = shown_modal(app) {
+        screen(app, 120, 40);
         commands = press(app, KeyCode::Char('y'));
     }
     if let [Command::Safety(SafetyCommand::Revert { req, .. })] = commands.as_slice() {

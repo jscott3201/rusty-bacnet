@@ -21,12 +21,14 @@ use crate::tui::safety::audit::Secret;
 use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::manage::Request;
 use crate::tui::safety::{
-    Change, DEFAULT_MINUTES, Gate, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent, Tier,
-    Unusable, WriteSpec,
+    Change, DEFAULT_MINUTES, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent, Unusable,
+    WriteSpec,
 };
 use bacnet_tool::safety::FrontEnd;
 
+mod confirm;
 mod declined;
+pub(crate) mod pages;
 pub(crate) mod revert;
 
 use self::declined::declined;
@@ -83,6 +85,12 @@ pub(crate) struct SafetyState {
     /// The confirmation dialog first drawn, and when: its key guard runs
     /// from then, on the wall clock, however seldom frames tick.
     pub(crate) drawn: std::cell::Cell<Option<(u64, Instant)>>,
+    /// The ledger's light `y` dialog, numbered: a new one each time `R`
+    /// asks and each time the ledger changes, so its pages start over
+    /// with nothing seen (#3021).
+    pub(crate) light: u64,
+    /// The revert dialog's pages, and how much of it has been shown.
+    pub(crate) pages: pages::Pages,
 }
 
 #[cfg(test)]
@@ -171,6 +179,10 @@ pub(crate) enum ModalKey {
     Enter,
     /// Close, declining.
     Esc,
+    /// A revert dialog's next page.
+    PageDown,
+    /// A revert dialog's page before.
+    PageUp,
 }
 
 /// Labelled text fields.
@@ -395,10 +407,12 @@ impl App {
     /// Quit, through the exit guard when the ledger holds changes or a
     /// write session request is still out. A confirmation on screen (one
     /// opened between two Ctrl-Cs) is declined first, as Esc declines it;
-    /// a revert-all the exit guard started goes with it.
+    /// a revert-all the exit guard started goes with it, and so does the
+    /// dialog, so the loop's end can't record it again.
     pub(super) fn request_quit(&mut self, out: &mut Vec<Command>) {
         if self.decline_shown(false, out) {
             self.safety.quitting = false;
+            self.overlay = Overlay::None;
         }
         let guarding =
             matches!(&self.overlay, Overlay::Safety(m) if matches!(**m, Modal::ExitGuard(_)));
@@ -580,89 +594,6 @@ impl App {
         }
     }
 
-    fn confirm_key(
-        &mut self,
-        key: ModalKey,
-        req: u64,
-        change: Change,
-        (mut typed, error, opened): (String, Option<String>, Instant),
-        out: &mut Vec<Command>,
-    ) -> Option<Modal> {
-        let fresh = self.too_soon(req);
-        let device = change.device();
-        use super::agents::AgentAnswer;
-        let confirmed = match (&change.gate(), key) {
-            (_, ModalKey::Esc) => {
-                if self.agent_answer(req, AgentAnswer::Declined) {
-                    return None;
-                }
-                declined(change, false, out);
-                self.flash("Declined: nothing was sent.", FLASH_FOR);
-                return self.after_declined();
-            }
-            // Too soon after it was first drawn to have been read: every
-            // key but Esc is dropped, so nothing typed ahead counts.
-            _ if fresh => false,
-            (Gate::Allowed(Tier::T1), ModalKey::Enter) => true,
-            (Gate::Allowed(Tier::T2), ModalKey::Char('y')) => true,
-            (Gate::Allowed(Tier::T3), ModalKey::Char(ch)) if ch.is_ascii_digit() => {
-                typed.push(ch);
-                false
-            }
-            (Gate::Allowed(Tier::T3), ModalKey::Backspace) => {
-                typed.pop();
-                false
-            }
-            (Gate::Allowed(Tier::T3), ModalKey::Enter) => {
-                if typed == device.to_string() {
-                    true
-                } else {
-                    let error = format!("Type the device instance, {device}, to confirm.");
-                    return Some(Modal::Confirm {
-                        req,
-                        change,
-                        typed: String::new(),
-                        error: Some(error),
-                        opened,
-                    });
-                }
-            }
-            _ => false,
-        };
-        if !confirmed {
-            return Some(Modal::Confirm {
-                req,
-                change,
-                typed,
-                error,
-                opened,
-            });
-        }
-        if self.safety.armed.is_none() {
-            if self.agent_answer(req, AgentAnswer::NotArmed) {
-                return None;
-            }
-            self.flash(
-                "The write session has expired; nothing was sent.",
-                FLASH_FOR,
-            );
-            declined(change, false, out);
-            return self.after_declined();
-        }
-        // An agent's write goes back to its session, which sends it.
-        if self.agent_answer(req, AgentAnswer::Confirmed) {
-            return None;
-        }
-        let (command, what) = match change {
-            Change::Write(preview) => (SafetyCommand::Execute { req, preview }, "Writing..."),
-            Change::Device(request) => (SafetyCommand::Manage { req, request }, "Sending..."),
-            Change::Revert(revert) => return self.group_confirmed(*revert, out),
-        };
-        self.safety.pending = Some(req);
-        out.push(Command::Safety(command));
-        Some(Modal::Waiting { req, what })
-    }
-
     /// A write session report.
     pub(super) fn safety_event(&mut self, event: SafetyEvent, out: &mut Vec<Command>) {
         let waiting = |app: &App, id: u64| matches!(&app.overlay, Overlay::Safety(m) if matches!(**m, Modal::Waiting { req, .. } if req == id));
@@ -688,6 +619,7 @@ impl App {
                 self.safety.workspace = workspace;
                 self.safety.run = run;
                 self.safety.ledger = ledger;
+                self.safety.light += 1;
                 let left = self.safety.leftovers();
                 // A ledger file that can't be used is shown at once: the
                 // ledger view says why, naming the file.
@@ -747,7 +679,10 @@ impl App {
                 }
                 self.reread_object(out);
             }
-            SafetyEvent::Ledger(ledger) => self.safety.ledger = ledger,
+            SafetyEvent::Ledger(ledger) => {
+                self.safety.ledger = ledger;
+                self.safety.light += 1;
+            }
             SafetyEvent::Reverted { req, failed, left } => {
                 if !waiting(self, req) {
                     return;

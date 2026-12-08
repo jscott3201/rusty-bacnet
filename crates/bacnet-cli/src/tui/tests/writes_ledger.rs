@@ -392,6 +392,7 @@ async fn revert_after_a_restart_finds_the_device_first() {
     site.pump_until(|app| app.safety.policy.is_some()).await;
     assert!(matches!(modal(&site.app), Some(Modal::Ledger { .. })));
     site.press(KeyCode::Char('R')).await;
+    screen(&mut site.app, 120, 40);
     site.press(KeyCode::Char('y')).await;
     site.pump_until(|app| app.safety.ledger.is_empty() && app.safety.pending.is_none())
         .await;

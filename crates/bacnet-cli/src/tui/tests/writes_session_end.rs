@@ -171,6 +171,48 @@ fn a_quit_between_two_ctrl_cs_declines_it() {
     showing(&mut app, preview());
     assert_eq!(ctrl_c(&mut app), [declined(preview())]);
     assert!(app.quit);
+    // Closed with it, so the loop's end has nothing left to decline.
+    assert_eq!(app.overlay, Overlay::None);
+    assert!(!app.decline_shown(false, &mut Vec::new()));
+}
+
+/// The UI loop ending with a confirmation open, other than by a key (its
+/// input ending, the worker stopping), declines it on the way out, once;
+/// a quit by key has already closed it, so declines it once too.
+#[tokio::test(start_paused = true)]
+async fn the_loop_ending_declines_what_is_open() {
+    use super::event_loop::{harness, run_app};
+    let declines = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
+        let mut found = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            if let Command::Safety(SafetyCommand::Declined { ended, .. }) = command {
+                found.push(ended);
+            }
+        }
+        found
+    };
+    for ending in ["input", "worker", "keys"] {
+        let mut h = harness();
+        let mut app = armed(Vec::new());
+        showing(&mut app, preview());
+        match ending {
+            "input" => drop(h.keys),
+            "worker" => drop(h.events),
+            _ => {
+                let ctrl_c = ratatui::crossterm::event::KeyEvent::new(
+                    KeyCode::Char('c'),
+                    KeyModifiers::CONTROL,
+                );
+                let ctrl_c = ratatui::crossterm::event::Event::Key(ctrl_c);
+                // The first closes the dialog as Esc does; the second quits.
+                h.keys.send(ctrl_c.clone()).unwrap();
+                h.keys.send(ctrl_c).unwrap();
+            }
+        }
+        run_app(&mut app, &mut h.io).await;
+        assert!(app.quit, "{ending}");
+        assert_eq!(declines(&mut h.commands), [false], "{ending}");
+    }
 }
 
 /// The exit guard's own revert-all, declined that way, goes with its
@@ -203,6 +245,7 @@ fn a_quit_ends_the_exit_guards_revert_it_declines() {
     );
     press(&mut app, KeyCode::Char('u'));
     press(&mut app, KeyCode::Char('R'));
+    screen(&mut app, 120, 40);
     let commands = press(&mut app, KeyCode::Char('y'));
     let [Command::Safety(SafetyCommand::Revert { req, .. })] = commands.as_slice() else {
         panic!("the light y reverts");
@@ -263,15 +306,17 @@ async fn end(mut site: Site, dir: &Path, how: Ending) -> Vec<Value> {
 
 /// An agent's request on screen is its agent's session to record: the app
 /// sends no decline of its own as the session ends, the agent's call is
-/// answered with nothing sent, and nothing is recorded as the TUI's.
+/// answered with nothing sent, nothing is recorded as the TUI's, and the
+/// agent's session records it once (a decline, or a refusal of the write
+/// for want of an armed session).
 #[cfg(feature = "mcp")]
 #[tokio::test(start_paused = true)]
 async fn an_agents_request_is_left_to_its_agent() {
     use super::mcp_approve::{armed_site, asking, shown, write as agent_write};
     use super::writes::writes_sent;
-    for (how, reason) in [
-        (Ending::Disconnect, "declined"),
-        (Ending::NewSession, "not-armed"),
+    for (how, reason, event) in [
+        (Ending::Disconnect, "declined", "declined"),
+        (Ending::NewSession, "not-armed", "write"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut site = armed_site(dir.path()).await;
@@ -298,6 +343,17 @@ async fn an_agents_request_is_left_to_its_agent() {
         assert!(
             !records.iter().any(|r| r["why"] == SESSION_ENDED),
             "{records:?}"
+        );
+        let agents: Vec<&Value> = (records.iter())
+            .filter(|r| r["front_end"] == "mcp" && r["outcome"]["result"] == "refused")
+            .collect();
+        let [answered] = agents.as_slice() else {
+            panic!("{how:?}: one record of the agent's: {records:?}");
+        };
+        assert_eq!(
+            (&answered["event"], &answered["outcome"]["why"]["reason"]),
+            (&json!(event), &json!(reason)),
+            "{how:?}: {answered}"
         );
         site.stop().await;
     }

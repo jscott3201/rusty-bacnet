@@ -442,13 +442,22 @@ overwrote) and rewrites old property values; it needs a connection. Each
 entry's revert is the write that puts its old value back, at that write's
 tier (`plan::undo_gate`, #2968; `tui::safety::revert`): when every entry is
 the TUI's own and T1, the ledger's `y` reverts them, armed or not, under a
-dialog listing the five newest (target, value written, value the revert
-sends; values through the shared formatter and `sanitize`) and a count of
-the rest (#3021); otherwise
+dialog listing every entry newest first by `(seq, id)`, the order they are
+sent (target, value written, value the revert sends; values through the
+shared formatter and `sanitize`); otherwise
 revert-all needs an armed session and opens the confirmation dialog once per
 device and address, at the tier of that group's strongest entry (Enter, `y`,
 or the device instance typed; a priority 6 entry is T3 whatever the
-profile's `dangerous`), and sends nothing until the last is confirmed. Esc
+profile's `dangerous`), and sends nothing until the last is confirmed. Its
+dialog lists every entry of the group, those that set its tier first. A
+confirmation covers only what the person was shown (decision, 2026-12-07):
+both dialogs page a list longer than the screen (`PgDn`, `PgUp`), keep the
+header, the page line and the keys outside the paged rows
+(`view::safety::paged`), and take the confirming key only once every page
+has been drawn. `app::safety::pages` records what was drawn, keyed by the
+dialog (a light dialog by a counter bumped on each ledger change, so a new
+ledger starts unseen), and lays the pages out again only when the dialog,
+the width or the rows change. Esc
 sends nothing; a decline audits every entry of the revert with the device
 declined. The worker reverts only the entries confirmed, as they were
 shown (one the ledger changed since stays, audited as a stale decline and
@@ -478,13 +487,18 @@ Hardening after review (#964):
 - The worker reads the targets again just before sending and refuses a
   preview whose pre-image or slot holder changed (audited as a stale
   decline). The app ignores Enter and `y` for 300 ms after a preview opens
-  and declines a preview left for 120 s. A person's confirmation still open
-  when its session ends is declined through the same `Declined` command,
-  marked `why: "session-ended"` (#3022): `disconnect()` sends it ahead of
-  `Disconnect`, so the ending session's write worker takes it from its
-  queue, and `SessionStarted` sends it to the new session's worker. A quit
-  from an open confirmation declines it as Esc does. An agent's request is
-  left to the agent's own session, which records it.
+  and declines a preview left for 120 s. No key reaches a disconnect or a
+  new session while a confirmation is open; as a guard for a session that
+  ends under one anyway, a person's confirmation is declined through the
+  same `Declined` command, marked `why: "session-ended"` (#3022):
+  `disconnect()` sends it ahead of `Disconnect`, so the ending session's
+  write worker takes it from its queue, and `SessionStarted` sends it to the
+  new session's worker. That decline is lost if the new session never
+  connects, as a plain Esc after a dead session already is. A quit from an
+  open confirmation declines it as Esc does, and closes it; the UI loop
+  ending any other way (a signal, a fatal error, the worker stopping, input
+  ending) declines what is still open on its way out, best effort. An
+  agent's request is left to the agent's own session, which records it.
 - The ledger update goes to the UI right after it is saved, and the exit
   guard also waits on an unanswered Prepare, Execute or Revert. Keep works
   without a session: the passive session or the coordinator flags the entries

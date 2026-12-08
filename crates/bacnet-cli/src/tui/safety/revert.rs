@@ -77,7 +77,7 @@ impl Revert {
             return Step::Send(ledger.to_vec());
         }
         let mut newest: Vec<&Entry> = ledger.iter().collect();
-        newest.sort_by_key(|e| std::cmp::Reverse(e.seq));
+        newest.sort_by_key(|e| std::cmp::Reverse((e.seq, e.id)));
         let mut confirmed = Vec::new();
         let mut groups: Vec<Group> = Vec::new();
         for entry in newest {

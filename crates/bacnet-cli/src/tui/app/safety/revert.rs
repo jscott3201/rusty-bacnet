@@ -4,6 +4,7 @@
 //! with one confirmation per device, through the confirmation dialog.
 
 use super::super::{App, Link};
+use super::pages::Dialog;
 use super::{Modal, ModalKey};
 use crate::tui::message::Command;
 use crate::tui::safety::ledger::Entry;
@@ -17,22 +18,34 @@ pub(crate) const REVERT_ARM_HINT: &str = "Reverting an agent's change, or one ab
 
 impl App {
     /// A key in the ledger: `R` asks to revert all (the light `y`, or the
-    /// first device's confirmation), `y` answers the light one.
+    /// first device's confirmation), `y` answers the light one, once each
+    /// of its pages has been shown (#3021).
     pub(super) fn ledger_key(
         &mut self,
         key: ModalKey,
         (notice, confirm): (Option<String>, bool),
         out: &mut Vec<Command>,
     ) -> Option<Modal> {
+        let light = Dialog::Light(self.safety.light);
         match key {
             ModalKey::Char('R') if !self.safety.ledger.is_empty() => {
                 match Revert::of(&self.safety.ledger) {
-                    Step::Send(_) => Some(Modal::Ledger {
-                        notice,
-                        confirm: true,
-                    }),
+                    Step::Send(_) => {
+                        self.safety.light += 1;
+                        Some(Modal::Ledger {
+                            notice,
+                            confirm: true,
+                        })
+                    }
                     Step::Confirm(_) => self.revert_all(out),
                 }
+            }
+            ModalKey::PageDown | ModalKey::PageUp if confirm => {
+                self.safety.pages.turn(key == ModalKey::PageDown);
+                Some(Modal::Ledger { notice, confirm })
+            }
+            ModalKey::Char('y') if confirm && !self.safety.pages.confirmable(light) => {
+                Some(Modal::Ledger { notice, confirm })
             }
             ModalKey::Char('y') if confirm => self.revert_all(out),
             ModalKey::Esc | ModalKey::Char('q') => None,

@@ -14,16 +14,16 @@ use super::*;
 use crate::tui::event_loop::{INTERNAL_ERROR, LoopIo, LoopStats, WORKER_STOPPED, run};
 use crate::tui::terminal::{PanicHook, Signals, chain_panic_hook};
 
-type Input = std::pin::Pin<Box<dyn Stream<Item = io::Result<Event>>>>;
+pub(super) type Input = std::pin::Pin<Box<dyn Stream<Item = io::Result<Event>>>>;
 
-struct Harness {
-    keys: mpsc::UnboundedSender<Event>,
-    events: mpsc::Sender<WorkerEvent>,
-    commands: mpsc::Receiver<Command>,
-    io: LoopIo<Input>,
+pub(super) struct Harness {
+    pub(super) keys: mpsc::UnboundedSender<Event>,
+    pub(super) events: mpsc::Sender<WorkerEvent>,
+    pub(super) commands: mpsc::Receiver<Command>,
+    pub(super) io: LoopIo<Input>,
 }
 
-fn harness() -> Harness {
+pub(super) fn harness() -> Harness {
     let (keys, key_rx) = mpsc::unbounded_channel();
     let input: Input = Box::pin(stream::unfold(key_rx, |mut rx| async move {
         rx.recv().await.map(|event| (Ok(event), rx))
@@ -56,7 +56,7 @@ fn press_event(code: KeyCode) -> Event {
     key(code, KeyModifiers::NONE, KeyEventKind::Press)
 }
 
-async fn run_app(app: &mut App, io: &mut LoopIo<Input>) -> LoopStats {
+pub(super) async fn run_app(app: &mut App, io: &mut LoopIo<Input>) -> LoopStats {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     tokio::time::timeout(Duration::from_secs(60), run(&mut terminal, app, io))
         .await

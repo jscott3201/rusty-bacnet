@@ -1430,9 +1430,10 @@ declined. Just before sending, the TUI reads the targets again; if a pre-image
 or a slot's holder changed since the preview, nothing is sent and the result
 says to review it again. A priority array that was read but isn't 16 values
 refuses the write. Esc declines; nothing is sent and the audit log records it.
-A confirmation still open when its session ends (a disconnect or a
-reconnect) is recorded as declined with the reason `session-ended`, and
-quitting from one declines it (#3022).
+Quitting with a confirmation open declines it, as does the TUI ending
+another way (a signal, for one). No key disconnects or reconnects while
+one is open; a session that ends under it anyway records the decline with
+the reason `session-ended` (#3022).
 The result shows
 each write's outcome; one the device's policy refuses
 (SERVICE_REQUEST_DENIED) is shown as `DENIED by the device's policy`, apart
@@ -1525,12 +1526,15 @@ read before each revert catches it, and only while the target still
 holds its value. A revert is a write, at the tier of the write that puts the
 old value back (a priority 6 entry reverts at T3, whatever the profile
 says): when every entry is your own and T1, `R` then `y` reverts
-them, armed or not, and the dialog lists the five newest first (each
-target, the value written and the value its revert sends) and counts the
-rest (#3021); otherwise the session must be armed, and each device's
+them, armed or not, and the dialog lists every entry newest first, in the
+order they go (each target, the value written and the value its revert
+sends); otherwise the session must be armed, and each device's
 entries are confirmed together at the tier of the strongest (Enter, `y`, or
-the device instance typed) before anything is sent; one device found at two
-addresses is confirmed once for each. Reverting needs a connection. The
+the device instance typed) before anything is sent, its dialog listing
+them all, those that set the tier first; one device found at two
+addresses is confirmed once for each. A list longer than the screen
+pages (`PgDn`, `PgUp`, with a page line above the keys), and a dialog
+takes its confirming key only once every page has been shown (#3021). Reverting needs a connection. The
 result names each entry left and why, and an entry that changed after it
 was confirmed is left too (#2988). Quitting with entries in the
 ledger, or with a write session request still out, opens the exit guard: `r`

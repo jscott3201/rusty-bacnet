@@ -1,9 +1,11 @@
 //! Confirmations that close unconfirmed are recorded as declined: by the
 //! person's own key in the dialog (Esc, Ctrl-C, its lifetime running out),
-//! and by anything else that closes one (#3022): a reconnect or a
-//! disconnect ending its session, recorded with the reason
-//! `session-ended`, and quitting from it, recorded as the person's own
-//! decline.
+//! and by anything else that closes one (#3022). No key reaches a
+//! disconnect or a new session while a confirmation is open, so the
+//! session-end record guards a session that ends under the dialog: it
+//! gives the reason `session-ended`. A quit from it, and the UI loop
+//! ending some other way (a signal, a fatal error, the worker stopping,
+//! input ending), record it as the person's own decline.
 //!
 //! One path records them all: the app sends `Declined`, and the write
 //! worker that takes it (the ending session's on a disconnect, which takes
@@ -20,11 +22,7 @@ impl App {
     /// before something other than its own keys closes it: `ended` when
     /// its session ended, otherwise as the person's own decline. True when
     /// one was recorded.
-    pub(in crate::tui::app) fn decline_shown(
-        &mut self,
-        ended: bool,
-        out: &mut Vec<Command>,
-    ) -> bool {
+    pub(crate) fn decline_shown(&mut self, ended: bool, out: &mut Vec<Command>) -> bool {
         let Overlay::Safety(modal) = &self.overlay else {
             return false;
         };

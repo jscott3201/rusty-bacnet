@@ -77,6 +77,7 @@ async fn writem(site: &mut Site, line: &str) {
 async fn revert_all(site: &mut Site) {
     site.press(KeyCode::Char('u')).await;
     site.press(KeyCode::Char('R')).await;
+    screen(&mut site.app, 120, 40);
     site.press(KeyCode::Char('y')).await;
     site.pump_until(|app| app.safety.pending.is_none()).await;
 }
@@ -221,6 +222,7 @@ async fn an_array_written_by_element_and_whole_reverts_to_its_original() {
     site.pump_until(|app| app.safety.policy.is_some()).await;
     assert!(matches!(modal(&site.app), Some(Modal::Ledger { .. })));
     site.press(KeyCode::Char('R')).await;
+    screen(&mut site.app, 120, 40);
     site.press(KeyCode::Char('y')).await;
     site.pump_until(|app| app.safety.ledger.is_empty() && app.safety.pending.is_none())
         .await;

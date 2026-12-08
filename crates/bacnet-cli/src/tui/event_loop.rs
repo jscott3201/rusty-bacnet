@@ -138,6 +138,15 @@ where
             }
         }
     }
+    // The loop ended with a confirmation still open, by a signal, a fatal
+    // error, the worker stopping or input ending: it is declined, as far
+    // as a worker is still there to record it (#3022). A quit by key has
+    // already closed it.
+    let mut declined = Vec::new();
+    app.decline_shown(false, &mut declined);
+    for command in declined {
+        let _ = io.commands.try_send(command);
+    }
     Ok(stats)
 }
 
