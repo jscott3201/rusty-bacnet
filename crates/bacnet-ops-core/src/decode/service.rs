@@ -295,19 +295,32 @@ impl<'a> Doc<'a> {
             inner.clear();
         }
         // Where the walk stopped inside the value, its leaf ends where the
-        // decoder says the value's closing tag starts. The item's range
-        // holds its opening tag, which is as long as the closing one.
+        // decoder says the value's closing tag starts, and so does each
+        // element the walk stopped in on the way down to it. The item's
+        // range holds its opening tag, which is as long as the closing one.
         let closing = self
             .at
             .saturating_add(item.range.end.saturating_sub(item.header()));
         if let Some(last) = inner.last_mut().filter(|_| item.is_stopped()) {
-            last.range.end = last.range.end.min(closing);
+            end_by(last, closing);
         }
         let mut field = Field::node(format!("Value: {text}"), self.abs(&item.range), inner);
         field.device_text = format
             .data_at(property, index, octets)
             .may_hold_device_text();
         Ok((text, field))
+    }
+}
+
+/// End `field`, the last part the walk read where it stopped, no later than
+/// `end`, and its own last part the same way, down to the leaf of the
+/// fault: the walk stops at its first fault, so the elements it stopped in
+/// are the last at each level, and only they run to the end of the octets.
+fn end_by(field: &mut Field, end: usize) {
+    field.range.end = field.range.end.min(end);
+    field.range.start = field.range.start.min(field.range.end);
+    if let Some(last) = field.children.last_mut() {
+        end_by(last, end);
     }
 }
 
