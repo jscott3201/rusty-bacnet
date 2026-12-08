@@ -255,7 +255,12 @@ fn the_port_bounds_what_a_link_hands_it() {
     records.push(named("peer.example".into()));
     records.push(named("h".repeat(256)));
     records.push(named("peer\u{7}.example".into()));
-    records.resize(10_000, connection(&"w".repeat(1 << 16)));
+    // As many as the port serves; a longer list is cut in
+    // `a_cut_serves_every_live_connection_and_the_latest_others`.
+    records.resize(
+        MAX_DIRECT_CONNECTIONS_SERVED,
+        connection(&"w".repeat(1 << 16)),
+    );
     *view.connections.lock().unwrap() = records;
     let served = direct(&port);
     assert_eq!(served.len(), MAX_DIRECT_CONNECTIONS_SERVED);
@@ -316,4 +321,59 @@ fn the_record_rows_are_unknown_below_24() {
         let error = port.read_property(property, None).unwrap_err();
         assert!(error.to_string().contains("unknown-property"), "{error}");
     }
+}
+
+/// A list longer than the port serves is cut around the connections that
+/// are up: each of them is served, wherever it stands, and the room left
+/// goes to the last of the other records, all in the list's order.
+#[test]
+fn a_cut_serves_every_live_connection_and_the_latest_others() {
+    let view = Arc::new(View {
+        direct: true,
+        ..View::default()
+    });
+    let port = port_at_24(Some(view.clone()));
+    let ended = |n: usize| BACnetSCDirectConnection {
+        connection_state: RowState::NOT_CONNECTED,
+        ..connection(&format!("wss://ended.example/{n}"))
+    };
+    let live = |n: usize| connection(&format!("wss://live.example/{n}"));
+    // Ended records from a churn of peers, with a few live ones among the
+    // first of them and one at the very end.
+    let mut records: Vec<_> = (0..3000).map(ended).collect();
+    for n in [0, 10, 1500] {
+        records[n] = live(n);
+    }
+    records.push(live(3000));
+    *view.connections.lock().unwrap() = records;
+    let served = direct(&port);
+    assert_eq!(served.len(), MAX_DIRECT_CONNECTIONS_SERVED);
+    let uris: Vec<&str> = served.iter().map(|record| record.uri.as_str()).collect();
+    assert_eq!(
+        uris[..4],
+        [
+            "wss://live.example/0",
+            "wss://live.example/10",
+            "wss://live.example/1500",
+            "wss://ended.example/1980"
+        ]
+    );
+    assert_eq!(
+        uris[1022..],
+        ["wss://ended.example/2999", "wss://live.example/3000"]
+    );
+
+    // More live than the port serves: the first of them, and no other.
+    let mut records: Vec<_> = (0..2000).map(live).collect();
+    records.insert(0, ended(0));
+    records.push(ended(1));
+    *view.connections.lock().unwrap() = records;
+    let served = direct(&port);
+    assert_eq!(served.len(), MAX_DIRECT_CONNECTIONS_SERVED);
+    assert!(
+        served
+            .iter()
+            .all(|r| r.connection_state == RowState::CONNECTED)
+    );
+    assert_eq!(served[0].uri, "wss://live.example/0");
 }

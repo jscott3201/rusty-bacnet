@@ -69,12 +69,14 @@ async fn a_dial_and_an_accepted_connection_each_have_a_record_to_their_end() {
     assert!(records[1].error.is_some() && records[1].error_details.is_some());
     assert_eq!(records[0].connection_state, RowState::CONNECTED);
 
-    // Turning dial-out off ends the dialled connection in order.
+    // Turning dial-out off ends the dialled connection in order. Its
+    // record is now the one with the latest event, so the last.
     f.stop().await;
     let records = f.records.direct_connections();
-    assert_eq!(records[0].connection_state, RowState::NOT_CONNECTED);
-    assert_eq!(records[0].error, None);
-    assert_eq!(records[0].uri, f.uri);
+    assert_eq!(records[1].connection_state, RowState::NOT_CONNECTED);
+    assert_eq!(records[1].error, None);
+    assert_eq!(records[1].uri, f.uri);
+    assert_eq!(records[0].uri, "");
 }
 
 /// A peer that stops says so with a Disconnect-Request, which this node

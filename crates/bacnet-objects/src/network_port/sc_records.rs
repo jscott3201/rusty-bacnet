@@ -10,13 +10,16 @@
 //! details are cut to
 //! [`MAX_ERROR_DETAILS`] printable characters, and the list to
 //! [`MAX_DIRECT_CONNECTIONS_SERVED`] records, a backstop above any link's
-//! own configured bound. A port with no view lent serves hubs
+//! own configured bound; a cut never hides a connection that is up while
+//! another record is served. A port with no view lent serves hubs
 //! never connected and an empty list.
 
 use bacnet_encoding::constructed::sc_port::{
     encode_sc_direct_connection, encode_sc_hub_connection,
 };
-use bacnet_types::constructed::{BACnetHostAddress, BACnetHostNPort, BACnetSCHubConnection};
+use bacnet_types::constructed::{
+    BACnetHostAddress, BACnetHostNPort, BACnetSCDirectConnection, BACnetSCHubConnection,
+};
 use bacnet_types::enums::ScConnectionState;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::PropertyValue;
@@ -88,11 +91,34 @@ const MAX_HOST_NAME_OCTETS: usize = 255;
 /// be, or not printable ASCII, is left out of its record. With every
 /// string bounded no record can fail to encode; were one to, it is left
 /// out rather than fail the read of the others.
+///
+/// A list longer than the port serves is cut, in its own order: every
+/// connection that is up is served before any other record, and of the
+/// others the last in the list, which a link keeps in the order of their
+/// latest event.
 pub(super) fn direct_connections(sc: &ScPort) -> Result<PropertyValue, Error> {
     let records = (sc.status.as_ref()).map_or_else(Vec::new, |status| status.direct_connections());
+    let up =
+        |record: &BACnetSCDirectConnection| record.connection_state == ScConnectionState::CONNECTED;
+    let live = records.iter().filter(|record| up(record)).count();
+    let mut live_room = MAX_DIRECT_CONNECTIONS_SERVED;
+    // How many of the other records, counted from the front, are cut.
+    let mut others_cut =
+        (records.len() - live).saturating_sub(MAX_DIRECT_CONNECTIONS_SERVED.saturating_sub(live));
     let elements = records
         .into_iter()
-        .take(MAX_DIRECT_CONNECTIONS_SERVED)
+        .filter(|record| {
+            let room = if up(record) {
+                &mut live_room
+            } else {
+                &mut others_cut
+            };
+            let had = *room != 0;
+            *room = room.saturating_sub(1);
+            // A live record is served while there is room; another once
+            // those cut are past.
+            had == up(record)
+        })
         .filter_map(|mut record| {
             if !uri_fits_row(&record.uri) {
                 record.uri.clear();

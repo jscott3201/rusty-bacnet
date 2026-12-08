@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bacnet_types::enums::{ErrorClass, ErrorCode, ScConnectionState as RowState};
 use bacnet_types::primitives::{Date, Time};
-use bacnet_types::sc_port::{MAX_ERROR_DETAILS, MAX_URI_OCTETS};
+use bacnet_types::sc_port::MAX_URI_OCTETS;
 
 use super::*;
 use crate::sc::ScWebSocketErrorKind as Kind;
@@ -373,18 +373,29 @@ async fn a_failure_at_a_list_full_of_live_records_is_not_kept() {
     assert_eq!(recorder.blanked_uris(), 0);
     recorder.direct_established(up(9_000, None, peer(9_000)));
     assert_eq!(peers(&recorder, RowState::CONNECTED).len(), capacity + 1);
-    // Once one has ended, the next record takes its place.
+    // One ends, and as many are up as the list holds: a failure is still
+    // not kept, and costs the ended record nothing.
     recorder.direct_ended(3, None);
     recorder.direct_dial_failed(peer(5_001), &over, &refused);
     assert_eq!(peers(&recorder, RowState::CONNECTED).len(), capacity);
+    assert!(peers(&recorder, RowState::FAILED_TO_CONNECT).is_empty());
+    assert_eq!(peers(&recorder, RowState::NOT_CONNECTED), [peer(3)]);
+    // Once fewer are up, the next record takes the ended ones' place and
+    // the list is back within its capacity.
+    recorder.direct_ended(4, None);
+    recorder.direct_dial_failed(peer(5_001), &over, &refused);
+    assert_eq!(peers(&recorder, RowState::CONNECTED).len(), capacity - 1);
     assert_eq!(peers(&recorder, RowState::FAILED_TO_CONNECT), [peer(5_001)]);
     assert!(peers(&recorder, RowState::NOT_CONNECTED).is_empty());
+    assert_eq!(recorder.direct_connections().len(), capacity);
     assert_eq!(recorder.blanked_uris(), 1);
 }
 
-/// Room for a new record comes from the oldest that has ended.
+/// Room for a new record comes from the one that ended longest ago,
+/// whenever it connected, and a failure recorded again for the same peer
+/// counts from its latest.
 #[tokio::test(start_paused = true)]
-async fn a_full_list_gives_up_its_oldest_ended_record() {
+async fn a_full_list_gives_up_the_record_that_ended_longest_ago() {
     let recorder = ScPortRecorder::new();
     let capacity = recorder.capacity();
     for n in 0..capacity {
@@ -394,10 +405,86 @@ async fn a_full_list_gives_up_its_oldest_ended_record() {
     recorder.direct_ended(5, None);
     recorder.direct_established(up(100, None, peer(100)));
     let ended = peers(&recorder, RowState::NOT_CONNECTED);
-    assert_eq!(ended, [peer(7)], "the record nearest the front went");
+    assert_eq!(ended, [peer(5)], "the one that ended first went");
     let up_now = peers(&recorder, RowState::CONNECTED);
     assert_eq!(up_now.len(), capacity - 1);
     assert!(up_now.contains(&peer(0)) && up_now.contains(&peer(100)));
+
+    // A dial that fails, then one for another peer, then the first again:
+    // the first peer's record is now the fresher of the two.
+    let recorder = ScPortRecorder::new();
+    let refused = ScDisconnectCause::WebSocket(Kind::TcpRefused);
+    for n in 0..recorder.capacity() - 2 {
+        recorder.direct_established(up(n as u64, None, peer(n)));
+    }
+    recorder.direct_dial_failed(peer(500), "wss://a.example/sc", &refused);
+    recorder.direct_dial_failed(peer(501), "wss://b.example/sc", &refused);
+    recorder.direct_dial_failed(peer(500), "wss://a.example/sc", &refused);
+    recorder.direct_dial_failed(peer(502), "wss://c.example/sc", &refused);
+    assert_eq!(
+        peers(&recorder, RowState::FAILED_TO_CONNECT),
+        [peer(500), peer(502)]
+    );
+}
+
+/// A listener configured to hold more connections than a port serves
+/// leaves the list at what a port serves. Peers that connect and drop
+/// under one VMAC after another fill it with ended records, and the next
+/// connection still has a record within that bound; where more are up
+/// than the bound, each still has one, and the list shrinks as they end.
+#[tokio::test(start_paused = true)]
+async fn a_churn_of_peers_never_pushes_a_live_record_past_what_a_port_serves() {
+    let recorder = ScPortRecorder::new();
+    recorder.accepts_up_to(2000);
+    assert_eq!(recorder.capacity(), MAX_DIRECT_CONNECTIONS_SERVED);
+    recorder.direct_established(up(0, None, peer(0)));
+    for n in 1..=3000u64 {
+        recorder.direct_established(up(n, None, peer(n as usize)));
+        recorder.direct_ended(n, Some(&ScDisconnectCause::HeartbeatTimeout));
+    }
+    recorder.direct_established(up(9000, None, peer(9000)));
+    assert_eq!(
+        recorder.direct_connections().len(),
+        MAX_DIRECT_CONNECTIONS_SERVED
+    );
+    assert_eq!(peers(&recorder, RowState::CONNECTED), [peer(0), peer(9000)]);
+    let ended = peers(&recorder, RowState::DISCONNECTED_WITH_ERRORS);
+    assert_eq!(ended.first(), Some(&peer(3000 - 1021)));
+    assert_eq!(ended.last(), Some(&peer(3000)));
+
+    // More up than a port serves: none is dropped, every ended record
+    // goes first, and the list comes back to its bound.
+    for n in 10_000..11_500u64 {
+        recorder.direct_established(up(n, None, peer(n as usize)));
+    }
+    assert_eq!(peers(&recorder, RowState::CONNECTED).len(), 1502);
+    assert_eq!(recorder.direct_connections().len(), 1502);
+    for n in 10_000..11_000u64 {
+        recorder.direct_ended(n, None);
+    }
+    recorder.direct_established(up(20_000, None, peer(20_000)));
+    assert_eq!(peers(&recorder, RowState::CONNECTED).len(), 503);
+    assert_eq!(
+        recorder.direct_connections().len(),
+        MAX_DIRECT_CONNECTIONS_SERVED
+    );
+}
+
+/// A clock that has no date yet leaves the events from before it waiting:
+/// the next clock lent dates them.
+#[tokio::test(start_paused = true)]
+async fn an_event_waits_through_a_clock_with_no_date() {
+    let recorder = ScPortRecorder::new();
+    recorder.hub_connected(ScActiveHub::Primary);
+    recorder.lend_clock(Box::new(|_| None));
+    let shown = |recorder: &ScPortRecorder| {
+        recorder
+            .hub_connection(ScActiveHub::Primary)
+            .connect_timestamp
+    };
+    assert_eq!(shown(&recorder), UNSPECIFIED_DATE_TIME);
+    recorder.lend_clock(clock(9));
+    assert_eq!(hour(shown(&recorder)), Some(9));
 }
 
 /// Two connections to one peer in one role may be recorded out of order:

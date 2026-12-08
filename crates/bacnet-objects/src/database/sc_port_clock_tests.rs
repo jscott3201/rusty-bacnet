@@ -98,7 +98,7 @@ fn a_publication_lends_the_link_the_databases_clock() {
 /// A reader bound after the publication is lent to the link in its turn,
 /// as when a device core lends its clock again after a time
 /// synchronization, and so is the first one bound to a database published
-/// without any; taking the reader away lends nothing.
+/// without any; taking the reader away lends a clock with no date.
 #[test]
 fn a_reader_bound_later_is_lent_to_the_link_again() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
@@ -115,7 +115,8 @@ fn a_reader_bound_later_is_lent_to_the_link_again() {
         Some((synced.local_date, synced.local_time))
     );
     db.set_clock_reader(None);
-    assert!(view.0.lock().unwrap().is_none());
+    let lent = view.0.lock().unwrap().take().expect("no clock is lent");
+    assert_eq!(lent(Duration::ZERO), None);
 
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     db.add(sc_port(2)).unwrap();

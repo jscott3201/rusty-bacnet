@@ -407,7 +407,8 @@ As built (PR 2a, the status feed of §5 without the lent hub):
   the listener's configured cap, told to the recorder when the listener
   starts) and 16 more for those that ended or never connected, so its
   size follows the operator's configuration and never what peers do. A
-  full list gives up its oldest ended record for a new one; a live
+  full list gives up the record that ended longest ago for a new one
+  (the list is in the order of each record's last event); a live
   connection's record is never given up, and a failure that finds
   nothing ended to replace is not recorded. A record is not replaced by
   one of an earlier connection to the same peer (generations only grow),
@@ -422,16 +423,20 @@ As built (PR 2a, the status feed of §5 without the lent hub):
 - The object applies the bounds again when it serves a record
   (`network_port/sc_records.rs`): the view is a trait, and another link's
   implementation is not ours to trust. It serves at most 1024 direct
-  records (`MAX_DIRECT_CONNECTIONS_SERVED`), a backstop above any
-  configured list, and leaves out a peer's host name longer than 255
+  records (`MAX_DIRECT_CONNECTIONS_SERVED`): the recorder's capacity is
+  clamped to that, so a churn of peers can't push a live record out of
+  what is served, and a longer list (more connections up than that, or
+  another view's) is cut with every CONNECTED record served first and
+  then the latest others. It leaves out a peer's host name longer than 255
   octets or not printable. With every string bounded no record can fail
   to encode; one that did would be left out, not fail the read.
 - `set_clock_reader` lends the new reader to every published SC port's
   link again, so a device core that lends a new copy of its clock after
   a time synchronization (`DeviceClock::lend`) is followed without a
   change to the device core, and a reader first bound after publication
-  dates the events recorded before it. Binding no reader lends nothing:
-  the link keeps the one it had. The database holds no extra field for
+  dates the events recorded before it. Binding no reader lends the links
+  a clock with no date, so their new records read unspecified as the
+  database's own times do. The database holds no extra field for
   this (`Node<BipTransport>`'s pinned size is unchanged).
 - One enum names a hub: `ScActiveHub` now lives in
   `bacnet_types::sc_port`, and the transport re-exports it at its old

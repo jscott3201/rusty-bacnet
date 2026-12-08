@@ -50,9 +50,9 @@ pub const MAX_ERROR_DETAILS: usize = 64;
 /// The most direct connection records a port's
 /// SC_Direct_Connect_Connection_Status serves, whatever its link hands it.
 /// A link's own bound is its configuration: the connections it may hold
-/// and a fixed few that have ended. This is the object's backstop above
-/// any such bound in practice; a link configured past it shows its oldest
-/// records only.
+/// and a fixed few that have ended, and no more than this. Handed more,
+/// the object serves every connection that is up before any other record,
+/// and of the others the latest.
 pub const MAX_DIRECT_CONNECTIONS_SERVED: usize = 1024;
 
 /// Whether a row can show `uri`: at most [`MAX_URI_OCTETS`] of printable

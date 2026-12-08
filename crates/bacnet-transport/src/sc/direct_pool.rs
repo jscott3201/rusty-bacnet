@@ -151,10 +151,16 @@ impl PooledDirect {
                                 .send(Err(crate::direct_response::unavailable()));
                             break LinkEnd::Retired;
                         };
+                        // The fault is recorded before the requester
+                        // hears: one that dials again on the error must
+                        // not get its new connection's commit in first,
+                        // which would end this record in order.
                         let failed = result.is_err();
-                        let _ = request.done.send(result);
                         if failed {
                             owner.lost(&LinkEnd::SEND_FAILED);
+                        }
+                        let _ = request.done.send(result);
+                        if failed {
                             break LinkEnd::Retired;
                         }
                         touch(&mut idle_deadline);

@@ -14,8 +14,10 @@
 //! **Bounded memory.** Two hub records, and direct records up to what the
 //! operator configured: one for each connection the dial pool and the
 //! direct listener may hold at once, and [`ENDED_RECORDS_KEPT`] more for
-//! those that ended or never connected. A full list gives up its oldest
-//! ended record for a new one. A live connection's record is never given
+//! those that ended or never connected, and never more than a port serves
+//! ([`MAX_DIRECT_CONNECTIONS_SERVED`]). The list is in the order of each
+//! record's last event, and a full one gives up the record that ended
+//! longest ago for a new one. A live connection's record is never given
 //! up, and no failure a peer can cause displaces one: with nothing ended
 //! to give up, the failure is not recorded. A record holds
 //! codes, addresses and identifiers this node parsed itself, and a detail
@@ -47,7 +49,9 @@ use bacnet_types::constructed::{
 };
 use bacnet_types::enums::{ErrorClass, ErrorCode, ScConnectionState as RowState};
 use bacnet_types::primitives::{Date, Time};
-use bacnet_types::sc_port::{MAX_ERROR_DETAILS, ScPortClock, uri_fits_row};
+use bacnet_types::sc_port::{
+    MAX_DIRECT_CONNECTIONS_SERVED, MAX_ERROR_DETAILS, ScPortClock, uri_fits_row,
+};
 use bacnet_types::sync::MutexExt;
 use tokio::time::Instant;
 
@@ -144,39 +148,50 @@ impl Records {
         }
     }
 
-    /// Put `record` in the place of the one for the same peer and role, or
-    /// add it, within `capacity`; whether it was kept.
+    /// Put `record` at the back, in the place of the one for the same peer
+    /// and role if there is one, within `capacity`; whether it was kept.
+    ///
+    /// The list is in the order of each record's last event (a record that
+    /// ends goes to the back too), so its first ended record is the one
+    /// that ended longest ago.
     ///
     /// The held record stays when it is of a later connection (generations
     /// only grow, and two commits may record out of order), or when it is
     /// up and `record` is a failed dial, which says nothing about it. A
-    /// full list gives up its oldest ended record. With none ended, a
-    /// failure is not kept: nothing a peer does displaces a connection
-    /// that is up. A connection that is up always is: the capacity counts
-    /// one for each the link may hold, so it finds an ended record to
-    /// replace, and were the listener's cap raised past what the recorder
-    /// was told, the list grows by that connection rather than hide it.
+    /// full list gives up the records that ended longest ago. With as many
+    /// up as the capacity, a failure is not kept, and gives nothing up:
+    /// nothing a peer does displaces a connection that is up. A connection that is up always is kept: the
+    /// capacity counts one for each the link may hold, so it finds an
+    /// ended record to replace, and where the link may hold more than the
+    /// capacity (a listener's cap past what a port serves) the list grows
+    /// by that connection rather than hide it, and shrinks again as those
+    /// end.
     fn put(&mut self, record: DirectRecord, capacity: usize) -> bool {
         let up = |held: &DirectRecord| held.state == RowState::CONNECTED;
         let same =
             |held: &DirectRecord| held.initiated == record.initiated && held.peer == record.peer;
-        if let Some(held) = self.direct.iter_mut().find(|held| same(held)) {
+        if let Some(at) = self.direct.iter().position(same) {
+            let held = &self.direct[at];
             let later = held.generation > record.generation && record.generation.is_some();
             let failure_over_live = record.generation.is_none() && up(held);
             if later || failure_over_live {
                 return false;
             }
-            *held = record;
+            self.direct.remove(at);
+            self.direct.push_back(record);
             return true;
         }
-        if self.direct.len() >= capacity {
-            match self.direct.iter().position(|held| !up(held)) {
-                Some(ended) => {
-                    self.direct.remove(ended);
-                }
-                None if !up(&record) => return false,
-                None => {}
+        if !up(&record) {
+            let live = self.direct.iter().filter(|held| up(held)).count();
+            if live >= capacity {
+                return false;
             }
+        }
+        while self.direct.len() >= capacity {
+            let Some(ended) = self.direct.iter().position(|held| !up(held)) else {
+                break;
+            };
+            self.direct.remove(ended);
         }
         self.direct.push_back(record);
         true
@@ -242,11 +257,14 @@ impl ScPortRecorder {
     }
 
     /// The most direct records kept: what the operator configured (the dial
-    /// pool's cap and the listener's) and a fixed few that ended.
+    /// pool's cap and the listener's) and a fixed few that ended, and no
+    /// more than a port serves, so a record kept is a record a reader can
+    /// be shown.
     pub(crate) fn capacity(&self) -> usize {
         super::direct_discovery::DIRECT_POOL_MAX_ENTRIES
             .saturating_add(self.accepted_cap.load(Ordering::Relaxed))
             .saturating_add(ENDED_RECORDS_KEPT)
+            .min(MAX_DIRECT_CONNECTIONS_SERVED)
     }
 
     /// Record one event: `change` gets the records and the event's stamp,
@@ -261,7 +279,8 @@ impl ScPortRecorder {
     }
 
     /// Take `clock` as the device's, and date with it every event recorded
-    /// before any clock was lent, each from its age.
+    /// before any clock was lent, each from its age. An event the clock
+    /// has no date for goes on waiting, for a clock lent later.
     pub(crate) fn lend_clock(&self, clock: ScPortClock) {
         let mut held = self.clock.locked();
         let undated: Vec<Instant> = (self.records.locked().stamps())
@@ -277,9 +296,9 @@ impl ScPortRecorder {
             .collect();
         for stamp in self.records.locked().stamps() {
             if let Stamp::Undated(at) = *stamp
-                && let Some((_, when)) = dated.iter().find(|(dated, _)| *dated == at)
+                && let Some((_, Some(when))) = dated.iter().find(|(dated, _)| *dated == at)
             {
-                *stamp = Stamp::Dated(*when);
+                *stamp = Stamp::Dated(Some(*when));
             }
         }
         *held = Some(clock);
@@ -386,24 +405,27 @@ impl ScPortRecorder {
             crate::warn_throttled!(
                 self.blanked,
                 octets = uri.len(),
-                "a direct connection's URI is too long for its Network Port row, or not                  printable ASCII; the row shows it empty"
+                "a direct connection's URI is too long for its Network Port row, or not \
+                 printable ASCII; the row shows it empty"
             );
         }
     }
 
     /// The direct connection of `generation` ended: in order with no
     /// `cause`, with an error otherwise. Its first end is the one kept, and
-    /// a record a later connection replaced is left alone.
+    /// a record a later connection replaced is left alone. The record
+    /// goes to the back of the list, the place of the latest event.
     pub(crate) fn direct_ended(&self, generation: u64, cause: Option<&ScDisconnectCause>) {
         let fault = cause.map(|cause| fault(cause).unwrap_or_else(|| unexplained(cause)));
         self.record(|records, now| {
-            let live = records.direct.iter_mut().find(|record| {
+            let live = records.direct.iter().position(|record| {
                 record.generation == Some(generation) && record.state == RowState::CONNECTED
             });
-            if let Some(record) = live {
+            if let Some(mut record) = live.and_then(|at| records.direct.remove(at)) {
                 record.state = ended_state(&fault);
                 record.disconnected = now;
                 record.fault = fault;
+                records.direct.push_back(record);
             }
         });
     }
@@ -430,7 +452,8 @@ impl ScPortRecorder {
         }
     }
 
-    /// One copy of the direct records, oldest first.
+    /// One copy of the direct records, in the order of each one's last
+    /// event, the earliest first.
     pub(crate) fn direct_connections(&self) -> Vec<BACnetSCDirectConnection> {
         let records = self.records.locked();
         (records.direct.iter())

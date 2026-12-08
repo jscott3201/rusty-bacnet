@@ -158,7 +158,8 @@ impl ObjectDatabase {
     /// ([`set_clock_reader`](Self::set_clock_reader)) lends the link that
     /// clock, to date its connection records with, and lends it again
     /// when a later reader is bound; with none nothing is lent, and their
-    /// times read unspecified until one is bound. A File replaces one a previous start added; an instance
+    /// times read unspecified until one is bound. Taking the reader away
+    /// afterwards takes the link's clock away too. A File replaces one a previous start added; an instance
     /// another object holds is refused, and so is one two ports name. A
     /// link whose device UUID is not `device_uuid`, the identity's, is
     /// refused too when both are set. Every File is checked as
@@ -225,7 +226,9 @@ impl ObjectDatabase {
                 port.lend_sc_status_internal(status.clone());
             }
         }
-        self.lend_sc_clock_internal();
+        if self.clocks.clock.is_some() {
+            self.lend_sc_clock_internal();
+        }
         Ok(())
     }
 
@@ -235,20 +238,19 @@ impl ObjectDatabase {
     /// a request may hold while the link records an event. Run at
     /// publication and whenever a reader is bound, so a link follows one
     /// bound later (a device core lends a new copy of its clock after each
-    /// time synchronization). With no reader nothing is lent: a link not
-    /// yet lent one keeps its events to date later, and one lent a reader
-    /// before goes on reading that one.
+    /// time synchronization). With no reader, a clock that has no date is
+    /// lent: the link's new records then read unspecified, as the
+    /// database's own times do. A publication with no reader does not come
+    /// here, so that link keeps its events to date once one is bound.
     pub(super) fn lend_sc_clock_internal(&mut self) {
-        let Some(clock) = self.clocks.clock.clone() else {
-            return;
-        };
+        let clock = self.clocks.clock.clone();
         for oid in self.sc_port_oids() {
             let status =
                 (self.builtin_sc_port_mut(&oid)).and_then(|port| port.sc_status_internal());
             if let Some(status) = status {
-                let clock = Arc::clone(&clock);
+                let clock = clock.clone();
                 status.lend_clock(Box::new(move |age| {
-                    let now = crate::clock::current_datetime(Some(clock.as_ref()))?;
+                    let now = crate::clock::current_datetime(Some(clock.as_deref()?))?;
                     crate::clock::datetime_before(now, age)
                 }));
             }
