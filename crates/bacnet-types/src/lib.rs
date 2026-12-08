@@ -22,6 +22,9 @@ pub mod calendar;
 pub mod constructed;
 pub mod data_link;
 pub mod datatype;
+// Replacing a file whole through a synchronized temporary file (#2921).
+#[cfg(feature = "std")]
+pub mod durable;
 pub mod enums;
 pub mod error;
 pub mod map_hash;

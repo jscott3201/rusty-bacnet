@@ -24,7 +24,7 @@
 //! authorized.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use bacnet_ops::octets::hex;
 use bacnet_types::sync::MutexExt;
@@ -40,8 +40,6 @@ pub(crate) const FILE: &str = "plan-budget.json";
 
 /// The file's format.
 const VERSION: u32 = 1;
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,12 +110,7 @@ pub(crate) fn write(workspace: &Path, plan: &PlanGrant, used: u32) -> Result<(),
         used,
     })
     .map_err(|e| format!("cannot encode the write count: {e}"))?;
-    let temp = workspace.join(format!(
-        ".plan-budget-{}-{}.tmp",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    bacnet_tool::safety::file::publish(&temp, &path, &text, false)
+    bacnet_tool::safety::file::publish(&path, &text, false)
         .map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 

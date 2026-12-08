@@ -22,6 +22,8 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use bacnet_types::durable::Options;
+
 use super::AttachError;
 use super::salt::{self, SaltError};
 
@@ -49,8 +51,9 @@ pub(crate) fn fresh() -> Result<Nonce, AttachError> {
     Ok(Nonce(nonce))
 }
 
-/// How many times the rename into place is tried while it fails for a
-/// moment (a reader holding the old file, say), and how long apart.
+/// How many times the publish is tried while it fails for a moment (a
+/// reader holding the old file as the rename runs, say), and how long
+/// apart.
 const PUBLISH_TRIES: u32 = 3;
 const PUBLISH_RETRY: Duration = Duration::from_millis(20);
 
@@ -61,40 +64,35 @@ pub(crate) fn publish(dir: &Path, nonce: &Nonce) -> Result<(), AttachError> {
     publish_with(
         dir,
         nonce,
-        |from, to| std::fs::rename(from, to),
+        |path, bytes| salt::publish_private(path, bytes, Options::replace()),
         || {
             std::thread::sleep(PUBLISH_RETRY);
         },
     )
 }
 
-/// [`publish`], renaming with `rename` and resting with `pause` between
-/// tries.
+/// [`publish`], publishing with `place` and resting with `pause` between
+/// tries. Each try writes a temporary file of its own, which a failed try
+/// removes.
 fn publish_with(
     dir: &Path,
     nonce: &Nonce,
-    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+    mut place: impl FnMut(&Path, &[u8]) -> io::Result<()>,
     pause: impl Fn(),
 ) -> Result<(), AttachError> {
     sweep(dir);
     let path = dir.join(NONCE_FILE);
-    let renamed = salt::write_temporary(dir, NONCE_FILE, &nonce.0).and_then(|temporary| {
-        let mut tries = 1;
-        let renamed = loop {
-            match rename(&temporary, &path) {
-                Err(e) if transient(&e) && tries < PUBLISH_TRIES => {
-                    tries += 1;
-                    pause();
-                }
-                renamed => break renamed,
+    let mut tries = 1;
+    let published = loop {
+        match place(&path, &nonce.0) {
+            Err(e) if transient(&e) && tries < PUBLISH_TRIES => {
+                tries += 1;
+                pause();
             }
-        };
-        if renamed.is_err() {
-            salt::remove_temporary(&temporary);
+            published => break published,
         }
-        renamed
-    });
-    renamed.map_err(|e| {
+    };
+    published.map_err(|e| {
         AttachError(format!(
             "cannot publish {}: {e}; not listening for MCP, try again",
             path.display()
@@ -102,7 +100,7 @@ fn publish_with(
     })
 }
 
-/// Whether a failed rename may pass if tried again: access denied, or on
+/// Whether a failed publish may pass if tried again: access denied, or on
 /// Windows a sharing violation.
 fn transient(error: &io::Error) -> bool {
     /// `ERROR_SHARING_VIOLATION`.
@@ -116,12 +114,13 @@ fn transient(error: &io::Error) -> bool {
 
 /// Remove the nonce's temporary files of earlier runs from `dir`: only a
 /// TUI that stopped mid-publish leaves one, and the lock's holder alone
-/// writes them.
+/// writes them. They are named as [`bacnet_types::durable`] names them:
+/// the nonce's name behind a dot, then a process ID, a count and `.tmp`.
 fn sweep(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let prefix = format!("{NONCE_FILE}.");
+    let prefix = format!(".{NONCE_FILE}.");
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
