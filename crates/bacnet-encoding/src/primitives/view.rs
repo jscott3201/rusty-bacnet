@@ -90,7 +90,9 @@ impl<'a> CharacterStringRef<'a> {
 ///   characters, or hold one that isn't a Unicode scalar value.
 ///
 /// JIS X 0208 and ISO 8859-1 contents are taken as they are.
-pub(super) fn check_character_string(contents: &[u8]) -> Result<(), Error> {
+///
+/// Returns the character-set octet and the string after it.
+pub(super) fn check_character_string(contents: &[u8]) -> Result<(u8, &[u8]), Error> {
     let Some((&charset_id, payload)) = contents.split_first() else {
         return Err(Error::decoding(
             0,
@@ -133,7 +135,7 @@ pub(super) fn check_character_string(contents: &[u8]) -> Result<(), Error> {
         charset::IBM_MICROSOFT_DBCS | charset::JIS_X_0208 | charset::ISO_8859_1 => {}
         other => return Err(unknown_charset(other)),
     }
-    Ok(())
+    Ok((charset_id, payload))
 }
 
 /// One application-tagged value of a primitive datatype (Clause 20.2.2 to
@@ -278,10 +280,11 @@ pub(super) fn decode_application_primitive<const IN_DATA: bool>(
                 .into(),
         );
     }
-    if data.len() < content_end {
+    // `content_end` is at or past `content_start`, so only the data's end
+    // can refuse.
+    let Some(content) = data.get(content_start..content_end) else {
         return Err(Error::buffer_too_short(content_end, data.len()));
-    }
-    let content = &data[content_start..content_end];
+    };
     let at = |error| {
         if IN_DATA {
             rebased(content_start)(error)
