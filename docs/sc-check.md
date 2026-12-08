@@ -349,13 +349,18 @@ error does not say), strings `summary`, `hint` and `detail`, nullable string
 `error_code`, and array `presented` of objects with `subject`, `issuer`,
 integer `not_after_unix`, `signature_algorithm`, array `names` and integer
 `more_names`, untrusted and not verified. `names` holds the certificate's
-first 8 DNS names and IP addresses as the certificate has them, not quoted
-and not escaped beyond JSON's own escaping, a DNS name cut at 64 characters
-with `…` after it, and `more_names` counts the rest (#2909). For a hub
-certificate for another host, `detail` names the host dialled and leaves out
-the names the certificate carries; the TLS library's own text in `detail`
-is cut at 512 characters, with every character outside printable ASCII
-written as `\u{..}`. A connection that succeeds says this node's credentials and
+first 8 DNS names and IP addresses, each an object with string `name`, as
+the certificate has it, not quoted and not escaped beyond JSON's own
+escaping, a DNS name cut at 64 characters, and boolean `cut`, true when
+the name went on past them; `more_names` counts the rest (#2909). For a hub
+certificate for another host, `detail` names the host dialled and lists
+the certificate's first 3 DNS names and IP addresses, each as the Names
+line shows it, with a count of the rest. Text a peer chose is escaped in
+`detail` (printable ASCII as it is but for `"`, `'` and `\`, which take a
+backslash; tab, carriage return and line feed as `\t`, `\r` and `\n`; any
+other character as `\u{..}`) and cut, with `… (N more characters)` after
+it: the TLS library's own text at 512 characters, a hub's reason for a NAK
+and a WebSocket close reason at 256. A connection that succeeds says this node's credentials and
 settings work with that hub now; it says nothing about other hubs, and the
 inventory's `unassessed` list still describes the offline checks.
 
@@ -440,11 +445,14 @@ DNS names and IP addresses the certificate carries, in `sc-check --connect`
 and in the TUI's connection doctor (#2909). They come from a certificate no
 one has verified, so they are shown bounded: at most 8 and a count of the
 rest, each DNS name cut at 64 characters (`…` after the closing quote) and in
-double quotes, with every character outside printable ASCII escaped as
-`\u{..}`. A DNS name in a certificate is ASCII and the check matches no
-other, so a look-alike letter from another script shows as its code point.
-The error's own text names the host dialled and leaves the certificate's
-names out. Reissue the hub's certificate with that name or address, or dial
+double quotes, with every character outside printable ASCII escaped (as
+`\u{..}`, a tab or line feed as `\t` or `\n`) and a quote, apostrophe or
+backslash after a backslash. A DNS name in a certificate is ASCII and the
+check matches no other, so a look-alike letter from another script shows as
+its code point. The error's own text, which a running node logs and Python
+and MCP report, names the host dialled and lists the first 3 of those names
+the same way, with a count of the rest. Reissue the hub's certificate with
+that name or address, or dial
 a name it already carries.
 
 Where neither is possible, `--sc-hub-name-check off` (`hub_name_check = "off"`

@@ -3,8 +3,8 @@
 //! peer, such as a TLS library's refusal or a hub's reason for a NAK, so
 //! the printer writes each character that could move the cursor, or
 //! reorder or hide the text around it, as `\u{..}`, and cuts a text long
-//! enough to flood the terminal. The transport bounds the TLS library's
-//! text at the source; this is the last line, for whatever else reaches it.
+//! enough to flood the terminal. The transport bounds what a peer sends at
+//! the source; this is the last line, for whatever else reaches it.
 
 use bacnet_types::text::{breaks_line, is_hidden_on_screen};
 
@@ -18,14 +18,33 @@ pub(crate) const MAX_CHARS: usize = 4096;
 /// characters, letters of any script among them, pass as they are: a path
 /// or a name in the user's own language stays readable.
 pub(crate) fn printable(text: &str) -> String {
+    shown(text, true)
+}
+
+/// [`printable()`] for a text printed on one line of a report: a line feed
+/// and a tab are written as `\u{..}` too, so the text can't start a line
+/// that passes for one of the report's own. Only `sc-check --connect`'s
+/// report, an `sc-tls` build's, prints one.
+#[cfg_attr(not(feature = "sc-tls"), allow(dead_code))]
+pub(crate) fn one_line(text: &str) -> String {
+    shown(text, false)
+}
+
+fn shown(text: &str, lines: bool) -> String {
     let mut shown = String::new();
     let mut count = 0;
     for (at, ch) in text.char_indices() {
-        let kept = matches!(ch, '\n' | '\t') || !(breaks_line(ch) || is_hidden_on_screen(ch));
+        let kept = if matches!(ch, '\n' | '\t') {
+            lines
+        } else {
+            !(breaks_line(ch) || is_hidden_on_screen(ch))
+        };
         let width = if kept { 1 } else { ch.escape_unicode().len() };
         if count + width > MAX_CHARS {
-            let more = text[at..].chars().count();
-            shown.push_str(&format!("… ({more} more characters)"));
+            match text[at..].chars().count() {
+                1 => shown.push_str("… (1 more character)"),
+                more => shown.push_str(&format!("… ({more} more characters)")),
+            }
             return shown;
         }
         count += width;

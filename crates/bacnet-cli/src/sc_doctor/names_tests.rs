@@ -131,22 +131,26 @@ mod from_a_certificate {
     }
 
     /// A name past 64 characters is cut there, with `…` after the closing
-    /// quote, and after the name in the JSON's form; one of 64 is whole. A
-    /// cut never splits a character.
+    /// quote; the JSON's form is the 64 characters, with the cut flagged
+    /// beside them. One of 64 is whole. A cut never splits a character.
     #[test]
     fn a_long_name_is_cut_at_64_characters() {
         let at = "a".repeat(MAX_NAME_CHARS);
         assert_eq!(CertName::dns(&at).to_string(), format!("\"{at}\""));
         assert_eq!(CertName::dns(&at).raw(), at);
+        assert!(!CertName::dns(&at).is_cut());
         let past = CertName::dns(&format!("{at}b.example"));
         assert_eq!(past.to_string(), format!("\"{at}\"…"));
-        assert_eq!(past.raw(), format!("{at}…"));
+        assert_eq!(past.raw(), at);
+        assert!(past.is_cut());
         let wide = CertName::dns(&"é".repeat(100));
         assert_eq!(
             wide.to_string(),
             format!("\"{}\"…", r"\u{e9}".repeat(MAX_NAME_CHARS))
         );
-        assert_eq!(wide.raw(), format!("{}…", "é".repeat(MAX_NAME_CHARS)));
+        assert_eq!(wide.raw(), "é".repeat(MAX_NAME_CHARS));
+        assert!(wide.is_cut());
+        assert!(!CertName::Ip("10.9.8.7".parse().unwrap()).is_cut());
         let long = CertNames::of(&[dns(&"x".repeat(100_000))]);
         assert_eq!(
             long.names[0].to_string().chars().count(),
@@ -154,15 +158,16 @@ mod from_a_certificate {
         );
     }
 
-    /// Control and invisible characters show as `\u{..}`, so a name can't
-    /// clear the screen, move the cursor or reorder what follows; a quote
-    /// in a name is escaped, so it can't pass for two names. However the
-    /// name is made, what shows is bounded.
+    /// Control and invisible characters show as `\u{..}` (a line feed as
+    /// `\n`), so a name can't clear the screen, move the cursor, start a
+    /// line or reorder what follows; a quote in a name is escaped, so it
+    /// can't pass for two names. However the name is made, what shows is
+    /// bounded.
     #[test]
     fn control_characters_show_escaped() {
         let cases = [
             ("esc\u{1b}[2J.example", "\"esc\\u{1b}[2J.example\""),
-            ("a\nb.example", "\"a\\u{a}b.example\""),
+            ("a\nb.example", "\"a\\nb.example\""),
             ("a\u{202e}b.example", "\"a\\u{202e}b.example\""),
             ("bell\u{7}.example", "\"bell\\u{7}.example\""),
             ("del\u{7f}.example", "\"del\\u{7f}.example\""),

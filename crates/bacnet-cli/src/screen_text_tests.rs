@@ -30,3 +30,27 @@ fn a_long_text_is_cut_and_counted() {
         format!("{}… (318 more characters)", r"\u{1b}".repeat(682))
     );
 }
+
+/// One character past the bound is one, not "1 more characters".
+#[test]
+fn one_character_left_out_is_one() {
+    let whole = "a".repeat(MAX_CHARS);
+    assert_eq!(
+        printable(&format!("{whole}b")),
+        format!("{whole}… (1 more character)")
+    );
+}
+
+/// On one line, a line feed and a tab are written as code points too, so
+/// a peer's text can't start a line of the report's own; the rest is as
+/// [`printable()`] writes it.
+#[test]
+fn one_line_keeps_the_text_on_its_line() {
+    assert_eq!(
+        one_line("reason\n  Hint: fake\tline\u{1b}[2J \"Zürich\""),
+        r#"reason\u{a}  Hint: fake\u{9}line\u{1b}[2J "Zürich""#
+    );
+    let lines = one_line(&"\n".repeat(10_000));
+    assert!(!lines.contains('\n'));
+    assert!(lines.ends_with(" more characters)"), "{lines}");
+}

@@ -9,7 +9,8 @@
 //! cursor, hide what follows it, pass for two names, or pass for another
 //! name in look-alike letters. A certificate's DNS names are ASCII, and the
 //! name check matches no other. The JSON carries each name as the
-//! certificate has it, cut but not escaped, for its writer to escape.
+//! certificate has it, cut but not escaped, for its writer to escape, and
+//! whether it was cut.
 
 use std::fmt::{self, Write as _};
 use std::net::IpAddr;
@@ -50,21 +51,27 @@ impl CertName {
         }
     }
 
-    /// The name as the certificate has it, cut but not escaped, with `…`
-    /// after a cut DNS name: for the JSON, whose writer escapes.
+    /// The name as the certificate has it, cut but not escaped: for the
+    /// JSON, whose writer escapes, beside [`Self::is_cut`].
     pub(crate) fn raw(&self) -> String {
         match self {
-            Self::Dns { text, cut: true } => format!("{text}…"),
-            Self::Dns { text, cut: false } => text.clone(),
+            Self::Dns { text, .. } => text.clone(),
             Self::Ip(address) => address.to_string(),
         }
     }
+
+    /// Whether a DNS name went on past [`MAX_NAME_CHARS`].
+    pub(crate) fn is_cut(&self) -> bool {
+        matches!(self, Self::Dns { cut: true, .. })
+    }
 }
 
-/// A DNS name in double quotes, a quote or a backslash in it escaped with a
-/// backslash and every other character outside printable ASCII written as
-/// `\u{..}`, with `…` after the closing quote when it was cut; an IP
-/// address as it is.
+/// A DNS name in double quotes, each character written as
+/// [`char::escape_default`] writes it (printable ASCII as it is but for
+/// `"`, `'` and `\`, which take a backslash; tab, carriage return and line
+/// feed as `\t`, `\r` and `\n`; any other as `\u{..}`), with `…` after the
+/// closing quote when it was cut; an IP address as it is. The transport
+/// lists a refused certificate's names in a dial's error the same way.
 impl fmt::Display for CertName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (text, cut) = match self {
@@ -73,11 +80,7 @@ impl fmt::Display for CertName {
         };
         f.write_char('"')?;
         for ch in text.chars() {
-            match ch {
-                '"' | '\\' => write!(f, "\\{ch}")?,
-                ' '..='~' => f.write_char(ch)?,
-                _ => write!(f, "{}", ch.escape_unicode())?,
-            }
+            write!(f, "{}", ch.escape_default())?;
         }
         f.write_char('"')?;
         if cut {

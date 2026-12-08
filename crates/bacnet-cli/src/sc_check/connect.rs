@@ -85,12 +85,20 @@ struct Presented {
     #[serde(skip)]
     not_after: String,
     signature_algorithm: String,
-    /// Its first DNS names and IP addresses, bounded (#2909): each as the
-    /// certificate has it, a DNS name cut at 64 characters with `…` after
-    /// it. Not escaped: the JSON writer escapes.
-    names: Vec<String>,
+    /// Its first DNS names and IP addresses, bounded (#2909).
+    names: Vec<PresentedName>,
     /// How many more it carries.
     more_names: usize,
+}
+
+/// One name a refused hub's certificate carries.
+#[derive(Serialize)]
+struct PresentedName {
+    /// The name as the certificate has it, a DNS name cut at 64
+    /// characters. Not escaped here: the JSON writer escapes.
+    name: String,
+    /// Whether the name went on past the cut.
+    cut: bool,
 }
 
 /// Dial the hub once with the command line's SC settings, and disconnect.
@@ -161,7 +169,14 @@ fn failure(error: &Error) -> Failure {
                     not_after_unix: cert.not_after_unix,
                     not_after: cert.not_after,
                     signature_algorithm: cert.signature_algorithm,
-                    names: names.names.iter().map(|name| name.raw()).collect(),
+                    names: names
+                        .names
+                        .iter()
+                        .map(|name| PresentedName {
+                            name: name.raw(),
+                            cut: name.is_cut(),
+                        })
+                        .collect(),
                     more_names: names.more,
                 }
             })
@@ -252,9 +267,10 @@ fn failed(failure: &Failure, output: &mut impl Write) -> io::Result<()> {
     if let Some(names) = &failure.names {
         writeln!(output, "  Names: {names} (as presented, not verified)")?;
     }
-    // A hub's reason for a NAK is its own text; printed escaped and
-    // bounded, as a fatal error is.
-    let detail = crate::screen_text::printable(&failure.detail);
+    // A hub's reason for a NAK is its own text. The transport escapes it;
+    // this is printed escaped and bounded on its one line as well, so
+    // nothing in it can pass for a line of the report.
+    let detail = crate::screen_text::one_line(&failure.detail);
     match &failure.error_code {
         Some(code) => writeln!(output, "  Detail: {detail} (BACnet/SC error code {code})")?,
         None => writeln!(output, "  Detail: {detail}")?,

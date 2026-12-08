@@ -3,7 +3,8 @@
 //! the DNS names and IP addresses the certificate carries, at most eight
 //! and a count of the rest, each cut and escaped, since a refused hub's
 //! certificate is hostile input. The dial's own text, which the doctor, the
-//! link and the log show, leaves the names out.
+//! link and the log show, lists the first three the same way and counts the
+//! rest.
 
 use bacnet_test_pki::{Spec, Usage};
 use bacnet_transport::sc::{ScCertificateRejection, ScTlsFailure};
@@ -24,13 +25,12 @@ fn kept_texts(app: &App) -> Vec<String> {
     vec![doctor.clone(), link.summary.clone(), link.detail.clone()]
 }
 
-/// Each kept text says the certificate does not name the host dialled,
-/// leaves the presented names out (each ends `.example`; the host dialled
-/// is 127.0.0.1), holds no control character and is short.
-fn assert_names_left_out(app: &App) {
+/// Each kept text holds no control character and is short; the doctor's
+/// says the certificate does not name the host dialled (127.0.0.1) and
+/// lists the names as `listed`.
+fn assert_kept_texts_bounded(app: &App, listed: &str) {
     for text in kept_texts(app) {
         assert!(!text.chars().any(char::is_control), "{text:?}");
-        assert!(!text.contains(".example"), "{text}");
         assert!(text.len() < 1024, "{}", text.len());
     }
     let doctor = &kept_texts(app)[0];
@@ -41,6 +41,7 @@ fn assert_names_left_out(app: &App) {
         ),
         "{doctor}"
     );
+    assert!(doctor.contains(listed), "{doctor}");
 }
 
 /// `text` without white space, borders and the frame's quotes, so a note
@@ -109,7 +110,10 @@ async fn the_doctor_lists_the_names_the_hub_certificate_carries() {
         "{shown}"
     );
     assert!(!shown.chars().any(char::is_control), "{shown:?}");
-    assert_names_left_out(&app);
+    assert_kept_texts_bounded(
+        &app,
+        "it names \"hub.elsewhere.example\", 10.9.8.7, \"esc\\u{1b}[2J.elsewhere.example\"",
+    );
 }
 
 /// A certificate packed with names, each with an escape sequence: the dial's
@@ -124,7 +128,17 @@ async fn a_certificate_packed_with_names_keeps_the_text_short() {
     let shown = shown.expect("names");
     assert_eq!((shown.names.len(), shown.more), (8, 892));
     assert!(shown.to_string().len() < 1024, "{shown}");
-    assert_names_left_out(&app);
+    let name = |n: &str| format!("\"esc\\u{{1b}}[2J{n}.a-label-to-fill-the-certificate.example\"");
+    let listed = format!(
+        "it names {}, {}, {}, and 897 more",
+        name("0000"),
+        name("0001"),
+        name("0002")
+    );
+    assert_kept_texts_bounded(&app, &listed);
+    for text in kept_texts(&app) {
+        assert!(!text.contains("0003.a-label"), "{text}");
+    }
 }
 
 /// Many names show as eight and a count of the rest; a name past 64

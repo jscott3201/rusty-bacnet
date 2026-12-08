@@ -8,7 +8,6 @@ use tokio_tungstenite::tungstenite::Error as TungsteniteError;
 
 use bacnet_types::error::Error;
 
-use super::peer_info::escaped_bounded;
 use super::tls_failure;
 use crate::sc::{ScConnectError, ScWebSocketErrorKind};
 use crate::sc_frame::{BACNET_SC_DIRECT_SUBPROTOCOL, BACNET_SC_HUB_SUBPROTOCOL};
@@ -162,12 +161,7 @@ pub(super) fn closed_by_peer(
             format!("WebSocket closed by the peer with status {}", frame.code)
         }
         Some(frame) => {
-            let mut truncated = false;
-            let mut reason =
-                escaped_bounded(&frame.reason.as_str(), &mut truncated, CLOSE_REASON_LIMIT);
-            if truncated {
-                reason.push_str("...");
-            }
+            let reason = crate::peer_text::bounded(frame.reason.as_str(), CLOSE_REASON_LIMIT);
             format!(
                 "WebSocket closed by the peer with status {}: {reason}",
                 frame.code
@@ -278,13 +272,17 @@ mod tests {
         }
     }
 
-    /// A long reason is cut at the bound, and says so.
+    /// A long reason is cut at the bound, and says how much was left out:
+    /// 42 escapes of six characters fit in 256, and the other 81 are
+    /// counted.
     #[test]
     fn a_long_close_reason_is_bounded() {
         let shown = message(&"\u{1b}".repeat(123));
         let reason = shown.split_once(": ").unwrap().1;
-        assert!(reason.len() <= CLOSE_REASON_LIMIT + 3, "{}", reason.len());
-        assert!(reason.ends_with("..."), "{reason}");
+        assert_eq!(
+            reason,
+            format!("{}… (81 more characters)", r"\u{1b}".repeat(42))
+        );
         assert!(!shown.chars().any(char::is_control));
     }
 }
