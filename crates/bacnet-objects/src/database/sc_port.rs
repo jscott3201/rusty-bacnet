@@ -159,13 +159,13 @@ impl ObjectDatabase {
     /// clock, to date its connection records with, and lends it again
     /// when a later reader is bound; with none nothing is lent, and their
     /// times read unspecified until one is bound. Taking the reader away
-    /// afterwards takes the link's clock away too. A File replaces one a previous start added; an instance
-    /// another object holds is refused, and so is one two ports name. A
-    /// link whose device UUID is not `device_uuid`, the identity's, is
-    /// refused too when both are set. Every File is checked as
-    /// [`add`](Self::add) will take it before the first is changed, and
-    /// nothing is lent before every check passes, so a refusal leaves the
-    /// ports and the database as they were.
+    /// afterwards takes the link's clock away too. A File replaces one a
+    /// previous start added; an instance another object holds is refused,
+    /// and so is one two ports name. A link whose device UUID is not
+    /// `device_uuid`, the identity's, is refused too when both are set.
+    /// Every File is checked as [`add`](Self::add) will take it before the
+    /// first is changed, and nothing is lent before every check passes, so
+    /// a refusal leaves the ports and the database as they were.
     #[doc(hidden)]
     pub fn publish_sc_ports_internal(
         &mut self,
@@ -240,7 +240,7 @@ impl ObjectDatabase {
     /// bound later (a device core lends a new copy of its clock after each
     /// time synchronization). With no reader, a clock that has no date is
     /// lent: the link's new records then read unspecified, as the
-    /// database's own times do. A publication with no reader does not come
+    /// database's own times do, until a reader is bound again. A publication with no reader does not come
     /// here, so that link keeps its events to date once one is bound.
     pub(super) fn lend_sc_clock_internal(&mut self) {
         let clock = self.clocks.clock.clone();

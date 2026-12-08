@@ -51,8 +51,10 @@ pub const MAX_ERROR_DETAILS: usize = 64;
 /// SC_Direct_Connect_Connection_Status serves, whatever its link hands it.
 /// A link's own bound is its configuration: the connections it may hold
 /// and a fixed few that have ended, and no more than this. Handed more,
-/// the object serves every connection that is up before any other record,
-/// and of the others the latest.
+/// the object serves connections that are up before any other record,
+/// and of the others the latest. Handed more that are up than this, it
+/// serves the first of them in the list's order, the longest-standing,
+/// and none of the others: the newest connections are then not shown.
 pub const MAX_DIRECT_CONNECTIONS_SERVED: usize = 1024;
 
 /// Whether a row can show `uri`: at most [`MAX_URI_OCTETS`] of printable
@@ -174,7 +176,11 @@ pub trait ScPortStatus: Send + Sync {
 
     /// The records of the direct connections the link initiated and
     /// accepted (Clause 12.56.Y22), one consistent copy, bounded by the
-    /// link's configuration. The default is a link that keeps none.
+    /// link's configuration, in the order of each record's latest event:
+    /// the record whose latest event is the earliest comes first. The
+    /// object relies on that order where it has to cut the list
+    /// ([`MAX_DIRECT_CONNECTIONS_SERVED`]). The default is a link that
+    /// keeps none.
     fn direct_connections(&self) -> Vec<BACnetSCDirectConnection> {
         Vec::new()
     }

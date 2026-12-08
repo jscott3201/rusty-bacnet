@@ -11,7 +11,8 @@
 //! [`MAX_ERROR_DETAILS`] printable characters, and the list to
 //! [`MAX_DIRECT_CONNECTIONS_SERVED`] records, a backstop above any link's
 //! own configured bound; a cut never hides a connection that is up while
-//! another record is served. A port with no view lent serves hubs
+//! another record is served, and hides the newest of them only when more
+//! are up than the list serves. A port with no view lent serves hubs
 //! never connected and an empty list.
 
 use bacnet_encoding::constructed::sc_port::{
@@ -92,10 +93,12 @@ const MAX_HOST_NAME_OCTETS: usize = 255;
 /// string bounded no record can fail to encode; were one to, it is left
 /// out rather than fail the read of the others.
 ///
-/// A list longer than the port serves is cut, in its own order: every
-/// connection that is up is served before any other record, and of the
+/// A list longer than the port serves is cut, in its own order:
+/// connections that are up are served before any other record, and of the
 /// others the last in the list, which a link keeps in the order of their
-/// latest event.
+/// latest event. With more up than the port serves, the first of them in
+/// that order are served, the longest-standing, and the newest are not
+/// shown.
 pub(super) fn direct_connections(sc: &ScPort) -> Result<PropertyValue, Error> {
     let records = (sc.status.as_ref()).map_or_else(Vec::new, |status| status.direct_connections());
     let up =

@@ -159,19 +159,25 @@ async fn events_before_a_clock_are_dated_from_their_age_when_one_is_lent() {
     );
 }
 
-/// A clock with no date to give leaves the stamp unspecified for good.
+/// An event recorded under a clock with no date to give reads unspecified
+/// and waits like one from before any clock: the next clock that has a
+/// date gives it one, from its age.
 #[tokio::test(start_paused = true)]
-async fn a_clock_with_no_date_leaves_the_stamp_unspecified() {
+async fn an_event_under_a_clock_with_no_date_waits_for_one_that_has() {
     let recorder = ScPortRecorder::new();
     recorder.lend_clock(Box::new(|_| None));
     recorder.hub_connected(ScActiveHub::Primary);
-    recorder.lend_clock(clock(9));
-    assert_eq!(
+    let shown = |recorder: &ScPortRecorder| {
         recorder
             .hub_connection(ScActiveHub::Primary)
-            .connect_timestamp,
-        UNSPECIFIED_DATE_TIME
-    );
+            .connect_timestamp
+    };
+    assert_eq!(shown(&recorder), UNSPECIFIED_DATE_TIME);
+    tokio::time::advance(Duration::from_secs(2 * 3600)).await;
+    recorder.lend_clock(Box::new(|_| None));
+    assert_eq!(shown(&recorder), UNSPECIFIED_DATE_TIME);
+    recorder.lend_clock(clock(9));
+    assert_eq!(hour(shown(&recorder)), Some(7));
 }
 
 /// The clock is asked once for an event, not once for each read.

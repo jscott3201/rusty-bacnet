@@ -409,8 +409,11 @@ As built (PR 2a, the status feed of §5 without the lent hub):
   size follows the operator's configuration and never what peers do. A
   full list gives up the record that ended longest ago for a new one
   (the list is in the order of each record's last event); a live
-  connection's record is never given up, and a failure that finds
-  nothing ended to replace is not recorded. A record is not replaced by
+  connection's record is never given up, and a failure that arrives
+  while at least as many connections are up as the list holds is not
+  recorded. A record that ends moves to the list's last place, so Y22's
+  order changes at an end: a client reading the array by index across
+  one can skip or repeat a record. A record is not replaced by
   one of an earlier connection to the same peer (generations only grow),
   nor a live one by a failed dial. A failed dial's record names the URI
   and no peer, since none confirmed who it was. The count of records
@@ -426,8 +429,10 @@ As built (PR 2a, the status feed of §5 without the lent hub):
   records (`MAX_DIRECT_CONNECTIONS_SERVED`): the recorder's capacity is
   clamped to that, so a churn of peers can't push a live record out of
   what is served, and a longer list (more connections up than that, or
-  another view's) is cut with every CONNECTED record served first and
-  then the latest others. It leaves out a peer's host name longer than 255
+  another view's) is cut with CONNECTED records served first and then
+  the latest others. Past 1024 live records the object serves the first
+  1024 of them in list order, the longest-standing, and the newest are
+  not shown. It leaves out a peer's host name longer than 255
   octets or not printable. With every string bounded no record can fail
   to encode; one that did would be left out, not fail the read.
 - `set_clock_reader` lends the new reader to every published SC port's
@@ -436,7 +441,10 @@ As built (PR 2a, the status feed of §5 without the lent hub):
   change to the device core, and a reader first bound after publication
   dates the events recorded before it. Binding no reader lends the links
   a clock with no date, so their new records read unspecified as the
-  database's own times do. The database holds no extra field for
+  database's own times do. The rule is uniform: an event the link has no
+  date for (no clock yet, or one with no date to give) keeps its instant
+  and is dated from its age by the next clock lent that has a date. The
+  database holds no extra field for
   this (`Node<BipTransport>`'s pinned size is unchanged).
 - One enum names a hub: `ScActiveHub` now lives in
   `bacnet_types::sc_port`, and the transport re-exports it at its old

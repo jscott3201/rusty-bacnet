@@ -18,8 +18,9 @@
 //! ([`MAX_DIRECT_CONNECTIONS_SERVED`]). The list is in the order of each
 //! record's last event, and a full one gives up the record that ended
 //! longest ago for a new one. A live connection's record is never given
-//! up, and no failure a peer can cause displaces one: with nothing ended
-//! to give up, the failure is not recorded. A record holds
+//! up, and no failure a peer can cause displaces one: while at least as
+//! many connections are up as the list holds, a failure is not recorded.
+//! A record holds
 //! codes, addresses and identifiers this node parsed itself, and a detail
 //! string built here from the cause, of at most [`MAX_ERROR_DETAILS`]
 //! characters. The one string a peer supplies is the URI of a connection
@@ -29,9 +30,10 @@
 //!
 //! **Dates.** The link has no wall clock. A device lends one
 //! ([`ScPortRecorder::lend_clock`]) and each event is dated once, when it
-//! happens. An event from before that keeps its monotonic instant and is
-//! dated when the clock is lent, from its age. With no clock, every date
-//! and time reads unspecified.
+//! happens. An event the link has no date for, from before any clock or
+//! under one that had none to give, keeps its monotonic instant and is
+//! dated from its age by the next clock lent that has a date. Until then,
+//! its date and time read unspecified.
 //!
 //! **Locks.** Two leaf mutexes, the clock's and then the records'. An event
 //! reads the clock under the first alone, so a slow clock never holds the
@@ -68,17 +70,18 @@ pub(crate) const ENDED_RECORDS_KEPT: usize = 16;
 enum Stamp {
     /// It hasn't.
     Never,
-    /// Before any clock was lent: dated from its age once one is.
+    /// With no clock lent, or under one that had no date to give: dated
+    /// from its age by the next clock lent that has one.
     Undated(Instant),
-    /// Dated by the clock, which may have had no date to give.
-    Dated(Option<(Date, Time)>),
+    /// Dated by the clock.
+    Dated((Date, Time)),
 }
 
 impl Stamp {
     fn shown(self) -> (Date, Time) {
         match self {
-            Self::Dated(Some(when)) => when,
-            Self::Never | Self::Undated(_) | Self::Dated(None) => UNSPECIFIED_DATE_TIME,
+            Self::Dated(when) => when,
+            Self::Never | Self::Undated(_) => UNSPECIFIED_DATE_TIME,
         }
     }
 }
@@ -158,14 +161,16 @@ impl Records {
     /// The held record stays when it is of a later connection (generations
     /// only grow, and two commits may record out of order), or when it is
     /// up and `record` is a failed dial, which says nothing about it. A
-    /// full list gives up the records that ended longest ago. With as many
-    /// up as the capacity, a failure is not kept, and gives nothing up:
-    /// nothing a peer does displaces a connection that is up. A connection that is up always is kept: the
-    /// capacity counts one for each the link may hold, so it finds an
-    /// ended record to replace, and where the link may hold more than the
-    /// capacity (a listener's cap past what a port serves) the list grows
-    /// by that connection rather than hide it, and shrinks again as those
-    /// end.
+    /// full list gives up the records that ended longest ago. While at
+    /// least as many are up as the capacity, a failure is not kept, and
+    /// gives nothing up: nothing a peer does displaces a connection that
+    /// is up. A connection that is up always is kept: the capacity counts
+    /// one for each the link may hold, so it finds an ended record to
+    /// replace, and where the link may hold more than the capacity (a
+    /// listener's cap past what a port serves) the list grows by that
+    /// connection rather than hide it. It comes back within the capacity
+    /// not as those end but at the next record for a new peer, which
+    /// gives up ended records until it fits.
     fn put(&mut self, record: DirectRecord, capacity: usize) -> bool {
         let up = |held: &DirectRecord| held.state == RowState::CONNECTED;
         let same =
@@ -268,19 +273,21 @@ impl ScPortRecorder {
     }
 
     /// Record one event: `change` gets the records and the event's stamp,
-    /// read from the clock before the records are locked.
+    /// read from the clock before the records are locked. With no clock,
+    /// or one that has no date now, the event keeps its instant for a
+    /// later clock to date.
     fn record(&self, change: impl FnOnce(&mut Records, Stamp)) {
         let clock = self.clock.locked();
-        let now = match clock.as_ref() {
-            Some(clock) => Stamp::Dated(clock(Duration::ZERO)),
+        let now = match clock.as_ref().and_then(|clock| clock(Duration::ZERO)) {
+            Some(when) => Stamp::Dated(when),
             None => Stamp::Undated(Instant::now()),
         };
         change(&mut self.records.locked(), now);
     }
 
-    /// Take `clock` as the device's, and date with it every event recorded
-    /// before any clock was lent, each from its age. An event the clock
-    /// has no date for goes on waiting, for a clock lent later.
+    /// Take `clock` as the device's, and date with it every event still
+    /// waiting for a date, each from its age. An event the clock has no
+    /// date for goes on waiting, for a clock lent later.
     pub(crate) fn lend_clock(&self, clock: ScPortClock) {
         let mut held = self.clock.locked();
         let undated: Vec<Instant> = (self.records.locked().stamps())
@@ -298,7 +305,7 @@ impl ScPortRecorder {
             if let Stamp::Undated(at) = *stamp
                 && let Some((_, Some(when))) = dated.iter().find(|(dated, _)| *dated == at)
             {
-                *stamp = Stamp::Dated(Some(*when));
+                *stamp = Stamp::Dated(*when);
             }
         }
         *held = Some(clock);
