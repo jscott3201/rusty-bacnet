@@ -40,6 +40,7 @@ fn a_reverts_preview_lists_its_writes_newest_first() {
     ];
     let address = file[0].address.clone().unwrap();
     let preview = undo_preview(&file, &address, None).unwrap();
+    assert!(preview.reverts && !preview.batch, "{preview:?}");
     assert_eq!(instances(&preview), [4, 2, 3, 1]);
     let reversed: Vec<Entry> = file.iter().rev().cloned().collect();
     let again = undo_preview(&reversed, &address, None).unwrap();
@@ -51,8 +52,9 @@ fn a_reverts_preview_lists_its_writes_newest_first() {
     );
 }
 
-/// One write goes as one WriteProperty, and a batch as one
-/// WritePropertyMultiple of them all.
+/// One write goes as one WriteProperty, a revert's of one included, and a
+/// batch as one WritePropertyMultiple of them all: only a revert's
+/// preview ([`Preview::reverts`]) says a WriteProperty goes for each.
 #[test]
 fn a_preview_says_what_goes_out() {
     let single = undo_preview(
@@ -64,6 +66,7 @@ fn a_preview_says_what_goes_out() {
     assert_eq!(single.requests("A"), "one WriteProperty to device 100 at A");
     let batch = Preview {
         batch: true,
+        reverts: false,
         items: vec![single.items[0].clone(), single.items[0].clone()],
         ..single
     };

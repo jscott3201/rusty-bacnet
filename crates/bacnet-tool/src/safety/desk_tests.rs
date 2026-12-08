@@ -78,6 +78,7 @@ fn preview(item: Planned) -> Preview {
         why: item.why,
         items: vec![item],
         batch: false,
+        reverts: false,
     }
 }
 

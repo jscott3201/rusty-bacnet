@@ -67,6 +67,7 @@ async fn a_refused_ledger_is_left_as_it_is_and_nothing_is_reverted_from_it() {
         device: DEVICE,
         items: Vec::new(),
         batch: false,
+        reverts: false,
         gate: Gate::Allowed(Tier::T1),
         why: None,
     };

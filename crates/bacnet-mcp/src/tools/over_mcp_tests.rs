@@ -46,6 +46,7 @@ fn at_16(object_type: ObjectType, tier: Tier) -> Preview {
         device: 100,
         items: vec![item],
         batch: false,
+        reverts: false,
         gate: Gate::Allowed(tier),
         why: None,
     }

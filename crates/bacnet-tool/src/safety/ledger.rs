@@ -258,10 +258,12 @@ fn shown(text: &str) -> String {
 impl Entry {
     /// Its place in a revert, as a sort key: the latest write first, by
     /// sequence number and then id. The desk undoes entries in this order
-    /// ([`Desk::revert`](super::desk::Desk::revert)), and every list a
-    /// person confirms a revert from is in it too (a revert's preview,
-    /// [`undo_preview`](super::plan::undo_preview)), so a revert is listed
-    /// as it goes (#3050).
+    /// ([`Desk::revert`](super::desk::Desk::revert)), and a list that
+    /// claims the send order sorts by it too (a revert's preview,
+    /// [`undo_preview`](super::plan::undo_preview), the TUI's light
+    /// revert, MCP's stdio confirmation and its digest), so what it lists
+    /// is how it goes (#3050). The TUI's armed revert-all lists the entries
+    /// that set a group's tier first, and says it is not the send order.
     pub fn revert_order(&self) -> std::cmp::Reverse<(u64, u64)> {
         std::cmp::Reverse((self.seq, self.id))
     }

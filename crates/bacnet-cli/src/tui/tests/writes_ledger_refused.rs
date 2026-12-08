@@ -267,6 +267,7 @@ async fn a_refused_ledger_is_shown_and_nothing_is_written_or_reverted() {
             device: LAB,
             items: Vec::new(),
             batch: false,
+            reverts: false,
             gate: Gate::Allowed(Tier::T1),
             why: None,
         }),

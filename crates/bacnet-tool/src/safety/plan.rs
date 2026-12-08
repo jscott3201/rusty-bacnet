@@ -148,6 +148,7 @@ pub fn undo_preview(
         device,
         items,
         batch: false,
+        reverts: true,
         gate,
         why,
     })
@@ -284,6 +285,7 @@ pub(crate) fn preview(
         device,
         items,
         batch,
+        reverts: false,
         gate,
         why,
     })

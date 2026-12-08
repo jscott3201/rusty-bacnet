@@ -369,6 +369,7 @@ fn a_declined_preview_says_so_in_the_footer() {
             device: 100,
             items: Vec::new(),
             batch: false,
+            reverts: false,
             gate: Gate::Allowed(Tier::T1),
             why: None,
         })),

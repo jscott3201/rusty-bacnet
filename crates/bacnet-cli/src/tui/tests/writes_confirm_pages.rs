@@ -96,6 +96,7 @@ fn showing(items: Vec<Planned>, batch: bool, tier: Tier) -> App {
         device: LAB,
         items,
         batch,
+        reverts: false,
         gate: Gate::Allowed(tier),
         why: None,
     };
