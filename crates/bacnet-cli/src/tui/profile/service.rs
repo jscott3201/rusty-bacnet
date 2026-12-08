@@ -51,25 +51,50 @@ pub(crate) enum Reply {
         error: String,
         profile: Profile,
     },
-    /// The key pin of the certificate file a [`Request::KeyPin`] named;
-    /// only a build with `sc-tls` reads one.
+    /// The key pin of the certificate file a [`Request::KeyPin`] named, and
+    /// the subject of the certificate it is the pin of; only a build with
+    /// `sc-tls` reads one.
     #[cfg(feature = "sc-tls")]
-    KeyPin(ScKeyPin),
+    KeyPin {
+        /// The pin.
+        pin: ScKeyPin,
+        /// The certificate's subject, escaped and bounded as the
+        /// inspection gives it.
+        subject: String,
+    },
 }
 
 /// The key pin of the hub certificate file at `path`, as `bacnet sc-check
 /// --sc-cert` computes it (#2903): the pin of the file's first
-/// certificate, the hub's own in a chain file. The file is only read.
-/// Without `sc-tls` there is no certificate parser, so it is refused.
+/// certificate, the hub's own in a chain file. A leading `~/` is the home
+/// directory. Only a regular file is opened, and only read: opening a FIFO
+/// or a terminal would wait for its other end. Without `sc-tls` there is
+/// no certificate parser, so it is refused.
 pub(crate) fn key_pin(path: &Path) -> Result<Reply, String> {
     #[cfg(feature = "sc-tls")]
     {
-        crate::sc_check::certificate_pin(path).map(Reply::KeyPin)
+        let home = directories::BaseDirs::new();
+        let path = home_relative(path, home.as_ref().map(directories::BaseDirs::home_dir));
+        super::checks::readable(&path)
+            .map_err(|why| format!("Hub certificate file {} {why}", path.display()))?;
+        crate::sc_check::certificate_pin(&path).map(|(pin, subject)| Reply::KeyPin { pin, subject })
     }
     #[cfg(not(feature = "sc-tls"))]
     {
         let _ = path;
         Err("Taking a pin from a certificate file needs a build with sc-tls".into())
+    }
+}
+
+/// `path` with a leading `~` component read as `home`, as a shell expands
+/// it: the editor's path prompt is no shell. Any other path, `~user/…`
+/// among them, and any path when no home directory is known, stays as it
+/// is.
+#[cfg_attr(not(feature = "sc-tls"), allow(dead_code))]
+pub(crate) fn home_relative(path: &Path, home: Option<&Path>) -> PathBuf {
+    match (path.strip_prefix("~"), home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.to_path_buf(),
     }
 }
 

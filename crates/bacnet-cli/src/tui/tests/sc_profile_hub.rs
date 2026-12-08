@@ -233,6 +233,59 @@ fn a_changed_hub_check_is_authorized_again() {
     }
 }
 
+/// What the editor saves, the profile store writes and reads back as it
+/// was: the name check and the pins, in their order. The editor opened on
+/// the profile read back shows both as saved.
+#[test]
+fn the_hub_fields_come_back_from_the_store_as_saved() {
+    use crate::tui::profile::service::Service;
+    use crate::tui::profile::store::Store;
+    let root = tempfile::tempdir().unwrap();
+    let service = Service::new(Ok(Store::new(root.path().into())), Overrides::default());
+    let mut app = editor();
+    set(&mut app, NAME_CHECK_FIELD, "off");
+    set(&mut app, KEY_PINS_FIELD, &format!("{OTHER} {PIN}"));
+    let saved = save(&mut app).unwrap();
+    service.save("hub-west", saved.clone(), true, None).unwrap();
+    let Reply::Loaded {
+        profile: loaded, ..
+    } = service.load("hub-west").unwrap()
+    else {
+        panic!("expected the profile");
+    };
+    let (was, now) = (saved.sc.unwrap(), loaded.sc.clone().unwrap());
+    assert_eq!(now.hub_name_check, was.hub_name_check);
+    assert_eq!(now.hub_name_check.0, ScHubNameCheck::Off);
+    assert_eq!(now.hub_key_pins, was.hub_key_pins);
+    let pins: Vec<String> = now
+        .hub_key_pins
+        .0
+        .as_slice()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(pins, [OTHER, PIN]);
+
+    let mut app = new_app(None);
+    app.link = Link::Down;
+    app.overlay = Overlay::Connection;
+    app.connection = Some(Connection::new(Overrides::default()));
+    worker(
+        &mut app,
+        WorkerEvent::Profile(Ok(Reply::Loaded {
+            name: "hub-west".into(),
+            profile: loaded,
+            checks: Checks::default(),
+        })),
+    );
+    press(&mut app, KeyCode::Char('e'));
+    assert_eq!(connection(&app).fields[NAME_CHECK_FIELD], "off");
+    assert_eq!(
+        connection(&app).fields[KEY_PINS_FIELD],
+        format!("{OTHER}, {PIN}")
+    );
+}
+
 /// At 80x24 the nineteen fields scroll, keeping the focused one in view,
 /// and the title, the keys, the help and the error always show; the border
 /// counts the fields out of view. At 120x40 they all fit. Snapshots at both
@@ -297,8 +350,9 @@ fn the_field_list_scrolls_to_each_end_at_80x24_and_fits_120x40() {
 
 /// Ctrl-F on the pins field asks for a hub certificate file; Enter asks the
 /// coordinator for its pin, and the pin added is the one `sc-check` prints
-/// for that file. A pin listed already, a file that is not a certificate and
-/// one that is missing are refused on the error line. Esc goes back to the
+/// for that file, with a line naming the certificate's subject. A pin
+/// listed already, a file that is not a certificate, one that is missing
+/// and a directory are refused on the error line. Esc goes back to the
 /// fields, and Ctrl-F elsewhere asks for nothing.
 #[cfg(feature = "sc-tls")]
 #[test]
@@ -308,13 +362,18 @@ fn a_pin_from_a_certificate_file_is_the_one_sc_check_prints() {
     use bacnet_transport::sc::ScKeyPin;
     let files = tempfile::tempdir().unwrap();
     let ca = Ca::new();
-    let hub = ca.leaf(Spec::names(["hub.site.example"]).usage(Usage::ServerAuth));
+    let hub = ca.leaf(
+        Spec::names(["hub.site.example"])
+            .common_name("hub west")
+            .usage(Usage::ServerAuth),
+    );
     let pem = files.path().join("hub.pem");
     // A chain file: the hub's own certificate first, then its CA's.
     std::fs::write(&pem, hub.chain_pem() + &ca.pem()).unwrap();
 
-    // The pin as `bacnet sc-check --json --sc-cert FILE` prints it.
-    let printed = {
+    // The pin and subject as `bacnet sc-check --json --sc-cert FILE` prints
+    // them.
+    let (printed, subject) = {
         let path = pem.clone();
         let cli = crate::parse_on_large_stack(move || {
             <crate::args::Cli as clap::Parser>::parse_from([
@@ -329,11 +388,14 @@ fn a_pin_from_a_certificate_file_is_the_one_sc_check_prints() {
         let format = crate::output::OutputFormat::Json;
         crate::sc_check::execute(&cli, None, false, format, &mut out, &mut err);
         let doc: serde_json::Value = serde_json::from_slice(&out).unwrap();
-        doc["inspection"]["certificates"][0]["spki_sha256"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        let first = &doc["inspection"]["certificates"][0];
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+        (
+            text(&first["spki_sha256"]),
+            text(&first["metadata"]["subject"]),
+        )
     };
+    assert!(subject.contains("hub west"), "{subject}");
     let ask = |app: &mut App, path: &std::path::Path| {
         focus(app, KEY_PINS_FIELD);
         press_with(app, KeyCode::Char('f'), KeyModifiers::CONTROL);
@@ -345,7 +407,7 @@ fn a_pin_from_a_certificate_file_is_the_one_sc_check_prints() {
         };
         assert_eq!(asked, path);
         // The coordinator's answer.
-        worker(app, WorkerEvent::Profile(key_pin(asked)));
+        worker(app, WorkerEvent::KeyPin(key_pin(asked)));
     };
 
     let mut app = editor();
@@ -353,10 +415,17 @@ fn a_pin_from_a_certificate_file_is_the_one_sc_check_prints() {
     ask(&mut app, &pem);
     assert_eq!(connection(&app).pin_file, None);
     assert_eq!(connection(&app).error, None);
+    let added = format!("Hub key pins: added the pin of {subject}");
+    assert_eq!(connection(&app).notice.as_deref(), Some(added.as_str()));
     assert_eq!(
         connection(&app).fields[KEY_PINS_FIELD],
         format!("{OTHER}, {printed}")
     );
+    let shown = screen(&mut app, 80, 24);
+    assert!(squeezed(&shown).contains(&squeezed(&added)), "{shown}");
+    // The next key clears it.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(connection(&app).notice, None);
     let sc = save_open(&mut app).unwrap().sc.unwrap();
     assert_eq!(
         sc.hub_key_pins.0.as_slice(),
@@ -383,9 +452,18 @@ fn a_pin_from_a_certificate_file_is_the_one_sc_check_prints() {
     assert_eq!(connection(&app).fields[KEY_PINS_FIELD], before);
     assert!(connection(&app).pin_file.is_some());
     press(&mut app, KeyCode::Esc);
-    ask(&mut app, &files.path().join("missing.pem"));
+    let missing = files.path().join("missing.pem");
+    ask(&mut app, &missing);
     let error = connection(&app).error.clone().unwrap();
-    assert!(error.starts_with("Cannot read "), "{error}");
+    assert_eq!(
+        error,
+        format!("Hub certificate file {} does not exist", missing.display())
+    );
+    assert_eq!(connection(&app).fields[KEY_PINS_FIELD], before);
+    press(&mut app, KeyCode::Esc);
+    ask(&mut app, files.path());
+    let error = connection(&app).error.clone().unwrap();
+    assert!(error.ends_with(" is not a regular file"), "{error}");
     assert_eq!(connection(&app).fields[KEY_PINS_FIELD], before);
 
     // Esc leaves the path, then the editor.

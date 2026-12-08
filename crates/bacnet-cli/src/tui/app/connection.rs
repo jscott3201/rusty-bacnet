@@ -167,6 +167,9 @@ pub(crate) struct Connection {
     /// file's; saved under that name again, it gets it back (#2196).
     pub(crate) adopted: Option<Adopted>,
     pub(crate) error: Option<String>,
+    /// What the last request did, when it is worth a line: the pin a
+    /// certificate file gave, and whose (#2903). Cleared by the next key.
+    pub(crate) notice: Option<String>,
     pub(crate) overrides: Overrides,
     /// A queued disk operation disables further mutations until its reply.
     pub(crate) pending: bool,
@@ -174,6 +177,11 @@ pub(crate) struct Connection {
     /// takes (#2903); `None` when no path is being asked for.
     pub(crate) pin_file: Option<String>,
 }
+
+/// The most characters of a certificate's subject the editor's notice
+/// shows; the inspection escapes it.
+#[cfg(feature = "sc-tls")]
+const SUBJECT_CHARS: usize = 96;
 
 fn optional<T: std::str::FromStr>(text: &str, error: &str) -> Result<Option<T>, String> {
     if text.is_empty() {
@@ -208,6 +216,7 @@ impl Connection {
             creating: false,
             adopted: None,
             error: None,
+            notice: None,
             overrides,
             pending: false,
             pin_file: None,
@@ -237,6 +246,7 @@ impl Connection {
     pub(crate) fn reply(&mut self, reply: Result<Reply, String>) {
         self.pending = false;
         self.error = None;
+        self.notice = None;
         match reply {
             Ok(Reply::Catalog { names, root }) => {
                 self.names = names;
@@ -282,14 +292,16 @@ impl Connection {
                 self.error = Some(error);
             }
             #[cfg(feature = "sc-tls")]
-            Ok(Reply::KeyPin(pin)) => self.add_pin(pin),
+            Ok(Reply::KeyPin { pin, subject }) => self.add_pin(pin, &subject),
             Err(error) => self.error = Some(error),
         }
     }
-    /// Add the pin taken from a hub certificate file to the pins field and
-    /// close the path prompt; a pin already listed is not added twice.
+    /// Add the pin taken from a hub certificate file to the pins field,
+    /// close the path prompt and say whose certificate it is the pin of, so
+    /// a CA's taken by mistake shows; a pin already listed is not added
+    /// twice.
     #[cfg(feature = "sc-tls")]
-    fn add_pin(&mut self, pin: bacnet_transport::sc::ScKeyPin) {
+    fn add_pin(&mut self, pin: bacnet_transport::sc::ScKeyPin, subject: &str) {
         self.pin_file = None;
         if self.transport != Transport::Sc || self.fields.len() != SC_LABELS.len() {
             return;
@@ -305,6 +317,11 @@ impl Connection {
                 field.push_str(", ");
             }
             field.push_str(&pin.to_string());
+            let mut shown: String = subject.chars().take(SUBJECT_CHARS).collect();
+            if subject.chars().nth(SUBJECT_CHARS).is_some() {
+                shown.push('…');
+            }
+            self.notice = Some(format!("Hub key pins: added the pin of {shown}"));
         }
     }
     /// Open the editor on a new B/IP profile.
@@ -579,6 +596,7 @@ impl Connection {
             return None;
         }
         self.error = None;
+        self.notice = None;
         let count = self.fields.len();
         let request = match (&self.screen, key) {
             (Screen::Edit, key) if self.pin_file.is_some() => self.pin_file_key(key),

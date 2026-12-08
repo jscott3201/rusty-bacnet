@@ -364,12 +364,14 @@ pub(super) fn execute(
 /// `spki_sha256` that `sc-check --sc-cert path` prints for `identity[0]`,
 /// from the same bounded read and inspection, so the TUI's profile editor
 /// adds the pin sc-check shows (#2903). In a chain file the first
-/// certificate is the hub's own. A file sc-check can't inspect is refused
-/// with its message; one it can't read, with the system's.
+/// certificate is the hub's own. With it, that certificate's subject,
+/// escaped and bounded as the inspection gives it, so the editor can say
+/// whose pin it added. A file sc-check can't inspect is refused with its
+/// message; one it can't read, with the system's.
 #[cfg(all(feature = "sc-tls", feature = "tui"))]
 pub(crate) fn certificate_pin(
     path: &std::path::Path,
-) -> Result<bacnet_transport::sc::ScKeyPin, String> {
+) -> Result<(bacnet_transport::sc::ScKeyPin, String), String> {
     use bacnet_transport::sc_tls::inspection::{ScInspectionError, inspect_sc_pem_files};
     let report = inspect_sc_pem_files(path, None, None, None).map_err(|error| match error {
         ScInspectionError::Io { source, .. } => {
@@ -377,9 +379,12 @@ pub(crate) fn certificate_pin(
         }
         error => projection::input_error(error).message.to_owned(),
     })?;
-    report
-        .certificates
-        .first()
+    let first = report.certificates.first();
+    let pin = first
         .and_then(|certificate| certificate.spki_sha256)
-        .ok_or_else(|| "The file's first certificate could not be read, so it has no pin".into())
+        .ok_or("The file's first certificate could not be read, so it has no pin")?;
+    let subject = first
+        .and_then(|certificate| certificate.metadata.as_ref())
+        .map_or("a subject that could not be read", |meta| meta.subject());
+    Ok((pin, subject.to_owned()))
 }

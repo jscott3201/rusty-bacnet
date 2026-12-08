@@ -179,6 +179,12 @@ async fn run(
                                 tracing::debug!("browse stop not admitted: {error}");
                             }
                     }
+                    // It reads a file and nothing else, so a session may be
+                    // up; off this loop, so a file that blocks holds up
+                    // neither the coordinator nor, past a deadline, the editor.
+                    Command::Profile(Request::KeyPin(path)) => {
+                        drop(tokio::spawn(key_pin(path, sink.clone())));
+                    }
                     Command::Profile(request) => {
                         let Some(profiles) = &profiles else {
                             sink.deliver(WorkerEvent::Profile(Err("profiles are disabled in this flags-only session".into()))).await;
@@ -195,7 +201,7 @@ async fn run(
                             Request::List => profiles.catalog(),
                             Request::Load(name) => profiles.load(&name),
                             Request::Save { name, profile, create, previous } => profiles.save(&name, profile, create, previous),
-                            Request::KeyPin(path) => crate::tui::profile::service::key_pin(&path),
+                            Request::KeyPin(_) => unreachable!("answered above"),
                             Request::Connect { name, profile, attest, accepted } => {
                                 // Validation, file checks and authorization all run
                                 // here, before a session (and so any socket) exists.
@@ -309,6 +315,27 @@ async fn run(
             tracing::error!("capture export failed: {error}");
         }
     }
+}
+
+/// How long the profile editor waits for a hub certificate file's pin.
+const KEY_PIN_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Take the key pin of the hub certificate file at `path` on a blocking
+/// thread, and deliver it (#2903). The editor takes no key while it waits,
+/// so it has an answer within [`KEY_PIN_DEADLINE`] even when the read
+/// never ends; the thread is then left to it.
+async fn key_pin(path: PathBuf, sink: EventSink) {
+    let shown = path.display().to_string();
+    let read = tokio::task::spawn_blocking(move || crate::tui::profile::service::key_pin(&path));
+    let reply = match tokio::time::timeout(KEY_PIN_DEADLINE, read).await {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(error)) => Err(format!("Reading {shown} failed: {error}")),
+        Err(_) => Err(format!(
+            "Reading {shown} took more than {} seconds",
+            KEY_PIN_DEADLINE.as_secs()
+        )),
+    };
+    sink.deliver(WorkerEvent::KeyPin(reply)).await;
 }
 
 /// Write a capture export on a blocking thread and report the files.

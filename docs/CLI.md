@@ -809,8 +809,10 @@ profile's), and the connection view shows both. The profile editor's "Name
 check" field takes `required` or `off`, with a one-line warning under it when
 off, and its "Hub key pins" field takes the pins separated by commas or
 spaces, held to the profile file's rules (#2903). On that field Ctrl-F asks
-for the path of the hub's certificate file and adds the pin `sc-check`
-computes for it. The preview asks for `y` on "Hub name check off" and, without
+for the path of the hub's certificate file (a leading `~/` is the home
+directory) and adds the pin `sc-check` computes for it, naming the
+certificate's subject, so a CA's pin taken by mistake shows; the file must be
+a regular file, and is read while a session is up too. The preview asks for `y` on "Hub name check off" and, without
 a pin, on "No key pin". Both flags are refused wherever `--sc-key-exchange`
 is, a ninth or repeated pin at parse time, and an MCP server takes them from
 its profile only.

@@ -135,6 +135,7 @@ mod sc_hub;
 mod sc_hub_names;
 mod sc_layout;
 mod sc_lint;
+mod sc_pin_file;
 mod sc_profile_hub;
 mod sc_profile_tls;
 mod sc_profiles;

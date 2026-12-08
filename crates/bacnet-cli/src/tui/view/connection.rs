@@ -63,10 +63,13 @@ pub(super) fn draw(
     frame.render_widget(paragraph.block(block), box_area);
 }
 
-/// `lines`, then the pending note and the error.
+/// `lines`, then the pending note, the notice and the error.
 fn status<'a>(mut lines: Vec<Line<'a>>, connection: &Connection, theme: &Theme) -> Vec<Line<'a>> {
     if connection.pending {
         lines.push(Line::styled("Working…", theme.warn()));
+    }
+    if let Some(notice) = &connection.notice {
+        lines.push(Line::styled(notice.clone(), theme.accent()));
     }
     if let Some(error) = &connection.error {
         lines.push(Line::styled(error.clone(), theme.danger()));
@@ -91,10 +94,11 @@ struct Editor<'a> {
 impl<'a> Editor<'a> {
     /// The rows to draw in a dialog `width` wide on a terminal `height`
     /// tall, and how many fields are out of view above and below when they
-    /// don't all fit (#2903). The title, the keys and help, the pending note
-    /// and the error always show; the fields scroll, keeping the focused one
-    /// in view. Without a focus change the window stays put, since it
-    /// depends on the focus alone.
+    /// don't all fit (#2903). The title, the keys and help, the pending note,
+    /// the notice and the error always show; the fields scroll, keeping the
+    /// focused one in view. Each line counts the rows it wraps to. Without
+    /// a focus change the window stays put, since it depends on the focus
+    /// alone.
     fn window(
         self,
         connection: &Connection,
@@ -114,18 +118,27 @@ impl<'a> Editor<'a> {
             .saturating_sub(2)
             .saturating_sub(fixed)
             .max(1);
+        let heights: Vec<usize> = self
+            .fields
+            .iter()
+            .map(|line| rows(vec![line.clone()]))
+            .collect();
+        let span = |lines: Range<usize>| heights[lines].iter().sum::<usize>();
         let total = self.fields.len();
-        let (offset, shown) = if total <= room {
+        let (offset, shown) = if span(0..total) <= room {
             (0, total)
         } else {
-            let last = total - room;
-            let offset = self
-                .focused
-                .end
-                .saturating_sub(room)
-                .min(self.focused.start)
-                .min(last);
-            (offset, room)
+            // From as far up as the focused field still ends in view, never
+            // below its start; then as far down as still fits.
+            let mut offset = self.focused.start;
+            while offset > 0 && span(offset - 1..self.focused.end) <= room {
+                offset -= 1;
+            }
+            let mut end = self.focused.end;
+            while end < total && span(offset..end + 1) <= room {
+                end += 1;
+            }
+            (offset, end - offset)
         };
         let hidden = (shown < total).then(|| {
             let above = self.starts.iter().filter(|row| **row < offset).count();
@@ -539,3 +552,7 @@ fn preview<'a>(connection: &'a Connection, live: bool, theme: &Theme) -> Vec<Lin
     ));
     lines
 }
+
+#[cfg(test)]
+#[path = "connection_tests.rs"]
+mod tests;
