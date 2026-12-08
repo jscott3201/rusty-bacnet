@@ -6,12 +6,11 @@
 //! written `\u{..}`, its code in hex: a control character (a newline, a
 //! tab, an escape), a line or paragraph separator, and an invisible format
 //! character such as a bidirectional override, the set
-//! [`bacnet_types::text`] names. So a string from a device can't imitate
+//! [`is_unsafe_on_screen`] names. So a string from a device can't imitate
 //! the end of its own quotes and the start of another value (`x" -> "safe`
 //! shows as `"x\" -> \"safe"`), can't move a terminal's cursor or reorder
 //! what follows it, and a shown value typed back writes the string it
-//! shows. The zero width joiner stays as it is, as every screen keeps it
-//! ([`is_hidden_on_screen`]).
+//! shows. The zero width joiner stays as it is, as every screen keeps it.
 //!
 //! [`unquote`] reads those three escapes and refuses any other backslash
 //! sequence, so a form not defined here can't be given a meaning later
@@ -25,7 +24,7 @@
 
 use core::fmt::Write as _;
 
-use bacnet_types::text::{breaks_line, is_hidden_on_screen};
+use crate::format::is_unsafe_on_screen;
 
 /// `text` in double quotes, escaped as the module says.
 pub fn quote(text: &str) -> String {
@@ -35,7 +34,7 @@ pub fn quote(text: &str) -> String {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            ch if escaped(ch) => {
+            ch if is_unsafe_on_screen(ch) => {
                 // Writing to a String can't fail.
                 let _ = write!(out, "\\u{{{:x}}}", u32::from(ch));
             }
@@ -44,12 +43,6 @@ pub fn quote(text: &str) -> String {
     }
     out.push('"');
     out
-}
-
-/// Whether [`quote`] writes `ch` as `\u{..}`: a control character, a line
-/// or paragraph separator, or a character a screen drops.
-fn escaped(ch: char) -> bool {
-    breaks_line(ch) || is_hidden_on_screen(ch)
 }
 
 /// The string quoted at the start of `text`, its escapes read, and the
