@@ -42,8 +42,13 @@ pub(crate) type SimStorage = Storage<
     AllocQueues<MAX_EXTENDED_MPDU_DATA>,
     DEFAULT_DELIVERY_SLOTS,
     MAX_EXTENDED_MPDU_DATA,
-    MAX_EXTENDED_FRAME_LENGTH,
+    SIM_FRAME,
 >;
+
+/// The longest frame a simulated core sends: the size of its frame buffer
+/// in [`SimStorage`] and of a host's echo filter, named once so they can't
+/// part.
+pub(crate) const SIM_FRAME: usize = MAX_EXTENDED_FRAME_LENGTH;
 
 /// The core type every simulated master runs, over a `SimStorage`.
 ///

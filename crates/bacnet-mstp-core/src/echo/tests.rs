@@ -104,13 +104,13 @@ fn a_grace_with_nothing_held_probes_then_releases() {
     assert!(!pushed.passes() && !pushed.first_mismatch);
     assert_eq!(
         filter.timer(end + GRACE - Duration::from_millis(1)),
-        EchoEnded::default()
+        EchoEnded::NOTHING
     );
     assert_eq!(
         filter.timer(end + GRACE),
         EchoEnded {
             release: 1,
-            ..EchoEnded::default()
+            ..EchoEnded::NOTHING
         }
     );
     assert_eq!(filter.deadline(), None);
@@ -145,7 +145,7 @@ fn held_octets_are_not_stale_at_exactly_frame_abort() {
     run(&mut filter, &FRAME[..2], start);
     assert_eq!(
         filter.push(FRAME[2], start + FRAME_ABORT),
-        EchoPushed::default()
+        EchoPushed::NOTHING
     );
     assert_eq!(
         run(&mut filter, &FRAME[3..], start + FRAME_ABORT),
@@ -215,7 +215,7 @@ fn a_mismatch_in_the_probe_is_not_counted() {
 fn a_mismatch_is_not_also_missing() {
     let (mut filter, start) = hunting();
     assert!(filter.push(0x01, start).first_mismatch);
-    assert_eq!(filter.timer(start + GRACE), EchoEnded::default());
+    assert_eq!(filter.timer(start + GRACE), EchoEnded::NOTHING);
     assert_eq!(filter.deadline(), Some(start + GRACE.saturating_mul(2)));
 }
 
@@ -237,7 +237,7 @@ fn held_echo_octets_drop_only_at_a_confirmed_start() {
     let (mut filter, start) = hunting();
     run(&mut filter, &FRAME[..3], start);
     let _ = filter.timer(start + GRACE);
-    assert_eq!(filter.before_start(start + GRACE), EchoEnded::default());
+    assert_eq!(filter.before_start(start + GRACE), EchoEnded::NOTHING);
     assert_eq!(
         run(&mut filter, &[0x01], start + GRACE),
         (vec![0x55, 0xFF, 0x00, 0x01], false)
@@ -245,7 +245,7 @@ fn held_echo_octets_drop_only_at_a_confirmed_start() {
 
     let (mut filter, start) = hunting();
     run(&mut filter, &FRAME[..3], start);
-    assert_eq!(filter.before_start(start), EchoEnded::default());
+    assert_eq!(filter.before_start(start), EchoEnded::NOTHING);
     assert_eq!(filter.confirmed_start(), 3);
     assert_eq!(filter.deadline(), None);
     assert!(filter.push(0x55, start).pass, "the hunt ended");

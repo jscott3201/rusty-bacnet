@@ -1,12 +1,12 @@
 //! Buffered state is owned by one powered incarnation, never queued globally.
 use std::collections::VecDeque;
 
-use bacnet_mstp_codec::MAX_EXTENDED_FRAME_LENGTH;
 use bacnet_mstp_core::{Duration, EchoFilter, Instant, RequestId, TransmitId};
 
 use super::local_echo::Return;
 use crate::line::Character;
 use crate::report::HostStats;
+use crate::sim::SIM_FRAME;
 
 /// A serial write can outlive physical driver release; its completion stamp
 /// remains the later of drain return and wire end, even when echo waits.
@@ -45,6 +45,9 @@ pub(super) struct Decision {
 }
 
 pub(crate) struct HostState {
+    /// Opt-in, bounded read recorder for simulator/public-transport pairs.
+    #[cfg(test)]
+    pub(super) read_capture: Option<Vec<(Instant, Vec<Received>)>>,
     pub(super) local_echo: VecDeque<Return>,
     /// One invariant report per sustained full-queue episode, with every
     /// refused character still counted in the run's compact diagnostics.
@@ -60,7 +63,7 @@ pub(crate) struct HostState {
     pub(super) write: Option<Write>,
     /// The production echo filter, sized for any frame a simulated core
     /// sends.
-    pub(super) filter: EchoFilter<MAX_EXTENDED_FRAME_LENGTH>,
+    pub(super) filter: EchoFilter<SIM_FRAME>,
     pub(crate) stats: HostStats,
     pub(crate) activity: Option<Instant>,
     /// A deferred completion can expose an already overdue core timer.
@@ -80,6 +83,8 @@ impl HostState {
 
     pub(crate) fn new(frame_abort: Duration) -> Self {
         Self {
+            #[cfg(test)]
+            read_capture: None,
             local_echo: VecDeque::new(),
             local_echo_overflow: false,
             input: VecDeque::new(),

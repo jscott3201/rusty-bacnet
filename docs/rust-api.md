@@ -3753,9 +3753,11 @@ that can't tell when it has all come back, such as a host serial port read
 in chunks: after a frame, `start(frame, ended, grace)` hunts for its copy,
 `push(octet, now)` says what to pass on to the core, and `timer`,
 `before_start` and `confirmed_start` move the hunt along. It keeps the
-frame in an array of `FRAME` octets, a standard frame's by default, and
-`start` refuses a longer one with `EchoFrameTooLong`; `new` is a
-`const fn`. The Tokio transport above and `bacnet-mstp-sim` run it.
+frame in an array of `FRAME` octets, sized as the core's frame buffer
+(a standard frame's by default, which applies where the type is written:
+`let filter: EchoFilter = EchoFilter::new(..)`), and `start` refuses a
+longer one with `EchoFrameTooLong`; `new` is a `const fn`. The Tokio
+transport above and `bacnet-mstp-sim` run it.
 
 The types that may grow are `#[non_exhaustive]` (#1684), so code outside the
 crate builds them like this:

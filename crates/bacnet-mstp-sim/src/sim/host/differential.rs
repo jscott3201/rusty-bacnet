@@ -1,7 +1,10 @@
 //! The same timed read fixtures cross the simulator's adapter and the actual
-//! public SerialPort/MstpTransport boundary, for the ordering and timing of
-//! answers, reads and completions around a write. Both run the same echo
-//! filter, `bacnet-mstp-core`'s, whose cases its own tests pin (#2933).
+//! public SerialPort/MstpTransport boundary. Both adapters run
+//! `bacnet-mstp-core`'s echo filter, whose own tests pin its cases (#2933);
+//! these check that the two adapters around it agree: the reads the
+//! simulator's bus produces (`bus_echo`), and the ordering and timing of
+//! answers, reads and completions around a write.
+mod bus_echo;
 use std::sync::Mutex as StdMutex;
 
 use bacnet_mstp_codec::{Frame, FrameType};
@@ -15,6 +18,7 @@ use tokio::time::{Duration, Instant};
 use crate::line::Character;
 use crate::{HostSpec, MasterSpec, Sim, SimConfig};
 
+const GRACE: Duration = Duration::from_millis(5);
 const PAYLOAD: &[u8] = &[1, 0, 0xA7];
 
 struct FixtureSerial {

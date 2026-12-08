@@ -115,9 +115,14 @@ const READ_CHUNK: usize = 512;
 /// from a port that breaks the contract does not end it.
 pub(super) const END_OF_FILE_READS: u32 = 3;
 
+/// The longest frame the core sends, an extended one: the size of its frame
+/// buffer and of the echo filter's copy, named once so they can't part.
+/// A filter that held less would refuse a frame and let its echo reach the
+/// core as line activity.
+const FRAME: usize = MAX_EXTENDED_FRAME_LENGTH;
+
 /// What the core borrows, sized for extended frames.
-type CoreStorage =
-    Storage<CoreQueues, DEFAULT_DELIVERY_SLOTS, MAX_EXTENDED_MPDU_DATA, MAX_EXTENDED_FRAME_LENGTH>;
+type CoreStorage = Storage<CoreQueues, DEFAULT_DELIVERY_SLOTS, MAX_EXTENDED_MPDU_DATA, FRAME>;
 
 type Core<'a> = MasterCore<'a, &'a mut CoreQueues, MAX_EXTENDED_MPDU_DATA>;
 
@@ -269,7 +274,7 @@ struct Mac<'t, S> {
     outgoing: Option<Outgoing>,
     /// Boxed, as the `Vec` it replaced was: it holds a whole extended frame,
     /// which would otherwise sit in the task's future.
-    filter: Box<EchoFilter<MAX_EXTENDED_FRAME_LENGTH>>,
+    filter: Box<EchoFilter<FRAME>>,
     /// Reads in a row that returned no octets.
     empty_reads: u32,
     tap: FrameTap,

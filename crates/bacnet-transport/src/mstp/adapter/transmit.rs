@@ -141,7 +141,7 @@ impl<S: SerialPort> Mac<'_, S> {
             Echo::Full { grace } => {
                 // The filter keeps its own copy of the octets to match the
                 // echo against, so the core is free again. It holds any frame
-                // the core sends: both are sized for extended frames.
+                // the core sends: both are sized by the adapter's `FRAME`.
                 let hunt = self.filter.start(
                     frame,
                     self.clock.instant(ended.into_std()),

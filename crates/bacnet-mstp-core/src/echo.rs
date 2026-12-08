@@ -7,7 +7,7 @@ use bacnet_mstp_codec::MAX_STANDARD_FRAME_LENGTH;
 use crate::{Duration, Instant};
 
 /// What to do after one octet read, from [`EchoFilter::push`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[must_use = "held octets the adapter doesn't pass on are lost"]
 pub struct EchoPushed {
@@ -28,6 +28,15 @@ pub struct EchoPushed {
 }
 
 impl EchoPushed {
+    /// Nothing passes on, and nothing is dropped or counted.
+    pub(crate) const NOTHING: Self = Self {
+        stale: 0,
+        release: 0,
+        pass: false,
+        echo: false,
+        first_mismatch: false,
+    };
+
     /// Whether anything passes on to the core.
     #[must_use]
     pub const fn passes(&self) -> bool {
@@ -37,7 +46,7 @@ impl EchoPushed {
 
 /// What a timer or a new start does to the hunt, from
 /// [`EchoFilter::timer`] and [`EchoFilter::before_start`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[must_use = "held octets the adapter doesn't pass on are lost"]
 pub struct EchoEnded {
@@ -47,6 +56,15 @@ pub struct EchoEnded {
     pub release: usize,
     /// The grace ended with none of the echo held: count it missing.
     pub missing: bool,
+}
+
+impl EchoEnded {
+    /// Nothing passes on, and nothing is dropped or counted.
+    pub(crate) const NOTHING: Self = Self {
+        stale: 0,
+        release: 0,
+        missing: false,
+    };
 }
 
 /// [`EchoFilter::start`] refused a frame longer than the filter holds.
@@ -123,12 +141,39 @@ enum Phase {
 ///
 /// The filter keeps its own copy of the frame, in an array of `FRAME`
 /// octets, so the core's frame buffer is free again once the frame has
-/// started. The default is a standard frame's
-/// [`MAX_STANDARD_FRAME_LENGTH`]; a core with extended frames needs
+/// started. Size it as the core's frame buffer is: a core with extended
+/// frames needs
 /// [`MAX_EXTENDED_FRAME_LENGTH`](crate::codec::MAX_EXTENDED_FRAME_LENGTH).
-/// [`EchoFilter::new`] is a `const fn` whose array is all zeros, so on
-/// firmware the filter can live in a static in `.bss`, beside the core's
-/// [`Storage`](crate::Storage).
+/// `FRAME` defaults to a standard frame's [`MAX_STANDARD_FRAME_LENGTH`],
+/// but a default only applies where the type is written, so name the type
+/// (or give `FRAME`) wherever [`EchoFilter::new`] can't infer it. `new` is
+/// a `const fn` whose array is all zeros, so on firmware the filter can live
+/// in a static in `.bss`, beside the core's [`Storage`](crate::Storage).
+///
+/// ```
+/// use bacnet_mstp_core::codec::MAX_EXTENDED_FRAME_LENGTH;
+/// use bacnet_mstp_core::{Duration, EchoFilter, Instant, MAX_FRAME_ABORT};
+///
+/// // A standard frame's filter, the type named for the default `FRAME`,
+/// // and one for a core with extended frames.
+/// let mut filter: EchoFilter = EchoFilter::new(MAX_FRAME_ABORT);
+/// let _extended = EchoFilter::<MAX_EXTENDED_FRAME_LENGTH>::new(MAX_FRAME_ABORT);
+///
+/// // The frame just sent ended 10 ms in; its echo comes back whole.
+/// let frame = [0x55, 0xFF, 0x00, 0x04, 0x03, 0x00, 0x00, 0x8F];
+/// let ended = Instant::from_millis(10);
+/// filter.start(&frame, ended, Duration::from_millis(40)).unwrap();
+/// let read = ended + Duration::from_millis(2);
+/// let mut echo = false;
+/// for octet in frame {
+///     let pushed = filter.push(octet, read);
+///     assert!(!pushed.passes(), "no octet of the echo reaches the core");
+///     echo |= pushed.echo;
+/// }
+/// assert!(echo);
+/// // The hunt is over: what comes next passes on.
+/// assert!(filter.push(0x55, read).pass);
+/// ```
 pub struct EchoFilter<const FRAME: usize = MAX_STANDARD_FRAME_LENGTH> {
     /// The frame's octets, the first `length` of the array.
     expected: [u8; FRAME],
@@ -220,7 +265,7 @@ impl<const FRAME: usize> EchoFilter<FRAME> {
 
     /// Filter one octet read at `now`.
     pub fn push(&mut self, octet: u8, now: Instant) -> EchoPushed {
-        let mut pushed = EchoPushed::default();
+        let mut pushed = EchoPushed::NOTHING;
         if self.phase == Phase::Off {
             pushed.pass = true;
             return pushed;
@@ -279,7 +324,7 @@ impl<const FRAME: usize> EchoFilter<FRAME> {
 
     /// The grace or the probe ran out at `now`.
     pub fn timer(&mut self, now: Instant) -> EchoEnded {
-        let mut ended = EchoEnded::default();
+        let mut ended = EchoEnded::NOTHING;
         match self.phase {
             Phase::Grace(end) if now >= end => {
                 if self.matched == 0 {
@@ -304,13 +349,14 @@ impl<const FRAME: usize> EchoFilter<FRAME> {
     pub fn before_start(&mut self, now: Instant) -> EchoEnded {
         match self.phase {
             Phase::Probe(_) => self.end_probe(now),
-            Phase::Off | Phase::Grace(_) | Phase::Residual => EchoEnded::default(),
+            Phase::Off | Phase::Grace(_) | Phase::Residual => EchoEnded::NOTHING,
         }
     }
 
     /// This station's start was confirmed: octets still held in the grace or
     /// residual phases were the last echo's continuation. End the hunt and
     /// return how many octets were dropped.
+    #[must_use = "the octets dropped are a fragment of the echo, which an adapter counts"]
     pub fn confirmed_start(&mut self) -> usize {
         self.phase = Phase::Off;
         core::mem::take(&mut self.matched)
@@ -319,7 +365,7 @@ impl<const FRAME: usize> EchoFilter<FRAME> {
     /// End the probe: release what it holds, or drop it if it has waited
     /// longer than T_frame_abort.
     fn end_probe(&mut self, now: Instant) -> EchoEnded {
-        let mut ended = EchoEnded::default();
+        let mut ended = EchoEnded::NOTHING;
         let held = core::mem::take(&mut self.matched);
         if held > 0 {
             if now.saturating_duration_since(self.last_read) > self.frame_abort {

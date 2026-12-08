@@ -1049,9 +1049,11 @@ whose soft limit on open files was 1024. On the hosted runner they run as
   Compact counters expose overflow and cancellation; bounded traces show
   requested availability and FIFO deferral. This local policy changes no
   physical bus timing. The simulator and the public transport run the same
-  echo filter, `bacnet-mstp-core`'s, whose own tests cover the Grace,
-  Residual and Probe boundaries, expired, missing and stale copies, and peer
-  frames around the echo (#2933). A separate simulator negative
+  echo filter, `bacnet-mstp-core`'s, whose own tests cover its cases
+  (#2933). Bus-generated read sequences are replayed through the public
+  transport for Grace, Residual and Probe boundaries, expired and missing
+  copies, and ordered peer payloads, so the two adapters around the filter
+  are checked against each other. A separate simulator negative
   test retains parser-error and missed-receipt diagnostics when delayed local
   echo interleaves with peer traffic.
   Opt-in receiver-specific digital contention can capture a contributor,
