@@ -73,9 +73,6 @@ impl PropertyValueDecodeError {
     }
 }
 
-/// The Reject reason a decoder's refusal draws, the one the server gives
-/// every confirmed request (#1446; the table on
-/// [`DecodingKind::reject_reason`](bacnet_types::error::DecodingKind::reject_reason)).
 /// The octets of `data` from `start` to `end`, for a caller that has just
 /// refused an `end` past the data. Nothing, which no reader here accepts,
 /// if that check were ever missing.
@@ -83,6 +80,9 @@ fn checked(data: &[u8], start: usize, end: usize) -> &[u8] {
     data.get(start..end).unwrap_or_default()
 }
 
+/// The Reject reason a decoder's refusal draws, the one the server gives
+/// every confirmed request (#1446; the table on
+/// [`DecodingKind::reject_reason`](bacnet_types::error::DecodingKind::reject_reason)).
 fn reason_of(error: &Error) -> RejectReason {
     error
         .reject_reason()

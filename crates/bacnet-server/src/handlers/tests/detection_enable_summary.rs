@@ -217,7 +217,7 @@ fn get_enrollment_summary_excludes_detection_disabled_object() {
             notification_class_filter: None,
         };
         let mut buf = BytesMut::new();
-        request.encode(&mut buf);
+        request.encode(&mut buf).unwrap();
         let mut ack = BytesMut::new();
         handle_get_enrollment_summary(db, &buf, &mut ack).unwrap();
         GetEnrollmentSummaryAck::decode(&ack).unwrap().entries.len()

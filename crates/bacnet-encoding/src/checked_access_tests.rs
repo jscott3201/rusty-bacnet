@@ -138,37 +138,101 @@ fn the_tag_reader_stops_at_the_nesting_limit_and_at_a_stray_closing_tag() {
     );
 }
 
-/// One PDU of each type, with the length of its fixed header: a shorter
-/// prefix has no header to read.
-const PDUS: &[(&[u8], usize)] = &[
-    // Confirmed-Request, unsegmented then segmented.
+/// How a PDU cut inside its header is refused.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Cut {
+    /// `BufferTooShort` asking for this many octets.
+    Need(usize),
+    /// A decoding error of this kind at this offset.
+    At(usize, DecodingKind),
+}
+
+const EMPTY: Cut = Cut::At(0, DecodingKind::InvalidEncoding);
+
+/// One PDU of each type, with the refusal of each prefix shorter than its
+/// fixed header, from no octets up: a prefix that long or longer decodes.
+const PDUS: &[(&[u8], &[Cut])] = &[
+    // Confirmed-Request, unsegmented then segmented: the segmented one is
+    // refused where its sequence number and window size start.
     (
         &[
             0x00, 0x05, 0x01, 0x0C, 0x0C, 0x02, 0x00, 0x00, 0x01, 0x19, 0x55,
         ],
-        4,
+        &[EMPTY, Cut::Need(4), Cut::Need(4), Cut::Need(4)],
     ),
-    (&[0x0C, 0x05, 0x01, 0x00, 0x04, 0x0C, 0xAA], 6),
+    (
+        &[0x0C, 0x05, 0x01, 0x00, 0x04, 0x0C, 0xAA],
+        &[
+            EMPTY,
+            Cut::Need(4),
+            Cut::Need(4),
+            Cut::Need(4),
+            Cut::At(3, DecodingKind::InvalidEncoding),
+            Cut::At(3, DecodingKind::InvalidEncoding),
+        ],
+    ),
     // Unconfirmed-Request and SimpleACK.
-    (&[0x10, 0x08], 2),
-    (&[0x20, 0x01, 0x0F], 3),
+    (&[0x10, 0x08], &[EMPTY, Cut::Need(2)]),
+    (&[0x20, 0x01, 0x0F], &[EMPTY, Cut::Need(3), Cut::Need(3)]),
     // ComplexACK, unsegmented then segmented.
-    (&[0x30, 0x01, 0x0C, 0xAA], 3),
-    (&[0x3C, 0x01, 0x00, 0x04, 0x0C, 0xAA], 5),
-    // SegmentACK, Error, Reject and Abort.
-    (&[0x40, 0x01, 0x00, 0x04], 4),
-    (&[0x50, 0x01, 0x0C, 0x91, 0x02, 0x91, 0x20], 7),
-    (&[0x60, 0x01, 0x04], 3),
-    (&[0x71, 0x01, 0x04], 3),
+    (
+        &[0x30, 0x01, 0x0C, 0xAA],
+        &[EMPTY, Cut::Need(3), Cut::Need(3)],
+    ),
+    (
+        &[0x3C, 0x01, 0x00, 0x04, 0x0C, 0xAA],
+        &[
+            EMPTY,
+            Cut::Need(3),
+            Cut::Need(3),
+            Cut::At(2, DecodingKind::InvalidEncoding),
+            Cut::At(2, DecodingKind::InvalidEncoding),
+        ],
+    ),
+    // SegmentACK, then an Error: its code's tag is missing after the class,
+    // and its code's contents are one octet short.
+    (
+        &[0x40, 0x01, 0x00, 0x04],
+        &[EMPTY, Cut::Need(4), Cut::Need(4), Cut::Need(4)],
+    ),
+    (
+        &[0x50, 0x01, 0x0C, 0x91, 0x02, 0x91, 0x20],
+        &[
+            EMPTY,
+            Cut::Need(5),
+            Cut::Need(5),
+            Cut::Need(5),
+            Cut::Need(5),
+            Cut::At(5, DecodingKind::Missing),
+            Cut::Need(7),
+        ],
+    ),
+    // Reject and Abort.
+    (&[0x60, 0x01, 0x04], &[EMPTY, Cut::Need(3), Cut::Need(3)]),
+    (&[0x71, 0x01, 0x04], &[EMPTY, Cut::Need(3), Cut::Need(3)]),
 ];
 
 #[test]
 fn an_apdu_cut_inside_its_header_is_refused_at_every_length() {
-    for &(pdu, header) in PDUS {
-        decode_apdu(Bytes::copy_from_slice(pdu)).unwrap_or_else(|e| panic!("{pdu:02x?}: {e}"));
-        for len in 0..pdu.len() {
+    for &(pdu, cuts) in PDUS {
+        for len in 0..=pdu.len() {
             let decoded = decode_apdu(Bytes::copy_from_slice(&pdu[..len]));
-            assert_eq!(decoded.is_err(), len < header, "{pdu:02x?} cut to {len}");
+            let Some(&cut) = cuts.get(len) else {
+                assert!(decoded.is_ok(), "{pdu:02x?} cut to {len}: {decoded:?}");
+                continue;
+            };
+            let error = decoded.unwrap_err();
+            let refused = match too_short(&error) {
+                Some((need, have)) => {
+                    assert_eq!(have, len, "{pdu:02x?} cut to {len}");
+                    Cut::Need(need)
+                }
+                None => {
+                    let (offset, kind) = fault(&error).unwrap();
+                    Cut::At(offset, kind)
+                }
+            };
+            assert_eq!(refused, cut, "{pdu:02x?} cut to {len}");
         }
     }
 }
@@ -289,10 +353,7 @@ fn a_signed_integer_is_sign_extended_from_any_width() {
 
     for contents in [&[][..], &[0x00; 5][..], &[0xFF; 8][..]] {
         let error = primitives::decode_signed(contents).unwrap_err();
-        assert_eq!(
-            fault(&error).map(|(_, kind)| kind),
-            Some(DecodingKind::InvalidEncoding)
-        );
+        assert_eq!(fault(&error), Some((0, DecodingKind::InvalidEncoding)));
     }
 }
 
@@ -312,12 +373,20 @@ fn a_real_and_a_double_take_only_their_own_length() {
         double
     );
     for len in [0, 1, 3, 5, 7, 8, 9] {
-        let contents = vec![0x3F; len];
-        assert!(primitives::decode_real(&contents).is_err(), "{len}");
+        let error = primitives::decode_real(&vec![0x3F; len]).unwrap_err();
+        assert_eq!(
+            fault(&error),
+            Some((0, DecodingKind::InvalidEncoding)),
+            "{len}"
+        );
     }
     for len in [0, 4, 7, 9, 16] {
-        let contents = vec![0x3F; len];
-        assert!(primitives::decode_double(&contents).is_err(), "{len}");
+        let error = primitives::decode_double(&vec![0x3F; len]).unwrap_err();
+        assert_eq!(
+            fault(&error),
+            Some((0, DecodingKind::InvalidEncoding)),
+            "{len}"
+        );
     }
 }
 

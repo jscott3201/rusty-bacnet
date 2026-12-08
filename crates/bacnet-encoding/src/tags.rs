@@ -10,6 +10,7 @@ use bacnet_types::error::{DecodeError, DecodingKind, Error};
 mod encode;
 pub mod tree;
 
+pub(crate) use encode::tag_header;
 #[cfg(feature = "alloc")]
 pub use encode::{encode_closing_tag, encode_opening_tag, encode_tag};
 pub use encode::{encode_closing_tag_to_sink, encode_opening_tag_to_sink, encode_tag_to_sink};
@@ -317,23 +318,25 @@ pub fn extract_context_value(
         } else if tag.is_closing {
             // The loop runs while `depth` is at least 1, and the opening arm
             // keeps it within the array, so the frame is always there.
-            let expected = open_tags.get(depth - 1).copied();
-            if expected != Some(tag.number) {
+            let Some(&expected) = open_tags.get(depth - 1) else {
+                return Err(unclosed(offset, tag_number));
+            };
+            if tag.number != expected {
                 return Err(DecodeError::new(
                     DecodingKind::InvalidTag,
                     pos,
                     "closing tag {} does not match opening tag {}",
                 )
-                .with_values(tag.number.into(), expected.unwrap_or_default().into())
+                .with_values(tag.number.into(), expected.into())
                 .into());
             }
             depth -= 1;
             if depth == 0 {
                 // `pos` starts at `value_start` and only grows, inside `data`.
-                let value = data.get(value_start..pos);
-                return value
-                    .map(|value| (value, new_pos))
-                    .ok_or_else(|| unclosed(offset, tag_number));
+                let Some(value) = data.get(value_start..pos) else {
+                    return Err(unclosed(offset, tag_number));
+                };
+                return Ok((value, new_pos));
             }
             pos = new_pos;
         } else if tag.class == TagClass::Application && tag.number == app_tag::BOOLEAN {

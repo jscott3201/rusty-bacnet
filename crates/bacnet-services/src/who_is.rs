@@ -38,17 +38,27 @@ pub(crate) fn staged<S: EncodeSink + ?Sized>(
 /// the sink that was full instead of panicking.
 #[inline]
 pub(crate) fn filled(staging: &[u8], used: usize) -> Result<&[u8], SinkFull> {
-    staging.get(..used).ok_or(SinkFull {
-        needed: used,
-        available: staging.len(),
-    })
+    match staging.get(..used) {
+        Some(filled) => Ok(filled),
+        None => Err(staging_overrun(used, staging.len())),
+    }
+}
+
+/// The refusal of a value that would run past its staging buffer of
+/// `available` octets. No encoder reaches it; it is built out of line so
+/// the encoders that name it keep inlining (#2916).
+#[cold]
+#[inline(never)]
+fn staging_overrun(needed: usize, available: usize) -> SinkFull {
+    SinkFull { needed, available }
 }
 
 /// What an encoder returned from a `BytesMut`.
 ///
 /// The `BytesMut` sink advertises no bound and its `write` only returns
-/// `Ok`, and the sink encoders report a full sink or nothing, so there is no
-/// refusal to pass on.
+/// `Ok`, and the sink encoders report nothing but a full sink or a staging
+/// overrun, which the buffer sizes rule out, so there is no refusal to pass
+/// on.
 #[cfg(feature = "alloc")]
 #[inline]
 #[allow(

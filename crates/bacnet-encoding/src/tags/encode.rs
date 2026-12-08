@@ -50,7 +50,7 @@ pub fn encode_closing_tag(buf: &mut BytesMut, tag_number: u8) {
 /// ```
 #[allow(
     clippy::indexing_slicing,
-    reason = "`used` is 1 or 2 where the length goes in, and the longest length form takes five of the seven octets"
+    reason = "`tag_header` returns a length of at most the seven octets it fills"
 )]
 pub fn encode_tag_to_sink<S: EncodeSink + ?Sized>(
     sink: &mut S,
@@ -58,6 +58,20 @@ pub fn encode_tag_to_sink<S: EncodeSink + ?Sized>(
     class: TagClass,
     length: u32,
 ) -> Result<usize, SinkFull> {
+    let (header, used) = tag_header(tag_number, class, length);
+    write_header(sink, &header[..used])
+}
+
+/// One tag header and its length, 1 to 7 octets; the rest is zero.
+///
+/// Building a header can't fail, so an encoder that stages one beside its
+/// contents has no refusal of its own to build (#2916).
+#[inline]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "`used` is 1 or 2 where the length goes in, and the longest length form takes five of the seven octets"
+)]
+pub(crate) fn tag_header(tag_number: u8, class: TagClass, length: u32) -> ([u8; 7], usize) {
     let mut header = [0; 7];
     let tag_nibble = if tag_number <= 14 {
         tag_number << 4
@@ -85,7 +99,7 @@ pub fn encode_tag_to_sink<S: EncodeSink + ?Sized>(
             used += 5;
         }
     }
-    write_header(sink, &header[..used])
+    (header, used)
 }
 
 /// Append a context opening marker and return its one- or two-byte length.

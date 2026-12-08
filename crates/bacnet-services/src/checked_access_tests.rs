@@ -15,6 +15,13 @@ fn cat(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
 }
 
+fn too_short(error: &Error) -> Option<(usize, usize)> {
+    match *error {
+        Error::BufferTooShort { need, have } => Some((need, have)),
+        _ => None,
+    }
+}
+
 /// Analog input 1.
 const OBJECT: &[u8] = &[0x0C, 0x00, 0x00, 0x00, 0x01];
 /// Present_Value.
@@ -141,9 +148,35 @@ fn a_write_group_value_is_kept_whole_or_refused() {
     assert_eq!(change.value, value);
 
     // A value whose contents run into the closing tag and past the end.
-    assert!(WriteGroupRequest::decode(&request(&value[..3])).is_err());
+    let error = WriteGroupRequest::decode(&request(&value[..3])).unwrap_err();
+    assert_eq!(too_short(&error), Some((12, 11)));
+
+    // The request cut at each length: `Some(need)` is a buffer too short
+    // for `need` octets, `None` a field missing where the data stops.
     let cut = request(value);
-    for len in 0..cut.len() {
-        assert!(WriteGroupRequest::decode(&cut[..len]).is_err(), "{len}");
+    let missing = DecodingKind::Missing;
+    let invalid = DecodingKind::InvalidEncoding;
+    let refusals = [
+        (None, missing),
+        (Some(2), missing),
+        (None, missing),
+        (Some(4), missing),
+        (None, invalid),
+        (None, invalid),
+        (Some(7), missing),
+        (None, invalid),
+        (Some(12), missing),
+        (Some(12), missing),
+        (Some(12), missing),
+        (Some(12), missing),
+        (None, invalid),
+    ];
+    assert_eq!(refusals.len(), cut.len());
+    for (len, (need, kind)) in refusals.into_iter().enumerate() {
+        let error = WriteGroupRequest::decode(&cut[..len]).unwrap_err();
+        match need {
+            Some(need) => assert_eq!(too_short(&error), Some((need, len)), "{len}"),
+            None => assert_eq!(error.decode_fault(), Some((len, kind)), "{len}"),
+        }
     }
 }

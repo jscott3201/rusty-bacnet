@@ -514,21 +514,24 @@ fn write_tagged<S: EncodeSink + ?Sized>(
     length: u32,
     contents: &[u8],
 ) -> Result<usize, SinkFull> {
-    // Eleven octets hold the longest header and the longest contents, so
-    // staging refuses neither.
-    const STAGED: usize = 11;
-    let mut encoded = [0; STAGED];
-    let header = tags::encode_tag_to_sink(&mut &mut encoded[..], tag, class, length)?;
+    // The staging buffer starts as the header, which can't be refused, and
+    // has room after the longest one for the longest contents. The one
+    // refusal left, which can't come, is built out of line, so this body
+    // stays small enough to inline into an encoder (#2916: refusals built
+    // here cost ReadProperty 50 instructions a request).
+    const STAGED: usize = 15;
+    let ([h0, h1, h2, h3, h4, h5, h6], header) = tags::tag_header(tag, class, length);
+    let mut encoded: [u8; STAGED] = [h0, h1, h2, h3, h4, h5, h6, 0, 0, 0, 0, 0, 0, 0, 0];
     let used = header + contents.len();
     // The slot is as long as `contents`: it runs from `header` to `used`.
-    encoded
-        .get_mut(header..used)
-        .ok_or(SinkFull {
-            needed: used,
-            available: STAGED,
-        })?
-        .copy_from_slice(contents);
-    write_scalar(sink, crate::sink::staged(&encoded, used)?)
+    let Some(slot) = encoded.get_mut(header..used) else {
+        return Err(crate::sink::staging_overrun(used, STAGED));
+    };
+    slot.copy_from_slice(contents);
+    let Some(staged) = encoded.get(..used) else {
+        return Err(crate::sink::staging_overrun(used, STAGED));
+    };
+    write_scalar(sink, staged)
 }
 
 /// The low `len` octets of a big-endian value, or all of it when `len` is

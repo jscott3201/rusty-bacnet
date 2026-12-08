@@ -235,7 +235,8 @@ impl EncodeSink for bytes::BytesMut {
 ///
 /// The `BytesMut` sink above advertises no bound and its `write` only
 /// returns `Ok`, and the sink encoders report nothing but what the sink
-/// reports, so there is no refusal to pass on.
+/// reports or a staging overrun, which the buffer sizes rule out, so there
+/// is no refusal to pass on.
 #[cfg(feature = "alloc")]
 #[inline]
 #[allow(
@@ -253,10 +254,19 @@ pub(crate) fn grown<T>(written: Result<T, SinkFull>) -> T {
 /// buffer as the sink that was full instead of panicking.
 #[inline]
 pub(crate) fn staged(buffer: &[u8], used: usize) -> Result<&[u8], SinkFull> {
-    buffer.get(..used).ok_or(SinkFull {
-        needed: used,
-        available: buffer.len(),
-    })
+    match buffer.get(..used) {
+        Some(filled) => Ok(filled),
+        None => Err(staging_overrun(used, buffer.len())),
+    }
+}
+
+/// The refusal of a value that would run past its staging buffer of
+/// `available` octets. No encoder reaches it; it is built out of line so
+/// the encoders that name it keep inlining (#2916).
+#[cold]
+#[inline(never)]
+pub(crate) fn staging_overrun(needed: usize, available: usize) -> SinkFull {
+    SinkFull { needed, available }
 }
 
 #[cfg(test)]

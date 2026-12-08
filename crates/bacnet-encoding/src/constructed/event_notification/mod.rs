@@ -42,6 +42,8 @@ mod parameters_decode_base;
 mod parameters_decode_differential;
 mod parameters_encode;
 mod property_states;
+#[cfg(test)]
+mod raw_context_tests;
 mod structured;
 mod tolerant;
 

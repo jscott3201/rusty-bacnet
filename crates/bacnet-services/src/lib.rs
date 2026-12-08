@@ -4,13 +4,15 @@
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
 #![forbid(unsafe_code)]
 // The crate decodes what a peer sent, so nothing it reads may make it
-// panic (#2916): no unchecked index or slice, no unwrap, expect or panic!.
-// A site that can't panic says why in an allow. Tests may do all of these.
+// panic (#2916): no unchecked index or slice, no unwrap, expect, panic! or
+// unreachable!. A site that can't panic says why in an allow. Tests may do
+// all of these.
 #![deny(
     clippy::indexing_slicing,
     clippy::unwrap_used,
     clippy::expect_used,
-    clippy::panic
+    clippy::panic,
+    clippy::unreachable
 )]
 #![cfg_attr(
     test,
@@ -18,7 +20,8 @@
         clippy::indexing_slicing,
         clippy::unwrap_used,
         clippy::expect_used,
-        clippy::panic
+        clippy::panic,
+        clippy::unreachable
     )
 )]
 

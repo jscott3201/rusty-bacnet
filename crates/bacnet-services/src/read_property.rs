@@ -285,8 +285,9 @@ impl ReadPropertyACK {
         match self.as_borrowed().encode_to_sink(buf) {
             Ok(_) => Ok(()),
             Err(SinkEncodeError::Refused(refused)) => Err(refused.into()),
-            Err(SinkEncodeError::Full(_)) => {
-                unreachable!("the BytesMut sink cannot return SinkFull")
+            Err(SinkEncodeError::Full(full)) => {
+                crate::who_is::grown::<()>(Err(full));
+                Ok(())
             }
         }
     }
