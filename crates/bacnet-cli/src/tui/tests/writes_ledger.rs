@@ -13,7 +13,7 @@ use ratatui::crossterm::event::KeyCode;
 use super::site::{ClientLimits, Quirks, Server, Site};
 use super::writes::*;
 use super::*;
-use crate::tui::app::safety::Modal;
+use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::profile::Safety;
 use crate::tui::safety::ledger::{Entry, Ledger, State, VERSION};
 use crate::tui::safety::{Outcome, SafetyCommand, SafetyEvent, Stored};
@@ -392,7 +392,7 @@ async fn revert_after_a_restart_finds_the_device_first() {
     site.pump_until(|app| app.safety.policy.is_some()).await;
     assert!(matches!(modal(&site.app), Some(Modal::Ledger { .. })));
     site.press(KeyCode::Char('R')).await;
-    screen(&mut site.app, 120, 40);
+    advance(&mut site.app, CONFIRM_GUARD);
     site.press(KeyCode::Char('y')).await;
     site.pump_until(|app| app.safety.ledger.is_empty() && app.safety.pending.is_none())
         .await;

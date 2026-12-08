@@ -1424,7 +1424,8 @@ location, state texts and units, at any priority (an Access Door's
 Present_Value at 16 included). The preview says why a write is above T1. The
 full lists are in `crates/bacnet-tool/src/safety/tiers.rs`.
 
-Enter and `y` are ignored for 300 ms after a preview opens, so a repeating key
+Enter and `y` are ignored for 300 ms after a preview (or a revert's dialog) first
+appears, so a repeating key
 can't confirm a write unseen, and a preview left unconfirmed for two minutes is
 declined. Just before sending, the TUI reads the targets again; if a pre-image
 or a slot's holder changed since the preview, nothing is sent and the result
@@ -1535,8 +1536,10 @@ them all, those that set the tier first (not the order they are sent);
 one device found at two addresses is confirmed once for each. A revert's
 list longer than the screen pages (`PgDn`, `PgUp`, with a page line above
 the keys), and its dialog sends only once every page has been shown whole;
-an entry the screen is too small for is named, and nothing is sent until
-the terminal is enlarged (#3021). Reverting needs a connection. The
+an entry not yet shown that the screen is too small for is named, and the
+dialog sends nothing until the terminal is large enough to show it (#3021).
+While a write is still out, `R` and the exit guard's `r` wait for its
+answer, so its change is reverted too. Reverting needs a connection. The
 result names each entry left and why, and an entry that changed after it
 was confirmed is left too (#2988). Quitting with entries in the
 ledger, or with a write session request still out, opens the exit guard: `r`

@@ -176,6 +176,63 @@ fn a_quit_between_two_ctrl_cs_declines_it() {
     assert!(!app.decline_shown(false, &mut Vec::new()));
 }
 
+/// While a write is out, its change isn't in the ledger yet: the exit
+/// guard's `r` (and the ledger's `R`) wait for its answer, saying so,
+/// rather than revert without it and quit; once it is answered, `r`
+/// reverts with it.
+#[test]
+fn a_write_out_holds_the_guards_revert() {
+    use crate::tui::app::safety::revert::REVERT_WAIT_HINT;
+    let waits = |app: &App| match modal(app) {
+        Some(Modal::ExitGuard(Some(why))) => why == REVERT_WAIT_HINT,
+        Some(Modal::Ledger {
+            notice: Some(why),
+            confirm: false,
+        }) => why == REVERT_WAIT_HINT,
+        _ => false,
+    };
+    let mut app = armed(Vec::new());
+    showing(&mut app, preview());
+    advance(&mut app, CONFIRM_GUARD);
+    let [Command::Safety(SafetyCommand::Execute { req, .. })] =
+        &press(&mut app, KeyCode::Enter)[..]
+    else {
+        panic!("the write");
+    };
+    let req = *req;
+    for _ in 0..2 {
+        ctrl_c(&mut app);
+    }
+    assert!(matches!(modal(&app), Some(Modal::ExitGuard(None))));
+    assert!(press(&mut app, KeyCode::Char('r')).is_empty());
+    assert!(waits(&app), "{:?}", app.overlay);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('u'));
+    // The ledger lists nothing yet; `R` waits as well once it holds some.
+    worker(
+        &mut app,
+        WorkerEvent::Safety(SafetyEvent::Ledger(vec![heavy()])),
+    );
+    assert!(press(&mut app, KeyCode::Char('R')).is_empty());
+    assert!(waits(&app), "{:?}", app.overlay);
+    assert!(!app.quit);
+    let outcomes = Vec::new();
+    worker(
+        &mut app,
+        WorkerEvent::Safety(SafetyEvent::Done { req, outcomes }),
+    );
+    press(&mut app, KeyCode::Esc);
+    for _ in 0..2 {
+        ctrl_c(&mut app);
+    }
+    press(&mut app, KeyCode::Char('r'));
+    assert!(
+        matches!(modal(&app), Some(Modal::Confirm { .. })),
+        "{:?}",
+        app.overlay
+    );
+}
+
 /// The UI loop ending with a confirmation open, other than by a key (its
 /// input ending or failing, the worker stopping), declines it on the way
 /// out, once; a quit by key has already closed it, so declines it once
@@ -257,7 +314,7 @@ fn a_quit_ends_the_exit_guards_revert_it_declines() {
     );
     press(&mut app, KeyCode::Char('u'));
     press(&mut app, KeyCode::Char('R'));
-    screen(&mut app, 120, 40);
+    advance(&mut app, CONFIRM_GUARD);
     let commands = press(&mut app, KeyCode::Char('y'));
     let [Command::Safety(SafetyCommand::Revert { req, .. })] = commands.as_slice() else {
         panic!("the light y reverts");

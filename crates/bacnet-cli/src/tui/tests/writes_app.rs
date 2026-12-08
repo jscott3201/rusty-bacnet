@@ -9,7 +9,7 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
 use super::*;
 use crate::tui::app::Overlay;
-use crate::tui::app::safety::Modal;
+use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::profile::Safety;
 use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::{Change, Level, SafetyCommand, SafetyEvent, Stored};
@@ -203,7 +203,6 @@ fn confirming() -> App {
 
 #[test]
 fn enter_right_after_a_preview_opens_is_ignored() {
-    use crate::tui::app::safety::CONFIRM_GUARD;
     let mut app = confirming();
     assert!(
         press(&mut app, KeyCode::Enter).is_empty(),
@@ -591,7 +590,7 @@ fn revert_on_the_way_out(app: &mut App, entries: Vec<Entry>) -> Option<u64> {
     assert!(matches!(shown_modal(app), Some(Modal::ExitGuard(_))));
     let mut commands = press(app, KeyCode::Char('r'));
     if let Some(Modal::Ledger { confirm: true, .. }) = shown_modal(app) {
-        screen(app, 120, 40);
+        advance(app, CONFIRM_GUARD);
         commands = press(app, KeyCode::Char('y'));
     }
     match commands.as_slice() {
@@ -608,7 +607,7 @@ fn later_revert_all(app: &mut App, entries: Vec<Entry>) -> (Option<Modal>, bool)
     press(app, KeyCode::Char('u'));
     let mut commands = press(app, KeyCode::Char('R'));
     if let Some(Modal::Ledger { confirm: true, .. }) = shown_modal(app) {
-        screen(app, 120, 40);
+        advance(app, CONFIRM_GUARD);
         commands = press(app, KeyCode::Char('y'));
     }
     if let [Command::Safety(SafetyCommand::Revert { req, .. })] = commands.as_slice() {

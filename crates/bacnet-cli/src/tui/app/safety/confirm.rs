@@ -21,7 +21,7 @@ impl App {
         (mut typed, error, opened): (String, Option<String>, Instant),
         out: &mut Vec<Command>,
     ) -> Option<Modal> {
-        let fresh = self.too_soon(req);
+        let fresh = self.too_soon(Dialog::Confirm(req));
         let device = change.device();
         let confirmed = match (&change.gate(), key) {
             (_, ModalKey::Esc) => {

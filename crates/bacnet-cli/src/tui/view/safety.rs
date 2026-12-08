@@ -13,6 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 
 use super::{Theme, centered};
+use crate::tui::app::safety::pages::Dialog;
 use crate::tui::app::safety::{Form, Modal};
 use crate::tui::app::{App, Link};
 use crate::tui::safety::audit::Secret;
@@ -57,7 +58,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
             ..
         } => {
             // The key guard runs from the first frame that shows it.
-            app.drawing_confirm(*req);
+            app.drawing(Dialog::Confirm(*req));
             let tier = tier_name(&change.gate());
             let (title, mut lines) = banner(app, *req, tier, theme);
             let (gate, why) = (change.gate(), change_why(change));

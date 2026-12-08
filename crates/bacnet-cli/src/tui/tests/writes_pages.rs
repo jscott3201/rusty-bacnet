@@ -178,7 +178,7 @@ fn reverted(commands: &[Command]) -> Option<Vec<u64>> {
 #[test]
 fn the_light_y_shows_what_each_revert_sends() {
     let mut app = asking(eight());
-    let shown = screen(&mut app, 120, 40);
+    let shown = read(&mut app, 120, 40);
     let order = [
         "device 100 analog-output 6 present-value @14",
         "device 100 analog-output 5 present-value @9",
@@ -238,7 +238,7 @@ fn a_long_ledger_pages_and_y_waits_for_the_last() {
     let mut listed = Vec::new();
     let mut pages = 0;
     loop {
-        let shown = screen(&mut app, 80, 24);
+        let shown = read(&mut app, 80, 24);
         for line in [
             "Revert 40 change(s), newest first",
             "y reverts them all | Esc no",
@@ -271,19 +271,57 @@ fn a_long_ledger_pages_and_y_waits_for_the_last() {
 }
 
 /// A change reported while the dialog is open starts its pages over: what
-/// was seen of the ledger before covers nothing after.
+/// was seen of the ledger before covers nothing after, and its key guard
+/// starts again too.
 #[test]
 fn a_ledger_reported_since_is_shown_again() {
     let ledger: Vec<Entry> = (1..=40u32)
         .map(|n| change(n.into(), (AO, n, PV), Some(16), (real(1.0), None)))
         .collect();
     let mut app = asking(ledger.clone());
-    while !screen(&mut app, 80, 24).contains("every page shown") {
-        press(&mut app, KeyCode::PageDown);
-    }
+    page_through(&mut app, &[]);
     worker(&mut app, WorkerEvent::Safety(SafetyEvent::Ledger(ledger)));
     assert!(reverted(&press(&mut app, KeyCode::Char('y'))).is_none());
-    assert!(screen(&mut app, 80, 24).contains("Page 1 of "));
+    assert!(read(&mut app, 80, 24).contains("Page 1 of "));
+    assert!(reverted(&press(&mut app, KeyCode::Char('y'))).is_none());
+    let said = screen(&mut app, 80, 24);
+    assert!(said.contains("see every page first (1 of "), "{said}");
+}
+
+/// A `y` typed ahead of the light dialog never counts: not before its
+/// first frame (`R y`, or `r y` at the exit guard), nor until its key
+/// guard has passed after it, as a confirmation's Enter or `y` doesn't.
+#[test]
+fn a_y_typed_ahead_never_counts() {
+    let mut app = asking(eight());
+    assert!(
+        reverted(&press(&mut app, KeyCode::Char('y'))).is_none(),
+        "not drawn"
+    );
+    screen(&mut app, 120, 40);
+    assert!(
+        reverted(&press(&mut app, KeyCode::Char('y'))).is_none(),
+        "just drawn"
+    );
+    app.now += CONFIRM_GUARD;
+    assert_eq!(
+        reverted(&press(&mut app, KeyCode::Char('y'))).map(|ids| ids.len()),
+        Some(8)
+    );
+
+    let mut app = opened(eight(), false);
+    for code in [KeyCode::Char('c'), KeyCode::Char('c')] {
+        press_with(&mut app, code, KeyModifiers::CONTROL);
+    }
+    assert!(press(&mut app, KeyCode::Char('r')).is_empty());
+    assert!(
+        reverted(&press(&mut app, KeyCode::Char('y'))).is_none(),
+        "r y typed ahead"
+    );
+    assert!(matches!(
+        shown_modal(&app),
+        Some(Modal::Ledger { confirm: true, .. })
+    ));
 }
 
 /// An armed revert-all's group of thirty, its oldest change the one at
@@ -337,23 +375,47 @@ fn a_device_group_pages_and_its_instance_waits_for_the_last() {
     assert_eq!(ids.len(), 30);
 }
 
+/// The frame, after which the dialog's key guard has passed.
+fn read(app: &mut App, width: u16, height: u16) -> String {
+    let shown = screen(app, width, height);
+    app.now += CONFIRM_GUARD;
+    shown
+}
+
 /// Draw each page at 80x24 until every one has been shown, checking that
 /// each holds `pinned` and that an early `y` sends nothing; the entries
-/// listed, by instance, in the order shown.
-fn page_through(app: &mut App, pinned: &[&str]) -> Vec<u32> {
+/// each page listed, by instance, in the order shown. A page that never
+/// counts fails it once `PgDn` has had a turn past the last.
+fn page_through(app: &mut App, pinned: &[&str]) -> Vec<Vec<u32>> {
     let mut listed = Vec::new();
     for page in 1.. {
-        let shown = screen(app, 80, 24);
+        let shown = read(app, 80, 24);
         for line in pinned {
             assert!(shown.contains(line), "{line:?} on page {page}\n{shown}");
         }
-        listed.extend((1..=60u32).rev().filter(|n| {
-            shown.contains(&format!("analog-output {n} description"))
-                || shown.contains(&format!("analog-output {n} present-value"))
-        }));
-        if shown.contains("every page shown") || !shown.contains("Page ") {
+        listed.push(
+            (1..=60u32)
+                .rev()
+                .filter(|n| {
+                    shown.contains(&format!("analog-output {n} description"))
+                        || shown.contains(&format!("analog-output {n} present-value"))
+                })
+                .collect(),
+        );
+        let Some(line) = shown.lines().find(|line| line.contains("Page ")) else {
+            break;
+        };
+        if line.contains("every page shown") {
             break;
         }
+        let pages: usize = (line.split(" of ").nth(1))
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("a page count in {line}"));
+        assert!(
+            page <= pages,
+            "page {page} of {pages} never counts:\n{line}"
+        );
         assert!(
             reverted(&press(app, KeyCode::Char('y'))).is_none(),
             "page {page}"
@@ -364,11 +426,12 @@ fn page_through(app: &mut App, pinned: &[&str]) -> Vec<u32> {
 }
 
 /// A revert that left twelve changes reopens the ledger with a line for
-/// each; `R` again puts that notice above the light `y`'s list, cut to
-/// three rows and a count, so the count, the list and the keys keep their
-/// room at 80x24: every change is listed, and `y` reverts once each page
-/// has been drawn whole. Below 80x24 the dialog isn't drawn, so nothing
-/// drawn there counts as seen.
+/// each; `R` again puts that notice above the light `y`'s list, held to
+/// three rows and a count, so at 80x24 the list keeps fourteen rows a
+/// page (seven changes), every change is listed, and `y` reverts once
+/// each page has been drawn whole. With the notice held to three rows, a
+/// page with no rows for its changes is out of reach at 80x24; the guard
+/// behind that is drawn below the floor in `paged::tests`.
 #[test]
 fn a_long_notice_leaves_the_list_its_room() {
     let ledger: Vec<Entry> = (1..=12u32)
@@ -409,11 +472,10 @@ fn a_long_notice_leaves_the_list_its_room() {
         })
     ));
     press(&mut app, KeyCode::Char('R'));
-    screen(&mut app, 79, 24);
-    assert!(
-        reverted(&press(&mut app, KeyCode::Char('y'))).is_none(),
-        "never drawn"
-    );
+    let shown = screen(&mut app, 80, 24);
+    for (line, held) in [("change 2: ", true), ("change 3: ", false)] {
+        assert_eq!(shown.contains(line), held, "{line:?} in\n{shown}");
+    }
     let pinned = [
         "Reverted; 12 change(s) left.",
         "…and 10 more line(s).",
@@ -421,6 +483,8 @@ fn a_long_notice_leaves_the_list_its_room() {
         "y reverts them all | Esc no",
     ];
     let listed = page_through(&mut app, &pinned);
+    assert_eq!(listed.iter().map(Vec::len).collect::<Vec<_>>(), [7, 5]);
+    let listed: Vec<u32> = listed.concat();
     assert_eq!(listed, (1..=12u32).rev().collect::<Vec<_>>());
     let ids = reverted(&press(&mut app, KeyCode::Char('y'))).expect("every page shown");
     assert_eq!(ids.len(), 12);
@@ -459,13 +523,14 @@ fn the_exit_guards_revert_pages_too() {
     assert!(matches!(shown_modal(&app), Some(Modal::ExitGuard(None))));
     assert!(press(&mut app, KeyCode::Char('r')).is_empty());
     let keys = ["Revert 20 change(s)", "y reverts them all"];
-    assert_eq!(page_through(&mut app, &keys).len(), 20);
+    assert_eq!(page_through(&mut app, &keys).concat().len(), 20);
     // A change lands while the dialog is up: shown before `y` takes.
     let ledger: Vec<Entry> = (1..=21).map(long).collect();
     worker(&mut app, WorkerEvent::Safety(SafetyEvent::Ledger(ledger)));
+    read(&mut app, 80, 24);
     assert!(reverted(&press(&mut app, KeyCode::Char('y'))).is_none());
     let keys = ["Revert 21 change(s)", "y reverts them all"];
-    assert_eq!(page_through(&mut app, &keys).len(), 21);
+    assert_eq!(page_through(&mut app, &keys).concat().len(), 21);
     let [Command::Safety(SafetyCommand::Revert { req, entries })] =
         &press(&mut app, KeyCode::Char('y'))[..]
     else {

@@ -461,13 +461,22 @@ the layout gave them, at the width drawn, and reports the page seen only
 when all of them fit; seen pages are a prefix of the order shown, so a
 resize that moves a page boundary past an unseen entry keeps it unseen. An
 entry taller than the rows left has a page to itself that never counts, and
-the page line names it and asks for a larger terminal; below the TUI's
-80x24 floor no dialog is drawn, so nothing is seen. The light dialog shows
-at most three rows of the notice it carries (a revert's left entries, one
-line each) and a count of the rest, so the list keeps its room. The record
-is keyed by the dialog (a light dialog by a counter bumped on each ledger
+the page line names it and asks for a larger terminal (once every page has
+been seen, a page cut by a smaller terminal hides nothing unseen, and the
+line says every page was shown); below the TUI's 80x24 floor no dialog is
+drawn, so nothing is seen. The light dialog shows at most three rows of
+the notice it carries (a revert's left entries, one line each; it only
+informs) and a count of the rest, so the list keeps its room, and with that
+cap no page at 80x24 is left without rows. The record is keyed by the
+dialog (`pages::Dialog`; a light dialog by a counter bumped on each ledger
 change and each `R`, so a new ledger starts unseen), and the pages are laid
-out again only when the dialog, the width or the rows change. At T3 the
+out again only when the dialog, the width or the rows change. The same key
+starts the key guard: `y` in the light dialog is dropped until 300 ms
+after its first frame, as a confirmation's Enter and `y` are, so `R y` or
+`Ctrl-C Ctrl-C r y` typed ahead confirms nothing. A revert-all waits while
+a Prepare, Execute or other request is out (`R` and the guard's `r` say
+so): that request's change reaches the ledger only with its answer, and a
+revert's answer must never quit with a write still out. At T3 the
 instance's digits are taken on any page, since the tier line and the typed
 line are pinned and only Enter acts; Enter itself waits for the last page.
 The exit guard's `r` opens the same dialogs as `R` (the light one when every

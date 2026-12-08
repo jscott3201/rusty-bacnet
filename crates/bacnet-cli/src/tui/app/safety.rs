@@ -32,6 +32,7 @@ pub(crate) mod pages;
 pub(crate) mod revert;
 
 use self::declined::declined;
+use self::pages::Dialog;
 
 /// How long after a preview opens its confirmation is ignored, so a
 /// repeating key can't confirm a write nobody has seen.
@@ -82,9 +83,10 @@ pub(crate) struct SafetyState {
     last_second: u64,
     /// Attached agents' write requests (#2185).
     pub(crate) agents: super::agents::Agents,
-    /// The confirmation dialog first drawn, and when: its key guard runs
-    /// from then, on the wall clock, however seldom frames tick.
-    pub(crate) drawn: std::cell::Cell<Option<(u64, Instant)>>,
+    /// The confirming dialog first drawn (a confirmation, or the light
+    /// `y`'s), and when: its key guard runs from then, on the wall clock,
+    /// however seldom frames tick.
+    pub(crate) drawn: std::cell::Cell<Option<(Dialog, Instant)>>,
     /// The ledger's light `y` dialog, numbered: a new one each time `R`
     /// asks and each time the ledger changes, so its pages start over
     /// with nothing seen (#3021).
@@ -110,19 +112,19 @@ impl App {
         Instant::now()
     }
 
-    /// Dialog `req` is on screen: its guard starts now, unless it has
-    /// already been drawn.
-    pub(crate) fn drawing_confirm(&self, req: u64) {
-        if self.safety.drawn.get().is_none_or(|(id, _)| id != req) {
-            self.safety.drawn.set(Some((req, self.wall())));
+    /// `dialog` is on screen: its guard starts now, unless it has already
+    /// been drawn.
+    pub(crate) fn drawing(&self, dialog: Dialog) {
+        if self.safety.drawn.get().is_none_or(|(id, _)| id != dialog) {
+            self.safety.drawn.set(Some((dialog, self.wall())));
         }
     }
 
-    /// Whether dialog `req` was drawn too recently for a key to count,
-    /// or not drawn yet.
-    fn too_soon(&self, req: u64) -> bool {
+    /// Whether `dialog` was drawn too recently for a key to count, or not
+    /// drawn yet.
+    fn too_soon(&self, dialog: Dialog) -> bool {
         match self.safety.drawn.get() {
-            Some((id, at)) if id == req => {
+            Some((id, at)) if id == dialog => {
                 self.wall().saturating_duration_since(at) < CONFIRM_GUARD
             }
             _ => true,

@@ -16,10 +16,16 @@ pub(crate) const REVERT_ARM_HINT: &str = "Reverting an agent's change, or one ab
      write: press W to arm a write session, then revert again; each device's changes are \
      confirmed at their tier.";
 
+/// Why a revert-all waits while a write session request is still out: the
+/// change it makes reaches the ledger only once it is answered, so a
+/// revert now would leave it.
+pub(crate) const REVERT_WAIT_HINT: &str = "A request is still out: wait for its answer, then \
+     revert, so what it changes is reverted too.";
+
 impl App {
     /// A key in the ledger: `R` asks to revert all (the light `y`, or the
-    /// first device's confirmation), `y` answers the light one, once each
-    /// of its pages has been shown (#3021).
+    /// first device's confirmation), `y` answers the light one, once its
+    /// key guard has passed and each of its pages has been shown (#3021).
     pub(super) fn ledger_key(
         &mut self,
         key: ModalKey,
@@ -33,10 +39,17 @@ impl App {
                 self.safety.pages.turn(key == ModalKey::PageDown);
                 Some(Modal::Ledger { notice, confirm })
             }
+            // Too soon after it was first drawn to have been read (or not
+            // drawn yet): dropped, so a `y` typed ahead never counts.
+            ModalKey::Char('y') if confirm && self.too_soon(light) => {
+                Some(Modal::Ledger { notice, confirm })
+            }
             ModalKey::Char('y') if confirm && !self.safety.pages.confirmable(light) => {
                 Some(Modal::Ledger { notice, confirm })
             }
-            ModalKey::Char('y') if confirm => self.revert_all(out),
+            ModalKey::Char('y') if confirm => {
+                self.revert_step(Revert::of(&self.safety.ledger), out)
+            }
             // Back to the exit guard when it asked.
             ModalKey::Esc | ModalKey::Char('q') if confirm => self.after_declined(),
             ModalKey::Esc | ModalKey::Char('q') => None,
@@ -46,8 +59,11 @@ impl App {
 
     /// Ask to revert all: the light `y`'s paged dialog when every entry is
     /// light, so it sends only what was shown, else the first device's
-    /// confirmation.
+    /// confirmation; neither while a request is still out.
     fn ask_revert(&mut self, notice: Option<String>, out: &mut Vec<Command>) -> Option<Modal> {
+        if self.safety.pending.is_some() {
+            return Some(self.not_now(REVERT_WAIT_HINT));
+        }
         match Revert::of(&self.safety.ledger) {
             Step::Send(_) => {
                 self.safety.light += 1;
@@ -56,7 +72,20 @@ impl App {
                     confirm: true,
                 })
             }
-            Step::Confirm(_) => self.revert_all(out),
+            step => self.revert_step(step, out),
+        }
+    }
+
+    /// Where a revert-all that can't start leaves the screen, saying `why`:
+    /// the exit guard when it asked, else the ledger.
+    fn not_now(&mut self, why: &str) -> Modal {
+        let why = Some(why.to_string());
+        match std::mem::take(&mut self.safety.quitting) {
+            true => Modal::ExitGuard(why),
+            false => Modal::Ledger {
+                notice: why,
+                confirm: false,
+            },
         }
     }
 
@@ -86,22 +115,17 @@ impl App {
         }
     }
 
-    /// Revert every entry: at once when each is light (the light `y`, once
-    /// its dialog has been shown whole), else the first device's
-    /// confirmation, in an armed session only.
-    fn revert_all(&mut self, out: &mut Vec<Command>) -> Option<Modal> {
-        match Revert::of(&self.safety.ledger) {
+    /// Revert every entry as `step` found them: at once when each is light
+    /// (the light `y`, once its dialog has been shown whole), else the
+    /// first device's confirmation, in an armed session only; neither
+    /// while a request is still out.
+    fn revert_step(&mut self, step: Step, out: &mut Vec<Command>) -> Option<Modal> {
+        if self.safety.pending.is_some() {
+            return Some(self.not_now(REVERT_WAIT_HINT));
+        }
+        match step {
             Step::Send(entries) => self.revert(entries, out),
-            Step::Confirm(_) if self.safety.armed.is_none() => {
-                let why = Some(REVERT_ARM_HINT.to_string());
-                Some(match std::mem::take(&mut self.safety.quitting) {
-                    true => Modal::ExitGuard(why),
-                    false => Modal::Ledger {
-                        notice: why,
-                        confirm: false,
-                    },
-                })
-            }
+            Step::Confirm(_) if self.safety.armed.is_none() => Some(self.not_now(REVERT_ARM_HINT)),
             Step::Confirm(revert) => Some(self.confirm_revert(revert)),
         }
     }

@@ -10,8 +10,9 @@
 
 use std::cell::RefCell;
 
-/// Which paged dialog, and which entries it shows. Another value starts
-/// its pages over, with nothing seen.
+/// Which confirming dialog, and for a paged one which entries it shows.
+/// Another value starts its pages over, with nothing seen, and its key
+/// guard over (`App::drawing`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Dialog {
     /// None laid out yet.
@@ -21,8 +22,8 @@ pub(crate) enum Dialog {
     /// [number](super::SafetyState::light): asked again, or over a ledger
     /// reported since, it is a new dialog.
     Light(u64),
-    /// A device's group in a revert-all: its confirmation's request, whose
-    /// entries never change.
+    /// A confirmation, by its request; the paged one is a device's group
+    /// in a revert-all, whose entries never change.
     Confirm(u64),
 }
 

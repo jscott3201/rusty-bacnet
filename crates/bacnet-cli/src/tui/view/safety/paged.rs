@@ -26,6 +26,10 @@ use crate::tui::safety::revert::{Revert, tier};
 /// shows as what goes out.
 pub(super) fn light(frame: &mut Frame, area: Rect, app: &App, notice: Option<&str>, theme: &Theme) {
     let ledger = &app.safety.ledger;
+    let dialog = Dialog::Light(app.safety.light);
+    // The key guard runs from the first frame that shows it, as a
+    // confirmation's does.
+    app.drawing(dialog);
     let mut head = match notice {
         Some(notice) => notice_head(notice, text_width(area), theme),
         None => Vec::new(),
@@ -43,7 +47,7 @@ pub(super) fn light(frame: &mut Frame, area: Rect, app: &App, notice: Option<&st
         frame,
         area,
         app,
-        (title, Dialog::Light(app.safety.light)),
+        (title, dialog),
         (head, foot),
         || newest_first(ledger),
         |at| light_entry(app, &ledger[at], theme),
@@ -52,8 +56,9 @@ pub(super) fn light(frame: &mut Frame, area: Rect, app: &App, notice: Option<&st
 }
 
 /// The most rows of a notice above the light `y`'s list (a revert's left
-/// entries each have a line), so it never takes the list's room: the
-/// ledger showed the whole of it before `R`.
+/// entries each have a line), so it never takes the list's room. The
+/// notice only informs: what `y` sends is the list, and the ledger view
+/// before `R` may have clipped the notice too.
 const NOTICE_ROWS: usize = 3;
 
 /// The notice's first lines, as many as fit in [`NOTICE_ROWS`] rows
@@ -183,7 +188,11 @@ fn page_line(page: &Page, seen: &Seen, theme: &Theme) -> Line<'static> {
         }
         _ => format!("Page {at} of {pages}: {text}"),
     };
-    if !seen.whole {
+    // Every page already shown: a page cut short now (the terminal made
+    // smaller since) hides nothing unseen, and the confirm takes.
+    if seen.complete {
+        Line::styled(place("every page shown. PgUp, PgDn."), theme.dim())
+    } else if !seen.whole {
         let what = match page.entries.len() {
             1 => format!("entry {}", page.first + 1),
             n => format!("entries {} to {}", page.first + 1, page.first + n),
@@ -193,8 +202,6 @@ fn page_line(page: &Page, seen: &Seen, theme: &Theme) -> Line<'static> {
     } else if seen.early {
         let text = format!("see every page first ({} of {pages} shown).", seen.pages);
         Line::styled(place(&text), theme.danger())
-    } else if seen.complete {
-        Line::styled(place("every page shown. PgUp, PgDn."), theme.dim())
     } else if at < pages {
         Line::styled(
             place("PgDn for more; confirm after the last."),
@@ -342,7 +349,10 @@ mod tests {
     /// Ten rows: four for entries that take six. Neither page goes on
     /// screen whole, so neither counts as seen, and the page line names
     /// the entry the screen is too small for; enlarged, both fit and the
-    /// dialog may confirm.
+    /// dialog may confirm, and made small again it says every page was
+    /// shown. 80x10 is below the TUI's 80x24 floor, where no dialog is
+    /// drawn: at 80x24 no entry is taller than the rows left (the notice
+    /// is held to three rows), so this guard is drawn here directly.
     #[test]
     fn an_entry_taller_than_the_room_is_never_seen() {
         let mut app = crate::tui::tests::connected_app();
@@ -359,6 +369,10 @@ mod tests {
         assert!(!app.safety.pages.confirmable(dialog));
         let shown = drawn(&app, 80, 24);
         assert!(!shown.contains("Page "), "one page, whole:\n{shown}");
+        assert!(app.safety.pages.confirmable(dialog));
+        let shown = drawn(&app, 80, 10);
+        assert!(shown.contains("every page shown"), "{shown}");
+        assert!(!shown.contains("too small"), "{shown}");
         assert!(app.safety.pages.confirmable(dialog));
     }
 }
