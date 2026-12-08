@@ -9,6 +9,7 @@ use ratatui::{
     text::Line,
     widgets::{Block, Clear, Padding, Paragraph, Wrap},
 };
+use std::ops::Range;
 
 /// `live`: a session is connecting or up, so the dialog offers disconnect.
 pub(super) fn draw(
@@ -18,26 +19,25 @@ pub(super) fn draw(
     live: bool,
     theme: &Theme,
 ) {
-    let mut lines = match connection.screen {
-        Screen::List => list(connection, theme),
-        Screen::Edit => editor(connection, theme),
-        Screen::Preview => preview(connection, live, theme),
+    let width = area.width.saturating_sub(4).min(96);
+    // A scrolling editor leaves the status bar's row in view.
+    let tallest = area.height.saturating_sub(1);
+    let (lines, hidden) = match connection.screen {
+        Screen::List => (status(list(connection, theme), connection, theme), None),
+        Screen::Edit => editor(connection, theme).window(connection, theme, width, tallest),
+        Screen::Preview => (
+            status(preview(connection, live, theme), connection, theme),
+            None,
+        ),
     };
-    if connection.pending {
-        lines.push(Line::styled("Working…", theme.warn()));
-    }
-    if let Some(error) = &connection.error {
-        lines.push(Line::styled(error.clone(), theme.danger()));
-    }
     // Grow past the usual 22 rows when a taller terminal has the room,
     // counting the rows as the paragraph wraps its lines, at words.
-    let width = area.width.saturating_sub(4).min(96);
     let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
     let rows = super::dialog_rows(&paragraph, width);
     let height = u16::try_from(rows + 2).unwrap_or(u16::MAX).max(22);
     let box_area = centered(area, width, height);
     frame.render_widget(Clear, box_area);
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .title(Line::styled(" Connection profiles ", theme.accent()))
         .title_bottom(Line::styled(
             if connection.screen == Screen::Edit {
@@ -49,7 +49,98 @@ pub(super) fn draw(
         ))
         .border_style(theme.accent())
         .padding(Padding::horizontal(1));
+    // A scrolled editor counts the fields out of view on its borders.
+    if let Some((above, below)) = hidden {
+        if above > 0 {
+            let more = Line::styled(format!(" ↑ {above} more "), theme.warn());
+            block = block.title_top(more.right_aligned());
+        }
+        if below > 0 {
+            let more = Line::styled(format!(" ↓ {below} more "), theme.warn());
+            block = block.title_bottom(more.right_aligned());
+        }
+    }
     frame.render_widget(paragraph.block(block), box_area);
+}
+
+/// `lines`, then the pending note and the error.
+fn status<'a>(mut lines: Vec<Line<'a>>, connection: &Connection, theme: &Theme) -> Vec<Line<'a>> {
+    if connection.pending {
+        lines.push(Line::styled("Working…", theme.warn()));
+    }
+    if let Some(error) = &connection.error {
+        lines.push(Line::styled(error.clone(), theme.danger()));
+    }
+    lines
+}
+
+/// The editor's rows before the window onto them is chosen.
+struct Editor<'a> {
+    /// What the editor does; always shown.
+    title: Line<'a>,
+    /// A row per field, and a field's warning row under it.
+    fields: Vec<Line<'a>>,
+    /// The row of `fields` each field starts on.
+    starts: Vec<usize>,
+    /// The rows of `fields` the focused field takes.
+    focused: Range<usize>,
+    /// The keys and the help; always shown.
+    tail: Vec<Line<'a>>,
+}
+
+impl<'a> Editor<'a> {
+    /// The rows to draw in a dialog `width` wide on a terminal `height`
+    /// tall, and how many fields are out of view above and below when they
+    /// don't all fit (#2903). The title, the keys and help, the pending note
+    /// and the error always show; the fields scroll, keeping the focused one
+    /// in view. Without a focus change the window stays put, since it
+    /// depends on the focus alone.
+    fn window(
+        self,
+        connection: &Connection,
+        theme: &Theme,
+        width: u16,
+        height: u16,
+    ) -> (Vec<Line<'a>>, Option<(usize, usize)>) {
+        let tail = status(self.tail, connection, theme);
+        let text_width = width.saturating_sub(4).max(1);
+        let rows = |lines: Vec<Line<'_>>| {
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .line_count(text_width)
+        };
+        let fixed = rows(vec![self.title.clone()]) + rows(tail.clone());
+        let room = usize::from(height)
+            .saturating_sub(2)
+            .saturating_sub(fixed)
+            .max(1);
+        let total = self.fields.len();
+        let (offset, shown) = if total <= room {
+            (0, total)
+        } else {
+            let last = total - room;
+            let offset = self
+                .focused
+                .end
+                .saturating_sub(room)
+                .min(self.focused.start)
+                .min(last);
+            (offset, room)
+        };
+        let hidden = (shown < total).then(|| {
+            let above = self.starts.iter().filter(|row| **row < offset).count();
+            let below = self
+                .starts
+                .iter()
+                .filter(|row| **row >= offset + shown)
+                .count();
+            (above, below)
+        });
+        let mut lines = vec![self.title];
+        lines.extend(self.fields.into_iter().skip(offset).take(shown));
+        lines.extend(tail);
+        (lines, hidden)
+    }
 }
 
 fn list<'a>(connection: &'a Connection, theme: &Theme) -> Vec<Line<'a>> {
@@ -85,53 +176,82 @@ fn list<'a>(connection: &'a Connection, theme: &Theme) -> Vec<Line<'a>> {
     lines
 }
 
-fn editor<'a>(connection: &'a Connection, theme: &Theme) -> Vec<Line<'a>> {
+/// The last `count` characters of `text`.
+fn tail(text: &str, count: usize) -> String {
+    let skip = text.chars().count().saturating_sub(count);
+    text.chars().skip(skip).collect()
+}
+
+fn editor<'a>(connection: &'a Connection, theme: &Theme) -> Editor<'a> {
+    use crate::tui::app::connection::NAME_CHECK_FIELD;
     let kind = match connection.transport {
         Transport::Bip => "B/IP",
         Transport::Sc => "BACnet/SC",
         Transport::Mstp => "MS/TP",
     };
-    let mut lines = vec![Line::raw(format!(
+    let title = Line::raw(format!(
         "{} {kind} profile; Enter saves it without connecting.",
         if connection.creating {
             "Create a"
         } else {
             "Edit the"
         }
-    ))];
+    ));
+    let (mut fields, mut starts, mut focused) = (Vec::new(), Vec::new(), 0..0);
     for (i, label) in connection.labels().iter().enumerate() {
-        let focused = i == connection.focus;
+        let focus = i == connection.focus;
         let field = &connection.fields[i];
-        let tail: String = field
-            .chars()
-            .rev()
-            .take(42)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
         let locked = connection.identity_locked(i);
         let text = format!(
-            "{} {label:<13} {tail}{}",
-            if focused { ">" } else { " " },
-            match (locked, focused) {
+            "{} {label:<13} {}{}",
+            if focus { ">" } else { " " },
+            tail(field, 42),
+            match (locked, focus) {
                 (true, _) => " (read-only)",
                 (false, true) => "_",
                 (false, false) => "",
             }
         );
-        lines.push(Line::styled(
+        starts.push(fields.len());
+        let start = fields.len();
+        fields.push(Line::styled(
             text,
-            if focused {
-                theme.selected()
-            } else {
-                theme.dim()
-            },
+            if focus { theme.selected() } else { theme.dim() },
         ));
+        // Off, the name check leaves the hub to its pins or the CA (#2903).
+        if connection.transport == Transport::Sc && i == NAME_CHECK_FIELD && field == "off" {
+            fields.push(Line::styled(
+                "  ! Off: the hub is then trusted by its key pins, or by the CA alone.",
+                theme.warn(),
+            ));
+        }
+        if focus {
+            focused = start..fields.len();
+        }
     }
-    lines.push(Line::raw(
-        "Tab/Shift-Tab fields | Backspace erase | Enter save",
-    ));
+    let mut lines = Vec::new();
+    match &connection.pin_file {
+        // The path of a hub certificate file, typed on the help's row.
+        Some(path) => {
+            lines.push(Line::raw(
+                "Enter adds the pin of this file's certificate | Esc back to fields",
+            ));
+            lines.push(Line::styled(
+                format!("Hub certificate file: {}_", tail(path, 48)),
+                theme.selected(),
+            ));
+        }
+        None => lines.push(Line::raw(
+            "Tab/Shift-Tab fields | Backspace erase | Enter save",
+        )),
+    }
+    let editor = |tail| Editor {
+        title,
+        fields,
+        starts,
+        focused,
+        tail,
+    };
     match connection.transport {
         Transport::Bip => {
             lines.push(Line::raw(
@@ -144,11 +264,13 @@ fn editor<'a>(connection: &'a Connection, theme: &Theme) -> Vec<Line<'a>> {
                 "Group: a multicast group (B/IP-M) on an explicit interface.",
             ));
         }
-        // One line, for the focused field (#2903): seventeen fields leave
-        // no room at 80x24 for a line about each group and the error.
+        // One line, for the focused field (#2903), unless a certificate
+        // file's path is asked for on it.
         Transport::Sc => {
-            lines.push(Line::raw(sc_help(connection)));
-            return lines;
+            if connection.pin_file.is_none() {
+                lines.push(Line::raw(sc_help(connection)));
+            }
+            return editor(lines);
         }
         Transport::Mstp => {
             lines.push(Line::raw(
@@ -162,13 +284,14 @@ fn editor<'a>(connection: &'a Connection, theme: &Theme) -> Vec<Line<'a>> {
     lines.push(Line::raw(
         "Writes: never or session (W arms). Dangerous: allows priority 6.",
     ));
-    lines
+    editor(lines)
 }
 
 /// The SC editor's help for the focused field, in one row at 80 columns.
 fn sc_help(connection: &Connection) -> &'static str {
     use crate::tui::app::connection::{
-        AUTHENTICATION_FIELD, CHAIN_LIMIT_FIELD, KEY_EXCHANGE_FIELD, UUID_FIELD, VMAC_FIELD,
+        AUTHENTICATION_FIELD, CHAIN_LIMIT_FIELD, KEY_EXCHANGE_FIELD, KEY_PINS_FIELD,
+        NAME_CHECK_FIELD, UUID_FIELD, VMAC_FIELD,
     };
     match connection.focus {
         0 => "Name: the profile's name, as tui --profile takes it.",
@@ -188,6 +311,8 @@ fn sc_help(connection: &Connection) -> &'static str {
         AUTHENTICATION_FIELD => {
             "any-supported, or ml-dsa-required: ML-DSA files and hybrid-required."
         }
+        NAME_CHECK_FIELD => "required, or off: a hub certificate need not name the URL host then.",
+        KEY_PINS_FIELD => "Pins: spki-sha256: and 64 hex each, up to 8. Ctrl-F: a cert file's pin.",
         _ => "Writes: never or session (W arms). Dangerous: allows priority 6.",
     }
 }

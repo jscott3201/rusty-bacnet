@@ -195,6 +195,7 @@ async fn run(
                             Request::List => profiles.catalog(),
                             Request::Load(name) => profiles.load(&name),
                             Request::Save { name, profile, create, previous } => profiles.save(&name, profile, create, previous),
+                            Request::KeyPin(path) => crate::tui::profile::service::key_pin(&path),
                             Request::Connect { name, profile, attest, accepted } => {
                                 // Validation, file checks and authorization all run
                                 // here, before a session (and so any socket) exists.

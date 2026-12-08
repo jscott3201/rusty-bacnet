@@ -133,6 +133,7 @@ mod sc_codes;
 mod sc_hub;
 mod sc_layout;
 mod sc_lint;
+mod sc_profile_hub;
 mod sc_profile_tls;
 mod sc_profiles;
 #[cfg(feature = "sc-tls")]

@@ -359,3 +359,27 @@ pub(super) fn execute(
         )
     }
 }
+
+/// The key pin of the first certificate in the PEM file at `path`: the
+/// `spki_sha256` that `sc-check --sc-cert path` prints for `identity[0]`,
+/// from the same bounded read and inspection, so the TUI's profile editor
+/// adds the pin sc-check shows (#2903). In a chain file the first
+/// certificate is the hub's own. A file sc-check can't inspect is refused
+/// with its message; one it can't read, with the system's.
+#[cfg(all(feature = "sc-tls", feature = "tui"))]
+pub(crate) fn certificate_pin(
+    path: &std::path::Path,
+) -> Result<bacnet_transport::sc::ScKeyPin, String> {
+    use bacnet_transport::sc_tls::inspection::{ScInspectionError, inspect_sc_pem_files};
+    let report = inspect_sc_pem_files(path, None, None, None).map_err(|error| match error {
+        ScInspectionError::Io { source, .. } => {
+            format!("Cannot read {}: {source}", path.display())
+        }
+        error => projection::input_error(error).message.to_owned(),
+    })?;
+    report
+        .certificates
+        .first()
+        .and_then(|certificate| certificate.spki_sha256)
+        .ok_or_else(|| "The file's first certificate could not be read, so it has no pin".into())
+}

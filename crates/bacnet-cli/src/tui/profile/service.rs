@@ -2,6 +2,9 @@
 
 use super::checks::{self, Checks};
 use super::{Overrides, Profile, store::Store};
+#[cfg(feature = "sc-tls")]
+use bacnet_transport::sc::ScKeyPin;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Pure UI requests. Connecting includes the exact document previewed by the UI.
@@ -22,6 +25,9 @@ pub(crate) enum Request {
         /// The check warnings the operator confirmed on the preview.
         accepted: Vec<String>,
     },
+    /// The key pin of the hub certificate file at this path, for the SC
+    /// editor's pins field (#2903). Reads the file and nothing else.
+    KeyPin(PathBuf),
 }
 
 /// A successful filesystem operation, rendered by the pure UI.
@@ -45,6 +51,26 @@ pub(crate) enum Reply {
         error: String,
         profile: Profile,
     },
+    /// The key pin of the certificate file a [`Request::KeyPin`] named;
+    /// only a build with `sc-tls` reads one.
+    #[cfg(feature = "sc-tls")]
+    KeyPin(ScKeyPin),
+}
+
+/// The key pin of the hub certificate file at `path`, as `bacnet sc-check
+/// --sc-cert` computes it (#2903): the pin of the file's first
+/// certificate, the hub's own in a chain file. The file is only read.
+/// Without `sc-tls` there is no certificate parser, so it is refused.
+pub(crate) fn key_pin(path: &Path) -> Result<Reply, String> {
+    #[cfg(feature = "sc-tls")]
+    {
+        crate::sc_check::certificate_pin(path).map(Reply::KeyPin)
+    }
+    #[cfg(not(feature = "sc-tls"))]
+    {
+        let _ = path;
+        Err("Taking a pin from a certificate file needs a build with sc-tls".into())
+    }
 }
 
 /// What connecting needs: the stored document (as the UI should now show

@@ -805,8 +805,12 @@ connections. A profile sets them with `hub_name_check = "off"` and
 `hub_key_pins = ["spki-sha256:..."]` in its `[sc]` table; the defaults are
 left out of a saved file, any other value is part of what an MCP consent
 covers, the flags override them (pins given on the command line replace the
-profile's), and the connection view shows both. The profile editor has no
-field for them. The preview asks for `y` on "Hub name check off" and, without
+profile's), and the connection view shows both. The profile editor's "Name
+check" field takes `required` or `off`, with a one-line warning under it when
+off, and its "Hub key pins" field takes the pins separated by commas or
+spaces, held to the profile file's rules (#2903). On that field Ctrl-F asks
+for the path of the hub's certificate file and adds the pin `sc-check`
+computes for it. The preview asks for `y` on "Hub name check off" and, without
 a pin, on "No key pin". Both flags are refused wherever `--sc-key-exchange`
 is, a ninth or repeated pin at parse time, and an MCP server takes them from
 its profile only.

@@ -16,11 +16,11 @@ use bacnet_transport::sc::{ScAuthenticationPolicy, ScKeyExchangePolicy};
 use insta::assert_snapshot;
 
 /// The widest error the editor shows in one row of an 80-column terminal.
-const ONE_ROW: usize = 72;
+pub(super) const ONE_ROW: usize = 72;
 
 /// The editor on a new BACnet/SC profile with every required field filled
 /// in and the others left at their defaults.
-fn editor() -> App {
+pub(super) fn editor() -> App {
     let mut app = new_app(None);
     app.link = Link::Down;
     app.overlay = Overlay::Connection;
@@ -40,12 +40,12 @@ fn editor() -> App {
     app
 }
 
-fn connection(app: &App) -> &Connection {
+pub(super) fn connection(app: &App) -> &Connection {
     app.connection.as_ref().unwrap()
 }
 
 /// Replace the text of `field` with `text`.
-fn set(app: &mut App, field: usize, text: &str) {
+pub(super) fn set(app: &mut App, field: usize, text: &str) {
     while connection(app).focus != field {
         press(app, KeyCode::Tab);
     }
@@ -56,7 +56,7 @@ fn set(app: &mut App, field: usize, text: &str) {
 }
 
 /// Press Enter: the profile the editor asks to save, or its refusal.
-fn save(app: &mut App) -> Result<Profile, String> {
+pub(super) fn save(app: &mut App) -> Result<Profile, String> {
     let commands = press(app, KeyCode::Enter);
     match commands.as_slice() {
         [Command::Profile(Request::Save { profile, .. })] => Ok(profile.clone()),
@@ -218,18 +218,20 @@ fn a_changed_setting_is_authorized_again() {
     assert_eq!(save(&mut app).unwrap().authorized_at_unix, None);
 }
 
-/// Seventeen fields, the keys line, one line of help for the focused field
-/// and the error all fit the minimum terminal, and the help follows the
-/// focus.
+/// The keys line, one line of help for the focused field and the error fit
+/// the minimum terminal beside the fields, which scroll (#2903): the two
+/// past the window are counted on the border. The help follows the focus.
 #[test]
 fn the_editor_fits_80x24_with_its_error_and_the_focused_fields_help() {
+    use crate::tui::app::connection::KEY_PINS_FIELD;
     let mut app = editor();
     set(&mut app, AUTHENTICATION_FIELD, "ml-dsa-required");
     let error = save(&mut app).unwrap_err();
     let text = screen(&mut app, 80, 24);
-    for label in SC_LABELS {
+    for label in &SC_LABELS[..=KEY_PINS_FIELD] {
         assert!(text.contains(label), "{label} in\n{text}");
     }
+    assert!(text.contains(" ↓ 2 more "), "{text}");
     assert!(text.contains(&error), "{text}");
     assert!(text.contains("Tab/Shift-Tab fields"), "{text}");
     assert!(

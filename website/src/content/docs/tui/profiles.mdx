@@ -27,12 +27,12 @@ In the list, Up and Down (or Tab and Shift-Tab) choose, Enter previews, `r` relo
 
 ![The new B/IP profile form with its fields and their defaults.](../../../assets/tui/profiles-new-bip.webp)
 
-Tab and Shift-Tab (or Up and Down) move between fields, Backspace erases, and Enter saves without connecting. Esc discards the draft. A failed save keeps the draft and shows why; a new profile never overwrites an existing name.
+Tab and Shift-Tab (or Up and Down) move between fields, Backspace erases, and Enter saves without connecting. Esc discards the draft. A failed save keeps the draft and shows why; a new profile never overwrites an existing name. When the fields don't all fit, as the BACnet/SC ones don't at 80 by 24, the list scrolls to keep the field you are on in view, the border counts the fields above and below (`↑ 2 more`), and the title, the keys, the field's help and the error line stay on screen.
 
 | Transport | Fields |
 |---|---|
 | B/IP | Name, interface, UDP port, broadcast address, APDU timeout, pacing, BBMD, TTL, renewal, multicast group, group TTL, writes, dangerous |
-| BACnet/SC | Name, hub URL, failover hub URL, CA, certificate and key files, VMAC, device UUID, timeout, pacing, connect timeout, reconnect (on or off), writes, dangerous |
+| BACnet/SC | Name, hub URL, failover hub URL, CA, certificate and key files, VMAC, device UUID, timeout, pacing, connect timeout, reconnect (on or off), key exchange, chain limit, auth policy, name check, hub key pins, writes, dangerous |
 | MS/TP | Name, serial port, MAC (0 to 127), baud, Max_Master, Max_Info_Frames, timeout, pacing, writes, dangerous |
 
 Some fields change the mode as well as a value:
