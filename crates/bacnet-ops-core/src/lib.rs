@@ -7,7 +7,8 @@
 //!   summary, its layers, or the tree of its fields with their octet
 //!   ranges; malformed octets give diagnostics, never a panic;
 //! - [`format`](mod@format) and [`label`]: property values as typed data
-//!   and display text, and how objects and properties are named;
+//!   and display text, device text made safe for a screen or for JSON
+//!   ([`format::json`]), and how objects and properties are named;
 //! - [`parse`]: the object, property and value grammar (`ai:1`,
 //!   `present-value[3]`, `72.5@8`);
 //! - [`quoted`]: a character string in double quotes, escaped as the

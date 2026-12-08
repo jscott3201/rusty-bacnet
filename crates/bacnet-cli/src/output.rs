@@ -10,7 +10,7 @@ use owo_colors::OwoColorize;
 use serde::Serialize;
 
 use bacnet_ops::Value;
-use bacnet_ops::format::StateTexts;
+use bacnet_ops::format::{StateTexts, json};
 use bacnet_ops::target::{AddressStyle, routed_station};
 
 /// No state texts: a binary object's state shows as `active` or
@@ -28,7 +28,8 @@ pub static NO_STATE_TEXTS: StateTexts = StateTexts {
 /// character dropped ([`clean_text`](bacnet_ops::format::clean_text)), as
 /// the TUI shows them, so a device can't move the cursor, break a row,
 /// send an escape sequence or reorder what follows. Applied as the text is
-/// printed, before any colour; JSON output keeps the device's text exactly.
+/// printed, before any colour. JSON output keeps the device's text exactly,
+/// those characters written as escapes ([`json`]).
 pub fn screen(text: &str) -> String {
     bacnet_ops::format::clean_text(text)
 }
@@ -144,7 +145,7 @@ pub fn print_devices(devices: &[DeviceInfo], format: OutputFormat) {
             println!("{}", format!("Found {} device(s)", devices.len()).green());
         }
         OutputFormat::Json => {
-            let json = serde_json::to_string_pretty(devices).expect("serialize devices");
+            let json = json::pretty(devices).expect("serialize devices");
             println!("{json}");
         }
     }
@@ -182,10 +183,7 @@ pub fn print_read_result(
                 "value": value,
                 "decoded": decoded,
             });
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&result).expect("serialize read result")
-            );
+            println!("{}", json::pretty(&result).expect("serialize read result"));
         }
     }
 }
@@ -244,7 +242,7 @@ pub fn print_rpm_table(entries: &[RpmEntry], format: OutputFormat) {
                 .collect();
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json_results).expect("serialize rpm results")
+                json::pretty(&json_results).expect("serialize rpm results")
             );
         }
     }
@@ -262,7 +260,7 @@ pub(crate) fn success_text(msg: &str, format: OutputFormat) -> String {
         OutputFormat::Table => msg.green().to_string(),
         OutputFormat::Json => {
             let result = serde_json::json!({ "status": "ok", "message": msg });
-            serde_json::to_string_pretty(&result).expect("serialize success")
+            json::pretty(&result).expect("serialize success")
         }
     }
 }
@@ -318,9 +316,9 @@ fn write_line(out: &mut impl Write, text: &str) -> io::Result<()> {
     out.flush()
 }
 
-/// `value` as a line of a JSON Lines stream: compact.
+/// `value` as a line of a JSON Lines stream: compact ([`json::compact`]).
 pub fn json_line(value: &impl Serialize) -> String {
-    serde_json::to_string(value).expect("serialize a stream line")
+    json::compact(value).expect("serialize a stream line")
 }
 
 /// End a stream that fails once it is running with its last line: in JSON

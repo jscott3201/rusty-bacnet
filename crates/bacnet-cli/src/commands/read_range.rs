@@ -593,7 +593,7 @@ fn print_records(heading: &Heading, records: &LogRows, format: OutputFormat) {
             }
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json).unwrap_or_default()
+                bacnet_ops::format::json::pretty(&json).unwrap_or_default()
             );
         }
     }
@@ -629,7 +629,7 @@ fn print_items(
             json["decoded"] = serde_json::to_value(values.data(property, data)).unwrap_or_default();
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json).unwrap_or_default()
+                bacnet_ops::format::json::pretty(&json).unwrap_or_default()
             );
         }
     }

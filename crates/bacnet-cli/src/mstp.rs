@@ -14,6 +14,8 @@ use bacnet_transport::mstp::{
 };
 use bacnet_types::error::Error;
 
+use bacnet_ops::format::json;
+
 use crate::output::OutputFormat;
 
 /// The baud rates an MS/TP port may run at (Clause 9.2.3).
@@ -594,7 +596,7 @@ pub(crate) fn ports_cmd(
         }
     };
     let written = match format {
-        OutputFormat::Json => serde_json::to_writer_pretty(&mut *out, &ports)
+        OutputFormat::Json => json::write(&mut *out, &ports, json::Layout::Pretty)
             .map_err(std::io::Error::other)
             .and_then(|()| writeln!(out)),
         OutputFormat::Table if ports.is_empty() => writeln!(out, "No serial ports found."),
