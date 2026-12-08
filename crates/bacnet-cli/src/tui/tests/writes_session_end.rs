@@ -177,11 +177,13 @@ fn a_quit_between_two_ctrl_cs_declines_it() {
 }
 
 /// The UI loop ending with a confirmation open, other than by a key (its
-/// input ending, the worker stopping), declines it on the way out, once;
-/// a quit by key has already closed it, so declines it once too.
+/// input ending or failing, the worker stopping), declines it on the way
+/// out, once; a quit by key has already closed it, so declines it once
+/// too. A failing read ends the loop with its error, after the decline.
 #[tokio::test(start_paused = true)]
 async fn the_loop_ending_declines_what_is_open() {
     use super::event_loop::{harness, run_app};
+    use crate::tui::event_loop::run;
     let declines = |commands: &mut tokio::sync::mpsc::Receiver<Command>| {
         let mut found = Vec::new();
         while let Ok(command) = commands.try_recv() {
@@ -191,13 +193,23 @@ async fn the_loop_ending_declines_what_is_open() {
         }
         found
     };
-    for ending in ["input", "worker", "keys"] {
+    for ending in ["input", "worker", "keys", "error"] {
         let mut h = harness();
         let mut app = armed(Vec::new());
         showing(&mut app, preview());
         match ending {
             "input" => drop(h.keys),
             "worker" => drop(h.events),
+            "error" => {
+                let gone = std::io::Error::other("the terminal went away");
+                h.io.input = Box::pin(futures_util::stream::iter([Err(gone)]));
+                let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+                let ended = run(&mut terminal, &mut app, &mut h.io).await;
+                let error = ended.expect_err("the read failed").to_string();
+                assert_eq!(error, "the terminal went away");
+                assert_eq!(declines(&mut h.commands), [false], "{ending}");
+                continue;
+            }
             _ => {
                 let ctrl_c = ratatui::crossterm::event::KeyEvent::new(
                     KeyCode::Char('c'),

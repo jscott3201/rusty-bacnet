@@ -580,15 +580,21 @@ fn shown_modal(app: &App) -> Option<Modal> {
 }
 
 /// An armed session's exit guard, then its revert-all of `entries`: the
-/// worker asked when each is light, else the first device's dialog.
-/// Returns the request sent, if one was.
+/// worker asked when each is light (through the light `y`'s dialog, drawn
+/// first), else the first device's dialog. Returns the request sent, if
+/// one was.
 fn revert_on_the_way_out(app: &mut App, entries: Vec<Entry>) -> Option<u64> {
     ready(app, true, entries);
     worker(app, WorkerEvent::Safety(SafetyEvent::Armed { minutes: 10 }));
     press_with(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
     press_with(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert!(matches!(shown_modal(app), Some(Modal::ExitGuard(_))));
-    match press(app, KeyCode::Char('r')).as_slice() {
+    let mut commands = press(app, KeyCode::Char('r'));
+    if let Some(Modal::Ledger { confirm: true, .. }) = shown_modal(app) {
+        screen(app, 120, 40);
+        commands = press(app, KeyCode::Char('y'));
+    }
+    match commands.as_slice() {
         [Command::Safety(SafetyCommand::Revert { req, .. })] => Some(*req),
         [] => None,
         other => panic!("{other:?}"),

@@ -1531,14 +1531,16 @@ order they go (each target, the value written and the value its revert
 sends); otherwise the session must be armed, and each device's
 entries are confirmed together at the tier of the strongest (Enter, `y`, or
 the device instance typed) before anything is sent, its dialog listing
-them all, those that set the tier first; one device found at two
-addresses is confirmed once for each. A list longer than the screen
-pages (`PgDn`, `PgUp`, with a page line above the keys), and a dialog
-takes its confirming key only once every page has been shown (#3021). Reverting needs a connection. The
+them all, those that set the tier first (not the order they are sent);
+one device found at two addresses is confirmed once for each. A revert's
+list longer than the screen pages (`PgDn`, `PgUp`, with a page line above
+the keys), and its dialog sends only once every page has been shown whole;
+an entry the screen is too small for is named, and nothing is sent until
+the terminal is enlarged (#3021). Reverting needs a connection. The
 result names each entry left and why, and an entry that changed after it
 was confirmed is left too (#2988). Quitting with entries in the
 ledger, or with a write session request still out, opens the exit guard: `r`
-reverts all, through the same confirmations, and quits, `k` keeps them, records that in the audit log and quits
+reverts all, through the same dialogs as `R`, and quits, `k` keeps them, records that in the audit log and quits
 (also when passive or disconnected), Esc cancels. Entries left by an earlier
 run, whether kept or left by a crash, are listed when the next session on the
 profile starts; one a crash cut off mid-request is recorded as unknown. Changes

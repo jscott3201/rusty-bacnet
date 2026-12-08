@@ -28,18 +28,7 @@ impl App {
     ) -> Option<Modal> {
         let light = Dialog::Light(self.safety.light);
         match key {
-            ModalKey::Char('R') if !self.safety.ledger.is_empty() => {
-                match Revert::of(&self.safety.ledger) {
-                    Step::Send(_) => {
-                        self.safety.light += 1;
-                        Some(Modal::Ledger {
-                            notice,
-                            confirm: true,
-                        })
-                    }
-                    Step::Confirm(_) => self.revert_all(out),
-                }
-            }
+            ModalKey::Char('R') if !self.safety.ledger.is_empty() => self.ask_revert(notice, out),
             ModalKey::PageDown | ModalKey::PageUp if confirm => {
                 self.safety.pages.turn(key == ModalKey::PageDown);
                 Some(Modal::Ledger { notice, confirm })
@@ -48,13 +37,31 @@ impl App {
                 Some(Modal::Ledger { notice, confirm })
             }
             ModalKey::Char('y') if confirm => self.revert_all(out),
+            // Back to the exit guard when it asked.
+            ModalKey::Esc | ModalKey::Char('q') if confirm => self.after_declined(),
             ModalKey::Esc | ModalKey::Char('q') => None,
             _ => Some(Modal::Ledger { notice, confirm }),
         }
     }
 
+    /// Ask to revert all: the light `y`'s paged dialog when every entry is
+    /// light, so it sends only what was shown, else the first device's
+    /// confirmation.
+    fn ask_revert(&mut self, notice: Option<String>, out: &mut Vec<Command>) -> Option<Modal> {
+        match Revert::of(&self.safety.ledger) {
+            Step::Send(_) => {
+                self.safety.light += 1;
+                Some(Modal::Ledger {
+                    notice,
+                    confirm: true,
+                })
+            }
+            Step::Confirm(_) => self.revert_all(out),
+        }
+    }
+
     /// A key in the exit guard: `r` reverts all and quits, through the
-    /// same confirmations as `R`.
+    /// same dialogs as `R`.
     pub(super) fn exit_guard_key(
         &mut self,
         key: ModalKey,
@@ -67,7 +74,7 @@ impl App {
             )),
             ModalKey::Char('r') => {
                 self.safety.quitting = true;
-                self.revert_all(out)
+                self.ask_revert(None, out)
             }
             ModalKey::Char('k') => {
                 out.push(Command::Safety(SafetyCommand::Keep));
@@ -79,8 +86,9 @@ impl App {
         }
     }
 
-    /// Revert every entry: at once when each is light, else the first
-    /// device's confirmation, in an armed session only.
+    /// Revert every entry: at once when each is light (the light `y`, once
+    /// its dialog has been shown whole), else the first device's
+    /// confirmation, in an armed session only.
     fn revert_all(&mut self, out: &mut Vec<Command>) -> Option<Modal> {
         match Revert::of(&self.safety.ledger) {
             Step::Send(entries) => self.revert(entries, out),

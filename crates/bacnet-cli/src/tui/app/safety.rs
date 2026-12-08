@@ -408,15 +408,16 @@ impl App {
     /// write session request is still out. A confirmation on screen (one
     /// opened between two Ctrl-Cs) is declined first, as Esc declines it;
     /// a revert-all the exit guard started goes with it, and so does the
-    /// dialog, so the loop's end can't record it again.
+    /// dialog, so the loop's end can't record it again. The guard opened
+    /// again starts afresh: no revert it started earlier quits any more.
     pub(super) fn request_quit(&mut self, out: &mut Vec<Command>) {
         if self.decline_shown(false, out) {
-            self.safety.quitting = false;
             self.overlay = Overlay::None;
         }
         let guarding =
             matches!(&self.overlay, Overlay::Safety(m) if matches!(**m, Modal::ExitGuard(_)));
         let open = !self.safety.ledger.is_empty() || self.safety.pending.is_some();
+        self.safety.quitting = false;
         if !open || guarding {
             self.quit = true;
         } else {
