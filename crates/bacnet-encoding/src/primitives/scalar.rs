@@ -545,6 +545,9 @@ fn write_tagged<S: EncodeSink + ?Sized>(
     contents: [u8; 8],
     len: usize,
 ) -> Result<usize, SinkFull> {
+    // Every caller passes at most eight octets: a longer `len` would write
+    // staging zeros as contents instead of refusing.
+    debug_assert!(len <= 8, "write_tagged takes at most eight content octets");
     // The longest header, seven octets, and eight of contents fit.
     const STAGED: usize = 16;
     let ([h0, h1, h2, h3, h4, h5, h6], header) = tags::tag_header(tag, class, length);
