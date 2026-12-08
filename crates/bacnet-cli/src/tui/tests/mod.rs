@@ -146,6 +146,7 @@ mod sc_screen;
 /// integration tests.
 #[path = "../../../tests/support/sender.rs"]
 mod sender;
+mod serving_front_ends;
 mod site;
 mod stray_datagrams;
 mod values;

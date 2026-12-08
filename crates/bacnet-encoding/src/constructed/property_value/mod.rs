@@ -109,7 +109,7 @@ pub fn check_property_value(
     if value
         .windows(3)
         .skip(2)
-        .any(|window| window[..2] == LEGACY_CLOSE && window[2] == outer_close)
+        .any(|window| window.strip_suffix(&[outer_close]) == Some(&LEGACY_CLOSE[..]))
     {
         return Err(EncodeError::new(
             "legacy EventParameters value holds its outer closing tag before its end",
@@ -202,13 +202,14 @@ pub fn extract_property_value<'a>(
         let outer_close = outer_closing_octet(closing_tag);
         for pos in offset.saturating_add(4)..data.len() {
             let end = pos + 1;
-            if data[pos] == outer_close
+            if data.get(pos) == Some(&outer_close)
                 && data.get(pos - 2..pos) == Some(&LEGACY_CLOSE)
                 && boundaries
                     .iter()
                     .any(|boundary| matches_property_boundary(data, end, *boundary))
+                && let Some(value) = data.get(offset..pos)
             {
-                return Ok((&data[offset..pos], end));
+                return Ok((value, end));
             }
         }
         return Err(Error::missing(

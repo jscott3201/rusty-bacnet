@@ -68,7 +68,7 @@ pub fn encode_audit_log_record(
     // Straight into `buf`, cut back on failure: no staging buffer (#2233).
     let start = buf.len();
     write_audit_log_record(record, buf)
-        .and_then(|()| check_record(&buf[start..], IN_AUDIT_RESULT, RECORD))
+        .and_then(|()| check_record(super::written_from(buf, start), IN_AUDIT_RESULT, RECORD))
         .inspect_err(|_| buf.truncate(start))
 }
 

@@ -21,7 +21,9 @@ pub(super) fn unsigned_member(content: &[u8], at: usize) -> Result<Option<u64>, 
         return Err(Error::decoding(at, "Unsigned member has no content octets"));
     }
     let first = content.iter().position(|&octet| octet != 0);
-    let significant = first.map_or(&[][..], |first| &content[first..]);
+    let significant = first
+        .and_then(|first| content.get(first..))
+        .unwrap_or_default();
     if significant.len() > 8 {
         return Ok(None);
     }
@@ -70,7 +72,7 @@ pub(super) fn unsigned_field<T: TryFrom<u64> + Default>(
     oversized: &mut Option<&'static str>,
 ) -> Result<(T, usize), Error> {
     let (content, end) = decode_ctx_primitive(data, offset, tag, what)?;
-    if content.len() > MAX_PADDED_OCTETS && content[0] == 0 {
+    if content.len() > MAX_PADDED_OCTETS && content.first() == Some(&0) {
         return Err(DecodeError::new(
             DecodingKind::InvalidEncoding,
             offset,
