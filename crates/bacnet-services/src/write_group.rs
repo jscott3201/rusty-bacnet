@@ -227,7 +227,11 @@ impl WriteGroupRequest {
             change_list.push(GroupChannelValue {
                 channel,
                 override_priority,
-                value: data[offset..end].to_vec(),
+                // `end` is where the value's last element stops in `data`.
+                value: data
+                    .get(offset..end)
+                    .ok_or_else(|| Error::buffer_too_short(end, data.len()))?
+                    .to_vec(),
             });
             offset = end;
         }

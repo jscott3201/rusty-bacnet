@@ -122,6 +122,10 @@ impl MaxApdu {
 
     /// The field naming exactly `octets`, or `None` for a size it doesn't
     /// name.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "the loop stops at the table's length"
+    )]
     pub const fn from_octets(octets: u16) -> Option<Self> {
         let mut code = 0;
         while code < MAX_APDU_OCTETS.len() {
@@ -135,6 +139,10 @@ impl MaxApdu {
 
     /// The largest size the field names that is at most `capacity` octets;
     /// `None` below 50.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "the loop starts at the table's length and steps down before it reads"
+    )]
     pub const fn at_or_below(capacity: u32) -> Option<Self> {
         let mut code = MAX_APDU_OCTETS.len();
         while code > 0 {
@@ -163,6 +171,10 @@ impl MaxApdu {
     }
 
     /// The size the field names, in octets.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "the field is private, and the constants and the three constructors above hold only codes the table has"
+    )]
     pub const fn octets(self) -> u16 {
         MAX_APDU_OCTETS[self.0 as usize]
     }
@@ -250,7 +262,7 @@ impl ApduHeader {
         let pdu_type = PduType::from_raw(first >> 4);
         let segmented = first & 0x08 != 0;
         if pdu_type == PduType::CONFIRMED_REQUEST {
-            let [_, fields, invoke_id, service, ..] = *apdu else {
+            let &[_, fields, invoke_id, service, ref parameters @ ..] = apdu else {
                 return Err(Error::buffer_too_short(4, apdu.len()));
             };
             // A reserved size code is malformed whether or not the request is
@@ -274,15 +286,15 @@ impl ApduHeader {
                 invoke_id,
                 service_choice: ConfirmedServiceChoice::from_raw(service),
             };
-            Ok((Self::ConfirmedRequest(header), &apdu[4..]))
+            Ok((Self::ConfirmedRequest(header), parameters))
         } else if pdu_type == PduType::UNCONFIRMED_REQUEST {
-            let [_, service, ..] = *apdu else {
+            let &[_, service, ref parameters @ ..] = apdu else {
                 return Err(Error::buffer_too_short(2, apdu.len()));
             };
             let service = UnconfirmedServiceChoice::from_raw(service);
-            Ok((Self::UnconfirmedRequest(service), &apdu[2..]))
+            Ok((Self::UnconfirmedRequest(service), parameters))
         } else if pdu_type == PduType::COMPLEX_ACK {
-            let [_, invoke_id, service, ..] = *apdu else {
+            let &[_, invoke_id, service, ref parameters @ ..] = apdu else {
                 return Err(Error::buffer_too_short(3, apdu.len()));
             };
             if segmented {
@@ -294,13 +306,13 @@ impl ApduHeader {
                     invoke_id,
                     service_choice,
                 },
-                &apdu[3..],
+                parameters,
             ))
         } else if pdu_type == PduType::ERROR
             || pdu_type == PduType::REJECT
             || pdu_type == PduType::ABORT
         {
-            let [_, invoke_id, third, ..] = *apdu else {
+            let &[_, invoke_id, third, ref parameters @ ..] = apdu else {
                 return Err(Error::buffer_too_short(3, apdu.len()));
             };
             let header = if pdu_type == PduType::ERROR {
@@ -320,7 +332,7 @@ impl ApduHeader {
                     reason: AbortReason::from_raw(third),
                 }
             };
-            Ok((header, &apdu[3..]))
+            Ok((header, parameters))
         } else if first >> 4 <= 7 {
             Err(DecodeError::new(
                 DecodingKind::Unsupported,
@@ -417,7 +429,7 @@ impl ApduHeader {
         parameters: &[u8],
     ) -> Result<usize, SinkFull> {
         let octets = self.octets();
-        let header = &octets[..self.encoded_len()];
+        let header = crate::sink::staged(&octets, self.encoded_len())?;
         sink.write_parts(&[header, parameters])?;
         Ok(header.len() + parameters.len())
     }
