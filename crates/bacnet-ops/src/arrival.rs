@@ -191,9 +191,11 @@ impl IAmArrival {
         };
         let link = link(framing, &frame.bytes);
         let npdu = match link.npdu {
-            Some(Npdu::At(range)) => frame.bytes.slice(range),
+            Some(Npdu::At(range)) if frame.bytes.get(range.clone()).is_some() => {
+                frame.bytes.slice(range)
+            }
             Some(Npdu::Encoded { data, .. }) => Bytes::from(data),
-            None => return Ok(None),
+            _ => return Ok(None),
         };
         let Ok(decoded) = decode_npdu_layer(npdu) else {
             return Ok(None);

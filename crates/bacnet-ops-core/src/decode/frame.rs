@@ -191,10 +191,17 @@ pub enum Npdu {
     },
 }
 
-/// Where `part`, a slice of `frame`, sits in it.
-fn span_in(frame: &[u8], part: &[u8]) -> Range<usize> {
-    let start = (part.as_ptr() as usize).saturating_sub(frame.as_ptr() as usize);
-    start..start.saturating_add(part.len())
+/// Where `part` sits in `frame`, or an error if it isn't a slice of it. The
+/// codecs hand back slices of the octets they read, so a part outside the
+/// frame would be their fault; it reads as a malformed frame rather than a
+/// range that callers slicing the frame with it would panic on.
+fn span_in(frame: &[u8], part: &[u8]) -> Result<Range<usize>, String> {
+    let (outer, inner) = (frame.as_ptr_range(), part.as_ptr_range());
+    if inner.start < outer.start || inner.end > outer.end {
+        return Err("the NPDU isn't inside the frame".to_string());
+    }
+    let start = (inner.start as usize).saturating_sub(outer.start as usize);
+    Ok(start..start.saturating_add(part.len()))
 }
 
 /// Read the link layer of `frame`.
@@ -321,7 +328,7 @@ fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
             }
             // The payload, and the NPDU in it, are borrowed from `frame`.
             if let Some(npdu) = parsed.npdu() {
-                link.npdu = Some(Npdu::At(span_in(frame, npdu)));
+                link.npdu = Some(Npdu::At(span_in(frame, npdu)?));
             }
         }
     }
@@ -350,7 +357,7 @@ fn bip6(frame: &[u8], link: &mut Link) -> Result<(), String> {
         link.problem = Some(format!("NAK {}", kebab(code)));
     }
     if let Some(npdu) = message.npdu() {
-        link.npdu = Some(Npdu::At(span_in(frame, npdu)));
+        link.npdu = Some(Npdu::At(span_in(frame, npdu)?));
     }
     Ok(())
 }
@@ -456,7 +463,7 @@ fn mstp(frame: &[u8], link: &mut Link, extent: &mut Option<MstpExtent>) -> Resul
         data_valid: true,
     });
     if carries_npdu && !decoded.data.is_empty() {
-        link.npdu = Some(Npdu::At(span_in(frame, decoded.data)));
+        link.npdu = Some(Npdu::At(span_in(frame, decoded.data)?));
     }
     Ok(())
 }

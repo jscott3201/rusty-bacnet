@@ -72,7 +72,7 @@ pub(crate) fn redacted(framing: Framing, frame: &[u8]) -> Option<Bytes> {
     let link = link(framing, frame);
     let mut copy = frame.to_vec();
     let masked = match link.npdu {
-        Some(Npdu::At(range)) => mask_npdu(&mut copy[range]),
+        Some(Npdu::At(range)) => copy.get_mut(range).is_some_and(mask_npdu),
         // A link message without an NPDU carries no request; one whose
         // header didn't decode might, anywhere.
         _ => link.malformed && scan(&mut copy),
