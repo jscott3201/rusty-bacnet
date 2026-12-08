@@ -16,6 +16,10 @@
 //! the write previews, the ledger, the CSV log and the one-shot CLI, which
 //! keep every digit. The compact places cut a long list short; the CLI
 //! shows it whole ([`ValueFormat::whole_lists`]).
+//!
+//! Device text is shown safely: [`clean_text`] and [`clean_name`] clean it
+//! for a screen, and [`json`] writes JSON with the same characters
+//! ([`is_unsafe_on_screen`]) escaped.
 
 pub mod alarms;
 mod clean;
@@ -24,6 +28,7 @@ mod constructed;
 mod data;
 mod event_parameter;
 mod fields;
+pub mod json;
 pub mod log_records;
 mod logged;
 pub mod notification;
@@ -34,7 +39,7 @@ mod units;
 mod value;
 mod wire;
 
-pub use clean::{MAX_NAME_CHARS, clean_name, clean_text};
+pub use clean::{MAX_NAME_CHARS, clean_name, clean_text, is_unsafe_on_screen};
 pub use constructed::{name_value_text, timestamp_text};
 pub use data::{Datum, Fields, PLAIN_ELEMENTS};
 pub use logged::{LogColumns, LoggedProperty, MAX_STATE_TEXT_OBJECTS};

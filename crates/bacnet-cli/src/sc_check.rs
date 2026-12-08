@@ -210,7 +210,8 @@ struct ExecutionError {
 }
 
 fn json(document: &impl Serialize, output: &mut impl Write) -> io::Result<()> {
-    serde_json::to_writer(&mut *output, document).map_err(io::Error::other)?;
+    use bacnet_ops::format::json::{Layout, write};
+    write(&mut *output, document, Layout::Compact).map_err(io::Error::other)?;
     output.write_all(b"\n")?;
     output.flush()
 }
