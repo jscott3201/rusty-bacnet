@@ -1,9 +1,9 @@
 //! Buffered state is owned by one powered incarnation, never queued globally.
 use std::collections::VecDeque;
 
-use bacnet_mstp_core::{Duration, Instant, RequestId, TransmitId};
+use bacnet_mstp_codec::MAX_EXTENDED_FRAME_LENGTH;
+use bacnet_mstp_core::{Duration, EchoFilter, Instant, RequestId, TransmitId};
 
-use super::echo::EchoFilter;
 use super::local_echo::Return;
 use crate::line::Character;
 use crate::report::HostStats;
@@ -61,7 +61,9 @@ pub(crate) struct HostState {
     pub(crate) request: Option<WireRequest>,
     pub(super) ready: Option<Instant>,
     pub(super) write: Option<Write>,
-    pub(super) filter: EchoFilter,
+    /// The production echo filter, sized for any frame a simulated core
+    /// sends.
+    pub(super) filter: EchoFilter<MAX_EXTENDED_FRAME_LENGTH>,
     pub(crate) stats: HostStats,
     pub(crate) activity: Option<Instant>,
     /// A deferred completion can expose an already overdue core timer.
