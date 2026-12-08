@@ -17,8 +17,8 @@ name: Fuzz
 #                 core or its time crate, the NPDU or router core crate, the
 #                 encoding, services or types crate, the object crate's
 #                 persistence code, the transport's BACnet/SC frame or
-#                 Ethernet code, the ops-core crate, the fuzz crates
-#                 included, or this
+#                 Ethernet code, the ops-core decode and the modules it
+#                 formats with, the fuzz crates included, or this
 #                 workflow, its scripts or the pins: the fuzz crates'
 #                 lockfiles, rustfmt
 #                 and clippy, every target built, then each target fuzzed
@@ -67,10 +67,17 @@ on:
       - crates/bacnet-encoding/**
       - crates/bacnet-services/**
       - crates/bacnet-types/**
-      # The ops-core crate: the frame decode front ends read captures
-      # through, the value formatter and labels its tree writes values
-      # with, and its fuzz crate (#2851).
-      - crates/bacnet-ops-core/**
+      # The ops-core frame decode front ends read captures through, the
+      # value formatter and the top-level modules (labels, octets) its tree
+      # writes values with, the crate's features, and its fuzz crate
+      # (#2851). The value grammar (src/parse) and the write commands
+      # (src/write), which the decode only takes types from, wait for the
+      # scheduled run.
+      - crates/bacnet-ops-core/src/*.rs
+      - crates/bacnet-ops-core/src/decode/**
+      - crates/bacnet-ops-core/src/format/**
+      - crates/bacnet-ops-core/fuzz/**
+      - crates/bacnet-ops-core/Cargo.toml
       # The object crate's saved formats and the restore check its fuzz
       # crate shares with the crate's corruption test: the file backends,
       # the durable file plumbing and checksum, and the fuzz crate. Other

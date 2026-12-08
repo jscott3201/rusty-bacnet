@@ -2,7 +2,15 @@
 //! link, by its value modulo 4 ([`LINKS`]: B/IP, B/IPv6, BACnet/SC,
 //! MS/TP). The rest is a frame of that link, as a capture or a pasted hex
 //! dump hands it to `bacnet_ops_core::decode`, and the same octets are
-//! read on their own as an NPDU and as an APDU too. For any octets:
+//! read on their own as an NPDU and as an APDU too.
+//!
+//! With the [`REPEAT`] bit of the first octet set, the rest stands for
+//! longer octets instead ([`expand`]): a prefix, a chunk repeated a given
+//! number of times, and what follows. libFuzzer's length bound keeps raw
+//! inputs to one B/IP datagram, too short to hold the 10,000 elements past
+//! which the tag walk stops; a frame up to 65,535 octets, or a pasted NPDU
+//! or APDU of any length, holds more, and a repeat reaches them. For any
+//! octets:
 //!
 //! - Nothing panics: [`summarize_frame`], [`decode_tree`] and [`link`] of
 //!   the frame, and [`summarize_npdu`], [`decode_npdu_tree`] and
@@ -30,6 +38,7 @@
 //! `cargo test`, which `fuzz.sh check` runs, replays every one through
 //! [`check`].
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use bacnet_ops_core::decode::decode_npdu_layer;
@@ -49,14 +58,56 @@ pub const LINKS: [(Framing, &str); 4] = [
     (Framing::Mstp, "MS/TP"),
 ];
 
+/// The bit of an input's first octet that makes the rest a repeat.
+pub const REPEAT: u8 = 0x04;
+/// The most times a repeat repeats its chunk.
+pub const MAX_REPEATS: usize = 20_000;
+/// The most octets a repeat stands for: the longest B/IP frame.
+pub const MAX_EXPANDED: usize = 65_535;
+
+/// The link `input`'s first octet picks, the name its tree header starts
+/// with, and the octets the rest stands for; `None` for an empty input.
+pub fn split(input: &[u8]) -> Option<(Framing, &'static str, Cow<'_, [u8]>)> {
+    let (&selector, rest) = input.split_first()?;
+    let (framing, header) = LINKS[usize::from(selector % 4)];
+    let repeat = (selector & REPEAT != 0).then(|| expand(rest)).flatten();
+    let octets = match repeat {
+        Some(expanded) => Cow::Owned(expanded),
+        None => Cow::Borrowed(rest),
+    };
+    Some((framing, header, octets))
+}
+
+/// `rest` read as a repeat: a count (two octets, most significant first), a
+/// prefix (its length in one octet, then its octets), a chunk (the same),
+/// and what follows. Stands for the prefix, the chunk that many times, and
+/// what follows, with the count cut to [`MAX_REPEATS`] and to what fits in
+/// [`MAX_EXPANDED`] octets. `None` when `rest` is too short to hold one.
+pub fn expand(rest: &[u8]) -> Option<Vec<u8>> {
+    let (&[high, low, prefix_length], rest) = rest.split_first_chunk()?;
+    let (prefix, rest) = rest.split_at_checked(usize::from(prefix_length))?;
+    let (&chunk_length, rest) = rest.split_first()?;
+    let (chunk, rest) = rest.split_at_checked(usize::from(chunk_length))?;
+    let room = MAX_EXPANDED.saturating_sub(prefix.len() + rest.len());
+    let count = usize::from(u16::from_be_bytes([high, low]))
+        .min(MAX_REPEATS)
+        .min(room.checked_div(chunk.len()).unwrap_or(0));
+    let mut expanded = Vec::with_capacity(prefix.len() + chunk.len() * count + rest.len());
+    expanded.extend_from_slice(prefix);
+    for _ in 0..count {
+        expanded.extend_from_slice(chunk);
+    }
+    expanded.extend_from_slice(rest);
+    Some(expanded)
+}
+
 /// Runs every check on `input`.
 pub fn check(input: &[u8]) {
-    let Some((&selector, octets)) = input.split_first() else {
+    let Some((framing, header, octets)) = split(input) else {
         return;
     };
-    let (framing, header) = LINKS[usize::from(selector % 4)];
-    check_frame(framing, header, octets);
-    check_bare(octets);
+    check_frame(framing, header, &octets);
+    check_bare(&octets);
 }
 
 /// The checks on `frame` read as a frame of `framing`, whose tree header is

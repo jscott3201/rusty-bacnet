@@ -9,7 +9,9 @@
 //! field are built with the stack's own encoders, as ops-core's service
 //! tests build theirs, and each goes in three seeds: in a B/IP frame, as an
 //! NPDU and as an APDU. The rest cover every link, a routed NPDU, a
-//! segment, a NAK on each BVLC link, and frames the decode refuses.
+//! segment, a NAK on each BVLC link, frames the decode refuses, and two
+//! repeats (one an APDU, one a B/IP frame) of a value holding more
+//! elements than the tag walk reads.
 //! [`generated_seeds_are_saved`] holds the files to what this module
 //! builds: `SEEDS_WRITE=1 cargo test` writes them again. A minimized
 //! failing input saved under `seeds/ops_decode/` is replayed like any
@@ -20,8 +22,10 @@ use std::path::{Path, PathBuf};
 
 use bacnet_encoding::apdu::{Apdu, ComplexAck, ConfirmedRequest, UnconfirmedRequest, encode_apdu};
 use bacnet_encoding::constructed::encode_event_notification;
+use bacnet_encoding::tags::tree::MAX_TAG_TREE_NODES;
 use bacnet_mstp_codec::FrameType;
 use bacnet_ops_core::decode::testing;
+use bacnet_ops_core::decode::tree::{Field, decode_apdu_tree, decode_tree};
 use bacnet_services::alarm_event::{
     EventNotificationRequest, EventSummary, GetEventInformationAck, GetEventInformationRequest,
     NotificationParameters,
@@ -61,6 +65,23 @@ fn directory() -> PathBuf {
 fn input(link: u8, octets: &[u8]) -> Vec<u8> {
     let mut input = vec![link];
     input.extend_from_slice(octets);
+    input
+}
+
+/// A repeat ([`expand`](crate::expand)) on link `link` that stands for
+/// `octets`, whose last two octets follow a run of `count` Nulls: the run
+/// is one Null repeated.
+fn null_repeat(link: u8, octets: &[u8], count: usize) -> Vec<u8> {
+    let end = octets.len() - 2;
+    let start = end - count;
+    assert!(octets[start..end].iter().all(|&octet| octet == 0x00));
+    let prefix = &octets[..start];
+    let mut input = vec![link | crate::REPEAT];
+    input.extend_from_slice(&u16::try_from(count).expect("a count").to_be_bytes());
+    input.push(u8::try_from(prefix.len()).expect("a short prefix"));
+    input.extend_from_slice(prefix);
+    input.extend_from_slice(&[1, 0x00]);
+    input.extend_from_slice(&octets[end..]);
     input
 }
 
@@ -384,6 +405,25 @@ fn generated() -> Vec<(String, Vec<u8>)> {
     let length = u16::try_from(forwarded.len()).expect("a short frame");
     forwarded[2..4].copy_from_slice(&length.to_be_bytes());
     let unicast = testing::bip(&request, false);
+    // A ReadProperty-ACK whose value is a constructed [0] holding more
+    // Nulls than the tag walk reads: its decoder reads the value whole,
+    // and the walk stops inside the [0].
+    let mut nulls = vec![0x0E];
+    nulls.extend(std::iter::repeat_n(0x00, MAX_TAG_TREE_NODES));
+    nulls.push(0x0F);
+    let nulls = testing::rp_ack_with(3, nulls);
+    seeds.push((
+        "apdu-null-repeat".to_string(),
+        null_repeat(BIP, &encoded(&nulls), MAX_TAG_TREE_NODES),
+    ));
+    seeds.push((
+        "bip-null-repeat".to_string(),
+        null_repeat(
+            BIP,
+            &testing::bip(&testing::npdu(&nulls, false), false),
+            MAX_TAG_TREE_NODES,
+        ),
+    ));
 
     seeds.extend([
         (
@@ -482,12 +522,20 @@ fn generated_seeds_decode_as_built() {
 
     let refused = ["bip-short-length", "mstp-bad-data-crc", "mstp-bad-crc32k"];
     for (name, octets) in generated() {
-        let (&selector, frame) = octets.split_first().unwrap();
-        let (framing, _) = crate::LINKS[usize::from(selector)];
+        let (framing, _, frame) = crate::split(&octets).unwrap();
+        if name.ends_with("-null-repeat") {
+            // The walk stops inside the value at its bound.
+            let tree = if name.starts_with("apdu-") {
+                vec![decode_apdu_tree(&frame)]
+            } else {
+                decode_tree(framing, &frame)
+            };
+            assert!(stops(&tree), "{name}: the walk doesn't stop");
+        }
         if name.starts_with("npdu-") || name.starts_with("apdu-") || name == "empty" {
             continue;
         }
-        let summary = summarize_frame(framing, frame);
+        let summary = summarize_frame(framing, &frame);
         assert_eq!(
             summary.parse_error.is_some(),
             refused.contains(&name.as_str()),
@@ -495,9 +543,17 @@ fn generated_seeds_decode_as_built() {
         );
     }
     for (name, apdu) in named() {
-        let tree = bacnet_ops_core::decode::tree::decode_apdu_tree(&encoded(&apdu));
+        let tree = decode_apdu_tree(&encoded(&apdu));
         assert!(!tree.label.contains("malformed"), "{name}: {}", tree.label);
     }
+}
+
+/// Whether the tag walk stopped anywhere in `fields`, at its bound on
+/// elements.
+fn stops(fields: &[Field]) -> bool {
+    fields.iter().any(|field| {
+        field.label.starts_with("Tag walk stopped: more than") || stops(&field.children)
+    })
 }
 
 /// Every seed file, generated or not, runs the check clean.
