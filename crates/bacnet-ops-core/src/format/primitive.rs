@@ -75,13 +75,7 @@ pub(super) fn text(property: PropertyIdentifier, value: &PropertyValue, floats: 
         PropertyValue::CharacterString(s) => crate::quoted::quote(s),
         PropertyValue::BitString { .. } => bits(property, value),
         // With no object to go by, only the property's own enumeration.
-        PropertyValue::Enumerated(raw) => {
-            let known = !matches!(
-                ResolvedEnum::from_property(property, *raw),
-                ResolvedEnum::Unknown(_)
-            );
-            enumerated(property, *raw, known)
-        }
+        PropertyValue::Enumerated(raw) => enumerated(super::property_enumeration(property), *raw),
         PropertyValue::Date(date) => date_text(date),
         PropertyValue::Time(time) => time_text(time),
         PropertyValue::ObjectIdentifier(object) => object_label(*object),
@@ -97,18 +91,17 @@ pub(super) fn text(property: PropertyIdentifier, value: &PropertyValue, floats: 
     }
 }
 
-/// An Enumerated of `property` as text. When its enumeration is `known`
-/// ([`super::enumeration_of`]), its name in kebab case, or the number when
-/// the enumeration names none (a vendor's extension value), which the value
-/// parser reads back as an Enumerated for the same property. Otherwise (a
-/// Tags value, an ANY-typed value, a proprietary property) `enumerated:N`,
-/// the value grammar's explicit form, since a bare number there would read
-/// back as an Unsigned (#3046).
-pub(super) fn enumerated(property: PropertyIdentifier, raw: u32, known: bool) -> String {
-    if known {
-        kebab(ResolvedEnum::from_property(property, raw))
-    } else {
-        format!("enumerated:{raw}")
+/// An Enumerated as text. In its `enumeration`, when that is known
+/// ([`super::enumeration_of`]): its name there in kebab case, or the number
+/// when the enumeration names none (a vendor's extension value), which the
+/// value parser reads back as an Enumerated for the same property. With
+/// none known (a Tags value, an ANY-typed value, a proprietary property):
+/// `enumerated:N`, the value grammar's explicit form, since a bare number
+/// there would read back as an Unsigned (#3046).
+pub(super) fn enumerated(enumeration: Option<ResolvedEnum>, raw: u32) -> String {
+    match enumeration {
+        Some(known) => known.value_name(raw).map_or_else(|| raw.to_string(), kebab),
+        None => format!("enumerated:{raw}"),
     }
 }
 

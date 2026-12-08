@@ -1,7 +1,7 @@
 ---
 section: Changed
 ---
-- **Shown values (CLI, TUI, MCP, Python `Value.text`):** an enumerated value
-  that no known enumeration covers (a Tags value, a Schedule's value, a
-  proprietary property) shows as `enumerated:3`, not `3`, so it isn't taken
-  for an Unsigned and writes back as itself; JSON is unchanged (#3046).
+- **Breaking (shown text: CLI, TUI, MCP, Python `Value.text`):** an enumerated
+  value with no known enumeration shows as `enumerated:3`, not `3`: Tags,
+  Schedule and Channel values, Command actions, ANY-typed Event_Parameters and
+  notification fields, proprietary properties. JSON is unchanged (#3046).

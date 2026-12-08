@@ -1869,8 +1869,9 @@ prints the count. An empty array prints `[]`. Names and text values are quoted
 and escaped as any character string is ([Value output](#value-output)); a
 semantic tag has no equals sign, while a valued NULL prints
 `"name"=null`, and an enumerated value `"mode"=enumerated:2`, since nothing
-names a Tags value's enumeration. Invalid Tags bytes produce one `[invalid Tags] [raw ...]`
-marker for the complete payload. JSON keeps the `object`, `property` and
+names a Tags value's enumeration. Invalid Tags bytes produce one
+`[invalid Tags] [raw ...]` marker for the complete payload. JSON keeps the
+`object`, `property` and
 string `value` fields, with an array index included in the property name, and
 adds the typed `decoded` form.
 
@@ -1879,8 +1880,12 @@ adds the typed `decoded` form.
 Text output names what the device sent:
 
 - enumerations by name in kebab case: `offnormal`, `open-loop`,
-  `degrees-fahrenheit`; a binary object's state as `active` or `inactive`. A
-  number the property's enumeration doesn't name (a vendor's Event_State
+  `degrees-fahrenheit`; a binary object's state as `active` or `inactive`,
+  and the states whose enumeration the object type sets by the same means: a
+  life safety point's or zone's (`alarm`), a Binary Lighting Output's
+  (`warn-relinquish`), an Access Door's command and alarm values
+  (`pulse-unlock`) and a Load Control's Present_Value (`shed-compliant`). A
+  number the enumeration doesn't name (a vendor's Event_State
   value) prints as the number, which a write of that property reads back as
   an enumeration. Where no enumeration is known, as for a Tags value, a
   value of a property that takes any datatype (a Schedule's Present_Value
