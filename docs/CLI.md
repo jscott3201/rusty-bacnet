@@ -1424,6 +1424,14 @@ location, state texts and units, at any priority (an Access Door's
 Present_Value at 16 included). The preview says why a write is above T1. The
 full lists are in `crates/bacnet-tool/src/safety/tiers.rs`.
 
+A preview lists every write it sends, in the order they are sent. One
+longer than the screen (a long `writem`, or an agent's batch of up to 20
+writes) pages as a revert's list does (`PgDn`, `PgUp`, with a page line
+above the keys): what the write is and the keys stay in view, and Enter,
+`y` or the typed instance sends only once every page has been shown whole;
+a write not yet shown that the screen is too small for is named, and
+nothing is sent until the terminal is large enough to show it (#3050).
+
 Enter and `y` are ignored for 300 ms after a preview (or a revert's dialog) first
 appears, so a repeating key
 can't confirm a write unseen, and a preview left unconfirmed for two minutes is
@@ -1665,8 +1673,8 @@ port isn't contended for. The agent host launches it as it launches
 (below), unless its `[mcp]` table sets `tui_listener = false`; the status
 bar shows `MCP n` with the agents attached. Over the socket or pipe the tools are
 read-only unless `mcp_writes = "elicit"`: then each write an agent asks
-for opens the TUI's preview dialog, and only your confirmation there
-sends it. Disarming the TUI refuses every request still waiting
+for opens the TUI's preview dialog, and only your confirmation there,
+once every page of it has been shown, sends it. Disarming the TUI refuses every request still waiting
 (`not-armed`). Screen `8`, the agent pane, lists every call the agents
 made, newest first, with its outcome and cost (the requests charged to it),
 and the write requests waiting for you with their ages; the watch list's

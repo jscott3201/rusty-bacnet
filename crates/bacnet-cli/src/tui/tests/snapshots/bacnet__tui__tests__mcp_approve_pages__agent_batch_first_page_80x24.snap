@@ -1,0 +1,28 @@
+---
+source: crates/bacnet-cli/src/tui/tests/mcp_approve_pages.rs
+expression: first
+---
+" [┌ Agent request: confirm (T2) ─────────────────────────────────────────────┐p "
+"┌ │ AGENT REQUEST from agent 1 (its client says "agent")                     │─┐"
+"│ │ Queue: none waiting behind it (at most 4). Esc declines; unanswered, it  │ │"
+"│>│ is declined after 120 s.                                                 │ │"
+"│ │                                                                          │ │"
+"│ │ One WritePropertyMultiple of 20 write(s) to device 100 at                │ │"
+"│ │ 10.0.0.100:47808:                                                        │ │"
+"│ │ device 100 analog-value 1 description                                    │ │"
+"│ │   value: "" -> "item 01                                                  │ │"
+"│ │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"                        │ │"
+"│ │   Out_Of_Service: false                                                  │ │"
+"│ │ device 100 analog-value 2 description                                    │ │"
+"│ │   value: "" -> "item 02                                                  │ │"
+"│ │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"                        │ │"
+"│ │   Out_Of_Service: false                                                  │ │"
+"│ │ device 100 analog-value 3 description                                    │ │"
+"│ │   value: "" -> "item 03                                                  │ │"
+"│ │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"                        │ │"
+"│ │   Out_Of_Service: false                                                  │ │"
+"│ │ Page 1 of 7: PgDn for more; confirm after the last.                      │ │"
+"│ │                                                                          │ │"
+"│ │ T2: a WritePropertyMultiple batch is at least T2.                        │ │"
+"└ │ T2: press y to send it | Esc cancels                                     │─┘"
+"  └──────────────────────────────────────────────────────────────────────────┘  "

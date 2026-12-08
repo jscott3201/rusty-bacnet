@@ -19,7 +19,7 @@ use crate::tui::app::{App, Link};
 use crate::tui::safety::audit::Secret;
 use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::manage::{Action, DccTime, MAX_PASSWORD, Request};
-use crate::tui::safety::{Change, Effect, Gate, Occupancy, Outcome, Planned, Tier};
+use crate::tui::safety::{Change, Effect, Gate, Occupancy, Outcome, Planned, Preview, Tier};
 
 mod paged;
 
@@ -60,17 +60,13 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
             // The key guard runs from the first frame that shows it.
             app.drawing(Dialog::Confirm(*req));
             let tier = tier_name(&change.gate());
-            let (title, mut lines) = banner(app, *req, tier, theme);
+            let (title, lines) = banner(app, *req, tier, theme);
             let (gate, why) = (change.gate(), change_why(change));
             let keys = keys(&gate, why, change.device(), typed, error.as_deref(), theme);
-            // A revert lists every entry it sends, paged (#3021).
-            if let Change::Revert(revert) = change {
-                let paged = (title, lines, keys);
-                return paged::revert(frame, area, app, (*req, revert), paged, theme);
-            }
-            lines.extend(confirm(change, app.style, theme));
-            lines.extend(keys);
-            (title, lines)
+            // Every item it sends, paged under the banner, the keys pinned
+            // (#3021, #3050).
+            let parts = (title, lines, keys);
+            return paged::confirmation(frame, area, app, (*req, change), parts, theme);
         }
         Modal::Result(outcomes) => (" Result ".to_string(), result(outcomes, theme)),
         // R asked: every change the light `y` sends, paged (#3021).
@@ -325,31 +321,19 @@ fn change_why(change: &Change) -> Option<&'static str> {
     }
 }
 
-/// What a write or a device management request does, and where (the
-/// device and its address, the one the change is bound to, #2560). A
-/// revert is drawn paged instead (`paged::revert`).
-fn confirm(change: &Change, style: AddressStyle, theme: &Theme) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    match change {
-        Change::Write(preview) => {
-            let at = preview.address.styled(style);
-            lines.push(Line::raw(if preview.batch {
-                format!(
-                    "One WritePropertyMultiple of {} write(s) to device {} at {at}:",
-                    preview.items.len(),
-                    preview.device
-                )
-            } else {
-                format!("One WriteProperty to device {} at {at}:", preview.device)
-            }));
-            for item in &preview.items {
-                lines.extend(item_lines(item, theme));
-            }
-        }
-        Change::Device(request) => lines.extend(request_lines(request, style, theme)),
-        Change::Revert(_) => {}
-    }
-    lines
+/// What a write sends, and where (the device and its address, the one
+/// the change is bound to, #2560): the line above its items.
+fn write_head(preview: &Preview, style: AddressStyle) -> Line<'static> {
+    let at = preview.address.styled(style);
+    Line::raw(if preview.batch {
+        format!(
+            "One WritePropertyMultiple of {} write(s) to device {} at {at}:",
+            preview.items.len(),
+            preview.device
+        )
+    } else {
+        format!("One WriteProperty to device {} at {at}:", preview.device)
+    })
 }
 
 /// A confirmation's keys at its tier, and why it is above T1, after a
