@@ -28,7 +28,7 @@ use bacnet_encoding::tags::tree::{MAX_TAG_TREE_NODES, TagItem, TagReader, TagTre
 use bacnet_encoding::tags::{Tag, TagClass, decode_tag};
 use bacnet_types::primitives::PropertyValue;
 
-use super::{APPLICATION_TAGS, Field, value_text};
+use super::{APPLICATION_TAGS, Field, shift, value_text};
 
 /// One element of tagged octets: a primitive, or an opening tag through its
 /// closing tag with what sits between them.
@@ -72,8 +72,8 @@ impl<'a> Element<'a> {
     /// The range its tags would span around `contents` octets of value:
     /// the opening tag, the contents and a closing tag of the same length.
     pub(super) fn span_around(&self, contents: usize) -> Range<usize> {
-        let start = self.range.start;
-        start..start + 2 * self.header + contents
+        let length = self.header.saturating_mul(2).saturating_add(contents);
+        shift(self.range.start, 0..length)
     }
 
     /// The length of its tag header, or of its opening tag.
@@ -86,8 +86,9 @@ impl<'a> Element<'a> {
         Self {
             tag: item.tag,
             contents: item.contents,
-            header: item.octets.len() - item.contents.len(),
-            range: base + item.offset..base + item.end(),
+            // The contents end the item's octets.
+            header: item.octets.len().saturating_sub(item.contents.len()),
+            range: shift(base, item.offset..item.end()),
             children: Vec::new(),
             stop: None,
             stopped: false,
@@ -103,7 +104,7 @@ impl<'a> Element<'a> {
         members: Vec<Self>,
         end: End,
     ) -> (Self, bool) {
-        let start = base + opening.offset;
+        let start = base.saturating_add(opening.offset);
         let mut element = Self {
             tag: opening.tag,
             contents: &[],
@@ -185,7 +186,7 @@ impl Stop {
         };
         Field::leaf(
             format!("Tag walk stopped: {}", self.text()),
-            origin.frame + start..origin.frame + self.end,
+            shift(origin.frame, start..self.end),
         )
     }
 }
@@ -214,20 +215,24 @@ fn members<'a>(
         let item = match reader.next() {
             Some(Ok(item)) => item,
             Some(Err(error)) => {
-                let stop = Stop::new(data, error.fault, base + error.offset);
+                let stop = Stop::new(data, error.fault, base.saturating_add(error.offset));
                 return (read, End::Stopped(Some(stop)));
             }
             None => return (read, End::Ended),
         };
         if item.tag.is_closing {
-            return (read, End::Closed(base + item.end()));
+            return (read, End::Closed(base.saturating_add(item.end())));
         }
         // Counted as the tree counts them: a constructed element once.
         if *nodes == MAX_TAG_TREE_NODES {
-            let stop = Stop::new(data, TagTreeFault::TooManyNodes, base + item.offset);
+            let stop = Stop::new(
+                data,
+                TagTreeFault::TooManyNodes,
+                base.saturating_add(item.offset),
+            );
             return (read, End::Stopped(Some(stop)));
         }
-        *nodes += 1;
+        *nodes = nodes.saturating_add(1);
         if !item.tag.is_opening {
             read.push(Element::primitive(item, base));
             continue;
@@ -259,14 +264,20 @@ impl<'a> Walk<'a> {
         let mut elements = Vec::new();
         let mut nodes = 0usize;
         let mut top = None;
-        let mut pos = 0;
-        while pos < data.len() {
+        let mut pos = 0usize;
+        // Every offset below is inside `data`: the readers read only its
+        // octets, and each item ends at least one octet on.
+        while let Some(rest) = data.get(pos..).filter(|rest| !rest.is_empty()) {
             // Each top-level tag read by a reader of its own.
-            let mut reader = TagReader::new(&data[pos..]);
+            let mut reader = TagReader::new(rest);
             let item = match reader.next() {
                 Some(Ok(item)) => item,
                 Some(Err(error)) => {
-                    top = Some(Stop::new(data, error.fault, pos + error.offset));
+                    top = Some(Stop::new(
+                        data,
+                        error.fault,
+                        pos.saturating_add(error.offset),
+                    ));
                     break;
                 }
                 None => break,
@@ -275,16 +286,16 @@ impl<'a> Walk<'a> {
                 top = Some(Stop::new(data, TagTreeFault::TooManyNodes, pos));
                 break;
             }
-            nodes += 1;
+            nodes = nodes.saturating_add(1);
             if !item.tag.is_opening {
                 elements.push(Element::primitive(item, pos));
-                pos += item.end();
+                pos = pos.saturating_add(item.end());
                 continue;
             }
             // Its members, read from just inside it: its own closing tag is
             // then one the inner reader has nothing open for.
-            let base = pos + item.end();
-            let mut inside = TagReader::new(&data[base..]);
+            let base = pos.saturating_add(item.end());
+            let mut inside = TagReader::new(data.get(base..).unwrap_or_default());
             let (inner, end) = members(data, base, &mut inside, &mut nodes);
             let end = match end {
                 End::Stopped(Some(mut stop)) => match stop.fault {
@@ -294,7 +305,7 @@ impl<'a> Walk<'a> {
                         // A closing tag is one octet, or two for a tag
                         // number from 15 up; the reader has read its header.
                         let width = if number < 15 { 1 } else { 2 };
-                        End::Closed(stop.offset + width)
+                        End::Closed(stop.offset.saturating_add(width))
                     }
                     TagTreeFault::UnmatchedClosing { number, open: None } => {
                         stop.fault = TagTreeFault::UnmatchedClosing {
@@ -378,7 +389,7 @@ pub(super) fn members_of(element: &Element<'_>, origin: Origin<'_>) -> Vec<Field
 }
 
 fn field(element: &Element<'_>, origin: Origin<'_>) -> Field {
-    let range = origin.frame + element.range.start..origin.frame + element.range.end;
+    let range = shift(origin.frame, element.range.clone());
     let tag = element.tag;
     if tag.is_opening {
         let members = members_of(element, origin);
@@ -396,7 +407,8 @@ fn field(element: &Element<'_>, origin: Origin<'_>) -> Field {
         };
         return Field::leaf(label, range);
     }
-    match decode_application_value(origin.values, origin.shift + element.range.start) {
+    let offset = origin.shift.saturating_add(element.range.start);
+    match decode_application_value(origin.values, offset) {
         Ok((value, _)) => {
             let name = APPLICATION_TAGS
                 .get(usize::from(tag.number))

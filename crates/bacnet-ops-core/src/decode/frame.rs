@@ -191,9 +191,10 @@ pub enum Npdu {
     },
 }
 
-/// Where `part`, a slice of `frame`, starts in it.
-fn offset_in(frame: &[u8], part: &[u8]) -> usize {
-    (part.as_ptr() as usize).saturating_sub(frame.as_ptr() as usize)
+/// Where `part`, a slice of `frame`, sits in it.
+fn span_in(frame: &[u8], part: &[u8]) -> Range<usize> {
+    let start = (part.as_ptr() as usize).saturating_sub(frame.as_ptr() as usize);
+    start..start.saturating_add(part.len())
 }
 
 /// Read the link layer of `frame`.
@@ -296,7 +297,6 @@ fn vmac_text(vmac: Bip6Vmac) -> String {
 
 fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
     let message = BvllFrame::decode(frame).map_err(bvll_refusal)?;
-    let payload = message.payload;
     // A function Annex J.2 doesn't assign (0x0C and up) fails to read below
     // and stays unnamed, `malformed`, as on the other two BVLC links.
     if message.function.is_defined() {
@@ -319,9 +319,9 @@ fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
                 let mac = address_to_octets(origin);
                 link.source_mac = Some(MacAddr::from_slice(&mac));
             }
+            // The payload, and the NPDU in it, are borrowed from `frame`.
             if let Some(npdu) = parsed.npdu() {
-                let start = 4 + offset_in(payload, npdu);
-                link.npdu = Some(Npdu::At(start..start + npdu.len()));
+                link.npdu = Some(Npdu::At(span_in(frame, npdu)));
             }
         }
     }
@@ -350,8 +350,7 @@ fn bip6(frame: &[u8], link: &mut Link) -> Result<(), String> {
         link.problem = Some(format!("NAK {}", kebab(code)));
     }
     if let Some(npdu) = message.npdu() {
-        let start = offset_in(frame, npdu);
-        link.npdu = Some(Npdu::At(start..start + npdu.len()));
+        link.npdu = Some(Npdu::At(span_in(frame, npdu)));
     }
     Ok(())
 }
@@ -373,7 +372,12 @@ fn sc(frame: &[u8], link: &mut Link) -> Result<(), String> {
         .is_some_and(|vmac| is_broadcast_vmac(&vmac));
     match message.function {
         ScFunction::EncapsulatedNpdu => {
-            let start = frame.len() - message.payload.len();
+            // The payload ends the message, so it is the frame's last
+            // octets; the codec decoded it from a copy of them.
+            let start = frame
+                .len()
+                .checked_sub(message.payload.len())
+                .ok_or("payload longer than the message")?;
             link.npdu = Some(Npdu::At(start..frame.len()));
         }
         ScFunction::Result => {
@@ -392,15 +396,15 @@ fn sc(frame: &[u8], link: &mut Link) -> Result<(), String> {
 }
 
 fn mstp(frame: &[u8], link: &mut Link, extent: &mut Option<MstpExtent>) -> Result<(), String> {
-    if frame.len() >= 5 {
-        let frame_type = FrameType::from_raw(frame[2]);
+    if let Some(&[raw_type, destination, source]) = frame.get(2..5) {
+        let frame_type = FrameType::from_raw(raw_type);
         link.name = frame_type
             .name()
             .map_or_else(|| format!("type {}", frame_type.to_raw()), kebab);
-        link.destination = Some(format!("mstp:{}", frame[3]));
-        link.source = Some(format!("mstp:{}", frame[4]));
-        link.source_mac = Some(MacAddr::from_slice(&frame[4..5]));
-        link.broadcast = frame[3] == 255;
+        link.destination = Some(format!("mstp:{destination}"));
+        link.source = Some(format!("mstp:{source}"));
+        link.source_mac = Some(MacAddr::from_slice(&[source]));
+        link.broadcast = destination == 255;
     }
     let frame_type = FrameType::from_raw(*frame.get(2).ok_or("shorter than a header")?);
     let carries_npdu = matches!(
@@ -413,11 +417,12 @@ fn mstp(frame: &[u8], link: &mut Link, extent: &mut Option<MstpExtent>) -> Resul
     // The codec reports a bad data check only once the header has passed
     // and every octet its Length counts is there, so the frame's extent is
     // known then too: Clause 9.3 gives both kinds 8 header octets, then
-    // Length plus 2 (the data CRC, or the 2 a COBS Length leaves out).
+    // Length plus 2 (the data CRC, or the 2 a COBS Length leaves out). The
+    // codec bounds the Length (Clause 9.5.3), so the sum can't overflow.
     let bad_data = |error: FrameError, extent: &mut Option<MstpExtent>| {
         if let FrameError::DataCrcMismatch { length } = error {
-            *extent = Some(MstpExtent {
-                end: 8 + length + 2,
+            *extent = length.checked_add(8 + 2).map(|end| MstpExtent {
+                end,
                 data_valid: false,
             });
         }
@@ -432,8 +437,14 @@ fn mstp(frame: &[u8], link: &mut Link, extent: &mut Option<MstpExtent>) -> Resul
             data_valid: true,
         });
         if carries_npdu {
+            // The Encoded Data field runs from the header to the five
+            // octets of the Encoded CRC-32K. A COBS Length is at least 5,
+            // so the frame is at least 15 octets long.
+            let data_end = consumed
+                .checked_sub(5)
+                .ok_or("shorter than its Encoded CRC-32K")?;
             link.npdu = Some(Npdu::Encoded {
-                wire: 8..consumed - 5,
+                wire: 8..data_end,
                 data: decoded.data.to_vec(),
             });
         }
@@ -445,8 +456,7 @@ fn mstp(frame: &[u8], link: &mut Link, extent: &mut Option<MstpExtent>) -> Resul
         data_valid: true,
     });
     if carries_npdu && !decoded.data.is_empty() {
-        let start = offset_in(frame, decoded.data);
-        link.npdu = Some(Npdu::At(start..start + decoded.data.len()));
+        link.npdu = Some(Npdu::At(span_in(frame, decoded.data)));
     }
     Ok(())
 }
@@ -467,7 +477,11 @@ pub fn summarize_frame(framing: Framing, frame: &[u8]) -> FrameSummary {
         ..FrameSummary::default()
     };
     let npdu = match link.npdu {
-        Some(Npdu::At(range)) => Bytes::copy_from_slice(&frame[range]),
+        // `link` gives only ranges inside the frame.
+        Some(Npdu::At(range)) => match frame.get(range) {
+            Some(octets) => Bytes::copy_from_slice(octets),
+            None => return summary,
+        },
         Some(Npdu::Encoded { data, .. }) => Bytes::from(data),
         None => return summary,
     };

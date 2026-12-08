@@ -34,8 +34,8 @@ use bacnet_types::enums::{
 };
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
-use super::Field;
 use super::tag_walk::{Element, Origin, Walk, members_of};
+use super::{Field, shift};
 
 #[path = "service_events.rs"]
 mod events;
@@ -93,8 +93,9 @@ pub(super) fn parameters(
     base: usize,
     start: usize,
 ) -> Vec<Field> {
-    let data = &apdu[start..];
-    let at = base + start;
+    // The caller's `start` lies inside `apdu`.
+    let data = apdu.get(start..).unwrap_or_default();
+    let at = base.saturating_add(start);
     let secret = params.is_some_and(Params::carry_a_password);
     if secret && segment.is_some_and(|sequence| sequence != 0) {
         return vec![Field::leaf(
@@ -102,7 +103,7 @@ pub(super) fn parameters(
                 "Segment data: {} octets, hidden (may hold a password)",
                 data.len()
             ),
-            at..at + data.len(),
+            shift(at, 0..data.len()),
         )];
     }
     let doc = Doc {
@@ -221,11 +222,11 @@ struct Doc<'a> {
 
 impl<'a> Doc<'a> {
     fn whole(&self) -> Range<usize> {
-        self.at..self.at + self.data.len()
+        shift(self.at, 0..self.data.len())
     }
 
     fn abs(&self, range: &Range<usize>) -> Range<usize> {
-        self.at + range.start..self.at + range.end
+        shift(self.at, range.clone())
     }
 
     fn leaf(&self, item: &Element<'_>, label: impl Into<String>) -> Field {
@@ -294,8 +295,11 @@ impl<'a> Doc<'a> {
             inner.clear();
         }
         // Where the walk stopped inside the value, its leaf ends where the
-        // decoder says the value's closing tag starts.
-        let closing = self.at + item.range.end - item.header();
+        // decoder says the value's closing tag starts. The item's range
+        // holds its opening tag, which is as long as the closing one.
+        let closing = self
+            .at
+            .saturating_add(item.range.end.saturating_sub(item.header()));
         if let Some(last) = inner.last_mut().filter(|_| item.is_stopped()) {
             last.range.end = last.range.end.min(closing);
         }

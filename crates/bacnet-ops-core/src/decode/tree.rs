@@ -94,7 +94,12 @@ pub fn decode_tree(framing: Framing, frame: &[u8]) -> Vec<Field> {
         Framing::Mstp => mstp(frame, &link, extent),
     }];
     match link.npdu {
-        Some(Npdu::At(range)) => fields.extend(npdu(&frame[range.clone()], range.start)),
+        // `link_details` gives only ranges inside the frame.
+        Some(Npdu::At(range)) => {
+            if let Some(octets) = frame.get(range.clone()) {
+                fields.extend(npdu(octets, range.start));
+            }
+        }
         Some(Npdu::Encoded { wire, data }) => {
             let mut decoded = npdu(&data, 0);
             for field in &mut decoded {
@@ -147,27 +152,25 @@ fn header(name: String, range: Range<usize>, mut kids: Vec<Field>, link: &Link) 
 
 fn bvll(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
     let mut kids = Vec::new();
-    if frame.len() >= 4 {
-        kids.push(Field::leaf(
-            format!("Type: 0x{:02X} (B/IP)", frame[0]),
-            0..1,
-        ));
+    if let Some(&[kind, code, high, low]) = frame.first_chunk() {
+        kids.push(Field::leaf(format!("Type: 0x{kind:02X} (B/IP)"), 0..1));
         kids.push(Field::leaf(
             format!(
-                "Function: {} (0x{:02X})",
+                "Function: {} (0x{code:02X})",
                 function(
                     link,
-                    BvlcFunction::from_raw(frame[1]).is_defined(),
-                    frame[1] == 0x0C
+                    BvlcFunction::from_raw(code).is_defined(),
+                    code == 0x0C
                 ),
-                frame[1]
             ),
             1..2,
         ));
-        let length = u16::from_be_bytes([frame[2], frame[3]]);
+        let length = u16::from_be_bytes([high, low]);
         kids.push(Field::leaf(format!("Length: {length}"), 2..4));
-        let rest = &frame[4..npdu_start.max(4)];
-        match (frame[1], rest) {
+        // What follows the header up to the NPDU, which starts inside the
+        // frame or, with none, at its end.
+        let rest = frame.get(4..npdu_start.max(4)).unwrap_or_default();
+        match (code, rest) {
             (0x04, [a, b, c, d, hi, lo, ..]) => kids.push(Field::leaf(
                 format!(
                     "Original source: {a}.{b}.{c}.{d}:{}",
@@ -192,7 +195,7 @@ fn bvll(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
             (_, []) => {}
             (_, rest) => kids.push(Field::leaf(
                 format!("Payload: {} octets", rest.len()),
-                4..4 + rest.len(),
+                4..npdu_start,
             )),
         }
     }
@@ -201,24 +204,20 @@ fn bvll(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
 
 fn bvll6(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
     let mut kids = Vec::new();
-    if frame.len() >= 4 {
-        kids.push(Field::leaf(
-            format!("Type: 0x{:02X} (B/IPv6)", frame[0]),
-            0..1,
-        ));
+    if let Some(&[kind, code, high, low]) = frame.first_chunk() {
+        kids.push(Field::leaf(format!("Type: 0x{kind:02X} (B/IPv6)"), 0..1));
         kids.push(Field::leaf(
             format!(
-                "Function: {} (0x{:02X})",
+                "Function: {} (0x{code:02X})",
                 function(
                     link,
-                    Bvlc6Function::from_raw(frame[1]).is_defined(),
-                    frame[1] == 0x0B
+                    Bvlc6Function::from_raw(code).is_defined(),
+                    code == 0x0B
                 ),
-                frame[1]
             ),
             1..2,
         ));
-        let length = u16::from_be_bytes([frame[2], frame[3]]);
+        let length = u16::from_be_bytes([high, low]);
         kids.push(Field::leaf(format!("Length: {length}"), 2..4));
     }
     if let (Some(source), true) = (&link.source, frame.len() >= 7) {
@@ -231,9 +230,9 @@ fn bvll6(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
         ));
     }
     let used = kids.last().map_or(4, |field| field.range.end);
-    if npdu_start > used {
+    if let Some(octets) = npdu_start.checked_sub(used).filter(|&octets| octets > 0) {
         kids.push(Field::leaf(
-            format!("Function data: {} octets", npdu_start - used),
+            format!("Function data: {octets} octets"),
             used..npdu_start,
         ));
     }
@@ -242,20 +241,18 @@ fn bvll6(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
 
 fn sc(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
     let mut kids = Vec::new();
-    if frame.len() >= 4 {
+    if let Some(&[code, control, high, low]) = frame.first_chunk() {
         kids.push(Field::leaf(
             format!(
-                "Function: {} (0x{:02X})",
+                "Function: {} (0x{code:02X})",
                 function(
                     link,
-                    !matches!(ScFunction::from_raw(frame[0]), ScFunction::Unknown(_)),
+                    !matches!(ScFunction::from_raw(code), ScFunction::Unknown(_)),
                     false
                 ),
-                frame[0]
             ),
             0..1,
         ));
-        let control = frame[1];
         let flags: Vec<&str> = [
             (0x08, "originating VMAC"),
             (0x04, "destination VMAC"),
@@ -270,16 +267,18 @@ fn sc(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
             format!("Control: 0x{control:02X} ({})", flags.join(", ")),
             1..2,
         ));
-        let id = u16::from_be_bytes([frame[2], frame[3]]);
+        let id = u16::from_be_bytes([high, low]);
         kids.push(Field::leaf(format!("Message ID: {id}"), 2..4));
-        let mut at = 4;
+        // Each VMAC is 6 octets, and there are at most two.
+        let mut at = 4usize;
         for (bit, name, vmac) in [
             (0x08, "Originating VMAC", &link.source),
             (0x04, "Destination VMAC", &link.destination),
         ] {
             if let (true, Some(vmac)) = (control & bit != 0, vmac) {
-                kids.push(Field::leaf(format!("{name}: {vmac}"), at..at + 6));
-                at += 6;
+                let end = at.saturating_add(6);
+                kids.push(Field::leaf(format!("{name}: {vmac}"), at..end));
+                at = end;
             }
         }
         let payload = if link.npdu.is_some() {
@@ -287,11 +286,12 @@ fn sc(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
         } else {
             frame.len()
         };
+        let after = payload.checked_sub(at).filter(|&octets| octets > 0);
         if control & 0x03 != 0 && link.npdu.is_some() && npdu_start > at {
             kids.push(Field::leaf("Header options", at..npdu_start));
-        } else if payload > at {
+        } else if let Some(octets) = after {
             kids.push(Field::leaf(
-                format!("Options and payload: {} octets", payload - at),
+                format!("Options and payload: {octets} octets"),
                 at..payload,
             ));
         }
@@ -301,23 +301,23 @@ fn sc(frame: &[u8], npdu_start: usize, link: &Link) -> Field {
 
 fn mstp(frame: &[u8], link: &Link, extent: Option<MstpExtent>) -> Field {
     let mut kids = Vec::new();
-    if frame.len() >= 8 {
-        let length = usize::from(u16::from_be_bytes([frame[5], frame[6]]));
+    if let Some(&[_, _, kind, destination, source, high, low, header_crc]) = frame.first_chunk() {
+        let length = usize::from(u16::from_be_bytes([high, low]));
         kids.push(Field::leaf("Preamble: 55 FF", 0..2));
         kids.push(Field::leaf(
-            format!("Frame type: {} ({})", link.name, frame[2]),
+            format!("Frame type: {} ({kind})", link.name),
             2..3,
         ));
-        kids.push(Field::leaf(format!("Destination: {}", frame[3]), 3..4));
-        kids.push(Field::leaf(format!("Source: {}", frame[4]), 4..5));
+        kids.push(Field::leaf(format!("Destination: {destination}"), 3..4));
+        kids.push(Field::leaf(format!("Source: {source}"), 4..5));
         kids.push(Field::leaf(format!("Length: {length}"), 5..7));
-        kids.push(Field::leaf(format!("Header CRC: {:02X}", frame[7]), 7..8));
+        kids.push(Field::leaf(format!("Header CRC: {header_crc:02X}"), 7..8));
         // The data check's value depends on the data, a hidden password
         // included, so the field says only whether the check passed; its
         // span leads to the received octets. A frame whose data failed keeps
         // its Data and CRC fields, with nothing decoded beneath them.
         if let Some(extent) = extent.filter(|_| length > 0) {
-            let (crc, width) = if (32..128).contains(&frame[2]) {
+            let (crc, width) = if (32..128).contains(&kind) {
                 ("Encoded CRC-32K", 5)
             } else {
                 ("Data CRC", 2)
@@ -327,18 +327,30 @@ fn mstp(frame: &[u8], link: &Link, extent: Option<MstpExtent>) -> Field {
             } else {
                 "mismatch"
             };
-            let end = extent.end - width;
-            kids.push(Field::leaf(format!("Data: {} octets", end - 8), 8..end));
-            kids.push(Field::leaf(format!("{crc}: {status}"), end..extent.end));
+            // A frame with data spans at least 8 header octets, one of data
+            // and its check, so both subtractions hold; a failed one leaves
+            // the two fields out.
+            if let Some(end) = extent.end.checked_sub(width)
+                && let Some(octets) = end.checked_sub(8)
+            {
+                kids.push(Field::leaf(format!("Data: {octets} octets"), 8..end));
+                kids.push(Field::leaf(format!("{crc}: {status}"), end..extent.end));
+            }
         }
     }
     let end = extent.map_or(frame.len(), |extent| extent.end);
     header(format!("MS/TP: {}", link.name), 0..end, kids, link)
 }
 
+/// `range`, offsets in octets that start at `base` in the frame, as offsets
+/// in the frame. Both are offsets in one input, so the sums can't overflow.
+fn shift(base: usize, range: Range<usize>) -> Range<usize> {
+    base.saturating_add(range.start)..base.saturating_add(range.end)
+}
+
 /// The NPCI and what follows it: a network message, or the APDU.
 fn npdu(npdu: &[u8], base: usize) -> Vec<Field> {
-    let at = |range: Range<usize>| base + range.start..base + range.end;
+    let at = |range: Range<usize>| shift(base, range);
     let view = match NpduView::decode(npdu) {
         Ok(view) => view,
         Err(error) => {
@@ -348,6 +360,8 @@ fn npdu(npdu: &[u8], base: usize) -> Vec<Field> {
             )];
         }
     };
+    // The view has read both octets.
+    let version = npdu.first().copied().unwrap_or_default();
     let control = npdu.get(1).copied().unwrap_or_default();
     let mut flags = Vec::new();
     for (bit, name) in [
@@ -368,51 +382,49 @@ fn npdu(npdu: &[u8], base: usize) -> Vec<Field> {
     };
     flags.push(format!("priority {priority}"));
     let mut kids = vec![
-        Field::leaf(format!("Version: {}", npdu[0]), at(0..1)),
+        Field::leaf(format!("Version: {version}"), at(0..1)),
         Field::leaf(
             format!("Control: 0x{control:02X} ({})", flags.join(", ")),
             at(1..2),
         ),
     ];
-    let mut pos = 2;
+    // The fields after the control octet, in their order on the wire: each
+    // call takes the next `octets` octets.
+    let mut pos = 2usize;
+    let mut next = |octets: usize| {
+        let start = pos;
+        pos = pos.saturating_add(octets);
+        at(start..pos)
+    };
     for (name, address) in [("D", view.destination), ("S", view.source)] {
         if let Some(address) = address {
             let len = address.mac.len();
             kids.push(Field::leaf(
                 format!("{name}NET: {}", address.network),
-                at(pos..pos + 2),
+                next(2),
             ));
-            kids.push(Field::leaf(
-                format!("{name}LEN: {len}"),
-                at(pos + 2..pos + 3),
-            ));
+            kids.push(Field::leaf(format!("{name}LEN: {len}"), next(1)));
             if len > 0 {
                 kids.push(Field::leaf(
                     format!("{name}ADR: {}", hex_upper(address.mac)),
-                    at(pos + 3..pos + 3 + len),
+                    next(len),
                 ));
             }
-            pos += 3 + len;
         }
     }
     if view.destination.is_some() {
         kids.push(Field::leaf(
             format!("Hop count: {}", view.hop_count),
-            at(pos..pos + 1),
+            next(1),
         ));
-        pos += 1;
     }
     if let Some(kind) = view.message_type {
         kids.push(Field::leaf(
             format!("Message type: {}", kebab(kind)),
-            at(pos..pos + 1),
+            next(1),
         ));
-        pos += 1;
         if let Some(vendor) = view.vendor_id {
-            kids.push(Field::leaf(
-                format!("Vendor ID: {vendor}"),
-                at(pos..pos + 2),
-            ));
+            kids.push(Field::leaf(format!("Vendor ID: {vendor}"), next(2)));
         }
     }
     let payload = view.payload_offset;
@@ -444,14 +456,19 @@ const PDU_NAMES: [&str; 8] = [
 /// The APDU header, field by field, then its parameters: named for the
 /// common services, as tags otherwise.
 fn apdu(apdu: &[u8], base: usize) -> Field {
-    let at = |range: Range<usize>| base + range.start..base + range.end;
+    let at = |range: Range<usize>| shift(base, range);
     let whole = at(0..apdu.len());
     let decoded = match decode_apdu(Bytes::copy_from_slice(apdu)) {
         Ok(decoded) => decoded,
         Err(error) => return Field::leaf(format!("APDU: malformed ({error})"), whole),
     };
-    let first = apdu[0];
-    let kind = PDU_NAMES[usize::from(first >> 4)];
+    // The decoder has read the first octet, whose high nibble is one of the
+    // eight PDU types.
+    let first = apdu.first().copied().unwrap_or_default();
+    let kind = PDU_NAMES
+        .get(usize::from(first >> 4))
+        .copied()
+        .unwrap_or_default();
     let mut kids = vec![Field::leaf(
         format!("PDU type: {kind} (flags 0x{:X})", first & 0x0F),
         at(0..1),
@@ -471,18 +488,23 @@ fn apdu(apdu: &[u8], base: usize) -> Field {
                 1..2,
             );
             leaf(format!("Invoke ID: {}", request.invoke_id), 2..3);
-            let mut pos = 3;
-            if segmented {
-                leaf(format!("Sequence number: {}", apdu[3]), 3..4);
-                leaf(format!("Proposed window size: {}", apdu[4]), 4..5);
-                pos = 5;
-            }
+            // A segment's sequence number and proposed window size, which
+            // the decoder reads exactly when the segmented flag is set,
+            // come before the service choice.
+            let (choice, params) = match (request.sequence_number, request.proposed_window_size) {
+                (Some(sequence), Some(window)) => {
+                    leaf(format!("Sequence number: {sequence}"), 3..4);
+                    leaf(format!("Proposed window size: {window}"), 4..5);
+                    (5..6, 6)
+                }
+                _ => (3..4, 4),
+            };
             leaf(
                 format!("Service: {}", kebab(request.service_choice)),
-                pos..pos + 1,
+                choice,
             );
             let named = Params::Request(request.service_choice);
-            (kebab(request.service_choice), pos + 1, None, Some(named))
+            (kebab(request.service_choice), params, None, Some(named))
         }
         Apdu::UnconfirmedRequest(request) => {
             leaf(format!("Service: {}", kebab(request.service_choice)), 1..2);
@@ -496,18 +518,17 @@ fn apdu(apdu: &[u8], base: usize) -> Field {
         }
         Apdu::ComplexAck(ack) => {
             leaf(format!("Invoke ID: {}", ack.invoke_id), 1..2);
-            let mut pos = 2;
-            if segmented {
-                leaf(format!("Sequence number: {}", apdu[2]), 2..3);
-                leaf(format!("Proposed window size: {}", apdu[3]), 3..4);
-                pos = 4;
-            }
-            leaf(
-                format!("Service: {}", kebab(ack.service_choice)),
-                pos..pos + 1,
-            );
+            let (choice, params) = match (ack.sequence_number, ack.proposed_window_size) {
+                (Some(sequence), Some(window)) => {
+                    leaf(format!("Sequence number: {sequence}"), 2..3);
+                    leaf(format!("Proposed window size: {window}"), 3..4);
+                    (4..5, 5)
+                }
+                _ => (2..3, 3),
+            };
+            leaf(format!("Service: {}", kebab(ack.service_choice)), choice);
             let named = Params::Ack(ack.service_choice);
-            (kebab(ack.service_choice), pos + 1, None, Some(named))
+            (kebab(ack.service_choice), params, None, Some(named))
         }
         Apdu::SegmentAck(ack) => {
             leaf(format!("Invoke ID: {}", ack.invoke_id), 1..2);
@@ -542,13 +563,14 @@ fn apdu(apdu: &[u8], base: usize) -> Field {
             (String::new(), 3, None, None)
         }
     };
-    if params < apdu.len() && service.is_empty() && extra.is_none() {
+    let trailing = apdu.len().saturating_sub(params);
+    if trailing > 0 && service.is_empty() && extra.is_none() {
         // A PDU with no parameters: whatever follows its header.
         kids.push(Field::leaf(
-            format!("Trailing octets: {}", apdu.len() - params),
+            format!("Trailing octets: {trailing}"),
             at(params..apdu.len()),
         ));
-    } else if params < apdu.len() {
+    } else if trailing > 0 {
         let label = extra.unwrap_or_else(|| format!("{service} parameters"));
         // A segment holds only part of the parameters; its sequence
         // number says whether it is the first.
