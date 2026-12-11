@@ -3,9 +3,11 @@
 //! A private lifecycle owner admits serial acquisition exactly once per session
 //! and retains startup/teardown across cancelled Python waiters.
 
+use std::time::Duration;
+
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::mstp::MstpEndpointBuilder;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::link::MstpLink;
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_transport::mstp::{Echo, MstpConfig, SerialPort};
 use bacnet_transport::mstp_serial::{SerialConfig, TokioSerialPort};
 use pyo3::exceptions::PyValueError;
@@ -32,16 +34,9 @@ fn mstp_max_apdu(extended_frames: bool) -> u16 {
     .max_apdu_length()
 }
 
-/// An endpoint builder over `serial` whose transport takes `link`.
-fn link_builder<S: SerialPort>(serial: S, link: &MstpConfig) -> MstpEndpointBuilder<S> {
-    MstpEndpointBuilder::new(serial, link.this_station)
-        .max_master(link.max_master)
-        .max_info_frames(link.max_info_frames)
-        .baud_rate(link.baud_rate)
-        .extended_frames(link.extended_frames)
-        .usage_timeout(link.usage_timeout)
-        .reply_timeout(link.reply_timeout)
-        .transmit_latency_pad(link.transmit_latency_pad)
+/// The link over `serial` whose transport takes `link`.
+fn link_builder<S: SerialPort>(serial: S, link: &MstpConfig) -> MstpLink<S> {
+    MstpLink::from_config(serial, link.clone())
 }
 
 /// The link configuration an endpoint's keywords describe.
@@ -146,28 +141,34 @@ impl MstpEndpointConfig {
         if let Some(source) = &config.source_audit {
             source.provision(&config.identity, &mut db)?;
         }
-        let builder = link_builder(serial, &config.link())
-            .role(SessionRole::Both)
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(config.apdu_timeout_ms))
+            .with_apdu_retries(config.apdu_retries)
+            .with_min_request_interval(Duration::from_millis(config.min_request_interval_ms));
+        let mut builder = Node::builder(link_builder(serial, &config.link()))
             .queue_capacity(config.queue_capacity)
-            .client_timers(config.apdu_timeout_ms, config.apdu_retries)
-            .min_request_interval_ms(config.min_request_interval_ms)
+            .requests(requests)
             .database(db)
             .device(config.identity.clone());
+        if let Some(source) = &config.source_audit {
+            builder = source.select(builder, |_| None, |mac| mac.first().copied());
+        }
         // The serial port is boxed into the link a standalone MS/TP client
         // has, so the session's full client is a Python `BACnetClient`'s.
-        let session = builder
-            .build_session_wrapped(|transport| {
-                crate::app_transport::AppTransport::from(bacnet_transport::any::AnyTransport::from(
-                    transport,
-                ))
-            })
-            // The next start builds the objects again (#2766).
-            .map_err(|refused| to_py_err(refused.into()))?;
-        let session = match &config.source_audit {
-            Some(source) => source.select(session),
-            None => session,
-        };
-        Ok(Running::new(config.server.install(session)))
+        let session = Box::pin(
+            builder
+                .map_transport(|transport| {
+                    crate::app_transport::AppTransport::from(
+                        bacnet_transport::any::AnyTransport::from(transport),
+                    )
+                })
+                .server(config.server.builder())
+                .build(),
+        )
+        .await
+        // The next start builds the objects again (#2766).
+        .map_err(|refused| to_py_err(refused.into()))?;
+        Ok(Running::new(session))
     }
 }
 

@@ -100,7 +100,7 @@ async fn write_terminals(rows: &[(usize, u8)]) {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for confirmed in [false, true] {
-        let mut session = session(write_database(confirmed), SessionRole::Both, &sink);
+        let mut session = session(write_database(confirmed), &sink).await;
         session.start().await.unwrap();
         let client = client_of(&session);
         for &(n, terminal) in rows {
@@ -228,7 +228,7 @@ async fn write_terminals(rows: &[(usize, u8)]) {
 async fn source_write_priority_level_and_operation_policy_matrix() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(write_database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(write_database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let (all, config) = (AuditLevel::AUDIT_ALL, AuditLevel::AUDIT_CONFIG);

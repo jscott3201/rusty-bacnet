@@ -2,10 +2,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 
-pub mod bip;
 pub mod identity;
-pub mod mstp;
-pub mod sc;
 pub mod session;
 mod source_audit;
 // The server's rows for test objects. The session's tests state no value
@@ -14,6 +11,11 @@ mod source_audit;
 #[allow(dead_code)]
 #[path = "../../bacnet-server/src/test_rows.rs"]
 mod test_rows;
+
+#[cfg(test)]
+mod bip_link_tests;
+#[cfg(test)]
+mod sc_identity_tests;
 #[cfg(test)]
 mod wrapped_session_tests;
 
@@ -23,6 +25,6 @@ mod wrapped_session_tests;
 pub use bacnet_transport::link;
 pub use identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
 pub use session::{
-    EndpointSession, Node, NodeBuilder, NodeCounters, PolicyCountersSnapshot, RequestSettings,
-    SessionConfig, SessionExit, SessionRole, StartError, read_only_server,
+    Node, NodeBuilder, NodeCounters, PolicyCountersSnapshot, RequestSettings, SessionExit,
+    StartError, read_only_server,
 };

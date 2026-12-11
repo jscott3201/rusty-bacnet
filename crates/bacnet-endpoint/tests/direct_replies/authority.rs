@@ -1,4 +1,6 @@
 use super::*;
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::TransportProvenance;
 use tokio::sync::oneshot;
 
@@ -153,10 +155,13 @@ async fn the_servers_answers_carry_no_data_attributes() {
     use bacnet_transport::port::DataAttribute;
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut session = Node::builder(Prebuilt::new(port))
         .device(node())
-        .with_database(database("attributes"));
+        .database(database("attributes"))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut peer = f.peer(ca.tls("A"), None).await;
     let attributes = vec![DataAttribute {

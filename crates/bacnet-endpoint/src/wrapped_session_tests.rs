@@ -1,29 +1,30 @@
-//! A session built over a wrapped transport (#2617): the builders'
-//! `*_wrapped` forms hand the one transport they build to the caller's
-//! wrapper first, as a binding does to give the full client the type its
-//! other clients have, and the session's link calls keep working.
+//! A node built over a wrapped transport (#2617): `map_transport` hands
+//! the one transport the link opens to the caller's wrapper first, as a
+//! binding does to give the full client the type its other clients have,
+//! and the node's link calls keep working.
 
 use std::net::Ipv4Addr;
 
 use bacnet_transport::any::AnyTransport;
+use bacnet_transport::link::{BipLink, MstpLink};
 use bacnet_transport::mstp::LoopbackSerial;
 use bacnet_transport::port::TransportPort;
 
-use crate::bip::BipEndpointBuilder;
-use crate::mstp::MstpEndpointBuilder;
-use crate::session::SessionRole;
+use crate::{Node, read_only_server};
 
-/// A B/IP session over `AnyTransport` keeps its BBMD table reader, its
+/// A B/IP node over `AnyTransport` keeps its BBMD table reader, its
 /// frame tap and its local address, and its full client sends from the
-/// session's one socket. Real UDP on loopback, so real time.
+/// node's one socket. Real UDP on loopback, so real time.
 #[tokio::test]
 async fn a_wrapped_bip_session_keeps_its_link_calls_and_one_socket() {
-    let mut session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST)
-        .role(SessionRole::Both)
+    let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
-        .build_session_wrapped(AnyTransport::from)
+        .map_transport(AnyTransport::from)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
-    assert!(session.bvlc_tables().is_some(), "taken before the wrap");
+    assert!(session.link().bip.is_some(), "taken before the wrap");
     session.start().await.unwrap();
     let local = session.bip_local_address().expect("running");
     assert!(
@@ -39,17 +40,19 @@ async fn a_wrapped_bip_session_keeps_its_link_calls_and_one_socket() {
     session.stop().await.unwrap();
 }
 
-/// An MS/TP session over `AnyTransport`, its serial port boxed, keeps its
+/// An MS/TP node over `AnyTransport`, its serial port boxed, keeps its
 /// diagnostics: the handle taken before the wrap still counts what the
 /// wrapped transport does, here the read error a closed port gives.
 #[tokio::test]
 async fn a_wrapped_mstp_session_keeps_its_diagnostics() {
     let (serial, peer) = LoopbackSerial::pair();
-    let mut session = MstpEndpointBuilder::new(serial, 3)
-        .role(SessionRole::ClientOnly)
-        .build_session_wrapped(AnyTransport::from)
+    let mut session = Node::builder(MstpLink::new(serial, 3))
+        .silent_client()
+        .map_transport(AnyTransport::from)
+        .build()
+        .await
         .unwrap();
-    let diagnostics = session.mstp_diagnostics().expect("taken before the wrap");
+    let diagnostics = session.link().mstp.clone().expect("taken before the wrap");
     session.start().await.unwrap();
     assert_eq!(diagnostics.snapshot().serial_read_errors, 0);
     drop(peer);

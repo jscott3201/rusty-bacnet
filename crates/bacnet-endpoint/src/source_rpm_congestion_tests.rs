@@ -44,18 +44,16 @@ async fn congestion(mode: u8) {
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
-    let mut session = EndpointSession::new(
-        gated(transport, entered.clone(), gate.clone()),
-        SessionRole::ClientOnly,
+    let mut session = Node::builder(Prebuilt::new(gated(transport, entered.clone(), gate.clone())))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
         // Sixteen slots, the default before #2635, so the queue fills below.
-        SessionConfig {
-            queue_capacity: 16,
-            ..SessionConfig::default()
-        },
-    )
-    .unwrap()
-    .with_database(db)
-    .with_source_audit_reporter(selected());
+        .queue_capacity(16)
+        .database(db)
+        .server(read_only_server())
+        .source_audit_reporter(selected())
+        .build()
+        .await
+        .unwrap();
     session.source_audit_bindings.push((
         oid(ObjectType::DEVICE, 999),
         "127.0.0.1:30002".parse().unwrap(),
@@ -63,6 +61,7 @@ async fn congestion(mode: u8) {
     let mut peer = NetworkLayer::new(peer);
     let mut received = peer.start().await.unwrap();
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     let specs = vec![ReadAccessSpecification {
         object_identifier: target(),

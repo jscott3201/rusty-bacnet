@@ -6,7 +6,7 @@ use crate::source_audit::slots::SLOTS;
 async fn source_read_filters_priority_independence_and_unsupported_destinations() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::Both, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     for (level, bits, property, reports) in [
@@ -110,7 +110,7 @@ async fn source_read_filters_priority_independence_and_unsupported_destinations(
 async fn source_read_whole_operation_capacity_bounds_prelease_waiters_and_stop() {
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let source = Arc::clone(session.source_audit.as_ref().unwrap());
@@ -162,7 +162,7 @@ async fn source_read_whole_operation_capacity_bounds_prelease_waiters_and_stop()
 async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(true), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(true), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let mut first_notification = None;
@@ -270,7 +270,7 @@ async fn source_read_stop_and_drop_cancel_owned_work_with_held_client_clones() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for stop in [true, false] {
-        let mut session = session(database(true), SessionRole::Both, &sink);
+        let mut session = session(database(true), &sink).await;
         session.client_config.requests = session
             .client_config
             .requests
@@ -371,7 +371,7 @@ async fn source_read_and_target_reporting_remain_independent() {
         .build()
         .await
         .unwrap();
-    let mut session = session(database(false), SessionRole::Both, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     assert!(

@@ -7,7 +7,6 @@ mod composed;
 mod port_retry;
 #[path = "bip_network_numbers/support.rs"]
 mod support;
-use bacnet_endpoint::session::SessionRole;
 use bacnet_transport::bip::{BipMode, ForeignDeviceConfig};
 use port_retry::rerun_on_lost_port;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -16,18 +15,16 @@ use tokio::net::UdpSocket;
 
 async fn foreign() -> (Endpoint, SocketAddrV4, UdpSocket) {
     let bbmd = udp().await;
-    let (endpoint, local) = start(
-        builder()
-            .role(SessionRole::ClientOnly)
-            .mode(BipMode::Foreign(ForeignDeviceConfig {
-                bbmd: (Ipv4Addr::LOCALHOST, address(&bbmd).port()).into(),
-                renewal_interval: None,
-                ttl: 60,
-            })),
-    )
+    // Before #2617 PR 5b a client-only session; a node with a Device
+    // serves too, which the Number exchanges below do not touch.
+    let (endpoint, local) = start(builder().mode(BipMode::Foreign(ForeignDeviceConfig {
+        bbmd: (Ipv4Addr::LOCALHOST, address(&bbmd).port()).into(),
+        renewal_interval: None,
+        ttl: 60,
+    })))
     .await
     .unwrap(); // port 0: nothing to lose
-    assert!(endpoint.server().is_none());
+    assert!(endpoint.server().is_some());
     let (registration, source) = receive(&bbmd).await;
     assert_eq!(source, local);
     assert_eq!(registration, frame(5, &60u16.to_be_bytes()));
@@ -182,7 +179,7 @@ async fn a_session_stopped_or_dropped_under_a_live_client_releases_its_port() {
         // The release probe can lose the port to another process (#1070).
         rerun_on_lost_port(async || {
             // Port 0: nothing to lose at the start.
-            let (mut endpoint, local) = start(builder().role(SessionRole::Both)).await.unwrap();
+            let (mut endpoint, local) = start(builder()).await.unwrap();
             let client = endpoint.client().unwrap();
             if !bare_drop {
                 bounded(endpoint.stop()).await.unwrap();
@@ -230,7 +227,6 @@ async fn endpoint_number_bbmd_server_wire_admission() {
         let (observer, port) = observer();
         let configured = builder_on(port)
             .share_wildcard_port(true)
-            .role(SessionRole::ServerOnly)
             .mode(BipMode::Bbmd(BbmdOptions {
                 bdt: vec![BdtEntry {
                     ip: Ipv4Addr::LOCALHOST.octets(),

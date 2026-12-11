@@ -1,44 +1,30 @@
-//! Fair selection among the session's single-consumer inputs and worker
-//! joins, and the handling of terminal answers and ingress policy outcomes.
+//! Fair selection among the session's single-consumer inputs, and the
+//! handling of terminal answers and ingress policy outcomes.
 use super::*;
-use std::future::{Future, poll_fn};
+use std::future::poll_fn;
 use std::task::Poll;
 
 pub(super) enum DispatchEvent {
-    Worker(Result<(), tokio::task::JoinError>),
     Inbound(ReceivedApdu),
     Terminal(ReceivedApdu),
     Policy(PolicyOutcome),
     Closed,
 }
 
+/// The next event, in turn among the ready receivers. Each is polled
+/// with `poll_recv` alone, which takes no lock and loses nothing when the
+/// future is dropped, so the dispatch loop's `select!` may drop it on
+/// cancellation.
 pub(super) async fn next_event(parts: &mut DispatchParts, next: &mut usize) -> DispatchEvent {
-    let notifications = &parts.notifications;
-    let joined = async {
-        match notifications {
-            Some(owner) => owner.join_next().await,
-            None => std::future::pending().await,
-        }
-    };
-    tokio::pin!(joined);
-    let mut join_closed = false;
     poll_fn(|cx| {
         let mut receivers_closed = 0;
         // A continuously ready source gets one turn before the other ready
-        // sources. This bounds both terminal delay and completed-task retention
-        // to four selections, even when producers replenish on every turn.
-        for offset in 0..4 {
-            let index = (*next + offset) % 4;
+        // sources. This bounds terminal delay to three selections, even when
+        // producers replenish on every turn.
+        for offset in 0..3 {
+            let index = (*next + offset) % 3;
             let event = match index {
-                0 if !join_closed => match joined.as_mut().poll(cx) {
-                    Poll::Ready(Some(result)) => Some(DispatchEvent::Worker(result)),
-                    Poll::Ready(None) => {
-                        join_closed = true;
-                        None
-                    }
-                    Poll::Pending => None,
-                },
-                1 => match parts.inbound.poll_recv(cx) {
+                0 => match parts.inbound.poll_recv(cx) {
                     Poll::Ready(Some(received)) => Some(DispatchEvent::Inbound(received)),
                     Poll::Ready(None) => {
                         receivers_closed += 1;
@@ -46,7 +32,7 @@ pub(super) async fn next_event(parts: &mut DispatchParts, next: &mut usize) -> D
                     }
                     Poll::Pending => None,
                 },
-                2 => match parts.terminal.poll_recv(cx) {
+                1 => match parts.terminal.poll_recv(cx) {
                     Poll::Ready(Some(received)) => Some(DispatchEvent::Terminal(received)),
                     Poll::Ready(None) => {
                         receivers_closed += 1;
@@ -54,7 +40,7 @@ pub(super) async fn next_event(parts: &mut DispatchParts, next: &mut usize) -> D
                     }
                     Poll::Pending => None,
                 },
-                3 => match parts.policy.poll_recv(cx) {
+                2 => match parts.policy.poll_recv(cx) {
                     Poll::Ready(Some(outcome)) => Some(DispatchEvent::Policy(outcome)),
                     Poll::Ready(None) => {
                         receivers_closed += 1;
@@ -65,7 +51,7 @@ pub(super) async fn next_event(parts: &mut DispatchParts, next: &mut usize) -> D
                 _ => None,
             };
             if let Some(event) = event {
-                *next = (index + 1) % 4;
+                *next = (index + 1) % 3;
                 return Poll::Ready(event);
             }
         }
@@ -80,8 +66,7 @@ pub(super) async fn next_event(parts: &mut DispatchParts, next: &mut usize) -> D
 
 /// An answer in the session's own answer queue. A client's answers go to
 /// its seat and a seated server's to its own, so what a lease holds here is
-/// an acknowledgment for the source Audit's pool on a session with no
-/// server, or an answer whose role has gone.
+/// an answer whose role has gone.
 pub(super) fn handle_terminal(parts: &mut DispatchParts, received: ReceivedApdu) {
     let Ok(apdu) = bacnet_encoding::apdu::decode_apdu(received.apdu.clone()) else {
         let mut counters = parts.shared.counters();
@@ -134,26 +119,15 @@ pub(super) fn handle_terminal(parts: &mut DispatchParts, received: ReceivedApdu)
             return;
         }
     };
-    let pool = parts
-        .notifications
-        .as_ref()
-        .filter(|_| admission.metadata().owner() == LeaseOwner::Notification);
-    match pool {
-        Some(notifications) => {
-            let _ = notifications.complete_pre_admitted(admission, &apdu);
-        }
-        // The lease was admitted but has no consumer here: a client's whose
-        // seat gave the answer back because the client has gone, or a
-        // server's with no pool of the session's. Release the exact lease,
-        // so exhaustion → release → reuse still holds. That includes a
-        // lease on hold after its client's stop (#3024), which this ends
-        // early: the device has answered the request, and the first answer
-        // is what completes a transaction on the normal path too.
-        None => {
-            let _ = parts.coordinator.release(admission.token());
-            parts.shared.counters().no_client_role += 1;
-        }
-    }
+    // The lease was admitted but has no consumer here: a client's whose
+    // seat gave the answer back because the client has gone, or a server's
+    // whose seat has gone. Release the exact lease, so exhaustion → release
+    // → reuse still holds. That includes a lease on hold after its client's
+    // stop (#3024), which this ends early: the device has answered the
+    // request, and the first answer is what completes a transaction on the
+    // normal path too.
+    let _ = parts.coordinator.release(admission.token());
+    parts.shared.counters().no_client_role += 1;
     // An answer carries no reply sender; drop one if present.
     if let Some(reply_tx) = received.reply_tx {
         drop(reply_tx);

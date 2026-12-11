@@ -1,7 +1,10 @@
-//! Endpoint server-only example (B/IP, real loopback UDP).
+//! Endpoint server example (B/IP, real loopback UDP): a node with a Device,
+//! serving its objects with the read-only server. Its client is there too,
+//! and here asks nothing.
 //!
 //! Old path: `BACnetServer::bip_builder()...build().await`.
-//! New path: `BipEndpointBuilder::role(ServerOnly)` + identity + `start()`.
+//! New path: `Node::builder(BipLink::new(..))` + identity +
+//! `server(read_only_server())` + `start()`.
 //!
 //! Run with: `cargo run -p bacnet-endpoint --example server_only`
 #![allow(clippy::print_stdout)] // an example demonstrates itself by printing
@@ -10,14 +13,14 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest as ConfirmedPdu, decode_apdu, encode_apdu};
-use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::{DeviceIdentity, build_database_with_extra};
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_transport::bip::BipTransport;
+use bacnet_transport::link::BipLink;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{
     ConfirmedServiceChoice, EngineeringUnits, ObjectType, PropertyIdentifier,
@@ -51,11 +54,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     point.set_present_value(42.0);
     let db = build_database_with_extra(&identity, vec![Box::new(point)])?;
 
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, port, Ipv4Addr::LOCALHOST)
-        .role(SessionRole::ServerOnly)
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, port, Ipv4Addr::LOCALHOST))
         .database(db)
-        .device(identity.clone())
-        .build_session()?;
+        .device(identity)
+        .server(read_only_server())
+        .build()
+        .await?;
     endpoint.start().await?;
     assert!(endpoint.server().is_some(), "the read-only server");
     assert!(endpoint.is_running());
@@ -103,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(a.invoke_id, 7);
             let decoded = ReadPropertyACK::decode(&a.service_ack)?;
             assert_eq!(decoded.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));
-            println!("server-only read OK: {:?}", decoded.object_identifier);
+            println!("server read OK: {:?}", decoded.object_identifier);
         }
         other => panic!("expected ComplexAck, got {other:?}"),
     }

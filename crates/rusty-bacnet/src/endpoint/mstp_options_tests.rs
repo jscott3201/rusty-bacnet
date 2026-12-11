@@ -133,7 +133,10 @@ fn timing_keywords_reach_the_link_and_are_checked() {
     assert_eq!(link.reply_timeout, Duration::from_millis(290));
     // The session's builder hands the transport exactly that link.
     let (serial, _peer) = LoopbackSerial::pair();
-    let transport = link_builder(serial, &link).build_transport().unwrap();
+    let transport = link_builder(serial, &link)
+        .open_now(bacnet_endpoint::link::LinkNode::silent())
+        .unwrap()
+        .transport;
     assert_eq!(transport.config(), &link);
     for (timing, field) in [
         (

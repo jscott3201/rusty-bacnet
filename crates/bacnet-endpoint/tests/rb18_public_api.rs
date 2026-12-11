@@ -6,20 +6,19 @@
 //! remain, migration-adapter builds, and BBMD experimental ordering.
 //! Wire proofs stay in `rb16_*` / `rb17_*`; this file asserts the API shape.
 
+use bacnet_endpoint::NodeBuilder;
+use bacnet_endpoint::link::LinkSpec;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
 // Promotion list resolves at both module and top-level paths.
 use bacnet_client::client::BACnetClient;
 use bacnet_endpoint::DeviceIdentity as TopIdentity;
-use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
-use bacnet_endpoint::mstp::MstpEndpointBuilder;
-use bacnet_endpoint::sc::ScEndpointBuilder;
-use bacnet_endpoint::session::{
-    EndpointSession, PolicyCountersSnapshot, SessionConfig, SessionExit, SessionRole,
-};
+use bacnet_endpoint::{Node, PolicyCountersSnapshot, SessionExit, read_only_server};
 use bacnet_objects::analog::AnalogInputObject;
+use bacnet_transport::link::Prebuilt;
+use bacnet_transport::link::{BipLink, MstpLink, ScSocketLink};
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::mstp::LoopbackSerial;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
@@ -38,26 +37,23 @@ fn promoted_paths_and_thread_safety_resolve() {
     let _ = takes_mod;
     // The session's client is Send + Sync: it is shared behind an `Arc`.
     assert_send_sync::<BACnetClient<LoopbackTransport>>();
-    // Session-level types resolve.
-    let _ = SessionRole::Both;
-    let _ = SessionConfig::default();
+    // Node-level types resolve, and a node builds on each kind of link.
     let _ = PolicyCountersSnapshot::default();
     let _ = SessionExit::ReceiversClosed;
     let _ = NetworkPortEntry::bip(1, 0, Ipv4Addr::LOCALHOST, 47808);
-    let _ = ScEndpointBuilder::new([0x02; 6], [0x11; 16]);
-    let _ = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
-    let _ = MstpEndpointBuilder::new(LoopbackSerial::pair().0, 3);
+    let (ws, _hub) = bacnet_transport::sc::LoopbackWebSocket::pair();
+    let _ = Node::builder(ScSocketLink::new(ws, [0x02; 6], [0x11; 16]));
+    let _ = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST));
+    let _ = Node::builder(MstpLink::new(LoopbackSerial::pair().0, 3));
 }
 
-fn session_config() -> SessionConfig {
-    SessionConfig {
-        queue_capacity: 8,
-        requests: bacnet_types::request_settings::RequestSettings::new()
+/// The queue and request settings these tests' nodes run with.
+fn tuned<L: LinkSpec>(builder: NodeBuilder<L>) -> NodeBuilder<L> {
+    builder.queue_capacity(8).requests(
+        bacnet_types::request_settings::RequestSettings::new()
             .with_apdu_timeout(Duration::from_millis(200))
             .with_apdu_retries(0),
-        max_apdu_length: 480,
-        ..SessionConfig::default()
-    }
+    )
 }
 
 fn object_id(instance: u32) -> bacnet_types::primitives::ObjectIdentifier {
@@ -71,13 +67,19 @@ async fn owner_shutdown_with_live_handles_fails_closed() {
     let mut ai = AnalogInputObject::new(1, "rb18", EngineeringUnits::SQUARE_METERS).unwrap();
     ai.set_present_value(1.0);
     db.add(Box::new(ai)).unwrap();
-    let mut a = EndpointSession::new(ta, SessionRole::Both, session_config())
-        .unwrap()
+    let mut a = tuned(Node::builder(Prebuilt::new(ta)))
         .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
-        .with_database(db);
-    let mut b = EndpointSession::new(tb, SessionRole::Both, session_config())
-        .unwrap()
-        .device(bacnet_endpoint::DeviceIdentity::new(902, 42).unwrap());
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    let mut b = tuned(Node::builder(Prebuilt::new(tb)))
+        .device(bacnet_endpoint::DeviceIdentity::new(902, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     a.start().await.unwrap();
     b.start().await.unwrap();
 
@@ -108,9 +110,12 @@ async fn owner_shutdown_with_live_handles_fails_closed() {
 #[tokio::test(start_paused = true)]
 async fn use_after_stop_fails_closed() {
     let (t, _p) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut s = EndpointSession::new(t, SessionRole::Both, session_config())
-        .unwrap()
-        .device(bacnet_endpoint::DeviceIdentity::new(903, 42).unwrap());
+    let mut s = tuned(Node::builder(Prebuilt::new(t)))
+        .device(bacnet_endpoint::DeviceIdentity::new(903, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     s.start().await.unwrap();
     let client = s.client().unwrap();
     s.stop().await.unwrap();
@@ -137,8 +142,9 @@ async fn use_after_stop_fails_closed() {
 
 #[tokio::test(start_paused = true)]
 async fn role_teardown_while_other_session_remains() {
-    // Client-only + server-only pair: stopping the server leaves the client
-    // session running (is_running) while its reads fail; the client owner
+    // A silent client and a Device node (before #2617 PR 5b a client-only
+    // and a server-only session): stopping the Device leaves the client
+    // node running (is_running) while its reads fail; the client owner
     // still drives its own stop.
     let (tc, ts) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut db = bacnet_objects::database::ObjectDatabase::new();
@@ -146,11 +152,18 @@ async fn role_teardown_while_other_session_remains() {
         AnalogInputObject::new(9, "rb18-teardown", EngineeringUnits::SQUARE_METERS).unwrap();
     ai.set_present_value(9.0);
     db.add(Box::new(ai)).unwrap();
-    let mut client = EndpointSession::new(tc, SessionRole::ClientOnly, session_config()).unwrap();
-    let mut server = EndpointSession::new(ts, SessionRole::ServerOnly, session_config())
-        .unwrap()
+    let mut client = tuned(Node::builder(Prebuilt::new(tc)))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
+    let mut server = tuned(Node::builder(Prebuilt::new(ts)))
         .device(bacnet_endpoint::DeviceIdentity::new(904, 42).unwrap())
-        .with_database(db);
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     client.start().await.unwrap();
     server.start().await.unwrap();
 
@@ -192,12 +205,18 @@ async fn role_teardown_while_other_session_remains() {
 #[tokio::test(start_paused = true)]
 async fn detached_handles_survive_drop_as_fail_closed_values() {
     let (ta, tb) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut a = EndpointSession::new(ta, SessionRole::Both, session_config())
-        .unwrap()
-        .device(bacnet_endpoint::DeviceIdentity::new(905, 42).unwrap());
-    let mut b = EndpointSession::new(tb, SessionRole::Both, session_config())
-        .unwrap()
-        .device(bacnet_endpoint::DeviceIdentity::new(906, 42).unwrap());
+    let mut a = tuned(Node::builder(Prebuilt::new(ta)))
+        .device(bacnet_endpoint::DeviceIdentity::new(905, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    let mut b = tuned(Node::builder(Prebuilt::new(tb)))
+        .device(bacnet_endpoint::DeviceIdentity::new(906, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     a.start().await.unwrap();
     b.start().await.unwrap();
     let detached_client = std::sync::Arc::new(a.client().unwrap());
@@ -219,38 +238,46 @@ async fn detached_handles_survive_drop_as_fail_closed_values() {
     b.stop().await.unwrap();
 }
 
-#[test]
-fn migration_adapters_build_unstarted() {
+#[tokio::test]
+async fn migration_adapters_build_unstarted() {
     // Doc-level adapters (no facade code): each old standalone shape maps to
     // an unstarted endpoint build with zero leases.
-    let bip = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ClientOnly)
-        .build_session()
+    let bip = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+        .silent_client()
+        .build()
+        .await
         .unwrap();
     assert_eq!(bip.active_leases(), 0);
 
     let id = DeviceIdentity::new(1001, 42).unwrap();
     let db = build_database_with_extra(&id, Vec::new()).unwrap();
-    let server = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ServerOnly)
-        .database(db)
+    let server = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .device(id)
-        .build_session()
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     assert_eq!(server.active_leases(), 0);
 
     let (ws, _hub) = bacnet_transport::sc::LoopbackWebSocket::pair();
-    let sc = ScEndpointBuilder::new([0x02; 6], [0x44; 16])
-        .build_loopback_session(ws)
+    let sc = Node::builder(ScSocketLink::new(ws, [0x02; 6], [0x44; 16]))
+        .silent_client()
+        .build()
+        .await
         .unwrap();
     assert_eq!(sc.active_leases(), 0);
 
     let (serial, _peer) = LoopbackSerial::pair();
-    let mstp = MstpEndpointBuilder::new(serial, 5).build_session().unwrap();
+    let mstp = Node::builder(MstpLink::new(serial, 5))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     assert_eq!(mstp.active_leases(), 0);
 }
 
-/// #958: a session the MS/TP builder made hands out its transport's
+/// #958: a node on an MS/TP link hands out its transport's
 /// counters, which keep counting while it runs and stay readable after
 /// stop; a session on another link has none.
 #[tokio::test(start_paused = true)]
@@ -259,13 +286,17 @@ async fn mstp_session_exposes_its_transport_counters() {
     use bacnet_transport::mstp::codec::{Frame, FrameType};
 
     let (serial, peer) = LoopbackSerial::pair();
-    let mut session = MstpEndpointBuilder::new(serial, 5)
+    let mut session = Node::builder(MstpLink::new(serial, 5))
         .device(DeviceIdentity::new(1005, 42).unwrap())
-        .build_session()
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     let diagnostics = session
-        .mstp_diagnostics()
-        .expect("the MS/TP builder keeps the counters");
+        .link()
+        .mstp
+        .clone()
+        .expect("the MS/TP link keeps the counters");
     assert_eq!(diagnostics.snapshot().mac.frames_received, 0);
     session.start().await.unwrap();
 
@@ -283,12 +314,13 @@ async fn mstp_session_exposes_its_transport_counters() {
     .await
     .expect("the session's transport counted the frame");
     session.stop().await.unwrap();
-    let after = session.mstp_diagnostics().unwrap().snapshot();
+    let after = session.link().mstp.as_ref().unwrap().snapshot();
     assert!(after.mac.frames_received >= 1);
 
-    let bip = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ClientOnly)
-        .build_session()
+    let bip = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+        .silent_client()
+        .build()
+        .await
         .unwrap();
-    assert!(bip.mstp_diagnostics().is_none());
+    assert!(bip.link().mstp.is_none());
 }

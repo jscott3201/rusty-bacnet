@@ -7,9 +7,11 @@
 
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::sc::ScEndpointBuilder;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::link::ScHubLink;
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::sc::{ScHubDialer, ScLinkMonitor, ScReconnectConfig};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -85,32 +87,42 @@ impl ScEndpointConfig {
         if let Some(ms) = config.connect_timeout_ms {
             hubs = hubs.connect_timeout_ms(ms);
         }
-        let mut builder = ScEndpointBuilder::new(config.vmac, config.device_uuid)
-            .role(SessionRole::Both)
+        let mut link = ScHubLink::new(hubs, config.vmac, config.device_uuid).heartbeat(
+            Duration::from_millis(config.heartbeat_interval_ms),
+            Duration::from_millis(config.heartbeat_timeout_ms),
+        );
+        if let Some(reconnect) = config.reconnect.clone() {
+            link = link.reconnect(reconnect);
+        }
+        let requests = RequestSettings::new()
+            .with_min_request_interval(Duration::from_millis(config.min_request_interval_ms));
+        let mut builder = Node::builder(link)
             .queue_capacity(config.queue_capacity)
-            .min_request_interval_ms(config.min_request_interval_ms)
-            .heartbeat(config.heartbeat_interval_ms, config.heartbeat_timeout_ms)
+            .requests(requests)
             .database(db)
             .device(config.identity.clone());
-        if let Some(reconnect) = config.reconnect.clone() {
-            builder = builder.reconnect(reconnect);
+        if let Some(source) = &config.source_audit {
+            builder = source.select(
+                builder,
+                |_| None,
+                |mac| <[u8; 6]>::try_from(mac.as_slice()).ok(),
+            );
         }
         // The next start builds the objects again (#2766).
         let session = Box::pin(
-            builder.connect_hub_session_wrapped(hubs, crate::app_transport::AppTransport::from),
+            builder
+                .map_transport(crate::app_transport::AppTransport::from)
+                .server(config.server.builder())
+                .build(),
         )
         .await
         .map_err(|refused| to_py_err(refused.into()))?;
         // Subscribed before the lifecycle starts the session, so the first
         // connection_events() call sees the first connected (#1908).
-        if let Some(link) = session.sc_link() {
+        if let Some(link) = &session.link().sc {
             first_events.keep(link.connection_events());
         }
-        let session = match &config.source_audit {
-            Some(source) => source.select(session),
-            None => session,
-        };
-        Ok(Running::new(config.server.install(session)))
+        Ok(Running::new(session))
     }
 }
 
@@ -137,7 +149,7 @@ async fn sc_link(session: &tokio::sync::RwLock<Option<Running>>) -> PyResult<ScL
         .read()
         .await
         .as_ref()
-        .and_then(|session| session.sc_link())
+        .and_then(|session| session.link().sc.clone())
         .ok_or_else(|| not_running("endpoint not started — use 'async with' or await start()"))
 }
 

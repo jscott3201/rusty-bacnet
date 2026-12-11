@@ -18,7 +18,7 @@ async fn source_read_delay_preflight_is_atomic_and_adapter_rejects_even_zero() {
                 Some(bacnet_objects::audit::AuditSendDelay::new(seconds).unwrap()),
             )
             .unwrap();
-        let mut session = session(db, SessionRole::ClientOnly, &sink);
+        let mut session = session(db, &sink).await;
         assert!(session.start().await.is_err());
         assert_eq!(
             session.lifecycle.load(Ordering::Acquire),

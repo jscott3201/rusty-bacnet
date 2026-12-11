@@ -25,15 +25,15 @@ use bacnet_encoding::apdu::{
 };
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
-use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::{DeviceIdentity, build_database_with_extra};
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::bvll::{Bvll, decode_bvll, encode_bvll};
+use bacnet_transport::link::BipLink;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{
     AbortReason, ConfirmedServiceChoice, EngineeringUnits, ObjectType, PropertyIdentifier,
@@ -78,11 +78,12 @@ async fn bip_same_id_opposite_directions_routed_and_wrong_peer() {
     // destination on wire + routed reply; wrong-peer response isolation.
     let id = identity();
     let db = db_with_analog(&id, 1, 5.0);
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::Both)
-        .database(db)
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .device(id)
-        .build_session()
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     endpoint.start().await.unwrap();
 
@@ -308,11 +309,12 @@ async fn bip_routed_and_confirmed_cov_event_flows() {
     // event notifications draw Rejects. Raw UDP peer for full NPDU control.
     let id = identity();
     let db = db_with_analog(&id, 1, 3.0);
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::Both)
-        .database(db)
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .device(id)
-        .build_session()
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     endpoint.start().await.unwrap();
 

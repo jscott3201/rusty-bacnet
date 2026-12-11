@@ -1,11 +1,11 @@
 //! RB-17 MS/TP proof: one-link endpoint over simulated serial, one owner.
 //!
-//! Session-under-test (via [`MstpEndpointBuilder`](bacnet_endpoint::mstp::MstpEndpointBuilder))
+//! Node-under-test (on an [`MstpLink`](bacnet_transport::link::MstpLink))
 //! and raw-frame peer harness over [`LoopbackSerial::pair`](bacnet_transport::mstp::LoopbackSerial),
 //! shared with `rb17_mstp_flows.rs` in `support/rb17_harness.rs`.
 //! Every logical scenario runs in BOTH `Tokio` and `DedicatedThread`
 //! execution modes with the same assertions, with standard frames and with
-//! extended frames on (`MstpEndpointBuilder::extended_frames`, #1663).
+//! extended frames on (`MstpLink::extended_frames`, #1663).
 //! Event-driven (timeout-guarded channel receives; no fixed sleeps, only
 //! `Harness::peer_deliver`'s 1 ms counter poll). Both variants run on
 //! paused time: the dedicated-thread MAC runs on the test's time
@@ -40,8 +40,8 @@ use std::time::Duration;
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::mstp::MstpEndpointBuilder;
-use bacnet_endpoint::session::{PolicyCountersSnapshot, SessionRole};
+use bacnet_endpoint::{Node, PolicyCountersSnapshot, read_only_server};
+use bacnet_transport::link::{LinkNode, LinkSpec, MstpLink};
 use bacnet_transport::mstp::{LoopbackSerial, MstpExecutionMode, SerialPort};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
@@ -52,12 +52,13 @@ use tokio::sync::mpsc;
 async fn one_owner_impl(mode: MstpExecutionMode, frames: Frames) {
     // Transport-level identity: one MAC, the link's APDU bound, start-once.
     let (serial, _peer) = LoopbackSerial::pair();
-    let mut transport = MstpEndpointBuilder::new(serial, SESSION_MAC)
+    let mut transport = MstpLink::new(serial, SESSION_MAC)
         .max_master(7)
         .extended_frames(frames.extended())
         .execution_mode(mode.clone())
-        .build_transport()
-        .expect("transport must build");
+        .open_now(LinkNode::silent())
+        .expect("transport must build")
+        .transport;
     assert_eq!(transport.local_mac(), &[SESSION_MAC]);
     assert_eq!(transport.egress_apdu_limit(), frames.max_apdu());
     assert_eq!(transport.local_receive_apdu_capacity(), frames.max_apdu());
@@ -84,14 +85,18 @@ async fn one_owner_impl(mode: MstpExecutionMode, frames: Frames) {
         writes: write_tx,
     };
     let id = identity(frames);
-    let mut session = MstpEndpointBuilder::new(observed, SESSION_MAC)
-        .max_master(7)
-        .extended_frames(frames.extended())
-        .execution_mode(mode)
-        .database(db_with_analog(&id, 1, 1.0))
-        .device(id)
-        .build_session()
-        .expect("session must build");
+    let mut session = Node::builder(
+        MstpLink::new(observed, SESSION_MAC)
+            .max_master(7)
+            .extended_frames(frames.extended())
+            .execution_mode(mode),
+    )
+    .database(db_with_analog(&id, 1, 1.0))
+    .device(id)
+    .server(read_only_server())
+    .build()
+    .await
+    .expect("session must build");
     drop(writes);
     session.start().await.expect("session must start");
     assert!(session.is_running());
@@ -126,7 +131,7 @@ async fn mstp_one_serial_owner_extended_dedicated() {
 }
 
 async fn prompt_reply_impl(mode: MstpExecutionMode, frames: Frames) {
-    let mut h = Harness::new(mode, SessionRole::Both, frames).await;
+    let mut h = Harness::new(mode, Kind::Device, frames).await;
     h.peer_deliver(&data_expecting(1, 9)).await;
     // Prompt path: DataNotExpectingReply with NO ReplyPostponed before it.
     let mut saw_postponed = false;
@@ -181,7 +186,7 @@ async fn mstp_prompt_reply_dedicated_wall_clock() {
 }
 
 async fn bidirectional_impl(mode: MstpExecutionMode, frames: Frames) {
-    let mut h = Harness::new(mode, SessionRole::Both, frames).await;
+    let mut h = Harness::new(mode, Kind::Device, frames).await;
     // Inbound: peer request-in answered promptly by the server role.
     h.peer_deliver(&data_expecting(1, 21)).await;
     let inbound_reply = h
@@ -263,7 +268,7 @@ async fn mstp_bidirectional_extended_dedicated() {
 }
 
 async fn deferred_impl(mode: MstpExecutionMode, frames: Frames) {
-    let mut h = Harness::new(mode, SessionRole::Both, frames).await;
+    let mut h = Harness::new(mode, Kind::Device, frames).await;
     // The server's read waits for the database the test holds, so its
     // answer can't be prompt.
     let database = std::sync::Arc::clone(h.session.server().expect("server role").database());
@@ -308,16 +313,19 @@ async fn mstp_deferred_after_postponed_extended_dedicated() {
     deferred_impl(dedicated(), Frames::Extended).await;
 }
 
-/// The builder's timing setters reach the transport's `MstpConfig`; left
+/// The link's timing setters reach the transport's `MstpConfig`; left
 /// alone they keep `MstpConfig::default()`'s, and a value outside Clause
 /// 9.5.3's ranges, or a pad over 15 ms, fails validation naming the field.
 #[test]
 fn mstp_builder_timing_setters_reach_the_transport() {
     let ms = Duration::from_millis;
+    let open = |link: MstpLink<LoopbackSerial>| {
+        link.open_now(LinkNode::silent())
+            .expect("transport must build")
+            .transport
+    };
     let (serial, _peer) = LoopbackSerial::pair();
-    let defaults = MstpEndpointBuilder::new(serial, SESSION_MAC)
-        .build_transport()
-        .expect("transport must build");
+    let defaults = open(MstpLink::new(serial, SESSION_MAC));
     let expected = bacnet_transport::mstp::MstpConfig::default();
     assert_eq!(
         (
@@ -332,12 +340,12 @@ fn mstp_builder_timing_setters_reach_the_transport() {
         )
     );
     let (serial, _peer) = LoopbackSerial::pair();
-    let set = MstpEndpointBuilder::new(serial, SESSION_MAC)
-        .usage_timeout(ms(25))
-        .reply_timeout(ms(280))
-        .transmit_latency_pad(ms(10))
-        .build_transport()
-        .expect("transport must build");
+    let set = open(
+        MstpLink::new(serial, SESSION_MAC)
+            .usage_timeout(ms(25))
+            .reply_timeout(ms(280))
+            .transmit_latency_pad(ms(10)),
+    );
     assert_eq!(set.config().usage_timeout, ms(25));
     assert_eq!(set.config().reply_timeout, ms(280));
     assert_eq!(set.config().transmit_latency_pad, ms(10));
@@ -349,11 +357,11 @@ fn mstp_builder_timing_setters_reach_the_transport() {
         (ms(35), ms(300), ms(16), "transmit_latency_pad"),
     ] {
         let (serial, _peer) = LoopbackSerial::pair();
-        let error = MstpEndpointBuilder::new(serial, SESSION_MAC)
+        let error = MstpLink::new(serial, SESSION_MAC)
             .usage_timeout(usage)
             .reply_timeout(reply)
             .transmit_latency_pad(pad)
-            .validate_only()
+            .validate(LinkNode::silent())
             .unwrap_err()
             .to_string();
         assert!(error.contains(field), "{error}");
@@ -365,18 +373,19 @@ fn mstp_builder_timing_setters_reach_the_transport() {
 #[tokio::test]
 async fn mstp_builder_bounds_reject() {
     // Addressing validation fails fast at composition (MstpConfig::validate).
+    let silent = LinkNode::silent;
     let (serial, _peer) = LoopbackSerial::pair();
     assert!(
-        MstpEndpointBuilder::new(serial, 9)
+        MstpLink::new(serial, 9)
             .max_master(7)
-            .validate_only()
+            .validate(silent())
             .is_err()
     );
     let (serial, _peer) = LoopbackSerial::pair();
     assert!(
-        MstpEndpointBuilder::new(serial, SESSION_MAC)
+        MstpLink::new(serial, SESSION_MAC)
             .max_master(200)
-            .validate_only()
+            .validate(silent())
             .is_err()
     );
     // A port declaring an echo with no grace is rejected.
@@ -385,8 +394,8 @@ async fn mstp_builder_bounds_reject() {
         grace: Duration::ZERO,
     };
     assert!(
-        MstpEndpointBuilder::new(serial.with_echo(zero), SESSION_MAC)
-            .validate_only()
+        MstpLink::new(serial.with_echo(zero), SESSION_MAC)
+            .validate(silent())
             .is_err()
     );
     // The requested ceiling is accepted here and resolved before startup.
@@ -394,9 +403,11 @@ async fn mstp_builder_bounds_reject() {
     let big = DeviceIdentity::new(2002, 42).unwrap();
     assert_eq!(big.max_apdu_length(), 1476);
     assert!(
-        MstpEndpointBuilder::new(serial, SESSION_MAC)
+        Node::builder(MstpLink::new(serial, SESSION_MAC))
             .device(big)
-            .build_session()
+            .server(read_only_server())
+            .build()
+            .await
             .is_ok()
     );
 }
@@ -408,23 +419,19 @@ async fn mstp_builder_bounds_reject() {
 async fn mstp_a_refused_build_hands_back_a_database_the_builder_serves() {
     let id = identity(Frames::Standard);
     let db = db_with_analog(&id, 1, 11.0);
-    let refused = MstpEndpointBuilder::new(LoopbackSerial::pair().0, SESSION_MAC)
-        .max_master(2)
-        .database(db)
+    let refused = Node::builder(MstpLink::new(LoopbackSerial::pair().0, SESSION_MAC).max_master(2))
         .device(id.clone())
-        .build_session()
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
         .err()
         .expect("a station past max_master is refused");
     let (error, db) = refused.into_parts();
     let db = db.unwrap_or_else(|| panic!("no database came back with: {error}"));
-    let mut h = Harness::with_database(
-        MstpExecutionMode::Tokio,
-        SessionRole::ServerOnly,
-        Frames::Standard,
-        id,
-        db,
-    )
-    .await;
+    // (Before #2617 PR 5b a server-only session; a node that serves can
+    // ask too, and here does not.)
+    let mut h = Harness::with_database(MstpExecutionMode::Tokio, Frames::Standard, id, db).await;
     h.peer_deliver(&data_expecting(1, 9)).await;
     let reply = h
         .wait_for("the read's ComplexAck", |f| {

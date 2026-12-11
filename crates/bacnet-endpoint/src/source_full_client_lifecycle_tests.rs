@@ -21,7 +21,7 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for cut in ["session stop", "client stop", "client drop"] {
-        let mut session = session(database(false), SessionRole::Both, &sink);
+        let mut session = session(database(false), &sink).await;
         session.client_config.requests = session
             .client_config
             .requests
@@ -108,7 +108,7 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
 async fn a_caller_that_gives_up_before_admission_sends_nothing() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let db = Arc::clone(session.database.as_ref().unwrap());
@@ -144,7 +144,7 @@ async fn a_caller_that_gives_up_before_admission_sends_nothing() {
 async fn audited_reads_at_once_each_end_only_their_own_transaction() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::Both, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let first = start_read(
@@ -195,7 +195,7 @@ async fn requests_the_reporter_does_not_cover_go_unrecorded() {
             None,
         )
         .unwrap();
-    let mut session = session(db, SessionRole::ClientOnly, &sink);
+    let mut session = session(db, &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = start_read(
@@ -241,7 +241,7 @@ async fn requests_the_reporter_does_not_cover_go_unrecorded() {
 async fn an_audited_request_to_no_one_station_or_that_does_not_decode_is_refused() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let nowhere = encode_bip_mac([127, 0, 0, 1], 0);
@@ -287,7 +287,7 @@ async fn a_segmented_request_is_audited_as_any_other() {
             None,
         )
         .unwrap();
-    let mut session = session(db, SessionRole::ClientOnly, &sink);
+    let mut session = session(db, &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let mut i_am = BytesMut::new();
@@ -378,7 +378,7 @@ async fn a_segmented_request_is_audited_as_any_other() {
 async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.client_config.requests = session.client_config.requests.with_apdu_retries(2);
     session.client_config.requests = session
         .client_config
@@ -493,7 +493,7 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
 async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::Both, &sink);
+    let mut session = session(database(false), &sink).await;
     session.client_config.requests = session
         .client_config
         .requests

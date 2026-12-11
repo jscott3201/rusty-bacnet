@@ -1,4 +1,4 @@
-//! `bacnet_ops::Client` over an endpoint session's client (#2617): the
+//! `bacnet_ops::Client` over a node's client (#2617): the
 //! high-level client runs unchanged on a node that also serves a device,
 //! through the node's one transport.
 #![allow(dead_code)]
@@ -8,8 +8,8 @@ mod wire;
 
 use std::time::Duration;
 
-use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
-use bacnet_endpoint::{DeviceIdentity, build_database_with_extra};
+use bacnet_endpoint::link::Prebuilt;
+use bacnet_endpoint::{DeviceIdentity, Node, build_database_with_extra, read_only_server};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_ops::{Client, Discover};
 use bacnet_server::server::BACnetServer;
@@ -47,12 +47,13 @@ async fn the_high_level_client_discovers_and_reads_over_a_nodes_client() {
     let (identity, database) = device(NODE_DEVICE, 20.0);
     let port = wire.port(NODE);
     let link = port.handle();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(identity)
-            .with_database(database);
-    session.start().await.unwrap();
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(identity)
+        .database(database)
+        .server(read_only_server())
+        .start()
+        .await
+        .unwrap();
 
     let client = Client::over(session.client().unwrap());
     // Discovery in each scope the link can answer: this network, every

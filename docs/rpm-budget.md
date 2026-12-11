@@ -40,9 +40,10 @@ the same policy through the common Rust builder.
 The same `max_result_elements` limit also covers a single-property read of a
 Group's Present_Value: ReadProperty, ReadRange and `read_local` count the read's
 own row plus one row per member property and abort with OUT_OF_RESOURCES past
-it. A shared endpoint (`bacnet-endpoint`) session with a server role runs a
-full server, which takes the budget of the builder given to `with_server`, or
-the default without one (#2617); the narrow server role's own limit,
+it. A shared endpoint (`bacnet-endpoint`) node with a Device runs a
+full server, which takes the budget of the builder given to
+`NodeBuilder::server`, or the default without one (#2617); the narrow server
+role's own limit,
 `SessionConfig::read_work_limit` and the endpoint builders'
 `read_work_limit(...)`, is gone. The Python `BipEndpoint`,
 `ScEndpoint` and `MstpEndpoint` run that full server, and their keyword-only

@@ -22,7 +22,6 @@ pub(super) fn failure_database(confirmed: bool) -> ObjectDatabase {
             None,
         )
         .unwrap();
-    db.set_clock_reader(None);
     db
 }
 fn expected_summary(count: u64, timestamp: BACnetTimeStamp) -> BACnetAuditNotification {
@@ -74,10 +73,11 @@ async fn source_failure_permit_losses_wire_shape_reverse_completion_and_sequence
         for _ in 0..u16::MAX {
             db.next_event_sequence_number();
         }
-        let mut session = session(db, SessionRole::ClientOnly, &sink);
+        let mut session = session(db, &sink).await;
         session.start().await.unwrap();
+        unclocked(&session).await;
         let client = client_of(&session);
-        let owner = session.notifications.as_ref().unwrap();
+        let owner = pool(&session);
         let permits: Vec<_> = (0..64).map(|_| owner.try_admit_audit().unwrap()).collect();
         let mut operations = Vec::new();
         for _ in 0..3 {
@@ -133,18 +133,11 @@ async fn source_failure_pending_context_invalidates_without_another_read() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for change in ["mode-aba", "level-aba", "filter-aba"] {
-        let mut session = session(failure_database(true), SessionRole::ClientOnly, &sink);
+        let mut session = session(failure_database(true), &sink).await;
         session.start().await.unwrap();
         let client = client_of(&session);
         let permits: Vec<_> = (0..64)
-            .map(|_| {
-                session
-                    .notifications
-                    .as_ref()
-                    .unwrap()
-                    .try_admit_audit()
-                    .unwrap()
-            })
+            .map(|_| pool(&session).try_admit_audit().unwrap())
             .collect();
         complete_read(&client, &peer, &mut requests).await;
         let old_status;
@@ -212,21 +205,14 @@ async fn source_failure_pending_worker_stop_and_drop_reclaim_owner() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for stop in [true, false] {
-        let mut session = session(failure_database(true), SessionRole::ClientOnly, &sink);
+        let mut session = session(failure_database(true), &sink).await;
         session.start().await.unwrap();
         let client = client_of(&session);
         let weak_db = Arc::downgrade(session.database.as_ref().unwrap());
         let weak_source = Arc::downgrade(session.source_audit.as_ref().unwrap());
         let coordinator = Arc::clone(&session.coordinator);
         let permits: Vec<_> = (0..64)
-            .map(|_| {
-                session
-                    .notifications
-                    .as_ref()
-                    .unwrap()
-                    .try_admit_audit()
-                    .unwrap()
-            })
+            .map(|_| pool(&session).try_admit_audit().unwrap())
             .collect();
         complete_read(&client, &peer, &mut requests).await;
         if stop {

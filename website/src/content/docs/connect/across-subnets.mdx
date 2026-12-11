@@ -90,7 +90,7 @@ The BBMD may be a host name, such as `ForeignDevice("bbmd.example:47808")`, look
 
 ## Register from Rust
 
-Pass `BipMode::Foreign(ForeignDeviceConfig { bbmd, ttl, renewal_interval })` to `.mode(..)` on the client, server or endpoint builder. `bbmd` is a `ForeignBbmd`: an address, `(ip, port).into()`, or a host name with its port, `"bbmd.example:47808".parse()?`, looked up as the CLI's is. `BACnetClient::foreign_registration()`, `BACnetServer::foreign_registration()` and `EndpointSession::foreign_registration()` return a `ForeignRegistrationSnapshot` with the same fields as Python's. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#bip-modes-on-the-builders`}>B/IP modes on the builders</a> section has a complete example.
+Pass `BipMode::Foreign(ForeignDeviceConfig { bbmd, ttl, renewal_interval })` to `.mode(..)` on the client or server builder, or on an endpoint's `BipLink`. `bbmd` is a `ForeignBbmd`: an address, `(ip, port).into()`, or a host name with its port, `"bbmd.example:47808".parse()?`, looked up as the CLI's is. `BACnetClient::foreign_registration()`, `BACnetServer::foreign_registration()` and, on a node, `link().bip`'s `status.snapshot().foreign_registration` give a `ForeignRegistrationSnapshot` with the same fields as Python's. The <a href={`${repository}/blob/v${release}/docs/rust-api.md#bip-modes-on-the-builders`}>B/IP modes on the builders</a> section has a complete example.
 
 </TabItem>
 </Tabs>

@@ -1,6 +1,8 @@
 //! Hold genuine outbound admission before network dispatch, then replace it.
 use super::*;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::primitives::PropertyValue;
 use std::sync::{Arc, Mutex};
 
@@ -245,10 +247,14 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
             }
         }
     });
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap().device(node())
+    let mut session = Node::builder(Prebuilt::new(port))
+        .device(node())
         // A 50-octet requester cannot receive this name without segmentation.
-        .with_database(database(&"x".repeat(200)));
+        .database(database(&"x".repeat(200)))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let ordinary_before = ordinary_sends.len();
     peer.send(&refusal.request(80)).await;

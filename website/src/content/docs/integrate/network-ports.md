@@ -20,7 +20,7 @@ A Network Port object, a transport's bound socket and a learned network number a
 Use registration when a full server or shared B/IP endpoint should expose its actual receiving port through the selected Network Port object.
 
 1. Create a built-in IPV4 Network Port with a concrete unicast interface, configured UDP port and local Port ID 1–255. UDP port zero is allowed before bind; it is not the Port ID.
-2. Add it to the database and explicitly select its object identifier with `ServerConfig.registered_network_port`, the server builder's `.registered_network_port(oid)`, or `BipEndpointBuilder::registered_network_port(oid)`.
+2. Add it to the database and explicitly select its object identifier with `ServerConfig.registered_network_port`, the server builder's `.registered_network_port(oid)`, or `NodeBuilder::registered_network_port(oid)` on a node over a B/IP link.
 3. Start the owner. It validates the bound B/IP capability and reconciles the selected IP, actual UDP port, derived MAC and B/IP mode: NORMAL, FOREIGN or BBMD.
 4. Read the selected object or, on the documented RP/RPM paths, the Network Port wildcard instance 4194303. Successful responses name the concrete selected object.
 

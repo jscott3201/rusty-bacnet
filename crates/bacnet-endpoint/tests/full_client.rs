@@ -2,8 +2,8 @@
 //! time over an in-memory link with broadcasts; `stop_waits` alone runs on
 //! real time, and says why.
 //!
-//! The node under test is an endpoint session with its server role and
-//! its client on the seat. Its peers are a
+//! The node under test is a node with a Device, which serves, and its
+//! client on the seat. Its peers are a
 //! `bacnet-server` device with enough objects that reading its Object_List
 //! takes a segmented answer, and, where a test needs one, a standalone
 //! client or frames the test writes itself.
@@ -36,12 +36,12 @@ use std::time::Duration;
 use bacnet_client::client::{BACnetClient, Broadcast};
 use bacnet_encoding::apdu::{Apdu, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
-use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
-use bacnet_endpoint::{DeviceIdentity, build_database_with_extra};
+use bacnet_endpoint::{DeviceIdentity, Node, build_database_with_extra, read_only_server};
 use bacnet_objects::analog::{AnalogInputObject, AnalogValueObject};
 use bacnet_objects::file::FileObject;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::BACnetServer;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::{SendLog, TestTransport, TestTransportHandle};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, Segmentation};
@@ -79,7 +79,7 @@ fn file_octets() -> Vec<u8> {
 /// The node under test and its peers.
 struct Lab {
     wire: Wire,
-    session: EndpointSession<TestTransport>,
+    session: Node<TestTransport>,
     /// What the node put on the link.
     node_sent: SendLog,
     node_link: TestTransportHandle,
@@ -88,15 +88,24 @@ struct Lab {
     peer_sent: SendLog,
 }
 
-/// A started session on node [`NODE`], with device [`NODE_DEVICE`] and
-/// AI-1 at 20.0, its read-only server when it has a server role, and the
-/// peer server.
-async fn lab(role: SessionRole) -> Lab {
-    lab_with(role, false).await
+/// What the node under test is: a Device, which serves and asks, or a
+/// silent client, which only asks. (Before #2617 PR 5b these were a
+/// session's `Both` and `ClientOnly` roles.)
+#[derive(Clone, Copy)]
+enum Kind {
+    Device,
+    Silent,
+}
+
+/// A started node on node [`NODE`], with the peer server: as a
+/// [`Kind::Device`], device [`NODE_DEVICE`] with AI-1 at 20.0 and the
+/// read-only server.
+async fn lab(kind: Kind) -> Lab {
+    lab_with(kind, false).await
 }
 
 /// [`lab`], on a link that takes the local Number controls when `numbers`.
-async fn lab_with(role: SessionRole, numbers: bool) -> Lab {
+async fn lab_with(kind: Kind, numbers: bool) -> Lab {
     let wire = Wire::new();
     let peer_port = wire.port(PEER);
     let peer_sent = peer_port.sent();
@@ -107,14 +116,17 @@ async fn lab_with(role: SessionRole, numbers: bool) -> Lab {
         port = port.number_controls();
     }
     let (node_sent, node_link) = (port.sent(), port.handle());
-    let identity = DeviceIdentity::new(NODE_DEVICE, 42).unwrap();
-    let mut input = AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
-    input.set_present_value(20.0);
-    let database = build_database_with_extra(&identity, vec![Box::new(input)]).unwrap();
-    let mut session = EndpointSession::new(port.build(), role, SessionConfig::default())
-        .unwrap()
-        .device(identity)
-        .with_database(database);
+    let node = Node::builder(Prebuilt::new(port.build()));
+    let node = match kind {
+        Kind::Device => {
+            let (identity, database) = node_database();
+            node.device(identity)
+                .database(database)
+                .server(read_only_server())
+        }
+        Kind::Silent => node.silent_client(),
+    };
+    let mut session = node.build().await.unwrap();
     session.start().await.unwrap();
     Lab {
         wire,
@@ -124,6 +136,15 @@ async fn lab_with(role: SessionRole, numbers: bool) -> Lab {
         peer,
         peer_sent,
     }
+}
+
+/// Device [`NODE_DEVICE`] and its database, with AI-1 at 20.0.
+fn node_database() -> (DeviceIdentity, bacnet_objects::database::ObjectDatabase) {
+    let identity = DeviceIdentity::new(NODE_DEVICE, 42).unwrap();
+    let mut input = AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
+    input.set_present_value(20.0);
+    let database = build_database_with_extra(&identity, vec![Box::new(input)]).unwrap();
+    (identity, database)
 }
 
 /// Device [`PEER_DEVICE`]: AI-1 at 21.5, File-1 holding [`file_octets`],

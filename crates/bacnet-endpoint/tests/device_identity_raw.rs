@@ -3,8 +3,10 @@ use bacnet_encoding::{
     apdu::{Apdu, ComplexAck, decode_apdu, encode_apdu},
     npdu::{Npdu, decode_npdu, encode_npdu},
 };
-use bacnet_endpoint::{DeviceIdentity, EndpointSession, SessionConfig, SessionRole};
+use bacnet_endpoint::DeviceIdentity;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{loopback::LoopbackTransport, port::TransportPort};
 use bacnet_types::{
     enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier as P},
@@ -25,9 +27,12 @@ async fn raw_identity_1474_floors_only_the_endpoint_request_header() {
     );
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut incoming = peer.start().await.unwrap();
-    let mut session = EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())
-        .unwrap()
-        .device(identity);
+    let mut session = Node::builder(Prebuilt::new(transport))
+        .device(identity)
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     assert_eq!(session.identity().unwrap().max_apdu_length(), 1474);
     session.broadcast_i_am().await.unwrap();
