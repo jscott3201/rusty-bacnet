@@ -133,7 +133,7 @@ fn a_hub_connection_from_hand_built_octets() {
     };
     assert_eq!(
         octets,
-        self::octets(&[record.clone()], encode_sc_hub_connection)
+        self::octets(std::slice::from_ref(&record), encode_sc_hub_connection)
     );
     assert_eq!(hub_connection_text(&record), shown);
 }
