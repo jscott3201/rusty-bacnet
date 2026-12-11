@@ -7230,9 +7230,10 @@ shows to every reader): the port then serves the hub's connections and the
 requests it refused, read-only. The hub must be running when it is lent; the
 port keeps that run's records, all ended once the hub stops, and does not
 follow a later start. The records are dated by the server's clock: a hub lent
-to two servers is dated by the clock of the server that lent it last. Lending shows every reader of the port the address, VMAC
-and device UUID of each node the hub accepted and of each peer it refused, so a
-site that must not show them doesn't lend the hub. The rows come with protocol
+to two servers is dated by the clock of the server that lent it last. Lending
+shows every reader of the port the address, VMAC and device UUID of each node
+the hub accepted and of each peer it refused, so a site that must not show them
+doesn't lend the hub. The rows come with protocol
 revision 24, which BACnet/SC still refuses, so for now the port serves none of
 them; a read of another device's rows gives the typed values above.
 
