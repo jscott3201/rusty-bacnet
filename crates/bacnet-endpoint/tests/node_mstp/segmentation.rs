@@ -40,14 +40,7 @@ async fn segmenting_node(mode: MstpExecutionMode, frames: Frames) -> Harness {
     ai1.set_present_value(11.0);
     let ai2 = AnalogInputObject::new(2, long_name(frames), EngineeringUnits::NO_UNITS).unwrap();
     let db = build_database_with_extra(&id, vec![Box::new(ai1), Box::new(ai2)]).unwrap();
-    Box::pin(Harness::with_database(
-        mode,
-        SessionRole::Both,
-        frames,
-        id,
-        db,
-    ))
-    .await
+    Box::pin(Harness::with_database(mode, frames, id, db)).await
 }
 
 /// A data frame from `source` to the node.

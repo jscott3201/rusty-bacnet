@@ -1,5 +1,5 @@
 //! The round trips of `counts` between two nodes (#2617): the client of one
-//! `EndpointSession` asks the server of another, both on B/IP loopback in
+//! `Node` asks the server of another, both on B/IP loopback in
 //! one process. `node-rp`, `node-wp` and `node-rpm` send what `counts`'s
 //! `rp`, `wp` and `rpm` send (ReadProperty of AI 1's present value,
 //! WriteProperty of 72.5 to AO 1 at priority 16, ReadPropertyMultiple of
@@ -7,11 +7,11 @@
 //! same values, so a node row less its standalone row is what the node's
 //! path costs.
 //!
-//! Both nodes are sessions with both roles (`SessionRole::Both`): a device
-//! that asks and answers on one address. The client node asks through its
-//! seated client (`EndpointSession::client`), with the standalone client's
-//! APDU timeout (2 s) and retries (3). The server node runs a full
-//! `BACnetServer` (`EndpointSession::with_server`) from
+//! Both nodes have a Device (`NodeBuilder::device`): a device that asks and
+//! answers on one address. The client node asks through its seated client
+//! (`Node::client`), with the standalone client's APDU timeout (2 s) and
+//! retries (3), and serves with the read-only server. The server node runs
+//! a full `BACnetServer` (`NodeBuilder::server`) from
 //! `BACnetServer::generic_builder()`, which has no policy and so lets a peer
 //! write, as `counts`'s standalone server does, and serves
 //! `setup::benchmark_db`, built before anything else as `setup::bip_server`
@@ -35,8 +35,8 @@ use std::net::Ipv4Addr;
 
 use bacnet_client::client::BACnetClient;
 use bacnet_counts::{AllocSnapshot, CountingAlloc, WARMUP, parse_n, report, setup, usage_exit};
-use bacnet_endpoint::bip::BipEndpointBuilder;
-use bacnet_endpoint::{DeviceIdentity, EndpointSession, SessionRole};
+use bacnet_endpoint::link::BipLink;
+use bacnet_endpoint::{DeviceIdentity, Node, RequestSettings, read_only_server};
 use bacnet_endpoint_core::seat::{ClientSeatCounters, ServerSeatCounters};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::rpm::ReadPropertyMultipleACK;
@@ -161,34 +161,39 @@ async fn verify(client: &BACnetClient<BipTransport>, workload: Workload, r: &Req
     }
 }
 
-/// The server node: a session with both roles on 127.0.0.1, ephemeral port,
+/// The server node: a node with a Device on 127.0.0.1, ephemeral port,
 /// whose full server serves [`setup::benchmark_db`] and lets peers write.
-async fn server_node() -> EndpointSession<BipTransport> {
+async fn server_node() -> Node<BipTransport> {
     // The database before the session, as `setup::bip_server` builds it
     // before the server: with fixed hash-map keys (`bacnet_counts::hash_keys`)
     // each new map takes the next keys of its thread, so a map the session
     // or the server gains or loses can't shift the database's (#2591).
     let db = setup::benchmark_db();
-    let mut node = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST)
-        .role(SessionRole::Both)
+    let mut node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
         .database(db)
         .device(DeviceIdentity::new(setup::DEVICE_INSTANCE, 555).expect("valid identity"))
-        .build_session()
-        .expect("server node")
-        .with_server(BACnetServer::generic_builder());
+        .server(BACnetServer::generic_builder())
+        .build()
+        .await
+        .expect("server node");
     node.start().await.expect("server node start");
     node
 }
 
-/// The client node: a session with both roles on 127.0.0.1, ephemeral port,
+/// The client node: a node with a Device on 127.0.0.1, ephemeral port,
 /// with the standalone client's APDU timeout and retries
-/// (`setup::bip_client`) and a stock database from its identity.
-async fn client_node() -> EndpointSession<BipTransport> {
-    let mut node = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST)
-        .role(SessionRole::Both)
-        .client_timers(2_000, 3)
+/// (`setup::bip_client`), a stock database from its identity and the
+/// read-only server.
+async fn client_node() -> Node<BipTransport> {
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(std::time::Duration::from_millis(2_000))
+        .with_apdu_retries(3);
+    let mut node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
+        .requests(requests)
         .device(DeviceIdentity::new(CLIENT_DEVICE_INSTANCE, 555).expect("valid identity"))
-        .build_session()
+        .server(read_only_server())
+        .build()
+        .await
         .expect("client node");
     node.start().await.expect("client node start");
     node
@@ -199,8 +204,8 @@ async fn client_node() -> EndpointSession<BipTransport> {
 /// seat, with nothing dropped, so the rows measure the nodes' seats and
 /// not some other way between the two. Runs outside the counted loop.
 fn check_seats(
-    client_node: &EndpointSession<BipTransport>,
-    server_node: &EndpointSession<BipTransport>,
+    client_node: &Node<BipTransport>,
+    server_node: &Node<BipTransport>,
     (client_before, server_before): (ClientSeatCounters, ServerSeatCounters),
     n: u64,
 ) {
@@ -281,7 +286,7 @@ fn main() {
         check_seats(&client_node, &server_node, seats, n);
         verify(&client, workload, &requests).await;
 
-        // A stop ends the session's client with it.
+        // A stop ends the node's client with it.
         client_node.stop().await.expect("client node stop");
         server_node.stop().await.expect("server node stop");
     });

@@ -6,7 +6,7 @@
 //! readback (I-Am ≡ ReadProperty), and stop → rebind.
 //!
 //! Real loopback UDP (`127.0.0.1`, ephemeral ports), one endpoint bind — NO
-//! second hidden socket. `BipEndpointBuilder(127.0.0.1,0).build_session` →
+//! second hidden socket. `Node::builder(BipLink(127.0.0.1, 0))` → `build` →
 //! `start`; independent peers request-in while the role initiates confirmed
 //! requests out; stop → rebind.
 //!
@@ -20,18 +20,21 @@
 //! - `LoopbackTransport` appears alongside for determinism (bind-count double),
 //!   never INSTEAD of these real-UDP proofs.
 
+use bacnet_endpoint::NodeBuilder;
+use bacnet_endpoint::link::LinkSpec;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest as ConfirmedPdu, decode_apdu, encode_apdu};
-use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::{DeviceIdentity, build_database_with_extra};
-use bacnet_endpoint::session::{SessionConfig, SessionRole};
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_transport::bip::BipTransport;
+use bacnet_transport::link::BipLink;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::test_transport::{SendMode, TestTransport, TestTransportHandle};
 use bacnet_types::MacAddr;
@@ -48,15 +51,13 @@ fn oid(t: ObjectType, i: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(t, i).unwrap()
 }
 
-fn session_config() -> SessionConfig {
-    SessionConfig {
-        queue_capacity: 32,
-        requests: bacnet_types::request_settings::RequestSettings::new()
+/// The queue and request settings these tests' nodes run with.
+fn tuned<L: LinkSpec>(builder: NodeBuilder<L>) -> NodeBuilder<L> {
+    builder.queue_capacity(32).requests(
+        bacnet_types::request_settings::RequestSettings::new()
             .with_apdu_timeout(Duration::from_secs(2))
             .with_apdu_retries(0),
-        max_apdu_length: 480,
-        ..SessionConfig::default()
-    }
+    )
 }
 
 fn identity() -> DeviceIdentity {
@@ -180,14 +181,16 @@ fn counting(inner: impl TransportPort + 'static) -> (TestTransport, TestTranspor
 async fn bip_bind_count_is_one_per_start() {
     // Deterministic double: each session start binds exactly once; second
     // start errs without an extra bind; stop releases (rebind works).
-    use bacnet_endpoint::session::EndpointSession;
     use bacnet_transport::loopback::LoopbackTransport;
 
     let (inner, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let (transport, starts) = counting(inner);
-    let mut s = EndpointSession::new(transport, SessionRole::Both, session_config())
-        .unwrap()
-        .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap());
+    let mut s = tuned(Node::builder(Prebuilt::new(transport)))
+        .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     s.start().await.unwrap();
     assert_eq!(starts.starts(), 1, "one bind per start, no hidden socket");
     assert!(s.start().await.is_err());
@@ -196,9 +199,12 @@ async fn bip_bind_count_is_one_per_start() {
 
     let (inner2, _peer2) = LoopbackTransport::pair(vec![0x03], vec![0x04]);
     let (transport2, starts2) = counting(inner2);
-    let mut s2 = EndpointSession::new(transport2, SessionRole::Both, session_config())
-        .unwrap()
-        .device(bacnet_endpoint::DeviceIdentity::new(902, 42).unwrap());
+    let mut s2 = tuned(Node::builder(Prebuilt::new(transport2)))
+        .device(bacnet_endpoint::DeviceIdentity::new(902, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     s2.start().await.unwrap();
     assert_eq!(starts2.starts(), 1, "rebind after stop binds once");
     s2.stop().await.unwrap();
@@ -210,11 +216,12 @@ async fn bip_one_socket_bidirectional_and_device_inspection() {
     // role initiates a confirmed request out; Device readback ≡ I-Am.
     let id = identity();
     let db = db_with_analog(&id, 1, 11.0);
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::Both)
-        .database(db)
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .device(id.clone())
-        .build_session()
+        .database(db)
+        .server(read_only_server())
+        .build()
+        .await
         .expect("bip session must build");
     endpoint.start().await.unwrap();
     // Second start errs (start-once, no second socket).
@@ -395,7 +402,7 @@ async fn bip_one_socket_bidirectional_and_device_inspection() {
     // Transport admin while roles run: narrow session borrow (counters +
     // coordinator) stays usable; role handles expose no stop/transport.
     assert!(endpoint.is_running());
-    assert_eq!(endpoint.session_role(), SessionRole::Both);
+    assert!(endpoint.server().is_some() && endpoint.client().is_ok());
     let _ = endpoint.policy_counters();
     assert_eq!(endpoint.active_leases(), 0);
 
@@ -406,11 +413,12 @@ async fn bip_one_socket_bidirectional_and_device_inspection() {
     // Stop releases: rebind a fresh endpoint on ephemeral port works.
     let id2 = identity();
     let db2 = db_with_analog(&id2, 1, 1.0);
-    let mut re = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::Both)
-        .database(db2)
+    let mut re = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .device(id2)
-        .build_session()
+        .database(db2)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     re.start().await.unwrap();
     re.stop().await.unwrap();

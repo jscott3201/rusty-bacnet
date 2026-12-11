@@ -36,7 +36,7 @@ async fn answers_and_records(
 /// session's task having made the change. Polled again, the call returns.
 #[tokio::test(start_paused = true)]
 async fn a_recipient_write_whose_caller_stopped_polling_holds_no_guard() {
-    let mut endpoint = source(SessionRole::Both, true).await;
+    let mut endpoint = source(true).await;
     let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
     let guard = db.write().await;
     let next = address(THIS_NETWORK, NEW_SINK);
@@ -61,7 +61,7 @@ async fn a_recipient_write_whose_caller_stopped_polling_holds_no_guard() {
 #[tokio::test(start_paused = true)]
 async fn a_recipient_write_whose_caller_went_changes_nothing() {
     for gone_first in [true, false] {
-        let mut endpoint = source(SessionRole::ClientOnly, true).await;
+        let mut endpoint = source(true).await;
         let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
         let guard = db.write().await;
         let next = address(THIS_NETWORK, NEW_SINK);
@@ -92,10 +92,13 @@ async fn a_recipient_write_whose_caller_went_changes_nothing() {
 
 /// Sampling the policy counters is synchronous, under the lock the
 /// dispatch task counts under, so a sample never waits on that task, and
-/// the dispatch goes on counting what it handles between samples.
+/// the dispatch goes on counting what it handles between samples. A
+/// silent client takes no request, so its dispatch counts each. (Before
+/// #2617 PR 5b this ran on the client-only source session; a node that
+/// reports now serves, and its server takes the request.)
 #[tokio::test(start_paused = true)]
 async fn policy_counters_follow_the_dispatch_task() {
-    let endpoint = source(SessionRole::ClientOnly, true).await;
+    let endpoint = Endpoint::started(Kind::Silent, true).await;
     let before = endpoint.session.policy_counters();
     endpoint.served_read(7).await;
     eventually(WAIT, "the request no server takes is counted", async || {

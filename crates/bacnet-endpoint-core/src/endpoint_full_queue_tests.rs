@@ -342,7 +342,7 @@ async fn full_queues_drop_and_count_by_class_and_never_end_classification() {
     assert_eq!(endpoint.full_drop_counters(), counters);
 }
 
-/// The memory bound `SessionConfig::queue_capacity` documents rests on
+/// The memory bound `NodeBuilder::queue_capacity` documents rests on
 /// these sizes (#2635): a slot of at most 192 bytes in each of the four
 /// queues. Shrink a type that grows past it, or rework that bound.
 #[test]

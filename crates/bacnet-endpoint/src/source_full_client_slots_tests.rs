@@ -13,7 +13,7 @@ use tokio::time::Instant;
 async fn a_request_past_its_lanes_share_waits_for_that_lane() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.client_config.requests = session
         .client_config
         .requests
@@ -87,7 +87,7 @@ async fn a_request_past_its_lanes_share_waits_for_that_lane() {
 async fn past_the_64_slots_a_request_waits_for_one() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.client_config.requests = session
         .client_config
         .requests
@@ -150,7 +150,7 @@ async fn a_stop_ends_the_wait_for_a_slot() {
     let (peer, mut requests) = network().await;
     let (other, mut others) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.client_config.requests = session
         .client_config
         .requests
@@ -208,7 +208,7 @@ async fn a_stop_ends_the_wait_for_a_slot() {
 async fn the_turn_at_the_destination_travels_with_an_audited_request() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.client_config.requests = session
         .client_config
         .requests
@@ -270,7 +270,7 @@ async fn the_turn_at_the_destination_travels_with_an_audited_request() {
 async fn a_request_the_node_does_not_audit_is_paced_too() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.client_config.requests = session
         .client_config
         .requests

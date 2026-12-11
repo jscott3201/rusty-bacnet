@@ -1,15 +1,15 @@
 //! The Device a session builds keeps what peers write to it in the file
-//! `with_device_storage_path` names (#2730): a session started again on the
+//! `device_storage_path` names (#2730): a session started again on the
 //! path serves a written Description to a peer on the in-memory link. The
-//! path is refused, before the link starts, beside a database of the
-//! session's, on a client-only session, and on its server's builder, which
-//! takes none of its own; a bare B/IP transport refuses it.
-use super::*;
+//! node's build refuses the path beside a database of the node's, on a
+//! silent client, and on its server's builder, which takes none of its
+//! own.
 use crate::session::server_seat::tests::wire::Wire;
-use crate::session::{SessionConfig, SessionRole};
+use crate::{Node, NodeBuilder, read_only_server};
 use bacnet_client::client::BACnetClient;
 use bacnet_objects::object_profile::{FileTagsPersistence, TagsPersistence};
 use bacnet_server::server::{BACnetServer, ServerBuilder};
+use bacnet_transport::link::{BipLink, Prebuilt};
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
@@ -49,19 +49,14 @@ impl Drop for Scratch {
     }
 }
 
-/// A session of both roles on node [`NODE`] of `wire`, with Device
-/// [`NODE_DEVICE`] and no database, a server that lets peers write, and
-/// its Device kept at `path`.
-fn session(wire: &Wire, path: &Path) -> EndpointSession<TestTransport> {
-    EndpointSession::new(
-        wire.port(NODE).build(),
-        SessionRole::Both,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .device(identity())
-    .with_server(BACnetServer::generic_builder())
-    .with_device_storage_path(path)
+/// A session on node [`NODE`] of `wire`, with Device [`NODE_DEVICE`] and
+/// no database, a server that lets peers write, and its Device kept at
+/// `path`.
+fn session(wire: &Wire, path: &Path) -> NodeBuilder<Prebuilt<TestTransport>> {
+    Node::builder(Prebuilt::new(wire.port(NODE).build()))
+        .device(identity())
+        .device_storage_path(path)
+        .server(BACnetServer::generic_builder())
 }
 
 /// The node's Description as a standalone client on node [`PEER`] reads
@@ -99,8 +94,7 @@ async fn a_session_started_again_on_the_path_serves_the_written_description() {
     let scratch = Scratch::new();
     let path = scratch.file();
     let wire = Wire::new();
-    let mut node = session(&wire, &path);
-    node.start().await.unwrap();
+    let mut node = session(&wire, &path).start().await.unwrap();
     assert_eq!(description(&wire, Some("Lobby")).await, "Lobby");
     let device = ObjectIdentifier::new(ObjectType::DEVICE, NODE_DEVICE).unwrap();
     let saved = FileTagsPersistence::new(&path)
@@ -112,104 +106,68 @@ async fn a_session_started_again_on_the_path_serves_the_written_description() {
     drop(node);
 
     let wire = Wire::new();
-    let mut node = session(&wire, &path);
-    node.start().await.unwrap();
+    let mut node = session(&wire, &path).start().await.unwrap();
     assert_eq!(description(&wire, None).await, "Lobby");
     node.stop().await.unwrap();
 }
 
-/// The error `session`'s start fails with, leaving it ready to start.
-async fn refused(session: &mut EndpointSession<TestTransport>) -> String {
-    let error = session.start().await.unwrap_err().to_string();
-    assert_eq!(
-        session.lifecycle.load(Ordering::Acquire),
-        crate::session::Lifecycle::Ready as u8,
-        "{error}"
-    );
-    error
+/// The error the build of `node` fails with.
+async fn refused(node: NodeBuilder<Prebuilt<TestTransport>>) -> String {
+    node.build().await.map(drop).unwrap_err().to_string()
 }
 
-/// The path is refused at start, before the link starts, where the
-/// session builds no Device for a server: beside its own database, on a
-/// client-only session, and named on the server's builder rather than the
-/// session.
+/// The node's build refuses the path, before the link is opened, where the
+/// node builds no Device for a server: beside its own database, on a
+/// silent client, and named on the server's builder rather than the node.
+/// (Before #2617 PR 5b the session's start refused these; a client-only
+/// session and a serving one with no identity are both a silent client
+/// now.)
 #[tokio::test(start_paused = true)]
-async fn a_path_the_session_cannot_use_is_refused_at_start() {
+async fn a_path_the_node_cannot_use_is_refused_at_build() {
     let scratch = Scratch::new();
     let path = scratch.file();
     let wire = Wire::new();
 
-    let mut given = session(&wire, &path).with_database(identity().build_database().unwrap());
-    let error = refused(&mut given).await;
+    let given = session(&wire, &path).database(identity().build_database().unwrap());
+    let error = refused(given).await;
     assert!(error.contains("given a database"), "{error}");
 
-    // A client-only session runs no server, so nothing could write the
-    // Device it would build.
-    let mut client_only = EndpointSession::new(
-        wire.port(NODE).build(),
-        SessionRole::ClientOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .device(identity())
-    .with_device_storage_path(&path);
-    let error = refused(&mut client_only).await;
-    assert!(
-        error.contains("client-only session runs no server"),
-        "{error}"
-    );
-
-    // A serving session with no identity never starts, so a path on one is
-    // never dropped without a word.
-    let mut nameless = EndpointSession::new(
-        wire.port(NODE).build(),
-        SessionRole::Both,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_device_storage_path(&path);
-    let error = refused(&mut nameless).await;
-    assert!(
-        error.contains("needs the node's Device identity"),
-        "{error}"
-    );
+    // A silent client runs no server, so nothing could write the Device it
+    // would build.
+    let silent = Node::builder(Prebuilt::new(wire.port(NODE).build()))
+        .silent_client()
+        .device_storage_path(&path);
+    let error = refused(silent).await;
+    assert!(error.contains("a silent client has no Device"), "{error}");
     assert!(!scratch.0.exists());
 
     let builder: ServerBuilder<TestTransport> =
         BACnetServer::generic_builder().device_storage_path(&path);
-    let mut on_builder = EndpointSession::new(
-        wire.port(NODE).build(),
-        SessionRole::Both,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .device(identity())
-    .with_server(builder);
-    let error = refused(&mut on_builder).await;
-    assert!(error.contains("with_device_storage_path"), "{error}");
+    let on_builder = Node::builder(Prebuilt::new(wire.port(NODE).build()))
+        .device(identity())
+        .server(builder);
+    let error = refused(on_builder).await;
+    assert!(error.contains("device_storage_path()"), "{error}");
     assert!(!scratch.0.exists());
 }
 
-/// The B/IP builder hands the path to the session it builds, and a bare
-/// transport, which would drop it, refuses it.
-#[test]
-fn the_bip_builder_hands_the_path_to_its_session() {
-    let builder = || {
-        crate::bip::BipEndpointBuilder::new(
-            std::net::Ipv4Addr::LOCALHOST,
-            0,
-            std::net::Ipv4Addr::BROADCAST,
-        )
-        .device_storage_path("device.tags")
-    };
-    let Err(error) = builder().build_transport() else {
-        panic!("a bare transport must refuse the path");
-    };
-    assert!(error.to_string().contains("Device storage path"), "{error}");
-    // Resolved against the current directory when it is given.
-    let session = builder().build_session().unwrap();
+/// The B/IP link's node takes the path, resolved against the current
+/// directory when it is given.
+#[tokio::test]
+async fn a_bip_node_takes_the_path() {
+    let node = Node::builder(BipLink::new(
+        std::net::Ipv4Addr::LOCALHOST,
+        0,
+        std::net::Ipv4Addr::BROADCAST,
+    ))
+    .device(identity())
+    .device_storage_path("device.tags")
+    .server(read_only_server())
+    .build()
+    .await
+    .unwrap();
     assert_eq!(
-        session.device_storage_path,
+        node.device_storage_path,
         Some(std::env::current_dir().unwrap().join("device.tags"))
     );
 }

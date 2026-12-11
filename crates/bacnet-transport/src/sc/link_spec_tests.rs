@@ -375,7 +375,8 @@ mod hub {
         let policy = admission(7, ScControlRateLimit::default());
         for reconnect in [None, Some(ScReconnectConfig::default())] {
             let hubs = dialer(&url, &site).connect_timeout_ms(4_000);
-            // `ScEndpointBuilder::compose` over `ScHubDialer::connect`.
+            // What the BACnet/SC endpoint builder composed over
+            // `ScHubDialer::connect` before #2617 removed it.
             let by_hand = bounded(hubs.clone().connect(VMAC, reconnect.clone()))
                 .await
                 .unwrap()

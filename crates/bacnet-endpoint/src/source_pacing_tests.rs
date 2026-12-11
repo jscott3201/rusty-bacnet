@@ -14,12 +14,12 @@ fn direct_to_peer() -> Station {
     direct_read()
 }
 
-/// A started ClientOnly source session reporting to Device 999 at `SINK`,
+/// A started source session reporting to Device 999 at `SINK`,
 /// pacing its requests `interval_ms` apart, that has made one audited read
 /// of the peer.
 async fn paced_source(interval_ms: u64) -> Endpoint {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
-    let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
+    let mut endpoint = unstarted_source(recipient, None).await;
     endpoint.session.client_config.requests = endpoint
         .session
         .client_config
@@ -114,12 +114,7 @@ async fn a_waiting_audited_read_fails_at_once_when_the_session_stops_or_drops() 
 
 #[tokio::test(start_paused = true)]
 async fn a_destination_routed_to_this_network_shares_the_stations_lane() {
-    let mut endpoint = Endpoint::new(SessionRole::ClientOnly);
-    let db = crate::DeviceIdentity::new(123, 42)
-        .unwrap()
-        .build_database()
-        .unwrap();
-    endpoint.session = endpoint.session.with_database(db);
+    let mut endpoint = Endpoint::new(Kind::Silent).await;
     endpoint.session.client_config.requests = endpoint
         .session
         .client_config

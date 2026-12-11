@@ -23,12 +23,13 @@ fn address(network: u16, station: u8) -> BACnetRecipient {
     })
 }
 
-/// A started source session of `role` that reports READ operations,
-/// unconfirmed, to Device 999 bound at `SINK`, and has learned
-/// `THIS_NETWORK` or no number at all.
-async fn source(role: SessionRole, learned: bool) -> Endpoint {
+/// A started source session that reports READ operations, unconfirmed, to
+/// Device 999 bound at `SINK`, and has learned `THIS_NETWORK` or no number
+/// at all. It serves Device 123 with the read-only server: before #2617 PR
+/// 5b these cases ran on a client-only session and on one of both roles
+/// alike, and a node that reports now always serves its Device.
+async fn source(learned: bool) -> Endpoint {
     source_reporting_to(
-        role,
         learned,
         BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)),
     )
@@ -36,12 +37,8 @@ async fn source(role: SessionRole, learned: bool) -> Endpoint {
 }
 
 /// [`source`], with `recipient` provisioned as the one it starts with.
-async fn source_reporting_to(
-    role: SessionRole,
-    learned: bool,
-    recipient: BACnetRecipient,
-) -> Endpoint {
-    let mut endpoint = unstarted_source(role, recipient, None);
+async fn source_reporting_to(learned: bool, recipient: BACnetRecipient) -> Endpoint {
+    let mut endpoint = unstarted_source(recipient, None).await;
     endpoint.start(learned).await;
     endpoint
 }
@@ -49,11 +46,7 @@ async fn source_reporting_to(
 /// The source session [`source_reporting_to`] starts. With `port_number`,
 /// it registers a B/IP Network Port configured with that network number,
 /// which is the session's number from startup.
-fn unstarted_source(
-    role: SessionRole,
-    recipient: BACnetRecipient,
-    port_number: Option<u16>,
-) -> Endpoint {
+async fn unstarted_source(recipient: BACnetRecipient, port_number: Option<u16>) -> Endpoint {
     let device = oid(ObjectType::DEVICE, 123);
     let mut identity = crate::DeviceIdentity::new(123, 42).unwrap();
     if let Some(number) = port_number {
@@ -82,21 +75,44 @@ fn unstarted_source(
         )
         .unwrap();
     db.add(Box::new(reporter)).unwrap();
-    let mut endpoint = Endpoint::new(role);
-    let mut session = endpoint
-        .session
-        .with_database(db)
-        .with_source_audit_reporter(oid(ObjectType::AUDIT_REPORTER, 1));
-    if port_number.is_some() {
-        session = session
+    let mut endpoint = Endpoint::built(false, |node| {
+        let node = node
             .device(identity)
-            .with_registered_network_port(oid(ObjectType::NETWORK_PORT, 2));
-    }
-    session
+            .database(db)
+            .server(crate::read_only_server())
+            .source_audit_reporter(oid(ObjectType::AUDIT_REPORTER, 1));
+        match port_number {
+            Some(_) => node.registered_network_port(oid(ObjectType::NETWORK_PORT, 2)),
+            None => node,
+        }
+    })
+    .await;
+    endpoint
+        .session
         .source_audit_bindings
         .push((oid(ObjectType::DEVICE, 999), host(SINK)));
-    endpoint.session = session;
     endpoint
+}
+
+/// The pool the node's source Audit sends its records through: its
+/// server's, as a node that reports serves. (Before #2617 PR 5b a
+/// client-only session had a pool of its own.)
+fn pool<T: TransportPort + 'static>(session: &Node<T>) -> &Arc<NotificationTransactions> {
+    session
+        .server()
+        .expect("a serving node")
+        .notification_pool()
+}
+
+impl Endpoint {
+    /// Take the clock from the node's database once it has started, so
+    /// its records carry sequence numbers, as on a Device without a wall
+    /// clock. (Before #2617 PR 5b these cases ran on a client-only session,
+    /// which had no server to give its database a clock.)
+    async fn unclocked(&self) {
+        let db = self.session.database.as_ref().unwrap();
+        db.write().await.set_clock_reader(None);
+    }
 }
 
 /// The unconfirmed Audit record in `sent`, checked to have gone straight to
@@ -141,58 +157,51 @@ async fn audited_read(
 
 #[tokio::test(start_paused = true)]
 async fn source_records_for_an_address_on_this_network_go_without_a_dnet() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
-        let mut endpoint = source(role, true).await;
-        let next = address(THIS_NETWORK, NEW_SINK);
-        bounded(endpoint.session.write_audit_recipient(Some(next)))
-            .await
-            .unwrap();
-        // The change is reported to the old recipient and to the new one.
-        let mut pair = [endpoint.next().await, endpoint.next().await];
-        pair.sort_by_key(|sent| sent.link.to_vec());
-        let [old, new] = pair;
-        assert_eq!(record(old, SINK), record(new, NEW_SINK), "{role:?}");
-        // A read routed to this network goes to the peer itself and is
-        // audited to the new recipient like any direct read.
-        audited_read(&mut endpoint, routed_read(THIS_NETWORK), NEW_SINK).await;
-        endpoint.stop().await;
-    }
+    let mut endpoint = source(true).await;
+    let next = address(THIS_NETWORK, NEW_SINK);
+    bounded(endpoint.session.write_audit_recipient(Some(next)))
+        .await
+        .unwrap();
+    // The change is reported to the old recipient and to the new one.
+    let mut pair = [endpoint.next().await, endpoint.next().await];
+    pair.sort_by_key(|sent| sent.link.to_vec());
+    let [old, new] = pair;
+    assert_eq!(record(old, SINK), record(new, NEW_SINK));
+    // A read routed to this network goes to the peer itself and is
+    // audited to the new recipient like any direct read.
+    audited_read(&mut endpoint, routed_read(THIS_NETWORK), NEW_SINK).await;
+    endpoint.stop().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn source_routes_refuse_an_address_on_another_network_but_audit_a_routed_read() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
-        for learned in [true, false] {
-            let mut endpoint = source(role, learned).await;
-            let network = if learned {
-                REMOTE_NETWORK
-            } else {
-                THIS_NETWORK
-            };
-            // Such an address has no route, so the change is refused unsent.
-            let change = endpoint
-                .session
-                .write_audit_recipient(Some(address(network, NEW_SINK)));
-            assert!(
-                bounded(change).await.is_err(),
-                "{role:?}, learned {learned}"
-            );
-            // An audited read routed there goes through the router (#2371),
-            // and its record names the station by that network.
-            let read = endpoint.read(routed_read(network));
-            let (route, request) = endpoint.request().await;
-            assert_eq!(route, routed(mac(ROUTER), network));
-            endpoint
-                .deliver_apdu(ack(&request, 5), mac(ROUTER), peer_on(network))
-                .await;
-            assert!(bounded(read).await.unwrap().is_ok());
-            let audit = record(endpoint.next().await, SINK);
-            assert_eq!(audit.target_device, address(network, PEER));
-            // The change sent nothing: the next frame is a direct read's
-            // request, and its record still goes to the bound Device.
-            audited_read(&mut endpoint, direct_read(), SINK).await;
-            endpoint.stop().await;
-        }
+    for learned in [true, false] {
+        let mut endpoint = source(learned).await;
+        let network = if learned {
+            REMOTE_NETWORK
+        } else {
+            THIS_NETWORK
+        };
+        // Such an address has no route, so the change is refused unsent.
+        let change = endpoint
+            .session
+            .write_audit_recipient(Some(address(network, NEW_SINK)));
+        assert!(bounded(change).await.is_err(), "learned {learned}");
+        // An audited read routed there goes through the router (#2371),
+        // and its record names the station by that network.
+        let read = endpoint.read(routed_read(network));
+        let (route, request) = endpoint.request().await;
+        assert_eq!(route, routed(mac(ROUTER), network));
+        endpoint
+            .deliver_apdu(ack(&request, 5), mac(ROUTER), peer_on(network))
+            .await;
+        assert!(bounded(read).await.unwrap().is_ok());
+        let audit = record(endpoint.next().await, SINK);
+        assert_eq!(audit.target_device, address(network, PEER));
+        // The change sent nothing: the next frame is a direct read's
+        // request, and its record still goes to the bound Device.
+        audited_read(&mut endpoint, direct_read(), SINK).await;
+        endpoint.stop().await;
     }
 }
 
@@ -201,7 +210,7 @@ async fn source_routes_refuse_an_address_on_another_network_but_audit_a_routed_r
 /// node's own notification, carries none.
 #[tokio::test(start_paused = true)]
 async fn an_audited_read_takes_its_data_attributes_along() {
-    let mut endpoint = source(SessionRole::ClientOnly, true).await;
+    let mut endpoint = source(true).await;
     let attribute = bacnet_transport::port::DataAttribute {
         option_type: 31,
         must_understand: false,

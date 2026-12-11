@@ -1,9 +1,10 @@
 //! One real serial/MAC owner; gates observe admission without replacing transport behavior.
 use crate::mstp_wire::{FrameType, MstpFrame, decode_frame, encode_frame};
 use bacnet_client::client::{BACnetClient, ClientConfig};
-use bacnet_endpoint::session::{EndpointSession, SessionRole};
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::{analog::AnalogInputObject, database::ObjectDatabase};
 use bacnet_server::server::{BACnetServer, ServerConfig};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     any::AnyTransport,
     mstp::{
@@ -217,7 +218,7 @@ pub enum Role {
 
 pub enum Owner {
     Server(Box<BACnetServer<TestTransport>>),
-    Endpoint(Box<EndpointSession<TestTransport>>),
+    Endpoint(Box<Node<TestTransport>>),
     Client(Box<BACnetClient<TestTransport>>),
 }
 impl Owner {
@@ -234,11 +235,13 @@ impl Owner {
                     .unwrap(),
             )),
             Role::Endpoint => {
-                let mut session =
-                    EndpointSession::new(transport, SessionRole::Both, Default::default())
-                        .unwrap()
-                        .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
-                        .with_database(db);
+                let mut session = Node::builder(Prebuilt::new(transport))
+                    .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
+                    .database(db)
+                    .server(read_only_server())
+                    .build()
+                    .await
+                    .unwrap();
                 link.bounded(session.start()).await.unwrap();
                 Self::Endpoint(Box::new(session))
             }

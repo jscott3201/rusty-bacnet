@@ -5,7 +5,7 @@ use bacnet_objects::property_metadata::has_property;
 /// and whether that address is marked one station (#2738).
 pub(crate) type RoutedBindings = Vec<(ObjectIdentifier, u16, bacnet_types::MacAddr, bool)>;
 
-impl<T: TransportPort + 'static> EndpointSession<T> {
+impl<T: TransportPort + 'static> Node<T> {
     /// Write the active source profile's Device Audit recipient as a trusted local operation.
     ///
     /// `Some(value)` validates and changes the actual Device value, atomically
@@ -15,7 +15,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// succeeds unchanged after the same live-owner checks. Equal values are also
     /// no-ops. This is runtime mutation, not initial provisioning or route setup.
     ///
-    /// Available in a running `ClientOnly` or `Both` source session. Local calls
+    /// Available in a running node with a source Audit Reporter. Local calls
     /// identify the local Device and have no network invoke ID; they do not invoke
     /// the inbound network authorizer. Unavailable routes or precommit resource
     /// failures leave state unchanged. Success establishes commit and owned
@@ -64,7 +64,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     ///
     /// An accepted WARMSTART or COLDSTART is recorded already; don't report
     /// it again. The record goes through the session's source Reporter
-    /// ([`with_source_audit_reporter`](Self::with_source_audit_reporter)),
+    /// ([`NodeBuilder::source_audit_reporter`]),
     /// filtered by its Audit_Level and Auditable_Operations as a peer's
     /// reset's is, and nothing is recorded without one. It returns once the
     /// record is admitted, not delivered, so call it before the restart
@@ -94,123 +94,6 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             })
             .await;
         Ok(())
-    }
-
-    /// Bind a Device to `mac` on this session's link, for source Audit
-    /// delivery to that Device (#2357), on any link but IPv4 B/IP, whose
-    /// bindings are [`BipEndpointBuilder::source_audit_device_binding`]'s.
-    /// `mac` is in the link's format: a 3-octet VMAC on B/IPv6, a 6-octet
-    /// VMAC on BACnet/SC, a 1-octet station on MS/TP. It is route data only:
-    /// provision the recipient on the Device itself.
-    ///
-    /// [`start`](Self::start) refuses, with SERVICES /
-    /// SERVICE_REQUEST_DENIED, a MAC that isn't a direct unicast destination
-    /// on the link: of another length than the node's own, the node's own,
-    /// a group destination (MS/TP's station 255, SC's broadcast VMAC), or a
-    /// six-octet all-zero MAC (SC's reserved VMAC), and refuses a non-Device
-    /// or wildcard identifier or a repeated Device with an error naming it.
-    /// A link that learns its MAC at start (B/IPv6) checks the node's own
-    /// only then: a binding to it starts, and the Reporter reads
-    /// CONFIGURATION_ERROR. These bindings on a B/IP session, or B/IP ones
-    /// on another link, fail start. Without a selected source Reporter they
-    /// are inert.
-    ///
-    /// [`BipEndpointBuilder::source_audit_device_binding`]: crate::bip::BipEndpointBuilder::source_audit_device_binding
-    ///
-    /// # Panics
-    /// Panics if startup has already consumed the session configuration.
-    pub fn with_source_audit_device_binding(
-        mut self,
-        device: ObjectIdentifier,
-        mac: bacnet_types::MacAddr,
-    ) -> Self {
-        self.assert_configurable();
-        self.source_audit_link_bindings.push((device, mac));
-        self
-    }
-
-    /// Bind a Device behind a router, on `network` at `mac` there, for
-    /// source Audit delivery to that Device (#2371), on any link, IPv4 B/IP
-    /// included. Its records go with DNET/DADR through the router that
-    /// reaches `network`, which the session learns only from its own router
-    /// query (Who-Is-Router-To-Network), when the same one router alone
-    /// answers two of its queries a minute apart (#2831); until then they
-    /// go with the link's broadcast MAC (Clause 6.5.3). A delivery through that router that is lost forgets nothing:
-    /// it starts the session's check of the router, and two checks a minute
-    /// apart replace it. A confirmed record's answer comes back through the
-    /// router, naming `network` and `mac` as its source. A failed delivery
-    /// counts and sets the Reporter's Reliability as a direct one does. Once the session's
-    /// own network number is `network`, the binding is a direct one to
-    /// `mac` on the link, by the link's unicast rule.
-    ///
-    /// `mac` is in the format of `network`'s link, which may differ from
-    /// this one's, so only its length is checked: 1 to 18 octets, what a
-    /// DADR carries. [`start`](Self::start) refuses, with SERVICES /
-    /// SERVICE_REQUEST_DENIED, network 0 (an address's name for the local
-    /// network), the global network 65535, and an empty or longer MAC, and
-    /// refuses a non-Device or wildcard identifier or a Device bound twice,
-    /// here or by [`with_source_audit_device_binding`]. Route data only:
-    /// provision the recipient on the Device itself.
-    ///
-    /// A `mac` that is a broadcast or group form on its network (the one
-    /// octet `0xFF`, two octets starting `0x00` or `0xFF`, three of `0xFF`,
-    /// or six starting `FF:FF:FF:FF`; [`bacnet_npdu::RemoteBroadcast`]) is
-    /// taken, with a warning at start: a Reporter sending unconfirmed
-    /// records reaches it, one sending confirmed records has no route to it
-    /// (#2732). Where that address is one station on its network, bind it
-    /// with [`with_source_audit_routed_one_station_binding`] instead.
-    ///
-    /// [`with_source_audit_device_binding`]: Self::with_source_audit_device_binding
-    /// [`with_source_audit_routed_one_station_binding`]: Self::with_source_audit_routed_one_station_binding
-    ///
-    /// # Panics
-    /// Panics if startup has already consumed the session configuration.
-    pub fn with_source_audit_routed_device_binding(
-        self,
-        device: ObjectIdentifier,
-        network: u16,
-        mac: bacnet_types::MacAddr,
-    ) -> Self {
-        self.with_routed_binding(device, network, mac, false)
-    }
-
-    /// [`with_source_audit_routed_device_binding`], with the address marked
-    /// one station (#2738): an explicit opt-in for a Device at an address
-    /// that is a broadcast or group form on some links and a station on
-    /// others. A Reporter sending confirmed records then reaches the one
-    /// octet `0xFF` (station 255 on ARCNET) and two octets starting `0x00`
-    /// or `0xFF` (a gateway's virtual network numbering its stations in two
-    /// octets), but not `0x0000` or `0xFFFF`; three and six octets are
-    /// judged as unmarked ([`bacnet_npdu::RemoteBroadcast`] has the table).
-    /// The mark only lifts: the one octet `0x00` has a confirmed route
-    /// either way, and an ARCNET network's broadcast there is not caught.
-    /// [`start`](Self::start) refuses what it refuses of an unmarked
-    /// binding.
-    ///
-    /// [`with_source_audit_routed_device_binding`]: Self::with_source_audit_routed_device_binding
-    ///
-    /// # Panics
-    /// Panics if startup has already consumed the session configuration.
-    pub fn with_source_audit_routed_one_station_binding(
-        self,
-        device: ObjectIdentifier,
-        network: u16,
-        mac: bacnet_types::MacAddr,
-    ) -> Self {
-        self.with_routed_binding(device, network, mac, true)
-    }
-
-    fn with_routed_binding(
-        mut self,
-        device: ObjectIdentifier,
-        network: u16,
-        mac: bacnet_types::MacAddr,
-        one_station: bool,
-    ) -> Self {
-        self.assert_configurable();
-        self.source_audit_routed_bindings
-            .push((device, network, mac, one_station));
-        self
     }
 
     /// The routes the selected source Reporter delivers by, checked against
@@ -257,24 +140,9 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             return Ok(None);
         };
         // Each refusal below is of the session's configuration, but for a
-        // Reporter asking for what source Audit doesn't do (#1833).
-        if self.role == SessionRole::ServerOnly {
-            return Err(Error::invalid_config(
-                "source Audit Reporter requires a client role",
-            ));
-        }
-        // No peer may rewrite the audited Device's recipient by default: the
-        // session's server, the read-only one or a builder's, needs a policy
-        // that decides mutations (#2617). A client-only session has none.
-        if let Some(builder) = &self.server_builder
-            && !builder.node_facts().decides_mutations
-        {
-            return Err(Error::invalid_config(
-                "source Audit beside a full server requires a server policy that decides \
-                 mutations (a ServerPolicy whose decides_mutations is true, or \
-                 MutationPolicy::DenyAll)",
-            ));
-        }
+        // Reporter asking for what source Audit doesn't do (#1833). The
+        // build refused a Reporter on a silent client, without a database,
+        // or beside a server whose policy doesn't decide mutations (#2617).
         let routes = self.prepare_source_routes()?;
         let db = self.database.as_mut().ok_or(Error::invalid_config(
             "source Audit Reporter requires an attached local database",

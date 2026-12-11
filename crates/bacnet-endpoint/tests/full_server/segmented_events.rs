@@ -183,9 +183,9 @@ pub(super) fn refusals(log: &SendLog) -> usize {
 }
 
 /// A node with both roles that segments both ways.
-pub(super) async fn both(wire: &Wire) -> (EndpointSession<TestTransport>, SendLog) {
+pub(super) async fn both(wire: &Wire) -> (Node<TestTransport>, SendLog) {
     let mode = Segmentation::SEGMENTED_BOTH;
-    let (session, log, _link) = node(wire, SessionRole::Both, identity(NODE_DEVICE, mode)).await;
+    let (session, log, _link) = node(wire, identity(NODE_DEVICE, mode)).await;
     (session, log)
 }
 

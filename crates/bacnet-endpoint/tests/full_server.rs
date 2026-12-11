@@ -2,9 +2,9 @@
 //! session's link (#2617), on paused time over an in-memory link with
 //! broadcasts.
 //!
-//! The node under test is an endpoint session with both roles, which builds
-//! its full server at start ([`EndpointSession::with_server`]) on the
-//! session's database (AI-1 at 42.0),
+//! The node under test is a node with a Device, which builds its full
+//! server at start (`NodeBuilder::server`) on the node's database (AI-1 at
+//! 42.0),
 //! beside a full client. Its peers are a `bacnet-server` device and a
 //! standalone client.
 #![allow(dead_code)]
@@ -57,7 +57,6 @@ use bacnet_client::client::{BACnetClient, Broadcast, CovNotificationDelivery};
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::constructed::encode_event_notification;
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
-use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
 use bacnet_endpoint::{DeviceIdentity, build_database_with_extra};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_server::server::BACnetServer;
@@ -72,6 +71,8 @@ use bacnet_types::enums::{
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue};
 use bytes::{Bytes, BytesMut};
 
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use eventually::eventually;
 use wire::Wire;
 
@@ -100,7 +101,7 @@ fn database(instance: u32, value: f32) -> bacnet_objects::database::ObjectDataba
 /// and two peers.
 struct Lab {
     wire: Wire,
-    session: EndpointSession<TestTransport>,
+    session: Node<TestTransport>,
     node_sent: SendLog,
     node_link: TestTransportHandle,
     client: BACnetClient<TestTransport>,
@@ -117,20 +118,21 @@ impl Lab {
     }
 }
 
-/// A session on node [`NODE`] with `role`, Device [`NODE_DEVICE`], AI-1 at
-/// 42.0 in its database and a full server built from `builder`, started.
+/// A node on node [`NODE`] with Device [`NODE_DEVICE`], AI-1 at 42.0 in
+/// its database and a full server built from `builder`, started.
 async fn session(
     wire: &Wire,
-    role: SessionRole,
     builder: bacnet_server::server::ServerBuilder<TestTransport>,
-) -> (EndpointSession<TestTransport>, SendLog, TestTransportHandle) {
+) -> (Node<TestTransport>, SendLog, TestTransportHandle) {
     let port = wire.port(NODE);
     let (sent, link) = (port.sent(), port.handle());
-    let mut session = EndpointSession::new(port.build(), role, SessionConfig::default())
-        .unwrap()
+    let mut session = Node::builder(Prebuilt::new(port.build()))
         .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
-        .with_database(database(NODE_DEVICE, 42.0))
-        .with_server(builder);
+        .database(database(NODE_DEVICE, 42.0))
+        .server(builder)
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     (session, sent, link)
 }
@@ -151,8 +153,7 @@ async fn lab() -> Lab {
         .build()
         .await
         .unwrap();
-    let (session, node_sent, node_link) =
-        session(&wire, SessionRole::Both, BACnetServer::generic_builder()).await;
+    let (session, node_sent, node_link) = session(&wire, BACnetServer::generic_builder()).await;
     let client = session.client().unwrap();
     Lab {
         wire,
@@ -463,11 +464,12 @@ async fn each_answer_goes_to_the_role_that_asked() {
 async fn the_server_is_borrowed_while_the_session_runs() {
     let wire = Wire::new();
     let port = wire.port(NODE);
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
-            .with_server(BACnetServer::generic_builder());
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
+        .server(BACnetServer::generic_builder())
+        .build()
+        .await
+        .unwrap();
     assert!(session.server().is_none(), "not before start");
     session.start().await.unwrap();
     assert!(session.server().is_some());
@@ -475,21 +477,22 @@ async fn the_server_is_borrowed_while_the_session_runs() {
     assert!(session.server().is_none(), "not after stop");
 
     let port = wire.port(PEER);
-    let mut default =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(DeviceIdentity::new(PEER_DEVICE, 42).unwrap());
+    let mut default = Node::builder(Prebuilt::new(port.build()))
+        .device(DeviceIdentity::new(PEER_DEVICE, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     default.start().await.unwrap();
     assert!(default.server().is_some(), "the read-only server");
     default.stop().await.unwrap();
 
     let port = wire.port(OTHER);
-    let mut client = EndpointSession::new(
-        port.build(),
-        SessionRole::ClientOnly,
-        SessionConfig::default(),
-    )
-    .unwrap();
+    let mut client = Node::builder(Prebuilt::new(port.build()))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     client.start().await.unwrap();
     assert!(client.server().is_none(), "no server role");
     client.stop().await.unwrap();

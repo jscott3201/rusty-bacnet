@@ -3,9 +3,11 @@ use bacnet_encoding::{
     apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu},
     npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu},
 };
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::{database::ObjectDatabase, value_types::CharacterStringValueObject};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_test_pki::{Ca, Spec};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     port::ReceivedNpdu,
     sc::{ScConnection, WebSocketPort},
@@ -277,7 +279,7 @@ impl Fixture {
 }
 pub enum Consumer {
     Client(Box<bacnet_client::client::BACnetClient<TestTransport>>),
-    Endpoint(Box<bacnet_endpoint::session::EndpointSession<TestTransport>>),
+    Endpoint(Box<Node<TestTransport>>),
 }
 impl Consumer {
     pub async fn start(client: bool, port: TestTransport) -> Self {
@@ -288,14 +290,13 @@ impl Consumer {
                     .unwrap(),
             ))
         } else {
-            let mut session = bacnet_endpoint::session::EndpointSession::new(
-                port,
-                bacnet_endpoint::session::SessionRole::Both,
-                Default::default(),
-            )
-            .unwrap()
-            .device(node())
-            .with_database(database("original"));
+            let mut session = Node::builder(Prebuilt::new(port))
+                .device(node())
+                .database(database("original"))
+                .server(read_only_server())
+                .build()
+                .await
+                .unwrap();
             session.start().await.unwrap();
             Self::Endpoint(Box::new(session))
         }

@@ -134,7 +134,7 @@ async fn a_caller_that_stops_polling_holds_no_database_guard_on_threads() {
 }
 
 async fn a_parked_caller_holds_up_nothing() {
-    let mut endpoint = source(SessionRole::Both, false).await;
+    let mut endpoint = source(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
     let client = endpoint.the_client();
@@ -175,7 +175,7 @@ async fn a_parked_caller_holds_up_nothing() {
 /// both go once the guard comes free, though nothing polls the stream.
 #[tokio::test(start_paused = true)]
 async fn a_buffered_read_waiting_for_the_database_holds_up_no_body_read() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
+    let mut endpoint = source(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
     let client = endpoint.the_client();
@@ -245,7 +245,8 @@ async fn a_buffered_read_waiting_for_the_database_holds_up_no_body_read() {
 /// or takes a sequence number, and no guard is left held.
 #[tokio::test(start_paused = true)]
 async fn a_caller_gone_while_its_read_waits_for_the_database_sends_nothing() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
+    let mut endpoint = source(false).await;
+    endpoint.unclocked().await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
     let client = endpoint.the_client();
@@ -292,7 +293,7 @@ async fn a_caller_gone_while_its_read_waits_for_the_database_sends_nothing() {
 /// is reported as one that may have been (#1833).
 #[tokio::test(start_paused = true)]
 async fn a_stop_ends_a_read_whose_caller_stopped_polling() {
-    let mut endpoint = source(SessionRole::Both, false).await;
+    let mut endpoint = source(false).await;
     let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let station = direct_read();
@@ -319,7 +320,7 @@ async fn a_stop_ends_a_read_whose_caller_stopped_polling() {
 /// record, and its invoke ID comes back one APDU timeout later (#3037).
 #[tokio::test(start_paused = true)]
 async fn a_read_the_reporter_does_not_select_stays_its_callers() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
+    let mut endpoint = source(false).await;
     let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
     db.write()
         .await
@@ -370,7 +371,7 @@ async fn a_read_the_reporter_does_not_select_stays_its_callers() {
 /// it gets the database. Polled at last, the I-Am goes (#2772).
 #[tokio::test(start_paused = true)]
 async fn a_parked_i_am_holds_up_no_database_writer() {
-    let mut endpoint = source(SessionRole::Both, false).await;
+    let mut endpoint = source(false).await;
     let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
     let guard = db.write().await;
     let mut parked = Box::pin(endpoint.session.broadcast_i_am());
@@ -401,7 +402,7 @@ async fn a_parked_i_am_holds_up_no_database_writer() {
 /// calls' are, though it may now hold a boxed task across an await (#2781):
 /// checked when this compiles.
 #[allow(dead_code)]
-fn the_i_am_is_send_and_sync<T: TransportPort + 'static>(session: &EndpointSession<T>) {
+fn the_i_am_is_send_and_sync<T: TransportPort + 'static>(session: &Node<T>) {
     fn check(_: impl Send + Sync) {}
     check(session.broadcast_i_am());
 }

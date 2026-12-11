@@ -2,12 +2,13 @@
 #![cfg(feature = "sc-tls")]
 #[path = "sc_network_numbers/tls.rs"]
 mod tls;
-use bacnet_endpoint::session::{EndpointSession, SessionRole};
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::{
     database::ObjectDatabase,
     network_port::{BipPortConfig, NetworkPortObject},
 };
 use bacnet_server::server::{BACnetServer, ServerConfig};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     any::AnyTransport,
     sc::{ScConnection, ScConnectionState, ScTransport, WebSocketPort},
@@ -42,7 +43,7 @@ fn database() -> ObjectDatabase {
 }
 enum Owner {
     Server(Box<BACnetServer>),
-    Endpoint(Box<EndpointSession>),
+    Endpoint(Box<Node>),
 }
 impl Owner {
     async fn start(server: bool, transport: ScTransport<TlsWebSocket>) -> Self {
@@ -59,11 +60,13 @@ impl Owner {
                 .unwrap(),
             ))
         } else {
-            let mut endpoint =
-                EndpointSession::new(transport, SessionRole::Both, Default::default())
-                    .unwrap()
-                    .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
-                    .with_database(database());
+            let mut endpoint = Node::builder(Prebuilt::new(transport))
+                .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
+                .database(database())
+                .server(read_only_server())
+                .build()
+                .await
+                .unwrap();
             bounded(endpoint.start()).await.unwrap();
             Self::Endpoint(Box::new(endpoint))
         }

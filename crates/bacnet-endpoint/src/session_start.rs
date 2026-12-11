@@ -1,6 +1,6 @@
 //! Post-ingress composition publishes each cleanup owner before fallible work.
 use super::*;
-impl<T: TransportPort + 'static> EndpointSession<T> {
+impl<T: TransportPort + 'static> Node<T> {
     pub(super) fn start_roles(
         &mut self,
         receivers: bacnet_endpoint_core::endpoint_ingress::IngressReceivers,

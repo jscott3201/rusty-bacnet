@@ -1,7 +1,8 @@
-//! Endpoint client-only example (B/IP, real loopback UDP).
+//! Endpoint client-only example (B/IP, real loopback UDP): a silent client,
+//! which asks and serves nothing.
 //!
 //! Old path: `BACnetClient::bip_builder()...build().await`.
-//! New path: `BipEndpointBuilder::role(ClientOnly)` + `start()`.
+//! New path: `Node::builder(BipLink::new(..)).silent_client()` + `start()`.
 //!
 //! Run with: `cargo run -p bacnet-endpoint --example client_only`
 #![allow(clippy::print_stdout)] // an example demonstrates itself by printing
@@ -9,12 +10,12 @@
 use std::time::Duration;
 
 use bacnet_encoding::apdu::{Apdu, decode_apdu, encode_apdu};
-use bacnet_endpoint::bip::BipEndpointBuilder;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_services::read_property::ReadPropertyACK;
 use bacnet_transport::bip::BipTransport;
+use bacnet_transport::link::BipLink;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -29,12 +30,16 @@ fn oid(t: ObjectType, i: u32) -> ObjectIdentifier {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Client-only endpoint: no database, no server.
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ClientOnly)
+    // A silent client: no Device, no database, no server.
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(Duration::from_secs(2))
+        .with_apdu_retries(0);
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+        .silent_client()
         .queue_capacity(16)
-        .client_timers(2_000, 0)
-        .build_session()?;
+        .requests(requests)
+        .build()
+        .await?;
     endpoint.start().await?;
     assert!(endpoint.server().is_none());
 

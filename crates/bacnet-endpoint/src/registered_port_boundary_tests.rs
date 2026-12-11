@@ -1,5 +1,7 @@
 use super::*;
+use crate::{Node, read_only_server};
 use bacnet_transport::bip::BipMode;
+use bacnet_transport::link::{BipLink, Prebuilt};
 
 #[tokio::test]
 async fn registered_port_invalid_selection_profile_and_identity_fail_before_publication() {
@@ -10,13 +12,14 @@ async fn registered_port_invalid_selection_profile_and_identity_fail_before_publ
         device(),
     ] {
         let id = identity();
-        let mut endpoint =
-            crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-                .device(id.clone())
-                .database(id.build_database().unwrap())
-                .registered_network_port(selected)
-                .build_session()
-                .unwrap();
+        let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+            .device(id.clone())
+            .database(id.build_database().unwrap())
+            .registered_network_port(selected)
+            .server(read_only_server())
+            .build()
+            .await
+            .unwrap();
         assert!(endpoint.start().await.is_err());
         assert!(endpoint.bip_local_address().is_none());
         // The port step fails after the identity binding; the failed
@@ -44,28 +47,32 @@ async fn registered_port_invalid_selection_profile_and_identity_fail_before_publ
             Ipv4Addr::LOCALHOST
         };
         let db = id.build_database().unwrap();
-        let mut builder = crate::bip::BipEndpointBuilder::new(interface, 0, Ipv4Addr::BROADCAST)
-            .database(db)
-            .registered_network_port(port());
-        builder = match mode {
-            1 => builder
-                .device(id)
-                .mode(bacnet_transport::bip::BipMode::Foreign(
-                    bacnet_transport::bip::ForeignDeviceConfig {
-                        bbmd: (Ipv4Addr::LOCALHOST, 47808).into(),
-                        renewal_interval: None,
-                        ttl: 0,
-                    },
-                )),
-            2 => builder.device(id),
-            _ => builder.device(
-                crate::DeviceIdentity::new(785, 555)
-                    .unwrap()
-                    .with_bip_port(2, 18, Ipv4Addr::LOCALHOST, 0)
-                    .unwrap(),
-            ),
+        let mut link = BipLink::new(interface, 0, Ipv4Addr::BROADCAST);
+        if mode == 1 {
+            link = link.mode(BipMode::Foreign(
+                bacnet_transport::bip::ForeignDeviceConfig {
+                    bbmd: (Ipv4Addr::LOCALHOST, 47808).into(),
+                    renewal_interval: None,
+                    ttl: 0,
+                },
+            ));
+        }
+        let id = if mode == 3 {
+            crate::DeviceIdentity::new(785, 555)
+                .unwrap()
+                .with_bip_port(2, 18, Ipv4Addr::LOCALHOST, 0)
+                .unwrap()
+        } else {
+            id
         };
-        let mut endpoint = builder.build_session().unwrap();
+        let mut endpoint = Node::builder(link)
+            .device(id)
+            .database(db)
+            .registered_network_port(port())
+            .server(read_only_server())
+            .build()
+            .await
+            .unwrap();
         let (error, handed_back) = endpoint.start().await.unwrap_err().into_parts();
         assert!(endpoint.bip_local_address().is_none());
         // A link that won't start ends the session, whose start hands the
@@ -85,15 +92,22 @@ async fn registered_port_invalid_selection_profile_and_identity_fail_before_publ
         };
         assert!(db.remove(&port()).unwrap().is_some());
     }
+    // A link of another kind: its build refuses the port (before #2617 PR
+    // 5b the start did).
     let id = identity();
     let (transport, _peer) = bacnet_transport::loopback::LoopbackTransport::pair(vec![1], vec![2]);
-    let mut endpoint =
-        EndpointSession::new(transport, SessionRole::ServerOnly, SessionConfig::default())
-            .unwrap()
-            .with_database(id.build_database().unwrap())
-            .device(id)
-            .with_registered_network_port(port());
-    assert!(endpoint.start().await.is_err());
+    let built = Node::builder(Prebuilt::new(transport))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await;
+    let refused = built.map(drop).expect_err("a link of another kind");
+    assert!(
+        refused.to_string().contains("needs a B/IP or B/IPv6 link"),
+        "{refused}"
+    );
 }
 
 /// A BBMD or foreign-device endpoint registers its port in that mode and
@@ -104,13 +118,7 @@ async fn registered_port_publishes_the_bbmd_or_foreign_mode() {
         let stand_in = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let id = identity();
         let db = id.build_database().unwrap();
-        let mut builder =
-            crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-                .role(SessionRole::ServerOnly)
-                .device(id)
-                .database(db)
-                .registered_network_port(port());
-        builder = builder.mode(if bbmd {
+        let link = BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST).mode(if bbmd {
             BipMode::Bbmd(bacnet_transport::bip::BbmdOptions::default())
         } else {
             BipMode::Foreign(bacnet_transport::bip::ForeignDeviceConfig {
@@ -119,7 +127,16 @@ async fn registered_port_publishes_the_bbmd_or_foreign_mode() {
                 ttl: 60,
             })
         });
-        let mut endpoint = builder.build_session().unwrap();
+        // A server-only session before #2617 PR 5b: the node serves its
+        // Device with the read-only server, and reads too.
+        let mut endpoint = Node::builder(link)
+            .device(id)
+            .database(db)
+            .registered_network_port(port())
+            .server(read_only_server())
+            .build()
+            .await
+            .unwrap();
         endpoint.start().await.unwrap();
         let address = endpoint.bip_local_address().unwrap();
         let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -164,11 +181,13 @@ async fn registered_port_capacity_stays_independent_of_device_limit_and_row_orde
             ))
         } else {
             let mut endpoint =
-                crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
+                Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
                     .device(id)
                     .database(db)
                     .registered_network_port(port())
-                    .build_session()
+                    .server(read_only_server())
+                    .build()
+                    .await
                     .unwrap();
             endpoint.start().await.unwrap();
             Owner::Endpoint(Box::new(endpoint))

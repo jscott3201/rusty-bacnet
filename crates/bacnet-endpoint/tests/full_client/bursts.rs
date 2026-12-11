@@ -18,6 +18,9 @@ const DEEP: usize = 4_096;
 /// small enough that each burst here overflows it.
 const SMALL: usize = 16;
 
+/// The default queue size today, as `NodeBuilder::queue_capacity` gives it.
+const DEFAULT: usize = 256;
+
 /// [`lab`] with queues of `capacity`, a receive queue [`DEEP`] frames deep
 /// and no COV reporting.
 async fn burst_lab(capacity: usize) -> Lab {
@@ -27,18 +30,15 @@ async fn burst_lab(capacity: usize) -> Lab {
     let peer = peer_server(peer_port.build()).await;
     let port = wire.port_with_queue(NODE, DEEP);
     let (node_sent, node_link) = (port.sent(), port.handle());
-    let identity = DeviceIdentity::new(NODE_DEVICE, 42).unwrap();
-    let mut input = AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
-    input.set_present_value(20.0);
-    let database = build_database_with_extra(&identity, vec![Box::new(input)]).unwrap();
-    let config = SessionConfig {
-        queue_capacity: capacity,
-        ..SessionConfig::default()
-    };
-    let mut session = EndpointSession::new(port.build(), SessionRole::Both, config)
-        .unwrap()
+    let (identity, database) = node_database();
+    let mut session = Node::builder(Prebuilt::new(port.build()))
         .device(identity)
-        .with_database(database);
+        .database(database)
+        .server(read_only_server())
+        .queue_capacity(capacity)
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     Lab {
         wire,
@@ -141,7 +141,7 @@ async fn no_burst_of_any_kind_or_size_ends_the_session() {
         Kind::ReadFromMany,
         Kind::StrayAnswers,
     ];
-    let capacities = [SMALL, SessionConfig::default().queue_capacity];
+    let capacities = [SMALL, DEFAULT];
     for (capacity, kind) in capacities
         .into_iter()
         .flat_map(|capacity| kinds.map(|kind| (capacity, kind)))

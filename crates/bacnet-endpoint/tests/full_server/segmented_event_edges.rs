@@ -98,7 +98,7 @@ async fn a_node_that_receives_no_segments_aborts_once_and_publishes_nothing() {
     let wire = Wire::new();
     let mode = Segmentation::NO_SEGMENTATION;
     let identity = identity(NODE_DEVICE, mode);
-    let (mut session, log, _link) = node(&wire, SessionRole::Both, identity).await;
+    let (mut session, log, _link) = node(&wire, identity).await;
     let client = session.client().unwrap();
     let mut events = client.event_notifications();
 

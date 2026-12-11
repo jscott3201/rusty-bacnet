@@ -2,7 +2,7 @@
 //! (#2646): on a node of both roles beside the server's own transfers, and
 //! on a node with no server role, as far as the Device's Segmentation says.
 //! With no client attached, the server reassembles and answers it (#3029).
-use super::segmentation::{identity, node};
+use super::segmentation::{identity, node, silent_node};
 use super::segmentation_wire::{
     abort, ack, answer, count, from_peer, peer, read_segment, request_segment, sent,
 };
@@ -90,12 +90,8 @@ async fn next_event(events: &mut tokio::sync::broadcast::Receiver<CovEvent>) -> 
 #[tokio::test(start_paused = true)]
 async fn each_role_reassembles_its_own_request_under_one_invoke_id() {
     let wire = Wire::new();
-    let (mut session, log, _link) = node(
-        &wire,
-        SessionRole::Both,
-        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-    )
-    .await;
+    let (mut session, log, _link) =
+        node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
     let client = session.client().unwrap();
     let mut events = client.cov_notifications();
     let id = 0x42;
@@ -134,12 +130,8 @@ async fn each_role_reassembles_its_own_request_under_one_invoke_id() {
 #[tokio::test(start_paused = true)]
 async fn a_requesters_abort_ends_the_clients_transfer_only() {
     let wire = Wire::new();
-    let (mut session, log, _link) = node(
-        &wire,
-        SessionRole::Both,
-        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-    )
-    .await;
+    let (mut session, log, _link) =
+        node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
     let client = session.client().unwrap();
     let mut events = client.cov_notifications();
     let parts = notification_segments(0x43, 78);
@@ -165,18 +157,13 @@ async fn a_requesters_abort_ends_the_clients_transfer_only() {
     session.stop().await.unwrap();
 }
 
-/// A node with no server role: its client answers every confirmed request
+/// A silent client, with no server: its client answers every confirmed request
 /// as a standalone one does, segmented notifications included, and a
 /// requester's Abort reaches it.
 #[tokio::test(start_paused = true)]
 async fn a_client_only_node_reassembles_and_takes_a_requesters_abort() {
     let wire = Wire::new();
-    let (mut session, log, _link) = node(
-        &wire,
-        SessionRole::ClientOnly,
-        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-    )
-    .await;
+    let (mut session, log, _link) = silent_node(&wire).await;
     let client = session.client().unwrap();
     let mut events = client.cov_notifications();
 
@@ -211,12 +198,8 @@ async fn a_client_only_node_reassembles_and_takes_a_requesters_abort() {
 #[tokio::test(start_paused = true)]
 async fn with_no_client_the_server_acknowledges_a_segmented_notification_once() {
     let wire = Wire::new();
-    let (mut session, log, _link) = node(
-        &wire,
-        SessionRole::Both,
-        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-    )
-    .await;
+    let (mut session, log, _link) =
+        node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
     let before = session.server_seat_counters();
 
     for (seq, part) in notification_segments(0x49, 83).iter().enumerate() {
@@ -253,8 +236,7 @@ async fn a_node_that_receives_no_segments_still_aborts_the_first_segment() {
         Segmentation::SEGMENTED_TRANSMIT,
     ] {
         let wire = Wire::new();
-        let (mut session, log, _link) =
-            node(&wire, SessionRole::Both, identity(NODE_DEVICE, mode)).await;
+        let (mut session, log, _link) = node(&wire, identity(NODE_DEVICE, mode)).await;
         let client = session.client().unwrap();
         from_peer(&wire, &notification_segments(0x47, 81)[0]);
         let Apdu::Abort(aborted) = sent(&log, "the client's Abort", abort(true, 0x47)).await else {
@@ -279,12 +261,8 @@ async fn a_node_that_receives_no_segments_still_aborts_the_first_segment() {
 #[tokio::test(start_paused = true)]
 async fn a_stop_midway_through_a_notification_sends_nothing_more() {
     let wire = Wire::new();
-    let (mut session, log, _link) = node(
-        &wire,
-        SessionRole::Both,
-        identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH),
-    )
-    .await;
+    let (mut session, log, _link) =
+        node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
     let client = session.client().unwrap();
     from_peer(&wire, &notification_segments(0x48, 82)[0]);
     sent(&log, "the client's Segment-ACK", ack(true, 0x48, 0)).await;

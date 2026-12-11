@@ -86,7 +86,7 @@ The round trips come in two families of rows. The standalone ones (rp, wp,
 rpm: `counts`) go from a standalone `BACnetClient` to a standalone
 `BACnetServer`. The node ones (node-rp, node-wp, node-rpm: `node-counts`,
 #2617) send the same requests from the seated client of one
-`EndpointSession` to the seated server of another, so a node row less its
+`Node` to the seated server of another, so a node row less its
 standalone row is what the node's path costs. Both are judged by the same
 gates, row by row.
 
