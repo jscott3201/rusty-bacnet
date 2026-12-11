@@ -92,12 +92,9 @@ async fn wait_until_fails_naming_the_caller_and_what_it_waited_for() {
 async fn wait_until_for_keeps_the_deadline_it_is_given() {
     let deadline = Duration::from_secs(1);
     let start = Instant::now();
-    let task = tokio::spawn(wait_until_for(
-        deadline,
-        "a flag nothing sets",
-        async || false,
-    ));
+    let wait = wait_until_for(deadline, "a flag nothing sets", async || false);
     let at = line_above();
+    let task = tokio::spawn(wait);
     let message = panic_of(task).await;
     assert!(message.starts_with(&at), "{message}");
     assert!(
