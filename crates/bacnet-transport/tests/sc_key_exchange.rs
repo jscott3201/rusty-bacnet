@@ -9,6 +9,7 @@ mod sc_kx;
 
 use std::time::Duration;
 
+use bacnet_test_support::wait_until;
 use bacnet_transport::sc::{
     ScConnectError, ScDisconnectCause, ScKeyExchangeFailure, ScTlsFailure, WebSocketPort,
 };
@@ -43,7 +44,7 @@ fn kx_failure(error: &Error) -> ScKeyExchangeFailure {
 
 /// The hub has let go of every connection that did not register.
 async fn settled(hub: &ScHub, clients: usize) {
-    until("the hub settles", || async {
+    wait_until("the hub settles", || async {
         let status = hub.status().await;
         status.handshake_count == 0 && status.client_count == clients
     })
@@ -451,7 +452,7 @@ async fn a_client_that_sends_no_or_half_a_client_hello_is_cut_at_the_tls_deadlin
         let started = std::time::Instant::now();
         let mut tcp = bounded(TcpStream::connect(addr)).await.unwrap();
         tcp.write_all(sent).await.unwrap();
-        until("the slot is held", || async {
+        wait_until("the slot is held", || async {
             hub.status().await.handshake_count == 1
         })
         .await;

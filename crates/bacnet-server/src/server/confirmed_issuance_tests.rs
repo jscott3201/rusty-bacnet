@@ -243,11 +243,19 @@ impl Fixture {
         }
     }
 }
-async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), future)
-        .await
-        .expect("issuance fixture stalled")
+/// How long a step or a wait may take in these tests: their bound before
+/// the shared helpers (#2917), under the server's 5 s segment timeout. A
+/// segment's timeout sends it again, and the last one aborts the response
+/// and releases its request, so inside a longer bound either could stand
+/// in for the acknowledgement or the release a test waits for.
+const BEFORE_A_SEGMENT_TIMER: Duration = Duration::from_secs(3);
+
+/// [`bacnet_test_support::bounded_for`] at [`BEFORE_A_SEGMENT_TIMER`].
+#[track_caller]
+fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(BEFORE_A_SEGMENT_TIMER, future)
 }
+
 fn request(invoke_id: u8, service_choice: ConfirmedServiceChoice, service_request: Bytes) -> Apdu {
     Apdu::ConfirmedRequest(ConfirmedRequestPdu {
         segmented: false,
@@ -343,14 +351,6 @@ fn read(invoke: u8, property: PropertyIdentifier) -> Apdu {
     }
     .encode(&mut body);
     request(invoke, ConfirmedServiceChoice::READ_PROPERTY, body.freeze())
-}
-async fn until(mut condition: impl FnMut() -> bool) {
-    bounded(async {
-        while !condition() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
 }
 #[path = "confirmed_response_lifetime_tests.rs"]
 mod response_lifetimes;

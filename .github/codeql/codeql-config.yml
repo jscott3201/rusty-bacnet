@@ -41,6 +41,7 @@ paths-ignore:
   - "crates/bacnet-integration-tests/**"
   - "crates/bacnet-mstp-sim/**"
   - "crates/bacnet-test-pki/**"
+  - "crates/bacnet-test-support/**"
   # The website's local tooling: the server its tests run against and the
   # TUI screenshot lab.
   - website/scripts/test-server.mjs

@@ -1808,8 +1808,8 @@ repository scripts and the workflows. Its `paths-ignore` leaves out:
   tests), in-crate test files (`tests.rs`, `*_tests.rs`, `test_*.rs`,
   `*_test_*.rs`), `bacnet-ops`'s decode fixtures, and the scripts' own tests;
 - code that never ships: `benchmarks/`, every `examples/` directory, the fuzz
-  crates, `bacnet-integration-tests`, `bacnet-mstp-sim` and `bacnet-test-pki`,
-  and the website's test server and TUI screenshot lab.
+  crates, `bacnet-integration-tests`, `bacnet-mstp-sim`, `bacnet-test-pki` and
+  `bacnet-test-support`, and the website's test server and TUI screenshot lab.
 
 With build mode `none`, `paths-ignore` decides which files CodeQL extracts at
 all. It can't see `#[cfg(test)]`, so a test module written inline in a library

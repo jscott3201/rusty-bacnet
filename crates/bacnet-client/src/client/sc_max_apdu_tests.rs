@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use bacnet_encoding::apdu::{self, Apdu, SegmentAck, SimpleAck, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
+use bacnet_test_support::wait_until;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::{ReceivedNpdu, TransportPort};
 use bacnet_transport::sc::{LoopbackWebSocket, ScReconnectConfig, ScTransport, WebSocketPort};
@@ -108,20 +109,12 @@ async fn accept_sc_with_limits(
 async fn wait_for_client_transport_max_apdu_length<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     expected: u16,
-    timeout_duration: Duration,
 ) {
-    let deadline = Instant::now() + timeout_duration;
-    loop {
-        if client.transport_max_apdu_length() == expected {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for client transport max APDU {expected}, got {}",
-            client.transport_max_apdu_length()
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_until(
+        &format!("a client transport max APDU of {expected}"),
+        async || client.transport_max_apdu_length() == expected,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -343,7 +336,7 @@ async fn client_max_apdu_length_reflects_sc_failover_transport_limit() {
         .expect("timed out waiting for failover handshake")
         .unwrap();
 
-    wait_for_client_transport_max_apdu_length(&client, 478, Duration::from_secs(1)).await;
+    wait_for_client_transport_max_apdu_length(&client, 478).await;
     assert_eq!(client.max_apdu_length(), 206);
 
     client.stop().await.unwrap();

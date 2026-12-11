@@ -6,6 +6,7 @@ use std::time::Duration;
 use bacnet_encoding::apdu::{Apdu, UnconfirmedRequest, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, encode_npdu};
 use bacnet_services::who_is::IAmRequest;
+use bacnet_test_support::wait_until;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{ObjectType, Segmentation, UnconfirmedServiceChoice};
@@ -49,21 +50,15 @@ pub(super) fn i_am_from(instance: u32, source: Option<NpduAddress>) -> BytesMut 
     npdu
 }
 
-/// Wait until `holds` is true of the lab, on the paused clock.
 /// Past the window in which the lab client takes the answers to its
 /// What-Is-Network-Number: the longest a node may hold its answer, 10 s,
 /// which outlasts its APDU timeout, the 2 s margin, and the router check
 /// after it, which listens 3 s at least (#2826, #2839).
 pub(super) const PAST_THE_WINDOW: Duration = Duration::from_millis(15_500);
 
+/// Wait until `holds` is true of the lab, stepping the paused clock.
 pub(super) async fn until(lab: &Lab, holds: impl Fn(&Lab) -> bool, what: &str) {
-    for _ in 0..1_000 {
-        if holds(lab) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    panic!("never: {what}");
+    wait_until(what, async || holds(lab)).await;
 }
 
 /// An address announcing another instance takes its old one out of the

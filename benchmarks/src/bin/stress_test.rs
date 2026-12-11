@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 
 use bacnet_benchmarks::stress::clients::{ClientTransport, ClientsOptions};
 use bacnet_benchmarks::stress::harness::current_rss_kb;
+use bacnet_benchmarks::stress::logs::{Kind, LogsOptions};
 use bacnet_benchmarks::stress::mstp::Reply;
 use bacnet_benchmarks::stress::output::{StressMetrics, StressResult, print_results};
 use bacnet_benchmarks::stress::router::Path;
@@ -117,6 +118,46 @@ enum Command {
         #[arg(long, default_value = "10")]
         duration: u64,
         #[arg(long, value_delimiter = ',', default_value = "1,5,10,25,50,100")]
+        steps: Vec<u64>,
+    },
+    /// Durable logs saved to files under a ReadProperty load: records
+    /// appended a second, the database guard held per record, read latency
+    /// up to the maximum, and octets written
+    Logs {
+        /// `trend` (Trend Logs at the default cadence) or `audit` (Audit
+        /// Logs, each record a staged one-notification batch)
+        #[arg(long, default_value = "trend")]
+        log: String,
+        /// Logs in the database, appended to in turn
+        #[arg(long, default_value = "10", value_parser = clap::value_parser!(u32).range(1..))]
+        logs: u32,
+        /// Records a second over all logs, up to 1,000,000; 0 appends as
+        /// fast as it can
+        #[arg(
+            long,
+            default_value = "1000",
+            value_parser = clap::value_parser!(u64).range(0..=1_000_000)
+        )]
+        rate: u64,
+        /// Clients reading one Present_Value, one request after another
+        #[arg(long, default_value = "2", value_parser = clap::value_parser!(u32).range(1..))]
+        readers: u32,
+        /// The Trend Logs' time trigger, in seconds (0 turns it off)
+        #[arg(long, default_value = "60")]
+        commit_interval: u64,
+        /// Don't count the octets handed to storage, which costs each save
+        /// a second encode
+        #[arg(long)]
+        no_octets: bool,
+        #[arg(long, default_value = "10")]
+        duration: u64,
+        /// Each log's Buffer_Size; an Audit Log's is capped at 10,000
+        #[arg(
+            long,
+            value_delimiter = ',',
+            default_value = "1000,10000,100000",
+            value_parser = clap::value_parser!(u64).range(1..=u64::from(u32::MAX))
+        )]
         steps: Vec<u64>,
     },
     /// Device scan: one client reads every Device's Object_Name from N
@@ -294,6 +335,47 @@ fn main() {
                     "distinct_addresses": bacnet_benchmarks::stress::bbmd::DISTINCT_ADDRESSES,
                 });
                 ("bbmd_capacity".into(), "bip".into(), params, curve)
+            }
+            Command::Logs {
+                log,
+                logs,
+                rate,
+                readers,
+                commit_interval,
+                no_octets,
+                duration,
+                steps,
+            } => {
+                let Some(kind) = Kind::parse(&log) else {
+                    eprintln!("Error: --log must be trend or audit");
+                    std::process::exit(2);
+                };
+                let options = LogsOptions {
+                    kind,
+                    logs,
+                    rate,
+                    readers,
+                    commit_interval: std::time::Duration::from_secs(commit_interval),
+                    count_octets: !no_octets,
+                };
+                if let Err(refusal) = bacnet_benchmarks::stress::logs::check(&options, &steps) {
+                    eprintln!("Error: {refusal}");
+                    std::process::exit(2);
+                }
+                let (curve, persistence) =
+                    bacnet_benchmarks::stress::logs::run(options, duration, &steps).await;
+                let params = serde_json::json!({
+                    "log": log,
+                    "logs": logs,
+                    "rate": rate,
+                    "readers": readers,
+                    "commit_interval_secs": commit_interval,
+                    "count_octets": !no_octets,
+                    "duration_secs": duration,
+                    "steps": steps,
+                    "persistence": persistence,
+                });
+                ("log_persistence".into(), "bip".into(), params, curve)
             }
             Command::DeviceScan { steps } => {
                 let curve = bacnet_benchmarks::stress::device_scan::run(&steps).await;

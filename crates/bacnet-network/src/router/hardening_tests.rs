@@ -4,20 +4,10 @@
 use bacnet_npdu::Mac;
 use bacnet_router_core::PortId;
 use bacnet_router_core::table::Reachability;
+use bacnet_test_support::spin_until;
 
 use super::priority_harness::*;
-use super::{BACnetRouter, Duplicates, RouterOptions};
-
-/// Wait until `done` holds for the router.
-async fn until(router: &BACnetRouter, done: impl Fn(&BACnetRouter) -> bool) {
-    for _ in 0..100_000 {
-        if done(router) {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("never got there: {:?}", router.counters());
-}
+use super::{Duplicates, RouterOptions};
 
 /// A Who-Is to every network.
 const GLOBAL_WHO_IS: [u8; 8] = [1, 0x20, 0xFF, 0xFF, 0, 255, 0x10, 0x08];
@@ -32,7 +22,10 @@ async fn a_repeated_global_broadcast_is_dropped_when_asked() {
     relayed.complete.send(Ok(())).unwrap();
     assert_eq!(apdus.recv().await.unwrap().apdu.as_ref(), [0x10, 0x08]);
     receive(&peers[0], GLOBAL_WHO_IS.to_vec(), 0).await;
-    until(&router, |router| router.counters().duplicate_drops == 1).await;
+    spin_until("one duplicate drop counted", async || {
+        router.counters().duplicate_drops == 1
+    })
+    .await;
     assert!(peers[1].sent.try_recv().is_err(), "not relayed again");
     assert!(apdus.try_recv().is_err(), "not delivered again");
     router.stop().await.unwrap();
@@ -59,7 +52,10 @@ async fn the_routers_own_global_broadcast_coming_back_is_dropped() {
     let (mut router, mut apdus, mut peers) = start(2).await;
     receive(&peers[0], own.clone(), 0).await;
     receive(&peers[0], own, 0).await;
-    until(&router, |router| router.counters().own_source_drops == 2).await;
+    spin_until("two own-source drops counted", async || {
+        router.counters().own_source_drops == 2
+    })
+    .await;
     assert!(peers[1].sent.try_recv().is_err(), "not relayed");
     assert!(apdus.try_recv().is_err(), "not delivered");
     router.stop().await.unwrap();
@@ -77,7 +73,7 @@ async fn off_path_reject(options: RouterOptions) -> (Option<Reachability>, u64) 
     );
     let reject = vec![1, 0x80, 0x03, 1, 0x0B, 0xB8];
     receive(&peers[0], reject, 0).await;
-    until(&router, |router| {
+    spin_until("the reject applied", async || {
         let unreachable = router
             .table()
             .lookup(3000)

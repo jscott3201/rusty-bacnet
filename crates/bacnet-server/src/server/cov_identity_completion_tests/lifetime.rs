@@ -1,6 +1,7 @@
 use super::*;
 use bacnet_services::cov::CovNotificationRequest;
 use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
+use bacnet_test_support::wait_until;
 
 fn remaining(frame: Bytes, kind: CovNotificationKind) -> u32 {
     let apdu = decode_apdu(decode_npdu(frame).unwrap().payload).unwrap();
@@ -30,26 +31,17 @@ fn remaining(frame: Bytes, kind: CovNotificationKind) -> u32 {
 
 async fn wait_until_expired(expiry: Instant) {
     // Runtime interleaving only: boundary arithmetic is tested with supplied now.
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while runtime_clock::now() < expiry {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_until("the expiry", async || runtime_clock::now() >= expiry).await;
 }
 
 /// Wait, a millisecond of the clock at a time, until `sent` holds `count`
 /// frames: a paused clock moves on, so a retry timer can fire and the
-/// timeout can end the wait.
+/// deadline can end the wait.
 async fn wait_for_frames(sent: &std::sync::Mutex<Vec<Bytes>>, count: usize) {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while sent.lock().unwrap().len() < count {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+    wait_until(format!("{count} frames sent"), async || {
+        sent.lock().unwrap().len() >= count
     })
-    .await
-    .unwrap();
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

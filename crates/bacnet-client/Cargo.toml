@@ -40,8 +40,9 @@ sc-tls = ["bacnet-transport/sc-tls", "dep:tokio-rustls"]
 test-support = []
 
 [dev-dependencies]
-# The tests' certificates (#2917).
+# The tests' certificates, deadlines and waits (#2917).
 bacnet-test-pki.workspace = true
+bacnet-test-support.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
 bacnet-objects = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "macros", "time", "test-util"] }

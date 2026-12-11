@@ -20,11 +20,9 @@ pub mod unsent;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-pub async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("loopback test exceeded deadline")
-}
+// Not every test binary that takes this module awaits a bounded step.
+#[allow(unused_imports)]
+pub use bacnet_test_support::bounded;
 
 /// Create the future `make` returns, in a frame of its own, and move it to
 /// the heap, as the CLI's own `heap::boxed` does (#2656). A debug build
