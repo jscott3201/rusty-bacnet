@@ -1,5 +1,6 @@
 //! Real TLS publication ordering: local uniqueness and crossed retirement.
 use super::*;
+use bacnet_test_support::{bounded, spin_until};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Notify;
@@ -131,7 +132,10 @@ impl Dials {
         pooled
     }
     async fn released(&self) {
-        until(|| self.direct.physical.available_permits() == DIRECT_POOL_MAX_ENTRIES * 2).await;
+        spin_until("every physical permit back", async || {
+            self.direct.physical.available_permits() == DIRECT_POOL_MAX_ENTRIES * 2
+        })
+        .await;
         assert!(self.direct.membership.current_generations().is_empty());
         assert!(self.direct.pooled_get(&REMOTE, Instant::now()).is_none());
         assert_eq!(
@@ -140,17 +144,8 @@ impl Dials {
         );
     }
 }
-async fn until(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(WAIT, async {
-        while !condition() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-}
 async fn joined(task: tokio::task::JoinHandle<Result<(), ()>>) -> Result<(), ()> {
-    tokio::time::timeout(WAIT, task).await.unwrap().unwrap()
+    bounded(task).await.unwrap()
 }
 #[allow(clippy::result_large_err)]
 async fn accept_peer(listener: &tokio::net::TcpListener, ca: &TestCa) -> Peer {
@@ -239,7 +234,10 @@ async fn concurrent_outbound_held_tls_peers_publish_exactly_one_local_generation
     peer_npdu(&mut peer_b).await;
     joined(d.start()).await.unwrap();
     peer_npdu(&mut peer_b).await;
-    until(|| d.direct.physical.available_permits() == DIRECT_POOL_MAX_ENTRIES * 2 - 1).await;
+    spin_until("all physical permits back but the winner's", async || {
+        d.direct.physical.available_permits() == DIRECT_POOL_MAX_ENTRIES * 2 - 1
+    })
+    .await;
     assert!(current.member.is_current());
     drop((peer_a, peer_b)); // Only this explicit peer closure retires the winner.
     d.released().await;
@@ -265,13 +263,16 @@ async fn concurrent_outbound_crossed_accept_order_releases_both_and_redials() {
     // Accept A is received and held locally. Receiving bytes does not prove
     // the remote send future has returned; wait for its subsequent publication.
     d.event(0, "accept").await;
-    until(|| remote.current_generations().len() == 1).await;
+    spin_until("the remote's publication of A", async || {
+        remote.current_generations().len() == 1
+    })
+    .await;
     let remote_a = remote.current_generations();
     assert_eq!(remote_a.len(), 1);
     assert_eq!(listener.active_connections(), 1);
     let b = d.start();
     d.event(1, "accept").await; // Accept B received and held locally.
-    until(|| {
+    spin_until("the remote's commit of B", async || {
         let current = remote.current_generations();
         current.len() == 1 && current != remote_a
     })
@@ -297,7 +298,10 @@ async fn concurrent_outbound_crossed_accept_order_releases_both_and_redials() {
     // Local write success is not evidence that the remote admitted this NPDU.
     let _send_result = joined(a).await;
     d.released().await;
-    until(|| listener.active_connections() == 0).await;
+    spin_until("the listener's connections to close", async || {
+        listener.active_connections() == 0
+    })
+    .await;
     assert!(remote.current_generations().is_empty());
     assert_eq!(remote.counts(), (0, 0));
     assert!(

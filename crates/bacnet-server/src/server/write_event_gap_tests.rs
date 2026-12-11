@@ -29,6 +29,7 @@ use bacnet_services::list_manipulation::ListElementRequest;
 use bacnet_services::read_property::{ReadPropertyAckRef, ReadPropertyRequest};
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
 use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_test_support::wait_until;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetStageLimitValue};
 use bacnet_types::enums::{EngineeringUnits, EventState, Reliability};
@@ -537,14 +538,11 @@ impl Gap {
 
     /// [`Self::events`] once at least `count` are out, on the paused clock.
     async fn wait_for_events(&self, count: usize) -> Vec<(ObjectIdentifier, EventState)> {
-        for _ in 0..1_000 {
-            let events = self.events();
-            if events.len() >= count {
-                return events;
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        panic!("fewer than {count} EventNotifications: {:?}", self.events());
+        let seen = std::fmt::from_fn(|f| {
+            write!(f, "{count} EventNotifications (out: {:?})", self.events())
+        });
+        wait_until(seen, async || self.events().len() >= count).await;
+        self.events()
     }
 
     /// The object and to-state of each EventNotification broadcast, in

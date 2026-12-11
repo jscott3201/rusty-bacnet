@@ -1,6 +1,8 @@
 use super::*;
 use crate::port::TransportPort;
+// Real TLS needs reactor progress while the test holds virtual time still.
 use crate::sc::{ScConnectionState, ScTransport};
+use bacnet_test_support::poll_io;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -36,24 +38,6 @@ impl WebSocketPort for ObservedTls {
         // handshake chose to wait again. The initial receive is counted too.
         self.progress.receives.fetch_add(1, Ordering::SeqCst);
         self.inner.recv().await
-    }
-}
-
-// Real TLS needs reactor progress while the test controls virtual time.
-// Keeping this task runnable prevents Tokio from skipping to the deadline;
-// the wall-clock bound still fails a broken I/O or progress barrier.
-async fn poll_io<F: std::future::Future>(future: F) -> F::Output {
-    tokio::pin!(future);
-    let wall_start = std::time::Instant::now();
-    loop {
-        if let std::task::Poll::Ready(value) = futures_util::poll!(&mut future) {
-            return value;
-        }
-        assert!(
-            wall_start.elapsed() < Duration::from_secs(5),
-            "TLS progress stalled"
-        );
-        tokio::task::yield_now().await;
     }
 }
 

@@ -1,5 +1,6 @@
+use bacnet_test_support::wait_until;
 use bytes::{Bytes, BytesMut};
-use tokio::time::{Duration, Instant};
+use tokio::time::Duration;
 
 use crate::port::TransportPort;
 use crate::sc_frame::{ScFunction, ScMessage, Vmac, decode_sc_message, encode_sc_message};
@@ -88,21 +89,12 @@ async fn accept_with_limits(
 async fn wait_for_transport_max_apdu_length(
     transport: &ScTransport<LoopbackWebSocket>,
     expected: u16,
-    timeout: Duration,
 ) {
     assert_eq!(transport.local_receive_apdu_capacity(), 1476);
-    let deadline = Instant::now() + timeout;
-    loop {
-        if transport.egress_apdu_limit() == expected {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for max APDU {expected}, got {}",
-            transport.egress_apdu_limit()
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_until(&format!("a max APDU of {expected}"), async || {
+        transport.egress_apdu_limit() == expected
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -210,7 +202,7 @@ async fn sc_max_apdu_length_updates_after_failover_handshake() {
         .expect("timed out waiting for failover handshake")
         .unwrap();
 
-    wait_for_transport_max_apdu_length(&transport, 288, Duration::from_secs(1)).await;
+    wait_for_transport_max_apdu_length(&transport, 288).await;
 
     transport.stop().await.unwrap();
     drop(failover_hub);

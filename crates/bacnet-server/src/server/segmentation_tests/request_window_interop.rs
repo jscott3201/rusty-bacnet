@@ -7,6 +7,7 @@ use super::*;
 use crate::server::test_transport::StartMode;
 use bacnet_client::client::BACnetClient;
 use bacnet_objects::value_types::CharacterStringValueObject;
+use bacnet_test_support::wait_until;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::Segmentation;
 use request_reassembly::{
@@ -300,15 +301,11 @@ async fn take_events(events: &Events) -> Vec<String> {
 }
 
 /// Wait until the log satisfies `done`, in steps of a millisecond of the
-/// paused clock, for at most a second of it.
+/// paused clock; a failure shows the log.
 async fn wait_for(events: &Events, done: impl Fn(&[String]) -> bool) {
-    for _ in 0..1_000 {
-        if done(&events.lock().unwrap()) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    panic!("never happened: {:?}", events.lock().unwrap());
+    let log =
+        std::fmt::from_fn(|f| write!(f, "the log's step (it holds {:?})", events.lock().unwrap()));
+    wait_until(log, async || done(&events.lock().unwrap())).await;
 }
 
 /// This server lost one copy of segment zero, so the client remembered it

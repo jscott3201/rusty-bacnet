@@ -23,6 +23,7 @@ use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_objects::network_port::{BipPortConfig, NetworkPortObject};
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::notification_forwarder::NotificationForwarderObject;
+use bacnet_test_support::bounded;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_types::constructed::BACnetRecipient;
 use std::net::SocketAddrV4;
@@ -69,12 +70,6 @@ const BROADCAST: Reception = Reception {
 
 fn port_oid() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1).unwrap()
-}
-
-async fn bounded<F: std::future::Future>(f: F) -> F::Output {
-    tokio::time::timeout(Duration::from_secs(5), f)
-        .await
-        .expect("the server made no progress")
 }
 
 /// A forwarder sending to the broadcast on this network and to a node on

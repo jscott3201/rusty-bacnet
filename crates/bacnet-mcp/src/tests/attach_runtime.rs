@@ -6,8 +6,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
+use bacnet_test_support::wait_until;
 use serde_json::{Value, json};
 
 use super::LAB;
@@ -29,16 +29,6 @@ fn on_session_thread() -> bool {
 pub(super) fn panic_if_armed() {
     if on_session_thread() && ARMED.swap(false, Ordering::SeqCst) {
         panic!("an injected bug, reached by an agent's request");
-    }
-}
-
-/// Wait on the real clock until `ok` holds, failing with `what` after
-/// five seconds: the runtime's threads start and stop on their own time.
-async fn eventually(what: &str, ok: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !ok() {
-        assert!(std::time::Instant::now() < deadline, "{what}");
-        tokio::time::sleep(Duration::from_millis(2)).await;
     }
 }
 
@@ -77,7 +67,8 @@ async fn a_panicking_request_ends_only_its_session_on_the_listeners_threads() {
     )
     .await
     .unwrap();
-    eventually("its workers run", || live() >= 2).await;
+    // On the real clock: the runtime's threads start on their own time.
+    wait_until("its workers run", async || live() >= 2).await;
     let (mut first, first_bridge) = bridged(listener.path());
     first.initialize().await;
     let (mut second, second_bridge) = bridged(listener.path());
@@ -159,7 +150,7 @@ async fn a_dropped_listener_lets_its_sessions_end_on_record() {
     let (mut agent, bridge) = bridged(listener.path());
     agent.initialize().await;
     drop(listener);
-    eventually("its threads stopped", || live() == 0).await;
+    wait_until("its threads stopped", async || live() == 0).await;
     // The runtime's stop drops the socket: the bridge may see it close or,
     // on Linux, be reset. The claim is the record below.
     if let Err(error) = bridge.await.unwrap() {

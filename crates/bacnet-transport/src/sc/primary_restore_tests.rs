@@ -14,6 +14,7 @@ use bacnet_types::error::Error;
 
 use super::test_waits::until;
 use super::*;
+use bacnet_test_support::wait_until;
 
 async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     let data = ws_hub.recv().await.unwrap();
@@ -78,19 +79,11 @@ fn fail_random48_vmac() -> Result<Vmac, Error> {
     )))
 }
 
-async fn wait_for_hub_vmac(conn: &Arc<Mutex<ScConnection>>, expected: Vmac, timeout: Duration) {
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        if conn.lock().await.hub_vmac == Some(expected) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!(
-        "timed out waiting for hub VMAC {:02x?}, last state: {:?}",
-        expected,
-        conn.lock().await.hub_vmac
-    );
+async fn wait_for_hub_vmac(conn: &Arc<Mutex<ScConnection>>, expected: Vmac) {
+    wait_until(&format!("hub VMAC {expected:02x?}"), async || {
+        conn.lock().await.hub_vmac == Some(expected)
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -161,7 +154,7 @@ async fn primary_restore_duplicate_vmac_reseed_is_reused_by_next_probe() {
         .expect("timed out waiting for primary restore retry")
         .unwrap();
 
-    wait_for_hub_vmac(&conn, primary_hub_vmac, Duration::from_secs(1)).await;
+    wait_for_hub_vmac(&conn, primary_hub_vmac).await;
     assert_eq!(conn.lock().await.local_vmac, retry_vmac);
     // A move back to the primary while the failover hub served is no
     // return of the link (#2572).

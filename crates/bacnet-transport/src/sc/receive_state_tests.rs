@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_test_support::wait_until;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
@@ -26,17 +27,11 @@ async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     ws_hub.send(buf.freeze()).await.unwrap();
 }
 
-async fn wait_for_connection_state(
-    conn: &Arc<Mutex<ScConnection>>,
-    expected: ScConnectionState,
-) -> bool {
-    for _ in 0..20 {
-        if conn.lock().await.state == expected {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    false
+async fn wait_for_connection_state(conn: &Arc<Mutex<ScConnection>>, expected: ScConnectionState) {
+    wait_until(&format!("the {expected:?} state"), async || {
+        conn.lock().await.state == expected
+    })
+    .await;
 }
 
 struct HeartbeatSendFailureWebSocket {
@@ -120,12 +115,12 @@ async fn sc_recv_error_transitions_to_disconnected_without_reconnect() {
 
     drop(ws_hub);
 
-    assert!(wait_for_connection_state(&conn, ScConnectionState::Disconnected).await);
+    wait_for_connection_state(&conn, ScConnectionState::Disconnected).await;
     transport.stop().await.unwrap();
 }
 
-// Paused clock (#2310): the 50 ms heartbeat (#2124) and the 500 ms state wait
-// both run on virtual time, so runner load can't stretch one past the other.
+// Paused clock (#2310): the 50 ms heartbeat (#2124) and the state wait both
+// run on virtual time, so runner load can't stretch one past the other.
 #[tokio::test(start_paused = true)]
 async fn sc_heartbeat_send_error_transitions_to_disconnected() {
     let client_vmac = [0x01; 6];
@@ -138,7 +133,7 @@ async fn sc_heartbeat_send_error_transitions_to_disconnected() {
     let _rx = transport.start().await.unwrap();
     let conn = transport.connection().unwrap().clone();
 
-    assert!(wait_for_connection_state(&conn, ScConnectionState::Disconnected).await);
+    wait_for_connection_state(&conn, ScConnectionState::Disconnected).await;
     transport.stop().await.unwrap();
 }
 

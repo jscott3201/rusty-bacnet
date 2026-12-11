@@ -4,6 +4,7 @@ use crate::server::test_transport::{
 };
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
+use bacnet_test_support::bounded;
 use bacnet_transport::port::TransportProvenance;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -145,9 +146,7 @@ fn spawn_segmented_complex_ack_with_options(
 }
 
 async fn wait_for_sent_len(sent: &SendLog, expected: usize) {
-    tokio::time::timeout(Duration::from_secs(1), sent.wait_for_len(expected))
-        .await
-        .expect("timed out waiting for segmented response frame");
+    bounded(sent.wait_for_len(expected)).await;
 }
 
 async fn send_segment_ack(

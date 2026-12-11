@@ -15,6 +15,7 @@
 use super::*;
 use bacnet_encoding::apdu::ErrorPdu;
 use bacnet_services::cov_multiple::CovNotificationMultipleRequest;
+use bacnet_test_support::wait_until;
 
 /// Max_Notification_Delay of the contexts here, shorter than a hold-off.
 const DELAY: Duration = Duration::from_secs(5);
@@ -72,23 +73,11 @@ async fn report_due(
     report
 }
 
-/// Wait, on the paused clock, until `probe` holds.
-async fn eventually(what: &str, probe: impl Fn() -> bool) {
-    let probed = async {
-        while !probe() {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(1), probed)
-        .await
-        .unwrap_or_else(|_| panic!("{what}"));
-}
-
 /// Wait until the one confirmed worker has its report's outcome, so its
 /// transaction is over, yet still holds its in-flight slot, which it frees
 /// after ending the report in the table: it is waiting for the table.
 async fn worker_waits_for_the_table(h: &Harness) {
-    eventually("the old report's worker waits for the table", || {
+    wait_until("the old report's worker waits for the table", async || {
         h.server.notification_transactions.active_count() == 0
             && h.server.cov_in_flight.available_permits() == 254
     })
@@ -99,7 +88,7 @@ async fn worker_waits_for_the_table(h: &Harness) {
 /// freed its in-flight slot.
 async fn workers_done(h: &Harness) {
     h.workers_idle().await;
-    eventually("every worker freed its slot", || {
+    wait_until("every worker freed its slot", async || {
         h.server.cov_in_flight.available_permits() == 255
     })
     .await;

@@ -4,9 +4,9 @@
 //! negotiation itself is covered from outside, in `tests/sc_key_exchange.rs`.
 
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use bacnet_test_pki::{Ca, Spec};
+use bacnet_test_support::{bounded, wait_until};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use super::{DirectAcceptConfig, DirectListener, ScNodeTlsConfig, TlsWebSocket};
@@ -47,12 +47,6 @@ impl Site {
     }
 }
 
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("a loopback step took more than 10 seconds")
-}
-
 async fn start_hub(config: ScHubTlsConfig) -> ScHub {
     bounded(ScHub::start("127.0.0.1:0", config, [0x10; 6], [0x10; 16]))
         .await
@@ -75,16 +69,6 @@ async fn dial(addr: SocketAddr, tls: ScNodeTlsConfig) -> Result<TlsWebSocket, Er
 
 async fn dial_direct(addr: SocketAddr, tls: ScNodeTlsConfig) -> Result<TlsWebSocket, Error> {
     bounded(TlsWebSocket::connect_direct(&url(addr), tls)).await
-}
-
-async fn until(what: &str, check: impl AsyncFn() -> bool) {
-    for _ in 0..1000 {
-        if check().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("never happened: {what}");
 }
 
 /// The messages logged at warn or above.
@@ -127,7 +111,7 @@ async fn a_hub_dial_that_settles_outside_the_policy_is_dropped_before_the_upgrad
     assert_eq!(outside_policy(&error), SETTLED);
     assert!(error.to_string().contains("settled on x25519"), "{error}");
     // The hub saw TLS finish and then no upgrade request.
-    until("the hub lets go", async || {
+    wait_until("the hub lets go", async || {
         hub.status().await.handshake_count == 0
     })
     .await;
@@ -173,7 +157,7 @@ async fn a_hub_accept_that_settles_outside_the_policy_is_closed_counted_and_logg
         ),
         "the node's own policy was met: {error}"
     );
-    until("the hub counts it", async || {
+    wait_until("the hub counts it", async || {
         let status = hub.status().await;
         status.outcomes.key_exchange_refusals == 1 && status.handshake_count == 0
     })
@@ -196,14 +180,14 @@ async fn a_direct_accept_that_settles_outside_the_policy_is_closed_and_logged() 
     .await;
     let outcome = dial_direct(listener.local_addr(), site.node(Policy::ClassicalOnly)).await;
     assert!(outcome.is_err(), "the listener went on to the upgrade");
-    until("the listener logs it", async || {
+    wait_until("the listener logs it", async || {
         !log.matching("direct listener closed the connection from")
             .is_empty()
     })
     .await;
     let closed = log.matching("direct listener closed the connection from");
     assert!(closed[0].fields["message"].ends_with(&SETTLED.to_string()));
-    until("the listener lets go", async || {
+    wait_until("the listener lets go", async || {
         listener.active_connections() == 0
     })
     .await;
@@ -222,7 +206,7 @@ async fn a_refused_offer_is_logged_by_policy_and_other_failures_by_their_detail(
         .await
         .err()
         .expect("no group in common");
-    until("the hub counts it", async || {
+    wait_until("the hub counts it", async || {
         hub.status().await.outcomes.key_exchange_refusals == 1
     })
     .await;
@@ -243,7 +227,7 @@ async fn a_refused_offer_is_logged_by_policy_and_other_failures_by_their_detail(
         Site::new().node(Policy::HybridRequired),
     )
     .await;
-    until("the hub logs it", async || {
+    wait_until("the hub logs it", async || {
         !log.matching("Hub TLS handshake failed for").is_empty()
     })
     .await;
@@ -256,7 +240,7 @@ async fn a_refused_offer_is_logged_by_policy_and_other_failures_by_their_detail(
         .await
         .err()
         .expect("no group in common");
-    until("the listener logs it", async || {
+    wait_until("the listener logs it", async || {
         !log.matching("direct listener refused the TLS handshake from")
             .is_empty()
     })

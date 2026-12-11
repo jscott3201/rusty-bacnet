@@ -26,6 +26,8 @@ tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+# The tests' deadlines and waits (#2917).
+bacnet-test-support.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 

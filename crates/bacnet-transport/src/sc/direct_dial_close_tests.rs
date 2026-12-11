@@ -4,8 +4,9 @@
 //! and a Disconnect-Request then 1000 for a peer that turns out to be
 //! another node.
 use super::*;
-use crate::sc::close_test_support::{Probe, Recorder, eventually, recorder};
+use crate::sc::close_test_support::{Probe, Recorder, recorder};
 use crate::sc_frame::{ScMessage, decode_sc_message, encode_sc_message};
+use bacnet_test_support::wait_until;
 use bytes::Bytes;
 
 const LOCAL: Vmac = [0x11; 6];
@@ -94,7 +95,7 @@ async fn a_direct_dial_closes_the_socket_it_gives_up() {
             .await;
         assert!(sent.is_err(), "{answer:?}: no route was made");
         let probe = peer.await.unwrap();
-        eventually("the dial's close", || !probe.closes().is_empty()).await;
+        wait_until("the dial's close", async || !probe.closes().is_empty()).await;
         assert_eq!(probe.closes(), [expected], "{answer:?}");
         direct.disable();
     }

@@ -1,6 +1,7 @@
-use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc};
 
 use bacnet_test_pki::{Ca, Spec};
+pub use bacnet_test_support::bounded;
 use bacnet_transport::sc_hub::ScHub;
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -72,12 +73,6 @@ impl Fixture {
             None => builder.with_no_client_auth(),
         })
     }
-}
-
-pub async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), future)
-        .await
-        .expect("owned loopback operation exceeded 3 seconds")
 }
 
 pub async fn websocket(address: SocketAddr, config: Arc<rustls::ClientConfig>) -> Peer {

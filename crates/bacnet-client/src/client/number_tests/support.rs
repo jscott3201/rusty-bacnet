@@ -9,12 +9,9 @@ use std::sync::{
 };
 use tokio::sync::{Semaphore, mpsc};
 
+pub use bacnet_test_support::bounded;
+
 pub const QUERY: &[u8] = &[1, 0x80, 0x12];
-pub async fn bounded<T>(f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(std::time::Duration::from_secs(3), f)
-        .await
-        .expect("client Number fixture made no progress")
-}
 pub struct Sent {
     pub npdu: Bytes,
     pub destination: MacAddr,

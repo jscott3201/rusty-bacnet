@@ -6,6 +6,7 @@
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
 use bacnet_npdu::NetworkMessageType;
 use bacnet_npdu::NpduLimits;
+use bacnet_test_support::spin_until;
 use bacnet_types::MacAddr;
 use bytes::{Bytes, BytesMut};
 use std::sync::atomic::Ordering;
@@ -65,17 +66,6 @@ async fn next_send(port: &mut Handle, pick: impl Fn(&Sent) -> bool) -> Sent {
         .expect("the send comes")
 }
 
-/// Yield until `done`, failing after 10,000 scheduler rounds.
-async fn until(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..10_000 {
-        if done() {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("{what}: not reached");
-}
-
 /// Whether `sent` is a reject with reason 4 for network 2000, to `NODE`.
 fn is_reason_4(sent: &Sent) -> bool {
     let npdu = decode_npdu(Bytes::from(sent.npdu.clone())).unwrap();
@@ -96,7 +86,7 @@ async fn a_published_limit_routes_every_later_frame() {
     let limit = |router: &BACnetRouter| router.shared.engine.lock().ports()[1].max_npdu;
 
     changes_tx.send_replace(NpduLimits::both(480));
-    until("the router has 480", || {
+    spin_until("the router has 480", async || {
         limit(&router) == NpduLimits::both(480)
     })
     .await;
@@ -105,7 +95,7 @@ async fn a_published_limit_routes_every_later_frame() {
     assert_eq!(router.counters().egress_too_long, 1);
 
     changes_tx.send_replace(NpduLimits::STANDARD);
-    until("the router has 1497", || {
+    spin_until("the router has 1497", async || {
         limit(&router) == NpduLimits::both(1497)
     })
     .await;
@@ -136,7 +126,7 @@ async fn a_send_the_port_refuses_as_too_long_returns_reason_4() {
     node.receive(to_peer(594), NODE).await;
     let refused = next_send(&mut peer, |sent| sent.to.as_deref() == Some(PEER)).await;
     assert_eq!((refused.npdu.len(), refused.taken), (600, false));
-    until("the refusal is counted", || {
+    spin_until("the refusal is counted", async || {
         router.counters().egress_too_long == 1
     })
     .await;
@@ -169,7 +159,7 @@ async fn an_application_port_keeps_its_declaration_when_a_path_shrinks() {
     let limit = |router: &BACnetRouter| router.shared.engine.lock().ports()[1].max_npdu;
 
     changes_tx.send_replace(NpduLimits::both(480));
-    until("the router has 480", || {
+    spin_until("the router has 480", async || {
         limit(&router) == NpduLimits::both(480)
     })
     .await;

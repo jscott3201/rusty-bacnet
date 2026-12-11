@@ -6,21 +6,8 @@ use std::time::Duration;
 pub(super) type ClientWs = WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
 
 // Keep a paused Tokio clock from auto-advancing while real loopback I/O waits
-// for the reactor. The wall-clock bound diagnoses a broken barrier.
-pub(super) async fn poll_io<F: std::future::Future>(future: F) -> F::Output {
-    tokio::pin!(future);
-    let started = std::time::Instant::now();
-    loop {
-        if let std::task::Poll::Ready(value) = futures_util::poll!(&mut future) {
-            return value;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "loopback/barrier did not complete"
-        );
-        tokio::task::yield_now().await;
-    }
-}
+// for the reactor; the hub tests take it from here.
+pub(super) use bacnet_test_support::poll_io;
 
 /// Lets the tasks that the last clock advance woke run before a test checks
 /// that a deadline has not fired yet. The current-thread runtime polls the
@@ -34,13 +21,11 @@ pub(super) async fn settle() {
     }
 }
 
-pub(super) async fn until(predicate: impl Fn() -> bool) {
-    poll_io(async {
-        while !predicate() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+/// [`bacnet_test_support::spin_until`] for the hub tests' plain checks: a
+/// failure names the test line that waited.
+#[track_caller]
+pub(super) fn until(predicate: impl Fn() -> bool) -> impl Future<Output = ()> {
+    bacnet_test_support::spin_until("the condition checked here", async move || predicate())
 }
 
 /// Binds the address a stopped hub listened on, the tests' proof that the hub

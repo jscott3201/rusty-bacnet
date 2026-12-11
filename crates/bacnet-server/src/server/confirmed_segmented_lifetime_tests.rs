@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_test_support::spin_until;
 
 fn ack(sequence: u8, negative: bool) -> Apdu {
     Apdu::SegmentAck(SegmentAckPdu {
@@ -47,7 +48,10 @@ async fn segmented_child_keeps_pending_after_parent_returns_through_final_ack() 
         }
         f.inject(&ack(sequence, false), false).await;
     };
-    until(|| f.server.request_admission_counters().confirmed_active == 0).await;
+    spin_until("no confirmed request active", async || {
+        f.server.request_admission_counters().confirmed_active == 0
+    })
+    .await;
     assert_eq!(f.server.seg_ack_senders.lock().len(), 1);
     assert_eq!(
         f.server.seg_send_permits.available_permits(),
@@ -64,7 +68,10 @@ async fn segmented_child_keeps_pending_after_parent_returns_through_final_ack() 
     assert_eq!(f.reads.load(Ordering::Acquire), 1);
     assert!(f.pending(&req, false));
     f.inject(&ack(last_sequence, false), false).await;
-    until(|| !f.pending(&req, false)).await;
+    spin_until("the request no longer pending", async || {
+        !f.pending(&req, false)
+    })
+    .await;
     assert!(f.server.seg_ack_senders.lock().is_empty());
     assert_eq!(
         f.server.seg_send_permits.available_permits(),

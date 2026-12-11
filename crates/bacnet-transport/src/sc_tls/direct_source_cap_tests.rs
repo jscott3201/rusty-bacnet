@@ -13,6 +13,7 @@ use crate::sc_tls::TlsWebSocket;
 use std::net::IpAddr;
 use std::time::Duration;
 
+use bacnet_test_support::{poll_io, spin_until};
 use bytes::BytesMut;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
@@ -36,19 +37,6 @@ async fn start(
     DirectListener::start(configure(config)).await.unwrap().0
 }
 
-/// Wait, on the wall clock so a paused Tokio clock stays put, until
-/// `predicate` holds.
-async fn until(predicate: impl Fn() -> bool) {
-    let started = std::time::Instant::now();
-    while !predicate() {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "loopback did not settle"
-        );
-        tokio::task::yield_now().await;
-    }
-}
-
 /// A TCP connection the listener counts as one from `source`.
 async fn aliased(listener: &DirectListener, source: IpAddr) -> TcpStream {
     let socket = TcpSocket::new_v4().unwrap();
@@ -65,22 +53,17 @@ async fn stall(listener: &DirectListener, source: IpAddr, count: usize) -> Vec<T
     for _ in 0..count {
         let pending = listener.pending.total() + 1;
         stalled.push(aliased(listener, source).await);
-        until(|| listener.pending.total() == pending).await;
+        spin_until("the connection seen pending", async || {
+            listener.pending.total() == pending
+        })
+        .await;
     }
     stalled
 }
 
 /// The listener drops the connection at accept: the peer reads its end.
 async fn assert_refused(mut tcp: TcpStream) {
-    let started = std::time::Instant::now();
-    let mut read = Box::pin(async move { tcp.read(&mut [0; 1]).await });
-    let result = loop {
-        if let std::task::Poll::Ready(result) = futures_util::poll!(&mut read) {
-            break result;
-        }
-        assert!(started.elapsed() < Duration::from_secs(5), "not refused");
-        tokio::task::yield_now().await;
-    };
+    let result = poll_io(tcp.read(&mut [0; 1])).await;
     assert!(matches!(result, Ok(0) | Err(_)), "{result:?}");
 }
 
@@ -139,7 +122,10 @@ async fn a_source_at_its_cap_cannot_stop_another_sources_handshake() {
         DIRECT_ACCEPT_MAX_HANDSHAKES_PER_SOURCE
     );
     listener.stop().await;
-    until(|| listener.pending.total() == 0).await;
+    spin_until("every pending slot freed", async || {
+        listener.pending.total() == 0
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -159,7 +145,10 @@ async fn the_cap_frees_its_slots_however_handshakes_end() {
     for mut tcp in stalled {
         tcp.write_all(b"not a TLS record").await.unwrap();
     }
-    until(|| listener.pending.total() == 0).await;
+    spin_until("every pending slot freed", async || {
+        listener.pending.total() == 0
+    })
+    .await;
 
     // So does an expired one.
     let stalled = stall(&listener, flooder, 2).await;
@@ -169,7 +158,10 @@ async fn the_cap_frees_its_slots_however_handshakes_end() {
     // connection's task has run yet.
     tokio::time::pause();
     tokio::time::advance(Duration::from_millis(10_001)).await;
-    until(|| listener.pending.total() == 0).await;
+    spin_until("every pending slot freed", async || {
+        listener.pending.total() == 0
+    })
+    .await;
     tokio::time::resume();
     drop(stalled);
     let _stalled = stall(&listener, flooder, 2).await;

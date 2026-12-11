@@ -10,13 +10,13 @@ use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_services::device_mgmt::DeviceCommunicationControlRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_test_pki::{Ca, Leaf, Spec, Usage};
+pub(super) use bacnet_test_support::bounded;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::sc::ScTransport;
 use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
 use bacnet_types::enums::EnableDisable;
 use futures_util::FutureExt;
-use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use tokio_rustls::rustls;
 
@@ -25,12 +25,6 @@ pub(super) const PEERS: [[u8; 6]; 2] = [[2, 0, 0, 0, 0, 2], [2, 0, 0, 0, 0, 3]];
 pub(super) const PASSWORD: &str = "test-only-dcc";
 type Transport = ScTransport<TlsWebSocket>;
 type Server = BACnetServer<Transport>;
-
-pub(super) async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), future)
-        .await
-        .expect("loopback operation exceeded its deadline")
-}
 
 // All keys stay in memory. Each endpoint has its own key/certificate, including
 // the BACnet server (a TLS client of the hub). No permissive verifier is used.
