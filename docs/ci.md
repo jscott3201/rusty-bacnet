@@ -1501,6 +1501,9 @@ load, slot selection, decode, encode and save code, with the octets in
 memory, so no input touches the file system (#2233). Each has a `*_file`
 twin that restores the same input from real files, for the file system
 calls themselves, and fails unless both come to the same outcome.
+Its `log_journal_restore` target (#2921) is apart from those: it replays a
+log journal from the input's octets with no backend, and holds the replay
+to its own consistency (`src/journal.rs`).
 The NPDU, router core and transport fuzz crates (#2851) each hold a
 reference reading of their wire layouts, written without the crate's code,
 and compare the decoders against it. The transport's builds the crate
@@ -1543,6 +1546,7 @@ target calls).
 | `log_restore`, `log_restore_file` | a selector octet (Trend Log, Trend Log Multiple or Event Log), then two snapshot slots, each present or not, and sealed or not: a sealed slot gets the length field and CRC-32 of what it holds, so mutations reach the payload decoders | through `FileLogPersistence` (in memory, or on disk for the `_file` twin): no panic; a loaded snapshot names the object and commits to fresh storage and loads back equal; a load that fails fails `with_persistence` too; a refused `with_persistence` leaves both slots as they were; a log built from a snapshot reports it `reopened()` and serves its Total_Record_Count |
 | `audit_restore`, `audit_restore_file` | an Audit Log's two slots, laid out as for `log_restore`; the seeds hold schema versions 1, 2 and 3 | the same through `FileAuditLogPersistence` and `AuditLogObject::new`, which serves the snapshot's records, Total_Record_Count, Buffer_Size, Enable and generation |
 | `object_file_restore`, `object_file_restore_file` | a selector octet (Notification Forwarder, Notification Class, Tags, Color, Color Temperature, Access Rights, or the Timer's or Channel's write configuration), then the file | through each one-file backend: no panic; a loaded snapshot that saves loads back equal, and saving it again writes the same octets; one that doesn't save is refused by the object; a load that fails fails the object's build; a refused build leaves the file as it was |
+| `log_journal_restore` | six octets of setup (the record numbers' cycle, the image a journal follows, which checksums to write over the journal's own, and a transaction to refuse), then a log journal (`snapshot::journal`, #2921) | no panic; a journal is refused outright only as another object's or version's; the consumed length a lenient replay reports is inside the input; each transaction handed out follows the one before and builds again to the octets it was read from; a journal built from them replays to the same transactions and count and ends clean; the highest transaction number reported is no further above the last replayed, the image's or a verified mark's than the journal's octets could hold transactions; no replay allocates (the crate's allocator counts); a journal cut at a torn tail replays the same and ends clean; the strict replay accepts exactly what the lenient replay took whole, under the image's own mark (one walk in the codec, so this checks where the two part, not the framing they share); a refused transaction ends the walk before it, as damage, and finishing before it is asked for comes to the same |
 | `npdu_decode` | any octets, up to 1,497 | `Npdu::decode` and `decode_inline` agree with each other and with the harness's own walk over the NPCI layout: every field and the payload's offset, or the first fault in field order, with what a reject needs for an over-long DLEN or SLEN; an accepted NPDU encodes back to the input but for the reserved control bits, at the length `encoded_len` gives, and decodes to an equal view; one octet less room is refused with nothing written; addresses fit a `Mac`; `RejectMessageToNetwork` reads exactly three octets and writes them back |
 | `router_message_decode` | any octets, up to 1,497, as every network-message payload at once | each fixed-length view accepts exactly its length, with its fields at their offsets, and refuses any other with `DataError::Length`; a network list accepts an even length only and writes back the same octets, refusing a buffer one octet short without writing; a routing table reads as the harness's own walk of the count and entries, and with no Port Info writes back the input |
 | `router_engine` | up to 8,192 octets: a router of one to four ports (networks, MACs, limits, options, the classes the host refuses), then up to 512 timed steps: frames of any octets on any port, sweeps, egress backlogs, new port limits, the router's own requests, startup, and sends refused at once or later; time may step back | every send goes to a port the router has, decodes, carries the priority it reports, fits the port's unicast or broadcast limit, goes to a MAC of 1 to 18 octets when unicast, and has a hop count left when it has a DNET; polling ends; the router's own request to a DADR over 18 octets is refused; after each step the table holds at most its size and the route cap, ascending, without network 0 or 0xFFFF, each port keeping its direct route; searches stay within their size; nothing is dropped undrained; only a sweep moves the next deadline, past the latest time seen |
@@ -1608,7 +1612,8 @@ BACnet/SC and Ethernet code (its fuzz crate, `src/sc_frame.rs`,
 `src/ethernet/**`, and its `Cargo.toml`, which holds the features the fuzz
 crate builds with), the object crate's persistence code (its fuzz
 crate, `tests/support/restore*.rs`, `src/**/*persistence*.rs`,
-`src/log_persistence/**`, `src/audit/persistence/**`, the durable file
+`src/log_persistence/**`, `src/audit/persistence/**`, the log journal in
+`src/snapshot/journal.rs` and `src/snapshot/journal/**`, the durable file
 plumbing in `src/durable.rs` and `src/durable/**`, and its `Cargo.toml`,
 which holds the `test-support` feature), the workflow,
 `.github/ci-pins.env`, `scripts/ci/fuzz.sh` or
@@ -1682,7 +1687,10 @@ format's sample, written through its backend by `src/seeds.rs` and laid out
 as its target's input (for the two-slot formats also unsealed, in both
 slots at one generation, and for the Audit Log as schema versions 1 and 2),
 and `cargo test` checks that each one restores. A `*_file` twin's seeds
-are the same files as its in-memory target's. `fuzz.sh run` passes the
+are the same files as its in-memory target's. The `log_journal_restore`
+seeds are journals built with the codec by `src/journal/seeds.rs`: sound
+ones, one for each way a journal ends or is damaged, and one whose record
+holds a forged transaction behind a damaged header. `fuzz.sh run` passes the
 seeds directory after the corpus, so libFuzzer reads the seeds on every run
 and writes new inputs only to the corpus; `cmin` minimizes the corpus alone. `cargo test` replays
 every seed file through its target's check, so a minimized failing input
@@ -1731,6 +1739,7 @@ bash scripts/ci/fuzz.sh run log_restore 60            # the log snapshot restore
 bash scripts/ci/fuzz.sh run audit_restore 60          # the Audit Log snapshot restores, in memory
 bash scripts/ci/fuzz.sh run object_file_restore 60    # the one-file formats' restores, in memory
 bash scripts/ci/fuzz.sh run log_restore_file 60       # the log snapshot restores from files
+bash scripts/ci/fuzz.sh run log_journal_restore 60    # the log journal's replay
 bash scripts/ci/fuzz.sh run router_engine 120         # the router engine, from its seeds
 bash scripts/ci/fuzz.sh run sc_bvlc_decode 60         # BACnet/SC messages and their admission checks
 bash scripts/ci/fuzz.sh run ops_decode 60             # the ops-core frame decode, summary and tree
