@@ -367,3 +367,23 @@ fn required_and_repeated_fields() {
     let start = frame.len() - twice.len();
     assert!(masked[start + 3..].iter().all(|&octet| octet == b'*'));
 }
+
+/// An NPDU range the frame doesn't hold, which the decode never gives (it
+/// reads such a frame as malformed), leaves the frame searched rather than
+/// kept: the cheap look already saw a request's shape in it.
+#[test]
+fn an_npdu_range_outside_the_frame_is_searched() {
+    let secret = b"Zq7-hunter2";
+    let frame = testing::bip(&npdu(&request(DCC, &dcc_body(secret))), false);
+    assert!(might_carry(&frame));
+    for range in [frame.len()..frame.len() + 4, 4..frame.len() + 1] {
+        let mut copy = frame.clone();
+        assert!(
+            mask_frame(&mut copy, Some(Npdu::At(range.clone())), false),
+            "{range:?}"
+        );
+        assert_eq!(copy.len(), frame.len());
+        assert!(!holds(&copy, secret), "{range:?}: {copy:?}");
+        assert!(holds(&copy, &[b'*'; 11]), "{range:?}: {copy:?}");
+    }
+}

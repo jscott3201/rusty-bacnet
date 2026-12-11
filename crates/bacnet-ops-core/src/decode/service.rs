@@ -316,6 +316,16 @@ impl<'a> Doc<'a> {
 /// than `end`. The elements the walk stopped in run to the end of the
 /// octets; a field already inside is left as it is, so this holds however
 /// the walk and the decoder framed the value.
+///
+/// Today only the chain of last parts runs past `end`, so trimming every
+/// field is defensive. The walk and the decoders read the same tag headers
+/// (`bacnet_encoding::tags::decode_tag`): the walk stops at a tag no later
+/// than the value's closing tag, and every element it read whole ends
+/// there or before. A pre-framing EVENT_PARAMETERS value, which its
+/// decoder delimits another way, stops the walk at its first octet: it
+/// opens with tag number 255, which the reader refuses. The elements still
+/// open at the stop, and the stop's leaf, are each the last part of their
+/// parent.
 fn end_by(fields: &mut [Field], end: usize) {
     for field in fields {
         field.range.end = field.range.end.min(end);

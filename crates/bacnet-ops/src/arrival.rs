@@ -195,7 +195,9 @@ impl IAmArrival {
                 frame.bytes.slice(range)
             }
             Some(Npdu::Encoded { data, .. }) => Bytes::from(data),
-            _ => return Ok(None),
+            // No NPDU, or a range outside the frame, which the decode
+            // never gives: it reads such a frame as malformed.
+            Some(Npdu::At(_)) | None => return Ok(None),
         };
         let Ok(decoded) = decode_npdu_layer(npdu) else {
             return Ok(None);

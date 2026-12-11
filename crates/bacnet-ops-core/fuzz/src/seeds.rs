@@ -70,7 +70,8 @@ fn input(link: u8, octets: &[u8]) -> Vec<u8> {
 
 /// A repeat ([`expand`](crate::expand)) on link `link` that stands for
 /// `octets`, whose last two octets follow a run of `count` Nulls: the run
-/// is one Null repeated.
+/// is one Null repeated. The selector takes the repeat, and the bounds on
+/// it leave the whole run.
 fn null_repeat(link: u8, octets: &[u8], count: usize) -> Vec<u8> {
     let end = octets.len() - 2;
     let start = end - count;
@@ -82,6 +83,12 @@ fn null_repeat(link: u8, octets: &[u8], count: usize) -> Vec<u8> {
     input.extend_from_slice(prefix);
     input.extend_from_slice(&[1, 0x00]);
     input.extend_from_slice(&octets[end..]);
+    let (_, _, expanded) = crate::split(&input).expect("a selector");
+    assert_eq!(
+        expanded.as_ref(),
+        octets,
+        "the repeat stands for every octet"
+    );
     input
 }
 
@@ -524,13 +531,19 @@ fn generated_seeds_decode_as_built() {
     for (name, octets) in generated() {
         let (framing, _, frame) = crate::split(&octets).unwrap();
         if name.ends_with("-null-repeat") {
-            // The walk stops inside the value at its bound.
+            // The walk stops at its bound inside the [0] in the value, which
+            // the value's decoder reads whole: the deep stop.
             let tree = if name.starts_with("apdu-") {
                 vec![decode_apdu_tree(&frame)]
             } else {
                 decode_tree(framing, &frame)
             };
-            assert!(stops(&tree), "{name}: the walk doesn't stop");
+            let path = stop_path(&tree).unwrap_or_else(|| panic!("{name}: the walk doesn't stop"));
+            let [.., value, member, _] = path.as_slice() else {
+                panic!("{name}: {path:?}");
+            };
+            assert!(value.starts_with("Value: "), "{name}: {path:?}");
+            assert_eq!(*member, "[0] opening", "{name}: {path:?}");
         }
         if name.starts_with("npdu-") || name.starts_with("apdu-") || name == "empty" {
             continue;
@@ -548,11 +561,58 @@ fn generated_seeds_decode_as_built() {
     }
 }
 
-/// Whether the tag walk stopped anywhere in `fields`, at its bound on
-/// elements.
-fn stops(fields: &[Field]) -> bool {
-    fields.iter().any(|field| {
-        field.label.starts_with("Tag walk stopped: more than") || stops(&field.children)
+/// One selector in eight takes the repeat: those with all three of its
+/// bits set.
+#[test]
+fn one_selector_in_eight_takes_the_repeat() {
+    // Twice, no prefix, a one-octet chunk, nothing after.
+    let rest = [0x00, 0x02, 0, 1, 0xAA];
+    let repeats = (0..=u8::MAX)
+        .filter(|&selector| {
+            let input = [&[selector][..], &rest].concat();
+            let (_, _, octets) = crate::split(&input).expect("a selector");
+            octets.as_ref() == [0xAA, 0xAA]
+        })
+        .count();
+    assert_eq!(repeats, 256 / 8);
+}
+
+/// A one-octet chunk repeats [`MAX_REPEATS`](crate::MAX_REPEATS) times,
+/// past the walk's bound, even when the prefix and what follows take all
+/// the rest of the longest input libFuzzer makes.
+#[test]
+fn a_one_octet_chunk_repeats_past_the_walks_bound() {
+    let flags = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("flags/ops_decode"))
+        .expect("the target's flags");
+    let longest: usize = flags
+        .lines()
+        .find_map(|flag| flag.strip_prefix("-max_len="))
+        .expect("a -max_len flag")
+        .parse()
+        .expect("a length");
+    const { assert!(crate::MAX_REPEATS > MAX_TAG_TREE_NODES) };
+    // The selector, the count, the prefix's length and 255 octets, and the
+    // chunk's length and its octet; what follows fills the rest.
+    let tail = longest - (1 + 2 + 1 + 255 + 1 + 1);
+    let mut input = vec![crate::REPEAT, 0xFF, 0xFF, 255];
+    input.extend([0xAA; 255]);
+    input.extend([1, 0x00]);
+    input.extend(std::iter::repeat_n(0xBB, tail));
+    assert_eq!(input.len(), longest);
+    let (_, _, expanded) = crate::split(&input).expect("a selector");
+    assert_eq!(expanded.len(), 255 + crate::MAX_REPEATS + tail);
+}
+
+/// The labels from the top of `fields` down to the leaf where the tag walk
+/// stopped at its bound on elements, if it did.
+fn stop_path(fields: &[Field]) -> Option<Vec<&str>> {
+    fields.iter().find_map(|field| {
+        if field.label.starts_with("Tag walk stopped: more than") {
+            return Some(vec![field.label.as_str()]);
+        }
+        let mut path = stop_path(&field.children)?;
+        path.insert(0, field.label.as_str());
+        Some(path)
     })
 }
 

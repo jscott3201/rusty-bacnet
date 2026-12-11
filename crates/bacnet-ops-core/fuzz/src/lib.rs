@@ -4,13 +4,16 @@
 //! dump hands it to `bacnet_ops_core::decode`, and the same octets are
 //! read on their own as an NPDU and as an APDU too.
 //!
-//! With the [`REPEAT`] bit of the first octet set, the rest stands for
-//! longer octets instead ([`expand`]): a prefix, a chunk repeated a given
-//! number of times, and what follows. libFuzzer's length bound keeps raw
-//! inputs to one B/IP datagram, too short to hold the 10,000 elements past
-//! which the tag walk stops; a frame up to 65,535 octets, or a pasted NPDU
-//! or APDU of any length, holds more, and a repeat reaches them. For any
-//! octets:
+//! With all three [`REPEAT`] bits of the first octet set, one input in
+//! eight, the rest stands for longer octets instead ([`expand`]): a prefix,
+//! a chunk repeated a given number of times, and what follows. libFuzzer's
+//! length bound keeps raw inputs to one B/IP datagram, too short to hold
+//! the 10,000 elements past which the tag walk stops; a frame up to 65,535
+//! octets, or a pasted NPDU or APDU of any length, holds more, and a repeat
+//! reaches them. A long input costs every check that reads it, so a repeat
+//! stands for at most [`MAX_EXPANDED`] octets: room for the 10,001st
+//! element when the elements are one octet each, which is all the bound
+//! needs. For any octets:
 //!
 //! - Nothing panics: [`summarize_frame`], [`decode_tree`] and [`link`] of
 //!   the frame, and [`summarize_npdu`], [`decode_npdu_tree`] and
@@ -58,19 +61,28 @@ pub const LINKS: [(Framing, &str); 4] = [
     (Framing::Mstp, "MS/TP"),
 ];
 
-/// The bit of an input's first octet that makes the rest a repeat.
-pub const REPEAT: u8 = 0x04;
-/// The most times a repeat repeats its chunk.
-pub const MAX_REPEATS: usize = 20_000;
-/// The most octets a repeat stands for: the longest B/IP frame.
-pub const MAX_EXPANDED: usize = 65_535;
+/// The bits of an input's first octet that, all set, make the rest a
+/// repeat: one input in eight. A repeat's checks read many times the
+/// octets a plain input's do, so a rare repeat leaves the fuzzer most of
+/// its time for the rest.
+pub const REPEAT: u8 = 0x1C;
+/// The most times a repeat repeats its chunk: past the tag walk's bound of
+/// 10,000 elements, with some to spare.
+pub const MAX_REPEATS: usize = 10_500;
+/// The most octets a repeat stands for: [`MAX_REPEATS`] one-octet chunks
+/// beside as long a prefix and tail as the target's longest input
+/// (`flags/ops_decode`) holds. The B/IP seed of 10,000 Nulls, about 10,030
+/// octets, fits too.
+pub const MAX_EXPANDED: usize = 16_384;
 
 /// The link `input`'s first octet picks, the name its tree header starts
 /// with, and the octets the rest stands for; `None` for an empty input.
 pub fn split(input: &[u8]) -> Option<(Framing, &'static str, Cow<'_, [u8]>)> {
     let (&selector, rest) = input.split_first()?;
     let (framing, header) = LINKS[usize::from(selector % 4)];
-    let repeat = (selector & REPEAT != 0).then(|| expand(rest)).flatten();
+    let repeat = (selector & REPEAT == REPEAT)
+        .then(|| expand(rest))
+        .flatten();
     let octets = match repeat {
         Some(expanded) => Cow::Owned(expanded),
         None => Cow::Borrowed(rest),

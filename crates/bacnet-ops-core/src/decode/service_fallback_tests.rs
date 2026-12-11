@@ -1,6 +1,8 @@
 //! The tag walk's fallbacks (#2074): a password-bearing request's segments
 //! hidden, and every octet covered when the walk stops early.
 
+use std::ops::Range;
+
 use bacnet_encoding::tags::tree::MAX_TAG_TREE_NODES;
 
 use super::super::{Field, decode_apdu_tree};
@@ -112,4 +114,60 @@ fn a_value_the_walk_stops_deep_inside_keeps_its_parts_inside_it() {
         stop.label
     );
     assert_eq!(stop.range.end, closing);
+}
+
+/// Each of `fields` and their parts, at every level, in order: its label
+/// and range.
+fn ranges(fields: &[Field], out: &mut Vec<(String, Range<usize>)>) {
+    for field in fields {
+        out.push((field.label.clone(), field.range.clone()));
+        ranges(&field.children, out);
+    }
+}
+
+/// `end_by` cuts back every field and every part of one, not only the
+/// chain of last parts. The walk builds no tree where a part before the
+/// last runs past the closing tag (see `end_by`), so this one is built by
+/// hand: a field and a part, each before the last, that run past it.
+#[test]
+fn every_field_ends_by_the_closing_tag_not_only_the_last() {
+    let mut fields = vec![
+        Field::leaf("inside", 0..4),
+        Field::leaf("past, first", 1..11),
+        Field::node(
+            "[0] opening",
+            2..12,
+            vec![
+                Field::leaf("past, before the last", 3..12),
+                Field::node(
+                    "[1] opening",
+                    5..12,
+                    vec![Field::leaf("deep", 6..11), Field::leaf("stop", 12..12)],
+                ),
+                Field::leaf("stop", 12..12),
+            ],
+        ),
+    ];
+    super::end_by(&mut fields, 10);
+
+    let mut cut = Vec::new();
+    ranges(&fields, &mut cut);
+    let expected = [
+        ("inside", 0..4),
+        ("past, first", 1..10),
+        ("[0] opening", 2..10),
+        ("past, before the last", 3..10),
+        ("[1] opening", 5..10),
+        ("deep", 6..10),
+        ("stop", 10..10),
+        ("stop", 10..10),
+    ];
+    let expected: Vec<_> = expected
+        .into_iter()
+        .map(|(label, range)| (label.to_string(), range))
+        .collect();
+    assert_eq!(cut, expected);
+    for field in &fields {
+        parts_inside(field);
+    }
 }
