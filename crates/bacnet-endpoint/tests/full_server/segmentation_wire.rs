@@ -416,10 +416,9 @@ async fn a_drop_midway_ends_both_transfers_and_holds_nothing() {
     } = lab;
 
     drop(session);
-    // The read ends, and its lease with it. (Before #2617 PR 5b the test
-    // also counted the dropped node's leases through its coordinator, which
-    // the node no longer lends out; `client_drop_hold_tests` count them on
-    // a node's drop.)
+    // The read ends. (Its invoke ID's return is counted through the
+    // node's coordinator, which only the crate sees since #2617 PR 5b, by
+    // the unit test `node_segmented_drop_tests`.)
     assert!(read.await.unwrap().is_err());
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(log.len(), before);

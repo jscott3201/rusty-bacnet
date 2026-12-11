@@ -79,6 +79,12 @@ impl NodeSettings {
         let Some(identity) = &self.identity else {
             return self.check_silent(server.is_some());
         };
+        if self.max_apdu_length.is_some() {
+            return Err(refused(
+                "max_apdu_length() is a silent client's: a node with device() takes its \
+                 largest APDU from its identity (DeviceIdentity::with_max_apdu)",
+            ));
+        }
         if let Some(path) = &self.device_storage_path
             && self.database.is_some()
         {
@@ -159,6 +165,15 @@ impl NodeSettings {
         if self.source_audit_reporter.is_some() {
             return Err(refused(
                 "source_audit_reporter() needs device(): a silent client has no Audit Reporter",
+            ));
+        }
+        if self
+            .max_apdu_length
+            .is_some_and(|len| len < bacnet_encoding::apdu::MINIMUM_MESSAGE_SIZE)
+        {
+            return Err(refused(
+                "max_apdu_length() is below 50: no request can state a smaller largest APDU \
+                 the client accepts",
             ));
         }
         if self.has_bindings() {

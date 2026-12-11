@@ -6,6 +6,7 @@
 //! number is unknown, still has no route.
 use super::*;
 use bacnet_objects::audit::AuditReporterObject;
+use bacnet_server::server::__endpoint_NotificationTransactions as NotificationTransactions;
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::constructed::{BACnetAddress, BACnetAuditNotification, BACnetRecipient};

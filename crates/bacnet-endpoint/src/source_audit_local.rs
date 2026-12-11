@@ -8,7 +8,7 @@
 //! serves waiting behind it. The caller takes the guard only with
 //! `try_write`, which queues for nothing, and with the database free runs
 //! the operation in that poll, as it always did. With the database busy, a
-//! task on the session's pool waits for the guard and runs the same
+//! task on the server's pool waits for the guard and runs the same
 //! synchronous operation under it, and the caller waits only for its
 //! answer, as an audited request does (#2755).
 //!
@@ -24,7 +24,7 @@ use tokio::sync::RwLockWriteGuard;
 impl SourceAudit {
     /// Run `op` under the database's write guard, never waiting for the
     /// guard in the caller's task (see the module documentation). `None`
-    /// when the operation was not run: the session's pool is gone or
+    /// when the operation was not run: the server's pool is gone or
     /// closed, or `op` panicked in the task.
     ///
     /// It stays apart from `bacnet_server::caller_waits::for_caller`

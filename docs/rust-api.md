@@ -15908,6 +15908,12 @@ given neither or both, and a Device setting (`database`, `server`, a
 registered Network Port, a storage path, a source Audit Reporter) beside
 `silent_client()`.
 
+A node with a Device given no `server(..)` runs the standalone server's
+default, which accepts writes and time synchronization from any peer.
+Pass `server(read_only_server())` beside `device(identity)`, as below, for a
+node closed to writes (what an endpoint session with a server role ran
+before #2617), or a server builder whose policy decides them.
+
 ```rust
 use std::net::Ipv4Addr;
 use bacnet_endpoint::identity::DeviceIdentity;
@@ -15934,6 +15940,11 @@ session.stop().await?;
 two steps to keep the unstarted node: to subscribe to a BACnet/SC link's
 events before the first connection, or to keep the database through a start
 refused before the link starts.
+
+`NodeBuilder::max_apdu_length(n)` sets the largest APDU a silent client
+accepts (default 480); the build refuses one below 50, and refuses it
+beside `device(identity)`, whose `DeviceIdentity::with_max_apdu` sets that
+node's.
 
 `ScSocketLink` composes SC over a caller-dialed socket (a
 `LoopbackWebSocket` for unit validation; a `TlsWebSocket`, `sc-tls` only,

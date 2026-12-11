@@ -64,7 +64,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use bacnet_client::client::ClientConfig;
 use bacnet_encoding::apdu::Apdu;
 use bacnet_endpoint_core::coordinator::{
-    AdmissionOutcome, CoordinatorError, LeaseOwner, OutboundTransactionCoordinator,
+    AdmissionOutcome, CoordinatorError, OutboundTransactionCoordinator,
 };
 use bacnet_endpoint_core::endpoint_ingress::{EndpointIngress, PolicyOutcome, PolicyReason};
 use bacnet_network::layer::ReceivedApdu;
@@ -109,10 +109,7 @@ mod registered_port;
 /// which hands back the object database (#2766). It is the server
 /// builders' type, re-exported so a caller need not name `bacnet_server`.
 pub use bacnet_server::server::StartError;
-use bacnet_server::server::{
-    __endpoint_NotificationTransactions as NotificationTransactions,
-    __endpoint_start_refused as start_refused, drop_database_off_runtime,
-};
+use bacnet_server::server::{__endpoint_start_refused as start_refused, drop_database_off_runtime};
 
 /// How many runtime turns a refused start waits, after its cleanup, for
 /// work it began to let go of the database (#2766).
@@ -275,9 +272,6 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     shared: Arc<SessionShared>,
     coordinator: Arc<OutboundTransactionCoordinator>,
     ingress: Option<EndpointIngress<T>>,
-    /// The source Audit's pool of notifications on a session with no
-    /// server; beside a server, its pool is the server's.
-    notifications: Option<Arc<NotificationTransactions>>,
     /// The full server's builder until start ([`NodeBuilder::server`], or
     /// the standalone default), then the server until stop (#2617), and
     /// the error its stop gave.
@@ -394,7 +388,6 @@ impl<T: TransportPort + 'static> Node<T> {
             }),
             coordinator,
             ingress: Some(ingress),
-            notifications: None,
             server_builder: None,
             server: None,
             server_stop_error: None,
@@ -625,13 +618,9 @@ impl<T: TransportPort + 'static> Node<T> {
         if let Some(source) = &self.source_audit {
             source.close();
         }
+        // The source Audit's pool is the server's, which its stop closes
+        // and joins, an audited request's runner among its workers.
         self.stop_server().await;
-        // Closing the pool aborts its workers, an audited request's runner
-        // among them; the join below waits for each. Beside a server the
-        // pool is the server's, which its stop above closed and joined.
-        if let Some(notifications) = &self.notifications {
-            notifications.close();
-        }
         if let Some(cancel) = self.cancel_tx.take() {
             let _ = cancel.send(());
         }
@@ -648,11 +637,6 @@ impl<T: TransportPort + 'static> Node<T> {
                 None => Ok(SessionExit::ReceiversClosed),
             });
             self.dispatch_task.take();
-        }
-        if let Some(notifications) = &self.notifications {
-            while let Some(result) = notifications.join_next().await {
-                NotificationTransactions::observe(Some(result));
-            }
         }
         if !self.ingress_stopped {
             let stopped = match self.ingress.as_mut() {
@@ -688,7 +672,6 @@ impl<T: TransportPort + 'static> Node<T> {
         }
         self.source_recipient.take();
         self.source_audit.take();
-        self.notifications.take();
         self.serving = None;
         self.lifecycle
             .store(Lifecycle::Stopped as u8, Ordering::Release);
@@ -887,13 +870,13 @@ impl<T: TransportPort + 'static> Node<T> {
                 .is_some_and(|object| object.object_identifier() == device)
         };
         let check = async move { is_present(&*held.read().await) };
-        let pool = match &self.server {
-            Some(server) => Some(Arc::clone(server.notification_pool())),
-            None => self.notifications.clone(),
-        };
-        // The session's pool, or the server's beside one, which the stop
-        // closes; without either, the runtime, as the task ends once its
-        // caller has its answer or has gone.
+        let pool = self
+            .server
+            .as_ref()
+            .map(|server| Arc::clone(server.notification_pool()));
+        // The server's pool, which the stop closes; without one, the
+        // runtime, as the task ends once its caller has its answer or has
+        // gone.
         let host = move |task: bacnet_server::caller_waits::CallerTask| {
             let Ok(runtime) = tokio::runtime::Handle::try_current() else {
                 return Err(task);
@@ -950,9 +933,6 @@ impl<T: TransportPort + 'static> Drop for Node<T> {
         if let Some(source) = self.source_audit.take() {
             source.close();
         }
-        if let Some(notifications) = self.notifications.take() {
-            notifications.close();
-        }
         if let Some(cancel) = self.cancel_tx.take() {
             let _ = cancel.send(());
         }
@@ -981,7 +961,6 @@ struct DispatchParts {
     inbound: mpsc::Receiver<ReceivedApdu>,
     terminal: mpsc::Receiver<ReceivedApdu>,
     policy: mpsc::Receiver<PolicyOutcome>,
-    notifications: Option<Arc<NotificationTransactions>>,
     coordinator: Arc<OutboundTransactionCoordinator>,
     shared: Arc<SessionShared>,
     /// The layer's network number, which the session's Number owner
@@ -1003,7 +982,6 @@ async fn dispatch_loop(mut parts: DispatchParts, mut cancel: oneshot::Receiver<(
             event = next_event(&mut parts, &mut next) => event,
         };
         match event {
-            DispatchEvent::Worker(joined) => NotificationTransactions::observe(Some(joined)),
             DispatchEvent::Inbound(received) => handle_inbound(&parts.shared, received),
             DispatchEvent::Terminal(received) => handle_terminal(&mut parts, received),
             DispatchEvent::Policy(outcome) => handle_ingress_policy(&parts.shared, outcome),

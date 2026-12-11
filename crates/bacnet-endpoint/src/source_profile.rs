@@ -83,7 +83,7 @@ impl<T: TransportPort + 'static> Node<T> {
             return Ok(());
         };
         // Synchronous under the guard: no await while it is held. With the
-        // session's pool closed nothing is recorded, as after a stop.
+        // server's pool closed nothing is recorded, as after a stop.
         source
             .under_write_guard(|source, db| {
                 source.device_operation(

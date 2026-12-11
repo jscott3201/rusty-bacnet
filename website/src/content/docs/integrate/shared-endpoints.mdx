@@ -15,7 +15,7 @@ Use an endpoint when one local device needs to initiate requests and serve them 
 
 ## One session owns the connection
 
-Rust's `Node` owns transport startup, ingress and shared outbound coordination. `Node::builder(link)` makes one over a link spec (`BipLink`, `MstpLink`, a BACnet/SC link, or `Prebuilt` for a transport you built) and is told once what the node is: `device(identity)` for a device that serves and asks, or `silent_client()` for one that only asks. The node's client and server use that owner and cannot independently restart its transport.
+Rust's `Node` owns transport startup, ingress and shared outbound coordination. `Node::builder(link)` makes one over a link spec (`BipLink`, `MstpLink`, a BACnet/SC link, or `Prebuilt` for a transport you built) and is told once what the node is: `device(identity)` for a device that serves and asks, or `silent_client()` for one that only asks. A device given no `server(..)` accepts writes and time synchronization from any peer, as a standalone server does: pass `server(read_only_server())` beside `device(identity)` for one closed to writes. The node's client and server use that owner and cannot independently restart its transport.
 
 This complete B/IP program uses synthetic Device instance `1001` and vendor identifier `42`, creates both roles on an ephemeral port, and waits for Enter or stdin EOF before explicitly stopping the owner. It demonstrates startup, role availability and socket cleanup; it does **not** exercise a BACnet request/reply, discovery, a property write or Audit reporting.
 

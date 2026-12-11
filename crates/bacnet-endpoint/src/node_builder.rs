@@ -421,8 +421,10 @@ impl<L: LinkSpec> NodeBuilder<L> {
         self
     }
 
-    /// The largest APDU a silent client accepts (default 480). A node with
-    /// a Device takes its identity's and does not read this.
+    /// The largest APDU a silent client accepts (default 480).
+    /// [`build`](Self::build) refuses one below 50, the least any request
+    /// can state, and refuses this on a node with a Device, which takes its
+    /// identity's ([`DeviceIdentity::with_max_apdu`]).
     pub fn max_apdu_length(mut self, len: u16) -> Self {
         self.settings.max_apdu_length = Some(len);
         self

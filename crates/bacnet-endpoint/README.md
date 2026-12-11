@@ -92,6 +92,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+The server node passes `server(read_only_server())` beside `device(identity)`:
+a node with a Device given no `server(..)` runs the standalone server's
+default, which accepts writes and time synchronization from any peer.
+
 Loopback delivers to its paired peer. This example establishes an in-process
 ReadProperty exchange and lifecycle cleanup; it does not establish destination
 filtering, UDP, TLS or serial operation, real-time behavior, firmware behavior,
