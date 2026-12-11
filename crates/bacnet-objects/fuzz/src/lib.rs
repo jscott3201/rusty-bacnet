@@ -11,7 +11,8 @@
 //! limit (2,048 megabytes by default) or a stack overflow fails the target.
 //! The targets build without a sanitizer (`scripts/ci/fuzz.sh`, #2233), and
 //! libFuzzer's per-allocation limit needs one, so [`Capped`], this crate's
-//! global allocator, keeps it.
+//! global allocator, keeps it. It also counts each thread's allocations
+//! ([`allocations`]), for a target that claims a path makes none.
 //!
 //! The main targets run the file backends in their in-memory mode
 //! (`bacnet-objects`' hidden `test-support` feature, #2233): the same load,
@@ -29,6 +30,10 @@
 //! | `audit_restore`, `audit_restore_file` | the Audit Log snapshot, schema versions 1 to 3, and version 4, with a written Description (#2407) |
 //! | `object_file_restore`, `object_file_restore_file` | the one-file formats: Notification Forwarder, Notification Class, Tags, the two colour objects' output, Access Rights, the Timer's and Channel's write configuration, and an Analog Input's and an Alert Enrollment's written reporting settings, each kind of the write configuration also with a written Description (kind 5), as are the Notification Forwarder's, Notification Class's and Access Rights' (their version 2), a Lighting Output's Tags (version 2), a Device's Tags with a written zone (version 3, #2395) and the two colour objects' output (version 3), and an Analog Input's written event algorithm parameters (kind 6), plain and under kind 5, a Multi-state Input's, whose Alarm_Values is the kind's list row, the same two ways, an Access Door's, with the list rows of its Alarm_Values, Fault_Values and Masked_Alarm_Values, the same two ways, an Access Zone's, whose Alarm_Values is held to a zone's states, an Event Enrollment's, whose Event_Parameters and Fault_Parameters are rows held in their BACnet encoding and read by the decoders a write runs, plain and under kind 5, and a Multi-state Input's with State_Text beside its Alarm_Values (#2414), the same two ways, and a Load Control's shed request with Enable and a written Description (#2479), also with written Shed_Levels elements (version 2, #2502) |
 //!
+//! `log_journal_restore` is apart from these: it replays a log journal
+//! from the input's octets, with no backend, and [`journal`] holds its
+//! input layout and oracle.
+//!
 //! An input is a selector octet, which picks a format of the target's
 //! (modulo their count), then the files. For a two-slot format: a flags
 //! octet (bit 0 and bit 1: slot 0 and slot 1 exist; bit 2 and bit 3: seal
@@ -42,10 +47,13 @@
 #[path = "../../tests/support/restore.rs"]
 pub mod restore;
 
+pub mod journal;
+
 #[cfg(test)]
 mod seeds;
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -74,8 +82,23 @@ const ALLOCATION_LIMIT: usize = 2048 << 20;
 /// abort is a crash, so libFuzzer saves the input.
 pub struct Capped;
 
+thread_local! {
+    /// The allocations and reallocations this thread has asked for. A
+    /// constant start and nothing to drop, so reading it never allocates.
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many times this thread has asked [`Capped`] for memory, new or
+/// grown: the difference across a call is what the call allocated.
+pub fn allocations() -> u64 {
+    ALLOCATIONS.with(Cell::get)
+}
+
 impl Capped {
     fn check(size: usize) {
+        // A thread being torn down has no counter left; nothing reads it
+        // then.
+        let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
         if size >= ALLOCATION_LIMIT {
             use std::io::Write;
             // No formatting: nothing here may allocate.
@@ -86,7 +109,8 @@ impl Capped {
     }
 }
 
-// SAFETY: every call goes to `System` unchanged once the size is checked.
+// SAFETY: every call goes to `System` unchanged once the size is checked
+// and the request counted, neither of which allocates.
 unsafe impl GlobalAlloc for Capped {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         Self::check(layout.size());

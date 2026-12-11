@@ -56,6 +56,10 @@
 //! [`UnknownVersion`](PersistenceErrorKind::UnknownVersion) or
 //! [`UnknownKind`](PersistenceErrorKind::UnknownKind), never damage.
 //!
+//! [`journal`] is the format of the journal a durable log will keep beside
+//! its two slots (#2921): its header, transactions and replay. No backend
+//! writes one yet.
+//!
 //! # Stability
 //!
 //! The promise covers the octets: a later release keeps loading what an
@@ -139,6 +143,7 @@ pub mod access_rights;
 pub mod audit_log;
 pub mod color;
 pub(crate) mod framing;
+pub mod journal;
 pub mod load_control;
 pub mod log;
 pub mod notification_class;

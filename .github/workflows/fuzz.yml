@@ -87,6 +87,9 @@ on:
       - crates/bacnet-objects/src/**/*persistence*.rs
       - crates/bacnet-objects/src/log_persistence/**
       - crates/bacnet-objects/src/audit/persistence/**
+      # The log journal's codec and replay (#2921).
+      - crates/bacnet-objects/src/snapshot/journal.rs
+      - crates/bacnet-objects/src/snapshot/journal/**
       - crates/bacnet-objects/src/durable.rs
       - crates/bacnet-objects/src/durable/**
       # Its features: the fuzz crate builds the hidden test-support one.
