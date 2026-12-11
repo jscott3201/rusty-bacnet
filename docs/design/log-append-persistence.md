@@ -377,9 +377,6 @@ is never refused while storage is healthy. A steady stream of in-place
 appends can therefore put off a checkpoint only until the cap, which is
 acceptable, so no second journal file is needed.
 
-The checkpoint holds N decoded records and their octets on the writer
-thread, as a commit does today, once per image's worth of appends.
-
 ### 6.7 Resync, failing storage and bounds
 
 A **resync** writes an image from memory, copied under the guard as a
