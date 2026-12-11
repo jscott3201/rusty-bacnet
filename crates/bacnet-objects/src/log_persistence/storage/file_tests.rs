@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bacnet_types::error::Error;
 
-use super::tests::{CAP, blank, checkpoint, image, judge, mark, transaction};
+use super::tests::{
+    CAP, Stored, blank, checkpoint, image, judge, limits, mark, read_all, transaction, write_image,
+};
 use super::*;
 use crate::snapshot::journal::{self, DamageCause};
 
@@ -40,7 +42,7 @@ impl Scratch {
     }
 
     /// The names in the directory.
-    fn names(&self) -> BTreeSet<String> {
+    pub(super) fn names(&self) -> BTreeSet<String> {
         names_in(&self.0)
     }
 }
@@ -51,27 +53,33 @@ impl Drop for Scratch {
     }
 }
 
-fn names_in(directory: &Path) -> BTreeSet<String> {
+pub(super) fn names_in(directory: &Path) -> BTreeSet<String> {
     fs::read_dir(directory)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect()
 }
 
-fn names(names: &[&str]) -> BTreeSet<String> {
+pub(super) fn names(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| name.to_string()).collect()
 }
 
-/// A storage beside `base`, loaded, and what it found.
-pub(super) fn open(base: &Path) -> (FileLogStorage, StoredLog) {
-    let storage = FileLogStorage::new(base).unwrap();
-    let stored = storage.load(&blank(), CAP).unwrap();
+/// A storage beside `base`, not yet opened.
+pub(super) fn unopened(base: &Path) -> FileLogStorage {
+    FileLogStorage::new(base, LockPolicy::WarnIfUnsupported).unwrap()
+}
+
+/// A storage beside `base`, opened, and what it holds.
+pub(super) fn open(base: &Path) -> (FileLogStorage, Stored) {
+    let storage = unopened(base);
+    storage.open(&blank(), limits()).unwrap();
+    let stored = read_all(&storage);
     (storage, stored)
 }
 
 /// A log opened for the first time beside `base` and taken to
 /// transaction `last`, then closed.
-fn log_at(base: &Path, last: u64) {
+pub(super) fn log_at(base: &Path, last: u64) {
     let (storage, _) = open(base);
     checkpoint(&storage, 0, 1).unwrap();
     for number in 2..=last {
@@ -80,28 +88,28 @@ fn log_at(base: &Path, last: u64) {
     storage.sync().unwrap();
 }
 
-const FOUR: [&str; 4] = [
+pub(super) const FOUR: [&str; 4] = [
     "trend-7.journal",
     "trend-7.lock",
     "trend-7.slot0",
     "trend-7.slot1",
 ];
 
-fn text(error: &Error) -> String {
+pub(super) fn text(error: &Error) -> String {
     error.to_string()
 }
 
 #[test]
 fn an_empty_base_path_is_refused() {
     assert!(matches!(
-        FileLogStorage::new(""),
+        FileLogStorage::new("", LockPolicy::Require),
         Err(Error::InvalidConfig(_))
     ));
 }
 
 #[test]
 fn the_paths_are_the_base_path_with_four_endings() {
-    let storage = FileLogStorage::new("logs/trend-7").unwrap();
+    let storage = unopened(Path::new("logs/trend-7"));
     let paths = storage.paths();
     assert_eq!(
         paths.slots,
@@ -112,15 +120,18 @@ fn the_paths_are_the_base_path_with_four_endings() {
     );
     assert_eq!(paths.journal, PathBuf::from("logs/trend-7.journal"));
     assert_eq!(paths.lock, PathBuf::from("logs/trend-7.lock"));
-    // Nothing is touched before the first load.
+    // Nothing is touched before the open.
     assert!(!Path::new("logs").exists());
 }
 
 #[test]
-fn every_name_exists_once_the_first_load_returns() {
+fn every_name_exists_once_the_open_returns() {
     let scratch = Scratch::new("names");
-    let (storage, stored) = open(&scratch.base());
-    assert_eq!(stored, StoredLog::default());
+    let storage = unopened(&scratch.base());
+    assert_eq!(
+        storage.open(&blank(), limits()).unwrap(),
+        LogLengths::default()
+    );
     assert_eq!(scratch.names(), names(&FOUR));
     let paths = storage.paths();
     assert_eq!(fs::read(&paths.slots[0]).unwrap(), b"");
@@ -167,10 +178,10 @@ fn what_was_stored_is_what_the_next_open_loads() {
     assert_eq!(stored.journal, Some(journal));
     assert_eq!(judge(&stored).last, 4);
 
-    // A second load, as a checkpoint's, reads what was appended since,
+    // A read, as a checkpoint's, sees what was appended since,
     // synchronized or not.
     storage.append(&transaction(5)).unwrap();
-    assert_eq!(judge(&storage.load(&blank(), CAP).unwrap()).last, 5);
+    assert_eq!(judge(&read_all(&storage)).last, 5);
     checkpoint(&storage, 1, 5).unwrap();
     storage.append(&transaction(6)).unwrap();
     storage.sync().unwrap();
@@ -236,7 +247,7 @@ fn the_journal_is_emptied_where_it_is_with_another_handle_open() {
 
 /// The last transaction of a journal that follows the first image.
 fn judge_journal(journal: &[u8]) -> u64 {
-    judge(&StoredLog {
+    judge(&Stored {
         slots: [Some(image(1)), None],
         journal: Some(journal.to_vec()),
     })
@@ -251,12 +262,18 @@ fn an_image_is_written_into_its_slot_s_own_file() {
     let paths = storage.paths().clone();
     let files = [identity(&paths.slots[0]), identity(&paths.slots[1])];
     let mut reader = File::open(&paths.slots[0]).unwrap();
-    storage.write_image(1, &image(2)).unwrap();
+    write_image(&storage, 1, &image(2)).unwrap();
     // A longer image over a shorter one, and a shorter over a longer.
     let long = vec![0x5A; 300];
-    storage.write_image(0, &long).unwrap();
+    write_image(&storage, 0, &long).unwrap();
     assert_eq!(read_from_start(&mut reader), long);
-    storage.write_image(0, &image(3)).unwrap();
+    // One given up part way leaves the file, empty.
+    storage.begin_image(0).unwrap();
+    storage.write_image(&long[..100]).unwrap();
+    assert_eq!(read_from_start(&mut reader), long[..100]);
+    storage.abandon_image().unwrap();
+    assert_eq!(read_from_start(&mut reader), b"");
+    write_image(&storage, 0, &image(3)).unwrap();
     assert_eq!(read_from_start(&mut reader), image(3));
     assert_eq!(fs::read(&paths.slots[1]).unwrap(), image(2));
     assert_eq!(
@@ -294,7 +311,7 @@ fn an_error_names_the_file_and_the_step() {
 
     // A slot taken away while the log runs: nothing makes the name again.
     fs::remove_file(&paths.slots[1]).unwrap();
-    let error = storage.write_image(1, &image(2)).unwrap_err();
+    let error = write_image(&storage, 1, &image(2)).unwrap_err();
     assert!(matches!(error, Error::Transport(_)), "{error:?}");
     let error = text(&error);
     assert!(error.contains("opening"), "{error}");
@@ -322,7 +339,9 @@ fn a_journal_taken_away_fails_the_append_and_the_next_start_makes_it_again() {
 
     // Beside an image, a missing journal is reported as missing and not
     // made at the load; the empty that follows the new image makes it.
-    let (storage, stored) = open(&scratch.base());
+    let storage = unopened(&scratch.base());
+    assert_eq!(storage.open(&blank(), limits()).unwrap().journal, 0);
+    let stored = read_all(&storage);
     assert_eq!(stored.journal, None);
     assert!(judge(&stored).lost_journal());
     assert!(!journal_path.exists());
@@ -336,30 +355,70 @@ fn a_journal_taken_away_fails_the_append_and_the_next_start_makes_it_again() {
 }
 
 #[test]
-fn a_load_that_fails_names_the_file_and_holds_no_lock() {
-    let scratch = Scratch::new("failed-load");
-    // A directory where the journal should be: it can't be read as one.
+fn an_open_that_fails_names_the_file_and_holds_no_lock() {
+    let scratch = Scratch::new("failed-open");
+    // A directory where the journal should be: it is no file of the
+    // log's.
     let blocked = scratch.base().with_extension("journal");
     fs::create_dir(&blocked).unwrap();
-    let storage = FileLogStorage::new(scratch.base()).unwrap();
-    let error = storage.load(&blank(), CAP).unwrap_err();
+    let storage = unopened(&scratch.base());
+    let error = storage.open(&blank(), limits()).unwrap_err();
     assert!(matches!(error, Error::Transport(_)), "{error:?}");
     assert!(text(&error).contains("trend-7.journal"), "{error}");
-    // No path's length or platform's wording is assumed past this point.
+    assert!(text(&error).contains("not a regular file"), "{error}");
 
     // The storage that failed is still alive, and keeps nobody out.
     fs::remove_dir(&blocked).unwrap();
-    let (other, stored) = open(&scratch.base());
-    assert_eq!(stored, StoredLog::default());
+    let (other, _) = open(&scratch.base());
     drop(other);
-    // And it can load once the trouble is gone.
-    assert_eq!(
-        storage.load(&blank(), CAP).unwrap().journal,
-        Some(blank().to_vec())
-    );
+    // And it can open once the trouble is gone.
+    storage.open(&blank(), limits()).unwrap();
+    assert_eq!(read_all(&storage).journal, Some(blank().to_vec()));
 }
 
-fn copies(scratch: &Scratch) -> Vec<String> {
+#[test]
+fn a_file_far_longer_than_its_limit_is_measured_and_not_read() {
+    let scratch = Scratch::new("huge");
+    log_at(&scratch.base(), 2);
+    // Sparse: 50 GiB by its length, no octets on disk.
+    let huge = 50_u64 << 30;
+    for name in ["trend-7.slot1", "trend-7.journal"] {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(scratch.path().join(name))
+            .unwrap();
+        if file.set_len(huge).is_err() {
+            // A file system that cannot hold such a length.
+            return;
+        }
+    }
+    let storage = unopened(&scratch.base());
+    let found = storage.open(&blank(), limits()).unwrap();
+    assert_eq!((found.slots[1], found.journal), (huge, huge));
+    for part in [LogPart::Slot1, LogPart::Journal] {
+        assert!(matches!(
+            storage.read(part, 0, &mut [0; 64]),
+            Err(Error::LimitReached(_))
+        ));
+    }
+    // The start it leads to: an image, a copy no longer than the log
+    // allows, and the journal emptied where it is.
+    write_image(&storage, 1, &image(2)).unwrap();
+    storage.keep_damaged(1000).unwrap();
+    assert_eq!(
+        fs::metadata(scratch.path().join("trend-7.journal.damaged.1"))
+            .unwrap()
+            .len(),
+        1000
+    );
+    storage.empty_journal(&mark(2)).unwrap();
+    storage.append(&transaction(3)).unwrap();
+    storage.sync().unwrap();
+    drop(storage);
+    assert_eq!(judge(&open(&scratch.base()).1).last, 3);
+}
+
+pub(super) fn copies(scratch: &Scratch) -> Vec<String> {
     let mut copies: Vec<(u32, String)> = scratch
         .names()
         .into_iter()
@@ -381,9 +440,9 @@ fn damaged_copies_are_numbered_files_beside_the_journal() {
     log_at(&scratch.base(), 3);
     let (storage, _) = open(&scratch.base());
     let journal = fs::read(&storage.paths().journal).unwrap();
-    storage.keep_damaged().unwrap();
+    storage.keep_damaged(CAP).unwrap();
     storage.append(&transaction(4)).unwrap();
-    storage.keep_damaged().unwrap();
+    storage.keep_damaged(CAP).unwrap();
     assert_eq!(
         copies(&scratch),
         ["trend-7.journal.damaged.1", "trend-7.journal.damaged.2"]
@@ -407,7 +466,7 @@ fn damaged_copies_are_numbered_files_beside_the_journal() {
 
     // At the bound: the first and the seven most recent.
     for _ in 0..7 {
-        storage.keep_damaged().unwrap();
+        storage.keep_damaged(CAP).unwrap();
     }
     let kept: Vec<String> = [1, 3, 4, 5, 6, 7, 8, 9]
         .iter()
@@ -418,7 +477,7 @@ fn damaged_copies_are_numbered_files_beside_the_journal() {
     drop(storage);
     // A new open counts on from the highest number.
     let (storage, _) = open(&scratch.base());
-    storage.keep_damaged().unwrap();
+    storage.keep_damaged(CAP).unwrap();
     assert_eq!(
         copies(&scratch).last().unwrap(),
         "trend-7.journal.damaged.10"
@@ -449,7 +508,9 @@ fn keeping_a_copy_never_replaces_a_file_and_never_leaves_the_directory() {
     for stray in strays {
         fs::write(directory.join(stray), stray).unwrap();
     }
-    // A directory under a copy's name keeps its number taken.
+    // A directory under a copy's name is no copy: its number is passed
+    // over, and one under the highest number there is stops nothing.
+    fs::create_dir(directory.join("trend-7.journal.damaged.4294967295")).unwrap();
     fs::create_dir(directory.join("trend-7.journal.damaged.3")).unwrap();
     fs::write(
         directory.join("trend-7.journal.damaged.3").join("inside"),
@@ -459,7 +520,7 @@ fn keeping_a_copy_never_replaces_a_file_and_never_leaves_the_directory() {
 
     let (storage, _) = open(&base);
     for _ in 0..12 {
-        storage.keep_damaged().unwrap();
+        storage.keep_damaged(CAP).unwrap();
     }
     for stray in strays {
         assert_eq!(fs::read(directory.join(stray)).unwrap(), stray.as_bytes());
@@ -476,10 +537,12 @@ fn keeping_a_copy_never_replaces_a_file_and_never_leaves_the_directory() {
             !strays.contains(&name.as_str())
                 && !FOUR.contains(&name.as_str())
                 && name != "trend-7.journal.damaged.3"
+                && name != "trend-7.journal.damaged.4294967295"
         })
         .collect();
-    // Twelve copies from 4 on, the first of them and the last seven kept.
-    let expected: BTreeSet<String> = [4, 9, 10, 11, 12, 13, 14, 15]
+    // Twelve copies from 1 on, past the 3 that is taken: the first of
+    // them and the last seven kept.
+    let expected: BTreeSet<String> = [1, 7, 8, 9, 10, 11, 12, 13]
         .iter()
         .map(|number| format!("trend-7.journal.damaged.{number}"))
         .collect();
@@ -489,17 +552,22 @@ fn keeping_a_copy_never_replaces_a_file_and_never_leaves_the_directory() {
 
     // The step itself refuses a number that is taken, by a file or by
     // anything else.
-    assert!(!storage.keep_copy_as(4, b"new").unwrap());
+    let seventh = fs::read(directory.join("trend-7.journal.damaged.7")).unwrap();
+    assert!(!storage.keep_copy_as(7, 5).unwrap());
     // (How a directory in the way is reported differs by platform; the
     // engine never tries a number its listing shows.)
     if cfg!(unix) {
-        assert!(!storage.keep_copy_as(3, b"new").unwrap());
+        assert!(!storage.keep_copy_as(3, 5).unwrap());
     }
-    assert_ne!(
-        fs::read(directory.join("trend-7.journal.damaged.4")).unwrap(),
-        b"new"
+    assert_eq!(
+        fs::read(directory.join("trend-7.journal.damaged.7")).unwrap(),
+        seventh
     );
-    assert!(storage.keep_copy_as(16, b"new").unwrap());
+    assert!(storage.keep_copy_as(20, 5).unwrap());
+    assert_eq!(
+        fs::read(directory.join("trend-7.journal.damaged.20")).unwrap(),
+        seventh[..5]
+    );
 }
 
 #[cfg(unix)]
@@ -513,7 +581,7 @@ fn a_link_under_a_copy_s_name_is_left_alone_and_so_is_what_it_names() {
     std::os::unix::fs::symlink(&target, scratch.path().join("trend-7.journal.damaged.2")).unwrap();
     let (storage, _) = open(&scratch.base());
     for _ in 0..12 {
-        storage.keep_damaged().unwrap();
+        storage.keep_damaged(CAP).unwrap();
     }
     assert_eq!(fs::read(&target).unwrap(), b"keep me");
     assert!(
@@ -541,8 +609,8 @@ fn a_damaged_journal_is_copied_then_emptied_in_its_own_file() {
     assert_eq!(recovered.last, 2);
     assert_eq!(recovered.damage(), Some(DamageCause::HeaderChecksum));
     let fresh = recovered.replayed.highest_number + 1;
-    storage.write_image(1, &image(fresh)).unwrap();
-    storage.keep_damaged().unwrap();
+    write_image(&storage, 1, &image(fresh)).unwrap();
+    storage.keep_damaged(CAP).unwrap();
     storage.empty_journal(&mark(fresh)).unwrap();
     storage.append(&transaction(fresh + 1)).unwrap();
     storage.sync().unwrap();

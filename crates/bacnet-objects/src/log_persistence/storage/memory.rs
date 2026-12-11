@@ -7,23 +7,27 @@ use alloc::sync::Arc;
 
 use bacnet_types::error::Error;
 
-use super::engine::{DamagedCopy, Engine, Medium, Part, engine_storage};
+use super::LogPart;
+use super::engine::Engine;
+use super::medium::{CopyKind, DamagedCopy, Medium, engine_storage};
 use crate::snapshot::backend_failed;
 use crate::sync::Mutex;
 
 /// What a [`MemoryLogStorage`] keeps, where a file backend keeps files:
 /// the two slots, the journal and the damaged journal copies. Clones share
-/// the octets, so a test holds one to look at what its log stored, to
-/// change it, and to open a storage on it again as a restart would.
+/// the octets, so a test of a log holds one to look at what the log
+/// stored, and to open a storage on it again as a restart would.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryLogFiles(Arc<Mutex<Disk>>);
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Disk {
-    /// The parts, by [`Part::index`]; `None` for one that does not exist.
+    /// The parts, by `LogPart::index`; `None` for one that does not exist.
     pub(super) parts: [Option<Vec<u8>>; 3],
     /// The damaged journal copies, by number.
     pub(super) damaged: BTreeMap<u32, Vec<u8>>,
+    /// What copies cut short left, by number: never read as copies.
+    pub(super) partials: BTreeMap<u32, Vec<u8>>,
     /// A storage holds the lock.
     locked: bool,
 }
@@ -37,24 +41,28 @@ impl MemoryLogFiles {
     /// Slot `slot`'s octets; `None` when it does not exist, or for a slot
     /// other than 0 and 1.
     pub fn slot(&self, slot: usize) -> Option<Vec<u8>> {
-        self.part(Part::slot(slot)?)
+        self.part(LogPart::slot(slot)?)
     }
 
     /// The journal's octets; `None` when it does not exist.
     pub fn journal(&self) -> Option<Vec<u8>> {
-        self.part(Part::Journal)
+        self.part(LogPart::Journal)
     }
 
-    /// Replace slot `slot` (0 or 1) with `octets`, or remove it.
+    /// Replace slot `slot` (0 or 1) with `octets`, or remove it. Test
+    /// support, not a stable API.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_slot(&self, slot: usize, octets: Option<Vec<u8>>) {
-        if let Some(part) = Part::slot(slot) {
+        if let Some(part) = LogPart::slot(slot) {
             self.set_part(part, octets);
         }
     }
 
-    /// Replace the journal with `octets`, or remove it.
+    /// Replace the journal with `octets`, or remove it. Test support, not
+    /// a stable API.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_journal(&self, octets: Option<Vec<u8>>) {
-        self.set_part(Part::Journal, octets);
+        self.set_part(LogPart::Journal, octets);
     }
 
     /// The damaged journal copies kept, by number.
@@ -79,14 +87,31 @@ impl MemoryLogFiles {
         Self(Arc::new(Mutex::new(disk)))
     }
 
-    /// Files holding `parts`, by [`Part::index`], and `damaged`.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Files holding `parts`, by `LogPart::index`, and `damaged`.
+    #[cfg(test)]
     pub(super) fn holding(parts: [Option<Vec<u8>>; 3], damaged: BTreeMap<u32, Vec<u8>>) -> Self {
+        Self::holding_all(parts, damaged, BTreeMap::new())
+    }
+
+    /// Files holding `parts`, `damaged` and what copies cut short left.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn holding_all(
+        parts: [Option<Vec<u8>>; 3],
+        damaged: BTreeMap<u32, Vec<u8>>,
+        partials: BTreeMap<u32, Vec<u8>>,
+    ) -> Self {
         Self(Arc::new(Mutex::new(Disk {
             parts,
             damaged,
+            partials,
             locked: false,
         })))
+    }
+
+    /// Run `change` on what the files hold.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn change<T>(&self, change: impl FnOnce(&mut Disk) -> T) -> T {
+        change(&mut self.0.lock())
     }
 
     /// The parts and the damaged copies, as they stand.
@@ -95,11 +120,12 @@ impl MemoryLogFiles {
         self.0.lock().clone()
     }
 
-    fn part(&self, part: Part) -> Option<Vec<u8>> {
+    fn part(&self, part: LogPart) -> Option<Vec<u8>> {
         self.0.lock().parts.get(part.index()).cloned().flatten()
     }
 
-    fn set_part(&self, part: Part, octets: Option<Vec<u8>>) {
+    #[cfg(any(test, feature = "test-support"))]
+    fn set_part(&self, part: LogPart, octets: Option<Vec<u8>>) {
         if let Some(held) = self.0.lock().parts.get_mut(part.index()) {
             *held = octets;
         }
@@ -122,9 +148,9 @@ impl MemoryMedium {
         }
     }
 
-    /// The part's length; zero when it does not exist.
+    /// Where the part ends; zero when it does not exist.
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn len(&self, part: Part) -> usize {
+    pub(super) fn end(&self, part: LogPart) -> usize {
         let disk = self.files.0.lock();
         disk.parts
             .get(part.index())
@@ -134,12 +160,12 @@ impl MemoryMedium {
 
     /// The part's octets, as they stand.
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn contents(&self, part: Part) -> Option<Vec<u8>> {
+    pub(super) fn contents(&self, part: LogPart) -> Option<Vec<u8>> {
         self.files.part(part)
     }
 
     /// Run `change` on a part that exists.
-    fn change(&mut self, part: Part, change: impl FnOnce(&mut Vec<u8>)) -> Result<(), Error> {
+    fn change(&mut self, part: LogPart, change: impl FnOnce(&mut Vec<u8>)) -> Result<(), Error> {
         let mut disk = self.files.0.lock();
         match disk.parts.get_mut(part.index()).and_then(Option::as_mut) {
             Some(octets) => {
@@ -187,13 +213,27 @@ impl Medium for MemoryMedium {
         }
     }
 
-    fn read(&mut self, part: Part, max: usize) -> Result<Option<Vec<u8>>, Error> {
+    fn len(&mut self, part: LogPart) -> Result<Option<u64>, Error> {
         let disk = self.files.0.lock();
         let held = disk.parts.get(part.index()).and_then(Option::as_ref);
-        Ok(held.map(|octets| octets.iter().take(max).copied().collect()))
+        Ok(held.map(|octets| u64::try_from(octets.len()).unwrap_or(u64::MAX)))
     }
 
-    fn create(&mut self, part: Part) -> Result<(), Error> {
+    fn read(&mut self, part: LogPart, offset: usize, buffer: &mut [u8]) -> Result<usize, Error> {
+        let disk = self.files.0.lock();
+        let held = disk.parts.get(part.index()).and_then(Option::as_ref);
+        let Some(from) = held.and_then(|octets| octets.get(offset..)) else {
+            return Ok(0);
+        };
+        let mut read = 0_usize;
+        for (to, octet) in buffer.iter_mut().zip(from) {
+            *to = *octet;
+            read = read.saturating_add(1);
+        }
+        Ok(read)
+    }
+
+    fn create(&mut self, part: LogPart) -> Result<(), Error> {
         let mut disk = self.files.0.lock();
         match disk.parts.get_mut(part.index()) {
             Some(held @ None) => {
@@ -206,19 +246,19 @@ impl Medium for MemoryMedium {
         }
     }
 
-    fn write_at(&mut self, part: Part, offset: usize, octets: &[u8]) -> Result<(), Error> {
+    fn write_at(&mut self, part: LogPart, offset: usize, octets: &[u8]) -> Result<(), Error> {
         self.change(part, |held| write_into(held, offset, octets))
     }
 
-    fn append(&mut self, part: Part, octets: &[u8]) -> Result<(), Error> {
+    fn append(&mut self, part: LogPart, octets: &[u8]) -> Result<(), Error> {
         self.change(part, |held| held.extend_from_slice(octets))
     }
 
-    fn set_len(&mut self, part: Part, len: usize) -> Result<(), Error> {
+    fn set_len(&mut self, part: LogPart, len: usize) -> Result<(), Error> {
         self.change(part, |held| held.resize(len, 0))
     }
 
-    fn sync(&mut self, part: Part) -> Result<(), Error> {
+    fn sync(&mut self, part: LogPart) -> Result<(), Error> {
         self.change(part, |_| {})
     }
 
@@ -226,31 +266,45 @@ impl Medium for MemoryMedium {
         Ok(())
     }
 
-    fn close(&mut self, _: Part) {}
+    fn close(&mut self, _: LogPart) {}
 
     fn damaged(&mut self) -> Result<Vec<DamagedCopy>, Error> {
         let disk = self.files.0.lock();
-        Ok(disk
-            .damaged
-            .keys()
-            .map(|number| DamagedCopy {
-                number: *number,
-                is_file: true,
-            })
-            .collect())
+        let listed = |numbers: &BTreeMap<u32, Vec<u8>>, kind| {
+            numbers
+                .keys()
+                .map(move |number| DamagedCopy {
+                    number: *number,
+                    kind,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut copies = listed(&disk.damaged, CopyKind::Copy);
+        copies.extend(listed(&disk.partials, CopyKind::Partial));
+        Ok(copies)
     }
 
-    fn keep_damaged(&mut self, number: u32, octets: &[u8]) -> Result<bool, Error> {
+    fn keep_damaged(&mut self, number: u32, most: usize) -> Result<bool, Error> {
         let mut disk = self.files.0.lock();
         if disk.damaged.contains_key(&number) {
             return Ok(false);
         }
-        disk.damaged.insert(number, octets.to_vec());
+        let journal = disk.parts.get(LogPart::Journal.index());
+        let copy: Vec<u8> = journal
+            .and_then(Option::as_ref)
+            .map(|octets| octets.iter().take(most).copied().collect())
+            .unwrap_or_default();
+        disk.damaged.insert(number, copy);
         Ok(true)
     }
 
-    fn remove_damaged(&mut self, number: u32) -> Result<(), Error> {
-        self.files.0.lock().damaged.remove(&number);
+    fn remove_damaged(&mut self, copy: DamagedCopy) -> Result<(), Error> {
+        let mut disk = self.files.0.lock();
+        match copy.kind {
+            CopyKind::Copy => disk.damaged.remove(&copy.number),
+            CopyKind::Partial => disk.partials.remove(&copy.number),
+            CopyKind::Other => None,
+        };
         Ok(())
     }
 }
@@ -263,41 +317,52 @@ impl Drop for MemoryMedium {
 
 /// A [`LogStorage`](super::LogStorage) that keeps everything in memory, in
 /// [`MemoryLogFiles`], taking the same steps in the same order as
-/// `FileLogStorage` takes on files. Nothing
-/// outlives the process: it is for tests, and for running a log with
-/// nothing on disk.
+/// `FileLogStorage` takes on files. Nothing outlives the process: it is
+/// for testing a log, or a store built on the trait, with nothing on disk.
 ///
 /// ```
-/// use bacnet_objects::log_persistence::{LogStorage, MemoryLogFiles, MemoryLogStorage};
+/// use bacnet_objects::log_persistence::{
+///     LogLimits, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
+/// };
 /// use bacnet_objects::snapshot::journal::{self, TransactionBuilder, Entry};
 /// use bacnet_types::enums::ObjectType;
 /// use bacnet_types::primitives::ObjectIdentifier;
 ///
 /// let log = ObjectIdentifier::new(ObjectType::TREND_LOG, 1)?;
+/// let limits = LogLimits::new(1 << 20, 1 << 20)?;
 /// let files = MemoryLogFiles::new();
 /// let storage = MemoryLogStorage::new(files.clone());
 /// // A new log: nothing stored, and the journal is made with its header.
-/// let stored = storage.load(&journal::new_journal(log), 1 << 20)?;
-/// assert_eq!((stored.slots, stored.journal), ([None, None], None));
+/// let found = storage.open(&journal::new_journal(log), limits)?;
+/// assert_eq!((found.slots, found.journal), ([0, 0], 0));
 ///
 /// let mut transaction = TransactionBuilder::new(2);
 /// transaction.push(&Entry::Append { sequence_number: 1, record: &[0x0e, 0x0f] })?;
-/// storage.append(&transaction.finish()?)?;
+/// let transaction = transaction.finish()?;
+/// storage.append(&transaction)?;
 /// storage.sync()?;
+///
+/// // Read back in parts, into the caller's buffer.
+/// let mut start = [0; journal::TRANSACTIONS_OFFSET];
+/// assert_eq!(storage.read(LogPart::Journal, 0, &mut start)?, start.len());
+/// assert_eq!(start, journal::new_journal(log));
+/// let mut rest = [0; 64];
+/// let read = storage.read(LogPart::Journal, start.len(), &mut rest)?;
+/// assert_eq!(rest[..read], transaction[..]);
 ///
 /// // A second storage on the same files is refused while this one lives.
 /// let second = MemoryLogStorage::new(files.clone());
-/// assert!(second.load(&journal::new_journal(log), 1 << 20).is_err());
+/// assert!(second.open(&journal::new_journal(log), limits).is_err());
 /// drop(storage);
-/// let stored = second.load(&journal::new_journal(log), 1 << 20)?;
-/// assert_eq!(stored.journal, files.journal());
+/// let found = second.open(&journal::new_journal(log), limits)?;
+/// assert_eq!(found.journal as usize, files.journal().unwrap().len());
 /// # Ok::<(), bacnet_types::error::Error>(())
 /// ```
 #[derive(Debug)]
 pub struct MemoryLogStorage(Engine<MemoryMedium>);
 
 impl MemoryLogStorage {
-    /// A storage on `files`. Its first load takes their lock, which it
+    /// A storage on `files`. Opening it takes their lock, which it
     /// holds until it is dropped.
     pub fn new(files: MemoryLogFiles) -> Self {
         Self(Engine::new(MemoryMedium::new(files)))

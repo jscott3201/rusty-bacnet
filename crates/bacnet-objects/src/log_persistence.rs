@@ -127,8 +127,11 @@ pub(crate) mod store;
 #[cfg(feature = "std")]
 pub use file::FileLogPersistence;
 #[cfg(feature = "std")]
-pub use storage::{FileLogPaths, FileLogStorage};
-pub use storage::{LogStorage, MAX_DAMAGED_COPIES, MemoryLogFiles, MemoryLogStorage, StoredLog};
+pub use storage::{FileLogPaths, FileLogStorage, LockPolicy};
+pub use storage::{
+    LogLengths, LogLimits, LogPart, LogStorage, MAX_DAMAGED_COPIES, MAX_PART_LEN, MemoryLogFiles,
+    MemoryLogStorage,
+};
 
 /// The settings that say how a Trend Log or Trend Log Multiple acquires its
 /// records, as a snapshot keeps them.

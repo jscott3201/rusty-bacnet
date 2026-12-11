@@ -1,6 +1,6 @@
 //! The storage contract on the engine every backend runs: what each call
-//! does, in which order, what a load reports, and what a failed call
-//! leaves. The helpers here build a small log for the crash tests too.
+//! does, in which order, what an open reports and what a read returns.
+//! The helpers here build a small log for the other tests too.
 
 use bacnet_types::enums::ObjectType;
 use bacnet_types::error::{Error, PersistenceErrorKind};
@@ -15,6 +15,55 @@ use crate::snapshot::journal::{
 
 /// The most octets a test log's slot or journal holds.
 pub(super) const CAP: usize = 4096;
+
+pub(super) fn limits() -> LogLimits {
+    LogLimits::new(CAP, CAP).unwrap()
+}
+
+/// What a storage holds, read whole: `None` for a part that is missing
+/// or empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Stored {
+    pub(super) slots: [Option<Vec<u8>>; 2],
+    pub(super) journal: Option<Vec<u8>>,
+}
+
+/// `part`, read as a log reads it: in pieces, into a small buffer.
+pub(super) fn read_part(storage: &dyn LogStorage, part: LogPart) -> Result<Vec<u8>, Error> {
+    let mut octets = Vec::new();
+    let mut buffer = [0; 64];
+    loop {
+        let read = storage.read(part, octets.len(), &mut buffer)?;
+        octets.extend_from_slice(&buffer[..read]);
+        if read < buffer.len() {
+            return Ok(octets);
+        }
+    }
+}
+
+pub(super) fn read_all(storage: &dyn LogStorage) -> Stored {
+    let held = |part| Some(read_part(storage, part).unwrap()).filter(|octets| !octets.is_empty());
+    Stored {
+        slots: [held(LogPart::Slot0), held(LogPart::Slot1)],
+        journal: held(LogPart::Journal),
+    }
+}
+
+/// An image written as a log writes one: begun, in parts, finished.
+pub(super) fn write_image(
+    storage: &dyn LogStorage,
+    spare: usize,
+    image: &[u8],
+) -> Result<(), Error> {
+    storage.begin_image(spare)?;
+    for chunk in image.chunks(IMAGE_CHUNK) {
+        storage.write_image(chunk)?;
+    }
+    storage.finish_image()
+}
+
+/// The parts a test image is written in: three for [`image`]'s 45 octets.
+pub(super) const IMAGE_CHUNK: usize = 16;
 
 pub(super) fn log() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::TREND_LOG, 7).unwrap()
@@ -95,7 +144,7 @@ impl Recovered {
     }
 }
 
-pub(super) fn judge(stored: &StoredLog) -> Recovered {
+pub(super) fn judge(stored: &Stored) -> Recovered {
     let newest = stored
         .slots
         .iter()
@@ -120,10 +169,11 @@ pub(super) fn judge(stored: &StoredLog) -> Recovered {
     }
 }
 
-/// A storage on `files`, loaded, and what it found.
-pub(super) fn open(files: &MemoryLogFiles) -> (MemoryLogStorage, StoredLog) {
+/// A storage on `files`, opened, and what it holds.
+pub(super) fn open(files: &MemoryLogFiles) -> (MemoryLogStorage, Stored) {
     let storage = MemoryLogStorage::new(files.clone());
-    let stored = storage.load(&blank(), CAP).unwrap();
+    storage.open(&blank(), limits()).unwrap();
+    let stored = read_all(&storage);
     (storage, stored)
 }
 
@@ -133,7 +183,7 @@ pub(super) fn checkpoint(
     spare: usize,
     generation: u64,
 ) -> Result<(), Error> {
-    storage.write_image(spare, &image(generation))?;
+    write_image(storage, spare, &image(generation))?;
     storage.empty_journal(&mark(generation))
 }
 
@@ -151,13 +201,22 @@ pub(super) fn files_at(last: u64) -> MemoryLogFiles {
     files
 }
 
-fn faulty(files: &MemoryLogFiles) -> (FaultyLogStorage, Faults) {
+/// A faulty storage on `files`, not yet opened.
+pub(super) fn faulty(files: &MemoryLogFiles) -> (FaultyLogStorage, Faults) {
     let faults = Faults::new(files);
     let storage = FaultyLogStorage::new(&faults);
     (storage, faults)
 }
 
-fn is_refusal(result: Result<(), Error>, text: &str) -> bool {
+/// A faulty storage on `files`, opened.
+pub(super) fn faulty_open(files: &MemoryLogFiles) -> (FaultyLogStorage, Faults) {
+    let (storage, faults) = faulty(files);
+    storage.open(&blank(), limits()).unwrap();
+    (storage, faults)
+}
+
+/// Whether `result` is one of the engine's own refusals saying `text`.
+pub(super) fn is_refusal<T>(result: Result<T, Error>, text: &str) -> bool {
     match result {
         Err(Error::Persistence(error)) => {
             error.kind() == PersistenceErrorKind::BackendFailed && error.to_string().contains(text)
@@ -166,42 +225,55 @@ fn is_refusal(result: Result<(), Error>, text: &str) -> bool {
     }
 }
 
+/// Drop `storage` and open `files` afresh.
+pub(super) fn open_again(storage: impl LogStorage, files: &MemoryLogFiles) -> Stored {
+    drop(storage);
+    open(files).1
+}
+
 #[test]
 fn a_storage_is_usable_as_a_trait_object() {
     let storage: Box<dyn LogStorage> = Box::new(MemoryLogStorage::new(MemoryLogFiles::new()));
-    assert_eq!(storage.load(&blank(), CAP).unwrap(), StoredLog::default());
+    assert_eq!(
+        storage.open(&blank(), limits()).unwrap(),
+        LogLengths::default()
+    );
 }
 
 #[test]
-fn nothing_but_a_load_is_taken_before_the_first_load() {
+fn nothing_is_taken_before_the_open_and_the_open_is_taken_once() {
     let storage = MemoryLogStorage::new(MemoryLogFiles::new());
+    let not_open = "not been opened";
+    assert!(is_refusal(storage.append(&transaction(2)), not_open));
+    assert!(is_refusal(storage.sync(), not_open));
+    assert!(is_refusal(storage.cut_journal(42), not_open));
+    assert!(is_refusal(storage.begin_image(0), not_open));
+    assert!(is_refusal(storage.write_image(&image(1)), not_open));
+    assert!(is_refusal(storage.finish_image(), not_open));
+    assert!(is_refusal(storage.abandon_image(), not_open));
+    assert!(is_refusal(storage.empty_journal(&mark(1)), not_open));
+    assert!(is_refusal(storage.keep_damaged(CAP), not_open));
     assert!(is_refusal(
-        storage.append(&transaction(2)),
-        "not been loaded"
+        storage.read(LogPart::Journal, 0, &mut [0; 8]),
+        not_open
     ));
-    assert!(is_refusal(storage.sync(), "not been loaded"));
-    assert!(is_refusal(storage.cut_journal(42), "not been loaded"));
-    assert!(is_refusal(
-        storage.write_image(0, &image(1)),
-        "not been loaded"
-    ));
-    assert!(is_refusal(
-        storage.empty_journal(&mark(1)),
-        "not been loaded"
-    ));
-    assert!(is_refusal(storage.keep_damaged(), "not been loaded"));
-    // None of that was a failed call: the first load opens it as new.
-    storage.load(&blank(), CAP).unwrap();
+    // None of that was a failed call: the open finds a new log.
+    storage.open(&blank(), limits()).unwrap();
     storage.append(&transaction(2)).unwrap();
+    // A second open is refused, and is no failed call either.
+    assert!(is_refusal(storage.open(&blank(), limits()), "opened once"));
+    storage.append(&transaction(3)).unwrap();
 }
 
 #[test]
-fn the_first_load_makes_every_name_and_synchronizes_each_and_then_the_names() {
+fn the_open_makes_every_name_and_synchronizes_each_and_then_the_names() {
     let files = MemoryLogFiles::new();
     let (storage, faults) = faulty(&files);
-    let stored = storage.load(&blank(), CAP).unwrap();
     // What it found, not what it made.
-    assert_eq!(stored, StoredLog::default());
+    assert_eq!(
+        storage.open(&blank(), limits()).unwrap(),
+        LogLengths::default()
+    );
     assert_eq!(
         faults.trace(),
         [
@@ -218,19 +290,28 @@ fn the_first_load_makes_every_name_and_synchronizes_each_and_then_the_names() {
     assert_eq!(files.slot(0), Some(Vec::new()));
     assert_eq!(files.slot(1), Some(Vec::new()));
     assert_eq!(files.journal(), Some(blank().to_vec()));
-    // A second load reads and makes nothing.
-    let stored = storage.load(&blank(), CAP).unwrap();
+    // Reading takes no step.
+    let stored = read_all(&storage);
     assert_eq!(stored.slots, [None, None]);
     assert_eq!(stored.journal, Some(blank().to_vec()));
     assert_eq!(faults.steps(), 8);
 }
 
 #[test]
-fn a_later_open_makes_only_what_is_missing() {
+fn a_later_open_makes_only_what_is_missing_and_reports_the_lengths_it_found() {
     let files = files_at(3);
     files.set_slot(1, None);
+    let journal = files.journal().unwrap().len() as u64;
     let (storage, faults) = faulty(&files);
-    let stored = storage.load(&blank(), CAP).unwrap();
+    let found = storage.open(&blank(), limits()).unwrap();
+    assert_eq!(
+        found,
+        LogLengths {
+            slots: [image(1).len() as u64, 0],
+            journal
+        }
+    );
+    let stored = read_all(&storage);
     assert_eq!(stored.slots, [Some(image(1)), None]);
     assert_eq!(judge(&stored).last, 3);
     assert_eq!(faults.trace(), ["create slot1", "sync slot1", "sync names"]);
@@ -239,11 +320,9 @@ fn a_later_open_makes_only_what_is_missing() {
 #[test]
 fn each_call_takes_its_steps_in_the_order_the_design_gives() {
     let files = files_at(3);
-    let (storage, faults) = faulty(&files);
-    storage.load(&blank(), CAP).unwrap();
+    let (storage, faults) = faulty_open(&files);
     let steps = |from: usize| faults.trace().split_off(from);
-    let before = faults.steps();
-    assert_eq!(before, 1, "{:?}", faults.trace());
+    assert_eq!(faults.steps(), 1, "{:?}", faults.trace());
 
     storage.append(&transaction(4)).unwrap();
     storage.append(&transaction(5)).unwrap();
@@ -253,14 +332,22 @@ fn each_call_takes_its_steps_in_the_order_the_design_gives() {
     storage.sync().unwrap();
     assert_eq!(steps(3), ["sync journal"]);
 
-    storage.write_image(1, &image(5)).unwrap();
-    assert_eq!(steps(4), ["truncate slot1", "write slot1", "sync slot1"]);
+    storage.begin_image(1).unwrap();
+    assert_eq!(steps(4), ["truncate slot1"]);
+    storage.write_image(&image(5)[..20]).unwrap();
+    // Part of an image is not one.
+    assert_eq!(judge(&read_all(&storage)).image, Some(1));
+    storage.write_image(&image(5)[20..]).unwrap();
+    storage.write_image(&[]).unwrap();
+    assert_eq!(steps(5), ["write slot1", "write slot1"]);
+    storage.finish_image().unwrap();
+    assert_eq!(steps(7), ["sync slot1"]);
     assert_eq!(files.slot(1), Some(image(5)));
     assert_eq!(files.slot(0), Some(image(1)));
 
     storage.empty_journal(&mark(5)).unwrap();
     assert_eq!(
-        steps(7),
+        steps(8),
         ["write journal", "truncate journal", "sync journal"]
     );
     let mut emptied = blank().to_vec();
@@ -272,7 +359,7 @@ fn each_call_takes_its_steps_in_the_order_the_design_gives() {
     storage.append(&transaction(7)[..9]).unwrap();
     storage.cut_journal(whole).unwrap();
     assert_eq!(
-        steps(10),
+        steps(11),
         [
             "append journal",
             "append journal",
@@ -283,10 +370,86 @@ fn each_call_takes_its_steps_in_the_order_the_design_gives() {
     assert_eq!(judge(&open_again(storage, &files)).last, 6);
 }
 
-/// Drop `storage` and load `files` afresh.
-fn open_again(storage: impl LogStorage, files: &MemoryLogFiles) -> StoredLog {
-    drop(storage);
-    open(files).1
+#[test]
+fn appends_and_syncs_go_on_between_the_parts_of_an_image() {
+    let files = files_at(3);
+    let (storage, faults) = faulty_open(&files);
+    let before = faults.steps();
+    storage.begin_image(1).unwrap();
+    storage.write_image(&image(3)[..20]).unwrap();
+    storage.append(&transaction(4)).unwrap();
+    storage.sync().unwrap();
+    storage.write_image(&image(3)[20..]).unwrap();
+    storage.finish_image().unwrap();
+    assert_eq!(
+        faults.trace().split_off(before),
+        [
+            "truncate slot1",
+            "write slot1",
+            "append journal",
+            "sync journal",
+            "write slot1",
+            "sync slot1"
+        ]
+    );
+    let recovered = judge(&open_again(storage, &files));
+    assert_eq!((recovered.last, recovered.image), (4, Some(3)));
+}
+
+#[test]
+fn an_abandoned_image_leaves_its_slot_empty_and_durably_so() {
+    let files = files_at(3);
+    files.set_slot(1, Some(image(1)));
+    let (storage, faults) = faulty_open(&files);
+    let before = faults.steps();
+    // Nothing to abandon: nothing done.
+    storage.abandon_image().unwrap();
+    assert_eq!(faults.steps(), before);
+
+    storage.begin_image(1).unwrap();
+    storage.write_image(&image(3)[..30]).unwrap();
+    storage.abandon_image().unwrap();
+    assert_eq!(
+        faults.trace().split_off(before),
+        [
+            "truncate slot1",
+            "write slot1",
+            "truncate slot1",
+            "sync slot1"
+        ]
+    );
+    assert_eq!(files.slot(1), Some(Vec::new()));
+    assert_eq!(faults.crash_states().len(), 1);
+    // The other slot and the journal are as they were, and so is the
+    // storage: nothing failed.
+    storage.append(&transaction(4)).unwrap();
+    storage.sync().unwrap();
+    // The spare is written again.
+    checkpoint(&storage, 1, 4).unwrap();
+    let recovered = judge(&open_again(storage, &files));
+    assert_eq!((recovered.last, recovered.image_slot), (4, Some(1)));
+}
+
+#[test]
+fn an_image_is_one_at_a_time_and_only_a_finished_one_lets_the_journal_be_emptied() {
+    let files = files_at(2);
+    let (storage, _) = open(&files);
+    assert!(is_refusal(storage.write_image(&image(2)), "no image"));
+    assert!(is_refusal(storage.finish_image(), "no image"));
+    storage.begin_image(1).unwrap();
+    assert!(is_refusal(storage.begin_image(1), "in progress"));
+    assert!(is_refusal(storage.begin_image(0), "in progress"));
+    assert!(is_refusal(storage.empty_journal(&mark(2)), "in progress"));
+    // An image with nothing in it is not one.
+    assert!(matches!(
+        storage.finish_image(),
+        Err(Error::InvalidArgument(_))
+    ));
+    storage.write_image(&image(2)).unwrap();
+    storage.finish_image().unwrap();
+    storage.empty_journal(&mark(2)).unwrap();
+    assert_eq!(files.slot(0), Some(image(1)));
+    assert_eq!(files.slot(1), Some(image(2)));
 }
 
 #[test]
@@ -332,25 +495,31 @@ fn a_journal_missing_beside_an_image_is_reported_at_every_start_until_it_is_empt
         for _ in 0..2 {
             // No header is put there: the next start must read the loss
             // too, if this one ends before it has dealt with it.
-            let (storage, stored) = open(&files);
+            let storage = MemoryLogStorage::new(files.clone());
+            assert_eq!(storage.open(&blank(), limits()).unwrap().journal, 0);
+            let stored = read_all(&storage);
             assert_eq!(stored.journal, None);
             assert!(judge(&stored).lost_journal());
             assert_eq!(files.journal(), lost);
-            // And nothing can be appended to it.
+            // And nothing can be appended to it; that is a refusal, so
+            // the empty that mends it needs no image first.
             assert!(is_refusal(
                 storage.append(&transaction(4)),
                 "without its header"
             ));
         }
-        let (storage, faults) = faulty(&files);
-        storage.load(&blank(), CAP).unwrap();
+        let (storage, faults) = faulty_open(&files);
         let before = faults.steps();
         checkpoint(&storage, 1, 3).unwrap();
-        let made: &[&str] = if lost.is_none() {
+        let image = [
+            "truncate slot1",
+            "write slot1",
+            "write slot1",
+            "write slot1",
+            "sync slot1",
+        ];
+        let empty: &[&str] = if lost.is_none() {
             &[
-                "truncate slot1",
-                "write slot1",
-                "sync slot1",
                 "create journal",
                 "write journal",
                 "truncate journal",
@@ -358,16 +527,12 @@ fn a_journal_missing_beside_an_image_is_reported_at_every_start_until_it_is_empt
                 "sync names",
             ]
         } else {
-            &[
-                "truncate slot1",
-                "write slot1",
-                "sync slot1",
-                "write journal",
-                "truncate journal",
-                "sync journal",
-            ]
+            &["write journal", "truncate journal", "sync journal"]
         };
-        assert_eq!(faults.trace().split_off(before), made);
+        assert_eq!(
+            faults.trace().split_off(before),
+            [&image[..], empty].concat()
+        );
         storage.append(&transaction(4)).unwrap();
         storage.sync().unwrap();
         let recovered = judge(&open_again(storage, &files));
@@ -381,78 +546,42 @@ fn a_new_log_whose_journal_was_made_and_never_filled_gets_its_header() {
     let files = MemoryLogFiles::new();
     files.set_journal(Some(Vec::new()));
     let (storage, faults) = faulty(&files);
-    assert_eq!(storage.load(&blank(), CAP).unwrap(), StoredLog::default());
+    assert_eq!(
+        storage.open(&blank(), limits()).unwrap(),
+        LogLengths::default()
+    );
     assert_eq!(files.journal(), Some(blank().to_vec()));
     assert!(faults.trace().contains(&"write journal".to_string()));
     assert!(!faults.trace().contains(&"create journal".to_string()));
 }
 
 #[test]
-fn a_part_past_the_cap_is_read_one_octet_past_it() {
-    let files = files_at(2);
-    files.set_slot(1, Some(vec![7; CAP + 500]));
-    let mut journal = files.journal().unwrap();
-    journal.resize(CAP + 300, 0);
-    files.set_journal(Some(journal));
-    let (storage, stored) = open(&files);
-    assert_eq!(stored.slots[1].as_ref().unwrap().len(), CAP + 1);
-    assert_eq!(stored.journal.as_ref().unwrap().len(), CAP + 1);
-    // Such a journal takes nothing more until it is emptied.
-    assert!(matches!(
-        storage.append(&transaction(3)),
-        Err(Error::LimitReached(_))
-    ));
-}
-
-#[test]
-fn the_journal_and_an_image_stay_within_what_a_load_reads() {
-    let files = files_at(1);
-    let (storage, _) = open(&files);
-    let room = CAP - TRANSACTIONS_OFFSET;
-    storage.append(&vec![0xFF; room]).unwrap();
-    assert!(matches!(
-        storage.append(&[0xFF]),
-        Err(Error::LimitReached(_))
-    ));
-    assert_eq!(files.journal().unwrap().len(), CAP);
-    assert!(matches!(
-        storage.write_image(1, &vec![1; CAP + 1]),
-        Err(Error::LimitReached(_))
-    ));
-    assert_eq!(files.slot(1), Some(Vec::new()));
-    storage.write_image(1, &vec![1; CAP]).unwrap();
-}
-
-#[test]
-fn an_image_goes_to_slot_0_or_1_and_holds_something() {
+fn an_image_goes_to_slot_0_or_1() {
     let files = files_at(1);
     let (storage, _) = open(&files);
     assert!(matches!(
-        storage.write_image(2, &image(2)),
-        Err(Error::InvalidArgument(_))
-    ));
-    assert!(matches!(
-        storage.write_image(1, &[]),
+        storage.begin_image(2),
         Err(Error::InvalidArgument(_))
     ));
     assert_eq!(files.slot(0), Some(image(1)));
     assert_eq!(files.slot(1), Some(Vec::new()));
+    storage.begin_image(1).unwrap();
 }
 
 #[test]
 fn a_cut_lies_between_the_mark_and_the_journal_s_end() {
     let files = files_at(3);
     let whole = files.journal().unwrap().len();
+    let (storage, _) = open(&files);
     for len in [0, TRANSACTIONS_OFFSET - 1, whole + 1] {
-        let (storage, _) = open(&files);
         assert!(matches!(
             storage.cut_journal(len),
             Err(Error::InvalidArgument(_))
         ));
         assert_eq!(files.journal().unwrap().len(), whole);
     }
-    let (storage, faults) = faulty(&files);
-    storage.load(&blank(), CAP).unwrap();
+    drop(storage);
+    let (storage, faults) = faulty_open(&files);
     // A cut at the end has nothing to do.
     storage.cut_journal(whole).unwrap();
     assert_eq!(faults.steps(), 1);
@@ -461,6 +590,25 @@ fn a_cut_lies_between_the_mark_and_the_journal_s_end() {
     storage.append(&transaction(2)).unwrap();
     storage.sync().unwrap();
     assert_eq!(judge(&open_again(storage, &files)).last, 2);
+}
+
+#[test]
+fn a_cut_with_nothing_to_cut_still_covers_an_append_no_sync_has() {
+    let files = files_at(3);
+    let (storage, faults) = faulty_open(&files);
+    storage.append(&transaction(4)).unwrap();
+    let whole = files.journal().unwrap().len();
+    let before = faults.steps();
+    storage.cut_journal(whole).unwrap();
+    // The journal is not let go with the append in doubt: a later sync
+    // on a new handle could not answer for it.
+    assert_eq!(faults.trace().split_off(before), ["sync journal"]);
+    let states = faults.crash_states();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].files.journal().unwrap().len(), whole);
+    // And the sync after it has nothing left to do.
+    storage.sync().unwrap();
+    assert_eq!(faults.steps(), before + 1);
 }
 
 #[test]
@@ -486,7 +634,7 @@ fn a_second_storage_on_the_same_files_is_refused_until_the_first_is_dropped() {
     assert!(files.is_locked());
     let second = MemoryLogStorage::new(files.clone());
     assert!(matches!(
-        second.load(&blank(), CAP),
+        second.open(&blank(), limits()),
         Err(Error::InvalidConfig(_))
     ));
     // The refused opener changed nothing and holds nothing.
@@ -499,181 +647,27 @@ fn a_second_storage_on_the_same_files_is_refused_until_the_first_is_dropped() {
 }
 
 #[test]
-fn a_load_that_fails_holds_no_lock() {
+fn an_open_that_fails_holds_no_lock() {
     let files = MemoryLogFiles::new();
     let (storage, faults) = faulty(&files);
     faults.fail_at(4);
-    assert!(storage.load(&blank(), CAP).is_err());
+    assert!(storage.open(&blank(), limits()).is_err());
     assert!(!files.is_locked());
     // Nothing is open: no call is taken, and another opener gets in while
     // the first storage is still there.
     assert!(is_refusal(
         storage.append(&transaction(2)),
-        "not been loaded"
+        "not been opened"
     ));
-    let (other, stored) = open(&files);
-    assert_eq!(stored, StoredLog::default());
+    let other = MemoryLogStorage::new(files.clone());
+    assert_eq!(
+        other.open(&blank(), limits()).unwrap(),
+        LogLengths::default()
+    );
     drop(other);
-    // The same storage may load again, and finishes what the first try
+    // The same storage may open again, and finishes what the first try
     // left undone.
-    storage.load(&blank(), CAP).unwrap();
+    storage.open(&blank(), limits()).unwrap();
     assert!(files.is_locked());
     assert_eq!(files.journal(), Some(blank().to_vec()));
-}
-
-/// One call on a loaded storage, for the failure tests.
-type Call = (&'static str, fn(&dyn LogStorage) -> Result<(), Error>);
-
-const CALLS: [Call; 6] = [
-    ("append", |storage| storage.append(&transaction(5))),
-    ("sync", |storage| {
-        storage.append(&transaction(5))?;
-        storage.sync()
-    }),
-    ("cut", |storage| storage.cut_journal(TRANSACTIONS_OFFSET)),
-    ("image", |storage| storage.write_image(1, &image(4))),
-    ("empty", |storage| storage.empty_journal(&mark(1))),
-    ("keep", |storage| storage.keep_damaged()),
-];
-
-#[test]
-fn a_call_that_fails_at_any_step_refuses_appends_until_an_image_and_then_an_empty() {
-    for (name, call) in CALLS {
-        // How many steps the call takes when nothing fails.
-        let (storage, faults) = faulty(&files_at(4));
-        storage.load(&blank(), CAP).unwrap();
-        let first = faults.steps();
-        call(&storage).unwrap();
-        let steps = faults.steps() - first;
-        assert!(steps > 0, "{name}");
-        drop(storage);
-
-        for failing in 0..steps {
-            let files = files_at(4);
-            let (storage, faults) = faulty(&files);
-            storage.load(&blank(), CAP).unwrap();
-            faults.fail_at(first + failing);
-            assert!(call(&storage).is_err(), "{name} step {failing}");
-
-            let context = format!("{name} failed at step {failing}");
-            assert!(
-                is_refusal(storage.append(&transaction(6)), "takes no append"),
-                "{context}"
-            );
-            assert!(is_refusal(storage.sync(), "takes no append"), "{context}");
-            assert!(
-                is_refusal(storage.cut_journal(TRANSACTIONS_OFFSET), "takes no append"),
-                "{context}"
-            );
-            // The journal is not emptied before an image holds what it
-            // held.
-            let journal = files.journal();
-            assert!(
-                is_refusal(storage.empty_journal(&mark(9)), "only after an image"),
-                "{context}"
-            );
-            assert_eq!(files.journal(), journal, "{context}");
-
-            // A resync: the image, and still no append; the empty, and
-            // appends again. The refused calls in between did not set it
-            // back.
-            storage.write_image(1, &image(9)).unwrap();
-            assert!(
-                is_refusal(storage.append(&transaction(6)), "takes no append"),
-                "{context}"
-            );
-            assert!(is_refusal(storage.sync(), "takes no append"), "{context}");
-            storage.empty_journal(&mark(9)).unwrap();
-            storage.append(&transaction(10)).unwrap();
-            storage.sync().unwrap();
-            let recovered = judge(&open_again(storage, &files));
-            assert_eq!(
-                (recovered.last, recovered.damage()),
-                (10, None),
-                "{context}"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_failure_after_the_image_asks_for_the_image_again() {
-    let files = files_at(4);
-    let (storage, faults) = faulty(&files);
-    storage.load(&blank(), CAP).unwrap();
-    faults.fail_at(faults.steps());
-    assert!(storage.append(&transaction(5)).is_err());
-    storage.write_image(1, &image(6)).unwrap();
-    // The empty fails at its sync.
-    faults.fail_at(faults.steps() + 2);
-    assert!(storage.empty_journal(&mark(6)).is_err());
-    assert!(is_refusal(
-        storage.empty_journal(&mark(6)),
-        "only after an image"
-    ));
-    storage.write_image(0, &image(7)).unwrap();
-    storage.empty_journal(&mark(7)).unwrap();
-    storage.append(&transaction(8)).unwrap();
-    storage.sync().unwrap();
-    assert_eq!(judge(&open_again(storage, &files)).last, 8);
-}
-
-#[test]
-fn a_refused_argument_is_a_failed_call_too() {
-    let (storage, _) = open(&files_at(2));
-    assert!(storage.write_image(5, &image(2)).is_err());
-    assert!(is_refusal(
-        storage.append(&transaction(3)),
-        "takes no append"
-    ));
-}
-
-#[test]
-fn an_image_write_that_fails_leaves_the_spare_empty_and_the_other_slot_whole() {
-    for failing in 0..3 {
-        let files = files_at(4);
-        files.set_slot(1, Some(image(1)));
-        let (storage, faults) = faulty(&files);
-        storage.load(&blank(), CAP).unwrap();
-        faults.fail_at(faults.steps() + failing);
-        assert!(storage.write_image(1, &image(4)).is_err());
-        assert_eq!(files.slot(0), Some(image(1)), "step {failing}");
-        // Part of an image is not left where the next start would find
-        // it; when the truncate itself failed, the old one stays.
-        let spare = files.slot(1).unwrap();
-        assert!(
-            spare.is_empty() || (failing == 0 && spare == image(1)),
-            "step {failing}: {spare:?}"
-        );
-        let recovered = judge(&open_again(storage, &files));
-        assert_eq!((recovered.last, recovered.damage()), (4, None));
-    }
-}
-
-#[test]
-fn an_append_that_fails_part_way_leaves_a_tail_the_next_start_cuts() {
-    let files = files_at(4);
-    let (storage, faults) = faulty(&files);
-    storage.load(&blank(), CAP).unwrap();
-    faults.fail_at(faults.steps());
-    assert!(storage.append(&transaction(5)).is_err());
-    let recovered = judge(&open_again(storage, &files));
-    assert_eq!(
-        (recovered.last, recovered.replayed.tail, recovered.damage()),
-        (4, Tail::Torn, None)
-    );
-}
-
-#[test]
-fn a_crashed_storage_takes_no_step() {
-    let files = files_at(2);
-    let (storage, faults) = faulty(&files);
-    storage.load(&blank(), CAP).unwrap();
-    faults.crash_at(faults.steps());
-    assert!(storage.append(&transaction(3)).is_err());
-    assert!(faults.crashed());
-    assert!(storage.write_image(1, &image(3)).is_err());
-    assert!(storage.load(&blank(), CAP).is_err());
-    assert_eq!(files.journal(), files_at(2).journal());
-    assert_eq!(files.slot(1), Some(Vec::new()));
 }

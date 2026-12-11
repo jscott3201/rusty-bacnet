@@ -8,14 +8,15 @@ use std::process::{Child, Command, Stdio};
 
 use bacnet_types::error::Error;
 
-use super::file_tests::{Scratch, open};
-use super::tests::{CAP, blank, checkpoint, judge, transaction};
+use super::file_tests::{Scratch, open, text, unopened};
+use super::lock::OsLock;
+use super::tests::{blank, checkpoint, judge, limits, read_all, transaction};
 use super::*;
 
 /// Set, to the log's base path, in a process started to hold its lock.
 const CHILD: &str = "RB_LOG_STORAGE_LOCK_CHILD";
 
-fn refused(result: Result<StoredLog, Error>) -> String {
+fn refused(result: Result<LogLengths, Error>) -> String {
     match result {
         Err(Error::InvalidConfig(refusal)) => refusal.to_string(),
         other => panic!("expected a refusal, got {other:?}"),
@@ -31,15 +32,15 @@ fn a_second_opener_in_this_process_is_refused_and_touches_nothing() {
     first.sync().unwrap();
     let journal = fs::read(&first.paths().journal).unwrap();
 
-    let second = FileLogStorage::new(scratch.base()).unwrap();
-    let refusal = refused(second.load(&blank(), CAP));
+    let second = unopened(&scratch.base());
+    let refusal = refused(second.open(&blank(), limits()));
     assert!(refusal.contains("already open"), "{refusal}");
     // The refusal names the log.
     assert!(refusal.contains("trend-7"), "{refusal}");
     // Refused again, however often it asks, and it can do nothing else.
-    refused(second.load(&blank(), CAP));
+    refused(second.open(&blank(), limits()));
     assert!(second.append(&transaction(3)).is_err());
-    assert!(second.write_image(1, b"image").is_err());
+    assert!(second.begin_image(1).is_err());
     assert!(second.empty_journal(&[0; MARK_LEN]).is_err());
     assert_eq!(fs::read(&first.paths().journal).unwrap(), journal);
     assert_eq!(fs::read(&first.paths().slots[1]).unwrap(), b"");
@@ -49,12 +50,13 @@ fn a_second_opener_in_this_process_is_refused_and_touches_nothing() {
     drop(second);
     first.append(&transaction(3)).unwrap();
     first.sync().unwrap();
-    let third = FileLogStorage::new(scratch.base()).unwrap();
-    refused(third.load(&blank(), CAP));
+    let third = unopened(&scratch.base());
+    refused(third.open(&blank(), limits()));
 
     // Dropping the holder does.
     drop(first);
-    assert_eq!(judge(&third.load(&blank(), CAP).unwrap()).last, 3);
+    third.open(&blank(), limits()).unwrap();
+    assert_eq!(judge(&read_all(&third)).last, 3);
     // The lock file stays; only the lock went.
     assert!(third.paths().lock.exists());
 }
@@ -64,8 +66,7 @@ fn a_lock_file_nobody_holds_keeps_nobody_out() {
     let scratch = Scratch::new("stale-file");
     // As a process that was killed leaves it, or a restored backup.
     fs::write(scratch.base().with_extension("lock"), b"").unwrap();
-    let (storage, stored) = open(&scratch.base());
-    assert_eq!(stored, StoredLog::default());
+    let (storage, _) = open(&scratch.base());
     checkpoint(&storage, 0, 1).unwrap();
 }
 
@@ -83,8 +84,8 @@ fn child_opens_the_log_and_holds_its_lock() {
         out.write_all(line.as_bytes()).unwrap();
         out.flush().unwrap();
     };
-    let storage = FileLogStorage::new(&base).unwrap();
-    match storage.load(&blank(), CAP) {
+    let storage = unopened(std::path::Path::new(&base));
+    match storage.open(&blank(), limits()) {
         Ok(_) => say("\nCHILD LOCKED\n".to_string()),
         Err(error) => {
             say(format!("\nCHILD REFUSED {error}\n"));
@@ -122,10 +123,10 @@ fn start_child(base: &Path) -> (Child, String) {
 
 /// Load once the lock a process that has ended held is free. Unix lets a
 /// lock go as the process ends; Windows only says it does so soon after.
-fn load_after_exit(storage: &FileLogStorage) -> StoredLog {
+fn open_after_exit(storage: &FileLogStorage) -> LogLengths {
     let tries = if cfg!(windows) { 500 } else { 1 };
     for attempt in 1..=tries {
-        match storage.load(&blank(), CAP) {
+        match storage.open(&blank(), limits()) {
             Ok(stored) => return stored,
             Err(Error::InvalidConfig(_)) if attempt < tries => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -148,7 +149,7 @@ fn another_process_is_refused_while_this_one_has_the_log_open() {
     // It changed nothing here.
     storage.append(&transaction(2)).unwrap();
     storage.sync().unwrap();
-    assert_eq!(judge(&storage.load(&blank(), CAP).unwrap()).last, 2);
+    assert_eq!(judge(&read_all(&storage)).last, 2);
 }
 
 #[test]
@@ -156,16 +157,16 @@ fn a_log_another_process_has_open_is_refused_until_that_process_ends() {
     let scratch = Scratch::new("lock-theirs");
     let (mut child, said) = start_child(&scratch.base());
     assert_eq!(said, "CHILD LOCKED");
-    let storage = FileLogStorage::new(scratch.base()).unwrap();
-    let refusal = refused(storage.load(&blank(), CAP));
+    let storage = unopened(&scratch.base());
+    let refusal = refused(storage.open(&blank(), limits()));
     assert!(refusal.contains("already open"), "{refusal}");
     // The child ends in its own time: its lock goes with it.
     drop(child.stdin.take());
     child.wait().unwrap();
     // What the child's first open made is there.
-    let stored = load_after_exit(&storage);
-    assert_eq!(stored.slots, [None, None]);
-    assert_eq!(stored.journal, Some(blank().to_vec()));
+    let found = open_after_exit(&storage);
+    assert_eq!(found.slots, [0, 0]);
+    assert_eq!(found.journal, blank().len() as u64);
 }
 
 #[test]
@@ -173,11 +174,91 @@ fn a_killed_process_leaves_a_lock_file_and_no_lock() {
     let scratch = Scratch::new("lock-killed");
     let (mut child, said) = start_child(&scratch.base());
     assert_eq!(said, "CHILD LOCKED");
-    let storage = FileLogStorage::new(scratch.base()).unwrap();
-    refused(storage.load(&blank(), CAP));
+    let storage = unopened(&scratch.base());
+    refused(storage.open(&blank(), limits()));
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(storage.paths().lock.exists());
-    load_after_exit(&storage);
+    open_after_exit(&storage);
     checkpoint(&storage, 0, 1).unwrap();
+}
+
+/// A storage beside `base` whose operating-system lock is `os`.
+fn stubbed(base: &std::path::Path, policy: LockPolicy, os: OsLock) -> FileLogStorage {
+    let storage = FileLogStorage::new(base, policy).unwrap();
+    storage.hooks(|hooks| hooks.os_lock = os);
+    storage
+}
+
+#[test]
+fn a_second_storage_in_this_process_is_refused_where_the_system_s_lock_would_let_it_in() {
+    // As on NFS under Linux, where the lock is the process's: a second
+    // handle is simply granted it. Only the registry keeps it out.
+    let scratch = Scratch::new("registry");
+    let warn = LockPolicy::WarnIfUnsupported;
+    let first = stubbed(&scratch.base(), warn, OsLock::Granted);
+    first.open(&blank(), limits()).unwrap();
+    checkpoint(&first, 0, 1).unwrap();
+    let journal = fs::read(&first.paths().journal).unwrap();
+
+    let second = stubbed(&scratch.base(), warn, OsLock::Granted);
+    let refusal = refused(second.open(&blank(), limits()));
+    assert!(refusal.contains("already open"), "{refusal}");
+    assert!(second.append(&transaction(2)).is_err());
+    assert_eq!(fs::read(&first.paths().journal).unwrap(), journal);
+    // The same file by another path is the same log.
+    let roundabout = scratch.path().join(".").join("trend-7");
+    refused(stubbed(&roundabout, warn, OsLock::Granted).open(&blank(), limits()));
+    // The refused opener's drop lets nothing go.
+    drop(second);
+    refused(stubbed(&scratch.base(), warn, OsLock::Granted).open(&blank(), limits()));
+
+    // The holder's drop does; so does an open that fails after the lock.
+    drop(first);
+    let failing = stubbed(&scratch.base(), warn, OsLock::Granted);
+    failing.hooks(|hooks| {
+        hooks.sync_directory = Some(|_| Err(std::io::Error::other("injected")));
+    });
+    assert!(failing.open(&blank(), limits()).is_err());
+    let third = stubbed(&scratch.base(), warn, OsLock::Granted);
+    third.open(&blank(), limits()).unwrap();
+    // Another log in the same directory is another lock.
+    let other = stubbed(&scratch.path().join("trend-8"), warn, OsLock::Granted);
+    other.open(&blank(), limits()).unwrap();
+}
+
+#[test]
+fn a_file_system_without_locks_is_refused_or_warned_about_as_the_policy_says() {
+    let scratch = Scratch::new("policy");
+    let required = stubbed(&scratch.base(), LockPolicy::Require, OsLock::Unsupported);
+    let refusal = refused(required.open(&blank(), limits()));
+    assert!(refusal.contains("requires a file lock"), "{refusal}");
+    assert!(refusal.contains("trend-7"), "{refusal}");
+    // Refused before a slot or the journal was made, and holding nothing.
+    assert!(!required.paths().journal.exists());
+    assert!(!required.paths().slots[0].exists());
+
+    let warned = stubbed(
+        &scratch.base(),
+        LockPolicy::WarnIfUnsupported,
+        OsLock::Unsupported,
+    );
+    warned.open(&blank(), limits()).unwrap();
+    checkpoint(&warned, 0, 1).unwrap();
+    // Still one storage per log in this process.
+    let second = stubbed(
+        &scratch.base(),
+        LockPolicy::WarnIfUnsupported,
+        OsLock::Unsupported,
+    );
+    refused(second.open(&blank(), limits()));
+    // Where the file system has locks, requiring one changes nothing.
+    drop(warned);
+    let real = FileLogStorage::new(scratch.base(), LockPolicy::Require).unwrap();
+    real.open(&blank(), limits()).unwrap();
+    let error = FileLogStorage::new(scratch.base(), LockPolicy::Require)
+        .unwrap()
+        .open(&blank(), limits())
+        .unwrap_err();
+    assert!(text(&error).contains("already open"), "{error}");
 }
