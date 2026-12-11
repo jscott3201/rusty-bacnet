@@ -406,11 +406,13 @@ fn lock_failed(error: &io::Error) -> bool {
         .is_some_and(|inner| inner.is::<LockFailed>())
 }
 
-/// Whether a lock failed only because the filesystem has no advisory locks
-/// (`ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, or what std calls unsupported). Any
-/// other failure, such as `ENOLCK` from a lock daemon that is down, or
-/// `EBADF` from a lock NFS won't take, says nothing about the file.
-fn lock_unsupported(error: &io::Error) -> bool {
+/// Whether a lock ([`File::try_lock`]) failed only because the filesystem
+/// has no advisory locks (`ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, or what std
+/// calls unsupported). Any other failure, such as `ENOLCK` from a lock
+/// daemon that is down, or `EBADF` from a lock NFS won't take, says nothing
+/// about the file. Public for the other files this stack locks (a durable
+/// log's lock file, #2921), so they read a failed lock by one rule.
+pub fn lock_unsupported(error: &io::Error) -> bool {
     if error.kind() == io::ErrorKind::Unsupported {
         return true;
     }

@@ -8,7 +8,8 @@ are in `crates/bacnet-objects/src/`. BACnet references are clause numbers
 in ANSI/ASHRAE 135-2020. Nothing here was built when this was written.
 The cost figures in §3 were computed from the code; the first PR measured
 them, and §3 marks the measured ones. PR 2, the journal codec, is built:
-§13 records the octet-level choices it made.
+§13 records the octet-level choices it made. PR 3, the storage, is built:
+§14 records the trait as built and where it differs from §9.
 
 ## 1. Summary
 
@@ -908,3 +909,203 @@ framing they share.
   to other records. The codec reports no damage for it; the Audit Log
   store makes it so.
 - **A counter at its end** is reported by name (§13.2, the counter).
+
+## 14. As built (PR 3): storage
+
+`log_persistence::storage` holds the `LogStorage` trait, `StoredLog`,
+`FileLogStorage` (std), `MemoryLogStorage` (alloc only) and, for tests,
+`FaultyLogStorage`. Nothing calls them yet: the logs still save through
+`LogPersistence`, so `log_persistence/file.rs` is still the old backend
+and the new one is `log_persistence/storage/file.rs` until PR 4.
+
+### 14.1 The trait
+
+```rust
+pub trait LogStorage: Send + Sync {
+    fn load(&self, blank_journal: &[u8; TRANSACTIONS_OFFSET], max_len: usize)
+        -> Result<StoredLog, Error>;
+    fn append(&self, transactions: &[u8]) -> Result<(), Error>;
+    fn sync(&self) -> Result<(), Error>;
+    fn cut_journal(&self, len: usize) -> Result<(), Error>;
+    fn write_image(&self, spare: usize, image: &[u8]) -> Result<(), Error>;
+    fn empty_journal(&self, mark: &[u8; MARK_LEN]) -> Result<(), Error>;
+    fn keep_damaged(&self) -> Result<(), Error>;
+}
+```
+
+Where it differs from §9, and why:
+
+- **`load` is given the journal's first octets and a cap.** The storage
+  is octets only and does not know the object, yet it must create the
+  journal with its header (§6.4), so the log hands it
+  `journal::new_journal(object)`. A backend over flash keeps those octets
+  to program again after it erases the journal. `max_len` is the family's
+  slot cap: no part is read past one octet more (§6.9), and it differs by
+  family, so it cannot be the backend's constant.
+- **`load` returns what it found, then creates.** A slot or journal that
+  is missing or empty comes back as `None` even though the call then
+  makes it. The log can thereby tell a new log (nothing) from a journal
+  lost beside an image (§13.3).
+- **`cut_journal(len)` is new.** §6.5 step 4 cuts a torn tail off
+  (truncate, sync) and §9 had no call for it. A medium that cannot
+  shorten a journal returns an error, and the failure rule below then
+  gives the log its other way out: an image and an empty.
+- **The mark and the blank journal are arrays**, so a wrong length does
+  not compile.
+- **`empty_journal` writes the header again with the mark**, as one write
+  of 42 octets at offset 0. §6.2 calls the header "never rewritten"; on a
+  sound journal these are the same octets in the same sector the mark's
+  rewrite touches anyway. It is what repairs a journal whose header was
+  damaged or was never written whole: without it such a journal would
+  read as damage at every start for ever.
+
+### 14.2 After a failed call
+
+§9: after any error a backend refuses every `append` until `write_image`
+and `empty_journal` have both succeeded. As built:
+
+- "Any error" is every `Err` a call returns after a load, a refused
+  argument (slot 2, a cut outside the journal, a part past the cap)
+  included. Only the refusals that are themselves this rule, and "not
+  loaded yet", leave the state as it was.
+- Refused with `append`: `sync` (a sync that succeeds after one that
+  failed would claim what it cannot know) and `cut_journal`.
+- `empty_journal` is refused until `write_image` has succeeded since the
+  failure: the order matters, since an empty first would drop changes no
+  image holds. A failure between the two asks for the image again.
+- `write_image`, `keep_damaged` and `load` are always taken.
+- A first `load` that fails holds no lock afterwards and can be tried
+  again.
+
+One consequence for §6.5 step 5 (image, copy, empty): if `keep_damaged`
+fails, the log owes another image before the empty.
+
+### 14.3 Files and the order of steps
+
+`<path>.slot0`, `<path>.slot1`, `<path>.journal`, `<path>.lock` and
+`<path>.journal.damaged.<n>`, each the base path with an ending, as
+`FileLogPersistence` builds its two. The directory is created if it is
+missing.
+
+| Call | Steps, in order |
+|---|---|
+| first `load` | take the lock; read slot 0, slot 1, the journal; for each slot that is missing: create it empty, `sync_all`; if no slot holds an octet and the journal is missing or empty: create it if missing, write the header and zero mark, `sync_all`; synchronize the directory; list the damaged copies and log an error if there are any |
+| later `load` | read the three parts |
+| `append` | open the journal for writing if it is not open; write at its end |
+| `sync` | `sync_all` the journal if anything was appended since the last one; close it |
+| `cut_journal` | truncate; `sync_all`; close |
+| `write_image` | open the slot; truncate to 0; write the image; `sync_all`; close. On failure: truncate to 0 and `sync_all`, best effort |
+| `empty_journal` | (create the journal, if a load found it missing beside an image;) write header and mark at 0; truncate to 42; `sync_all`; (synchronize the directory, if created;) close |
+| `keep_damaged` | read the journal, at most `max_len` octets; list the copies; `publish` the new one, creating only; remove the oldest but the first while more than eight are kept |
+
+- **Names.** After the first load no call makes a name, with two
+  exceptions that each end in their own directory sync: a damaged copy,
+  and a journal that went missing beside an image. A journal or slot
+  deleted under a running log is not made again: the calls fail and the
+  log is refusing until a restart. A directory sync that fails with a
+  real error fails the load; one the filesystem cannot do, and Windows,
+  go on as §6.4 says.
+- **A journal lost beside an image is not given a header at load.** If it
+  were, a start that died before dealing with the loss would leave a
+  sound blank journal, and the next start would read a checkpoint cut
+  short (row 5), not a loss. Left missing or empty it reads as lost at
+  every start until an image and an empty have dealt with it.
+- **A journal shorter than its header and mark takes no append** (one a
+  first open was cut short on, or one found empty beside an image). The
+  log's first act on it is an empty, in both cases.
+- **The journal's descriptor** is open from an append to the sync that
+  covers it, so that a write-back error since the append reaches that
+  sync, and is closed by every sync, cut, empty and failure.
+- **Writes are positioned**, not `O_APPEND`: the same handle rewrites the
+  mark and truncates, which an append-only handle cannot do on Windows
+  and does at the wrong offset on Linux.
+
+### 14.4 The lock
+
+`File::try_lock` on `<path>.lock` (std 1.89; the MSRV is 1.95), taken by
+the first load and held until the storage is dropped. A second opener is
+refused with `Error::InvalidConfig` naming the base path, before it reads
+anything, however often it asks, and it can then do nothing else. The
+lock is the operating system's: `flock` on Unix and `LockFileEx` on
+Windows both conflict between two handles of one process, and both go
+when the holding process ends, so a lock file left by a killed process
+keeps nobody out. A filesystem without locks is recognized by
+`bacnet_types::durable::lock_unsupported` (#3045's rule, made public for
+this) and gets a warning. There is no PID file.
+
+### 14.5 Damaged copies
+
+`<path>.journal.damaged.<n>`, `n` in decimal from 1. A new copy takes a
+number above every number in use, so none is reused while its copy
+exists and a copy is never written over: `publish` creates only, and a
+number found taken at that moment is passed over for the next. The copy
+is in place before any is removed. Then, while more than eight regular
+files are kept, the lowest-numbered but the first goes: the first copy
+and the seven most recent stay. A removal that fails is logged and left
+for the next keep, which removes down to eight again; so does a ninth
+left by a crash between the two steps.
+
+A name counts as a copy only if its ending is such a number as written
+(no sign, no leading zero, at most 2^32 - 1). Anything else under such a
+name (a directory, a link) keeps its number taken and is neither counted
+nor removed. A copy's name is the journal's own file name and a number,
+so it lies in the journal's directory. A journal with no octets is not
+copied. `FileLogStorage` logs an error at each open while copies exist,
+and a warning naming each copy as it is kept.
+
+### 14.6 What stays with the store (PR 4)
+
+- **The disk bound and the hard cap** (§12.1 decision 2, §12.2 row 12).
+  §9 puts no check in storage, and none of the two is here. Storage only
+  refuses what its own `load` could not read back: an append that takes
+  the journal past `max_len`, and an image longer than it. That refusal
+  is a failed call, so it ends in an image and an empty.
+- **Which slot is the spare**, the counter, the cadence, the backoff.
+- **Chunks.** §6.6 has a checkpoint's load and image write run in chunks
+  and be abandoned between them; §9's `load` and `write_image` are whole
+  calls, and that is what is built. As it stands the shortest wait for an
+  in-place appender is one storage call, which for `write_image` is a
+  whole image and its sync. PR 4 has to choose: pass a "keep going"
+  check into `write_image` (and `load`), or split the image write into
+  begin, chunk and finish calls, which would also let a device write an
+  image it never holds whole. The engine's steps already write at an
+  offset, so either is a change to the trait and the engine, not to the
+  file code.
+
+### 14.7 One engine, and the fault model
+
+Every backend is the same engine (`storage/engine.rs`) over a private
+`Medium`, whose calls are single steps: create, write at an offset,
+append, truncate, sync, sync the names, keep or remove a copy. The engine
+alone decides their order. `FileLogStorage` supplies files,
+`MemoryLogStorage` vectors, and `FaultyLogStorage` (hidden, behind
+`test-support`) vectors with a model of durability laid over them: a
+part's octets are durable as of its last sync, and a part created since
+the last sync of the names may be gone. A power loss keeps any subset of
+the changes since (except a subset that leaves a gap before a later
+write), and the last write it keeps may have arrived in part, or as a
+file already lengthened and zero where the octets were to go. So the
+crash tests run the order that ships, and a sync dropped from the engine
+fails them.
+
+The tests cut every step of a first open, appends with a sync, a
+checkpoint with an unsynchronized append, the checkpoint after it (into
+the other slot), a resync after a failed append, a torn tail's cut, and
+the replacement of a lost journal. For each state the model allows, a
+start picks the newest image that verifies, replays leniently, and must
+reach a state between what had been promised durable and what had been
+handed over, with no number skipped and no damage but a header or mark
+that was itself being written; it must then take another transaction.
+The image in these tests is a stand-in with a checksum; the logs' own
+images come with PR 4.
+
+### Not verified
+
+- **On Windows and Linux nothing was run** by the author: the file and
+  lock tests ran on macOS, and the other two are left to CI. That a lock
+  is gone at once when a Windows process is killed is not promised by
+  the platform; the tests wait for it there.
+- **That `sync_all` reaches the medium**, and what a real filesystem
+  leaves after a power loss, is the model's assumption, not a test.
+- **A directory with thousands of logs**: each open lists it once for
+  damaged copies, which grows with the square of the number of logs.
