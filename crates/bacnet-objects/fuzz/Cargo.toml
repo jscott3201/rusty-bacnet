@@ -42,6 +42,14 @@ test = false
 doc = false
 bench = false
 
+# The log journal's replay (#2921), on octets alone: no backend.
+[[bin]]
+name = "log_journal_restore"
+path = "fuzz_targets/log_journal_restore.rs"
+test = false
+doc = false
+bench = false
+
 [[bin]]
 name = "log_restore_file"
 path = "fuzz_targets/log_restore_file.rs"
