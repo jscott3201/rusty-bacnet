@@ -103,6 +103,11 @@ impl ObjectDatabase {
         ) {
             return;
         }
+        // A port that comes in with a hub lent, after the clock reader was
+        // bound, would otherwise wait for a publication it may never get.
+        if oid.object_type() == ObjectType::NETWORK_PORT && self.clocks.clock.is_some() {
+            self.lend_sc_clock_to(&oid);
+        }
         // No Device, nothing to tell, and no port is read.
         let devices = self.find_by_type(ObjectType::DEVICE);
         if devices.is_empty() {
@@ -242,18 +247,34 @@ impl ObjectDatabase {
     /// lent: the link's new records then read unspecified, as the
     /// database's own times do, until a reader is bound again. A publication with no reader does not come
     /// here, so that link keeps its events to date once one is bound.
+    /// A hub lent to a port's declaration is lent the same clock, for the
+    /// records it keeps of its connections and of the requests it refused;
+    /// a port added with one after the reader was bound is lent it then.
     pub(super) fn lend_sc_clock_internal(&mut self) {
-        let clock = self.clocks.clock.clone();
         for oid in self.sc_port_oids() {
-            let status =
-                (self.builtin_sc_port_mut(&oid)).and_then(|port| port.sc_status_internal());
-            if let Some(status) = status {
-                let clock = clock.clone();
-                status.lend_clock(Box::new(move |age| {
-                    let now = crate::clock::current_datetime(Some(clock.as_deref()?))?;
-                    crate::clock::datetime_before(now, age)
-                }));
-            }
+            self.lend_sc_clock_to(&oid);
+        }
+    }
+
+    /// [`lend_sc_clock_internal`](Self::lend_sc_clock_internal) for the
+    /// port `oid`, if it is a BACnet/SC port.
+    fn lend_sc_clock_to(&mut self, oid: &ObjectIdentifier) {
+        let clock = self.clocks.clock.clone();
+        let lent = || -> bacnet_types::sc_port::ScPortClock {
+            let clock = clock.clone();
+            Box::new(move |age| {
+                let now = crate::clock::current_datetime(Some(clock.as_deref()?))?;
+                crate::clock::datetime_before(now, age)
+            })
+        };
+        let Some(port) = self.builtin_sc_port_mut(oid) else {
+            return;
+        };
+        if let Some(status) = port.sc_status_internal() {
+            status.lend_clock(lent());
+        }
+        if let Some(hub) = port.sc_hub_function_internal() {
+            hub.status().lend_clock(lent());
         }
     }
 

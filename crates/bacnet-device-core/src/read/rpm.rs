@@ -51,6 +51,23 @@ pub(crate) fn expand(
     ) {
         return visit(id);
     }
+    expand_special(object, id, &mut visit)
+}
+
+/// [`expand`] for ALL, REQUIRED and OPTIONAL (`id` is one of them).
+///
+/// Out of line, and one copy for every caller: inlined into the planner,
+/// the test of a row's presence condition is part of the planner's code,
+/// and a condition added to the list then moved the cost of a request that
+/// names its properties and never comes here (#2852: two conditions,
+/// +23 instructions for each ReadPropertyMultiple of ten named
+/// properties, all in `plan_specs`'s own count).
+#[inline(never)]
+fn expand_special(
+    object: &dyn BACnetObject,
+    id: PropertyIdentifier,
+    visit: &mut dyn FnMut(PropertyIdentifier) -> Result<(), ReadFailure>,
+) -> Result<(), ReadFailure> {
     for row in object.property_metadata().iter() {
         let selected = match id {
             PropertyIdentifier::ALL => row.property_identifier != PropertyIdentifier::PROPERTY_LIST,

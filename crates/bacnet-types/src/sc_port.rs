@@ -31,13 +31,23 @@
 //! the object bounds them again when it serves them
 //! ([`MAX_DIRECT_CONNECTIONS_SERVED`]). Any reader of the port learns those
 //! addresses and identifiers.
+//!
+//! **A hub on the port.** A device that runs the hub function on its
+//! BACnet/SC port lends the port a second view, [`ScHubFunctionStatus`],
+//! which the hub implements: whether it is running, the connections it
+//! accepted and the connection requests it refused. The same rules hold
+//! for it. A port with no hub lent has no hub function rows: a hub the
+//! device runs elsewhere is not this port's.
 
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use crate::constructed::{BACnetSCDirectConnection, BACnetSCHubConnection};
+use crate::constructed::{
+    BACnetSCDirectConnection, BACnetSCFailedConnectionRequest, BACnetSCHubConnection,
+    BACnetSCHubFunctionConnection,
+};
 use crate::enums::ScHubConnectorState;
 use crate::primitives::{Date, Time};
 
@@ -56,6 +66,20 @@ pub const MAX_ERROR_DETAILS: usize = 64;
 /// serves the first of them in the list's order, the longest-standing,
 /// and none of the others: the newest connections are then not shown.
 pub const MAX_DIRECT_CONNECTIONS_SERVED: usize = 1024;
+
+/// The most records of accepted connections a port's
+/// SC_Hub_Function_Connection_Status serves, whatever the hub lent to it
+/// hands it. A hub's own bound is its client limit and a fixed few that
+/// ended, and no more than this. Handed more, the object cuts the list as
+/// it cuts the direct connections ([`MAX_DIRECT_CONNECTIONS_SERVED`]).
+pub const MAX_HUB_FUNCTION_CONNECTIONS_SERVED: usize = 1024;
+
+/// The most refused connection requests a port's
+/// SC_Failed_Connection_Requests serves: those its hub function kept and
+/// those its direct listener kept, each a fixed few, the hub's first.
+/// Handed more, the object serves the last of each list, which keeps them
+/// in the order they came.
+pub const MAX_FAILED_REQUESTS_SERVED: usize = 64;
 
 /// Whether a row can show `uri`: at most [`MAX_URI_OCTETS`] of printable
 /// ASCII, with no user information (an `@`), which could carry a password
@@ -185,11 +209,49 @@ pub trait ScPortStatus: Send + Sync {
         Vec::new()
     }
 
+    /// The connection requests the link's direct listener refused (Clause
+    /// 12.56.Y23), one consistent copy of a fixed few, the earliest first:
+    /// at most one for each source the latest of them came from. The
+    /// default is a link that keeps none.
+    fn failed_requests(&self) -> Vec<BACnetSCFailedConnectionRequest> {
+        Vec::new()
+    }
+
     /// Lend the link `clock`, the device's, to date its records with. A
     /// record made before any clock was lent is dated then, from its age;
     /// with no clock lent, every date and time reads unspecified. A clock
     /// lent later replaces this one for the records still to come. The
     /// default is a link that keeps no records and drops the clock.
+    fn lend_clock(&self, clock: ScPortClock) {
+        drop(clock);
+    }
+}
+
+/// The hub function a device runs on its BACnet/SC port, lent to that
+/// port's Network Port object (Addendum 135-2020cc, Clauses 12.56.Y14, Y17
+/// and Y23).
+///
+/// Called under the database guard on every read of a hub function row,
+/// so an implementation answers at once, as an [`ScPortStatus`] does. What
+/// it reports is what its peers did: every reader of the port learns the
+/// address, VMAC and device UUID of each node the hub accepted and of each
+/// peer it refused. A site that must not show them does not lend the hub.
+pub trait ScHubFunctionStatus: Send + Sync {
+    /// Whether the hub function is running now (Clause 12.56.Y14).
+    fn enabled(&self) -> bool;
+
+    /// The records of the connections the hub accepted (Clause 12.56.Y17),
+    /// one consistent copy, bounded by the hub's client limit, in the order
+    /// of each record's latest event, as
+    /// [`ScPortStatus::direct_connections`] is.
+    fn connections(&self) -> Vec<BACnetSCHubFunctionConnection>;
+
+    /// The connection requests the hub refused (Clause 12.56.Y23), as
+    /// [`ScPortStatus::failed_requests`] gives a listener's.
+    fn failed_requests(&self) -> Vec<BACnetSCFailedConnectionRequest>;
+
+    /// Lend the hub `clock`, the device's, to date its records with, as
+    /// [`ScPortStatus::lend_clock`] does for a link. The default drops it.
     fn lend_clock(&self, clock: ScPortClock) {
         drop(clock);
     }

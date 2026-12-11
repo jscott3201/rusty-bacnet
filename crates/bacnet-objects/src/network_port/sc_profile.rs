@@ -1,14 +1,25 @@
 //! What a BACnet/SC port declares beyond its link (#2852): the File objects
-//! it names for its certificates.
+//! it names for its certificates, and the hub function its device runs on
+//! it, if any.
 //!
 //! Everything else an SC port reports comes from its link, which lends it
 //! when the port is published
 //! ([`ScPortStatus`](bacnet_types::sc_port::ScPortStatus)), so the two can't
 //! disagree. The certificate Files are the device's own objects, so their
-//! instances are the declaration's to choose.
+//! instances are the declaration's to choose. A hub is not part of a
+//! link: the application starts it, so the application says which port it
+//! belongs to by lending it here ([`ScHubFunction`]).
+
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::fmt;
 
 use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::sc_port::{ScHubFunctionStatus, uri_fits_row};
+
+use super::sc::MAX_ACCEPT_URIS;
 
 /// The instances of the File objects a BACnet/SC port names for its
 /// certificates (Addendum 135-2020cc, Clauses 12.56.Y24 to Y26): the
@@ -103,8 +114,119 @@ impl Default for ScCertificateFiles {
     }
 }
 
-/// What a BACnet/SC port declares beyond its link: today, the instances of
-/// its certificate Files. See the module docs.
+/// The hub function a device runs on its BACnet/SC port, lent to that
+/// port's declaration (Addendum 135-2020cc, Table 12-71.8 footnote 2).
+///
+/// A port with one serves the hub function rows: whether the hub is
+/// running, the connections it accepted, the connection requests it
+/// refused and the URIs given here. A port without one serves none of
+/// them, and is right not to: a hub the device runs apart from this port
+/// (or a hub process that is no BACnet device) is not this port's.
+///
+/// `status` is the hub's own view; a `bacnet_transport::sc_hub::ScHub`
+/// gives its with `port_status()`. Lending it shows every reader of the
+/// port the address, VMAC and device UUID of each node the hub accepted
+/// and of each peer it refused.
+///
+/// While a hub is lent, the port will refuse changes to its certificates
+/// once it takes them (the hub's TLS configuration is the application's,
+/// built through the hub's own API); see
+/// [`NetworkPortObject::sc_hub_lent`](super::NetworkPortObject::sc_hub_lent).
+///
+/// ```
+/// use std::sync::Arc;
+/// use bacnet_objects::network_port::{ScHubFunction, ScPortProfile};
+/// use bacnet_types::constructed::{BACnetSCFailedConnectionRequest, BACnetSCHubFunctionConnection};
+/// use bacnet_types::sc_port::ScHubFunctionStatus;
+///
+/// struct Stopped;
+/// impl ScHubFunctionStatus for Stopped {
+///     fn enabled(&self) -> bool { false }
+///     fn connections(&self) -> Vec<BACnetSCHubFunctionConnection> { Vec::new() }
+///     fn failed_requests(&self) -> Vec<BACnetSCFailedConnectionRequest> { Vec::new() }
+/// }
+///
+/// let hub = ScHubFunction::new(Arc::new(Stopped)).with_accept_uris(["wss://hub.example:4443"]);
+/// let profile = ScPortProfile::default().with_hub_function(hub);
+/// assert!(profile.check().is_ok());
+/// let odd = ScHubFunction::new(Arc::new(Stopped)).with_accept_uris(["wss://user:secret@hub"]);
+/// assert!(ScPortProfile::default().with_hub_function(odd).check().is_err());
+/// ```
+#[derive(Clone)]
+pub struct ScHubFunction {
+    status: Arc<dyn ScHubFunctionStatus>,
+    accept_uris: Vec<String>,
+}
+
+impl ScHubFunction {
+    /// The hub function whose view is `status`, with no accept URI.
+    pub fn new(status: Arc<dyn ScHubFunctionStatus>) -> Self {
+        Self {
+            status,
+            accept_uris: Vec::new(),
+        }
+    }
+
+    /// The same hub function, with `uris` as the WebSocket URIs a node may
+    /// reach it by, which SC_Hub_Function_Accept_URIs shows (Clause
+    /// 12.56.Y15). They are for a reader's information: they configure
+    /// nothing, and the hub listens where the application bound it. Each
+    /// is served as given, query string and all, to every reader of the
+    /// object, so none may hold a token or any other secret.
+    /// [`ScPortProfile::check`] refuses more than 16, and one a row can't
+    /// show ([`uri_fits_row`]).
+    pub fn with_accept_uris(mut self, uris: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.accept_uris = uris.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// The URIs [`with_accept_uris`](Self::with_accept_uris) gave.
+    pub fn accept_uris(&self) -> &[String] {
+        &self.accept_uris
+    }
+
+    /// The hub's view.
+    pub fn status(&self) -> &Arc<dyn ScHubFunctionStatus> {
+        &self.status
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.accept_uris.len() > MAX_ACCEPT_URIS {
+            return Err(Error::invalid_config(
+                "a BACnet/SC port shows at most 16 hub function accept URIs",
+            ));
+        }
+        if !self.accept_uris.iter().all(|uri| uri_fits_row(uri)) {
+            return Err(Error::invalid_config(
+                "a hub function accept URI must be at most 256 octets of printable ASCII \
+                 with no user information (no '@')",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for ScHubFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScHubFunction")
+            .field("accept_uris", &self.accept_uris)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Two are equal when they lend the same hub and give the same URIs.
+impl PartialEq for ScHubFunction {
+    fn eq(&self, other: &Self) -> bool {
+        core::ptr::addr_eq(Arc::as_ptr(&self.status), Arc::as_ptr(&other.status))
+            && self.accept_uris == other.accept_uris
+    }
+}
+
+impl Eq for ScHubFunction {}
+
+/// What a BACnet/SC port declares beyond its link: the instances of its
+/// certificate Files, and the hub function its device runs on it. See the
+/// module docs.
 ///
 /// ```
 /// use bacnet_objects::network_port::{ScCertificateFiles, ScPortProfile};
@@ -121,6 +243,9 @@ impl Default for ScCertificateFiles {
 pub struct ScPortProfile {
     /// The File instances the port names for its certificates.
     pub certificate_files: ScCertificateFiles,
+    /// The hub function the device runs on this port; `None` for a port
+    /// that hosts no hub.
+    pub hub_function: Option<ScHubFunction>,
 }
 
 impl ScPortProfile {
@@ -130,8 +255,21 @@ impl ScPortProfile {
         self
     }
 
-    /// Refuse what [`ScCertificateFiles::check`] refuses.
+    /// The same profile, with `hub` as the hub function the device runs on
+    /// this port.
+    pub fn with_hub_function(mut self, hub: ScHubFunction) -> Self {
+        self.hub_function = Some(hub);
+        self
+    }
+
+    /// Refuse what [`ScCertificateFiles::check`] refuses, and a hub
+    /// function with more accept URIs than a row shows or one a row can't
+    /// show ([`ScHubFunction::with_accept_uris`]).
     pub fn check(&self) -> Result<(), Error> {
-        self.certificate_files.check()
+        self.certificate_files.check()?;
+        match &self.hub_function {
+            Some(hub) => hub.check(),
+            None => Ok(()),
+        }
     }
 }

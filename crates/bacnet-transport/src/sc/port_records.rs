@@ -28,12 +28,13 @@
 //! one that doesn't fit a row ([`uri_fits_row`]) is kept as an empty string
 //! and counted.
 //!
+//! **Refused requests.** With a direct listener (feature `sc-tls`), the
+//! link also keeps the connection requests it refused (Clause 12.56.Y23),
+//! a fixed few (`failed_requests`).
+//!
 //! **Dates.** The link has no wall clock. A device lends one
 //! ([`ScPortRecorder::lend_clock`]) and each event is dated once, when it
-//! happens. An event the link has no date for, from before any clock or
-//! under one that had none to give, keeps its monotonic instant and is
-//! dated from its age by the next clock lent that has a date. Until then,
-//! its date and time read unspecified.
+//! happens, or later from its age (`record_dates`).
 //!
 //! **Locks.** Two leaf mutexes, the clock's and then the records'. An event
 //! reads the clock under the first alone, so a slow clock never holds the
@@ -44,19 +45,19 @@ use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
 
-use bacnet_types::constructed::{
-    BACnetHostNPort, BACnetSCDirectConnection, BACnetSCHubConnection, UNSPECIFIED_DATE_TIME,
-};
+#[cfg(feature = "sc-tls")]
+use bacnet_types::constructed::BACnetSCFailedConnectionRequest;
+use bacnet_types::constructed::{BACnetHostNPort, BACnetSCDirectConnection, BACnetSCHubConnection};
 use bacnet_types::enums::{ErrorClass, ErrorCode, ScConnectionState as RowState};
-use bacnet_types::primitives::{Date, Time};
 use bacnet_types::sc_port::{
     MAX_DIRECT_CONNECTIONS_SERVED, MAX_ERROR_DETAILS, ScPortClock, uri_fits_row,
 };
 use bacnet_types::sync::MutexExt;
-use tokio::time::Instant;
 
+#[cfg(feature = "sc-tls")]
+use super::failed_requests::{FailedRequest, FailedRequests};
+use super::record_dates::{Dater, Stamp};
 use super::{ScActiveHub, ScDisconnectCause};
 use crate::sc_frame::Vmac;
 use crate::warn_throttle::WarnThrottle;
@@ -64,27 +65,6 @@ use crate::warn_throttle::WarnThrottle;
 /// The records kept for direct connections that ended or never connected,
 /// beyond one for each connection the link may hold at once.
 pub(crate) const ENDED_RECORDS_KEPT: usize = 16;
-
-/// When something happened, as far as the recorder can say yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stamp {
-    /// It hasn't.
-    Never,
-    /// With no clock lent, or under one that had no date to give: dated
-    /// from its age by the next clock lent that has one.
-    Undated(Instant),
-    /// Dated by the clock.
-    Dated((Date, Time)),
-}
-
-impl Stamp {
-    fn shown(self) -> (Date, Time) {
-        match self {
-            Self::Dated(when) => when,
-            Self::Never | Self::Undated(_) => UNSPECIFIED_DATE_TIME,
-        }
-    }
-}
 
 /// The error a record carries, and the few words on it.
 type Fault = ((ErrorClass, ErrorCode), String);
@@ -133,6 +113,9 @@ struct Records {
     primary: HubRecord,
     failover: HubRecord,
     direct: VecDeque<DirectRecord>,
+    /// The connection requests the direct listener refused.
+    #[cfg(feature = "sc-tls")]
+    failed: FailedRequests,
 }
 
 impl Records {
@@ -141,6 +124,8 @@ impl Records {
             primary: HubRecord::NEVER,
             failover: HubRecord::NEVER,
             direct: VecDeque::new(),
+            #[cfg(feature = "sc-tls")]
+            failed: FailedRequests::new(),
         }
     }
 
@@ -210,7 +195,10 @@ impl Records {
             .direct
             .iter_mut()
             .flat_map(|record| [&mut record.connected, &mut record.disconnected]);
-        hubs.chain(direct)
+        let all = hubs.chain(direct);
+        #[cfg(feature = "sc-tls")]
+        let all = all.chain(self.failed.stamps());
+        all
     }
 }
 
@@ -230,9 +218,8 @@ pub(crate) struct DirectUp {
 
 /// A link's connection records; see the module docs.
 pub(crate) struct ScPortRecorder {
-    /// The device's clock, once lent. Held while an event is recorded, so
-    /// an event is dated by the clock or kept for it, never neither.
-    clock: StdMutex<Option<ScPortClock>>,
+    /// The device's clock, once lent.
+    clock: Dater,
     /// Taken after `clock`, or alone.
     records: StdMutex<Records>,
     /// Dialled URIs kept empty because they don't fit a row.
@@ -246,7 +233,7 @@ pub(crate) struct ScPortRecorder {
 impl ScPortRecorder {
     pub(crate) fn new() -> Self {
         Self {
-            clock: StdMutex::new(None),
+            clock: Dater::new(),
             records: StdMutex::new(Records::new()),
             blanked_uris: AtomicU64::new(0),
             blanked: WarnThrottle::default(),
@@ -273,42 +260,32 @@ impl ScPortRecorder {
     }
 
     /// Record one event: `change` gets the records and the event's stamp,
-    /// read from the clock before the records are locked. With no clock,
-    /// or one that has no date now, the event keeps its instant for a
-    /// later clock to date.
+    /// read from the clock before the records are locked.
     fn record(&self, change: impl FnOnce(&mut Records, Stamp)) {
-        let clock = self.clock.locked();
-        let now = match clock.as_ref().and_then(|clock| clock(Duration::ZERO)) {
-            Some(when) => Stamp::Dated(when),
-            None => Stamp::Undated(Instant::now()),
-        };
-        change(&mut self.records.locked(), now);
+        self.clock
+            .record(|now| change(&mut self.records.locked(), now));
     }
 
     /// Take `clock` as the device's, and date with it every event still
-    /// waiting for a date, each from its age. An event the clock has no
-    /// date for goes on waiting, for a clock lent later.
+    /// waiting for a date, each from its age.
     pub(crate) fn lend_clock(&self, clock: ScPortClock) {
-        let mut held = self.clock.locked();
-        let undated: Vec<Instant> = (self.records.locked().stamps())
-            .filter_map(|stamp| match stamp {
-                Stamp::Undated(at) => Some(*at),
-                _ => None,
-            })
-            .collect();
-        let now = Instant::now();
-        let dated: Vec<(Instant, Option<(Date, Time)>)> = undated
-            .into_iter()
-            .map(|at| (at, clock(now.saturating_duration_since(at))))
-            .collect();
-        for stamp in self.records.locked().stamps() {
-            if let Stamp::Undated(at) = *stamp
-                && let Some((_, Some(when))) = dated.iter().find(|(dated, _)| *dated == at)
-            {
-                *stamp = Stamp::Dated(*when);
-            }
-        }
-        *held = Some(clock);
+        self.clock.lend(clock, |visit| {
+            self.records.locked().stamps().for_each(visit);
+        });
+    }
+
+    /// The direct listener refused `request`, or lost it before its
+    /// Connect exchange completed.
+    #[cfg(feature = "sc-tls")]
+    pub(crate) fn request_failed(&self, request: FailedRequest) {
+        self.record(|records, now| records.failed.put(now, request));
+    }
+
+    /// One copy of the requests the direct listener refused, the earliest
+    /// first.
+    #[cfg(feature = "sc-tls")]
+    pub(crate) fn failed_requests(&self) -> Vec<BACnetSCFailedConnectionRequest> {
+        self.records.locked().failed.shown()
     }
 
     /// The start failed before it connected: the records read as before

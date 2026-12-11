@@ -238,7 +238,8 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         // Addendum 135-2020bv's Schedule row (revision 24, #2853).
         | P::WRITE_EVERY_SCHEDULED_ACTION
         | P::SC_DIRECT_CONNECT_INITIATE_ENABLE
-        | P::SC_DIRECT_CONNECT_ACCEPT_ENABLE => single(D::Boolean),
+        | P::SC_DIRECT_CONNECT_ACCEPT_ENABLE
+        | P::SC_HUB_FUNCTION_ENABLE => single(D::Boolean),
         P::APDU_LENGTH
         | P::APDU_SEGMENT_TIMEOUT
         | P::APDU_TIMEOUT
@@ -496,7 +497,8 @@ const fn by_identifier(property: P) -> Option<ValueType> {
         | P::FLOOR_TEXT
         | P::CAR_DOOR_TEXT
         | P::STAGE_NAMES
-        | P::SC_DIRECT_CONNECT_ACCEPT_URIS => array(D::CharacterString),
+        | P::SC_DIRECT_CONNECT_ACCEPT_URIS
+        | P::SC_HUB_FUNCTION_ACCEPT_URIS => array(D::CharacterString),
         P::OBJECT_LIST | P::STRUCTURED_OBJECT_LIST | P::CONFIGURATION_FILES | P::GROUP_MEMBERS => {
             array(D::ObjectIdentifier)
         }

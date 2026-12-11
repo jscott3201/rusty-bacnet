@@ -160,6 +160,24 @@ impl DirectMembership {
         }
     }
 
+    /// Record a connection request the listener sharing this registry
+    /// refused, or lost before its Connect exchange completed (#2852).
+    #[cfg(feature = "sc-tls")]
+    pub(crate) fn request_failed(
+        &self,
+        peer: std::net::SocketAddr,
+        claimed: Option<(Vmac, [u8; 16])>,
+        failure: super::failed_requests::RequestFailure,
+    ) {
+        if let Some(records) = &self.records {
+            records.request_failed(super::failed_requests::FailedRequest {
+                peer,
+                claimed,
+                failure,
+            });
+        }
+    }
+
     /// Record that a dial of `uri` for the peer `dest` failed with `cause`.
     pub(crate) fn dial_failed(&self, dest: Vmac, uri: &str, cause: &super::ScDisconnectCause) {
         if let Some(records) = &self.records {

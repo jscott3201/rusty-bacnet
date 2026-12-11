@@ -9,6 +9,7 @@ use futures_util::StreamExt;
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
+use crate::sc::failed_requests::RequestFailure;
 use crate::sc_frame::{BACNET_SC_HUB_SUBPROTOCOL, Vmac};
 use crate::sc_tls::boxed;
 use crate::sc_tls::pending_handshakes::{PendingRefusal, PendingSlot};
@@ -164,7 +165,10 @@ pub(super) async fn accept_loop_with_counter(
         tasks.set_outcome(super::graceful::ScHubShutdownOutcome::Forced);
     }
     // Cancellation skips per-client tail cleanup. No owned mutator remains.
-    clients.lock().await.clear();
+    let mut map = clients.lock().await;
+    // One pass over the port's records, then the tokens have nothing to do.
+    clients.port.end_all();
+    map.clear();
 }
 
 /// Count and warn about one connection refused at accept.
@@ -193,6 +197,7 @@ fn refuse(
         ),
     };
     super::outcomes::increment(counter);
+    (clients.port).request_failed(peer, None, RequestFailure::AT_CAPACITY);
     crate::warn_throttled!(
         admission.connection_warning,
         "Hub: rejecting connection from {peer} — {cap} ({limit}) reached"
@@ -250,6 +255,8 @@ pub(super) async fn serve_connection(
     mut admission: Admission,
 ) {
     let clients = &ctx.clients;
+    // Each failure below is kept for the port's failed-request row (#2852).
+    let failed = |failure| clients.port.request_failed(peer_addr, None, failure);
     let tls_deadline = admission.tls_deadline;
     let policy = acceptor.local().key_exchange.policy;
     let authentication = acceptor.local().authentication;
@@ -268,6 +275,7 @@ pub(super) async fn serve_connection(
                         ctx.admission.connection_warning,
                         "Hub refused the TLS handshake from {peer_addr}: {failure}"
                     );
+                    failed(RequestFailure::TLS_KEY_EXCHANGE);
                 } else if let Some(failure) = crate::sc_tls::authentication::refusal_of(
                     &e,
                     authentication,
@@ -280,6 +288,7 @@ pub(super) async fn serve_connection(
                         ctx.admission.connection_warning,
                         "Hub refused the TLS handshake from {peer_addr}: {failure}"
                     );
+                    failed(RequestFailure::TLS_AUTHENTICATION);
                 } else if let Some(refusal) = crate::sc_tls::chain_limit::refusal(&e) {
                     // Over the peer chain limit (#2891): refused on the count,
                     // before the chain was verified.
@@ -288,6 +297,7 @@ pub(super) async fn serve_connection(
                         ctx.admission.connection_warning,
                         "Hub refused the TLS handshake from {peer_addr}: {refusal}"
                     );
+                    failed(RequestFailure::TLS_PEER_CHAIN);
                 } else {
                     // The library's text can hold the client's certificate
                     // names, as the client wrote them (#2909).
@@ -296,6 +306,8 @@ pub(super) async fn serve_connection(
                         "Hub TLS handshake failed for {peer_addr}: {}",
                         crate::peer_text::bounded(&e, crate::sc_tls::tls_failure::LIBRARY_CHARS)
                     );
+                    let code = crate::sc_tls::tls_failure::accepted_code(&e);
+                    failed(RequestFailure::tls(code));
                 }
                 if let Some(tcp_stream) = tcp_stream {
                     crate::tls_reject::close_after_alert(tcp_stream, tls_deadline).await;
@@ -305,7 +317,7 @@ pub(super) async fn serve_connection(
             Err(()) => {
                 super::outcomes::increment(&clients.outcomes.tls_timeouts);
                 debug!("Hub TLS handshake deadline expired for {peer_addr}");
-                return;
+                return failed(RequestFailure::TLS_TIMEOUT);
             }
         };
     // The check behind the library's negotiation: no connection goes on
@@ -317,7 +329,7 @@ pub(super) async fn serve_connection(
             ctx.admission.connection_warning,
             "Hub closed the connection from {peer_addr}: {failure}"
         );
-        return;
+        return failed(RequestFailure::TLS_KEY_EXCHANGE);
     }
     // The same for the authentication policy (#2872), resumed sessions
     // included.
@@ -328,7 +340,7 @@ pub(super) async fn serve_connection(
             ctx.admission.connection_warning,
             "Hub closed the connection from {peer_addr}: {failure}"
         );
-        return;
+        return failed(RequestFailure::TLS_AUTHENTICATION);
     }
     let verified_leaf = super::certificate_bindings::VerifiedLeaf::from_verified_chain(
         tls_stream.get_ref().1.peer_certificates(),
@@ -384,12 +396,12 @@ pub(super) async fn serve_connection(
                 ctx.admission.connection_warning,
                 "Hub WebSocket upgrade failed for {peer_addr}: {e}"
             );
-            return;
+            return failed(RequestFailure::UPGRADE_FAILED);
         }
         Err(()) => {
             super::outcomes::increment(&clients.outcomes.websocket_timeouts);
             debug!("Hub WebSocket upgrade deadline expired for {peer_addr}");
-            return;
+            return failed(RequestFailure::UPGRADE_TIMEOUT);
         }
     };
 
