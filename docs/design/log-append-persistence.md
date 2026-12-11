@@ -5,9 +5,10 @@ and a first review's crash-safety findings are worked in (§6.3 to §6.8).
 Part 1 of #2921, the one durable publish (`bacnet_types::durable`), merged
 as #3045. Line references are to dev at `40b757f9d`; paths without a crate
 are in `crates/bacnet-objects/src/`. BACnet references are clause numbers
-in ANSI/ASHRAE 135-2020. Nothing here was built. The cost figures in §3
-were computed from the code; the first PR measured them, and §3 marks the
-measured ones.
+in ANSI/ASHRAE 135-2020. Nothing here was built when this was written.
+The cost figures in §3 were computed from the code; the first PR measured
+them, and §3 marks the measured ones. PR 2, the journal codec, is built:
+§13 records the octet-level choices it made.
 
 ## 1. Summary
 
@@ -672,3 +673,139 @@ fragment with the text of §6.4.
   256 MiB slot, were not sized.
 - **The match index** for a notification without an invoke ID, and the
   journal codec's **firmware size**, were not worked through.
+
+## 13. As built (PR 2): the journal codec
+
+`snapshot::journal` (`snapshot/journal.rs` and `snapshot/journal/`) is the
+format of §6.2 and the replay of §6.5 and §6.6, on octets alone. Nothing
+calls it yet. Where §6 left an octet or a rule open, this is what was
+chosen. Every integer is big-endian; every checksum is the slots' CRC-32.
+
+### 13.1 Octets
+
+| Part | Offset | Octets | Fields |
+|---|---|---|---|
+| Header | 0 | 18 | tag `RBLOGJ01` (8), version (2), object identifier (4), CRC-32 of those 14 (4) |
+| Mark | 18 | 24 | image generation (8), image Total_Record_Count (8), CRC-32 of those 16 (4), padding (4) |
+| Transaction | 42 on | 20 + body | body length (4), transaction number (8), CRC-32 of those 12 (4); body; CRC-32 of header and body (4) |
+
+| Kind | Entry | Payload |
+|---|---|---|
+| 1 | Append | sequence number (8), record length (4), record |
+| 2 | Replace | sequence number (8), record length (4), record |
+| 3 | Purge | none |
+| 4 | State | Buffer_Size (4), flags (1: bit 0 Enable, bit 1 Stop_When_Full), Total_Record_Count (8), Last_Notify_Record (8), Records_Since_Notification base (8), Notification_Threshold (4) |
+| 5 | Settings | length (4), octets |
+| 6 | Receipt | completion time, Unix milliseconds (8), key length (4), key |
+
+- **Version.** The tag never changes; the version field does. Every
+  version keeps these 18 octets and their checksum, so any build can read
+  the version of any journal. This build replays version 1 and refuses a
+  header that verifies and names another (`UnknownVersion`), or another
+  object (`OtherObject`). What a version 2 build does with a version 1
+  journal is #3061's to decide. Version 1 has exactly these six kinds and
+  two flag bits: another kind or bit is damage, so adding one takes a new
+  version.
+- **Widths.** A record's number takes eight octets in every log, since
+  the Audit Log's Total_Record_Count is 64-bit; the caller says which
+  cycle the log counts in (to 2^32 - 1 or to 2^64 - 1). The mark's count
+  and a State's three counts are eight octets for the same reason. A
+  transaction number is eight octets; 0 is never written.
+- **The mark.** All zero until the first image; "zero" is read from the
+  20 octets before the padding. The padding is written as zero, is outside
+  the checksum and is not read. A mark that verifies and names generation
+  0 is bad. A journal that ends inside its mark has a zero mark if the
+  octets it has are zero.
+- **Caps.** A record, and a Settings payload, at most 1 MiB. A receipt
+  key 1 to 66,560 octets, as the image holds it. A transaction at most
+  4 MiB with its header and trailer, so a body at most 4 MiB less 20
+  octets, and never empty.
+- **State.** A State entry never moves Total_Record_Count: replay refuses
+  one whose count is not the count the entries before it reached. An
+  Audit Log writes zero for the fields it lacks.
+- **Settings and Receipt.** The codec carries a Settings payload as
+  octets; what they hold ("as the image encodes it") is PR 4's for the
+  three logs and PR 5's for the Audit Log. A Receipt is carried as its
+  time and key; checking it against the keys held, with the key-hash
+  index of §6.9, is PR 5's, as §10 places the receipt index there.
+
+### 13.2 Replay
+
+Replay hands out transactions; it does not hold a log. `LenientReplay`
+and `StrictReplay` are iterators over a journal's octets: each
+transaction comes out as its number and its entries, borrowed from the
+journal, and the caller applies them to its own state. Nothing is
+allocated, and a checkpoint can stop between any two transactions.
+
+- **What the codec checks itself.** Both checksums, the numbers, that the
+  body is a run of entries, and what follows from three counts it keeps
+  (Total_Record_Count, Buffer_Size, records held): an Append carries the
+  next number of the cycle, a Replace names a record still held, a State
+  keeps the count and carries counts inside the cycle. A transaction is
+  handed out only if all its entries pass, so none is applied in part.
+- **What the caller checks.** Whatever needs the records: that one
+  decodes (through the slots' decoders), that a Replace names an Audit
+  notification, the invariants of `codec::validate` and `codec::check`
+  after a State, a Settings payload, a Receipt's key. The caller reports a
+  transaction that fails with `refuse`, before applying any of it; replay
+  then treats it as §6.5's "entry that does not fit".
+- **No journal yet.** No octets, all 0xFF, all zero, or fewer than 18
+  octets that are the start of this object's header (a first open cut
+  short, row 1 of §6.8): an empty journal with a zero mark, not damage.
+  The lenient replay says so, since the header is still to be written;
+  the strict replay refuses it.
+- **A header that is not one.** A wrong tag or a failed header checksum
+  is damage, not a refusal: nothing is replayed, the mark is still read,
+  and the search below still counts what verifies. Only a header whose
+  checksum passes can refuse the load.
+- **Stepping over.** A transaction numbered at or below the image's
+  generation is stepped over without its entries being read, and only
+  before the first one applied; after that it is a number out of order.
+- **No image.** Nothing is replayed onto an empty log (its first
+  transaction would be numbered 1, which no writer writes, since the
+  first image is generation 1). A mark above zero or any whole
+  transaction is damage; the mark's count and the numbers the
+  transactions carry move the count as below.
+- **The end.** Where no header verifies, in this order: every octet left
+  is 0xFF, the end; fewer than 16 octets left, a torn tail; every octet
+  left is zero, a torn tail; otherwise damage. A header that verifies and
+  names more octets than follow is a torn tail. One that verifies and
+  names an empty body or one past the cap is damage. A last transaction
+  whose length is all there and whose whole checksum fails is damage, as
+  §6.5 has it, though a file system that extends a file before it writes
+  the data can leave exactly that after a power failure.
+- **The search past damage.** It starts at the next octet after a header
+  that failed, after the transaction when the body failed, and at the
+  transaction itself when it verified and was refused for its number or
+  entries (so it counts). A header that verifies is believed: its
+  transaction is summed once and stepped over, whether or not the body
+  passes; elsewhere the search moves one octet on, and takes a checksum
+  only where the first four octets could be a body length. So the search
+  is one pass however the file was made.
+- **The skip.** The count to go on from starts at the replayed count, or
+  at the mark's count when the mark verifies and names a generation above
+  the last transaction replayed. A number carried by a later transaction
+  (an Append's or Replace's, or a State's count) moves it when that
+  transaction is numbered above the last one replayed and the number lies
+  forward of the starting count by no more than the records the journal
+  could hold: its octets after the mark divided by 13, the least an entry
+  with a number takes. The furthest such number wins. A leftover from
+  before the image reads as almost a whole cycle forward and moves
+  nothing. The bound has a cost: if the newest image is lost *and* the
+  mark is unreadable, the surviving transactions' numbers lie further
+  forward than the octets account for, and are not skipped.
+- **The counter.** The outcome also carries the highest transaction
+  number that verifies anywhere (replayed, found after damage, or the
+  mark's generation), for the store's one counter to go above.
+- **Strict.** The header is there; the mark is the image's, generation
+  and count; nothing is stepped over, torn or damaged; the journal ends
+  at the file's end or an all-0xFF remainder; and the last number and the
+  count are the two the caller gives.
+
+The module denies unchecked indexing, `unwrap`, `expect`, `panic!`,
+`unreachable!` and overflowing arithmetic outside tests, divides no
+64-bit value, and builds without std. The fuzz target
+`log_journal_restore` holds it to: no panic; a consumed length inside the
+input; every transaction handed out builds again to the octets it was
+read from; the journal built from them replays the same; and the strict
+replay accepts exactly what the lenient one took whole.

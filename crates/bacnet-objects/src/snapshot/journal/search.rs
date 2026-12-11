@@ -1,0 +1,120 @@
+//! The search past damage: which transactions after it still verify, and
+//! how far the numbers they carry say Total_Record_Count had gone.
+
+use super::entry::{Entries, Entry, MIN_SEQUENCED_ENTRY_LEN};
+use super::frame::{self, Framed};
+use super::{MAX_BODY_LEN, SequenceCycle, TRANSACTION_HEADER_LEN, TRANSACTIONS_OFFSET};
+
+/// What the search found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Found {
+    /// Transactions that pass both checksums and are numbered above the
+    /// last one replayed.
+    pub(super) transactions: u64,
+    /// The highest of their numbers; zero for none.
+    pub(super) highest_number: u64,
+    /// The count to go on from: the furthest forward of the count given
+    /// and the sequence numbers those transactions carry.
+    pub(super) total_record_count: u64,
+}
+
+impl Found {
+    /// Nothing found: the count stays `count`.
+    pub(super) const fn none(count: u64) -> Self {
+        Self {
+            transactions: 0,
+            highest_number: 0,
+            total_record_count: count,
+        }
+    }
+}
+
+/// Search `journal` from `from` for transactions numbered above
+/// `last_number`, and move `count` to the furthest sequence number they
+/// carry.
+///
+/// One pass. A header that verifies is believed: its transaction is read
+/// whole and the search goes on after it, whether or not the body's
+/// checksum passes, so no octet is summed more than once as part of a
+/// body. Anywhere else the search moves one octet on; a position whose
+/// first octets can't be a body length under the cap costs no checksum.
+///
+/// "Furthest" is by forward distance round the cycle from `count`, and a
+/// number counts only when it lies no further than the records the
+/// journal's octets could hold: a leftover from before the image, which
+/// would read as almost a whole cycle ahead, never moves the count.
+pub(super) fn later(
+    journal: &[u8],
+    from: usize,
+    last_number: u64,
+    count: u64,
+    cycle: SequenceCycle,
+) -> Found {
+    let mut found = Found::none(count);
+    // An Append or Replace takes at least thirteen octets, so the octets
+    // after the mark can't account for more numbers than this.
+    let room = journal.len().saturating_sub(TRANSACTIONS_OFFSET) / MIN_SEQUENCED_ENTRY_LEN;
+    let reach = u64::try_from(room).unwrap_or(u64::MAX);
+    let mut furthest = 0u64;
+    let mut at = from;
+    while let Some(rest) = journal.get(at..)
+        && rest.len() > TRANSACTION_HEADER_LEN
+    {
+        let length = if plausible(rest) {
+            match frame::read_transaction(rest) {
+                Framed::Whole {
+                    number,
+                    body,
+                    length,
+                } => {
+                    if number > last_number {
+                        found.transactions = found.transactions.saturating_add(1);
+                        found.highest_number = found.highest_number.max(number);
+                        for entry in Entries::new(body) {
+                            let Some(carried) = sequence_number(&entry) else {
+                                continue;
+                            };
+                            let distance = cycle.distance(count, carried);
+                            if distance <= reach && distance > furthest {
+                                furthest = distance;
+                                found.total_record_count = carried;
+                            }
+                        }
+                    }
+                    length
+                }
+                Framed::BadBody { length } => length,
+                Framed::NoHeader | Framed::BadLength | Framed::Short => 1,
+            }
+        } else {
+            1
+        };
+        at = at.saturating_add(length);
+    }
+    found
+}
+
+/// Whether `rest` can start with the length of a body: four octets, big
+/// end first, naming 1 to the body cap. Most positions in a file fail this
+/// without a checksum being taken.
+fn plausible(rest: &[u8]) -> bool {
+    rest.first_chunk::<4>().is_some_and(|length| {
+        let length = u32::from_be_bytes(*length);
+        length != 0 && usize::try_from(length).is_ok_and(|length| length <= MAX_BODY_LEN)
+    })
+}
+
+/// The sequence number `entry` shows the log had reached, if it carries
+/// one.
+fn sequence_number(entry: &Entry<'_>) -> Option<u64> {
+    match entry {
+        Entry::Append {
+            sequence_number, ..
+        }
+        | Entry::Replace {
+            sequence_number, ..
+        } => Some(*sequence_number),
+        Entry::State(state) => Some(state.total_record_count),
+        Entry::Purge | Entry::Settings(_) | Entry::Receipt { .. } => None,
+    }
+}
