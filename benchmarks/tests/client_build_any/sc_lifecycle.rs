@@ -24,11 +24,12 @@ const HEARTBEAT_INTERVAL_MS: u64 = 3_000;
 // Its first tick can precede one full idle period, so observe two periods plus
 // scheduling margin. This is a fixture deadline, not a transport timing promise.
 const FIRST_HEARTBEAT_BUDGET: Duration = Duration::from_millis(2 * HEARTBEAT_INTERVAL_MS + 2_000);
-/// How long a stop, or a wait for a TLS socket's close, may take: these
-/// tests' bound before the shared helpers (#2917), under the SC client's
-/// 10 s connect timeout, which would end a connection attempt that a stop
-/// or a dropped build failed to cancel and so pass a test whose
-/// cancellation never came.
+/// How long a stop, a wait for a TLS socket's close, or a wait for the next
+/// retry may take: these tests' bound before the shared helpers (#2917),
+/// under the SC client's 10 s connect timeout. That timeout would end a
+/// connection attempt that a stop or a dropped build failed to cancel, and
+/// the redial after it could look like a retry, so passing a test whose
+/// cancellation or retry never came.
 const UNDER_THE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct Peer<T>(JoinHandle<T>);
@@ -127,12 +128,16 @@ async fn erased_sc_preserves_heartbeat_retry_spacing_and_stop_cancels_pending_tl
                 break;
             }
         }
-        let (mut retry, _) = bounded(listener.accept()).await.unwrap();
+        let (mut retry, _) = bounded_for(UNDER_THE_CONNECT_TIMEOUT, listener.accept())
+            .await
+            .unwrap();
         let first = Instant::now();
         retry.shutdown().await.unwrap();
         drop(retry);
         events.send(1).await.unwrap();
-        let (pending, _) = bounded(listener.accept()).await.unwrap();
+        let (pending, _) = bounded_for(UNDER_THE_CONNECT_TIMEOUT, listener.accept())
+            .await
+            .unwrap();
         assert!(
             first.elapsed() >= Duration::from_millis(120),
             "retry attempts must be paced"
@@ -166,7 +171,10 @@ async fn erased_sc_preserves_heartbeat_retry_spacing_and_stop_cancels_pending_tl
         Some(0)
     );
     for expected in 1..3 {
-        assert_eq!(bounded(received.recv()).await, Some(expected));
+        assert_eq!(
+            bounded_for(UNDER_THE_CONNECT_TIMEOUT, received.recv()).await,
+            Some(expected)
+        );
     }
     bounded_for(UNDER_THE_CONNECT_TIMEOUT, Box::pin(client.stop()))
         .await

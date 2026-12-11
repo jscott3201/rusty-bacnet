@@ -369,16 +369,21 @@ impl Harness {
             let before = diagnostics.snapshot().mac;
             self.peer_send(frame).await;
             let mut judged = None;
-            wait_until_for(
-                WAIT,
-                "the session's MAC to take the peer's frame",
-                async || {
-                    let now = diagnostics.snapshot().mac;
-                    let taken = now.frames_received > before.frames_received;
-                    judged = Some(now);
-                    taken
-                },
-            )
+            // The link report is taken when the wait gives up, as the
+            // other session waits here report it.
+            let report = std::fmt::from_fn(|f| {
+                write!(
+                    f,
+                    "the session to count the peer's frame; {}",
+                    self.link_report()
+                )
+            });
+            wait_until_for(WAIT, report, async || {
+                let now = diagnostics.snapshot().mac;
+                let taken = now.frames_received > before.frames_received;
+                judged = Some(now);
+                taken
+            })
             .await;
             let judged = judged.expect("judged at least once");
             if judged.npdus_delivered > before.npdus_delivered {
