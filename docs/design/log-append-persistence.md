@@ -10,11 +10,10 @@ figure in §3 is computed from the code, and the first PR measures them.
 
 ## 1. Summary
 
-A durable log saves itself by writing its whole state again. The Audit Log
-does that for every batch of records it takes. The other three logs (Trend
-Log, Event Log, Trend Log Multiple) do it on a cadence, and copy every
-record under the database write guard first. Both costs grow with the size
-of the log, not with what changed.
+A durable log saves itself by writing its whole state again: the Audit
+Log for every batch of records it takes, the other three logs (Trend Log,
+Event Log, Trend Log Multiple) on a cadence, after copying every record
+under the database write guard. Both costs grow with the log's size.
 
 A log will keep **an image and a journal**. The image is today's two-slot
 snapshot file at a new schema version. The journal is a third file of
@@ -26,17 +25,15 @@ journal in place. It does this from storage alone, as a restart does: the
 guard is not taken and no record in memory is copied.
 
 Under the guard a log hands its writer only the records it just took,
-already encoded. The octets written per record fall from the size of the
-log to the record plus about 33 octets of framing, and once more in the
-next image.
+already encoded. The octets written per record fall from the log's size
+to the record plus about 33 octets of framing, and once more per image.
 
 What the user sees: two more files beside the slots (`<path>.journal` and
 `<path>.lock`); a log that a second process cannot open; the same loss
 window for the three logs (100 records or 60 seconds, #1541); the same
-promise for the Audit Log (a record is served, and a confirmed
-notification acknowledged, only once it is in storage); files that 0.16
-refuses once the new build has opened them; and one new storage trait for
-applications that bring their own backend.
+promise for the Audit Log (served and acknowledged only once stored);
+files that 0.16 refuses once the new build has opened them; and one new
+storage trait for applications with their own backend.
 
 ## 2. What exists today
 
@@ -55,13 +52,12 @@ applications that bring their own backend.
 | Take the state | `apply_snapshot`, `audit/staging.rs:162-176` | N old records freed |
 
 The first four rows run under the database guard. The server stages a
-batch (`stage_notification_batch`, `audit/staging.rs:287`), drops the
-guard, awaits the commit and takes the state under the guard again. An
-application's `add_record` (`audit.rs:237`) and a write nobody staged wait
-for the file write where they are (`commit_and_apply`,
-`audit/staging.rs:154`). One commit is staged at a time. The log is not
-append-only: a notification from the other side of an operation is merged
-into the record already stored (`audit/notification.rs:178`).
+batch (`audit/staging.rs:287`), drops the guard, awaits the commit and
+takes the state under the guard again. `add_record` (`audit.rs:237`) and
+a write nobody staged wait for the file write where they are
+(`audit/staging.rs:154`). One commit is staged at a time. The log is not
+append-only: the other side's notification of an operation is merged into
+the stored record (`audit/notification.rs:178`).
 
 **The three logs.** `LogRecordBuffer` (`log_buffer.rs:282`) holds a
 `VecDeque` and computes a record's number from Total_Record_Count (#1536).
@@ -106,14 +102,11 @@ second writes 80 to 130 GB a day for about 12 MB of records.
 
 **Guard hold.** The three logs: one copy of the buffer, about 4.8 MB
 allocated and filled for 100,000 REAL records (a few milliseconds), 40 MB
-at the cap; records of an Event Log or a Trend Log Multiple own heap data,
-so each clone allocates. The Audit Log, per batch: N clones with their
-heap parts, a move of N - 1 records, a scan of N and N encodes.
-
-**Allocation per append.** Audit Log: a `Vec` of N records, two to four
-allocations per record for strings and values, the same number freed, and
-a slot-sized buffer on the writer thread. The three logs: none per record;
-per commit a `Vec` of N records and a slot-sized buffer.
+at the cap; the records of the other two kinds own heap data, so each
+clone allocates. The Audit Log, per batch: N clones with their heap
+parts (two to four allocations each, and as many frees), a move of N - 1
+records, a scan of N and N encodes. Each commit also allocates a
+slot-sized buffer on the writer thread.
 
 PR 1 (§10) measures all of this before anything changes.
 
@@ -143,22 +136,18 @@ does, and the octets leave the disk at the next checkpoint.
 files of K records, with a checksum per record, and a small two-slot head
 file holds settings and counts. The oldest segment is deleted once its
 records have left the ring, so nothing is rewritten: the least wear. The
-costs are in the states. The disk holds up to K records the log no longer
-serves, and a log under two segments never deletes one. An Audit Log
-merge may land in a sealed segment, so the active one needs "amend"
-entries. A crash can leave a torn active segment, a segment created or
-deleted without a durable directory entry, a missing middle segment, or
-leftovers after a purge, each needing a rule. A site with 500 logs has
-thousands of files, and the head file still needs frequent rewrites for
-the BUFFER_READY counts.
+costs are in the states: up to K stale records on disk; "amend" entries
+for an Audit Log merge that lands in a sealed segment; a torn active
+segment, a segment made or deleted without a durable directory entry, a
+missing middle segment and leftovers after a purge, each needing a rule;
+thousands of files on a site with 500 logs.
 
 **(c) The image format, with shared immutable chunks.** Memory holds the
 records as `Arc<[R]>` chunks of 256 plus a mutable tail; a snapshot clones
 pointers and the writer encodes off the guard. The guard hold falls to
-about N / 256 pointer clones. Nothing changes on disk, so the whole slot
-is still written per commit and per Audit Log batch. `records()` and
-`AuditLogStorage::retained_records()` return `&VecDeque` today
-(`audit.rs:108`, `:249`), so public types change.
+about N / 256 pointer clones, but the whole slot is still written per
+commit and per Audit Log batch, and `records()` and
+`retained_records()` (`audit.rs:108`, `:249`) change type.
 
 | | (a) journal | (b) segments | (c) shared chunks |
 |---|---|---|---|
@@ -170,8 +159,7 @@ is still written per commit and per Audit Log batch. `records()` and
 | In-memory structure | unchanged | unchanged | new |
 | Fixes #2921's two problems | both | both | the second only |
 
-These are octets handed to the operating system; a record synchronized on
-its own wears a whole block in (a) and (b) alike (§8).
+A record synchronized on its own wears a whole block in (a) and (b) (§8).
 
 ## 6. The design: image and journal
 
@@ -179,10 +167,13 @@ its own wears a whole block in (a) and (b) alike (§8).
 
 | File | Content | Written |
 |---|---|---|
-| `<path>.slot0`, `<path>.slot1` | the image: today's slot at schema version 4 (logs) or 5 (Audit Log), same octets otherwise | whole, in place, at a checkpoint or resync; always the *spare* slot (§6.3) |
-| `<path>.journal` | an 18-octet header, then transactions | created once; appended; emptied in place by truncating to the header |
-| `<path>.lock` | nothing | created once; held under an exclusive lock while the log is open |
-| `<path>.journal.damaged.<n>` | a journal that did not replay to its end (§6.5) | at start only; never overwritten; at most 8 |
+| `<path>.slot0`, `<path>.slot1` | the image: today's slot at schema version 4 (logs) or 5 (Audit Log), same octets otherwise. An empty file is "no image" | whole, in place, at a checkpoint or resync; always the *spare* slot (§6.3) |
+| `<path>.journal` | an 18-octet header, a 24-octet checkpoint mark, then transactions | appended; emptied in place by rewriting the mark and truncating after it |
+| `<path>.lock` | nothing | held under an exclusive lock while the log is open |
+| `<path>.journal.damaged.<n>` | a copy of a journal that did not replay to its end (§6.5) | at start only, through `publish`; at most 8 |
+
+All four named files are created at first open, before any record, so no
+later write depends on a directory sync for its name (§6.4).
 
 **One process.** Opening a log takes an exclusive advisory lock on the
 lock file (`File::try_lock`: `flock` on Unix, `LockFileEx` on Windows; in
@@ -190,7 +181,8 @@ std since 1.89 and already used by `bacnet_types/src/durable.rs:363`) and
 holds it until the storage is dropped. A second opener, in this process or
 another, is refused with `Error::InvalidConfig` naming the path. A file
 system that reports locks as unsupported gets a warning and no protection,
-as #3045's helper treats it.
+as #3045's helper treats it. An open log holds the lock's descriptor, and
+the journal's too while its writer thread is busy.
 
 ### 6.2 The journal format
 
@@ -201,13 +193,18 @@ Every integer is big-endian, as in the slots.
 reserved for a keyed digest per transaction (§12.1, decision 6); a build
 refuses a version it does not know.
 
+**Checkpoint mark, 24 octets, rewritten in place at each empty:** the
+generation of the image the journal follows, that image's
+Total_Record_Count, a CRC-32, and padding. It is zero until the first
+image. An empty journal thereby still shows that an image of that
+generation existed, so a start that can only find an older image knows it.
+
 **Transaction:** a 16-octet header (body length, the transaction's number
 in eight octets, and a CRC-32 of those 12), the body of one or more
 entries, and a CRC-32 of header and body. The header has its own checksum
 so that a length can be trusted before it is used. Replay applies all of a
-transaction's entries or none. A header of all 0xFF octets is the end of
-the journal, which is what erased flash reads as; a file may also just
-end.
+transaction's entries or none. The journal ends where the file does, or
+where every remaining octet is 0xFF, which is what erased flash reads as.
 
 | Entry | Payload | Used by |
 |---|---|---|
@@ -218,24 +215,25 @@ end.
 | Settings | everything else the image holds outside the records, as the image encodes it | a written setting or Description |
 | Receipt | one completed confirmed receipt | Audit Log, confirmed batches |
 
-Examples. A sample: one Append. A Stop_When_Full stop: Append (the
-LOG_DISABLED record) and State. A purge: Purge, Append (the BUFFER_PURGED
-record) and State. A confirmed Audit notification of three operations, one
-completing a stored record: two Appends, a Replace and a Receipt.
+Examples. A Stop_When_Full stop: Append (the LOG_DISABLED record) and
+State. A purge: Purge, Append (the BUFFER_PURGED record) and State. A
+confirmed Audit notification of three operations, one completing a stored
+record: two Appends, a Replace and a Receipt.
 
 **Caps.** A record is at most 1 MiB, as in the slots; a transaction 4 MiB.
 A journal is never longer than its family's slot cap, and the store stops
 appending well before that (§6.7).
 
-**Integrity.** CRC-32 (`durable::crc32`) detects accidents: a torn write,
-a flipped bit. It is not tamper evidence, and neither is the slot's.
+**Integrity.** CRC-32 (`durable::crc32`) detects accidents, not tampering.
 
 ### 6.3 Numbers and slots
 
 **One counter.** The store numbers everything it hands to storage from one
 counter: each transaction, and each resync image (§6.7). A checkpoint
 image takes the number of the last transaction folded into it. An image's
-`generation` is that number, so slots are no longer chosen by parity.
+`generation` is that number, so slots are no longer chosen by parity. A
+counter at 2^64 - 1 refuses further changes, as an exhausted generation
+does today.
 
 **Replay rule.** Transactions numbered at or below the image's generation
 are skipped: the image holds them or replaces them. The first one applied
@@ -250,73 +248,85 @@ synchronized.
 
 ### 6.4 First open, and migration
 
-The first time this build opens a log it writes a new-version image
-before any journal entry exists:
+The first time this build opens a log, before it accepts a record:
 
-1. Take the lock. Create the journal (header only) if there is none, with
-   `sync_all` and a directory sync.
-2. **A new log:** publish the empty image as slot 0 through
-   `bacnet_types::durable::publish`, so the first image is whole or
-   absent, never torn beside an empty slot (which `snapshot::log::newest`
-   refuses, `snapshot/log.rs:125-134`).
-   **A 0.16 log:** load the newest old image at generation g and write the
-   same state at the new version, generation g + 1, to the spare slot.
-3. Only then does the log accept a record.
+1. Take the lock. Create whichever of the two slot files and the journal
+   are missing (the slots empty, the journal with its header and a zero
+   mark), `sync_all` each, and synchronize the directory. Every name the
+   log will ever write under now exists.
+2. Write a new-version image, in place, into the spare slot: the empty
+   state at generation 1 for a new log, or for a 0.16 log the newest old
+   image's state at its generation g plus one.
+3. Write the mark for that image (§6.6 step 4).
 
-A crash before step 2 completes leaves a header-only journal and either no
-image or the old ones; the next start does the step again. Nothing was
-acknowledged meanwhile. Where a directory cannot be synchronized, these
-two first writes are as durable as a slot's first write is today; a later
-start that finds transactions and no image treats it as damage (§6.5).
+A crash before step 2 completes leaves a zero mark, no transaction, and
+no image that verifies or the old ones; the next start does the steps
+again, and nothing was acknowledged meanwhile. Where a directory cannot be
+synchronized (Windows, some file systems), nothing later adds a name.
 
-**No downgrade.** From that first open a 0.16 build finds a slot whose
-version it does not know and refuses the log (`UnknownVersion`, without
-falling back to the other slot). It can therefore never load an old image,
-ignore the journal and overwrite a slot. There is no setting to keep the
-old files and no converter; the old traits and backends are removed.
+**No downgrade.** From step 2 a 0.16 build finds a slot whose version it
+does not know and refuses the log (`UnknownVersion`, without falling back
+to the other slot). It can therefore never load an old image, ignore the
+journal and overwrite a slot. There is no setting to keep the old files
+and no converter; the old traits and backends are removed.
 
-The changelog must say: the files upgrade when the new build first opens
-them and 0.16 then refuses them; `<path>.journal` and `<path>.lock` belong
-to the log, and the slots and journal are backed up and restored together
-with the server stopped; a log can be open in one process only; each open
-durable log holds one file descriptor; deleting the slots and the journal
-starts the log afresh; `slot_paths()` becomes `paths()`; and
-`LogPersistence` and `AuditLogPersistence` give way to `LogStorage` (§9),
-with a migration fragment showing a minimal implementation.
+The changelog must say: the files upgrade at the new build's first open
+and 0.16 then refuses them; `<path>.journal` and `<path>.lock` belong to
+the log; slots and journal are backed up and restored together, with the
+server stopped; one process per log; one file descriptor per open log and
+a second while it writes; deleting the slots and the journal starts
+afresh; `slot_paths()` becomes `paths()`; `LogPersistence` and
+`AuditLogPersistence` give way to `LogStorage` (§9), with a migration
+fragment showing a minimal implementation.
 
 ### 6.5 Start
 
 1. Take the lock; read both slots and the journal, each under its cap.
 2. Choose the image as today (`newest`). An unknown version, or another
-   object's file, refuses the load.
+   object's file, refuses the load. No image that verifies, a zero mark
+   and no transaction is an unfinished first open (§6.4).
 3. Replay by §6.3's rule. Each transaction must pass its header checksum,
    its whole checksum and its number, and each entry must fit the state:
    an Append carries the next sequence number, a Replace names a resident
    Audit notification, a State keeps the invariants `codec::validate` and
-   `codec::check` enforce.
-4. Replay ends cleanly at the end of the file or at an end mark. It also
-   ends, as a **torn tail**, when fewer than 16 octets remain, when a
-   header that verifies names a body the file does not hold, or when every
-   remaining octet is zero (space a file system allocated and never
-   filled). A torn tail was never synchronized whole; it is cut off
-   (truncate, sync) and logged.
-5. Anything else is **damage**: a header that fails its checksum with
-   octets left, a body that fails, a number out of order, an entry that
-   does not fit, or a first number more than one above the image (the
-   newest image was lost and an older one chosen). Then:
-   - the log starts from what verified up to that point;
-   - the rest of the file is searched for later transactions that verify
-     (header and whole checksum), and Total_Record_Count is moved to the
-     highest sequence number any of them carries, so the lost numbers are
-     skipped and never given to other records. The move is bounded by the
-     number of entries the remaining octets could hold;
-   - a LOG_INTERRUPTED record is appended (the three logs owe one anyway);
-   - the recovered state is written as a resync image (§6.7), and then the
-     journal is renamed to the next free `.damaged.<n>` and a new one
-     created. A warning names the file and the octets not applied.
-   At most 8 damaged files are kept, the earliest ones. With 8 present the
-   log still starts and the ninth journal is not kept; an error is logged
-   at that start and at every later one until an operator removes them.
+   `codec::check` enforce. A mark below the image's generation with
+   nothing to apply is a checkpoint cut short after its image; the start
+   finishes it (§6.6 step 4).
+4. Replay ends cleanly at the journal's end (§6.2). It also ends, as a
+   **torn tail**, when fewer than 16 octets remain, when a header that
+   verifies names a body the file does not hold, or when every remaining
+   octet is zero (space a file system allocated and never filled). A torn
+   tail was never synchronized whole; it is cut off (truncate, sync) and
+   logged.
+5. Anything else is **damage**:
+   - a mark that fails its checksum, or names a generation above the
+     chosen image's (the newest image was lost and an older one chosen);
+   - no image that verifies while the mark is above zero or a transaction
+     exists (the log then starts empty, as configured);
+   - a header that fails its checksum with octets left, a body that
+     fails, a number out of order, a first number more than one above the
+     image, or an entry that does not fit.
+
+   On damage the log starts from what verified up to that point. The rest
+   of the file is searched for later transactions that verify (header and
+   whole checksum) and whose number is above the last one applied, so
+   leftovers of a truncate that never reached the disk do not count.
+   Total_Record_Count is moved to whichever is furthest forward of the
+   recovered count in the sequence cycle: the mark's count, or a sequence
+   number one of those transactions carries. The lost numbers are thus
+   skipped and never given to other records. The move is bounded by the
+   entries the octets could hold, plus the mark's count when the mark
+   verifies. A LOG_INTERRUPTED record is appended (the three logs owe one
+   anyway). Then, in order: the recovered state is written as a resync
+   image (§6.7); the journal's octets, at most its hard cap, are copied
+   to the next `.damaged.<n>` through `publish`; and `<path>.journal` is
+   emptied in place. New records never go into a newly named file. A
+   warning names the copy and the octets not applied; a crash between the
+   steps can leave the same journal copied twice.
+
+   **Kept copies:** the first one ever made (the original evidence) and
+   the seven most recent. When a ninth arrives, the oldest of the recent
+   seven is removed. An error is logged at every start while any exist.
 6. Buffer_Size is fitted as today (`fit_to_buffer_size`,
    `log_persistence/store.rs:375`). A changed size is journaled as a State
    entry before anything else, or replay would evict at the old size.
@@ -327,43 +337,48 @@ log's buffer is tested against it (§11).
 ### 6.6 Checkpoint
 
 A checkpoint is due when the journal reaches the larger of 64 KiB and the
-image's size at the last checkpoint. The writer thread, with nothing
-waiting in its queue:
+image's size at the last checkpoint. The journal's **hard cap** is twice
+that, and never above the family's slot cap. The writer thread, with
+nothing waiting in its queue:
 
 1. loads the slot it knows valid and the journal, and replays **strictly**:
    no fallback to the other slot, no skipping, no torn tail;
 2. checks that it arrived at exactly the last transaction number and the
-   Total_Record_Count the writer has handed to storage. If the slot does
-   not verify, or replay stops early or ends elsewhere, the checkpoint is
-   abandoned and the store resyncs from memory (§6.7). It never writes an
-   older state under a newer number;
-3. writes the image to the spare slot in chunks, then `sync_all` (and a
-   directory sync for a slot's first write);
-4. empties the journal in place: truncate to the header, `sync_all`. No
-   append is written until that sync returns.
+   Total_Record_Count the writer has handed to storage. Otherwise the
+   checkpoint is abandoned and the store resyncs from memory (§6.7); it
+   never writes an older state under a newer number;
+3. writes the image to the spare slot, then `sync_all`. The slot file
+   exists since first open, so no directory entry is involved;
+4. empties the journal in place: rewrite the mark with the image's
+   generation and count, truncate after it, `sync_all`. No append is
+   written until that sync returns.
+
+Steps 1 and 3 run in chunks and can be abandoned between chunks.
 
 **Why in place, not a rename.** A renamed journal is only as durable as
 its directory entry, and `publish` can return with the directory sync
-failed, unsupported, or absent (Windows). Synchronized Audit records
-would then sit in a file whose name a power failure can undo. Today's
-slots are written in place, so a rename would weaken the promise. With
-the truncate, the journal's name is made once, before the log accepts
-anything, and never changes while it runs. A truncate that did not reach
-the disk leaves transactions the image already holds, which the replay
-rule skips. Windows never renames over an open file.
+failed, unsupported, or absent (Windows); synchronized Audit records
+would then sit under a name a power failure can undo. Here every name is
+made once, before the log accepts anything. A mark or a truncate that did
+not reach the disk leaves transactions the image already holds, which
+replay skips. Windows never renames over an open file.
 
-**The guard never waits for a checkpoint.** A caller that waits in place
-(`add_record`, a write nobody staged) makes the writer abandon a
-checkpoint at its next chunk; the spare slot is simply written again
-later. Its wait is one append, one sync and at most one chunk, whatever
+**The guard does not wait for a checkpoint below the hard cap.** A caller
+that waits in place (`add_record`, a write nobody staged) makes the writer
+abandon a checkpoint at its next chunk; the spare slot is simply written
+again later. So does a queue of the three logs nearing its bound (§6.7).
+The in-place wait is one append, one sync and at most one chunk, whatever
 the log's size. A staged request waits off the guard and does not
-interrupt. If in-place callers keep a checkpoint from finishing until the
-journal reaches its hard cap (§6.7), the append is refused with the
-storage error and the checkpoint runs through.
+interrupt.
+
+**At the hard cap the checkpoint runs through**, and an appender waits
+for it: a rare guard hold, bounded by one checkpoint. An Audit Log record
+is never refused while storage is healthy. A steady stream of in-place
+appends can therefore put off a checkpoint only until the cap, which is
+acceptable, so no second journal file is needed.
 
 The checkpoint holds N decoded records and their octets on the writer
-thread: the memory a commit holds today, once per image's worth of
-appends. It also re-checks every stored record.
+thread, as a commit does today, once per image's worth of appends.
 
 ### 6.7 Resync, failing storage and bounds
 
@@ -373,49 +388,51 @@ number from the counter, so it is above every transaction ever handed to
 storage; the writer drops queued transactions numbered below it. It is
 taken only with nothing staged. It runs when:
 
-- **storage fails.** After `append`, `sync` or `checkpoint` returns an
-  error the backend refuses every append until a checkpoint succeeds;
-  that is the whole contract, since no backend can promise to undo a
-  failed sync or a partial flash program. The store resyncs at once, then
-  retries after 1 s, doubling to 60 s, from the once-a-second pass.
-  Meanwhile the three logs keep admitting records in memory, as they do
-  after a failed commit today (`store.rs:141-145`); the Audit Log refuses
-  batches with DEVICE / OPERATIONAL_PROBLEM, as it does today;
+- **storage fails.** After any storage call returns an error the backend
+  refuses every append until an image write and an empty have succeeded;
+  that is the whole contract, since nothing can undo a failed sync or a
+  partial flash program. The store resyncs at once, then retries after
+  1 s, doubling to 60 s, from the once-a-second pass. Meanwhile the three
+  logs keep admitting records in memory and the Audit Log refuses batches
+  with DEVICE / OPERATIONAL_PROBLEM, both as after a failed commit today
+  (`store.rs:141-145`);
 - **a checkpoint is abandoned for cause** (§6.6 step 2);
 - **a staged change is dropped** because its request never made the write
   (`drop_staged_write`, `audit/staging.rs:209`), so storage holds a
   transaction the log never served;
 - **the writer's queue is full.** The three logs queue at most 256
-  transactions or 1 MiB; past that the queue is replaced by one resync,
-  as `submit_coalescing` replaces a queued snapshot today. The Audit Log
-  has one transaction in flight by construction;
-- **the journal reaches its hard cap**: twice the checkpoint threshold,
-  and never above the family's slot cap. This is the full-disk case:
-  small appends succeed while the image-sized checkpoint fails. The store
-  stops appending at the cap, so a journal never grows past what start
-  will read.
+  transactions or 1 MiB. A checkpoint is abandoned as the queue nears
+  that, so a fast log does not overflow at every checkpoint; a queue that
+  still fills (a checkpoint running through at the hard cap, a slow disk)
+  is replaced by one resync, as `submit_coalescing` replaces a queued
+  snapshot today. The Audit Log has one transaction in flight.
+
+**The journal never passes its hard cap** (§6.6). On a full disk the
+small appends succeed while the image-sized checkpoint fails; that is the
+storage failure above, so the log resyncs on its backoff.
 
 ### 6.8 What a restart reads after a crash
 
 | # | Crash or fault | Files | Restart reads |
 |---|---|---|---|
-| 1 | First open, before the first image | header-only journal; no image, or 0.16 slots | nothing, or the 0.16 state; step 2 of §6.4 runs again |
+| 1 | First open, before the first image is synchronized | empty or torn spare slot; zero mark, no transaction; perhaps 0.16 slots | nothing, or the 0.16 state; §6.4 runs again |
 | 2 | During an append | journal ends inside a transaction | image + every whole transaction; the tail is cut off |
 | 3 | After an append's write, before its sync (the three logs) | the tail may be missing | a prefix of the transactions, never part of one |
 | 4 | During a checkpoint's image write | spare torn; valid slot and journal whole | valid image + journal: nothing lost |
-| 5 | After the image is synchronized, before the truncate is | new image at G; journal holds transactions up to G | the new image; every transaction is skipped |
-| 6 | After the truncate | new image, empty journal | the new image |
+| 5 | After the image is synchronized, before the mark and truncate are | new image at G; old mark; transactions up to G | the new image; every transaction is skipped; the start finishes the empty |
+| 6 | After the mark and truncate | new image; mark G; no transaction | the new image |
 | 7 | An append failed; crash before the resync lands | journal may hold the failed transaction whole | image + journal, that transaction included. The three logs had served it. An Audit Log batch had been refused; a confirmed batch's receipt is in the same transaction, so the sender's retry is answered as a duplicate |
 | 8 | A staged change dropped; crash before the resync lands | journal holds the change | the change, never served before: as today when a crash comes before the put-back |
-| 9 | Resync image synchronized at R, before the truncate | image R; journal up to below R | image R; every transaction is skipped |
+| 9 | Resync image synchronized at R, before the mark and truncate | image R; old mark; journal up to below R | image R; every transaction is skipped |
 | 10 | A resync's image write fails or tears | spare torn; valid slot and journal as before | the last valid image + journal, as rows 7 and 8; the running log retries into the same spare |
-| 11 | The newest image is lost later (media) | older image; journal starts past it | the older image; the records between are gone; their numbers are skipped, the journal kept as `.damaged.<n>` (§6.5 step 5) |
-| 12 | The journal is damaged in the middle | image; journal good to a point | image + the transactions before the damage; later numbers skipped; the journal kept |
+| 11 | The newest image is lost later (media), whether or not the journal has been emptied since | older image, or none; mark at G with its count; perhaps transactions above G | the older image, or an empty log. Damage: the count moves past the mark's count and past every later sequence number seen, so the numbers between are skipped; the journal is copied out (§6.5 step 5) |
+| 12 | The journal is damaged in the middle | image; journal good to a point | image + the transactions before the damage; the count moves past the later ones that verify; the journal is copied out, then emptied in place |
 | 13 | A second process opens the log | lock held | refused; the files are not read |
 
 In rows 1 to 10 every record served again keeps its number, and the
 counts, the BUFFER_READY state and the records come from one transaction
-or one image. Rows 11 and 12 lose records; no number is reused.
+or one image. Rows 11 and 12 lose records; no number is reused, because
+the mark survives an emptied journal.
 
 ### 6.9 A hostile or damaged journal
 
@@ -425,11 +442,11 @@ The file is an input. The journal follows the slot decoders' rules
 
 - each read is capped before it starts; no allocation is sized by a field
   of the file, and a length is used only after its header verifies;
-- records go through the decoders the slots use, with their depth limits;
-- replay never holds more records than Buffer_Size
-  (`check_buffer_size`), and finds records by computed position;
-- the search for later transactions (§6.5) is one pass over the octets,
-  and the count can move no further than those octets could justify;
+- records go through the slots' decoders, with their depth limits; replay
+  never holds more than Buffer_Size records (`check_buffer_size`);
+- the search for later transactions (§6.5) is one pass over the octets;
+  it compares by forward distance in the sequence cycle, and the count
+  moves no further than the mark and those octets could justify;
 - Receipt entries are checked against an index of the keys held (a hash
   of each key, the octets compared only on a match), so replay stays
   linear; today `receipt::insert` compares up to 256 keys of 65 KiB
@@ -438,20 +455,18 @@ The file is an input. The journal follows the slot decoders' rules
 
 ## 7. In memory
 
-**The rings stay.** `LogRecordBuffer` and the Audit Log's `VecDeque` are
-kept, and sequence lookup stays computed (`log_buffer.rs:487-496`). Shared
-chunks are not needed: only a resync snapshots from memory.
+**The rings stay**, and sequence lookup stays computed
+(`log_buffer.rs:487-496`): only a resync snapshots from memory.
 
 **The Audit Log builds a delta, not a state.** Under the guard a batch
 becomes a list of entries computed against the served state, queued as one
 transaction. Once that is durable the same entries are applied to the
 ring: `push_back`, `pop_front` when full, or a replacement in place. The
-clone, the `remove(0)`, the whole-state check and the whole-state encode
-go. A new record is checked and encoded once (`validate_record`,
+clone, the `remove(0)`, the whole-state check and encode go. A new record
+is checked and encoded once (`validate_record`,
 `audit/persistence.rs:310`), and those octets are the Append's payload.
-The staged steps of a WritePropertyMultiple (`Step`,
-`audit/staging.rs:92-95`) hold their entries where each holds a whole
-`Arc<AuditLogSnapshot>` today.
+A WritePropertyMultiple's staged steps (`audit/staging.rs:92-95`) hold
+entries where each holds a whole `Arc<AuditLogSnapshot>` today.
 
 **The match index.** `matching_record_index` is replaced by a map from the
 coordinates that must be equal (source device, operation, invoke ID,
@@ -468,8 +483,8 @@ and its clone (`store.rs:108`) are left to the resync.
 
 ## 8. The durability contract
 
-**The three logs.** Memory leads storage, as today: a record is served as
-soon as it is admitted.
+**The three logs.** Memory leads storage, as today: a record is served
+once admitted.
 
 - A transaction is written to the journal when the writer thread takes
   it, without a sync. From then it survives the process dying. A process
@@ -478,62 +493,60 @@ soon as it is admitted.
   (`log_persistence.rs:253`): after `records` records not yet
   synchronized, or `interval` after the first of them, and at stop or
   drop. The defaults stay 100 records and 60 seconds.
-- **A power failure can lose** the records since the last sync. What
-  survives is a prefix. Total_Record_Count comes back lower and the lost
-  numbers are given to new records, as today; LOG_INTERRUPTED marks it.
+- **A power failure can lose** the records since the last sync; a prefix
+  survives. The lost numbers are reused, as today; LOG_INTERRUPTED marks it.
 - A written reporting setting or Description is synchronized before the
   write is answered, as today (#1952, #2364), as a Settings entry.
 
-#1541 is not reversed. It chose a cadence so that a fast log does not
-touch the disk on every sample, and that holds; what a firing writes is
-the new records, not the log.
+#1541 is not reversed: a fast log still does not touch the disk on every
+sample; what a firing writes is the new records, not the log.
 
 **Audit Log.** Storage leads the served state, as today (`durable.rs`). A
 batch is one transaction, synchronized before any of its records is
 served and before a confirmed notification is acknowledged. **No
-acknowledged or served record is lost to a power failure**, and since the
-journal is never renamed this rests on `sync_all` of a file whose name was
-made before the first record, as today's slots do. The reasons for the
-stronger rule: the acknowledgement is the source's leave to forget; and
-readers page and resume by sequence number, so a served record n must
-never become a different record. The wait for the sync is off the guard
-for a staged request, and bounded under it for an in-place caller (§6.6).
+acknowledged or served record is lost to a power failure**; this rests
+on `sync_all` of files whose names were made before the first record. The
+acknowledgement is the source's leave to forget, and readers resume by
+sequence number, so a served record n must never become another record.
+The wait for the sync is off the guard for a staged request, and bounded
+under it for an in-place caller (§6.6).
 
 **Settings.** `LogCommitCadence` on the three logs, a zero turning that
 trigger off as now. `set_commit_cadence` on a log without storage is
 refused with `Error::InvalidConfig`; today it does nothing
-(`trend/durable.rs:80-86`), which the rule on settings without effect
-(#2886) rules out. The Audit Log has no sync setting. The checkpoint
-threshold is derived. Python keeps `storage_path` and gains no keyword.
+(`trend/durable.rs:80-86`), which #2886's rule excludes. The Audit Log
+has no sync setting, and Python gains no keyword.
 
-**Wear.** A sync rewrites at least one block. The Audit Log at a record a
-second costs about 350 MB a day in blocks (86,400 x 4 KiB) for about 12
-MB of octets; today's figure is 80 to 130 GB. A trend log's 100 records
-arrive as one or two blocks.
+**Wear.** A sync rewrites at least one block: the Audit Log at a record a
+second costs about 350 MB a day in blocks (86,400 x 4 KiB), where today's
+figure is 80 to 130 GB. A trend log's 100 records are one or two blocks.
 
 ## 9. Storage trait, layering and no_std
 
 ```rust
 /// Application-owned storage for one log: two image slots and a journal.
 pub trait LogStorage: Send + Sync {
-    /// Both slots and the journal, as stored; `None` for one that is empty.
-    /// The first call takes whatever lock the backend has.
+    /// Both slots and the journal, as stored; `None` for an empty one.
+    /// The first call takes the backend's lock and creates what is missing.
     fn load(&self) -> Result<StoredLog, Error>;
     /// Write `transactions` at the journal's end.
     fn append(&self, transactions: &[u8]) -> Result<(), Error>;
     /// Make every append so far durable.
     fn sync(&self) -> Result<(), Error>;
-    /// Write `image` to slot `spare` (0 or 1) and make it durable; then
-    /// empty the journal to its header and make that durable.
-    fn checkpoint(&self, spare: usize, image: &[u8]) -> Result<(), Error>;
-    /// Keep the journal as damaged, if there is room, and start a new one.
-    fn retire_journal(&self) -> Result<bool, Error>;
+    /// Write `image` to slot `spare` (0 or 1) and make it durable.
+    fn write_image(&self, spare: usize, image: &[u8]) -> Result<(), Error>;
+    /// Put `mark` after the journal's header, drop everything after it,
+    /// and make that durable, without giving the journal a new name.
+    fn empty_journal(&self, mark: &[u8]) -> Result<(), Error>;
+    /// Keep a copy of the journal as damaged, by the rule of §6.5.
+    fn keep_damaged(&self) -> Result<(), Error>;
 }
 ```
 
 `StoredLog` is `{ slots: [Option<Vec<u8>>; 2], journal: Option<Vec<u8>> }`:
 the slots raw, as `newest` takes them. After any error a backend refuses
-every `append` until a `checkpoint` succeeds. The trait replaces
+every `append` until `write_image` and `empty_journal` have both
+succeeded. The trait replaces
 `LogPersistence<R>` and `AuditLogPersistence`; `FileLogStorage` replaces
 both file backends.
 
@@ -543,26 +556,19 @@ both file backends.
 | Journal framing, entries, replay (lenient for start, strict for a checkpoint) | new `snapshot/journal.rs`, public beside `snapshot::log` | `alloc` |
 | `LogStorage`, `StoredLog` | `log_persistence.rs` | `alloc` |
 | The counter, the spare slot, when to sync, checkpoint and resync; the writer | `log_persistence/store.rs`, `durable/` | `alloc`; a thread with std, inline without |
-| `FileLogStorage`: the files, the lock, `sync_all`, `publish` for a new log's first image, `sync_parent` | `log_persistence/file.rs` | `std` |
+| `FileLogStorage`: the files, the lock, `sync_all`, `sync_parent` at first open, `publish` for a damaged copy | `log_persistence/file.rs` | `std` |
 
 **Firmware.** A device with flash implements `LogStorage` itself:
-`append` programs the next free octets of a journal region, `checkpoint`
-writes the spare image region and erases the journal's, and erased flash
-reads as the end mark. Without std an append, a checkpoint and a resync
-run on the caller's thread under its guard, as every save does there
-(`durable/inline.rs`); the cost per record falls from an image to a
-record plus its share of a checkpoint.
+`append` programs the next free octets of a journal region, `write_image`
+the spare image region, and `empty_journal` erases the journal's and
+programs the mark; erased flash reads as the journal's end. Without std
+every storage call runs on the caller's thread under its guard, as every
+save does there (`durable/inline.rs`).
 
-**Arithmetic and size.** The framing uses fixed-width fields, additions
-and comparisons; no new code divides a 64-bit value. The firmware images
-(`firmware/link`) link logs without storage, so journal code stays behind
-the storage constructor and they do not grow (#2532 found 12 KB linked
-where nothing could stage).
-
-**Related.** #2546 has the same cause, a write that costs as much as the
-object's state; this applies its first option to the logs and leaves its
-own subjects (State_Text, the reporting rows) alone. #2922's scans are
-over the object database, not inside a log.
+**Arithmetic and size.** The framing adds and compares fixed-width
+fields; no new code divides a 64-bit value. The firmware images link logs
+without storage, so journal code stays behind the storage constructor and
+they do not grow (#2532 found 12 KB linked where nothing could stage).
 
 ## 10. PR order
 
@@ -570,7 +576,7 @@ over the object database, not inside a log.
 |---|---|---|---|---|
 | **1. Measure** | `benches/log_persistence.rs` over the in-memory storage: the append that triggers a commit at 1,000, 10,000 and 100,000 records per family, and an Audit Log batch at 100, 1,000 and 10,000; a counting storage and a unit test of octets per record; `stress-test logs` (file-backed logs under a ReadProperty load: records a second, read p99 and maximum, octets written); the before figures in `Benchmarks.md` | S, about 400 lines | the octets test asserts today's figures as a ceiling | none: no library code changes |
 | **2. Journal codec** | `snapshot/journal.rs`: headers, entries, lenient and strict replay, the search past damage; the fuzz target `log_journal_restore`. Not yet used | M, about 1,000 lines | round trips against hand-built octets; each refusal of §6.5 and §6.9; a cut at every octet; a flipped length is damage, not a torn tail; sequence wrap at 2^32 - 1 and 2^64 - 1 in Append, replay and the skip | `fuzz.sh check` and `build`; `check-no-std.sh`; the alloc-only and no-alloc runs; deep review |
-| **3. Storage** | `LogStorage`, `FileLogStorage` with the lock, the in-memory test backend, a fault-injecting backend. Not yet used | M, about 800 lines | the lock refuses a second opener; an in-place empty with the handle open on Windows and Unix; the numbered damaged files and their bound; a failed call refuses appends until a checkpoint | `check-default-features.sh` for Windows and Linux targets |
+| **3. Storage** | `LogStorage`, `FileLogStorage` with the lock, the in-memory test backend, a fault-injecting backend. Not yet used | M, about 800 lines | the lock refuses a second opener; an in-place empty with the handle open on Windows and Unix; the damaged copies and which are kept at the bound; all names exist after first open; a failed call refuses appends until a checkpoint | `check-default-features.sh` for Windows and Linux targets |
 | **4. The three logs** | `LogStore` on the journal: the counter, the spare slot, cadence as sync, checkpoint, resync, the bounds; first-open image; `LogPersistence<R>` and `FileLogPersistence` removed; `set_commit_cadence` refused without storage; Python docstrings; the upgrade page | L, about 1,400 lines | every row of §6.8; the first-open image from 0.16 fixtures, and that fixture's version check refusing the result (the new version constant is above 0.16's); live log equals replay (§11); the resync paths; the octets ceiling drops | firmware link; Python suite; `Docs validation`; nextest for cli, mcp, ops and tool; `perf-counts.yml` with `aim=none` if `durable/thread.rs` or `durable/staged.rs` changes |
 | **5. The Audit Log** | deltas; the match and receipt indexes; one synchronized transaction per batch; staged steps as entries; the in-place wait that abandons a checkpoint; `AuditLogPersistence` and `FileAuditLogPersistence` removed | L, about 1,400 lines | the staging and receipt tests unchanged in what they assert; a merge across a restart; a batch is all or nothing at every cut; no acknowledgement before the sync returns; damage in the middle skips numbers and keeps the file; a dropped staged change is not replayed after the resync | as PR 4, and deep review |
 | **6. Close out** | the after figures; `docs/rust-api.md`, `docs/python-api.md`; the issue's acceptance table | S | none new | `Docs validation` |
@@ -590,14 +596,13 @@ fragment with the text of §6.4.
   writes, Audit Log resizes and merges, reports, storage failures). After
   each step what the log serves equals lenient replay of what its storage
   holds, or the storage is refusing appends.
-- **Every cut.** A restart from each prefix of a journal's octets serves a
-  prefix of its transactions and never panics.
-- **Every row of §6.8**, by a storage that stops or fails at a named
-  step, including the generation each image is written under.
+- **Every cut** of a journal's octets restarts into a prefix of its
+  transactions; **every row of §6.8**, by a storage that stops or fails
+  at a named step, with the generation each image is written under.
 - **Checkpoint strictness.** A valid slot corrupted while the log runs
   makes the checkpoint resync; storage never holds less than is served.
-- **Bounds.** The queue bound and the hard cap each end in a resync; a
-  journal at the cap loads.
+- **Bounds.** A filling queue abandons a checkpoint; at the hard cap an
+  appender waits and the checkpoint completes; a journal at the cap loads.
 - **Mutation checks**, reported per PR: removing the header checksum, the
   number check, the skip of folded transactions, the strict end check,
   the sync before the Audit Log applies, the spare-slot rule or the
@@ -611,7 +616,7 @@ fragment with the text of §6.4.
 | # | Question | Decision | In the note |
 |---|---|---|---|
 | 1 | The Audit Log's sync rule | "Sync every batch, no setting" | §8 |
-| 2 | The disk bound | "Journal up to the image size" (never under 64 KiB). Three images on disk where today is two, four while checkpoints fail. A record of an image's size or more is written about twice; a trend REAL record about three times its 26 octets (55 in the journal, 26 in the image) | §6.6, §6.7 |
+| 2 | The disk bound | "Journal up to the image size" (never under 64 KiB). Three images on disk where today is two, and four at the hard cap. Damaged copies come on top: up to 8, each up to the hard cap (two images), so 20 images' worth at the very worst. A record of an image's size or more is written about twice; a trend REAL record about three times its 26 octets (55 in the journal, 26 in the image) | §6.6, §6.7 |
 | 3 | The three logs' cadence | "Keep 100 records or 60 s"; revisit with PR 1's figures | §8 |
 | 4 | An Audit Log journal damaged in the middle at start | "Start, keep evidence, skip numbers" | §6.5 step 5 |
 | 5 | Downgrade | "No downgrade: old builds refuse" | §6.4 |
@@ -623,31 +628,27 @@ fragment with the text of §6.4.
 |---|---|---|
 | 1 | Design (a), checkpointed from storage on the writer thread | fixes both problems; keeps the image format, the public codecs and the rings; the checkpoint reuses the load path. (b) wears less but adds files, states and amend entries. (c) leaves the wear where it is |
 | 2 | Two processes on one log are detected by an exclusive lock on `<path>.lock` (lead, 2026-12-11) | interleaved appends would corrupt the journal |
-| 3 | The journal is emptied in place, never renamed | its durability must not rest on a directory sync (§6.6) |
+| 3 | The journal is emptied in place, never renamed; a counter at 2^64 - 1 refuses | its durability must not rest on a directory sync (§6.6) |
 | 4 | One counter numbers transactions and resync images; a checkpoint must end exactly where the writer is | no image can hold an older state under a newer number |
 | 5 | The writer writes only the spare slot | a failed write can never cost the one valid image |
 | 6 | The transaction header has its own checksum; a torn tail is recognized only through it | a flipped length must read as damage |
 | 7 | Damage handling (decision 4 above) is one code path for all four logs | the three logs lose nothing by skipping numbers |
-| 8 | At most 8 damaged files, the earliest kept; the log still starts at the bound | the first damage is the evidence; the disk stays bounded |
+| 8 | Damaged copies (lead, 2026-12-11): the first ever made and the seven most recent are kept; a ninth removes the oldest of the recent seven; an error is logged at every start while any exist; each copy is at most the journal's hard cap | the first damage is the original evidence; the disk stays bounded |
+| 12 | Hard cap (lead, 2026-12-11): one rule. At the cap an appender waits for the checkpoint to run through; an Audit Log record is never refused while storage is healthy. Below it, a checkpoint's load, replay and image write are chunked and abandoned for an in-place waiter or a filling queue | a rare, bounded guard hold; starvation ends at the cap, so no two-journal swap |
+| 13 | Every file name is created at first open; a checkpoint mark in the journal records the image it follows; a damaged journal is copied out, never renamed | no acknowledged record rests on a directory sync, and an emptied journal still shows a lost image |
 | 9 | Storage's failure contract is "refuse appends until a checkpoint succeeds", with resync on a backoff of 1 s to 60 s | nothing can undo a failed sync |
-| 10 | An in-place waiter abandons a running checkpoint | the guard hold must not grow with the log |
 | 11 | The storage traits are replaced outright | greenfield rule |
 
 ### Not verified
 
-- **Nothing was measured or built.** §3 is computed; record sizes are
-  worked by hand from the types and encodings.
-- **The abandoned checkpoint** (§6.6) can starve under a steady stream of
-  in-place appends until the hard cap. If PR 1's scenario shows that in
-  practice, the alternative is two journal files that swap at a
-  checkpoint, so appends never wait for one; it was not designed here.
-- **Truncate durability.** That `set_len` followed by `sync_all` makes the
-  new length durable before a later append was read from documentation of
-  the common file systems, not tested by power cuts.
-- **One descriptor per open durable log** (the lock) against default
-  limits on a site with many logs was not sized.
-- **The checkpoint's memory** at the largest Buffer_Size (a 256 MiB slot)
-  was not sized; it is the order of a commit's today.
+- **Nothing was measured or built.** §3 is computed by hand from the
+  types and encodings. That `set_len` then `sync_all` makes a truncate
+  durable was read from file-system documentation, not tested.
+- **The mark's rewrite** is 24 octets inside the file's first sector,
+  taken as atomic; a torn one reads as damage (noisy, nothing lost). A
+  flash backend must keep header and mark across its erase its own way.
+- **Descriptors** (one per open log, two while it writes) against default
+  limits on a site with many logs, and **the checkpoint's memory** at a
+  256 MiB slot, were not sized.
 - **The match index** for a notification without an invoke ID, and the
-  **firmware size** of the journal codec for a device that brings
-  storage, were not worked through.
+  journal codec's **firmware size**, were not worked through.
