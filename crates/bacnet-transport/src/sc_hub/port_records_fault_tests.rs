@@ -40,9 +40,9 @@ async fn a_timeout_does_not_replace_the_cause_already_kept() {
         // Nothing the hub writes to this peer gets out.
         let stalled = peer.sink.clone().lock_owned().await;
         poll_io(peer.ws.send(frame)).await.unwrap();
-        until(|| !clients.port.failed_requests().is_empty()).await;
+        until!(|| !clients.port.failed_requests().is_empty()).await;
         tokio::time::advance(WAIT + Duration::from_millis(1)).await;
-        until(|| clients.outcomes.snapshot().connect_timeouts == 1).await;
+        until!(|| clients.outcomes.snapshot().connect_timeouts == 1).await;
         let failed = clients.port.failed_requests();
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].error_details.as_deref(), Some(details));
@@ -60,7 +60,7 @@ async fn a_silent_peer_is_kept_as_a_timeout() {
     let clients = clients();
     let _peer = DeadlinePeer::new(clients.clone(), WAIT).await;
     tokio::time::advance(WAIT + Duration::from_millis(1)).await;
-    until(|| !clients.port.failed_requests().is_empty()).await;
+    until!(|| !clients.port.failed_requests().is_empty()).await;
     let failed = clients.port.failed_requests();
     assert_eq!(
         failed[0].error,
@@ -82,7 +82,7 @@ async fn a_fault_before_registration_is_a_failed_request() {
     poll_io(peer.ws.send(Message::Text("no".into())))
         .await
         .unwrap();
-    until(|| !clients.port.failed_requests().is_empty()).await;
+    until!(|| !clients.port.failed_requests().is_empty()).await;
     let failed = clients.port.failed_requests();
     assert_eq!(
         failed[0].error,
@@ -100,7 +100,7 @@ async fn a_fault_before_registration_is_a_failed_request() {
     poll_io(tokio::io::AsyncWriteExt::shutdown(tcp))
         .await
         .unwrap();
-    until(|| !clients.port.failed_requests().is_empty()).await;
+    until!(|| !clients.port.failed_requests().is_empty()).await;
     let failed = clients.port.failed_requests();
     assert_eq!(
         failed[0].error_details.as_deref(),
@@ -127,7 +127,7 @@ async fn a_registered_nodes_fault_ends_its_record_and_is_no_failed_request() {
             RowState::CONNECTED
         );
         poll_io(peer.ws.send(second)).await.unwrap();
-        until(|| clients.port.connections()[0].connection_state != RowState::CONNECTED).await;
+        until!(|| clients.port.connections()[0].connection_state != RowState::CONNECTED).await;
         let record = &clients.port.connections()[0];
         assert_eq!(record.connection_state, RowState::DISCONNECTED_WITH_ERRORS);
         assert_eq!(

@@ -127,7 +127,7 @@ async fn a_refused_request_is_kept_with_its_claim() {
     poll_io(contender.send(request([1; 6], [2; 16])))
         .await
         .unwrap();
-    until(|| !view.failed_requests().is_empty()).await;
+    until!(|| !view.failed_requests().is_empty()).await;
     let failed = view.failed_requests();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].peer_vmac, Some([1; 6]));
@@ -154,7 +154,7 @@ async fn a_refused_request_is_kept_with_its_claim() {
         .await
         .unwrap();
     let port = malformed.get_ref().get_ref().0.local_addr().unwrap().port();
-    until(|| view.failed_requests()[0].peer_address.port == port).await;
+    until!(|| view.failed_requests()[0].peer_address.port == port).await;
     let failed = view.failed_requests();
     assert_eq!(failed.len(), 1);
     assert_eq!((failed[0].peer_vmac, failed[0].peer_uuid), (None, None));
@@ -179,7 +179,7 @@ async fn a_connect_timeout_is_kept() {
     let _silent = upgraded(&site.client(), &hub).await;
     assert!(view.failed_requests().is_empty());
     tokio::time::advance(ScHubHandshakeTimeouts::default().connect_request()).await;
-    until(|| !view.failed_requests().is_empty()).await;
+    until!(|| !view.failed_requests().is_empty()).await;
     let failed = view.failed_requests();
     assert_eq!(
         failed[0].error,
