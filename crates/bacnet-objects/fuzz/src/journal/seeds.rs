@@ -199,6 +199,16 @@ fn generated() -> Vec<(&'static str, Vec<u8>)> {
     seeds.push(("torn-body", with(image(), &torn_body)));
     torn_body.extend_from_slice(&[0; 40]);
     seeds.push(("torn-body-zero-tail", with(image(), &torn_body)));
+    // A last header of which only part was written, with nothing, zeros
+    // or erased flash after it.
+    let mut torn_header = journal(Some((4, 10)), &three());
+    torn_header.extend_from_slice(&[0, 0, 0, 0x0f, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0]);
+    seeds.push(("torn-header", with(image(), &torn_header)));
+    let mut erased_after = torn_header.clone();
+    erased_after.extend_from_slice(&[0xff; 40]);
+    seeds.push(("torn-header-erased-tail", with(image(), &erased_after)));
+    torn_header.extend_from_slice(&[0; 40]);
+    seeds.push(("torn-header-zero-tail", with(image(), &torn_header)));
     // A record holding a whole transaction numbered at the end of the
     // range, in a transaction whose header is then damaged, so the search
     // past the damage reads the record octet by octet.
@@ -300,8 +310,20 @@ fn the_seeds_are_what_they_are_named() {
         let (handed, replayed) = outcome(torn);
         assert_eq!(
             (handed, replayed.tail, replayed.damage),
-            (2, Tail::TornBody, None)
+            (2, Tail::TornWrite, None)
         );
+    }
+    for torn in [
+        "torn-header",
+        "torn-header-erased-tail",
+        "torn-header-zero-tail",
+    ] {
+        let (handed, replayed) = outcome(torn);
+        assert_eq!(
+            (handed, replayed.tail, replayed.damage),
+            (3, Tail::TornWrite, None)
+        );
+        assert_eq!(replayed.torn_record_count, replayed.replayed_record_count);
     }
     let (handed, replayed) = outcome("forged-in-record");
     let damage = replayed.damage.unwrap();

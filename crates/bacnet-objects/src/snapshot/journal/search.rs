@@ -72,10 +72,7 @@ pub(super) fn later(
     let after_mark = journal.len().saturating_sub(TRANSACTIONS_OFFSET);
     let most = u64::try_from(after_mark / MIN_TRANSACTION_LEN).unwrap_or(u64::MAX);
     let number_bound = number_base.max(last_number).saturating_add(most);
-    // An Append or Replace takes at least thirteen octets, so the octets
-    // after the mark can't account for more numbers than this.
-    let room = after_mark / MIN_SEQUENCED_ENTRY_LEN;
-    let reach = u64::try_from(room).unwrap_or(u64::MAX);
+    let reach = reach(journal);
     let mut furthest = 0u64;
     let mut at = from;
     while let Some(rest) = journal.get(at..)
@@ -91,20 +88,16 @@ pub(super) fn later(
                     if number > last_number && number <= number_bound {
                         found.transactions = found.transactions.saturating_add(1);
                         found.highest_number = found.highest_number.max(number);
-                        for entry in Entries::new(body) {
-                            let Some(carried) = sequence_number(&entry) else {
-                                continue;
-                            };
-                            let distance = cycle.distance(count, carried);
-                            if distance <= reach && distance > furthest {
-                                furthest = distance;
-                                found.total_record_count = carried;
-                            }
+                        if let Some((distance, carried)) =
+                            furthest_carried(body, count, reach, furthest, cycle)
+                        {
+                            furthest = distance;
+                            found.total_record_count = carried;
                         }
                     }
                     length
                 }
-                Framed::BadBody { length } => length,
+                Framed::BadBody { length, .. } => length,
                 Framed::NoHeader | Framed::BadLength | Framed::Short => 1,
             }
         } else {
@@ -113,6 +106,54 @@ pub(super) fn later(
         at = at.saturating_add(length);
     }
     found
+}
+
+/// How many record numbers `journal`'s octets could account for: an Append
+/// or Replace takes at least thirteen octets, so no more than the octets
+/// after the mark divided by that.
+fn reach(journal: &[u8]) -> u64 {
+    let room = journal.len().saturating_sub(TRANSACTIONS_OFFSET) / MIN_SEQUENCED_ENTRY_LEN;
+    u64::try_from(room).unwrap_or(u64::MAX)
+}
+
+/// The number, among those the entries at the start of `body` carry, that
+/// lies furthest forward of `count` round the cycle: further than `beyond`
+/// and no further than `reach`. With it, its distance. `body` need not be
+/// a run of entries: reading stops at the first octets that are not one.
+fn furthest_carried(
+    body: &[u8],
+    count: u64,
+    reach: u64,
+    beyond: u64,
+    cycle: SequenceCycle,
+) -> Option<(u64, u64)> {
+    let mut furthest = None;
+    let mut beyond = beyond;
+    for entry in Entries::new(body) {
+        let Some(carried) = sequence_number(&entry) else {
+            continue;
+        };
+        let distance = cycle.distance(count, carried);
+        if distance <= reach && distance > beyond {
+            beyond = distance;
+            furthest = Some((distance, carried));
+        }
+    }
+    furthest
+}
+
+/// How far the entries readable at the start of `body`, the body of a last
+/// transaction whose checksum failed, say Total_Record_Count had gone from
+/// `count`: the furthest number they carry within the journal's reach, or
+/// `count` when they carry none. The octets are unverified, so this is a
+/// bound for skipping numbers and nothing to apply.
+pub(super) fn torn_record_count(
+    journal: &[u8],
+    body: &[u8],
+    count: u64,
+    cycle: SequenceCycle,
+) -> u64 {
+    furthest_carried(body, count, reach(journal), 0, cycle).map_or(count, |(_, carried)| carried)
 }
 
 /// Whether `rest` can start with the length of a body: four octets, big

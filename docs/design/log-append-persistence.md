@@ -316,21 +316,27 @@ fragment showing a minimal implementation.
    finishes it (§6.6 step 4).
 4. Replay ends cleanly at the journal's end (§6.2). It also ends, as a
    **torn tail**, when fewer than 16 octets remain, when a header that
-   verifies names a body the file does not hold, when every remaining
-   octet is zero (space a file system allocated and never filled), or
-   when the last transaction's octets are all there but its whole
-   checksum fails and nothing follows it but octets that are all zero or
-   all 0xFF (a file lengthened before its data was written; §12.2 row
-   14). A torn tail was never synchronized whole; it is cut off
-   (truncate, sync) and logged. For the last case the store may first
-   keep a copy of the journal and says so in one line.
+   verifies names a body the file does not hold, or when every remaining
+   octet is zero (space a file system allocated and never filled). It
+   ends as a **torn write** when the last transaction was started in
+   space the file system had added and not finished: its octets are all
+   there but its whole checksum fails, or its header fails its checksum,
+   and in either case nothing follows the failed part but octets that
+   are all zero or all 0xFF (§12.2 rows 14 and 15). A torn tail was
+   never synchronized whole; it is cut off (truncate, sync) and logged.
+   A torn write is cut off the same way by the three logs, whose
+   unsynchronized appends were never promised. The Audit Log, which
+   acknowledges a batch only after its sync, treats a torn write as
+   damage (step 5): it keeps the copy, warns, records the interruption
+   and skips to the count the torn body's readable entries carry.
 5. Anything else is **damage**:
    - a mark that fails its checksum, or names a generation above the
      chosen image's (the newest image was lost and an older one chosen);
    - no image that verifies while the mark is above zero or a transaction
      exists (the log then starts empty, as configured);
-   - a header that fails its checksum with octets left, a body that
-     fails with anything written after it, a number out of order, a first number more than one above the
+   - a header or a body that fails its checksum with anything written
+     after it (octets that are neither all zero nor all 0xFF), a number
+     out of order, a first number more than one above the
      image, or an entry that does not fit.
 
    **The mark never stops replay.** Whatever chains from the chosen image
@@ -662,7 +668,8 @@ fragment with the text of §6.4.
 | 8 | Damaged copies (lead, 2026-12-11): the first ever made and the seven most recent are kept; a ninth removes the oldest of the recent seven; an error is logged at every start while any exist; each copy is at most the journal's hard cap | the first damage is the original evidence; the disk stays bounded |
 | 12 | Hard cap (lead, 2026-12-11): one rule. At the cap an appender waits for the checkpoint to run through; an Audit Log record is never refused while storage is healthy. Below it, a checkpoint's load, replay and image write are chunked and abandoned for an in-place waiter or a filling queue | a rare, bounded guard hold; starvation ends at the cap, so no two-journal swap |
 | 13 | Every file name is created at first open; a checkpoint mark in the journal records the image it follows; a damaged journal is copied out, never renamed | no acknowledged record rests on a directory sync, and an emptied journal still shows a lost image |
-| 14 | A bad final transaction is a torn tail (lead, 2026-12-11): a last transaction whose length is all present and whose whole checksum fails, followed by nothing or only by zero or 0xFF octets, is cut off like any torn tail, with no number skipped. It has its own tail variant, so the store can keep a copy for the Audit Log and log one line. The same transaction with a further transaction after it is damage | a file system that extends a file before writing the data leaves exactly this after an ordinary power cut; reading it as damage would leave `.damaged` copies and warnings on trend logs after routine power loss. It gives an attacker nothing new (a truncated or zeroed tail already reads as torn). Maintainer decision 4 is about a journal damaged in the middle, and stands |
+| 14 | A bad final transaction is a torn write (lead, 2026-12-11), one tail variant, `Tail::TornWrite`, for two shapes: a last transaction whose length is all present and whose whole checksum fails, followed by nothing or only by octets all zero or all 0xFF; and a header that fails its checksum with at least 16 octets left, where every octet after those 16 is zero, or every one is 0xFF, or there is none. The three logs cut it off like any torn tail, with no number skipped. Real data after the failed part is damage, a mix of the two fills included, and no search decides it. The strict replay refuses both | a file system that extends a file before writing the data leaves exactly this after an ordinary power cut; reading it as damage would leave `.damaged` copies and warnings on trend logs after routine power loss. It gives an attacker nothing new (a truncated or zeroed tail already reads as torn). Maintainer decision 4 is about a journal damaged in the middle, and stands |
+| 15 | On the Audit Log a torn write is damage (lead, 2026-12-11, round 2 of the codec review): the codec reports `torn_record_count`, the furthest count the torn body's readable entries carry within the skip's reach, and the Audit Log keeps the copy, warns, marks the log interrupted and skips to it | an Audit batch is acknowledged only after its sync, so a synchronized final transaction with a failed checksum is media damage to acknowledged evidence; cutting it off silently would hand its record numbers out again, against maintainer decision 4 ("Start, keep evidence, skip numbers"). Trend logs keep row 14: ordinary power loss must not leave damage reports on them |
 | 9 | Storage's failure contract is "refuse appends until a checkpoint succeeds", with resync on a backoff of 1 s to 60 s | nothing can undo a failed sync |
 | 11 | The storage traits are replaced outright | greenfield rule |
 
@@ -776,13 +783,30 @@ every input), and a checkpoint can pause between any two transactions.
   is 0xFF, the end; fewer than 16 octets left, a torn tail; every octet
   left is zero, a torn tail; otherwise damage. A header that verifies and
   names more octets than follow is a torn tail. One that verifies and
-  names an empty body or one past the cap is damage. A transaction whose
-  length is all there and whose whole checksum fails is a torn tail of
-  its own kind (`Tail::TornBody`) when every octet after it is zero,
-  every one is 0xFF, or there is none; with anything else after it, it
-  is damage (§12.2 row 14). The two fills are not mixed: zeros and then
-  0xFF is something written, so damage. The strict replay refuses both
-  kinds of torn tail alike.
+  names an empty body or one past the cap is damage. A torn write
+  (`Tail::TornWrite`, §12.2 row 14) has two shapes. A transaction whose
+  length is all there and whose whole checksum fails, when every octet
+  after it is zero, every one is 0xFF, or there is none. And, where the
+  rules above would say damage for a header that fails, the case that
+  every octet after that header's 16 is zero, every one is 0xFF, or
+  there is none. A zero tail that starts at a transaction boundary was
+  already a torn tail; this trusts one that starts inside a transaction
+  as far. With anything else after the failed part it is damage, and the
+  test is of those octets alone, with no search. The two fills are not
+  mixed: zeros and then 0xFF is something written. An odd octet inside
+  the first 16 of an otherwise erased remainder is therefore a torn
+  write, not the clean end. The strict replay refuses every torn tail.
+- **The count in a torn body.** For a torn write whose header verified,
+  the outcome carries `torn_record_count`: the body's octets are read as
+  entries up to the first that is not one, and the furthest number they
+  carry (an Append's, a Replace's, a State's count) within the skip's
+  reach of the count before that transaction (the journal's octets after
+  the mark divided by 13) is reported; with none it is the count as it
+  was, as it is when the header failed and there is nothing to read.
+  Those octets failed their checksum: they are read once, by the same
+  checked reader, allocate nothing, are never handed out or applied, and
+  move no other field. The fill test and this one read end the walk, so
+  replay stays one pass.
 - **The search past damage.** It starts at the next octet after a header
   that failed, after the transaction when the body failed, and at the
   transaction itself when it verified and was refused for its number or
@@ -876,7 +900,11 @@ framing they share.
 - **A State's Buffer_Size is not a size to allocate.** The codec accepts
   any value to 2^32 - 1 and only clamps its own count of records held.
   The caller holds it to the log's limits before sizing anything from it.
-- **A torn body.** For `Tail::TornBody` the store cuts the tail as for
-  `Tail::Torn`; an Audit Log first keeps a copy of the journal, and both
-  log one line (§12.2 row 14).
+- **A torn write.** PR 4's three logs treat `Tail::TornWrite` as
+  `Tail::Torn`: cut the tail, log one line, carry on (§12.2 row 14).
+  PR 5's Audit Log treats it as damage (§12.2 row 15): keep the copy of
+  the journal, warn, mark the log interrupted, and go on from
+  `torn_record_count` so the torn batch's record numbers are never given
+  to other records. The codec reports no damage for it; the Audit Log
+  store makes it so.
 - **A counter at its end** is reported by name (§13.2, the counter).

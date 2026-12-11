@@ -157,6 +157,8 @@ pub(super) enum Framed<'a> {
     BadBody {
         /// The octets the header says the transaction takes.
         length: usize,
+        /// The body's octets, which nothing vouches for.
+        body: &'a [u8],
     },
 }
 
@@ -194,7 +196,7 @@ pub(super) fn read_transaction(rest: &[u8]) -> Framed<'_> {
     let covered = TRANSACTION_HEADER_LEN.saturating_add(body_length);
     let length = covered.saturating_add(TRANSACTION_TRAILER_LEN);
     if crc32(rest.get(..covered).unwrap_or_default()) != trailer {
-        return Framed::BadBody { length };
+        return Framed::BadBody { length, body };
     }
     Framed::Whole {
         number,

@@ -54,14 +54,24 @@ pub enum Tail {
     /// remainder that is all zero. Cut the journal at
     /// [`consumed`](Replayed::consumed).
     Torn,
-    /// At a last transaction that was started and not finished: its header
-    /// verifies and the file is as long as it says, but its whole checksum
-    /// fails, and nothing follows it but octets that are all zero or all
-    /// 0xFF. A file system that lengthens a file before the data reaches
-    /// it leaves this after a power cut. It is a torn tail, cut at
-    /// [`consumed`](Replayed::consumed) with no number skipped, told apart
-    /// so that a store can keep a copy of the journal and say so.
-    TornBody,
+    /// At a last transaction that was started and not finished, in one of
+    /// two shapes. Its header verifies and the file is as long as it says,
+    /// but its whole checksum fails, and nothing follows it but octets
+    /// that are all zero or all 0xFF. Or its header fails its checksum,
+    /// and every octet after the header's sixteen, if there is any, is
+    /// zero, or every one is 0xFF. A file system that lengthens a file
+    /// before the data reaches it leaves either after a power cut.
+    ///
+    /// A tail of zeros that starts where a transaction would is already
+    /// [`Torn`](Self::Torn); this gives the same trust to one that starts
+    /// inside a transaction. Anything else written after the failed part
+    /// (a mix of the two fills included) is damage, and no search decides
+    /// it. The replay ends at [`consumed`](Replayed::consumed) with no
+    /// damage reported. What a store does is its own: a log whose appends
+    /// were not yet promised cuts the tail and carries on; one that had
+    /// acknowledged the transaction treats it as damage and skips to
+    /// [`torn_record_count`](Replayed::torn_record_count).
+    TornWrite,
     /// At damage, which [`Replayed::damage`] describes.
     Damaged,
 }
@@ -80,14 +90,14 @@ pub enum DamageCause {
     /// The mark names a generation above the image's: a newer image was
     /// lost.
     MarkAhead,
-    /// A transaction header fails its checksum, with octets after it that
-    /// are neither all zero nor all 0xFF.
+    /// A transaction header fails its checksum, with octets after the
+    /// header that are neither all zero nor all 0xFF.
     HeaderChecksum,
     /// A header that verifies names an empty body, or one past the
     /// transaction cap.
     Length,
     /// A transaction's whole checksum fails, and it is not the last thing
-    /// written (see [`Tail::TornBody`]).
+    /// written (see [`Tail::TornWrite`]).
     BodyChecksum,
     /// The first transaction after the image is numbered more than one
     /// above its generation.
@@ -185,6 +195,16 @@ pub struct Replayed {
     /// damage, shows numbers further on were given out: then it is the
     /// furthest of those, so none is given to another record.
     pub total_record_count: u64,
+    /// For a [`Tail::TornWrite`] whose header verified: the furthest
+    /// Total_Record_Count the entries readable at the start of the torn
+    /// body carry, before the first octets that are not an entry, held to
+    /// the same reach as the skip (the journal's octets after the mark
+    /// divided by 13) forward of `replayed_record_count`. Those octets
+    /// failed their checksum and none of them is applied: this is only how
+    /// far a store that had acknowledged the transaction skips. It is
+    /// `replayed_record_count` for every other tail, and for a torn write
+    /// whose header failed, where there is nothing to read.
+    pub torn_record_count: u64,
     /// The octets, from the start, that replayed or were stepped over:
     /// where a torn tail is cut. Never more than the journal's length.
     pub consumed: usize,
@@ -325,6 +345,8 @@ struct Walk<'a> {
     before: Option<Before>,
     stop: Option<Stop>,
     tail: Option<Tail>,
+    /// The count a torn last body's readable entries carry.
+    torn_record_count: Option<u64>,
 }
 
 impl<'a> Walk<'a> {
@@ -362,6 +384,7 @@ impl<'a> Walk<'a> {
             before: None,
             stop: None,
             tail: None,
+            torn_record_count: None,
         };
         match head {
             HeadRead::Written => walk.mark = frame::read_mark(journal),
@@ -413,6 +436,16 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// End at a transaction torn as it was written, which a strict replay
+    /// refuses like any torn tail.
+    fn torn_write(&mut self) {
+        if self.strict {
+            self.torn();
+        } else {
+            self.tail = Some(Tail::TornWrite);
+        }
+    }
+
     /// The next transaction that follows on, or `None` at the end, at a
     /// torn tail or at damage. The one handed out before can no longer be
     /// refused.
@@ -444,7 +477,17 @@ impl<'a> Walk<'a> {
                     } else if rest.len() < super::TRANSACTION_HEADER_LEN || is_all(rest, 0) {
                         self.torn();
                     } else {
-                        self.stop_at(DamageCause::HeaderChecksum, offset, after(1));
+                        // A header's worth of something, and nothing
+                        // written after it: it was being written when the
+                        // power went.
+                        let beyond = rest
+                            .get(super::TRANSACTION_HEADER_LEN..)
+                            .unwrap_or_default();
+                        if is_all(beyond, 0) || is_all(beyond, 0xff) {
+                            self.torn_write();
+                        } else {
+                            self.stop_at(DamageCause::HeaderChecksum, offset, after(1));
+                        }
                     }
                     return None;
                 }
@@ -456,16 +499,21 @@ impl<'a> Walk<'a> {
                     self.torn();
                     return None;
                 }
-                Framed::BadBody { length } => {
+                Framed::BadBody { length, body } => {
                     // Nothing written after it: it was being written when
                     // the power went.
                     let beyond = rest.get(length..).unwrap_or_default();
                     if !is_all(beyond, 0) && !is_all(beyond, 0xff) {
                         self.stop_at(DamageCause::BodyChecksum, offset, after(length));
-                    } else if self.strict {
-                        self.torn();
                     } else {
-                        self.tail = Some(Tail::TornBody);
+                        // Unverified octets, read once and never applied.
+                        self.torn_record_count = Some(search::torn_record_count(
+                            journal,
+                            body,
+                            self.counts.total_record_count,
+                            self.cycle,
+                        ));
+                        self.torn_write();
                     }
                     return None;
                 }
@@ -700,6 +748,7 @@ impl<'a> LenientReplay<'a> {
             highest_number,
             replayed_record_count,
             total_record_count,
+            torn_record_count: walk.torn_record_count.unwrap_or(replayed_record_count),
             consumed: walk.offset.min(walk.journal.len()),
             tail: walk.tail.unwrap_or(Tail::Clean),
             damage,

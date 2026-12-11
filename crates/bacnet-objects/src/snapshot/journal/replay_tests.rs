@@ -58,6 +58,7 @@ fn a_sound_journal_replays_every_transaction_after_the_image() {
             highest_number: 7,
             replayed_record_count: 13,
             total_record_count: 13,
+            torn_record_count: 13,
             consumed: octets.len(),
             tail: Tail::Clean,
             damage: None,
@@ -398,10 +399,25 @@ fn erased_flash_ends_a_journal_only_if_every_octet_left_is_erased() {
         assert_eq!(replayed.damage, None);
         assert_eq!(strict(&octets, after_four().unwrap(), NARROW, 7, 13), Ok(3));
     }
-    // One octet that is neither, anywhere in the remainder, and it is
-    // damage: for a zero remainder as for an erased one.
+    // One octet that is neither and the remainder is not an end. Past
+    // the sixteen octets a header would take it is damage, for a zero
+    // remainder as for an erased one; within them it is a header torn as
+    // it was written (`edge_tests`), cut off and never the clean end.
     for fill in [0xff, 0] {
-        for (length, odd) in [(16, 0), (16, 15), (5000, 20), (5000, 4999)] {
+        for (length, odd) in [(16, 0), (16, 15), (5000, 3), (5000, 15)] {
+            let mut octets = sound.clone();
+            octets.extend(core::iter::repeat_n(fill, length));
+            octets[sound.len() + odd] = 0x5a;
+            let (applied, replayed) = lenient(&octets, after_four(), NARROW);
+            assert_eq!(numbers(&applied), [5, 6, 7]);
+            assert_eq!(
+                (replayed.tail, replayed.consumed, replayed.damage),
+                (Tail::TornWrite, sound.len(), None),
+                "{fill:#x} {odd}"
+            );
+            assert!(strict(&octets, after_four().unwrap(), NARROW, 7, 13).is_err());
+        }
+        for (length, odd) in [(17, 16), (5000, 16), (5000, 20), (5000, 4999)] {
             let mut octets = sound.clone();
             octets.extend(core::iter::repeat_n(fill, length));
             octets[sound.len() + odd] = 0x5a;

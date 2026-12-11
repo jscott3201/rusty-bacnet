@@ -176,7 +176,7 @@ fn a_last_transaction_whose_checksum_fails_with_nothing_after_it_is_a_torn_tail(
         assert_eq!(applied.len(), 4);
         assert_eq!(
             (replayed.tail, replayed.consumed, replayed.damage),
-            (Tail::TornBody, cut, None),
+            (Tail::TornWrite, cut, None),
             "{} octets after",
             after.len()
         );
@@ -186,6 +186,9 @@ fn a_last_transaction_whose_checksum_fails_with_nothing_after_it_is_a_torn_tail(
             (14, 8)
         );
         assert_eq!(replayed.skipped(NARROW), 0);
+        // The torn record's number is readable, for a log that had
+        // promised it.
+        assert_eq!(replayed.torn_record_count, 15);
         // A checkpoint does not write an image from it.
         let error = strict(&octets, start(), NARROW, 8, 14).unwrap_err();
         assert!(error.to_string().contains("ends inside a transaction"));
@@ -200,7 +203,7 @@ fn a_last_transaction_whose_checksum_fails_with_nothing_after_it_is_a_torn_tail(
     transactions[4][TRANSACTION_HEADER_LEN..length].fill(0);
     let octets = journal(mark(4, 10), &transactions);
     let (_, replayed) = lenient(&octets, Some(start()), NARROW);
-    assert_eq!((replayed.tail, replayed.damage), (Tail::TornBody, None));
+    assert_eq!((replayed.tail, replayed.damage), (Tail::TornWrite, None));
 }
 
 #[test]
@@ -341,4 +344,149 @@ fn a_refusal_after_the_walk_ended_takes_nothing_back() {
         replayed.damage.unwrap().cause,
         DamageCause::Refused("the second")
     );
+}
+
+/// [`five`] with its last transaction replaced by `last` as it stands,
+/// then `after`: the outcome, with where the last one starts and how many
+/// record numbers the journal's octets could hold.
+fn ending_in(last: &[u8], after: &[u8]) -> (Replayed, usize, u64) {
+    let mut transactions = five();
+    transactions[4] = last.to_vec();
+    let mut octets = journal(mark(4, 10), &transactions);
+    octets.extend_from_slice(after);
+    let (applied, replayed) = lenient(&octets, Some(start()), NARROW);
+    assert_eq!(applied.len(), 4);
+    assert_eq!(replayed.replayed_record_count, 14);
+    assert!(strict(&octets, start(), NARROW, 8, 14).is_err());
+    let reach = (octets.len() - TRANSACTIONS_OFFSET) as u64 / 13;
+    (replayed, offset_of(&transactions, 4), reach)
+}
+
+#[test]
+fn a_last_header_that_fails_with_nothing_written_after_it_is_a_torn_write() {
+    // A header of which only some octets reached the file, in space the
+    // file system had added: not a header, not all zero, nothing after.
+    let mut header = five()[4][..TRANSACTION_HEADER_LEN].to_vec();
+    header[14] = 0;
+    header[15] = 0;
+    for fill in [0u8, 0xff] {
+        for after in [0usize, 1, 23, 700] {
+            let (replayed, cut, _) = ending_in(&header, &vec![fill; after]);
+            assert_eq!(
+                (replayed.tail, replayed.consumed, replayed.damage),
+                (Tail::TornWrite, cut, None),
+                "{after} of {fill:#04x}"
+            );
+            // Nothing to read a count from, and no number skipped.
+            assert_eq!(
+                (replayed.torn_record_count, replayed.total_record_count),
+                (14, 14)
+            );
+            assert_eq!(replayed.highest_number, 8);
+        }
+    }
+    // Sixteen octets are a header's worth; one fewer is the short tail it
+    // always was.
+    let (replayed, _, _) = ending_in(&header[..15], &[]);
+    assert_eq!((replayed.tail, replayed.damage), (Tail::Torn, None));
+    // A whole header that verifies, its body never written: short.
+    let (replayed, _, _) = ending_in(&five()[4][..TRANSACTION_HEADER_LEN], &[0; 4]);
+    assert_eq!((replayed.tail, replayed.damage), (Tail::Torn, None));
+}
+
+#[test]
+fn a_header_that_fails_with_anything_written_after_it_is_damage() {
+    let mut header = five()[4][..TRANSACTION_HEADER_LEN].to_vec();
+    header[14] = 0;
+    header[15] = 0;
+    let whole = transaction(10, &[append(16)]);
+    let mut zeros_then_whole = vec![0; 64];
+    zeros_then_whole.extend_from_slice(&whole);
+    for (after, later) in [
+        (&[1][..], 0),
+        (&[0, 0xff][..], 0),
+        (&[0xff, 0][..], 0),
+        (&[0, 0, 0, 0, 0, 0, 0, 0x80][..], 0),
+        // No search is asked whether anything later verifies: it is
+        // damage because octets were written, and the search then counts.
+        (&whole[..], 1),
+        (&zeros_then_whole[..], 1),
+    ] {
+        let (replayed, cut, _) = ending_in(&header, after);
+        let damage = replayed.damage.unwrap();
+        assert_eq!(
+            (damage.cause, damage.offset, damage.later_transactions),
+            (DamageCause::HeaderChecksum, cut, later),
+            "{after:02x?}"
+        );
+        assert_eq!((replayed.tail, replayed.consumed), (Tail::Damaged, cut));
+        assert_eq!(replayed.torn_record_count, 14);
+    }
+    // The transaction's own body after its damaged header is real data.
+    let mut last = five()[4].clone();
+    last[9] ^= 0x10;
+    let (replayed, _, _) = ending_in(&last, &[]);
+    assert_eq!(replayed.damage.unwrap().cause, DamageCause::HeaderChecksum);
+}
+
+/// A transaction numbered 9 with `body`, its whole checksum wrong.
+fn torn(body: &[u8]) -> Vec<u8> {
+    let mut octets = raw_transaction(9, body);
+    let last = octets.len() - 1;
+    octets[last] ^= 0x55;
+    octets
+}
+
+/// An Append's octets by hand, with a two-octet record.
+fn append_octets(sequence_number: u64) -> Vec<u8> {
+    let mut octets = vec![1];
+    octets.extend_from_slice(&sequence_number.to_be_bytes());
+    octets.extend_from_slice(&[0, 0, 0, 2, 0x0e, 0x0f]);
+    octets
+}
+
+#[test]
+fn a_torn_body_says_how_far_its_readable_entries_had_counted() {
+    let torn_count = |body: &[u8]| {
+        let (replayed, _, reach) = ending_in(&torn(body), &[]);
+        assert_eq!((replayed.tail, replayed.damage), (Tail::TornWrite, None));
+        // Read, never applied: the count to go on from does not move.
+        assert_eq!(replayed.total_record_count, 14);
+        (replayed.torn_record_count, reach)
+    };
+    // One octet of the record flipped: the entry still reads.
+    let mut body = append_octets(15);
+    body[14] ^= 1;
+    assert_eq!(torn_count(&body).0, 15);
+
+    // Two records and a state, then octets that are no entry: what reads
+    // before them counts.
+    let mut body = append_octets(15);
+    body.extend_from_slice(&append_octets(16));
+    let whole = body.len();
+    body.extend_from_slice(&append_octets(17));
+    body[whole] = 9;
+    assert_eq!(torn_count(&body).0, 16);
+
+    // Unreadable from its first entry: the count as it was.
+    assert_eq!(torn_count(&[9, 1, 2, 3]).0, 14);
+    let mut cut_short = append_octets(15);
+    cut_short.truncate(11);
+    assert_eq!(torn_count(&cut_short).0, 14);
+    // An entry with no number moves nothing.
+    assert_eq!(torn_count(&[3]).0, 14);
+
+    // A number further on than the journal's octets could hold records is
+    // not believed; one at that distance is.
+    let (_, reach) = torn_count(&append_octets(15));
+    assert_eq!(torn_count(&append_octets(14 + reach)), (14 + reach, reach));
+    assert_eq!(torn_count(&append_octets(14 + reach + 1)).0, 14);
+    assert_eq!(torn_count(&append_octets(u64::from(u32::MAX))).0, 14);
+    // Behind the count is almost a whole cycle forward: not believed.
+    assert_eq!(torn_count(&append_octets(13)).0, 14);
+    // The furthest within reach wins, wherever it stands.
+    let mut body = append_octets(1 << 40);
+    body.extend_from_slice(&append_octets(16));
+    body.extend_from_slice(&append_octets(15));
+    assert_eq!(torn_count(&body).0, 16);
 }

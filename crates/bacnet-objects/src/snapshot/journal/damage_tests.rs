@@ -77,7 +77,7 @@ fn any_flipped_bit_in_a_transaction_stops_replay_there_and_keeps_the_rest_in_vie
                 if index == sound.len() - 1 && octet >= TRANSACTION_HEADER_LEN {
                     // The last one, its header sound: it was being written
                     // when the power went (`edge_tests`).
-                    assert_eq!((replayed.tail, replayed.damage), (Tail::TornBody, None));
+                    assert_eq!((replayed.tail, replayed.damage), (Tail::TornWrite, None));
                     assert_eq!(replayed.consumed, offset_of(&sound, index));
                     continue;
                 }

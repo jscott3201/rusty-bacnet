@@ -37,6 +37,9 @@
 //!   to the replayed one unless there is damage;
 //! - a journal cut where a torn tail of either kind says to replays to
 //!   the same transactions and ends clean;
+//! - the count read from a torn last body is the replayed count except
+//!   after a torn write, and then lies forward of it by no more than the
+//!   journal's octets could hold records;
 //! - a journal built again from what was handed out (the header, the
 //!   mark if it verified, those transactions) replays to the same
 //!   transactions, numbers and count, and ends clean;
@@ -285,7 +288,17 @@ fn check_outcome(journal: &[u8], setup: &Setup, handed: &[Handed<'_>], replayed:
         replayed.highest_number <= base.saturating_add(room),
         "{replayed:?}"
     );
-    if matches!(replayed.tail, Tail::Torn | Tail::TornBody) && replayed.head == Head::Written {
+    let torn_by = setup
+        .cycle
+        .distance(replayed.replayed_record_count, replayed.torn_record_count);
+    if replayed.tail == Tail::TornWrite {
+        let reach = (journal.len().saturating_sub(TRANSACTIONS_OFFSET) / 13) as u64;
+        assert!(torn_by <= reach, "{replayed:?}");
+        assert!(replayed.consumed + TRANSACTION_HEADER_LEN <= journal.len());
+    } else {
+        assert_eq!(torn_by, 0, "{replayed:?}");
+    }
+    if matches!(replayed.tail, Tail::Torn | Tail::TornWrite) && replayed.head == Head::Written {
         let cut = &journal[..replayed.consumed];
         let (again, whole) = lenient(cut, setup, None).expect("this object's journal");
         assert_eq!(again[..], handed[..]);
