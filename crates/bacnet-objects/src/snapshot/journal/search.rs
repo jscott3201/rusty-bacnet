@@ -3,13 +3,20 @@
 
 use super::entry::{Entries, Entry, MIN_SEQUENCED_ENTRY_LEN};
 use super::frame::{self, Framed};
-use super::{MAX_BODY_LEN, SequenceCycle, TRANSACTION_HEADER_LEN, TRANSACTIONS_OFFSET};
+use super::{
+    MAX_BODY_LEN, SequenceCycle, TRANSACTION_HEADER_LEN, TRANSACTION_TRAILER_LEN,
+    TRANSACTIONS_OFFSET,
+};
+
+/// The octets of the smallest transaction: a header, a one-octet body (a
+/// Purge) and the trailer.
+const MIN_TRANSACTION_LEN: usize = TRANSACTION_HEADER_LEN + 1 + TRANSACTION_TRAILER_LEN;
 
 /// What the search found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Found {
     /// Transactions that pass both checksums and are numbered above the
-    /// last one replayed.
+    /// last one replayed, within reach of it.
     pub(super) transactions: u64,
     /// The highest of their numbers; zero for none.
     pub(super) highest_number: u64,
@@ -33,6 +40,16 @@ impl Found {
 /// `last_number`, and move `count` to the furthest sequence number they
 /// carry.
 ///
+/// Where a header failed its checksum the search reads on one octet at a
+/// time, through octets a peer chose: a record's contents. Those can spell
+/// a whole transaction, checksums included, since the checksum is no
+/// secret. So a number is believed only as far as the file could have
+/// taken it: a transaction counts when it is numbered no more than the
+/// transactions the journal's octets could hold above `number_base`, the
+/// higher of the last number replayed and a verified mark's generation.
+/// One numbered past that is stepped over and counts for nothing, so no
+/// record's contents can put the highest number at the end of its range.
+///
 /// One pass. A header that verifies is believed: its transaction is read
 /// whole and the search goes on after it, whether or not the body's
 /// checksum passes, so no octet is summed more than once as part of a
@@ -47,13 +64,17 @@ pub(super) fn later(
     journal: &[u8],
     from: usize,
     last_number: u64,
+    number_base: u64,
     count: u64,
     cycle: SequenceCycle,
 ) -> Found {
     let mut found = Found::none(count);
+    let after_mark = journal.len().saturating_sub(TRANSACTIONS_OFFSET);
+    let most = u64::try_from(after_mark / MIN_TRANSACTION_LEN).unwrap_or(u64::MAX);
+    let number_bound = number_base.max(last_number).saturating_add(most);
     // An Append or Replace takes at least thirteen octets, so the octets
     // after the mark can't account for more numbers than this.
-    let room = journal.len().saturating_sub(TRANSACTIONS_OFFSET) / MIN_SEQUENCED_ENTRY_LEN;
+    let room = after_mark / MIN_SEQUENCED_ENTRY_LEN;
     let reach = u64::try_from(room).unwrap_or(u64::MAX);
     let mut furthest = 0u64;
     let mut at = from;
@@ -67,7 +88,7 @@ pub(super) fn later(
                     body,
                     length,
                 } => {
-                    if number > last_number {
+                    if number > last_number && number <= number_bound {
                         found.transactions = found.transactions.saturating_add(1);
                         found.highest_number = found.highest_number.max(number);
                         for entry in Entries::new(body) {

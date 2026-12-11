@@ -191,6 +191,37 @@ fn generated() -> Vec<(&'static str, Vec<u8>)> {
         "sealed-other-object",
         with(setup(sealed, 4, 10, 4, 3), &other_object),
     ));
+    // A last transaction whose length is all there and whose checksum
+    // fails: torn while it was written, alone or before zeros.
+    let mut torn_body = journal(Some((4, 10)), &three());
+    let last = torn_body.len() - 1;
+    torn_body[last] ^= 1;
+    seeds.push(("torn-body", with(image(), &torn_body)));
+    torn_body.extend_from_slice(&[0; 40]);
+    seeds.push(("torn-body-zero-tail", with(image(), &torn_body)));
+    // A record holding a whole transaction numbered at the end of the
+    // range, in a transaction whose header is then damaged, so the search
+    // past the damage reads the record octet by octet.
+    let mut forged = TransactionBuilder::new(u64::MAX);
+    forged.push(&Entry::Purge).unwrap();
+    let mut record = vec![0x65, 0x15];
+    record.extend_from_slice(&forged.finish().unwrap());
+    let mut holding = three();
+    holding.insert(
+        1,
+        transaction(
+            6,
+            &[Entry::Append {
+                sequence_number: 13,
+                record: &record,
+            }],
+        ),
+    );
+    holding.truncate(2);
+    holding.push(transaction(7, &[append(14)]));
+    let mut forged_in_record = journal(Some((4, 10)), &holding);
+    forged_in_record[TRANSACTIONS_OFFSET + holding[0].len() + 9] ^= 0x10;
+    seeds.push(("forged-in-record", with(image(), &forged_in_record)));
     for (name, flags, cycle) in [
         ("round-the-end-32", NEAR_END, SequenceCycle::Unsigned32),
         (
@@ -265,6 +296,20 @@ fn the_seeds_are_what_they_are_named() {
     assert_eq!((outcome("folded").0, outcome("folded").1.folded), (1, 2));
     assert_eq!(outcome("torn-tail").1.tail, Tail::Torn);
     assert_eq!(outcome("zero-tail").1.tail, Tail::Torn);
+    for torn in ["torn-body", "torn-body-zero-tail"] {
+        let (handed, replayed) = outcome(torn);
+        assert_eq!(
+            (handed, replayed.tail, replayed.damage),
+            (2, Tail::TornBody, None)
+        );
+    }
+    let (handed, replayed) = outcome("forged-in-record");
+    let damage = replayed.damage.unwrap();
+    assert_eq!(
+        (handed, damage.cause, damage.later_transactions),
+        (1, DamageCause::HeaderChecksum, 1)
+    );
+    assert_eq!(replayed.highest_number, 7);
     assert_eq!(cause("flipped-length"), Some(DamageCause::HeaderChecksum));
     assert_eq!(cause("flipped-body"), Some(DamageCause::BodyChecksum));
     assert_eq!(cause("bad-mark"), Some(DamageCause::MarkChecksum));
@@ -284,4 +329,16 @@ fn the_seeds_are_what_they_are_named() {
         let setup = super::parse(&octets);
         assert!(super::lenient(&setup.journal, &setup, None).is_none());
     }
+}
+
+/// The count the no-allocation check reads does move: a check against a
+/// counter that never counted would pass anything.
+#[test]
+fn the_allocation_count_counts() {
+    let before = crate::allocations();
+    let mut octets = std::hint::black_box(Vec::with_capacity(32));
+    octets.push(1u8);
+    assert_eq!(crate::allocations() - before, 1);
+    octets.extend_from_slice(&[0; 4096]);
+    assert_eq!(crate::allocations() - before, 2, "growing counts too");
 }

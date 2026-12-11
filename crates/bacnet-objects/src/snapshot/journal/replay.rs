@@ -54,6 +54,14 @@ pub enum Tail {
     /// remainder that is all zero. Cut the journal at
     /// [`consumed`](Replayed::consumed).
     Torn,
+    /// At a last transaction that was started and not finished: its header
+    /// verifies and the file is as long as it says, but its whole checksum
+    /// fails, and nothing follows it but octets that are all zero or all
+    /// 0xFF. A file system that lengthens a file before the data reaches
+    /// it leaves this after a power cut. It is a torn tail, cut at
+    /// [`consumed`](Replayed::consumed) with no number skipped, told apart
+    /// so that a store can keep a copy of the journal and say so.
+    TornBody,
     /// At damage, which [`Replayed::damage`] describes.
     Damaged,
 }
@@ -78,7 +86,8 @@ pub enum DamageCause {
     /// A header that verifies names an empty body, or one past the
     /// transaction cap.
     Length,
-    /// A transaction's whole checksum fails.
+    /// A transaction's whole checksum fails, and it is not the last thing
+    /// written (see [`Tail::TornBody`]).
     BodyChecksum,
     /// The first transaction after the image is numbered more than one
     /// above its generation.
@@ -93,6 +102,10 @@ pub enum DamageCause {
     DoesNotFit,
     /// The caller refused the transaction, with this reason.
     Refused(&'static str),
+    /// The caller finished while a transaction that follows on was still
+    /// to be handed out. It and all after it are treated as refused: the
+    /// outcome covers what was handed out and no more.
+    Unread,
     /// Strict replay only: the journal ends in a torn tail.
     TornTail,
     /// Strict replay only: a transaction the image already holds.
@@ -119,6 +132,7 @@ impl DamageCause {
             Self::Entry => "transaction holds octets that are not an entry",
             Self::DoesNotFit => "transaction holds an entry that does not fit the log",
             Self::Refused(detail) => detail,
+            Self::Unread => "holds a transaction the replay was ended before",
             Self::TornTail => "ends inside a transaction",
             Self::Folded => "holds a transaction the image already holds",
             Self::Blank => "has no header",
@@ -137,7 +151,8 @@ pub struct Damage {
     /// part at fault.
     pub offset: usize,
     /// How many transactions after that point pass both checksums and are
-    /// numbered above the last one replayed.
+    /// numbered above the last one replayed, by no more than the journal's
+    /// octets could hold transactions.
     pub later_transactions: u64,
 }
 
@@ -158,7 +173,10 @@ pub struct Replayed {
     pub last_number: u64,
     /// The highest number that verifies anywhere in the journal: of a
     /// transaction replayed, of one found after damage, or the mark's
-    /// generation. The next number handed to storage goes above it.
+    /// generation. The next number handed to storage goes above it. A
+    /// transaction found after damage counts only within reach: numbered
+    /// no further above the last one replayed, or the mark's generation,
+    /// than the journal's octets could hold transactions.
     pub highest_number: u64,
     /// Total_Record_Count as the replayed transactions leave it.
     pub replayed_record_count: u64,
@@ -396,8 +414,10 @@ impl<'a> Walk<'a> {
     }
 
     /// The next transaction that follows on, or `None` at the end, at a
-    /// torn tail or at damage.
+    /// torn tail or at damage. The one handed out before can no longer be
+    /// refused.
     fn next(&mut self) -> Option<Transaction<'a>> {
+        self.before = None;
         loop {
             if self.tail.is_some() {
                 return None;
@@ -437,7 +457,16 @@ impl<'a> Walk<'a> {
                     return None;
                 }
                 Framed::BadBody { length } => {
-                    self.stop_at(DamageCause::BodyChecksum, offset, after(length));
+                    // Nothing written after it: it was being written when
+                    // the power went.
+                    let beyond = rest.get(length..).unwrap_or_default();
+                    if !is_all(beyond, 0) && !is_all(beyond, 0xff) {
+                        self.stop_at(DamageCause::BodyChecksum, offset, after(length));
+                    } else if self.strict {
+                        self.torn();
+                    } else {
+                        self.tail = Some(Tail::TornBody);
+                    }
                     return None;
                 }
             };
@@ -492,9 +521,11 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Take back the transaction `next` last handed out: it is damage, and
-    /// the walk ends before it. Nothing to take back is nothing done.
-    fn refuse(&mut self, detail: &'static str) {
+    /// Take back the transaction the last call of `next` handed out: it is
+    /// damage, and the walk ends before it. Nothing to take back (that call
+    /// returned `None`, or the transaction is already refused) is nothing
+    /// done, and what ended the walk stands.
+    fn refuse(&mut self, cause: DamageCause) {
         let Some(before) = self.before.take() else {
             return;
         };
@@ -502,13 +533,16 @@ impl<'a> Walk<'a> {
         self.last_number = before.last_number;
         self.applied = self.applied.saturating_sub(1);
         self.offset = before.offset;
-        self.stop_at(DamageCause::Refused(detail), before.offset, before.offset);
+        self.stop_at(cause, before.offset, before.offset);
     }
 
-    /// Read on to the end, handing nothing out, so the outcome covers the
-    /// whole journal even if the caller stopped early.
-    fn drain(&mut self) {
-        while self.next().is_some() {}
+    /// End a walk the caller left early. The outcome must cover what was
+    /// handed out and no more, so a transaction still to come is refused
+    /// as [`DamageCause::Unread`], as if the caller had refused it.
+    fn close(&mut self) {
+        if self.next().is_some() {
+            self.refuse(DamageCause::Unread);
+        }
     }
 }
 
@@ -581,14 +615,23 @@ impl<'a> LenientReplay<'a> {
 
     /// Refuse the transaction just handed out: it is damage, the walk ends
     /// before it, and it counts among the later transactions that verify.
+    /// It does nothing unless the last call of
+    /// [`next_transaction`](Self::next_transaction) returned a transaction
+    /// not yet refused: an earlier one can't be taken back.
+    ///
+    /// `detail` is a fixed label for the outcome. The caller has the
+    /// decoder's own error in hand where it refuses, and logs it there.
     pub fn refuse(&mut self, detail: &'static str) {
-        self.0.refuse(detail);
+        self.0.refuse(DamageCause::Refused(detail));
     }
 
-    /// The outcome. Transactions not yet asked for are read through, and
-    /// counted as applied, first.
+    /// The outcome, for what was handed out and no more. Finishing before
+    /// [`next_transaction`](Self::next_transaction) returned `None`, with a
+    /// transaction still to come, refuses that transaction: the outcome is
+    /// damage ([`DamageCause::Unread`]) from there, so a caller that stops
+    /// early is never told of state it didn't build.
     pub fn finish(mut self) -> Replayed {
-        self.0.drain();
+        self.0.close();
         let walk = self.0;
         let replayed_record_count = walk.counts.total_record_count;
         let mut highest_number = walk.last_number.max(walk.generation);
@@ -638,6 +681,7 @@ impl<'a> LenientReplay<'a> {
                     walk.journal,
                     stop.resume,
                     walk.last_number,
+                    highest_number,
                     base,
                     walk.cycle,
                 ),
@@ -708,21 +752,24 @@ impl<'a> StrictReplay<'a> {
         self.0.next()
     }
 
-    /// Refuse the transaction just handed out: the replay fails.
+    /// Refuse the transaction just handed out: the replay fails. As for
+    /// [`LenientReplay::refuse`], only the last call's transaction can be
+    /// refused.
     pub fn refuse(&mut self, detail: &'static str) {
-        self.0.refuse(detail);
+        self.0.refuse(DamageCause::Refused(detail));
     }
 
     /// Whether the journal replayed whole and came to exactly
     /// `last_number`, the last transaction handed to storage, and
     /// `total_record_count`. Anything else is refused as damage: the
-    /// checkpoint must not write an image from it.
+    /// checkpoint must not write an image from it. So is finishing with a
+    /// transaction still to hand out.
     pub fn finish(
         mut self,
         last_number: u64,
         total_record_count: u64,
     ) -> Result<(), PersistenceError> {
-        self.0.drain();
+        self.0.close();
         let walk = self.0;
         let fault = if let Some(stop) = walk.stop {
             Some(stop.cause.detail())

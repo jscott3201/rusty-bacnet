@@ -11,7 +11,8 @@
 //! limit (2,048 megabytes by default) or a stack overflow fails the target.
 //! The targets build without a sanitizer (`scripts/ci/fuzz.sh`, #2233), and
 //! libFuzzer's per-allocation limit needs one, so [`Capped`], this crate's
-//! global allocator, keeps it.
+//! global allocator, keeps it. It also counts each thread's allocations
+//! ([`allocations`]), for a target that claims a path makes none.
 //!
 //! The main targets run the file backends in their in-memory mode
 //! (`bacnet-objects`' hidden `test-support` feature, #2233): the same load,
@@ -52,6 +53,7 @@ pub mod journal;
 mod seeds;
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -80,8 +82,23 @@ const ALLOCATION_LIMIT: usize = 2048 << 20;
 /// abort is a crash, so libFuzzer saves the input.
 pub struct Capped;
 
+thread_local! {
+    /// The allocations and reallocations this thread has asked for. A
+    /// constant start and nothing to drop, so reading it never allocates.
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many times this thread has asked [`Capped`] for memory, new or
+/// grown: the difference across a call is what the call allocated.
+pub fn allocations() -> u64 {
+    ALLOCATIONS.with(Cell::get)
+}
+
 impl Capped {
     fn check(size: usize) {
+        // A thread being torn down has no counter left; nothing reads it
+        // then.
+        let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
         if size >= ALLOCATION_LIMIT {
             use std::io::Write;
             // No formatting: nothing here may allocate.
@@ -92,7 +109,8 @@ impl Capped {
     }
 }
 
-// SAFETY: every call goes to `System` unchanged once the size is checked.
+// SAFETY: every call goes to `System` unchanged once the size is checked
+// and the request counted, neither of which allocates.
 unsafe impl GlobalAlloc for Capped {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         Self::check(layout.size());

@@ -629,15 +629,6 @@ fn a_refused_transaction_is_taken_back_and_ends_the_walk() {
 }
 
 #[test]
-fn finish_reads_on_through_what_was_not_asked_for() {
-    let octets = journal(mark(4, 10), &three());
-    let mut replay = LenientReplay::new(log(), &octets, after_four(), NARROW).unwrap();
-    assert!(replay.next().is_some());
-    let replayed = replay.finish();
-    assert_eq!((replayed.applied, replayed.last_number), (3, 7));
-}
-
-#[test]
 fn what_replay_hands_out_builds_a_journal_that_replays_the_same() {
     // A damaged journal: what replayed from it is itself a sound journal.
     let mut transactions = three();

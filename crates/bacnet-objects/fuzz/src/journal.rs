@@ -18,7 +18,11 @@
 //!
 //! The oracle, for the object [`object`]:
 //!
-//! - nothing panics, and nothing is allocated for the replay itself;
+//! - nothing panics;
+//! - a replay allocates nothing: a lenient one from its start through
+//!   every transaction and entry to its outcome, a strict one up to its
+//!   verdict (whose refusal is an error value, which may allocate). The
+//!   crate's allocator counts ([`crate::allocations`]);
 //! - a journal is refused outright only as another object's or another
 //!   version's, and the strict replay refuses it the same way;
 //! - the consumed length a lenient replay reports is never past the
@@ -26,8 +30,13 @@
 //!   consumed, follows the one before, numbers one above it, and builds
 //!   again to the very octets it was read from;
 //! - the outcome holds together: damage wherever the walk stopped for
-//!   cause, the highest number at or above the last applied, the count to
-//!   go on from equal to the replayed one unless there is damage;
+//!   cause, the highest number at or above the last applied and no more
+//!   above it, the image's generation or a verified mark's than the
+//!   journal's octets could hold transactions (so nothing a record holds
+//!   can take it to the end of its range), the count to go on from equal
+//!   to the replayed one unless there is damage;
+//! - a journal cut where a torn tail of either kind says to replays to
+//!   the same transactions and ends clean;
 //! - a journal built again from what was handed out (the header, the
 //!   mark if it verified, those transactions) replays to the same
 //!   transactions, numbers and count, and ends clean;
@@ -36,12 +45,24 @@
 //!   over, under the image's own mark, and then hands out the same
 //!   transactions;
 //! - refusing a transaction ends the walk before it, as damage, with that
-//!   transaction counted among those that still verify.
+//!   transaction counted among those that still verify, and finishing
+//!   before that transaction is asked for comes to the same outcome under
+//!   its own cause.
+//!
+//! What the strict comparison is worth: the two replays are one walk in
+//! the codec, with a flag for the places where they part (a transaction
+//! the image holds, a torn tail, the mark, a missing header). So the
+//! comparison tests those places and the final check of number and count;
+//! it is not a second reading of the format, and a fault in the shared
+//! walk (a transaction framed wrongly, an entry misread) shows in both and
+//! passes it. Those are held by the checks that need no second reader:
+//! each transaction builds again to the octets it was read from, and the
+//! rebuilt journal replays the same.
 
 use bacnet_objects::snapshot::journal::{
-    DamageCause, Entry, HEADER_LEN, Head, Image, LenientReplay, MARK_LEN, MARK_OFFSET, Mark,
-    MarkState, Replayed, SequenceCycle, StrictReplay, TRANSACTION_HEADER_LEN, TRANSACTIONS_OFFSET,
-    Tail, TransactionBuilder, header,
+    Damage, DamageCause, Entry, HEADER_LEN, Head, Image, LenientReplay, MARK_LEN, MARK_OFFSET,
+    Mark, MarkState, Replayed, SequenceCycle, StrictReplay, TRANSACTION_HEADER_LEN,
+    TRANSACTIONS_OFFSET, Tail, TransactionBuilder, header,
 };
 use bacnet_types::enums::ObjectType;
 use bacnet_types::error::PersistenceErrorKind;
@@ -144,12 +165,28 @@ struct Handed<'a> {
     entries: Vec<Entry<'a>>,
 }
 
+/// How a replay parts with the transaction it stops at.
+#[derive(Clone, Copy)]
+enum Stop {
+    Refuse,
+    Early,
+}
+
 /// Run a lenient replay of `journal` to its end, refusing the transaction
 /// at index `refuse_at` if it gets that far.
 fn lenient<'a>(
     journal: &'a [u8],
     setup: &Setup,
     refuse_at: Option<usize>,
+) -> Option<(Vec<Handed<'a>>, Replayed)> {
+    stopped(journal, setup, refuse_at, Stop::Refuse)
+}
+
+fn stopped<'a>(
+    journal: &'a [u8],
+    setup: &Setup,
+    refuse_at: Option<usize>,
+    how: Stop,
 ) -> Option<(Vec<Handed<'a>>, Replayed)> {
     let mut replay = match LenientReplay::new(object(), journal, setup.image, setup.cycle) {
         Ok(replay) => replay,
@@ -167,7 +204,19 @@ fn lenient<'a>(
     let mut handed = Vec::new();
     while let Some(transaction) = replay.next_transaction() {
         if refuse_at == Some(handed.len()) {
-            replay.refuse("refused by the harness");
+            match how {
+                Stop::Refuse => replay.refuse("refused by the harness"),
+                // Finish with this transaction handed out and not kept:
+                // as a caller that stops before asking for it.
+                Stop::Early => {
+                    let mut early =
+                        LenientReplay::new(object(), journal, setup.image, setup.cycle).ok()?;
+                    for _ in 0..handed.len() {
+                        early.next_transaction();
+                    }
+                    return Some((handed, early.finish()));
+                }
+            }
             assert_eq!(replay.next_transaction(), None, "a refusal ends the walk");
             break;
         }
@@ -178,6 +227,9 @@ fn lenient<'a>(
             entries: transaction.entries().collect(),
         });
     }
+    // The walk has ended, or its last transaction is refused: there is
+    // nothing to take back, and the outcome must not move.
+    replay.refuse("refused after the end");
     Some((handed, replay.finish()))
 }
 
@@ -222,6 +274,24 @@ fn check_outcome(journal: &[u8], setup: &Setup, handed: &[Handed<'_>], replayed:
     }
     assert_eq!(replayed.last_number, number);
     assert!(replayed.highest_number >= replayed.last_number);
+    // No further than the file could have taken the numbers: the smallest
+    // transaction is 21 octets.
+    let room = (journal.len().saturating_sub(TRANSACTIONS_OFFSET) / 21) as u64;
+    let mut base = replayed.last_number.max(generation);
+    if let MarkState::At(mark) = replayed.mark {
+        base = base.max(mark.generation);
+    }
+    assert!(
+        replayed.highest_number <= base.saturating_add(room),
+        "{replayed:?}"
+    );
+    if matches!(replayed.tail, Tail::Torn | Tail::TornBody) && replayed.head == Head::Written {
+        let cut = &journal[..replayed.consumed];
+        let (again, whole) = lenient(cut, setup, None).expect("this object's journal");
+        assert_eq!(again[..], handed[..]);
+        assert_eq!((whole.tail, whole.consumed), (Tail::Clean, cut.len()));
+        assert_eq!(whole.last_number, replayed.last_number);
+    }
     assert_eq!(
         replayed.tail == Tail::Damaged,
         replayed.damage.is_some_and(|damage| !matches!(
@@ -267,6 +337,7 @@ pub fn check(input: &[u8]) {
         return;
     };
     check_outcome(journal, &setup, &handed, &replayed);
+    check_allocations(journal, &setup);
 
     // What was handed out, as a journal of its own.
     let mut rebuilt = header(object()).to_vec();
@@ -350,7 +421,45 @@ pub fn check(input: &[u8]) {
         assert_eq!(refused.consumed, damage.offset);
         assert!(damage.later_transactions >= 1);
         assert!(refused.highest_number >= handed[refuse_at].number);
+
+        let (kept, early) =
+            stopped(journal, &setup, Some(refuse_at), Stop::Early).expect("as before");
+        assert_eq!(kept[..], handed[..refuse_at]);
+        let unread = early.damage.expect("a transaction left unread is damage");
+        assert_eq!(unread.cause, DamageCause::Unread);
+        let mut same = early;
+        same.damage = Some(Damage {
+            cause: damage.cause,
+            ..unread
+        });
+        assert_eq!(same, refused, "ending early is refusing the next");
     }
+}
+
+/// Replay `journal` both ways as a store would, keeping nothing, and fail
+/// if the codec allocated.
+fn check_allocations(journal: &[u8], setup: &Setup) {
+    let before = crate::allocations();
+    let Ok(mut replay) = LenientReplay::new(object(), journal, setup.image, setup.cycle) else {
+        return;
+    };
+    let mut entries = 0usize;
+    while let Some(transaction) = replay.next_transaction() {
+        entries += transaction.entries().count();
+    }
+    let replayed = std::hint::black_box(replay.finish());
+    if let Some(image) = setup.image
+        && let Ok(mut strict) = StrictReplay::new(object(), journal, image, setup.cycle)
+    {
+        while let Some(transaction) = strict.next_transaction() {
+            entries += transaction.entries().count();
+        }
+    }
+    let allocated = crate::allocations() - before;
+    assert_eq!(
+        allocated, 0,
+        "replay allocated ({entries} entries, {replayed:?})"
+    );
 }
 
 #[cfg(test)]

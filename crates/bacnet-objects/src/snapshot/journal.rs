@@ -348,6 +348,8 @@ impl TransactionBuilder {
 #[cfg(test)]
 mod damage_tests;
 #[cfg(test)]
+mod edge_tests;
+#[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
 mod sequence_tests;

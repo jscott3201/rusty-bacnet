@@ -74,6 +74,13 @@ fn any_flipped_bit_in_a_transaction_stops_replay_there_and_keeps_the_rest_in_vie
                 transactions[index][octet] ^= bit;
                 let (applied, replayed) = replay(&transactions);
                 assert_eq!(applied, index, "transaction {index} octet {octet}");
+                if index == sound.len() - 1 && octet >= TRANSACTION_HEADER_LEN {
+                    // The last one, its header sound: it was being written
+                    // when the power went (`edge_tests`).
+                    assert_eq!((replayed.tail, replayed.damage), (Tail::TornBody, None));
+                    assert_eq!(replayed.consumed, offset_of(&sound, index));
+                    continue;
+                }
                 let damage = replayed.damage.unwrap();
                 let cause = if octet < TRANSACTION_HEADER_LEN {
                     DamageCause::HeaderChecksum
@@ -146,9 +153,11 @@ fn a_number_out_of_order_is_damage() {
         assert_eq!(applied, 2, "{number}");
         let damage = replayed.damage.unwrap();
         assert_eq!(damage.cause, DamageCause::Number, "{number}");
-        // Counted only when numbered above the last one applied (6).
-        let counted = if number > 6 { 3 } else { 2 };
+        // Counted only when numbered above the last one applied (6), and
+        // no further above it than the file could hold transactions.
+        let counted = if number == 8 { 3 } else { 2 };
         assert_eq!(damage.later_transactions, counted, "{number}");
+        assert_eq!(replayed.highest_number, 9, "{number}");
     }
 }
 
