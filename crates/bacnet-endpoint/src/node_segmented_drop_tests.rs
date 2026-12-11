@@ -71,6 +71,9 @@ async fn a_drop_midway_through_a_segmented_answer_gives_its_invoke_id_back() {
     let mut node = Node::builder(Prebuilt::new(transport))
         .device(identity())
         .server(read_only_server())
+        // Far past every wait here, so the request's own timer cannot be
+        // what gives the invoke ID back.
+        .requests(RequestSettings::new().with_apdu_timeout(Duration::from_secs(60)))
         .build()
         .await
         .unwrap();
