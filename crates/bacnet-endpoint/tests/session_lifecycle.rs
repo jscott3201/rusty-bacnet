@@ -10,9 +10,7 @@ use bacnet_endpoint::{Node, read_only_server};
 use bacnet_transport::link::Prebuilt;
 use std::time::Duration;
 
-#[path = "support/eventually.rs"]
-mod eventually;
-use eventually::eventually;
+use bacnet_test_support::{bounded_for, wait_until_for};
 
 use bacnet_encoding::apdu::{Apdu, ComplexAck, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::NpduAddress;
@@ -81,16 +79,15 @@ async fn cancel_pending_request_releases_exact_lease() {
             )
             .await
     });
-    let _sent = tokio::time::timeout(WAIT, peer_rx.recv())
+    let _sent = bounded_for(WAIT, peer_rx.recv())
         .await
-        .expect("request must arrive")
         .expect("peer closed");
     assert_eq!(client.active_leases(), 1);
     // Cancel at the timeout await boundary: aborting the future must release
     // the exact lease via the request guard (no strand).
     request.abort();
     let _ = request.await;
-    eventually(WAIT, "cancelled request stranded its lease", async || {
+    wait_until_for(WAIT, "cancelled request stranded its lease", async || {
         client.active_leases() == 0
     })
     .await;
@@ -124,9 +121,8 @@ async fn shutdown_with_pending_reply_cleans_up() {
             )
             .await
     });
-    let _sent = tokio::time::timeout(WAIT, peer_rx.recv())
+    let _sent = bounded_for(WAIT, peer_rx.recv())
         .await
-        .expect("request must arrive")
         .expect("peer closed");
     assert_eq!(client.active_leases(), 1);
     // Shutdown with a pending reply: stop() seals admission, cancels the
@@ -135,9 +131,7 @@ async fn shutdown_with_pending_reply_cleans_up() {
     assert_eq!(client.active_leases(), 0);
     // The pending waiter observes shutdown (timeout or shutdown error), never
     // a hung future.
-    let outcome = tokio::time::timeout(WAIT, pending)
-        .await
-        .expect("stop hung");
+    let outcome = bounded_for(WAIT, pending).await;
     match outcome {
         Ok(Err(_)) => {}
         Ok(Ok(_)) => panic!("pending request must not succeed after stop"),
@@ -172,9 +166,8 @@ async fn shutdown_with_pending_segmented_response_cleans_up() {
             )
             .await
     });
-    let sent = tokio::time::timeout(WAIT, peer_rx.recv())
+    let sent = bounded_for(WAIT, peer_rx.recv())
         .await
-        .expect("request must arrive")
         .expect("peer closed");
     let invoke_id = match decode_apdu(sent.apdu.clone()).unwrap() {
         Apdu::ConfirmedRequest(req) => req.invoke_id,
@@ -200,9 +193,8 @@ async fn shutdown_with_pending_segmented_response_cleans_up() {
     )
     .await
     .unwrap();
-    let acknowledged = tokio::time::timeout(WAIT, peer_rx.recv())
+    let acknowledged = bounded_for(WAIT, peer_rx.recv())
         .await
-        .expect("the segment's acknowledgment must arrive")
         .expect("peer closed");
     match decode_apdu(acknowledged.apdu).unwrap() {
         Apdu::SegmentAck(ack) => {
@@ -214,9 +206,7 @@ async fn shutdown_with_pending_segmented_response_cleans_up() {
     assert_eq!(client.active_leases(), 1);
     assert!(!pending.is_finished());
     client.stop().await.unwrap();
-    let outcome = tokio::time::timeout(WAIT, pending)
-        .await
-        .expect("segment path hung");
+    let outcome = bounded_for(WAIT, pending).await;
     assert!(outcome.unwrap().is_err());
     assert_eq!(client.active_leases(), 0);
     peer.stop().await.unwrap();
@@ -354,7 +344,7 @@ async fn context_preservation_does_not_change_group_decision() {
     // Direct round-trip still succeeds (group fields default false here; the
     // structural preservation is asserted in `reply_sender_is_single_consumer_one_use`
     // and in the adapter unit paths without changing this outcome).
-    let ack = tokio::time::timeout(
+    let ack = bounded_for(
         WAIT,
         session_a.client().unwrap().read_property(
             &[0x02],
@@ -364,7 +354,6 @@ async fn context_preservation_does_not_change_group_decision() {
         ),
     )
     .await
-    .expect("preserved-context read timed out")
     .expect("preserved-context read failed");
     assert_eq!(ack.object_identifier, object_id(8));
 

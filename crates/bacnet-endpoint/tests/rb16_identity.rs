@@ -16,6 +16,7 @@ use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::SC_PROPRIETARY_NETWORK_TYPE;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::{
@@ -251,10 +252,7 @@ async fn session_identity_overrides_480_and_iam_broadcasts() {
     assert!(a.server().is_some());
 
     a.broadcast_i_am().await.unwrap();
-    let got = tokio::time::timeout(WAIT, b_rx.recv())
-        .await
-        .expect("I-Am must arrive")
-        .expect("peer closed");
+    let got = bounded_for(WAIT, b_rx.recv()).await.expect("peer closed");
     let apdu = decode_apdu(got.apdu.clone()).unwrap();
     match apdu {
         Apdu::UnconfirmedRequest(req) => {
@@ -306,7 +304,7 @@ async fn capability_matrix_services_and_segmentation_refuse() {
     b.start().await.unwrap();
 
     // Baseline: ReadProperty (executed) succeeds with present value.
-    let ack = tokio::time::timeout(
+    let ack = bounded_for(
         WAIT,
         a.client().unwrap().read_property(
             &[0xB2],
@@ -316,7 +314,6 @@ async fn capability_matrix_services_and_segmentation_refuse() {
         ),
     )
     .await
-    .expect("read timed out")
     .expect("read failed");
     assert_eq!(
         ack.object_identifier,
@@ -363,9 +360,8 @@ async fn capability_matrix_services_and_segmentation_refuse() {
     peer.send_apdu(&enc, &[0xC1], true, bacnet_npdu::NetworkPriority::Normal)
         .await
         .unwrap();
-    let reply = tokio::time::timeout(WAIT, peer_rx.recv())
+    let reply = bounded_for(WAIT, peer_rx.recv())
         .await
-        .expect("the denial must arrive")
         .expect("peer closed");
     match decode_apdu(reply.apdu).unwrap() {
         Apdu::Error(error) => {
@@ -406,9 +402,8 @@ async fn capability_matrix_services_and_segmentation_refuse() {
     peer.send_apdu(&enc2, &[0xC1], true, bacnet_npdu::NetworkPriority::Normal)
         .await
         .unwrap();
-    let abort = tokio::time::timeout(WAIT, peer_rx.recv())
+    let abort = bounded_for(WAIT, peer_rx.recv())
         .await
-        .expect("abort must arrive")
         .expect("peer closed");
     match decode_apdu(abort.apdu).unwrap() {
         Apdu::Abort(AbortPdu {

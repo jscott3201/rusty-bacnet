@@ -62,7 +62,7 @@ async fn mixed_envelopes(client: bool) {
         f.feed(mixed).await;
         f.barrier(&mut b, 20 + case).await;
         assert!(
-            bounded(reply_rx).await.is_err(),
+            bounded_for(STEP, reply_rx).await.is_err(),
             "mixed authority bypassed checks through reply_tx"
         );
     }
@@ -72,7 +72,7 @@ async fn mixed_envelopes(client: bool) {
     valid.reply_tx = Some(reply_tx);
     f.feed(valid).await;
     assert!(matches!(f.response(&b).await.1, Apdu::Reject(r) if r.invoke_id == 11));
-    assert!(bounded(reply_rx).await.is_err());
+    assert!(bounded_for(STEP, reply_rx).await.is_err());
     consumer.stop().await;
     f.listener.stop().await;
 }
@@ -97,7 +97,8 @@ async fn ordinary_prompt(client: bool) {
     let mut prompt = ordinary.clone();
     prompt.reply_tx = Some(reply_tx);
     f.feed(prompt).await;
-    let npdu = bacnet_encoding::npdu::decode_npdu(bounded(reply_rx).await.unwrap()).unwrap();
+    let npdu =
+        bacnet_encoding::npdu::decode_npdu(bounded_for(STEP, reply_rx).await.unwrap()).unwrap();
     assert_eq!(npdu.destination, routed());
     assert!(
         matches!(bacnet_encoding::apdu::decode_apdu(npdu.payload).unwrap(), Apdu::Reject(r) if r.invoke_id == 30)
@@ -107,7 +108,7 @@ async fn ordinary_prompt(client: bool) {
     ordinary.reply_tx = Some(reply_tx);
     f.feed(ordinary).await;
     if client {
-        let fallback = bounded(f.generic.recv()).await.unwrap();
+        let fallback = bounded_for(STEP, f.generic.recv()).await.unwrap();
         assert_eq!(fallback.destination, routed());
         assert!(
             matches!(bacnet_encoding::apdu::decode_apdu(fallback.payload).unwrap(), Apdu::Reject(r) if r.invoke_id == 30)
@@ -140,7 +141,7 @@ async fn both_consumers_drop_group_direct_replies() {
         group.reply_tx = Some(tx);
         f.feed(group).await;
         f.barrier(&mut peer, 41).await;
-        assert!(bounded(rx).await.is_err());
+        assert!(bounded_for(STEP, rx).await.is_err());
         consumer.stop().await;
         f.listener.stop().await;
     }
@@ -179,7 +180,7 @@ async fn the_servers_answers_carry_no_data_attributes() {
     ordinary.direct_response = None;
     ordinary.data_attributes = attributes;
     f.feed(ordinary).await;
-    let response = bounded(f.generic.recv()).await.unwrap();
+    let response = bounded_for(STEP, f.generic.recv()).await.unwrap();
     assert_eq!(response.destination, routed());
     assert!(
         matches!(bacnet_encoding::apdu::decode_apdu(response.payload).unwrap(), Apdu::ComplexAck(a) if a.invoke_id == 61)

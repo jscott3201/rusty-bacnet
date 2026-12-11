@@ -18,6 +18,7 @@ use bacnet_encoding::primitives::decode_application_value;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::{Bip6PortConfig, NetworkPortObject};
 use bacnet_server::server::BACnetServer;
+use bacnet_test_support::{bounded, bounded_for};
 use bacnet_transport::bip6::{Bip6ForeignDeviceConfig, Bip6Transport, Bvll6, decode_bvll6};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::constructed::BACnetHostNPort;
@@ -26,7 +27,14 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::BytesMut;
 use tokio::net::UdpSocket;
-use tokio::time::{Duration, timeout};
+use tokio::time::Duration;
+
+/// How long a request to the server, or a wait for a registration, may
+/// take: these tests' bound before the shared helpers (#2917). It stays
+/// under the client's 6 s APDU timeout, whose retry would resend a request
+/// whose first send was lost, and under the 6 s after which a foreign
+/// registration left unanswered is sent again.
+const UNDER_THE_RETRIES: Duration = Duration::from_secs(5);
 
 const SERVER_INSTANCE: u32 = 1234;
 /// The VMAC of Device 1234 (Clause H.7.2).
@@ -81,25 +89,20 @@ async fn client(server: &BACnetServer<Bip6Transport>) -> BACnetClient<Bip6Transp
         .unwrap();
     let address = server.transport().unwrap().local_address().unwrap();
     let address = SocketAddrV6::new(*address.ip(), address.port(), 0, 0);
-    let vmac = timeout(
-        Duration::from_secs(5),
-        client.transport().resolve_virtual_address(address),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let vmac = bounded(client.transport().resolve_virtual_address(address))
+        .await
+        .unwrap();
     assert_eq!(vmac.octets(), SERVER_VMAC);
     client
 }
 
 /// Read one property of the port: its value bytes.
 async fn read(client: &BACnetClient<Bip6Transport>, property: P) -> Vec<u8> {
-    timeout(
-        Duration::from_secs(5),
+    bounded_for(
+        UNDER_THE_RETRIES,
         client.read_property(&SERVER_VMAC, port(), property, None),
     )
     .await
-    .unwrap()
     .unwrap_or_else(|error| panic!("{property}: {error:?}"))
     .property_value
 }
@@ -204,9 +207,8 @@ async fn a_normal_b_ipv6_server_registers_its_network_port() {
 async fn registration(bbmd: &UdpSocket) -> u16 {
     let mut buf = [0u8; 1600];
     loop {
-        let (len, _) = timeout(Duration::from_secs(5), bbmd.recv_from(&mut buf))
+        let (len, _) = bounded_for(UNDER_THE_RETRIES, bbmd.recv_from(&mut buf))
             .await
-            .expect("a registration")
             .unwrap();
         if let Ok(Bvll6::RegisterForeignDevice { ttl, .. }) = decode_bvll6(&buf[..len]) {
             return ttl;
@@ -219,12 +221,11 @@ async fn write(
     property: P,
     value: Vec<u8>,
 ) -> Result<(), Error> {
-    timeout(
-        Duration::from_secs(5),
+    bounded_for(
+        UNDER_THE_RETRIES,
         client.write_property(&SERVER_VMAC, port(), property, None, value, None),
     )
     .await
-    .unwrap()
 }
 
 #[tokio::test]
@@ -337,12 +338,11 @@ async fn activate_changes_moves_a_b_ipv6_foreign_registration() {
         "{refused:?}"
     );
 
-    timeout(
-        Duration::from_secs(5),
+    bounded_for(
+        UNDER_THE_RETRIES,
         client.reinitialize_device(&SERVER_VMAC, ReinitializedState::ACTIVATE_CHANGES, None),
     )
     .await
-    .unwrap()
     .unwrap();
     assert_eq!(registration(&new).await, 120);
     assert_eq!(

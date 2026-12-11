@@ -15,17 +15,14 @@ async fn who_is_fills_the_full_clients_table_in_each_scope() {
     // To every network: the peer's I-Am is a broadcast, which the node's
     // server role hears too.
     client.who_is(Broadcast::Global, None).await.unwrap();
-    eventually(WAIT, "the peer's I-Am in the table", async || {
+    wait_until_for(WAIT, "the peer's I-Am in the table", async || {
         client.get_device(PEER_DEVICE).await.unwrap().is_some()
     })
     .await;
     let row = client.get_device(PEER_DEVICE).await.unwrap().unwrap();
     assert_eq!(row.mac_address, peer);
     assert_eq!(row.segmentation_supported, Segmentation::SEGMENTED_BOTH);
-    let first = tokio::time::timeout(WAIT, events.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let first = bounded_for(WAIT, events.recv()).await.unwrap();
     assert_eq!(
         first.kind,
         bacnet_client::client::DeviceEventKind::Discovered
@@ -35,10 +32,7 @@ async fn who_is_fills_the_full_clients_table_in_each_scope() {
     // repeat of the first: another I-Am, another event for the same row.
     tokio::time::sleep(Duration::from_secs(30)).await;
     client.who_is_directed(&peer, None).await.unwrap();
-    let again = tokio::time::timeout(WAIT, events.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let again = bounded_for(WAIT, events.recv()).await.unwrap();
     assert_eq!(again.kind, bacnet_client::client::DeviceEventKind::Updated);
     assert_eq!(client.discovered_devices().await.len(), 1);
 
@@ -53,7 +47,7 @@ async fn who_is_fills_the_full_clients_table_in_each_scope() {
     let seen = lab.session.client_seat_counters().apdus;
     let other = other_client(&lab.wire).await;
     other.who_is(Broadcast::Global, None).await.unwrap();
-    eventually(WAIT, "the Who-Is copied to the seat", async || {
+    wait_until_for(WAIT, "the Who-Is copied to the seat", async || {
         lab.session.client_seat_counters().apdus > seen
     })
     .await;

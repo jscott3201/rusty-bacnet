@@ -132,7 +132,7 @@ async fn source_write_before_admission_cancel_and_after_admission_retry_are_boun
         PropertyIdentifier::PRESENT_VALUE,
         None,
     );
-    eventually(WAIT, "a source operation is in use", async || {
+    wait_until_for(WAIT, "a source operation is in use", async || {
         session
             .source_audit
             .as_ref()

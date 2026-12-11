@@ -1,6 +1,7 @@
 use super::*;
 use bacnet_encoding::apdu::RejectPdu;
 use bacnet_endpoint_core::coordinator::CanonicalPeer;
+use bacnet_test_support::bounded_for;
 use bacnet_types::enums::RejectReason;
 
 fn recipient(fixture: &Fixture) -> BACnetRecipient {
@@ -27,10 +28,7 @@ async fn change(fixture: &Fixture, recipient: &BACnetRecipient) -> Result<(), Er
         )
 }
 async fn record(fixture: &mut Fixture) -> u8 {
-    let envelope = timeout(WAIT, fixture.records.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let envelope = bounded_for(WAIT, fixture.records.recv()).await.unwrap();
     let Apdu::ConfirmedRequest(pdu) = decode_apdu(envelope.apdu).unwrap() else {
         panic!("confirmed Audit")
     };
@@ -139,9 +137,8 @@ async fn source_recipient_pair_completion_orders_and_aba_fence() {
         finish(&fixture, first, !failure_first);
         tokio::task::yield_now().await;
         finish(&fixture, second, failure_first);
-        timeout(WAIT, fixture.owner.join_next())
+        bounded_for(WAIT, fixture.owner.join_next())
             .await
-            .unwrap()
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -162,16 +159,14 @@ async fn source_recipient_pair_completion_orders_and_aba_fence() {
         let current2 = record(&mut fixture).await;
         finish(&fixture, current1, true);
         finish(&fixture, current2, true);
-        timeout(WAIT, fixture.owner.join_next())
+        bounded_for(WAIT, fixture.owner.join_next())
             .await
-            .unwrap()
             .unwrap()
             .unwrap();
         finish(&fixture, stale1, false);
         finish(&fixture, stale2, false);
-        timeout(WAIT, fixture.owner.join_next())
+        bounded_for(WAIT, fixture.owner.join_next())
             .await
-            .unwrap()
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -191,9 +186,8 @@ async fn source_recipient_closed_egress_is_postcommit_and_does_not_retry_or_roll
     change(&fixture, &next).await.unwrap();
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(3)).await;
-    timeout(WAIT, fixture.owner.join_next())
+    bounded_for(WAIT, fixture.owner.join_next())
         .await
-        .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -242,9 +236,8 @@ async fn source_recipient_change_retires_pending_summary_without_new_read() {
     finish(&fixture, second, true);
     drop(permits);
     for _ in 0..2 {
-        timeout(WAIT, fixture.owner.join_next())
+        bounded_for(WAIT, fixture.owner.join_next())
             .await
-            .unwrap()
             .unwrap()
             .unwrap();
     }

@@ -7,12 +7,12 @@ mod guide;
 mod interactive;
 #[path = "support/guide_retirement.rs"]
 mod retirement;
+use bacnet_test_support::bounded_for;
 use guide::{Process, WAIT};
 use interactive::Interactive;
 use std::ffi::OsStr;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::{Path, PathBuf};
-use tokio::time::timeout;
 
 fn select_binary(external: Option<&OsStr>) -> Result<PathBuf, String> {
     let requested =
@@ -40,12 +40,11 @@ fn binary() -> PathBuf {
 
 async fn ready(child: &Interactive) -> SocketAddrV4 {
     let mut stdout = child.stdout();
-    let observed = timeout(
+    let observed = bounded_for(
         WAIT,
         stdout.wait_for(|bytes| bytes.ends_with(b"Press Enter to stop (or send EOF).\n")),
     )
     .await
-    .expect("guide must report readiness")
     .expect("guide stdout must stay open")
     .clone();
     let text = std::str::from_utf8(&observed).unwrap();

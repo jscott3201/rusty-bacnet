@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_benchmarks::sc_helpers::*;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::sc::{ScConnectionState, ScTransport};
 use bacnet_transport::sc_hub::ScHubTlsConfig;
@@ -20,10 +21,13 @@ mod node_identity;
 #[path = "sc_mtls/node_reconnect.rs"]
 mod node_reconnect;
 
+/// How long a refused connection to a hub may take: these tests' bound
+/// before the shared helpers (#2917), under the hub's 10 s handshake
+/// budgets, which would end a stuck connection with an error of their own.
+const UNDER_THE_HUB_BUDGETS: Duration = Duration::from_secs(5);
+
 async fn assert_connect_fails(url: &str, tls_config: Arc<rustls::ClientConfig>, message: &str) {
-    let result = tokio::time::timeout(Duration::from_secs(5), connect_ws_tls(url, tls_config))
-        .await
-        .expect("TLS/WebSocket connect attempt timed out");
+    let result = bounded_for(UNDER_THE_HUB_BUDGETS, connect_ws_tls(url, tls_config)).await;
 
     let error = result.expect_err("invalid TLS peer was accepted");
     assert!(
@@ -33,9 +37,8 @@ async fn assert_connect_fails(url: &str, tls_config: Arc<rustls::ClientConfig>, 
 }
 
 async fn assert_node_rejects_server(url: &str, tls: ScNodeTlsConfig, expected: &str) {
-    let error = tokio::time::timeout(Duration::from_secs(5), TlsWebSocket::connect(url, tls))
+    let error = bounded_for(UNDER_THE_HUB_BUDGETS, TlsWebSocket::connect(url, tls))
         .await
-        .expect("node TLS attempt timed out")
         .err()
         .expect("invalid server was accepted");
     assert!(matches!(
@@ -201,7 +204,7 @@ async fn sc_tls_rejects_tls12_only_client() {
     let hub_vmac = [0x20; 6];
 
     let (mut hub, _) = start_sc_hub_mtls(&certs, hub_vmac).await;
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
+    let result = bounded_for(UNDER_THE_HUB_BUDGETS, async {
         let tcp = TcpStream::connect(hub.local_addr().unwrap()).await.unwrap();
         TlsConnector::from(make_client_tls12_config(&certs))
             .connect(ServerName::try_from("localhost").unwrap(), tcp)
@@ -209,9 +212,7 @@ async fn sc_tls_rejects_tls12_only_client() {
     })
     .await;
     hub.stop().await;
-    let error = result
-        .expect("TLS version negotiation timed out")
-        .unwrap_err();
+    let error = result.unwrap_err();
     assert!(
         matches!(
             error

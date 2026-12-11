@@ -6,6 +6,7 @@ mod port_retry;
 mod support;
 #[path = "sc_network_numbers/tls.rs"]
 mod tls;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::sc_frame::BROADCAST_VMAC;
 use bacnet_types::enums::ConfirmedServiceChoice;
 use port_retry::rerun_on_lost_port;
@@ -84,7 +85,7 @@ async fn sc_client_number_hub_direct_wire_and_confirmed_progress() {
                 &[0],
             );
             tokio::pin!(request);
-            let frame = bounded(async {
+            let frame = bounded_for(STEP, async {
                 tokio::select! {
                     result = &mut request => {
                         panic!("request completed without peer ACK: {result:?}")
@@ -103,7 +104,7 @@ async fn sc_client_number_hub_direct_wire_and_confirmed_progress() {
             f.peer.send(NODE, QUERY).await;
             f.peer.number(84).await;
             f.peer.send(NODE, &[1, 0, 0x20, invoke, 15]).await;
-            assert!(bounded(&mut request).await.unwrap().is_empty());
+            assert!(bounded_for(STEP, &mut request).await.unwrap().is_empty());
         }
         f.peer.send(NODE, QUERY).await;
         f.peer.number(84).await;

@@ -111,7 +111,7 @@ async fn source_read_range_choices_empty_and_multiple_items_both_modes() {
                 assert_eq!(rr.range, range);
                 let (expected, ack) = range_ack(invoke, &rr, count);
                 send(&peer, &request.source_mac, ack).await;
-                let actual = timeout(WAIT, read).await.unwrap().unwrap().unwrap();
+                let actual = bounded_for(WAIT, read).await.unwrap().unwrap();
                 assert_eq!(actual.object_identifier, expected.object_identifier);
                 assert_eq!(actual.property_identifier, expected.property_identifier);
                 assert_eq!(actual.property_array_index, expected.property_array_index);
@@ -199,7 +199,7 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
             "segment {sequence}: {acknowledged:?}"
         );
     }
-    let actual = timeout(WAIT, read).await.unwrap().unwrap().unwrap();
+    let actual = bounded_for(WAIT, read).await.unwrap().unwrap();
     assert_eq!(actual.item_count, expected.item_count);
     assert_eq!(actual.item_data, expected.item_data);
     assert_eq!(actual.first_sequence_number, expected.first_sequence_number);
@@ -282,7 +282,7 @@ async fn source_read_range_terminal_errors_are_reported() {
         if let Some(reply) = reply {
             send(&peer, &request.source_mac, reply).await;
         }
-        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, read).await.unwrap().is_err());
         let (record, _) = notification(&receive(&mut records).await, false);
         assert_eq!(record.result, Some(expected), "case{case}");
         assert_eq!(record.invoke_id, Some(invoke_id));
@@ -443,7 +443,7 @@ async fn source_read_range_lenient_keeps_a_zero_first_sequence_page() {
             service_ack: bytes.freeze(),
         });
         send(&peer, &received.source_mac, pdu).await;
-        let outcome = timeout(WAIT, read).await.unwrap().unwrap();
+        let outcome = bounded_for(WAIT, read).await.unwrap();
         let (record, _) = notification(&receive(&mut records).await, false);
         match validation {
             ReadRangeValidation::Strict => {
@@ -553,7 +553,7 @@ async fn read_log_page_finds_the_oldest_record_and_decodes_its_page() {
         service_ack: bytes.freeze(),
     });
     send(&peer, &envelope.source_mac, pdu).await;
-    let page = timeout(WAIT, read).await.unwrap().unwrap().unwrap();
+    let page = bounded_for(WAIT, read).await.unwrap().unwrap();
     assert_eq!(page.records.len(), 2);
     assert_eq!(page.first_sequence_number, Some(1));
     assert_eq!(page.next, LogCursor::Sequence(3));
@@ -678,7 +678,7 @@ async fn source_read_range_drop_unblocks_retained_caller_and_releases_database()
     receive(&mut requests).await;
     let coordinator = Arc::clone(&session.coordinator);
     drop(session);
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_err());
     assert!(
         client
             .read_range(
@@ -691,7 +691,7 @@ async fn source_read_range_drop_unblocks_retained_caller_and_releases_database()
             .await
             .is_err()
     );
-    eventually(WAIT, "the local Device can be removed", async || {
+    wait_until_for(WAIT, "the local Device can be removed", async || {
         db.write()
             .await
             .remove(&oid(ObjectType::DEVICE, 123))

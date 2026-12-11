@@ -17,6 +17,7 @@ use bacnet_objects::DeviceIdentity;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip::BvlcExchangeError;
 use bacnet_transport::mstp::{LoopbackSerial, MstpConfig, MstpTransport};
 use bacnet_transport::tap::{FrameTapReceiver, TapDirection, TapPeer, TappedFrame};
@@ -24,7 +25,7 @@ use bacnet_types::data_link::DataLink;
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
-use tokio::time::{Duration, timeout};
+use tokio::time::Duration;
 
 const DEVICE: u32 = 1234;
 /// Real sockets on a shared runner: generous, so load cannot fail a run
@@ -112,12 +113,11 @@ async fn bip_read_property_and_bvlc_control_are_tapped() {
         .unwrap();
     let mut frames = client.transport().frame_tap().subscribe();
 
-    timeout(
+    bounded_for(
         WAIT,
         client.read_property(&server_mac, device(), PropertyIdentifier::OBJECT_NAME, None),
     )
     .await
-    .unwrap()
     .unwrap();
     let tapped = drain(&mut frames);
     assert_exchange(&tapped, DataLink::Bip, bip_npdu);
@@ -127,9 +127,7 @@ async fn bip_read_property_and_bvlc_control_are_tapped() {
     }
 
     // The server is no BBMD: a registration is refused with a BVLC-Result.
-    let refused = timeout(WAIT, client.register_foreign_device_bvlc(&server_mac, 60))
-        .await
-        .unwrap();
+    let refused = bounded_for(WAIT, client.register_foreign_device_bvlc(&server_mac, 60)).await;
     assert!(
         matches!(refused, Err(BvlcExchangeError::Nak(_))),
         "{refused:?}"
@@ -183,12 +181,11 @@ async fn a_subscriber_that_never_reads_holds_nothing_up() {
         .unwrap();
     let stalled = client.transport().frame_tap().subscribe_with_capacity(1);
     for _ in 0..3 {
-        timeout(
+        bounded_for(
             WAIT,
             client.read_property(&server_mac, device(), PropertyIdentifier::OBJECT_NAME, None),
         )
         .await
-        .expect("the tap must not hold a round trip up")
         .unwrap();
     }
     // Six frames at least; the first fills the queue.
@@ -225,14 +222,13 @@ async fn bip6_read_property_and_address_resolution_are_tapped() {
         .unwrap();
     let mut frames = client.transport().frame_tap().subscribe();
     let server_address = server.transport().unwrap().local_address().unwrap();
-    let vmac = timeout(
+    let vmac = bounded_for(
         WAIT,
         client.transport().resolve_virtual_address(server_address),
     )
     .await
-    .unwrap()
     .unwrap();
-    timeout(
+    bounded_for(
         WAIT,
         client.read_property(
             &vmac.octets(),
@@ -242,7 +238,6 @@ async fn bip6_read_property_and_address_resolution_are_tapped() {
         ),
     )
     .await
-    .unwrap()
     .unwrap();
 
     let tapped = drain(&mut frames);
@@ -298,12 +293,11 @@ async fn mstp_token_ring_and_read_property_are_tapped() {
         .build()
         .await
         .unwrap();
-    timeout(
+    bounded_for(
         WAIT,
         client.read_property(&[2], device(), PropertyIdentifier::OBJECT_NAME, None),
     )
     .await
-    .expect("the tap must not hold a round trip up")
     .unwrap();
     assert!(stalled.dropped() > 0);
 

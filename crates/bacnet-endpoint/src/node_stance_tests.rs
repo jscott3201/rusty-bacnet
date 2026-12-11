@@ -176,7 +176,7 @@ async fn answer(sent: &SendLog, invoke_id: u8) -> Apdu {
             frames.filter_map(|frame| decode_apdu(decode_npdu(frame.npdu).ok()?.payload).ok());
         apdus.find(|apdu| invoke(apdu) == Some(invoke_id))
     };
-    eventually(WAIT, "the node's answer", async || find().is_some()).await;
+    wait_until_for(WAIT, "the node's answer", async || find().is_some()).await;
     find().unwrap()
 }
 
@@ -231,7 +231,7 @@ async fn a_node_with_a_device_accepts_a_write_and_a_time_synchronization() {
     assert_eq!(served(&node, av7(), pv).await, PropertyValue::Real(5.0));
 
     wire.deliver(&Wire::mac(NODE), time_synchronization());
-    eventually(WAIT, "the clock is set", async || {
+    wait_until_for(WAIT, "the clock is set", async || {
         served(&node, device_oid(), date).await != before
     })
     .await;
@@ -443,7 +443,7 @@ async fn write_sent(sent: &SendLog) -> u8 {
             _ => None,
         })
     };
-    eventually(WAIT, "the node's write", async || find().is_some()).await;
+    wait_until_for(WAIT, "the node's write", async || find().is_some()).await;
     find().unwrap()
 }
 

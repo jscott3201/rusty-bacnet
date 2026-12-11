@@ -23,6 +23,7 @@ use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_server::server::ServerBuilder;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::wait_until_for;
 use bacnet_transport::link::MstpLink;
 use bacnet_transport::mstp::{
     LoopbackSerial, MstpExecutionMode, MstpThreadConfig, MstpTransport, SerialPort,
@@ -367,22 +368,19 @@ impl Harness {
         for _ in 0..DELIVERY_ATTEMPTS {
             let before = diagnostics.snapshot().mac;
             self.peer_send(frame).await;
-            let judged = tokio::time::timeout(WAIT, async {
-                loop {
+            let mut judged = None;
+            wait_until_for(
+                WAIT,
+                "the session's MAC to take the peer's frame",
+                async || {
                     let now = diagnostics.snapshot().mac;
-                    if now.frames_received > before.frames_received {
-                        break now;
-                    }
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "the session never counted the peer's frame; {}",
-                    self.link_report()
-                )
-            });
+                    let taken = now.frames_received > before.frames_received;
+                    judged = Some(now);
+                    taken
+                },
+            )
+            .await;
+            let judged = judged.expect("judged at least once");
             if judged.npdus_delivered > before.npdus_delivered {
                 return;
             }

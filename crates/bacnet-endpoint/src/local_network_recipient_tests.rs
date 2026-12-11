@@ -36,7 +36,7 @@ async fn unreported_read(endpoint: &mut Endpoint) {
     endpoint
         .deliver_apdu(ack(&request, 5), mac(PEER), None)
         .await;
-    bounded(read).await.unwrap().unwrap();
+    bounded_for(STEP, read).await.unwrap().unwrap();
 }
 
 /// The unconfirmed Audit record in `sent`, checked to have gone out by
@@ -84,7 +84,7 @@ async fn an_address_on_the_network_starts_unresolved_and_resolves_once_learned()
     audited_read(&mut endpoint, direct(), SINK).await;
     // Both recipients resolve: one copy to each, and no broadcast.
     let next = address(THIS_NETWORK, NEW_SINK);
-    bounded(endpoint.session.write_audit_recipient(Some(next)))
+    bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
         .await
         .unwrap();
     let (broadcasts, mut copies) = change_frames(&mut endpoint).await;
@@ -112,7 +112,7 @@ async fn a_replaced_number_unresolves_the_address_and_a_change_still_goes_ahead(
     // it: the new recipient gets the record, and a global broadcast
     // stands in for the old one's copy (Clause 12.11.66).
     let next = address(REMOTE_NETWORK, NEW_SINK);
-    bounded(endpoint.session.write_audit_recipient(Some(next)))
+    bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
         .await
         .unwrap();
     let (mut broadcasts, mut copies) = change_frames(&mut endpoint).await;
@@ -141,7 +141,7 @@ async fn an_address_off_a_number_known_at_startup_also_starts_unresolved() {
     );
     unreported_read(&mut endpoint).await;
     let next = address(THIS_NETWORK, NEW_SINK);
-    bounded(endpoint.session.write_audit_recipient(Some(next)))
+    bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
         .await
         .unwrap();
     let (mut broadcasts, mut copies) = change_frames(&mut endpoint).await;

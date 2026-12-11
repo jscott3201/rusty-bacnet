@@ -7,6 +7,7 @@ use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::{database::ObjectDatabase, value_types::CharacterStringValueObject};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_test_pki::{Ca, Spec};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     port::ReceivedNpdu,
@@ -20,15 +21,15 @@ use bacnet_types::{
     primitives::ObjectIdentifier,
 };
 use bytes::{Bytes, BytesMut};
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::mpsc;
 
 pub const PEER_MAC: [u8; 6] = [0x22; 6];
-pub async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), future)
-        .await
-        .expect("fixture made no progress")
-}
+/// How long one step of the fixture may take: the bound these tests had
+/// before the shared helpers (#2917), kept rather than widened, so none of
+/// the node's own SC timers (its connect timeout and heartbeat, the timeout
+/// on what it sends) could stand in for the step awaited.
+pub const STEP: Duration = Duration::from_secs(3);
 pub struct TestCa(Ca);
 impl TestCa {
     pub fn new() -> Self {
@@ -133,13 +134,13 @@ impl Fixture {
         // Real sockets: a wall-clock bound, so a slow runner cannot fail it.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let ws = loop {
-            let ws = bounded(TlsWebSocket::connect_direct(&url, tls.clone()))
+            let ws = bounded_for(STEP, TlsWebSocket::connect_direct(&url, tls.clone()))
                 .await
                 .unwrap();
             let mut wire = BytesMut::new();
             encode_sc_message(&mut wire, &connection.build_connect_request());
             ws.send(wire.freeze()).await.unwrap();
-            let accept = decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap();
+            let accept = decode_sc_message(&bounded_for(STEP, ws.recv()).await.unwrap()).unwrap();
             if connection.handle_connect_accept(&accept) {
                 break Arc::new(ws);
             }
@@ -149,7 +150,7 @@ impl Fixture {
             );
             let holder = self.current.lock().unwrap().take();
             if let Some(holder) = holder {
-                let _ = bounded(holder.close(Some(1000))).await;
+                let _ = bounded_for(STEP, holder.close(Some(1000))).await;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         };
@@ -183,7 +184,7 @@ impl Fixture {
                 .unwrap(),
         );
         peer.ws.send(wire.freeze()).await.unwrap();
-        let admitted = bounded(self.admitted.recv()).await.unwrap();
+        let admitted = bounded_for(STEP, self.admitted.recv()).await.unwrap();
         assert!(admitted.provenance.direct_sc_identity().is_some());
         assert!(admitted.direct_response.is_some());
         admitted
@@ -192,7 +193,7 @@ impl Fixture {
         self.incoming.send(admitted).await.unwrap();
     }
     pub async fn response(&mut self, peer: &Peer) -> (Npdu, Apdu) {
-        let wire = bounded(async { tokio::select! {
+        let wire = bounded_for(STEP, async { tokio::select! {
             wire = peer.ws.recv() => wire.unwrap(),
             generic = self.generic.recv() => panic!("direct reply used ordinary egress: {generic:?}"),
         }}).await;

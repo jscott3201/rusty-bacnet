@@ -2,6 +2,11 @@ use super::*;
 use crate::session::bus_port::bus_port;
 use crate::source_audit::slots::SLOTS;
 
+/// How long the absolute deadlines may take to reclaim every invoke ID: the
+/// bound this test had before the shared helpers (#2917). The end awaited
+/// is those timers' own.
+const PAST_THE_DEADLINES: Duration = Duration::from_secs(4);
+
 #[tokio::test(start_paused = true)]
 async fn source_read_filters_priority_independence_and_unsupported_destinations() {
     let (peer, mut requests) = network().await;
@@ -125,7 +130,7 @@ async fn source_read_whole_operation_capacity_bounds_prelease_waiters_and_stop()
             None,
         ));
     }
-    eventually(WAIT, "every source operation is in use", async || {
+    wait_until_for(WAIT, "every source operation is in use", async || {
         source.available_operations() == 0
     })
     .await;
@@ -150,7 +155,7 @@ async fn source_read_whole_operation_capacity_bounds_prelease_waiters_and_stop()
     drop(guard);
     stop.await.unwrap();
     for task in tasks {
-        assert!(timeout(WAIT, task).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, task).await.unwrap().is_err());
     }
     assert!(requests.try_recv().is_err());
     assert_eq!(coordinator.active_count().unwrap(), 0);
@@ -217,7 +222,7 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
         }),
     )
     .await;
-    eventually(WAIT, "63 invoke IDs are active", async || {
+    wait_until_for(WAIT, "63 invoke IDs are active", async || {
         session.coordinator.active_count().unwrap() == 63
     })
     .await;
@@ -227,13 +232,12 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
         "earlier success cannot erase later overload"
     );
     // Absolute deadlines reclaim all shared IDs without audit retries or backlog.
-    timeout(Duration::from_secs(4), async {
-        while session.coordinator.active_count().unwrap() != 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_until_for(
+        PAST_THE_DEADLINES,
+        "the deadlines to reclaim every ID",
+        async || session.coordinator.active_count().unwrap() == 0,
+    )
+    .await;
     assert!(records.try_recv().is_err());
     let read = start_read(
         &client,
@@ -256,7 +260,7 @@ async fn source_read_audit_capacity_deadline_health_and_later_recovery() {
         }),
     )
     .await;
-    eventually(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
+    wait_until_for(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
         reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;
@@ -291,7 +295,7 @@ async fn source_read_stop_and_drop_cancel_owned_work_with_held_client_clones() {
             session.stop().await.unwrap();
         }
         drop(session);
-        assert!(timeout(WAIT, pending).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, pending).await.unwrap().is_err());
         send(&peer, &request.source_mac, ack(invoke, &rp)).await;
         assert!(
             client
@@ -304,7 +308,7 @@ async fn source_read_stop_and_drop_cancel_owned_work_with_held_client_clones() {
                 .await
                 .is_err()
         );
-        eventually(
+        wait_until_for(
             WAIT,
             "invoke IDs are free and the database is dropped",
             async || coordinator.active_count().unwrap() == 0 && weak_db.upgrade().is_none(),

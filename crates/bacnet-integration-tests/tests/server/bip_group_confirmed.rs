@@ -18,6 +18,7 @@ use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::who_is::WhoIsRequest;
 use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_test_support::bounded;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::bvll::{BvlcFunction, decode_bip_mac, decode_bvll};
 use bacnet_types::enums::{
@@ -188,7 +189,7 @@ async fn an_original_unicast_sent_to_the_broadcast_address_is_not_answered() {
     client.send_to(&request, to_everyone).await.unwrap();
     let fence = bvll(BvlcFunction::ORIGINAL_BROADCAST_NPDU, &who_is(), false);
     client.send_to(&fence, to_everyone).await.unwrap();
-    timeout(Duration::from_secs(5), async {
+    bounded(async {
         let mut datagram = [0u8; 1500];
         loop {
             let (length, _) = client.recv_from(&mut datagram).await.unwrap();
@@ -203,8 +204,7 @@ async fn an_original_unicast_sent_to_the_broadcast_address_is_not_answered() {
             }
         }
     })
-    .await
-    .expect("the server answers the broadcast Who-Is");
+    .await;
     for _ in 0..20 {
         assert_eq!(present_value(&server).await, PropertyValue::Real(0.0));
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -213,7 +213,7 @@ async fn an_original_unicast_sent_to_the_broadcast_address_is_not_answered() {
     // Sent to the server's own address, the same request is carried out.
     let request = bvll(unicast, &write_present_value(2, 42.0), true);
     client.send_to(&request, to_server).await.unwrap();
-    timeout(Duration::from_secs(5), async {
+    bounded(async {
         let mut datagram = [0u8; 1500];
         loop {
             let (length, _) = client.recv_from(&mut datagram).await.unwrap();
@@ -224,8 +224,7 @@ async fn an_original_unicast_sent_to_the_broadcast_address_is_not_answered() {
             }
         }
     })
-    .await
-    .expect("the directed request is acknowledged");
+    .await;
     assert_eq!(present_value(&server).await, PropertyValue::Real(42.0));
     server.stop().await.unwrap();
 }

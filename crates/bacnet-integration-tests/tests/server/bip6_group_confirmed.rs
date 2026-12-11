@@ -17,6 +17,7 @@ use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::{BACnetServer, DiscoveryPolicy};
 use bacnet_services::who_is::WhoIsRequest;
 use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_test_support::bounded;
 use bacnet_transport::bip6::{
     Bip6ForeignDeviceConfig, Bip6Transport, Bip6Vmac, Bvll6, decode_bvll6, encode_bvll6,
 };
@@ -176,7 +177,7 @@ async fn a_confirmed_request_forwarded_to_a_bip6_foreign_device_is_ignored() {
             .await
             .unwrap();
     }
-    tokio::time::timeout(Duration::from_secs(5), async {
+    bounded(async {
         let mut datagram = [0u8; 1500];
         loop {
             let (length, _) = bbmd.recv_from(&mut datagram).await.unwrap();
@@ -185,8 +186,7 @@ async fn a_confirmed_request_forwarded_to_a_bip6_foreign_device_is_ignored() {
             }
         }
     })
-    .await
-    .expect("the server answers the forwarded Who-Is");
+    .await;
 
     // The write was dropped, not executed: the value never moves.
     let analog_value = ObjectIdentifier::new(ObjectType::ANALOG_VALUE, 1).unwrap();

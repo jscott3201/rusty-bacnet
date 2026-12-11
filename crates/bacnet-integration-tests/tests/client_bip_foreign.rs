@@ -8,6 +8,7 @@ use bacnet_encoding::{
     npdu::{Npdu, decode_npdu, encode_npdu},
 };
 use bacnet_services::who_is::IAmRequest;
+use bacnet_test_support::{bounded, wait_until_for};
 use bacnet_transport::{
     bbmd::{BdtEntry, ForeignDevicePolicy},
     bip::{BipMode, BipTransport, ForeignDeviceConfig, ForeignRegistrationOutcome},
@@ -19,7 +20,13 @@ use bacnet_types::{
     primitives::ObjectIdentifier,
 };
 use bytes::BytesMut;
-use tokio::{net::UdpSocket, time::timeout};
+use tokio::net::UdpSocket;
+
+/// How long the client may take to register: this test's bound before the
+/// shared helpers (#2917), under the 3 s the client waits for the BBMD's
+/// answer before it sends the registration again, which would pass the test
+/// on a registration whose first send was lost.
+const UNDER_THE_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn i_am() -> BytesMut {
     let mut service = BytesMut::new();
@@ -77,22 +84,19 @@ async fn bip_foreign_builder_discovers_device_through_bbmd_after_observed_regist
         .build()
         .await
         .unwrap();
-    timeout(Duration::from_secs(2), async {
-        loop {
-            if client
+    wait_until_for(
+        UNDER_THE_REGISTRATION_TIMEOUT,
+        "the BBMD to acknowledge the registration",
+        async || {
+            client
                 .transport()
                 .bvlc_client_snapshot()
                 .foreign_registration
                 .last_outcome
                 == Some(ForeignRegistrationOutcome::Accepted)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("BBMD never acknowledged registration");
+        },
+    )
+    .await;
     let snapshot = client.transport().bvlc_client_snapshot();
     assert_eq!(
         (
@@ -118,32 +122,20 @@ async fn bip_foreign_builder_discovers_device_through_bbmd_after_observed_regist
     // The client's first Who-Is goes after the What-Is-Network-Number it
     // asks on that first need (#2572): the BBMD and, forwarded, its BDT peer
     // take the question first.
-    let asked = timeout(Duration::from_secs(2), bbmd_input.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let asked = bounded(bbmd_input.recv()).await.unwrap();
     assert_eq!(asked.npdu.as_ref(), [1, 0x80, 0x12]);
-    let received = timeout(Duration::from_secs(2), bbmd_input.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let received = bounded(bbmd_input.recv()).await.unwrap();
     let npdu = decode_npdu(received.npdu).unwrap();
     assert!(
         matches!(decode_apdu(npdu.payload).unwrap(), Apdu::UnconfirmedRequest(r)
         if r.service_choice == UnconfirmedServiceChoice::WHO_IS)
     );
     let mut packet = [0; 2048];
-    let (length, _) = timeout(Duration::from_secs(2), observer.recv_from(&mut packet))
-        .await
-        .unwrap()
-        .unwrap();
+    let (length, _) = bounded(observer.recv_from(&mut packet)).await.unwrap();
     let forwarded = decode_bvll(&packet[..length]).unwrap();
     assert_eq!(forwarded.function, BvlcFunction::FORWARDED_NPDU);
     assert_eq!(forwarded.npdu().as_deref(), Some(&[1, 0x80, 0x12][..]));
-    let (length, _) = timeout(Duration::from_secs(2), observer.recv_from(&mut packet))
-        .await
-        .unwrap()
-        .unwrap();
+    let (length, _) = bounded(observer.recv_from(&mut packet)).await.unwrap();
     let forwarded = decode_bvll(&packet[..length]).unwrap();
     assert_eq!(forwarded.function, BvlcFunction::FORWARDED_NPDU);
     let client_mac = client.local_mac();
@@ -158,10 +150,7 @@ async fn bip_foreign_builder_discovers_device_through_bbmd_after_observed_regist
     // Its own I-Am is forwarded to the registered foreign client through the
     // actual BBMD fanout and the client's normal discovery intake.
     bbmd.send_broadcast(&i_am()).await.unwrap();
-    let event = timeout(Duration::from_secs(2), discovered.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let event = bounded(discovered.recv()).await.unwrap();
     assert_eq!(event.kind, DeviceEventKind::Discovered);
     assert_eq!(event.device.object_identifier.instance_number(), 2201);
     assert_eq!(event.device.vendor_id, 999);

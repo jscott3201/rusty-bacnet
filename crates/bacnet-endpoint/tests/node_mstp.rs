@@ -31,6 +31,7 @@ use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::who_is::{IAmRequest, WhoIsRequest};
+use bacnet_test_support::{bounded_for, wait_until_for};
 use bacnet_transport::mstp::MstpExecutionMode;
 use bacnet_types::enums::{
     ConfirmedServiceChoice, ObjectType, PropertyIdentifier, Segmentation, UnconfirmedServiceChoice,
@@ -214,10 +215,7 @@ async fn postponed_impl(mode: MstpExecutionMode, frames: Frames) {
     );
     assert_eq!(h.session.client_seat_counters().apdus, client_apdus + 1);
     assert_eq!(h.session.server_seat_counters().apdus, server_apdus);
-    let received = tokio::time::timeout(WAIT, heard.recv())
-        .await
-        .expect("the client heard the notification")
-        .unwrap();
+    let received = bounded_for(WAIT, heard.recv()).await.unwrap();
     assert_eq!(received.subscriber_process_identifier(), 4);
 
     drop(held);
@@ -350,9 +348,8 @@ async fn one_pool_impl(mode: MstpExecutionMode, frames: Frames) {
         "{services:?}"
     );
     assert_ne!(requests[0].invoke_id, requests[1].invoke_id);
-    let value = tokio::time::timeout(WAIT, read)
+    let value = bounded_for(WAIT, read)
         .await
-        .expect("the read ended")
         .unwrap()
         .expect("the client's answer");
     assert_eq!(value.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));

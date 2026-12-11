@@ -39,6 +39,8 @@ tracing-subscriber = "0.3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# The tests' deadlines and waits (#2917).
+bacnet-test-support.workspace = true
 # The server's own ReadRange and event summaries, for the `read_range` and
 # `event_summary` suites (#2924).
 bacnet-server = { path = "../crates/bacnet-server", features = ["sc-tls", "test-support"] }

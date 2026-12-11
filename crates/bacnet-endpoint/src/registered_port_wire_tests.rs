@@ -8,14 +8,12 @@ use bacnet_services::{
     read_property::{ReadPropertyACK, ReadPropertyRequest},
     write_property::WritePropertyRequest,
 };
+use bacnet_test_support::bounded;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::link::BipLink;
 use bacnet_types::enums::{ConfirmedServiceChoice as S, PropertyIdentifier as P};
 use bytes::{Bytes, BytesMut};
-use std::{
-    net::{Ipv4Addr, SocketAddrV4},
-    time::Duration,
-};
+use std::net::{Ipv4Addr, SocketAddrV4};
 use tokio::net::UdpSocket;
 
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
@@ -94,17 +92,7 @@ async fn exchange(peer: &UdpSocket, address: SocketAddrV4, apdu: &[u8]) -> Bytes
     frame.extend_from_slice(apdu);
     peer.send_to(&frame, address).await.unwrap();
     let mut response = vec![0; 4096];
-    let (size, source) =
-        tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut response))
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "no response to APDU len={} header={:?}",
-                    apdu.len(),
-                    &apdu[..4.min(apdu.len())]
-                )
-            })
-            .unwrap();
+    let (size, source) = bounded(peer.recv_from(&mut response)).await.unwrap();
     assert_eq!(source, std::net::SocketAddr::V4(address));
     assert_eq!(&response[..2], &[0x81, 0x0a]);
     assert_eq!(
@@ -511,10 +499,7 @@ async fn registered_port_successful_audit_uses_concrete_targets_per_property() {
         peer: &UdpSocket,
     ) -> Vec<bacnet_types::constructed::BACnetAuditNotification> {
         let mut frame = [0; 2048];
-        let (length, _) = tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut frame))
-            .await
-            .unwrap()
-            .unwrap();
+        let (length, _) = bounded(peer.recv_from(&mut frame)).await.unwrap();
         assert_eq!(&frame[..2], &[0x81, 0x0a]);
         let Apdu::UnconfirmedRequest(request) =
             decode_apdu(Bytes::copy_from_slice(&frame[6..length])).unwrap()
@@ -586,10 +571,7 @@ async fn registered_port_capacity_independent_local_bvll_framing() {
         .await
         .unwrap();
     let mut frame = [0; 1500];
-    let (size, _) = tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut frame))
-        .await
-        .unwrap()
-        .unwrap();
+    let (size, _) = bounded(peer.recv_from(&mut frame)).await.unwrap();
     assert_eq!(size, 1482);
     assert_eq!(&frame[..6], &[0x81, 0x0a, 0x05, 0xca, 1, 0]);
     assert_eq!(&frame[6..size], &apdu);

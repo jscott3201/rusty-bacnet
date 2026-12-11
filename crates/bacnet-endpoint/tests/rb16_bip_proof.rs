@@ -32,6 +32,7 @@ use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::link::BipLink;
 use bacnet_transport::link::Prebuilt;
@@ -93,9 +94,8 @@ async fn peer_respond_once(
     net: &NetworkLayer<BipTransport>,
     value: f32,
 ) -> (u8, MacAddr) {
-    let req = tokio::time::timeout(WAIT, rx.recv())
+    let req = bounded_for(WAIT, rx.recv())
         .await
-        .expect("peer must receive request")
         .expect("peer channel closed");
     let iid = match decode_apdu(req.apdu.clone()).unwrap() {
         Apdu::ConfirmedRequest(r) => {
@@ -253,9 +253,8 @@ async fn bip_one_socket_bidirectional_and_device_inspection() {
             .await
     });
     let (out_iid, endpoint_mac) = peer_respond_once(&mut peer_rx, &peer_net, 22.0).await;
-    let ack = tokio::time::timeout(WAIT, out)
+    let ack = bounded_for(WAIT, out)
         .await
-        .expect("outbound hung")
         .unwrap()
         .expect("outbound failed");
     assert_eq!(ack.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));
@@ -291,9 +290,8 @@ async fn bip_one_socket_bidirectional_and_device_inspection() {
         .send_apdu(&enc, &endpoint_mac, true, NetworkPriority::Normal)
         .await
         .unwrap();
-    let reply = tokio::time::timeout(WAIT, peer_rx.recv())
+    let reply = bounded_for(WAIT, peer_rx.recv())
         .await
-        .expect("inbound reply hung")
         .expect("peer closed");
     // Reply must come from the same single endpoint MAC.
     assert_eq!(
@@ -368,10 +366,7 @@ async fn bip_one_socket_bidirectional_and_device_inspection() {
             .send_apdu(&e, &endpoint_mac, true, NetworkPriority::Normal)
             .await
             .unwrap();
-        let rep = tokio::time::timeout(WAIT, peer_rx.recv())
-            .await
-            .expect("device read hung")
-            .expect("closed");
+        let rep = bounded_for(WAIT, peer_rx.recv()).await.expect("closed");
         match decode_apdu(rep.apdu).unwrap() {
             Apdu::ComplexAck(a) => {
                 assert_eq!(a.invoke_id, iid);

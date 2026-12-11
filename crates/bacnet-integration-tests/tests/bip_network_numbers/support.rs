@@ -5,6 +5,7 @@ use bacnet_objects::{
     network_port::{BipPortConfig, NetworkPortObject},
 };
 use bacnet_server::server::{BACnetServer, ServerConfig};
+use bacnet_test_support::bounded;
 use bacnet_transport::{
     any::AnyTransport,
     bip::BipTransport,
@@ -22,11 +23,6 @@ use tokio::{net::UdpSocket, sync::Semaphore};
 
 pub const BROADCAST: Ipv4Addr = Ipv4Addr::new(127, 255, 255, 255);
 pub const QUERY: &[u8] = &[1, 0x80, 0x12];
-pub async fn bounded<T>(f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), f)
-        .await
-        .expect("B/IP Number fixture made no progress")
-}
 pub async fn udp() -> UdpSocket {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     socket.set_broadcast(true).unwrap();

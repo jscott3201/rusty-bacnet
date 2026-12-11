@@ -319,11 +319,7 @@ async fn a_reset_report_whose_caller_stopped_polling_holds_no_guard() {
     assert!(parked.as_mut().poll(noop).is_pending());
     tokio::time::sleep(Duration::from_millis(1)).await;
     drop(guard);
-    drop(
-        timeout(WAIT, database.read())
-            .await
-            .expect("the database is free"),
-    );
+    drop(bounded_for(WAIT, database.read()).await);
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(record.operation, AuditOperation::DEVICE_RESET);
     assert_stamp(&record.target_timestamp, true, 0);

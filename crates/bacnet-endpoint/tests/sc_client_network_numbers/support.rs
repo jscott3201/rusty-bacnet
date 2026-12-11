@@ -1,6 +1,7 @@
 #![allow(clippy::print_stderr)] // the peer helpers trace wire frames to diagnose failing tests
 use super::tls;
 use bacnet_client::client::{BACnetClient, ClientConfig, ClientOptions};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::{
     sc::{ScConnection, ScConnectionState, ScTransport, WebSocketPort},
     sc_frame::{BROADCAST_VMAC, ScFunction, ScMessage, decode_sc_message, encode_sc_message},
@@ -15,11 +16,11 @@ pub const QUERY: &[u8] = &[1, 0x80, 0x12];
 pub type Client = BACnetClient<ScTransport<TlsWebSocket>>;
 /// The window the client's question opens here (#2826).
 const WINDOW_MS: u64 = 1_000;
-pub async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), future)
-        .await
-        .expect("client SC fixture made no progress")
-}
+/// How long one step of the fixture may take: the bound these tests had
+/// before the shared helpers (#2917), kept rather than widened, so none of
+/// the node's own SC timers (its connect timeout and heartbeat, the timeout
+/// on what it sends) could stand in for the step awaited.
+pub const STEP: Duration = Duration::from_secs(3);
 pub struct Peer {
     pub ws: TlsWebSocket,
     connection: ScConnection,
@@ -29,9 +30,9 @@ impl Peer {
         let mut connection = ScConnection::new(vmac, uuid);
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &connection.build_connect_request());
-        bounded(ws.send(wire.freeze())).await.unwrap();
+        bounded_for(STEP, ws.send(wire.freeze())).await.unwrap();
         assert!(connection.handle_connect_accept(
-            &decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap()
+            &decode_sc_message(&bounded_for(STEP, ws.recv()).await.unwrap()).unwrap()
         ));
         Self { ws, connection }
     }
@@ -40,7 +41,9 @@ impl Peer {
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &frame);
         eprintln!("Hub peer send: {wire:02x?}");
-        bounded(self.ws.send(wire.freeze())).await.unwrap();
+        bounded_for(STEP, self.ws.send(wire.freeze()))
+            .await
+            .unwrap();
     }
     pub async fn direct_query(&mut self) {
         let frame = self
@@ -50,10 +53,12 @@ impl Peer {
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &frame);
         eprintln!("direct peer send: {wire:02x?}");
-        bounded(self.ws.send(wire.freeze())).await.unwrap();
+        bounded_for(STEP, self.ws.send(wire.freeze()))
+            .await
+            .unwrap();
     }
     pub async fn receive(&self) -> ScMessage {
-        let wire = bounded(self.ws.recv()).await.unwrap();
+        let wire = bounded_for(STEP, self.ws.recv()).await.unwrap();
         eprintln!("Hub peer receive: {wire:02x?}");
         let frame = decode_sc_message(&wire).unwrap();
         assert_eq!(frame.function, ScFunction::EncapsulatedNpdu);
@@ -89,7 +94,7 @@ impl Fixture {
             .await
             .unwrap();
         let url = format!("wss://127.0.0.1:{}", hub.local_addr().unwrap().port());
-        let ws = bounded(TlsWebSocket::connect(&url, ca.node_tls.clone()))
+        let ws = bounded_for(STEP, TlsWebSocket::connect(&url, ca.node_tls.clone()))
             .await
             .unwrap();
         let (transport, listener) = ScTransport::new(ws, NODE)
@@ -122,11 +127,14 @@ impl Fixture {
                 .with_apdu_timeout(Duration::from_millis(WINDOW_MS)),
             ..ClientConfig::default()
         };
-        let client = bounded(BACnetClient::start_with_options(config, transport, options))
-            .await
-            .unwrap();
+        let client = bounded_for(
+            STEP,
+            BACnetClient::start_with_options(config, transport, options),
+        )
+        .await
+        .unwrap();
         let peer = Peer::connect(
-            bounded(TlsWebSocket::connect(&url, ca.node_tls.clone()))
+            bounded_for(STEP, TlsWebSocket::connect(&url, ca.node_tls.clone()))
                 .await
                 .unwrap(),
             PEER,
@@ -138,7 +146,7 @@ impl Fixture {
             listener.local_addr().port()
         );
         let direct = Peer::connect(
-            bounded(TlsWebSocket::connect_direct(&direct_url, ca.node_tls))
+            bounded_for(STEP, TlsWebSocket::connect_direct(&direct_url, ca.node_tls))
                 .await
                 .unwrap(),
             [0x40; 6],
@@ -163,7 +171,7 @@ impl Fixture {
     /// here decides, one it refuses decides nothing.
     pub async fn in_a_window(&mut self, destination: [u8; 6], npdu: &[u8]) {
         let client = self.client.as_ref().unwrap();
-        bounded(client.what_is_network_number(Some(&PEER)))
+        bounded_for(STEP, client.what_is_network_number(Some(&PEER)))
             .await
             .unwrap();
         let question = self.peer.receive().await;
@@ -183,12 +191,12 @@ impl Fixture {
     pub async fn shutdown(mut self, bare_drop: bool) -> std::io::Result<()> {
         let client = self.client.take().unwrap();
         if !bare_drop {
-            bounded(client.stop()).await.unwrap();
+            bounded_for(STEP, client.stop()).await.unwrap();
         }
         drop(client);
         // Drop requests cleanup; positive state/physical-owner observations,
         // rather than a quiet wire interval, prove eventual retirement.
-        bounded(async {
+        bounded_for(STEP, async {
             while *self.states.borrow_and_update() != ScConnectionState::Disconnected {
                 self.states.changed().await.unwrap();
             }
@@ -201,12 +209,12 @@ impl Fixture {
         .await;
         let direct_address = self.listener.local_addr();
         // The external listener owns its join and bind independently of client.
-        bounded(self.listener.stop()).await;
+        bounded_for(STEP, self.listener.stop()).await;
         let direct_rebound = tokio::net::TcpListener::bind(direct_address)
             .await
             .map(drop);
         let hub_address = self.hub.local_addr().unwrap();
-        bounded(self.hub.stop()).await;
+        bounded_for(STEP, self.hub.stop()).await;
         let hub_rebound = tokio::net::TcpListener::bind(hub_address).await.map(drop);
         direct_rebound.and(hub_rebound)
     }

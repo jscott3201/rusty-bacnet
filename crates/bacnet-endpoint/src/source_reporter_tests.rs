@@ -240,7 +240,7 @@ async fn the_server_shares_the_source_database_and_startup_is_silent() {
     // The server's drop hands its handle to a task, which lets go of it on
     // the runtime's next turn, as a standalone server's drop does (#2617).
     let wait = Duration::from_secs(1);
-    crate::session::eventually::eventually(wait, "the database let go", async || {
+    bacnet_test_support::wait_until_for(wait, "the database let go", async || {
         weak.upgrade().is_none()
     })
     .await;
@@ -503,7 +503,7 @@ async fn source_database_is_released_on_drop_without_stop() {
     drop(session);
     // The session's aborted tasks, and its server's, let go of their
     // handles once the runtime drops them.
-    crate::session::eventually::eventually(
+    bacnet_test_support::wait_until_for(
         Duration::from_secs(2),
         "the dropped session lets go of the database",
         async || weak.upgrade().is_none(),

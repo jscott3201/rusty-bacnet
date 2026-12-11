@@ -17,6 +17,7 @@ use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_npdu::NetworkPriority;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::read_range::{RangeSpec, ReadRangeAck, ReadRangeRequest};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip::BvlcExchangeError;
 use bacnet_transport::bvll::{Bvll, decode_bvll, encode_bvll};
 use bacnet_transport::link::BipLink;
@@ -47,10 +48,7 @@ async fn peer() -> (UdpSocket, MacAddr) {
 /// The next datagram `peer` receives, and who sent it.
 async fn receive(peer: &UdpSocket) -> (Vec<u8>, SocketAddr) {
     let mut buf = vec![0; 2048];
-    let (len, source) = tokio::time::timeout(WAIT, peer.recv_from(&mut buf))
-        .await
-        .expect("a request arrives")
-        .unwrap();
+    let (len, source) = bounded_for(WAIT, peer.recv_from(&mut buf)).await.unwrap();
     buf.truncate(len);
     (buf, source)
 }
@@ -168,11 +166,7 @@ async fn a_routed_log_page_sends_every_request_to_the_station() {
     answer_count(&router, PropertyIdentifier::TOTAL_RECORD_COUNT, 0).await;
     answer_count(&router, PropertyIdentifier::RECORD_COUNT, 0).await;
     answer_count(&router, PropertyIdentifier::TOTAL_RECORD_COUNT, 0).await;
-    let page = tokio::time::timeout(WAIT, page)
-        .await
-        .expect("the page completes")
-        .unwrap()
-        .unwrap();
+    let page = bounded_for(WAIT, page).await.unwrap().unwrap();
     assert!(page.done);
     assert!(page.records.is_empty());
     assert_eq!(page.next, LogCursor::Sequence(1));
@@ -215,11 +209,7 @@ async fn a_routed_log_page_sends_every_request_to_the_station() {
         .send_to(&routed_ack(&request, ack), source)
         .await
         .unwrap();
-    let page = tokio::time::timeout(WAIT, page)
-        .await
-        .expect("the page completes")
-        .unwrap()
-        .unwrap();
+    let page = bounded_for(WAIT, page).await.unwrap().unwrap();
     assert!(page.done);
     assert!(page.records.is_empty());
     assert_eq!(endpoint.active_leases(), 0);
@@ -334,11 +324,7 @@ async fn the_session_reads_a_bbmd_table_through_its_own_socket() {
     let mut frame = BytesMut::new();
     encode_bvll(&mut frame, &Bvll::OriginalUnicastNpdu(&npdu)).unwrap();
     bbmd.send_to(&frame, source).await.unwrap();
-    let ack = tokio::time::timeout(WAIT, read)
-        .await
-        .expect("the read completes")
-        .unwrap()
-        .unwrap();
+    let ack = bounded_for(WAIT, read).await.unwrap().unwrap();
     assert_eq!(ack.property_identifier, PropertyIdentifier::RECORD_COUNT);
 
     endpoint.stop().await.unwrap();
@@ -356,9 +342,6 @@ async fn the_session_reads_a_bbmd_table_through_its_own_socket() {
     .unwrap();
     assert!(other.link().bip.is_none());
 }
-
-#[path = "support/eventually.rs"]
-mod eventually;
 
 /// A ComplexAck to ReadProperty of `log()`'s Record_Count with `count`,
 /// relayed from the station behind a router: SNET/SADR naming it.
@@ -443,7 +426,7 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
             )
             .await
     });
-    eventually::eventually(WAIT, "the request goes out", async || {
+    bacnet_test_support::wait_until_for(WAIT, "the request goes out", async || {
         sent.unicasts().len() == 1
     })
     .await;
@@ -480,7 +463,7 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
         .send(relayed([10, 0, 0, 2, 0xBA, 0xC0], 4))
         .await
         .unwrap();
-    eventually::eventually(WAIT, "the second answer is counted", async || {
+    bacnet_test_support::wait_until_for(WAIT, "the second answer is counted", async || {
         session.policy_counters().unclaimed_terminal == 1
     })
     .await;

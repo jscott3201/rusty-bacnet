@@ -2,14 +2,8 @@
 //! NPDU drop counts against an in-process mTLS hub (#956).
 use bacnet_benchmarks::sc_helpers::*;
 use bacnet_client::client::BACnetClient;
+use bacnet_test_support::bounded;
 use bacnet_transport::sc::{ScConnectionState, ScNpduDropCounts};
-use std::{future::Future, time::Duration};
-
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), future)
-        .await
-        .expect("SC client handle step timed out")
-}
 
 #[tokio::test]
 async fn sc_builder_client_lends_a_watch_that_observes_connected() {

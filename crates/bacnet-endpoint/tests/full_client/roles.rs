@@ -17,10 +17,7 @@ use std::sync::Arc;
 /// The next notification `receiver` hears, failing after [`WAIT`] rather
 /// than hanging when none comes.
 async fn next<T: Clone>(receiver: &mut tokio::sync::broadcast::Receiver<T>) -> T {
-    tokio::time::timeout(WAIT, receiver.recv())
-        .await
-        .expect("no notification within the wait")
-        .unwrap()
+    bounded_for(WAIT, receiver.recv()).await.unwrap()
 }
 
 /// The invoke IDs of the node's Confirmed-Requests for `service`, in order.
@@ -51,7 +48,7 @@ async fn a_client_request_and_a_server_notification_share_one_invoke_id_pool() {
         .await
         .unwrap();
     next(&mut heard).await;
-    eventually(WAIT, "the first notification acknowledged", async || {
+    wait_until_for(WAIT, "the first notification acknowledged", async || {
         lab.session.active_leases() == 0
     })
     .await;
@@ -80,7 +77,7 @@ async fn a_client_request_and_a_server_notification_share_one_invoke_id_pool() {
             .set_present_value_local(&ai1(), PropertyValue::Real(30.0 + f32::from(round)))
             .await
             .unwrap();
-        eventually(WAIT, "both answers on their way", async || {
+        wait_until_for(WAIT, "both answers on their way", async || {
             lab.wire.held(&node) == 2
         })
         .await;
@@ -100,7 +97,7 @@ async fn a_client_request_and_a_server_notification_share_one_invoke_id_pool() {
             next(&mut heard).await.delivery(),
             CovNotificationDelivery::Confirmed
         );
-        eventually(WAIT, "the notification acknowledged", async || {
+        wait_until_for(WAIT, "the notification acknowledged", async || {
             lab.session.active_leases() == 0
         })
         .await;
@@ -140,7 +137,7 @@ async fn a_peer_request_with_the_clients_outstanding_invoke_id_reaches_the_serve
             .read_property(&to, ai1(), PropertyIdentifier::PRESENT_VALUE, None)
             .await
     });
-    eventually(WAIT, "the client's read held at the peer", async || {
+    wait_until_for(WAIT, "the client's read held at the peer", async || {
         lab.wire.held(&peer) == 1
     })
     .await;
@@ -171,7 +168,7 @@ async fn a_peer_request_with_the_clients_outstanding_invoke_id_reaches_the_serve
                         && ack.service_choice == ConfirmedServiceChoice::READ_PROPERTY)
         })
     };
-    eventually(WAIT, "the server's answer under that ID", async || {
+    wait_until_for(WAIT, "the server's answer under that ID", async || {
         answered()
     })
     .await;
@@ -465,7 +462,7 @@ async fn with_no_server_role_the_full_client_answers_as_a_standalone_client_does
     });
     lab.wire
         .broadcast(&Wire::mac(OTHER), npdu_of(&who_is, false));
-    eventually(
+    wait_until_for(
         WAIT,
         "the Who-Is at the session and at the seat",
         async || {

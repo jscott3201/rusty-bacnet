@@ -47,7 +47,8 @@ async fn standard_native_notification_owner_accepts_hub_direct_path_switches() {
             });
         let remote = async {
             let observed = if hub_request {
-                let frame = decode_sc_message(&bounded(peer.hub.recv()).await.unwrap()).unwrap();
+                let frame =
+                    decode_sc_message(&bounded_for(STEP, peer.hub.recv()).await.unwrap()).unwrap();
                 assert_eq!(frame.destination_vmac, Some(REMOTE));
                 decode_apdu(decode_npdu(frame.payload).unwrap().payload).unwrap()
             } else {
@@ -105,7 +106,7 @@ async fn standard_native_notification_owner_accepts_hub_direct_path_switches() {
         };
         let dispatch = async {
             for expected in [false, true] {
-                let envelope = bounded(incoming.recv()).await.unwrap();
+                let envelope = bounded_for(STEP, incoming.recv()).await.unwrap();
                 assert_eq!(envelope.source_mac.as_slice(), &REMOTE);
                 assert!(envelope.source_network.is_none());
                 assert_eq!(envelope.provenance.is_direct_peer(), mode != 0);

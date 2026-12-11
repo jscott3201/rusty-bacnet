@@ -138,7 +138,7 @@ fn many_reads() -> Vec<ReadAccessSpecification> {
 /// APDU and segmentation.
 async fn learn(asker: &BACnetClient<TestTransport>, instance: u32) {
     asker.who_is(Broadcast::Global, None).await.unwrap();
-    eventually(WAIT, "the I-Am", async || {
+    wait_until_for(WAIT, "the I-Am", async || {
         asker
             .discovered_devices()
             .await

@@ -19,6 +19,7 @@ use bacnet_client::client::{BACnetClient, Station};
 use bacnet_encoding::apdu::{ComplexAck, ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::{bounded_for, spin_until_for};
 use bacnet_transport::bvll::encode_bip_mac;
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
@@ -75,11 +76,11 @@ fn analog() -> ObjectIdentifier {
     oid(ObjectType::ANALOG_INPUT, 1)
 }
 
-async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
-    timeout(Duration::from_secs(5), future)
-        .await
-        .expect("local network fixture made no progress")
-}
+/// How long one step of the fixture may take: the bound these tests had
+/// before the shared helpers (#2917), kept rather than widened to their
+/// deadline, past which the fixture's 5 s APDU timeout and router check
+/// could stand in for the step awaited.
+const STEP: Duration = Duration::from_secs(5);
 
 /// One frame the session handed the link: its link MAC (empty for a link
 /// broadcast), NPDU and data attributes.
@@ -252,7 +253,7 @@ impl Endpoint {
     }
 
     async fn start(&mut self, learned: bool) {
-        bounded(self.session.start()).await.unwrap();
+        bounded_for(STEP, self.session.start()).await.unwrap();
         if learned {
             self.learn(THIS_NETWORK).await;
         }
@@ -338,7 +339,9 @@ impl Endpoint {
     }
 
     async fn next(&mut self) -> Sent {
-        bounded(self.sent.recv()).await.expect("capture link open")
+        bounded_for(STEP, self.sent.recv())
+            .await
+            .expect("capture link open")
     }
 
     /// Start a ReadProperty of the peer's analog input at `station`.
@@ -374,7 +377,7 @@ impl Endpoint {
     }
 
     async fn stop(mut self) {
-        bounded(self.session.stop()).await.unwrap();
+        bounded_for(STEP, self.session.stop()).await.unwrap();
     }
 }
 
@@ -428,7 +431,7 @@ async fn routed_reads_naming_this_network_go_local_and_only_the_direct_answer_co
         endpoint
             .deliver_apdu(ack(&request, 2), mac(PEER), None)
             .await;
-        let answer = bounded(read).await.unwrap().unwrap();
+        let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 2], "{role:?}");
         assert_eq!(endpoint.session.active_leases(), 0);
         assert_eq!(endpoint.client().off_path_answer_drops(), 1, "{role:?}");
@@ -472,7 +475,7 @@ async fn a_relayed_answer_naming_any_network_station_or_invoke_id_completes_noth
         endpoint
             .deliver_apdu(ack(&request, 9), mac(PEER), None)
             .await;
-        let answer = bounded(read).await.unwrap().unwrap();
+        let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 9], "{role:?}");
         assert_eq!(endpoint.session.active_leases(), 0);
         assert_eq!(endpoint.client().off_path_answer_drops(), 1, "{role:?}");
@@ -496,7 +499,7 @@ async fn with_the_number_unknown_a_relayed_answer_leaves_a_direct_read_open() {
         endpoint
             .deliver_apdu(ack(&request, 2), mac(PEER), None)
             .await;
-        let answer = bounded(read).await.unwrap().unwrap();
+        let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 2], "{role:?}");
         assert_eq!(endpoint.session.active_leases(), 0);
         endpoint.stop().await;
@@ -528,7 +531,7 @@ async fn a_read_routed_before_the_number_was_learned_completes_on_its_relayed_an
         endpoint
             .deliver_apdu(ack(&request, 9), mac(ROUTER), peer_on(THIS_NETWORK))
             .await;
-        let answer = bounded(read).await.unwrap().unwrap();
+        let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 9], "{role:?}");
         assert_eq!(endpoint.session.active_leases(), 0);
         assert_eq!(endpoint.client().off_path_answer_drops(), 1, "{role:?}");
@@ -558,7 +561,7 @@ async fn routed_reads_keep_their_dnet_for_another_network_or_an_unknown_number()
             endpoint
                 .deliver_apdu(ack(&request, 3), mac(ROUTER), peer_on(network))
                 .await;
-            let answer = bounded(read).await.unwrap().unwrap();
+            let answer = bounded_for(STEP, read).await.unwrap().unwrap();
             assert_eq!(answer.property_value, [0x21, 3]);
             endpoint.stop().await;
         }
@@ -589,7 +592,11 @@ async fn a_registered_ports_configured_number_is_local_from_startup() {
         .deliver_apdu(ack(&request, 4), mac(PEER), None)
         .await;
     assert_eq!(
-        bounded(read).await.unwrap().unwrap().property_value,
+        bounded_for(STEP, read)
+            .await
+            .unwrap()
+            .unwrap()
+            .property_value,
         [0x21, 4]
     );
     endpoint.stop().await;

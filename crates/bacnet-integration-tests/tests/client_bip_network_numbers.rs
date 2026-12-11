@@ -10,6 +10,7 @@ mod support;
 #[path = "../../bacnet-endpoint/tests/support/port_retry.rs"]
 mod port_retry;
 use bacnet_client::client::{BACnetClient, ClientConfig, ClientOptions};
+use bacnet_test_support::bounded;
 use bacnet_transport::{
     bbmd::{BdtEntry, ForeignDevicePolicy},
     bip::{BipTransport, ForeignDeviceConfig},

@@ -250,7 +250,7 @@ impl Site {
     /// through it (#2831), is passed over and counted.
     async fn receive(&mut self) -> ReceivedApdu {
         loop {
-            let received = timeout(WAIT, self.rx.recv()).await.unwrap().unwrap();
+            let received = bounded_for(WAIT, self.rx.recv()).await.unwrap();
             let source = received.source_network.clone().unwrap();
             assert_eq!(source.mac_address.as_slice(), SESSION);
             assert_eq!(received.source_mac.as_slice(), ROUTER_FAR);
@@ -267,7 +267,7 @@ impl Site {
     /// three seconds a step waits at least.
     async fn learns_the_router(&self) {
         let two_queries = Duration::from_secs(70);
-        eventually(
+        wait_until_for(
             two_queries,
             "the router queries learn the router",
             async || self.learned().is_some(),
@@ -446,13 +446,13 @@ async fn a_confirmed_routed_record_keeps_its_router_and_fails_like_a_direct_one(
         let site = &site;
         if answer {
             site.acknowledge(invoke.unwrap()).await;
-            eventually(WAIT, "the answer completes the record", async || {
+            wait_until_for(WAIT, "the answer completes the record", async || {
                 reliability(&site.session).await == Reliability::NO_FAULT_DETECTED.to_raw()
             })
             .await;
         } else {
             let failed = Reliability::COMMUNICATION_FAILURE.to_raw();
-            eventually(Duration::from_secs(10), "no answer fails it", async || {
+            wait_until_for(Duration::from_secs(10), "no answer fails it", async || {
                 reliability(&site.session).await == failed
             })
             .await;
@@ -498,7 +498,7 @@ async fn lost_routed_records_are_counted_and_summarized_there() {
     bacnet_encoding::primitives::encode_app_unsigned(&mut count, 2);
     assert_eq!(summary.current_value, Some(count.to_vec()));
     let session = &site.session;
-    eventually(WAIT, "the summary clears the failure", async || {
+    wait_until_for(WAIT, "the summary clears the failure", async || {
         reliability(session).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;

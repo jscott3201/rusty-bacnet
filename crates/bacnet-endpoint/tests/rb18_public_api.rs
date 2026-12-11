@@ -17,6 +17,7 @@ use bacnet_endpoint::DeviceIdentity as TopIdentity;
 use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
 use bacnet_endpoint::{Node, PolicyCountersSnapshot, SessionExit, read_only_server};
 use bacnet_objects::analog::AnalogInputObject;
+use bacnet_test_support::{bounded_for, wait_until};
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::link::{BipLink, MstpLink, ScSocketLink};
 use bacnet_transport::loopback::LoopbackTransport;
@@ -125,7 +126,7 @@ async fn use_after_stop_fails_closed() {
     assert!(s.broadcast_i_am().await.is_err());
     // The client fails closed after stop.
     assert!(
-        tokio::time::timeout(
+        bounded_for(
             WAIT,
             client.read_property(
                 &[0x02],
@@ -135,7 +136,6 @@ async fn use_after_stop_fails_closed() {
             )
         )
         .await
-        .expect("post-stop call hung")
         .is_err()
     );
 }
@@ -168,7 +168,7 @@ async fn role_teardown_while_other_session_remains() {
     server.start().await.unwrap();
 
     let reader = client.client().unwrap();
-    let ack = tokio::time::timeout(
+    let ack = bounded_for(
         WAIT,
         reader.read_property(
             &[0x02],
@@ -178,7 +178,6 @@ async fn role_teardown_while_other_session_remains() {
         ),
     )
     .await
-    .expect("pre-teardown read hung")
     .expect("pre-teardown read failed");
     assert_eq!(ack.object_identifier, object_id(9));
 
@@ -186,7 +185,7 @@ async fn role_teardown_while_other_session_remains() {
     server.stop().await.unwrap();
     assert!(client.is_running());
     assert!(
-        tokio::time::timeout(
+        bounded_for(
             WAIT,
             reader.read_property(
                 &[0x02],
@@ -196,7 +195,6 @@ async fn role_teardown_while_other_session_remains() {
             )
         )
         .await
-        .expect("post-teardown read hung")
         .is_err()
     );
     client.stop().await.unwrap();
@@ -306,13 +304,10 @@ async fn mstp_session_exposes_its_transport_counters() {
         .encode_into(&mut wire)
         .unwrap();
     peer.write(&wire).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while diagnostics.snapshot().mac.frames_received == 0 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+    wait_until("the session's transport to count the frame", async || {
+        diagnostics.snapshot().mac.frames_received != 0
     })
-    .await
-    .expect("the session's transport counted the frame");
+    .await;
     session.stop().await.unwrap();
     let after = session.link().mstp.as_ref().unwrap().snapshot();
     assert!(after.mac.frames_received >= 1);

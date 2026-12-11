@@ -49,7 +49,7 @@ async fn client_cov_ack_reject_silence_and_stale_application_delivery() {
     for process in 1..=3 {
         let admitted = f.capture(&mut a, &cov(process), routed()).await;
         f.feed(admitted).await;
-        let received = bounded(notifications.recv()).await.unwrap();
+        let received = bounded_for(STEP, notifications.recv()).await.unwrap();
         assert_eq!(received.subscriber_process_identifier(), process);
         match process {
             1 => assert!(matches!(f.response(&a).await.1, Apdu::SimpleAck(r) if r.invoke_id == 1)),
@@ -66,14 +66,14 @@ async fn client_cov_ack_reject_silence_and_stale_application_delivery() {
     f.feed(held).await;
     f.feed(fresh).await;
     assert_eq!(
-        bounded(notifications.recv())
+        bounded_for(STEP, notifications.recv())
             .await
             .unwrap()
             .subscriber_process_identifier(),
         4
     );
     assert_eq!(
-        bounded(notifications.recv())
+        bounded_for(STEP, notifications.recv())
             .await
             .unwrap()
             .subscriber_process_identifier(),
@@ -112,7 +112,7 @@ async fn client_event_ack_malformed_reject_and_segmented_reject() {
         )
         .await;
     f.feed(admitted).await;
-    bounded(events.recv()).await.unwrap();
+    bounded_for(STEP, events.recv()).await.unwrap();
     assert!(matches!(f.response(&peer).await.1, Apdu::SimpleAck(r) if r.invoke_id == 70));
     for service in [
         ConfirmedServiceChoice::CONFIRMED_EVENT_NOTIFICATION,

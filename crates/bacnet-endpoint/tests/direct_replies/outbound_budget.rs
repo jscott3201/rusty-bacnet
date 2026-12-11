@@ -111,7 +111,7 @@ async fn outbound_tls_endpoint_original_budget_uses_each_peer_limit_without_hub(
             .await
             .unwrap();
         session.start().await.unwrap();
-        bounded(async { tokio::select! {
+        bounded_for(STEP, async { tokio::select! {
             result=peer=>result.unwrap(),
             escaped=hub.recv()=>panic!("direct budget failure escaped through Hub: {escaped:?}"),
         }}).await;

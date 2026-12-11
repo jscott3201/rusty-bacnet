@@ -28,10 +28,8 @@ async fn session_pending_response(stop: bool) {
     let guard = database.write().await;
     f.feed(admitted).await;
     let server = session.server().unwrap();
-    bounded(async {
-        while server.request_admission_counters().confirmed_active == 0 {
-            tokio::task::yield_now().await;
-        }
+    spin_until_for(STEP, "the request to be admitted", async || {
+        server.request_admission_counters().confirmed_active != 0
     })
     .await;
     let read = a.ws.recv();
@@ -41,7 +39,7 @@ async fn session_pending_response(stop: bool) {
         tokio::pin!(stopping);
         let _ = futures_util::poll!(&mut stopping);
         drop(guard);
-        bounded(stopping).await.unwrap();
+        bounded_for(STEP, stopping).await.unwrap();
     } else {
         drop(session);
         drop(guard);

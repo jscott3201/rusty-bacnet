@@ -10,12 +10,19 @@ use bacnet_services::cov_multiple::{
     CovNotificationValue, CovReference, CovSubscriptionSpecification,
     SubscribeCOVPropertyMultipleRequest,
 };
+use bacnet_test_support::{bounded, bounded_for};
 use bacnet_types::constructed::PropertyReference;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::BytesMut;
 use std::net::Ipv4Addr;
 use tokio::time::{Duration, timeout};
+
+/// How long a COV-multiple notification may take (#2917). It may wait out
+/// the subscription's 1 s Max_Notification_Delay first, and a confirmed one
+/// is sent again 3 s after its first send: a bound past that would pass on
+/// the resend of a notification the client lost.
+const UNDER_THE_NOTIFICATION_RETRY: Duration = Duration::from_millis(2_500);
 
 #[tokio::test]
 async fn cov_subscribe_and_notification() {
@@ -67,9 +74,8 @@ async fn cov_subscribe_and_notification() {
         .await
         .unwrap();
 
-    let initial_notification = timeout(Duration::from_secs(2), cov_rx.recv())
+    let initial_notification = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for initial COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -103,9 +109,8 @@ async fn cov_subscribe_and_notification() {
         .unwrap();
 
     // Receive the COV notification
-    let received = timeout(Duration::from_secs(2), cov_rx.recv())
+    let received = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -164,9 +169,8 @@ async fn next_multiple(
     process: u32,
     confirmed: bool,
 ) -> CovNotificationValue {
-    let event = timeout(Duration::from_secs(3), rx.recv())
+    let event = bounded_for(UNDER_THE_NOTIFICATION_RETRY, rx.recv())
         .await
-        .expect("timed out waiting for a COV-multiple notification")
         .expect("COV channel closed");
     let CovEvent::Multiple(received) = event else {
         panic!("expected a COV-multiple notification: {event:?}");

@@ -120,9 +120,8 @@ async fn dcc_disable_initiation_allows_rp_blocks_cov() {
         .await
         .unwrap();
 
-    let initial_notification = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let initial_notification = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for initial COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -149,9 +148,8 @@ async fn dcc_disable_initiation_allows_rp_blocks_cov() {
         .unwrap();
 
     // Should receive COV notification
-    let received = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let received = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -241,9 +239,8 @@ async fn dcc_enable_restores_normal_operation() {
         .await
         .unwrap();
 
-    let initial_notification = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let initial_notification = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for initial COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -304,9 +301,8 @@ async fn dcc_enable_restores_normal_operation() {
         .await
         .unwrap();
 
-    let received = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let received = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for COV notification after re-enable")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");

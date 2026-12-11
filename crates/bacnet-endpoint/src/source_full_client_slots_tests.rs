@@ -62,7 +62,7 @@ async fn a_request_past_its_lanes_share_waits_for_that_lane() {
     }
     assert_eq!(recorded, LANE_SHARE + 1);
     for read in reads {
-        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+        assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     }
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(
@@ -70,7 +70,7 @@ async fn a_request_past_its_lanes_share_waits_for_that_lane() {
         "the waiter that gave up sent nothing"
     );
     assert!(records.try_recv().is_err());
-    eventually(WAIT, "every slot is back", async || {
+    wait_until_for(WAIT, "every slot is back", async || {
         source.available_operations() == SLOTS
     })
     .await;
@@ -105,7 +105,7 @@ async fn past_the_64_slots_a_request_waits_for_one() {
             )
         })
         .collect();
-    eventually(WAIT, "every slot is held", async || {
+    wait_until_for(WAIT, "every slot is held", async || {
         source.available_operations() == 0
     })
     .await;
@@ -124,7 +124,7 @@ async fn past_the_64_slots_a_request_waits_for_one() {
     assert!(asked.elapsed() >= Duration::from_secs(3), "it waited");
     let (invoke, rp) = read_request(&request);
     send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     // The silent ones are recorded as they fail; the read too.
     let mut found = false;
     for _ in 0..=SLOTS {
@@ -133,7 +133,7 @@ async fn past_the_64_slots_a_request_waits_for_one() {
     }
     assert!(found, "the read was recorded");
     for read in silent_reads {
-        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, read).await.unwrap().is_err());
     }
     drop(client);
     session.stop().await.unwrap();
@@ -168,7 +168,7 @@ async fn a_stop_ends_the_wait_for_a_slot() {
             )
         })
         .collect();
-    eventually(WAIT, "every slot is held", async || {
+    wait_until_for(WAIT, "every slot is held", async || {
         source.available_operations() == 0
     })
     .await;
@@ -187,7 +187,7 @@ async fn a_stop_ends_the_wait_for_a_slot() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     session.stop().await.unwrap();
     for read in reads {
-        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+        assert!(bounded_for(WAIT, read).await.unwrap().is_err());
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(requests.try_recv().is_err(), "past the share, nothing sent");
@@ -256,7 +256,7 @@ async fn the_turn_at_the_destination_travels_with_an_audited_request() {
     );
     let (invoke, rp) = read_request(&second_request);
     send(&peer, &second_request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, second).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, second).await.unwrap().is_ok());
     drop(client);
     session.stop().await.unwrap();
     peer.stop().await.unwrap();
@@ -290,7 +290,7 @@ async fn a_request_the_node_does_not_audit_is_paced_too() {
     let request = receive(&mut requests).await;
     let (invoke, rp) = read_request(&request);
     send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     notification(&receive(&mut records).await, false);
     let answered = Instant::now();
     let subscriber = Arc::clone(&client);
@@ -315,7 +315,7 @@ async fn a_request_the_node_does_not_audit_is_paced_too() {
         service_choice: pdu.service_choice,
     });
     send(&peer, &request.source_mac, answer).await;
-    assert!(timeout(WAIT, subscribe).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, subscribe).await.unwrap().is_ok());
     drop(client);
     session.stop().await.unwrap();
     peer.stop().await.unwrap();

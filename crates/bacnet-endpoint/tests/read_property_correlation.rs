@@ -63,10 +63,16 @@ use bacnet_encoding::{
     npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu},
 };
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::{loopback::LoopbackTransport, port::TransportPort};
 use bacnet_types::{MacAddr, enums::ConfirmedServiceChoice, error::Error};
 use bytes::BytesMut;
-use tokio::time::{Duration, timeout};
+use tokio::time::Duration;
+
+/// How long the client's request may take to reach the link (#2917): under
+/// its 6 s APDU timeout, whose resend on the paused clock could stand in
+/// for a request it failed to send.
+const UNDER_THE_APDU_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(kind, instance).unwrap()
@@ -169,9 +175,8 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
             property_array_index: Some(0),
         };
         let responding = async {
-            let frame = timeout(Duration::from_secs(2), frames.recv())
+            let frame = bounded_for(UNDER_THE_APDU_TIMEOUT, frames.recv())
                 .await
-                .unwrap()
                 .unwrap();
             let npdu = decode_npdu(frame.npdu).unwrap();
             assert_eq!(
