@@ -2,21 +2,14 @@
 //! mutual TLS on loopback: a hub, a direct listener and a hub dialer each
 //! warn once under `ml-dsa-required`, and none does under the default.
 
-use std::time::Duration;
-
 use bacnet_test_pki::KeyAlg;
+use bacnet_test_support::bounded;
 
 use super::super::authentication_test_support::Site;
 use super::super::{DirectAcceptConfig, DirectListener, ScNodeTlsConfig};
 use crate::log_capture::LogCapture;
 use crate::sc::ScAuthenticationPolicy as P;
 use crate::sc_hub::{ScHub, ScHubTlsConfig};
-
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("a loopback step took more than 10 seconds")
-}
 
 async fn start_hub(config: ScHubTlsConfig) -> ScHub {
     bounded(ScHub::start("127.0.0.1:0", config, [0x10; 6], [0x10; 16]))

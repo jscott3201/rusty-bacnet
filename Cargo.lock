@@ -312,6 +312,7 @@ dependencies = [
  "bacnet-server",
  "bacnet-services",
  "bacnet-test-pki",
+ "bacnet-test-support",
  "bacnet-tool",
  "bacnet-transport",
  "bacnet-types",
@@ -359,6 +360,7 @@ dependencies = [
  "bacnet-router-core",
  "bacnet-services",
  "bacnet-test-pki",
+ "bacnet-test-support",
  "bacnet-transport",
  "bacnet-types",
  "bytes",
@@ -426,6 +428,7 @@ dependencies = [
  "bacnet-encoding",
  "bacnet-network",
  "bacnet-npdu",
+ "bacnet-test-support",
  "bacnet-transport",
  "bacnet-types",
  "bytes",
@@ -471,6 +474,7 @@ dependencies = [
  "bacnet-ops",
  "bacnet-server",
  "bacnet-services",
+ "bacnet-test-support",
  "bacnet-tool",
  "bacnet-transport",
  "bacnet-types",
@@ -530,6 +534,7 @@ dependencies = [
  "bacnet-encoding",
  "bacnet-npdu",
  "bacnet-router-core",
+ "bacnet-test-support",
  "bacnet-time",
  "bacnet-transport",
  "bacnet-types",
@@ -637,6 +642,7 @@ dependencies = [
  "bacnet-objects",
  "bacnet-services",
  "bacnet-test-pki",
+ "bacnet-test-support",
  "bacnet-time",
  "bacnet-transport",
  "bacnet-types",
@@ -665,6 +671,13 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
+]
+
+[[package]]
+name = "bacnet-test-support"
+version = "0.16.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]
@@ -708,6 +721,7 @@ dependencies = [
  "bacnet-npdu",
  "bacnet-sc-codec",
  "bacnet-test-pki",
+ "bacnet-test-support",
  "bacnet-time",
  "bacnet-types",
  "bytes",

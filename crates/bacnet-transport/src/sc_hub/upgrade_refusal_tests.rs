@@ -181,7 +181,7 @@ async fn hub_counts_each_refused_upgrade_once_and_names_its_reason() {
         if reason.starts_with("HTTP error") {
             assert!(answer.starts_with(b"HTTP/1.1 400"), "{case}");
         }
-        until(|| hub.active.load(Ordering::Acquire) == 0).await;
+        until!(|| hub.active.load(Ordering::Acquire) == 0).await;
         assert_eq!(refused(&hub).await, count as u64 + 1, "{case}");
         let events = logs.matching(FAILED);
         assert_eq!(events.len(), count + 1, "{case}: {events:?}");
@@ -204,7 +204,7 @@ async fn hub_counts_no_refusal_for_an_upgrade_a_tls_failure_or_a_peer_that_ends(
     let answer = upgrade_answer(&mut upgraded, "/", BACNET_SC_HUB_SUBPROTOCOL, VALID_KEY).await;
     assert!(switched(&answer), "{}", String::from_utf8_lossy(&answer));
     drop(upgraded);
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 
     // Not TLS at all: the TLS handshake fails, before any upgrade.
     until_closed(
@@ -212,7 +212,7 @@ async fn hub_counts_no_refusal_for_an_upgrade_a_tls_failure_or_a_peer_that_ends(
         b"not a TLS record".to_vec(),
     )
     .await;
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 
     // Half a request, then the peer ends the connection cleanly.
     let mut partial = tls.connect_tls(connect_loopback(address).await).await;
@@ -221,7 +221,7 @@ async fn hub_counts_no_refusal_for_an_upgrade_a_tls_failure_or_a_peer_that_ends(
         .await
         .unwrap();
     partial.shutdown().await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     let ended = logs.matching(FAILED);
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert!(

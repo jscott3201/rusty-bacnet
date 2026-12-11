@@ -292,17 +292,12 @@ async fn open_gives_what_open_now_gives() {
 #[cfg(feature = "sc-tls")]
 mod hub {
     use bacnet_test_pki::KeyAlg;
+    use bacnet_test_support::bounded;
 
     use super::*;
     use crate::link::ScHubLink;
     use crate::sc_hub::ScHub;
     use crate::sc_tls::authentication_test_support::Site;
-
-    async fn bounded<T>(future: impl Future<Output = T>) -> T {
-        tokio::time::timeout(Duration::from_secs(10), future)
-            .await
-            .expect("a loopback step took more than 10 seconds")
-    }
 
     fn dialer(url: &str, site: &Site) -> ScHubDialer {
         ScHubDialer::new(url, site.node())

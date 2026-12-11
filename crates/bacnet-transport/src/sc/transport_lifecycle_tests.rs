@@ -13,6 +13,7 @@
 //! runner's speed and the expected 200 ms connect timeouts take no real time.
 
 use super::*;
+use bacnet_test_support::wait_until_for;
 use bacnet_types::error::Error;
 
 async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
@@ -41,34 +42,33 @@ async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     ws_hub.send(buf.freeze()).await.unwrap();
 }
 
-async fn wait_for_connection_state(
+/// Wait until the connection is in `expected`, failing with `what` once
+/// `within` of the paused clock has passed. Each caller's bound is its own:
+/// a heartbeat test checks before the next interval could end the link.
+#[track_caller]
+fn wait_for_connection_state(
     conn: &Arc<Mutex<ScConnection>>,
     expected: ScConnectionState,
-    timeout: Duration,
-) -> bool {
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        if conn.lock().await.state == expected {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    false
+    within: Duration,
+    what: &str,
+) -> impl Future<Output = ()> {
+    wait_until_for(within, what, async move || {
+        conn.lock().await.state == expected
+    })
 }
 
-async fn wait_for_hub_vmac(conn: &Arc<Mutex<ScConnection>>, expected: Vmac, timeout: Duration) {
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        if conn.lock().await.hub_vmac == Some(expected) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!(
-        "timed out waiting for hub VMAC {:02x?}, last state: {:?}",
-        expected,
-        conn.lock().await.hub_vmac
-    );
+/// Wait until the connection names `expected` as its hub, for at most
+/// `within` of the paused clock.
+#[track_caller]
+fn wait_for_hub_vmac(
+    conn: &Arc<Mutex<ScConnection>>,
+    expected: Vmac,
+    within: Duration,
+) -> impl Future<Output = ()> {
+    let what = format!("hub VMAC {expected:02x?}");
+    wait_until_for(within, what, async move || {
+        conn.lock().await.hub_vmac == Some(expected)
+    })
 }
 
 /// A start whose connect failed keeps no connection, and its state reads
@@ -312,15 +312,13 @@ async fn sc_heartbeat_ack_requires_matching_message_id() {
     // An ignored ack leaves the link idle since start, so it drops on the
     // first tick past the 300 ms timeout, 300 ms after this heartbeat. An
     // accepted ack would hold it up one more 100 ms interval: check halfway.
-    assert!(
-        wait_for_connection_state(
-            &conn,
-            ScConnectionState::Disconnected,
-            Duration::from_millis(350)
-        )
-        .await,
-        "a mismatched Heartbeat-ACK must not count as activity"
-    );
+    wait_for_connection_state(
+        &conn,
+        ScConnectionState::Disconnected,
+        Duration::from_millis(350),
+        "the drop a mismatched Heartbeat-ACK must not hold off",
+    )
+    .await;
     transport.stop().await.unwrap();
 }
 
@@ -366,15 +364,13 @@ async fn sc_heartbeat_ack_rejects_vmac_fields() {
     // An ignored ack leaves the link idle since start, so it drops on the
     // first tick past the 300 ms timeout, 300 ms after this heartbeat. An
     // accepted ack would hold it up one more 100 ms interval: check halfway.
-    assert!(
-        wait_for_connection_state(
-            &conn,
-            ScConnectionState::Disconnected,
-            Duration::from_millis(350)
-        )
-        .await,
-        "a Heartbeat-ACK carrying VMACs must not count as activity"
-    );
+    wait_for_connection_state(
+        &conn,
+        ScConnectionState::Disconnected,
+        Duration::from_millis(350),
+        "the drop a Heartbeat-ACK carrying VMACs must not hold off",
+    )
+    .await;
     transport.stop().await.unwrap();
 }
 
@@ -726,10 +722,14 @@ async fn test_reconnect_exhaustion_uses_failover_and_send_path() {
         .expect("timed out waiting for failover connect")
         .unwrap();
 
-    assert!(
-        wait_for_connection_state(&conn, ScConnectionState::Connected, Duration::from_secs(1))
-            .await
-    );
+    let what = "the failover connection";
+    wait_for_connection_state(
+        &conn,
+        ScConnectionState::Connected,
+        Duration::from_secs(1),
+        what,
+    )
+    .await;
     assert_eq!(conn.lock().await.hub_vmac, Some(failover_hub_vmac));
 
     let payload = [0x01, 0x02, 0x03];

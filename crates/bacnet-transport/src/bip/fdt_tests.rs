@@ -1,22 +1,13 @@
 use super::*;
-use tokio::time::{Duration, timeout};
+use bacnet_test_support::wait_until;
+use tokio::time::Duration;
 
 async fn wait_for_fdt_len(transport: &BipTransport, expected: usize) {
     let state = transport.bbmd_state().unwrap().clone();
-    timeout(Duration::from_secs(1), async {
-        loop {
-            let len = {
-                let state = state.lock().unwrap();
-                state.fdt_len_for_test()
-            };
-            if len == expected {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+    wait_until(&format!("an FDT of length {expected}"), async || {
+        state.lock().unwrap().fdt_len_for_test() == expected
     })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for FDT length {expected}"));
+    .await;
 }
 
 #[tokio::test]

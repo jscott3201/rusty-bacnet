@@ -3,19 +3,7 @@
 //! least, drops are logged at a rate that can't flood, and classification
 //! never ends by the volume of traffic.
 use super::*;
-
-/// Waits on paused time, 1 ms at a time, until `ready` holds; panics with
-/// `what` after [`WAIT`].
-async fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !ready() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "not within {WAIT:?}: {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-}
+use bacnet_test_support::wait_until;
 
 /// `apdu` with a one-use reply sender, as MS/TP hands up a request whose
 /// sender waits for the reply.
@@ -287,7 +275,7 @@ async fn full_queues_drop_and_count_by_class_and_never_end_classification() {
         inject(&handle, &[0x80]).await;
     }
 
-    until("every class counted", || {
+    wait_until("every class counted", async || {
         endpoint.full_drop_counters().policy_full_drops == 2
     })
     .await;

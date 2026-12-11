@@ -2,6 +2,7 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 
 use super::*;
+use bacnet_test_support::wait_until;
 
 async fn hub_accept(ws_hub: &LoopbackWebSocket, hub_vmac: Vmac) {
     let data = ws_hub.recv().await.unwrap();
@@ -80,13 +81,10 @@ async fn send_message(ws: &LoopbackWebSocket, msg: &ScMessage) {
 }
 
 async fn wait_until_disconnected(conn: &Arc<Mutex<ScConnection>>) {
-    for _ in 0..20 {
-        if conn.lock().await.state == ScConnectionState::Disconnected {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("connection did not transition to Disconnected");
+    wait_until("the connection to go Disconnected", async || {
+        conn.lock().await.state == ScConnectionState::Disconnected
+    })
+    .await;
 }
 
 #[test]
@@ -576,6 +574,9 @@ async fn sc_result_nak_closes_receive_loop_before_heartbeat() {
     let conn = transport.connection().unwrap().clone();
 
     send_message(&ws_hub, &bvlc_result_nak(1)).await;
+    // Safe at the shared deadline: had the NAK left the loop open, the 5 s
+    // heartbeat timeout would end the wait, but the 500 ms heartbeat would
+    // sit unread on the hub and fail the silence check below.
     wait_until_disconnected(&conn).await;
 
     assert!(
@@ -655,6 +656,9 @@ async fn malformed_wire_bvlc_result_closes_receive_loop() {
         .send(Bytes::copy_from_slice(&[ScFunction::Result.to_raw()]))
         .await
         .unwrap();
+    // Safe at the shared deadline: had the loop stayed open, the 5 s
+    // heartbeat timeout would end the wait, but the 500 ms heartbeat would
+    // sit unread on the hub and fail the silence check below.
     wait_until_disconnected(&conn).await;
 
     assert!(
