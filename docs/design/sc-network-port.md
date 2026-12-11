@@ -548,6 +548,15 @@ are left to a PR 2c):
   write path, and claim 24 stays refused, so the new rows are reached
   only by the objects crate's own tests (`sc_hub_rows_tests.rs`) until
   PR 3; no test reads them over the wire.
+- One request path moved, though §9 expected none before PR 3: the two
+  new presence conditions lengthen the list `PropertyMetadata::is_required`
+  tests, which was inlined into ReadPropertyMultiple's planner by way of
+  the ALL, REQUIRED and OPTIONAL expansion. A request naming ten
+  properties, which never runs that test, cost 23 instructions more
+  (rpm/ct, 2.7 times the floor, all in `plan_specs`'s own count). The
+  expansion is now an `#[inline(never)]` function in
+  `bacnet-device-core/src/read/rpm.rs`, and the row reads 8 lower than
+  dev.
 - Proposed PR 2c, the surfaces of §8's PR 2 column: the `bacnet-ops`
   decoders and labels for the four constructed types and BACnetHealth
   (in the value formatter, `bacnet-ops-core/src/format/constructed.rs`,
