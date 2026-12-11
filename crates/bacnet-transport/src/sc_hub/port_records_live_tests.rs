@@ -10,7 +10,7 @@ use bacnet_types::constructed::{BACnetHostAddress, UNSPECIFIED_DATE_TIME};
 use bacnet_types::enums::{ErrorClass, ErrorCode, ScConnectionState as RowState};
 use futures_util::SinkExt;
 use rustls::pki_types::ServerName;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::ClientRequestBuilder;
 
@@ -201,38 +201,62 @@ async fn a_flood_of_failed_handshakes_leaves_one_entry() {
     let mut hub = start(&site).await;
     let view = hub.port_status();
     let address = hub.local_addr().unwrap();
-    // The flood, then one more once it has drained: a connection of the
-    // flood may have been turned away at a cap, the last is not. Each
-    // connection's source port tells its entry from an earlier one's.
-    let mut last_port = 0;
-    for burst in [300, 1] {
-        for _ in 0..burst {
-            let mut tcp = poll_io(crate::port_ownership::connect_loopback(address)).await;
-            last_port = tcp.local_addr().unwrap().port();
-            // Not a ClientHello.
-            let _ = poll_io(tcp.write_all(b"GET / HTTP/1.1\r\n\r\n")).await;
-            drop(tcp);
-        }
-        // The burst's last connection has failed, and no handshake is left.
+    let tls_error = (ErrorClass::COMMUNICATION, ErrorCode::TLS_ERROR);
+    let at_capacity = (ErrorClass::RESOURCES, ErrorCode::OTHER);
+    // A connection that sends what is not a ClientHello and ends its
+    // sending side, and its source port.
+    let not_tls = || {
         poll_io(async {
-            loop {
-                let latest = view.failed_requests().pop();
-                let seen = latest.is_some_and(|entry| entry.peer_address.port == last_port);
-                if seen && hub.status().await.handshake_count == 0 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+            let mut tcp = crate::port_ownership::connect_loopback(address).await;
+            let port = tcp.local_addr().unwrap().port();
+            // One turned away may be closed already.
+            let _ = tcp.write_all(b"GET / HTTP/1.1\r\n\r\n").await;
+            let _ = tcp.shutdown().await;
+            (tcp, port)
         })
-        .await;
-        let failed = view.failed_requests();
-        assert_eq!(failed.len(), 1, "{failed:?}");
+    };
+    // The hub keeps a connection it turns away at a cap before it drops
+    // it, and a failed TLS handshake before it closes after the alert: once
+    // a connection is closed, its failure is in the ring.
+    let closed = |mut tcp: tokio::net::TcpStream| {
+        poll_io(async move {
+            let _ = tcp.read_to_end(&mut Vec::new()).await;
+        })
+    };
+    let mut flood = Vec::new();
+    for _ in 0..300 {
+        flood.push(not_tls().await);
     }
+    let ports: Vec<u16> = flood.iter().map(|(_, port)| *port).collect();
+    for (tcp, _) in flood {
+        closed(tcp).await;
+    }
+    // Each has failed. One the hub turned away at a cap is kept as it
+    // came, one let in when its handshake fails, which can be after later
+    // ones: the entry is one of the flood's, not always the last one's.
     let failed = view.failed_requests();
-    assert_eq!(failed[0].peer_address.port, last_port);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(ports.contains(&failed[0].peer_address.port), "{failed:?}");
+    assert!(
+        [tls_error, at_capacity].contains(&failed[0].error),
+        "{failed:?}"
+    );
+
+    // One more once no handshake is left: let in, it fails as what it is,
+    // and its failure is the latest.
+    poll_io(async {
+        while hub.status().await.handshake_count != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let (tcp, port) = not_tls().await;
+    closed(tcp).await;
+    let failed = view.failed_requests();
+    assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(
-        failed[0].error,
-        (ErrorClass::COMMUNICATION, ErrorCode::TLS_ERROR)
+        (failed[0].peer_address.port, failed[0].error),
+        (port, tls_error)
     );
     assert_eq!((failed[0].peer_vmac, failed[0].peer_uuid), (None, None));
     assert!(view.connections().is_empty());
