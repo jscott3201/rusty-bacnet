@@ -165,7 +165,7 @@ async fn hub_framing_errors_retire_registered_clients_and_preserve_healthy_peer(
                 .unwrap();
         }
         attacker.get_mut().flush().await.unwrap();
-        until(|| hub.active.load(Ordering::Acquire) == 1).await;
+        until!(|| hub.active.load(Ordering::Acquire) == 1).await;
         let map = hub.clients.lock().await;
         assert_eq!(map.len(), 1);
         assert!(!map.get(&[0x32; 6]).unwrap().closed.load(Ordering::Acquire));
@@ -173,7 +173,7 @@ async fn hub_framing_errors_retire_registered_clients_and_preserve_healthy_peer(
         heartbeat(&mut healthy, 0x1234).await;
     }
     healthy.close(None).await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 }
 
 #[tokio::test]
@@ -220,5 +220,5 @@ async fn hub_accepts_inclusive_full_message_capacity_with_fragmented_ping() {
     }
     sender.close(None).await.unwrap();
     recipient.close(None).await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 }

@@ -23,7 +23,6 @@ use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_objects::network_port::{BipPortConfig, NetworkPortObject};
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_objects::notification_forwarder::NotificationForwarderObject;
-use bacnet_test_support::bounded;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_types::constructed::BACnetRecipient;
 use std::net::SocketAddrV4;
@@ -70,6 +69,19 @@ const BROADCAST: Reception = Reception {
 
 fn port_oid() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1).unwrap()
+}
+
+/// How long a step may take in these tests: their bound before the shared
+/// helpers (#2917). On the paused clock a bound lets time jump to the next
+/// timer, and the server's Number timers (the router check after a window,
+/// the holds on its questions) and its route lookups send frames of their
+/// own, which a longer bound would let in among the ones a step waits for.
+const STEP: Duration = Duration::from_secs(5);
+
+/// [`bacnet_test_support::bounded_for`] at [`STEP`].
+#[track_caller]
+fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(STEP, future)
 }
 
 /// A forwarder sending to the broadcast on this network and to a node on

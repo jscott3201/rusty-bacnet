@@ -1,7 +1,7 @@
 use super::*;
 use crate::port::TransportPort;
-// Real TLS needs reactor progress while the test holds virtual time still.
 use crate::sc::{ScConnectionState, ScTransport};
+// Real TLS needs reactor progress while the test holds virtual time still.
 use bacnet_test_support::poll_io;
 use std::sync::{
     Arc,

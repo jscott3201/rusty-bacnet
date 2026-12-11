@@ -10,7 +10,6 @@ use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_services::device_mgmt::DeviceCommunicationControlRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_test_pki::{Ca, Leaf, Spec, Usage};
-pub(super) use bacnet_test_support::bounded;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::sc::ScTransport;
 use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
@@ -23,6 +22,18 @@ use tokio_rustls::rustls;
 pub(super) const SERVER: [u8; 6] = [2, 0, 0, 0, 0, 1];
 pub(super) const PEERS: [[u8; 6]; 2] = [[2, 0, 0, 0, 0, 2], [2, 0, 0, 0, 0, 3]];
 pub(super) const PASSWORD: &str = "test-only-dcc";
+/// How long a step may take in these tests: their bound before the shared
+/// helpers (#2917). It is under the hub's default 10 s handshake budgets, so
+/// a refused socket has to be refused rather than let go at its budget, and
+/// it is the short whole-case bound the DCC rate test relies on.
+const STEP: Duration = Duration::from_secs(5);
+
+/// [`bacnet_test_support::bounded_for`] at [`STEP`].
+#[track_caller]
+pub(super) fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(STEP, future)
+}
+
 type Transport = ScTransport<TlsWebSocket>;
 type Server = BACnetServer<Transport>;
 

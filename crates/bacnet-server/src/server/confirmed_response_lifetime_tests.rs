@@ -1,5 +1,5 @@
 use super::*;
-use bacnet_test_support::spin_until;
+use bacnet_test_support::spin_until_for;
 
 #[tokio::test]
 async fn every_terminal_response_retires_before_transport_result() {
@@ -81,9 +81,11 @@ async fn mstp_encoded_handoff_and_failed_handoff_both_release_pending() {
                         matches!(apdu::decode_apdu(npdu.payload).unwrap(), Apdu::SimpleAck(a) if a.invoke_id == 1)
                     );
                 }
-                spin_until("the write no longer pending", async || {
-                    !f.pending(&write(1), routed)
-                })
+                spin_until_for(
+                    BEFORE_A_SEGMENT_TIMER,
+                    "the write no longer pending",
+                    async || !f.pending(&write(1), routed),
+                )
                 .await;
                 assert_eq!(f.writes.load(Ordering::Acquire), round as usize);
                 // A failed reply handoff must not silently fall through to a
@@ -158,9 +160,11 @@ async fn rejected_handler_does_not_keep_pending_and_permit_outlives_issuance() {
     assert!(!f.pending(&write(1), false));
     first.release.send(Ok(())).unwrap();
     bounded(first.finished).await.unwrap();
-    spin_until("no confirmed request active", async || {
-        f.server.request_admission_counters().confirmed_active == 0
-    })
+    spin_until_for(
+        BEFORE_A_SEGMENT_TIMER,
+        "no confirmed request active",
+        async || f.server.request_admission_counters().confirmed_active == 0,
+    )
     .await;
     f.inject(&write(1), false).await;
     assert!(matches!(f.finish_next(Ok(())).await, Apdu::SimpleAck(_)));
@@ -224,9 +228,11 @@ async fn object_panic_before_response_issuance_releases_pending_owner() {
     f.panic_on_read.store(true, Ordering::Release);
     f.inject(&req, false).await;
     f.barrier(240, false).await;
-    spin_until("the read done and no longer pending", async || {
-        f.reads.load(Ordering::Acquire) == 1 && !f.pending(&req, false)
-    })
+    spin_until_for(
+        BEFORE_A_SEGMENT_TIMER,
+        "the read done and no longer pending",
+        async || f.reads.load(Ordering::Acquire) == 1 && !f.pending(&req, false),
+    )
     .await;
     assert!(f.issued.is_empty());
     f.inject(&req, false).await;

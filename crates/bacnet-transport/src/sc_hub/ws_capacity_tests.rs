@@ -32,7 +32,7 @@ async fn hub_relays_required_npdu_and_encoded_option_capacity() {
     }
     sender.close(None).await.unwrap();
     recipient.close(None).await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 }
 
 #[tokio::test]
@@ -86,7 +86,7 @@ async fn hub_drops_npdu_above_own_capacity_before_relay() {
     }
     sender.close(None).await.unwrap();
     recipient.close(None).await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 }
 
 #[tokio::test]
@@ -124,7 +124,7 @@ async fn node_and_hub_advertise_distinct_full_message_and_npdu_capacities() {
     let accept = register(&mut peer, [0x22; 6]).await;
     assert_eq!(&accept.payload[22..26], &[0x16, 0x49, 0x05, 0xd9]);
     peer.close(None).await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
 }
 
 #[tokio::test]

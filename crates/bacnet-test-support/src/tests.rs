@@ -89,6 +89,25 @@ async fn wait_until_fails_naming_the_caller_and_what_it_waited_for() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn wait_until_for_keeps_the_deadline_it_is_given() {
+    let deadline = Duration::from_secs(1);
+    let start = Instant::now();
+    let task = tokio::spawn(wait_until_for(
+        deadline,
+        "a flag nothing sets",
+        async || false,
+    ));
+    let at = line_above();
+    let message = panic_of(task).await;
+    assert!(message.starts_with(&at), "{message}");
+    assert!(
+        message.contains("after 1s, for a flag nothing sets"),
+        "{message}"
+    );
+    assert_eq!(start.elapsed(), deadline);
+}
+
+#[tokio::test(start_paused = true)]
 async fn wait_until_awaits_a_predicate_that_takes_a_lock() {
     let value = Arc::new(tokio::sync::Mutex::new(0));
     let writer = Arc::clone(&value);
@@ -122,9 +141,8 @@ async fn spin_until_fails_on_the_wall_clock_naming_what_it_waited_for() {
     let deadline = Duration::from_millis(200);
     let start = Instant::now();
     let wall = std::time::Instant::now();
-    let task = tokio::spawn(spin_until_within(
+    let task = tokio::spawn(spin_until_for(
         deadline,
-        Location::caller(),
         "a flag nothing sets",
         async || false,
     ));
@@ -139,9 +157,8 @@ async fn spin_until_fails_on_the_wall_clock_naming_what_it_waited_for() {
 async fn spin_until_checks_its_rounds_however_short_the_deadline() {
     let checks = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&checks);
-    let task = tokio::spawn(spin_until_within(
+    let task = tokio::spawn(spin_until_for(
         Duration::ZERO,
-        Location::caller(),
         "a flag nothing sets",
         async move || {
             counted.fetch_add(1, Ordering::SeqCst);

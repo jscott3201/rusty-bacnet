@@ -6,14 +6,22 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use bacnet_test_support::wait_until;
+use bacnet_test_support::{wait_until, wait_until_for};
 use serde_json::{Value, json};
 
 use super::LAB;
 use super::attach::{audit, bridged, lab, private_dir, workspace};
 use crate::Policy;
 use crate::attach::{Listener, SESSION_THREADS, SessionRuntime, threads};
+
+/// How long a test waits for the runtime's threads to stop: their bound
+/// before the shared helpers (#2917), and no longer than the listener's own
+/// 5 s wait for its sessions and runtime, after which it stops the runtime
+/// whether they ended or not. A longer wait would see that forced stop in
+/// place of the one under test.
+const WITHIN_THE_LISTENERS_WAIT: Duration = Duration::from_secs(5);
 
 /// Set to make the next request a session thread sends panic.
 static ARMED: AtomicBool = AtomicBool::new(false);
@@ -150,7 +158,8 @@ async fn a_dropped_listener_lets_its_sessions_end_on_record() {
     let (mut agent, bridge) = bridged(listener.path());
     agent.initialize().await;
     drop(listener);
-    wait_until("its threads stopped", async || live() == 0).await;
+    let what = "its threads stopped";
+    wait_until_for(WITHIN_THE_LISTENERS_WAIT, what, async || live() == 0).await;
     // The runtime's stop drops the socket: the bridge may see it close or,
     // on Linux, be reset. The claim is the record below.
     if let Err(error) = bridge.await.unwrap() {

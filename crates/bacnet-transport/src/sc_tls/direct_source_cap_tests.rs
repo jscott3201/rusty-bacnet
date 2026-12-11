@@ -20,6 +20,11 @@ use tokio::net::{TcpSocket, TcpStream};
 
 const FLOODER: &str = "192.0.2.66";
 
+/// The handshake budget these listeners run with: past the shared wait
+/// deadline, so a stalled connection's timeout can't stand in for the
+/// refusal, the failed handshake or the stop that a test waits on.
+const PAST_THE_WAITS: Duration = Duration::from_secs(60);
+
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
 }
@@ -33,7 +38,8 @@ async fn start(
         [0xAA; 6],
         [9; 16],
         ca.node_config(vec!["localhost".into(), "127.0.0.1".into()]),
-    );
+    )
+    .with_connect_timeout(PAST_THE_WAITS);
     DirectListener::start(configure(config)).await.unwrap().0
 }
 
@@ -131,12 +137,7 @@ async fn a_source_at_its_cap_cannot_stop_another_sources_handshake() {
 #[tokio::test]
 async fn the_cap_frees_its_slots_however_handshakes_end() {
     let ca = TestCa::generate();
-    let listener = start(&ca, |config| {
-        config
-            .with_max_handshakes_per_source(2)
-            .with_connect_timeout(Duration::from_secs(10))
-    })
-    .await;
+    let listener = start(&ca, |config| config.with_max_handshakes_per_source(2)).await;
     let flooder = ip(FLOODER);
 
     // A failed TLS handshake gives its slot back.
@@ -157,7 +158,7 @@ async fn the_cap_frees_its_slots_however_handshakes_end() {
     // which `stall` saw, so the advance passes it whether or not the
     // connection's task has run yet.
     tokio::time::pause();
-    tokio::time::advance(Duration::from_millis(10_001)).await;
+    tokio::time::advance(PAST_THE_WAITS + Duration::from_millis(1)).await;
     spin_until("every pending slot freed", async || {
         listener.pending.total() == 0
     })

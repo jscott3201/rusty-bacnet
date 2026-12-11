@@ -4,7 +4,7 @@ use crate::server::test_transport::{
 };
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
-use bacnet_test_support::bounded;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::port::TransportProvenance;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -145,8 +145,15 @@ fn spawn_segmented_complex_ack_with_options(
     )
 }
 
+/// How long [`wait_for_sent_len`] (and `request_window_interop`'s log wait)
+/// waits: well under the default segment timeout (5 s), and under the window
+/// and receive timers these tests leave at their defaults. Each of those sends a frame of its own (a
+/// retransmitted segment, an Abort) that would also make up the count, and
+/// a retransmission is the very frame an ignored SegmentAck test awaits.
+const BEFORE_A_SEGMENT_TIMER: Duration = Duration::from_secs(1);
+
 async fn wait_for_sent_len(sent: &SendLog, expected: usize) {
-    bounded(sent.wait_for_len(expected)).await;
+    bounded_for(BEFORE_A_SEGMENT_TIMER, sent.wait_for_len(expected)).await;
 }
 
 async fn send_segment_ack(

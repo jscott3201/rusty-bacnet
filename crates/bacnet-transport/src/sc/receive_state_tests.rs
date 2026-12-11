@@ -94,15 +94,21 @@ impl WebSocketPort for HeartbeatSendFailureWebSocket {
     }
 }
 
+/// A heartbeat this far out can't end a connection inside the state wait's
+/// deadline: a heartbeat sent to the dropped hub fails, and an unanswered
+/// one times out, and either would stand in for the path a test checks.
+const PAST_THE_WAIT_MS: u64 = 60_000;
+
 #[tokio::test]
 async fn sc_recv_error_transitions_to_disconnected_without_reconnect() {
     let (ws_client, ws_hub) = LoopbackWebSocket::pair();
     let client_vmac = [0x01; 6];
     let hub_vmac = [0x10; 6];
 
+    // Only the receive error may end it: no heartbeat goes out in the wait.
     let mut transport = ScTransport::new(ws_client, client_vmac)
         .with_device_uuid([1; 16])
-        .with_test_heartbeat_timing_ms(500, 5000);
+        .with_test_heartbeat_timing_ms(PAST_THE_WAIT_MS, 2 * PAST_THE_WAIT_MS);
 
     let hub_task = tokio::spawn(async move {
         hub_accept(&ws_hub, hub_vmac).await;
@@ -120,7 +126,9 @@ async fn sc_recv_error_transitions_to_disconnected_without_reconnect() {
 }
 
 // Paused clock (#2310): the 50 ms heartbeat (#2124) and the state wait both
-// run on virtual time, so runner load can't stretch one past the other.
+// run on virtual time, so runner load can't stretch one past the other. The
+// heartbeat timeout sits past the wait, so only the send error can end the
+// connection inside it; an unanswered heartbeat would end it too.
 #[tokio::test(start_paused = true)]
 async fn sc_heartbeat_send_error_transitions_to_disconnected() {
     let client_vmac = [0x01; 6];
@@ -128,7 +136,7 @@ async fn sc_heartbeat_send_error_transitions_to_disconnected() {
     let ws = HeartbeatSendFailureWebSocket::new(hub_vmac);
     let mut transport = ScTransport::new(ws, client_vmac)
         .with_device_uuid([1; 16])
-        .with_test_heartbeat_timing_ms(50, 5000);
+        .with_test_heartbeat_timing_ms(50, PAST_THE_WAIT_MS);
 
     let _rx = transport.start().await.unwrap();
     let conn = transport.connection().unwrap().clone();

@@ -29,12 +29,18 @@ use bacnet_services::list_manipulation::ListElementRequest;
 use bacnet_services::read_property::{ReadPropertyAckRef, ReadPropertyRequest};
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
 use bacnet_services::write_property::WritePropertyRequest;
-use bacnet_test_support::wait_until;
+use bacnet_test_support::wait_until_for;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetStageLimitValue};
 use bacnet_types::enums::{EngineeringUnits, EventState, Reliability};
 use std::sync::atomic::{AtomicBool, AtomicU8};
 use tokio::sync::{Semaphore, mpsc};
+
+/// How long a wait for notifications takes: their bound before the shared
+/// helpers (#2917), one period of the intrinsic sweep (1 s). The sweep
+/// commits transitions and sends their notifications by itself, so a longer
+/// wait on the paused clock lets it run again and again in the write's place.
+const ONE_SWEEP: Duration = Duration::from_secs(1);
 
 const IN_ALARM: u8 = 0x80;
 const FAULT: u8 = 0x40;
@@ -541,7 +547,7 @@ impl Gap {
         let seen = std::fmt::from_fn(|f| {
             write!(f, "{count} EventNotifications (out: {:?})", self.events())
         });
-        wait_until(seen, async || self.events().len() >= count).await;
+        wait_until_for(ONE_SWEEP, seen, async || self.events().len() >= count).await;
         self.events()
     }
 

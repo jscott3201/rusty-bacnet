@@ -32,7 +32,7 @@ async fn peer_close(registered: bool, code: CloseCode, reason: &'static str) {
             Some(Ok(Message::Binary(data))) if data[0] == 7));
     }
     assert_reply(&mut peer, close_frame(code, reason)).await;
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     assert!(hub.clients.lock().await.is_empty());
     // The same registration/capacity is usable again after reciprocal cleanup.
     let mut next = tls.websocket(hub.address).await;
@@ -117,7 +117,7 @@ async fn peer_close_cleanup_budget_covers_held_sink_and_recovers_admission() {
             .send(close_frame(CloseCode::Normal, "blocked reply"))
             .await
             .unwrap();
-        until(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
+        until!(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
         assert!(
             hub.clients.lock().await.is_empty(),
             "remove before sink I/O"
@@ -130,7 +130,7 @@ async fn peer_close_cleanup_budget_covers_held_sink_and_recovers_admission() {
         assert_eq!(hub.active.load(Ordering::Acquire), 1, "cleanup ended early");
         // Tokio rounds timer deadlines up to its next millisecond tick.
         tokio::time::advance(Duration::from_millis(2)).await;
-        until(|| hub.active.load(Ordering::Acquire) == 0).await;
+        until!(|| hub.active.load(Ordering::Acquire) == 0).await;
         assert_eq!(
             socket.strong_count(),
             1,
@@ -162,10 +162,10 @@ async fn peer_close_cleanup_cannot_remove_replacement_queued_before_it() {
     let mut next = ControlledPeer::open(&tls, &hub).await;
     let held_registry = hub.clients.lock().await;
     next.ws.send(request([0x42; 6], [0x42; 16])).await.unwrap();
-    until(|| next.deadline.admission_started.load(Ordering::Acquire)).await;
+    until!(|| next.deadline.admission_started.load(Ordering::Acquire)).await;
     let close = close_frame(CloseCode::Normal, "old registration");
     old.ws.send(close.clone()).await.unwrap();
-    until(|| old.deadline.close_started.load(Ordering::Acquire)).await;
+    until!(|| old.deadline.close_started.load(Ordering::Acquire)).await;
     // FIFO registry locking commits the replacement before the old owner's
     // removal. Its identity check must preserve that new registration.
     drop(held_registry);
@@ -177,7 +177,7 @@ async fn peer_close_cleanup_cannot_remove_replacement_queued_before_it() {
     ));
     drop(held_sink);
     assert_eq!(poll_io(old.ws.next()).await.unwrap().unwrap(), close);
-    until(|| hub.active.load(Ordering::Acquire) == 1).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 1).await;
     assert!(socket.upgrade().is_none());
     next.ws
         .send(super::retirement_tests::heartbeat_wire(25))
@@ -204,7 +204,7 @@ async fn cancelled_forceful_stop_joins_peer_close_cleanup_without_reply_requirem
         .send(close_frame(CloseCode::Normal, "abort cleanup"))
         .await
         .unwrap();
-    until(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
+    until!(|| peer.deadline.close_started.load(Ordering::Acquire)).await;
     let registry = hub.clients.clone();
     let held_registry = registry.lock().await;
     assert!(held_registry.is_empty());

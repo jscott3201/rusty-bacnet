@@ -8,7 +8,6 @@ use bacnet_objects::traits::BACnetObject;
 use bacnet_objects::value_types::CharacterStringValueObject;
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::write_property::WritePropertyRequest;
-use bacnet_test_support::bounded;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use std::borrow::Cow;
 use std::sync::atomic::AtomicUsize;
@@ -244,6 +243,19 @@ impl Fixture {
         }
     }
 }
+/// How long a step or a wait may take in these tests: their bound before
+/// the shared helpers (#2917), under the server's 5 s segment timeout. A
+/// segment's timeout sends it again, and the last one aborts the response
+/// and releases its request, so inside a longer bound either could stand
+/// in for the acknowledgement or the release a test waits for.
+const BEFORE_A_SEGMENT_TIMER: Duration = Duration::from_secs(3);
+
+/// [`bacnet_test_support::bounded_for`] at [`BEFORE_A_SEGMENT_TIMER`].
+#[track_caller]
+fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(BEFORE_A_SEGMENT_TIMER, future)
+}
+
 fn request(invoke_id: u8, service_choice: ConfirmedServiceChoice, service_request: Bytes) -> Apdu {
     Apdu::ConfirmedRequest(ConfirmedRequestPdu {
         segmented: false,

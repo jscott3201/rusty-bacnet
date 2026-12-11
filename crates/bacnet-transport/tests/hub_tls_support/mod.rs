@@ -1,13 +1,26 @@
+use std::time::Duration;
 use std::{net::SocketAddr, sync::Arc};
 
 use bacnet_test_pki::{Ca, Spec};
-pub use bacnet_test_support::bounded;
 use bacnet_transport::sc_hub::ScHub;
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+
+/// How long a step may take in these tests: their bound before the shared
+/// helpers (#2917), and under the hub's default 10 s handshake budgets, so a
+/// budget can't end a step that waits for a refusal or a close in its place.
+/// `sc_hub_tls`'s deadline checks also tell its short budgets from those
+/// defaults by it.
+const UNDER_THE_HUB_BUDGETS: Duration = Duration::from_secs(3);
+
+/// [`bacnet_test_support::bounded_for`] at [`UNDER_THE_HUB_BUDGETS`].
+#[track_caller]
+pub fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(UNDER_THE_HUB_BUDGETS, future)
+}
 
 pub type Peer = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
 pub const HUB_VMAC: [u8; 6] = [0x10; 6];

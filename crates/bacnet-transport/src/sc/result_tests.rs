@@ -574,6 +574,9 @@ async fn sc_result_nak_closes_receive_loop_before_heartbeat() {
     let conn = transport.connection().unwrap().clone();
 
     send_message(&ws_hub, &bvlc_result_nak(1)).await;
+    // Safe at the shared deadline: had the NAK left the loop open, the 5 s
+    // heartbeat timeout would end the wait, but the 500 ms heartbeat would
+    // sit unread on the hub and fail the silence check below.
     wait_until_disconnected(&conn).await;
 
     assert!(
@@ -653,6 +656,9 @@ async fn malformed_wire_bvlc_result_closes_receive_loop() {
         .send(Bytes::copy_from_slice(&[ScFunction::Result.to_raw()]))
         .await
         .unwrap();
+    // Safe at the shared deadline: had the loop stayed open, the 5 s
+    // heartbeat timeout would end the wait, but the 500 ms heartbeat would
+    // sit unread on the hub and fail the silence check below.
     wait_until_disconnected(&conn).await;
 
     assert!(

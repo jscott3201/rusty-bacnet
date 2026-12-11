@@ -163,10 +163,23 @@ impl Site {
     }
 }
 
+/// The hub's handshake budgets in [`start_hub`]: past the waits' deadline,
+/// so a connection a refusal failed to close holds its slot through a wait
+/// for the hub to settle, rather than being let go by its budget (10 s by
+/// default) inside it.
+const PAST_THE_WAITS: Duration = Duration::from_secs(60);
+
 pub async fn start_hub(config: ScHubTlsConfig) -> ScHub {
-    bounded(ScHub::start("127.0.0.1:0", config, HUB_VMAC, HUB_UUID))
-        .await
-        .unwrap()
+    let budgets = ScHubHandshakeTimeouts::new(PAST_THE_WAITS, PAST_THE_WAITS, PAST_THE_WAITS);
+    bounded(ScHub::start_with_tls_config(
+        "127.0.0.1:0",
+        config,
+        HUB_VMAC,
+        HUB_UUID,
+        budgets.unwrap(),
+    ))
+    .await
+    .unwrap()
 }
 
 pub async fn start_hub_with_tls_timeout(config: ScHubTlsConfig, tls: Duration) -> ScHub {

@@ -9,9 +9,12 @@
 //! | Helper | Bounded on | Between checks | For |
 //! |---|---|---|---|
 //! | [`bounded`], [`bounded_for`] | Tokio's clock | (one future) | a step that must finish: a receive, a join, a start |
-//! | [`wait_until`] | Tokio's clock | sleeps 1 ms on it | a condition that may come after a timer, or one that real sockets on a real clock reach |
-//! | [`spin_until`] | the wall clock, and 10,000 checks | yields | a condition other tasks reach with no timer, while a paused clock stays still |
-//! | [`poll_io`] | the wall clock, and 10,000 polls | yields | a step on real sockets under a paused clock, which stays still |
+//! | [`wait_until`], [`wait_until_for`] | Tokio's clock | sleeps 1 ms on it | a condition that may come after a timer, or one that real sockets on a real clock reach |
+//! | [`spin_until`], [`spin_until_for`] | the wall clock, and 10,000 checks | yields | a condition other tasks reach with no timer, while a paused clock stays still |
+//! | [`poll_io`], [`poll_io_for`] | the wall clock, and 10,000 polls | yields | a step on real sockets under a paused clock, which stays still |
+//!
+//! Each takes [`DEADLINE`]; its `_for` form takes a deadline of the test's
+//! own.
 //!
 //! # Which clock
 //!
@@ -32,12 +35,28 @@
 //! fail a test that would pass. Use them, too, when a test checks that a
 //! deadline has *not* fired yet.
 //!
+//! # Which deadline
+//!
+//! A deadline only matters once a step is stuck, so [`DEADLINE`] is long:
+//! a slow runner doesn't fail a test that would pass. But a timer in the
+//! code under test can end a stuck step for it. A retransmission sends the
+//! frame a test waits for, a handshake budget closes the socket a test
+//! waits to see closed, a heartbeat timeout ends the link a test waits to
+//! see ended: a regression that drops the event under test then passes, a
+//! little late, through the timer. So a wait's deadline must be shorter
+//! than any timer in the code under test that could produce what it waits
+//! for, or the test must push that timer past the deadline.
+//!
+//! Prefer pushing the timer out, through the fixture's settings: the test
+//! then proves the event, not the bound. Where the test needs the timer,
+//! pass a deadline under it to the `_for` form, as a constant named for
+//! that timer. Under a paused clock [`spin_until`] and [`poll_io`] hold
+//! time still, so no timer fires inside them.
+//!
 //! # What not to add
 //!
-//! - Another deadline. One [`DEADLINE`] covers every step and every wait:
-//!   a deadline only matters once a step is stuck, so a shorter one gains a
-//!   passing test nothing. A step that needs longer names its own with
-//!   [`bounded_for`] and a constant that says why.
+//! - Another deadline constant here. A test that needs a longer deadline,
+//!   or one under a timer, passes its own to a `_for` form, named for why.
 //! - A negative check. A test that proves something does *not* happen
 //!   within a time keeps its own `tokio::time::timeout` and asserts the
 //!   `Err`: that bound is part of what it tests, and these helpers panic.
@@ -45,8 +64,9 @@
 //!   plain check is `async || flag.load(SeqCst)`, and a check that takes a
 //!   lock awaits it inside. What a wait waits for is any `Display`: a
 //!   string, or `std::fmt::from_fn` to show the state it saw when it failed.
-//! - A retry, or a longer deadline to quiet a flaky test: find the race
-//!   instead (`.claude/skills/flaky-test-triage`).
+//! - A retry, or a longer deadline to quiet a flaky test. A test that only
+//!   sometimes fails has a race in it: find the two things that race and
+//!   order them.
 //! - One fixture's wait (for a channel's next matching message, a count on
 //!   a log). Keep it in that test's module, built on these.
 //! - A dependency on a bacnet crate. Every crate's tests may take this one,
@@ -65,13 +85,14 @@ mod tests;
 
 /// How long a step or a wait may take before the test fails: on Tokio's
 /// clock for [`bounded`] and [`wait_until`], on the wall clock for
-/// [`spin_until`] and [`poll_io`].
+/// [`spin_until`] and [`poll_io`]. Shorter than this only under a timer
+/// that could stand in for the event (see the crate docs).
 pub const DEADLINE: Duration = Duration::from_secs(10);
 
 /// The fewest polls [`spin_until`] and [`poll_io`] give before they fail,
 /// whatever the wall clock says: a runner the host stalls for the whole
-/// [`DEADLINE`] has not used them up, so it does not fail a test that
-/// would have passed.
+/// deadline has not used them up, so it does not fail a test that would
+/// have passed.
 const ROUNDS: usize = 10_000;
 
 /// What [`wait_until`] sleeps on Tokio's clock between checks.
@@ -84,9 +105,8 @@ pub fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
     bounded_for(DEADLINE, future)
 }
 
-/// `future`'s output, or a panic naming the caller if it takes longer than
-/// `deadline` on Tokio's clock. For a step that needs longer than
-/// [`DEADLINE`]; name the constant for why.
+/// [`bounded`] with the test's own `deadline`: longer for a step that needs
+/// it, or under a timer that could end the step (see the crate docs).
 #[track_caller]
 pub fn bounded_for<F: IntoFuture>(
     deadline: Duration,
@@ -110,6 +130,16 @@ pub fn bounded_for<F: IntoFuture>(
 #[track_caller]
 pub fn wait_until(
     what: impl Display,
+    predicate: impl AsyncFnMut() -> bool,
+) -> impl Future<Output = ()> {
+    wait_until_for(DEADLINE, what, predicate)
+}
+
+/// [`wait_until`] with the test's own `deadline` on Tokio's clock.
+#[track_caller]
+pub fn wait_until_for(
+    deadline: Duration,
+    what: impl Display,
     mut predicate: impl AsyncFnMut() -> bool,
 ) -> impl Future<Output = ()> {
     let caller = Location::caller();
@@ -119,8 +149,8 @@ pub fn wait_until(
                 tokio::time::sleep(STEP).await;
             }
         };
-        if tokio::time::timeout(DEADLINE, waited).await.is_err() {
-            panic!("{caller}: still waiting, after {DEADLINE:?}, for {what}");
+        if tokio::time::timeout(deadline, waited).await.is_err() {
+            panic!("{caller}: still waiting, after {deadline:?}, for {what}");
         }
     }
 }
@@ -137,7 +167,21 @@ pub fn spin_until(
     what: impl Display,
     predicate: impl AsyncFnMut() -> bool,
 ) -> impl Future<Output = ()> {
-    spin_until_within(DEADLINE, Location::caller(), what, predicate)
+    spin_until_for(DEADLINE, what, predicate)
+}
+
+/// [`spin_until`] with the test's own `deadline` on the wall clock.
+#[track_caller]
+pub fn spin_until_for(
+    deadline: Duration,
+    what: impl Display,
+    mut predicate: impl AsyncFnMut() -> bool,
+) -> impl Future<Output = ()> {
+    held(deadline, Location::caller(), what, async move {
+        while !predicate().await {
+            tokio::task::yield_now().await;
+        }
+    })
 }
 
 /// `future`'s output, polled with a yield between polls so a paused clock
@@ -145,23 +189,21 @@ pub fn spin_until(
 /// [`DEADLINE`] of the wall clock and at least 10,000 polls.
 #[track_caller]
 pub fn poll_io<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
-    let caller = Location::caller();
-    held(DEADLINE, caller, "the step awaited here to finish", future)
+    poll_io_for(DEADLINE, future)
 }
 
-/// [`spin_until`] with its deadline given, so the crate's tests can see it
-/// fail without waiting out [`DEADLINE`].
-fn spin_until_within(
+/// [`poll_io`] with the test's own `deadline` on the wall clock.
+#[track_caller]
+pub fn poll_io_for<F: IntoFuture>(
     deadline: Duration,
-    caller: &'static Location<'static>,
-    what: impl Display,
-    mut predicate: impl AsyncFnMut() -> bool,
-) -> impl Future<Output = ()> {
-    held(deadline, caller, what, async move {
-        while !predicate().await {
-            tokio::task::yield_now().await;
-        }
-    })
+    future: F,
+) -> impl Future<Output = F::Output> {
+    held(
+        deadline,
+        Location::caller(),
+        "the step awaited here to finish",
+        future,
+    )
 }
 
 /// `future`'s output, polled once per scheduler pass, with a yield between

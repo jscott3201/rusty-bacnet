@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, SegmentAck, SimpleAck, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, encode_npdu};
-use bacnet_test_support::wait_until;
+use bacnet_test_support::wait_until_for;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_transport::test_transport::{StartMode, TestTransport, TestTransportHandle};
 use bacnet_types::MacAddr;
@@ -77,12 +77,20 @@ async fn sent_request(handle: &TestTransportHandle, index: usize) -> ConfirmedRe
     }
 }
 
+/// How long the waits below give the TSM: their bound before the shared
+/// helpers (#2917), and under the APDU timeout of every client here (6 s by
+/// default, 60 s for the segmented ones). One APDU timeout after a drop the
+/// TSM gives the held invoke ID back by itself (#3037), so a longer wait
+/// could see that release in place of the one under test.
+const BEFORE_THE_APDU_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Wait until a request's end has reached the TSM: no transaction pending
-/// and no invoke ID held. [`wait_until`] sleeps rather than yields: on
+/// and no invoke ID held. [`wait_until_for`] sleeps rather than yields: on
 /// paused time the clock moves only while the runtime is idle, so a yield
 /// loop would never let its deadline run out.
 async fn wait_until_released(client: &BACnetClient<TestTransport>) {
-    wait_until("the request's transaction to be released", async || {
+    let what = "the request's transaction to be released";
+    wait_until_for(BEFORE_THE_APDU_TIMEOUT, what, async || {
         let tsm = client.tsm.lock();
         tsm.pending_count() == 0 && tsm.coordinated_active_count() == 0
     })
@@ -93,7 +101,8 @@ async fn wait_until_released(client: &BACnetClient<TestTransport>) {
 /// no transaction pending, and its invoke ID still held while the frame
 /// may go out (#3037). One APDU timeout on, the invoke ID is free.
 async fn wait_until_held_then_released(client: &BACnetClient<TestTransport>) {
-    wait_until("the dropped request's transaction to end", async || {
+    let what = "the dropped request's transaction to end";
+    wait_until_for(BEFORE_THE_APDU_TIMEOUT, what, async || {
         client.tsm.lock().pending_count() == 0
     })
     .await;

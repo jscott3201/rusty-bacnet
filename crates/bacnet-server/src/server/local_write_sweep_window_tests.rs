@@ -18,7 +18,6 @@ use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::cov::CovNotificationRequest;
-use bacnet_test_support::bounded;
 use bacnet_types::enums::{EngineeringUnits, EventState, Reliability};
 use std::sync::atomic::AtomicBool;
 use tokio::sync::Semaphore;
@@ -26,6 +25,18 @@ use tokio::sync::Semaphore;
 /// A ReadProperty queued behind a write reads both of its steps or neither.
 #[path = "write_event_gap_tests.rs"]
 mod reads;
+
+/// How long a step may take in these tests: their bound before the shared
+/// helpers (#2917). Each step runs on the paused clock, where the intrinsic
+/// sweep (every 1 s) commits transitions and sends notifications by itself;
+/// a longer bound lets it run more often inside a step.
+const STEP: Duration = Duration::from_secs(5);
+
+/// [`bacnet_test_support::bounded_for`] at [`STEP`].
+#[track_caller]
+fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(STEP, future)
+}
 
 const IN_ALARM: u8 = 0x80;
 const FAULT: u8 = 0x40;

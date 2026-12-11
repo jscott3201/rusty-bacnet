@@ -4,6 +4,7 @@
 //! negotiation itself is covered from outside, in `tests/sc_key_exchange.rs`.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use bacnet_test_pki::{Ca, Spec};
 use bacnet_test_support::{bounded, wait_until};
@@ -15,7 +16,7 @@ use crate::sc::{
     ScConnectError, ScKeyExchangeFailure, ScKeyExchangeGroup as Group,
     ScKeyExchangePolicy as Policy, ScTlsFailure,
 };
-use crate::sc_hub::{ScHub, ScHubTlsConfig};
+use crate::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
 use bacnet_types::error::Error;
 
 struct Site(Ca);
@@ -47,15 +48,29 @@ impl Site {
     }
 }
 
+/// The hub's and the listener's handshake budgets: past the waits' deadline,
+/// so a connection a refusal failed to close stays open through a wait for
+/// the hub or the listener to let go, rather than being let go by its
+/// budget (10 s by default) inside it.
+const PAST_THE_WAITS: Duration = Duration::from_secs(60);
+
 async fn start_hub(config: ScHubTlsConfig) -> ScHub {
-    bounded(ScHub::start("127.0.0.1:0", config, [0x10; 6], [0x10; 16]))
-        .await
-        .unwrap()
+    let budgets = ScHubHandshakeTimeouts::new(PAST_THE_WAITS, PAST_THE_WAITS, PAST_THE_WAITS);
+    bounded(ScHub::start_with_tls_config(
+        "127.0.0.1:0",
+        config,
+        [0x10; 6],
+        [0x10; 16],
+        budgets.unwrap(),
+    ))
+    .await
+    .unwrap()
 }
 
 async fn start_direct(tls: ScNodeTlsConfig) -> DirectListener {
     let config =
-        DirectAcceptConfig::new("127.0.0.1:0".parse().unwrap(), [0x21; 6], [0x21; 16], tls);
+        DirectAcceptConfig::new("127.0.0.1:0".parse().unwrap(), [0x21; 6], [0x21; 16], tls)
+            .with_connect_timeout(PAST_THE_WAITS);
     bounded(DirectListener::start(config)).await.unwrap().0
 }
 
