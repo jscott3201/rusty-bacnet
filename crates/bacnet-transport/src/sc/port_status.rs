@@ -9,6 +9,8 @@
 
 use std::time::Duration;
 
+#[cfg(feature = "sc-tls")]
+use bacnet_types::constructed::BACnetSCFailedConnectionRequest;
 use bacnet_types::constructed::{BACnetSCDirectConnection, BACnetSCHubConnection};
 use bacnet_types::enums::ScHubConnectorState;
 use bacnet_types::error::Error;
@@ -115,6 +117,11 @@ impl ScPortStatus for ScLinkMonitor {
 
     fn direct_connections(&self) -> Vec<BACnetSCDirectConnection> {
         self.observer.records().direct_connections()
+    }
+
+    #[cfg(feature = "sc-tls")]
+    fn failed_requests(&self) -> Vec<BACnetSCFailedConnectionRequest> {
+        self.observer.records().failed_requests()
     }
 
     fn lend_clock(&self, clock: ScPortClock) {

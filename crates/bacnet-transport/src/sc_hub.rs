@@ -49,6 +49,7 @@ mod malformed_diag;
 mod opaque_relay;
 mod outcomes;
 mod peer_warnings;
+mod port_records;
 mod proprietary_transit;
 mod relay;
 mod relay_send;
@@ -327,6 +328,7 @@ impl ScHub {
         debug!("BACnet/SC hub listening on {local_addr}");
 
         let clients: Clients = Arc::new(client::ClientRegistry::new(control_rate, certificates));
+        clients.port.holds_up_to(admission_limits.max_clients);
         let active = Arc::new(AtomicUsize::new(0));
 
         let tasks = tasks::Tasks::new();
@@ -334,7 +336,7 @@ impl ScHub {
         let tasks = tasks.with_graceful_timeouts(graceful_timeouts);
         let mut tasks = tasks.with_probe_policy(probe_policy);
         tasks.timing.relay_send_budget = relay_send_budget;
-        let task = tokio::spawn(connection::accept_loop_with_counter(
+        let accepting = connection::accept_loop_with_counter(
             HubListener {
                 listener,
                 tls_acceptor,
@@ -345,7 +347,14 @@ impl ScHub {
             active.clone(),
             tasks.clone(),
             admission.clone(),
-        ));
+        );
+        // A port's hub function row reads enabled from here until the
+        // accept loop ends, however it ends.
+        let running = clients.port.running();
+        let task = tokio::spawn(async move {
+            let _running = running;
+            accepting.await;
+        });
 
         Ok(Self {
             hub_vmac,
@@ -581,6 +590,8 @@ mod heartbeat_tests;
 mod heartbeat_validation_tests;
 #[cfg(test)]
 mod peer_uuid_tests;
+#[cfg(test)]
+mod port_records_live_tests;
 #[cfg(test)]
 mod response_silence_lifecycle_tests;
 #[cfg(test)]

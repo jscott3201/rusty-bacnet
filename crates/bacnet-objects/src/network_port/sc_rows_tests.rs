@@ -170,6 +170,15 @@ fn expected(kind: Kind, claimed: ProtocolRevision) -> Vec<(P, bool, Option<C>)> 
             Some(C::ScDirectConnect),
         ));
     }
+    // Footnote 8: a port that accepts direct connections (one with a hub
+    // is in `sc_hub_rows_tests`).
+    if accepts(kind) {
+        rows.push((
+            P::SC_FAILED_CONNECTION_REQUESTS,
+            false,
+            Some(C::ScFailedRequests),
+        ));
+    }
     rows
 }
 

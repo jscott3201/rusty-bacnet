@@ -90,6 +90,7 @@ pub(super) async fn serve(
     on_heartbeat_ack: impl Fn() + Send,
 ) {
     let write = peer.write.clone();
+    let peer_addr = peer.addr;
     let clients = ctx.clients.clone();
     let mut lease = super::retirement::Lease::new();
     let closed = lease.closed.clone();
@@ -120,6 +121,8 @@ pub(super) async fn serve(
     }; // An expired, unregistered handler is dropped before cleanup I/O.
     if expired {
         super::outcomes::increment(&clients.outcomes.connect_timeouts);
+        let timeout = crate::sc::failed_requests::RequestFailure::CONNECT_TIMEOUT;
+        clients.port.request_failed(peer_addr, None, timeout);
     }
     if lease.vmac.is_some() || lease.peer_close_observed() {
         #[cfg(test)]

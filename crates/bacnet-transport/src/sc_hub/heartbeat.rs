@@ -263,6 +263,9 @@ fn retire_locked(
         }
     }
     let mut client = map.remove(&attempt.vmac)?;
+    if let Some(record) = &mut client.record {
+        record.fail(super::port_records::HEARTBEAT_TIMEOUT);
+    }
     super::outcomes::increment(&outcomes.heartbeat_retirements);
     client.heartbeat.pending = None;
     client.closed.store(true, Ordering::Release);

@@ -12,6 +12,7 @@
 //!   [`ClientRegistry::relay_warning`](super::client::ClientRegistry::relay_warning),
 //!   as the unicast, opaque and Result relay failures do.
 
+use crate::sc::failed_requests::RequestFailure;
 use std::net::SocketAddr;
 
 use super::client::ClientRegistry;
@@ -37,6 +38,42 @@ pub(super) enum ConnectRefusal {
     AdminDenied,
     /// The hub already serves as many clients as it may.
     MaxClients,
+}
+
+/// Keep a malformed Connect-Request from `peer` for the port's
+/// failed-request row (#2852), with the error its NAK carried. Its claimed
+/// VMAC and device UUID are not read: the payload may be too short to hold
+/// them.
+pub(super) fn malformed_connect(
+    clients: &super::Clients,
+    peer: SocketAddr,
+    request: &crate::sc_frame::ScMessage,
+) {
+    use bacnet_types::enums::{ErrorClass, ErrorCode};
+    let code = crate::sc_frame::connect_message_error(request).unwrap_or(ErrorCode::OTHER);
+    let failure = RequestFailure::malformed((ErrorClass::COMMUNICATION, code));
+    clients.port.request_failed(peer, None, failure);
+}
+
+impl ConnectRefusal {
+    /// What the port's failed-request row keeps of this refusal (#2852),
+    /// with the error its NAK carried. A second Connect-Request on a
+    /// registered connection is no failed request: it ends that
+    /// connection, whose own record says so.
+    pub(super) fn failure(self) -> Option<RequestFailure> {
+        use bacnet_types::enums::{ErrorClass, ErrorCode};
+        match self {
+            Self::AlreadyConnected(_) => None,
+            Self::VmacCollision(_) => Some(RequestFailure::refused((
+                ErrorClass::COMMUNICATION,
+                ErrorCode::NODE_DUPLICATE_VMAC,
+            ))),
+            Self::AdminDenied | Self::MaxClients => Some(RequestFailure::refused((
+                ErrorClass::RESOURCES,
+                ErrorCode::OTHER,
+            ))),
+        }
+    }
 }
 
 /// Log `refusal` of a Connect-Request from `peer` through `warning`.

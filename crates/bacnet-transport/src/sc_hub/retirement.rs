@@ -124,8 +124,11 @@ impl Lease {
             if map
                 .get(&vmac)
                 .is_some_and(|client| Arc::ptr_eq(&client.sink, sink))
+                && let Some(mut client) = map.remove(&vmac)
+                && let (End::Fault, Some(record)) = (self.end, &mut client.record)
             {
-                map.remove(&vmac);
+                // The port's record of this connection ends with an error.
+                record.fail(super::port_records::PEER_FAULT);
             }
         }
         // Local retirement cleanup budget, including sink acquisition and

@@ -23,7 +23,7 @@
 
 pub(super) const ALLOWED: &str = "
 later-addition network-port additional-reference-ports | an Addendum 135-2020cc row the SC port doesn't serve yet
-later-addition network-port sc-direct-connect-binding,sc-hub-function-accept-uris,sc-hub-function-binding,sc-hub-function-enable | BACnet/SC port rows added after 2020 that come with the lent hub (#2852)
+later-addition network-port sc-direct-connect-binding,sc-hub-function-binding | the BACnet/SC port's two binding rows, added after 2020, which it doesn't serve (#2852)
 
 not-modelled access-credential absentee-limit,belongs-to,days-remaining,extended-time-enable,last-access-event,last-access-point,last-use-time,threat-authority,trace-flag,uses-remaining | Table 12-40 rows
 not-modelled access-door door-unlock-delay-time | Table 12-30 row

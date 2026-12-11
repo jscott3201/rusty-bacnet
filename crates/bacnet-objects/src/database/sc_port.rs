@@ -242,17 +242,26 @@ impl ObjectDatabase {
     /// lent: the link's new records then read unspecified, as the
     /// database's own times do, until a reader is bound again. A publication with no reader does not come
     /// here, so that link keeps its events to date once one is bound.
+    /// A hub lent to a port's declaration is lent the same clock, for the
+    /// records it keeps of its connections and of the requests it refused.
     pub(super) fn lend_sc_clock_internal(&mut self) {
         let clock = self.clocks.clock.clone();
+        let lent = || -> bacnet_types::sc_port::ScPortClock {
+            let clock = clock.clone();
+            Box::new(move |age| {
+                let now = crate::clock::current_datetime(Some(clock.as_deref()?))?;
+                crate::clock::datetime_before(now, age)
+            })
+        };
         for oid in self.sc_port_oids() {
-            let status =
-                (self.builtin_sc_port_mut(&oid)).and_then(|port| port.sc_status_internal());
-            if let Some(status) = status {
-                let clock = clock.clone();
-                status.lend_clock(Box::new(move |age| {
-                    let now = crate::clock::current_datetime(Some(clock.as_deref()?))?;
-                    crate::clock::datetime_before(now, age)
-                }));
+            let Some(port) = self.builtin_sc_port_mut(&oid) else {
+                continue;
+            };
+            if let Some(status) = port.sc_status_internal() {
+                status.lend_clock(lent());
+            }
+            if let Some(hub) = port.sc_hub_function_internal() {
+                hub.status().lend_clock(lent());
             }
         }
     }

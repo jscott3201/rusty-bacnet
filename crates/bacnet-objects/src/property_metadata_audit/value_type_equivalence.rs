@@ -87,8 +87,10 @@ fn old_array(object_type: ObjectType, property: PropertyIdentifier) -> bool {
         | P::STAGE_NAMES
         | P::TARGET_REFERENCES
         | P::MONITORED_OBJECTS => true,
-        // The BACnet/SC port's two arrays, added with its rows (#2852).
-        P::ISSUER_CERTIFICATE_FILES | P::SC_DIRECT_CONNECT_ACCEPT_URIS => true,
+        // The BACnet/SC port's arrays, added with its rows (#2852).
+        P::ISSUER_CERTIFICATE_FILES
+        | P::SC_DIRECT_CONNECT_ACCEPT_URIS
+        | P::SC_HUB_FUNCTION_ACCEPT_URIS => true,
         P::ACTION | P::ACTION_TEXT => object_type == ObjectType::COMMAND,
         P::ALARM_VALUES => matches!(
             object_type,

@@ -460,6 +460,103 @@ As built (PR 2a, the status feed of §5 without the lent hub):
   Y12 and Y13 are optional rows with no condition, served by every SC
   port.
 
+As built (PR 2b, the lent hub and the failed requests; the surfaces of §8
+are left to a PR 2c):
+
+- The hub is lent through the port's declaration, as §5.3 says:
+  `ScHub::port_status()` gives the hub's view (`ScHubFunctionStatus` in
+  `bacnet-types`, beside `ScPortStatus`), and
+  `ScPortProfile::with_hub_function(ScHubFunction::new(view))` puts it
+  on the entry. No server, endpoint or node builder changed: the profile
+  already travels with `NetworkPortEntry`. The view holds the hub's
+  recorder and not the hub, so it stays readable after the hub stops and
+  keeps no socket or task alive. A port with a lent hub serves Y14, Y15
+  and Y17; one with none serves none of them. Python cannot lend a hub
+  yet (PR 2c).
+- Y14 (SC_Hub_Function_Enable) is read-only and reads whether the hub's
+  accept loop runs: true from `ScHub::start` until the loop ends, by
+  `stop`, a drop or a fault. Y15 is the URIs the application gives the
+  declaration (`ScHubFunction::with_accept_uris`), for a reader's
+  information only; `ScPortProfile::check` refuses more than 16, and one
+  a row can't show (longer than 256 octets, not printable ASCII, or with
+  an `@`). The hub knows the address it bound, not the name its clients
+  dial, so it can't supply them itself.
+- Y17: the hub keeps one record for each registered client, made under
+  the registry's lock when the client is registered and ended by a token
+  the client's registry entry owns, so every path that takes a client
+  out of the registry ends its record (the pattern of the hub's session
+  entries). An end is in order (NOT_CONNECTED) unless the hub retired
+  the client for a missed heartbeat (COMMUNICATION / TIMEOUT) or the
+  serving task ended on a fault (a receive error, a frame that is not
+  binary, a second Connect-Request: COMMUNICATION / OTHER). The details
+  are fixed words of ours. A record is keyed by device UUID: a device
+  that connects again takes its earlier record's place. The list holds
+  the hub's `max_clients` and 16 more for records that ended, and never
+  more than the 1024 a port serves (`MAX_HUB_FUNCTION_CONNECTIONS_SERVED`);
+  a full list gives up the record that ended longest ago, and never one
+  that is up. A hub lent to no port keeps the same records (one short
+  critical section for each connection made, ended or refused, nothing
+  for a relayed frame); there is no switch for it.
+- Y23: one ring type (`sc/failed_requests.rs`) is used by the hub and by
+  the direct listener (inside the link's recorder, fed through the
+  shared membership registry). It keeps 16 entries, fixed: there is no
+  setting for the size, which §5.3 called a default. The key is the
+  IPv4 address (an IPv4-mapped IPv6 address counts as its IPv4 one) or
+  the IPv6 /64, without the on-link exception the handshake admission
+  makes; the same source replaces its entry and becomes the latest,
+  otherwise the oldest goes. The port serves the hub's entries and then
+  the listener's, the last 32 of each should a view hand over more
+  (`MAX_FAILED_REQUESTS_SERVED` is 64), and takes the listener's only
+  from a link that accepts direct connections. Y23 is served by a port
+  with a lent hub or an accepting link (footnote 8).
+- What is recorded: a connection turned away at accept for one of the
+  admission caps (pending handshakes, in all or from one source, and
+  active connections: RESOURCES / OTHER);
+  a TLS handshake that failed or ran out of time, with the code from
+  the client-certificate set where the failure names one and TLS_ERROR
+  otherwise, and a peer that presented no certificate; a WebSocket
+  upgrade that failed or ran out of time; no Connect-Request in time; a
+  first frame that is not a well-formed Connect-Request (the error of
+  the NAK it got, or of the one it would have got); and a
+  Connect-Request refused with a NAK, with that NAK's error. Only the
+  last carries the VMAC and UUID claimed: they are taken only from a
+  Connect-Request that decoded whole. A registered client that sends a
+  second Connect-Request is both: the request is kept, and its
+  connection's record ends with an error. A flood from one source costs
+  one entry however it fails, and one from many sources can turn the
+  ring over, as §5.3 accepts. Each failure takes the recorder's two leaf
+  mutexes for one short critical section, on the accepting task.
+- An entry's details are one of a fixed set of strings in the binary
+  (`RequestFailure` holds a `&'static str`), so no text of a peer's can
+  reach a row by type; the hostile-text bounds of #3056 are not needed
+  on this path because no peer text is taken. The object still cuts
+  details to 64 printable ASCII characters and drops a record whose
+  host name can't be shown, since a view is a trait another crate can
+  implement.
+- The hub is lent the database's clock with the link
+  (`lend_sc_clock_internal`), and dates its records as the link's
+  recorder does: the dating moved to `sc/record_dates.rs`, shared by
+  both. A hub lent to a port of a database that never binds a clock
+  reads unspecified times.
+- Presence conditions: `ScHubFunction` (footnote 2) and
+  `ScFailedRequests` (footnote 8). The two binding rows (Y16 and Y21,
+  footnotes 3 and 6) are optional and not served, so they get no
+  condition; §4.4 planned one for each.
+- For PR 3: `NetworkPortObject::sc_hub_lent()` says whether the port's
+  declaration lends a hub, which is what the refusal of certificate
+  writes to such a port reads (decision of 2026-12-07). PR 2b builds no
+  write path, and claim 24 stays refused, so the new rows are reached
+  only by the objects crate's own tests (`sc_hub_rows_tests.rs`) until
+  PR 3; no test reads them over the wire.
+- Proposed PR 2c, the surfaces of §8's PR 2 column: the `bacnet-ops`
+  decoders and labels for the four constructed types and BACnetHealth
+  (in the value formatter, `bacnet-ops-core/src/format/constructed.rs`,
+  checking that a single value's decode reached the end); the decoded
+  rows in the CLI `read`, the TUI SC pane and MCP reads; Python typed
+  values and a way to lend an `ScHub` to `add_sc_network_port`; the
+  PICS listing of the optional status rows. They were left out to keep
+  this PR reviewable (it is about 1,200 lines without tests).
+
 ## 5. The status feed
 
 ### 5.1 The view

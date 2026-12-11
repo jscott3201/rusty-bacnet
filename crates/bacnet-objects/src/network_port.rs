@@ -51,7 +51,7 @@ use ip_config::IpConfig;
 pub(crate) use ip_config::{PortAddress, PortBind};
 pub(crate) use registration::Reserved;
 pub use sc::SC_PROPRIETARY_NETWORK_TYPE;
-pub use sc_profile::{ScCertificateFiles, ScPortProfile};
+pub use sc_profile::{ScCertificateFiles, ScHubFunction, ScPortProfile};
 
 /// Where a port's Network_Type comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,6 +364,8 @@ mod registration_tests;
 mod required_rows_tests;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod sc_hub_rows_tests;
 #[cfg(test)]
 mod sc_records_tests;
 #[cfg(test)]

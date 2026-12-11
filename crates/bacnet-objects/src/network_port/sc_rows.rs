@@ -8,10 +8,12 @@
 //! two hub connection records (Y12, Y13), which the table leaves optional,
 //! on every SC port, and the direct-connect enable and accept-URI rows
 //! (footnotes 4 and 5) and the direct connection records (Y22, footnote 7)
-//! for a link that initiates or accepts direct connections. Not yet: the
-//! hub function rows (footnotes 2 and 3), the bindings (footnote 6) and the
-//! failed requests (footnote 8). Every row is read-only until the writable
-//! phase.
+//! for a link that initiates or accepts direct connections. A port whose
+//! declaration lends a hub serves the hub function rows (Y14, Y15 and Y17,
+//! footnote 2), and one with a hub or a direct listener the failed
+//! connection requests (Y23, footnote 8). The two binding rows (footnotes
+//! 3 and 6) are optional and not served. Every row is read-only until the
+//! writable phase.
 //!
 //! Each read of a record row is one copy of the link's records
 //! (`sc_records`), so a record is consistent with itself; two rows read in
@@ -32,7 +34,9 @@ use crate::common;
 use crate::property_metadata::{
     PropertyConformance::{Optional, RequiredRead},
     PropertyMetadata,
-    PropertyPresenceCondition::{ScDirectAccept, ScDirectConnect, ScDirectInitiate},
+    PropertyPresenceCondition::{
+        ScDirectAccept, ScDirectConnect, ScDirectInitiate, ScFailedRequests, ScHubFunction,
+    },
     PropertyWriteCapability::ReadOnly,
 };
 
@@ -107,6 +111,43 @@ const DIRECT_CONNECT: &[PropertyMetadata] = &[PropertyMetadata::new(
     ReadOnly,
 )];
 
+/// Footnote 2: a port whose device runs the hub function on it.
+const HUB_FUNCTION: &[PropertyMetadata] = &[
+    PropertyMetadata::new(
+        P::SC_HUB_FUNCTION_ENABLE,
+        Optional,
+        Some(ScHubFunction),
+        ReadOnly,
+    ),
+    PropertyMetadata::new(
+        P::SC_HUB_FUNCTION_ACCEPT_URIS,
+        Optional,
+        Some(ScHubFunction),
+        ReadOnly,
+    ),
+    PropertyMetadata::new(
+        P::SC_HUB_FUNCTION_CONNECTION_STATUS,
+        Optional,
+        Some(ScHubFunction),
+        ReadOnly,
+    ),
+];
+
+/// Footnote 8: a port that runs the hub function or accepts direct
+/// connections.
+const FAILED_REQUESTS: &[PropertyMetadata] = &[PropertyMetadata::new(
+    P::SC_FAILED_CONNECTION_REQUESTS,
+    Optional,
+    Some(ScFailedRequests),
+    ReadOnly,
+)];
+
+/// Whether the port keeps refused connection requests: it hosts a hub, or
+/// its link accepts direct connections.
+fn keeps_failed_requests(sc: &ScPort) -> bool {
+    sc.profile.hub_function.is_some() || sc.settings.direct_accept_uris.is_some()
+}
+
 /// Whether the link makes direct connections at all, either way.
 fn direct_connect(settings: &ScPortSettings) -> bool {
     settings.direct_initiate || settings.direct_accept_uris.is_some()
@@ -133,6 +174,16 @@ pub(super) fn metadata<'a>(
     } else {
         &[]
     };
+    let hub: &[PropertyMetadata] = if sc.profile.hub_function.is_some() {
+        HUB_FUNCTION
+    } else {
+        &[]
+    };
+    let failed: &[PropertyMetadata] = if keeps_failed_requests(sc) {
+        FAILED_REQUESTS
+    } else {
+        &[]
+    };
     Cow::Owned(
         common
             .iter()
@@ -151,6 +202,8 @@ pub(super) fn metadata<'a>(
             .chain(initiate.iter().copied())
             .chain(accept.iter().copied())
             .chain(direct.iter().copied())
+            .chain(hub.iter().copied())
+            .chain(failed.iter().copied())
             .collect(),
     )
 }
@@ -201,6 +254,25 @@ pub(super) fn read(
         }
         P::SC_DIRECT_CONNECT_CONNECTION_STATUS if direct_connect(settings) => {
             return Some(sc_records::direct_connections(sc));
+        }
+        P::SC_HUB_FUNCTION_ENABLE => {
+            PropertyValue::Boolean(sc.profile.hub_function.as_ref()?.status().enabled())
+        }
+        P::SC_HUB_FUNCTION_ACCEPT_URIS => {
+            let hub = sc.profile.hub_function.as_ref()?;
+            return Some(common::read_array(
+                (hub.accept_uris().iter())
+                    .map(|uri| PropertyValue::CharacterString(uri.clone()))
+                    .collect(),
+                array_index,
+            ));
+        }
+        P::SC_HUB_FUNCTION_CONNECTION_STATUS => {
+            let hub = sc.profile.hub_function.as_ref()?;
+            return Some(sc_records::hub_function_connections(hub));
+        }
+        P::SC_FAILED_CONNECTION_REQUESTS if keeps_failed_requests(sc) => {
+            return Some(sc_records::failed_requests(sc));
         }
         P::OPERATIONAL_CERTIFICATE_FILE => return Some(file(files.operational)),
         P::ISSUER_CERTIFICATE_FILES => {

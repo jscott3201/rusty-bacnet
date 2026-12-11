@@ -19,6 +19,10 @@ pub(super) struct HubClient {
     /// The TLS session report and its place in the hub's counts (#2871);
     /// `None` only for a connection a test made without TLS.
     pub(super) session: Option<super::sessions::RegisteredSession>,
+    /// The client's place in the hub's Network Port records (#2852),
+    /// ended when the registry drops the client; `None` only for a client
+    /// a test put in the registry by hand.
+    pub(super) record: Option<super::port_records::ConnectionRecord>,
 }
 
 impl HubClient {
@@ -41,6 +45,7 @@ impl HubClient {
             last_activity,
             heartbeat: HubHeartbeat::default(),
             session: None,
+            record: None,
         }
     }
 }
@@ -58,6 +63,8 @@ pub(super) struct ClientRegistry {
     pub(super) relay_warning: crate::warn_throttle::WarnThrottle,
     /// Network-layer message budgets by client certificate (#2034).
     pub(super) control_rate: super::control_rate::HubControlRate,
+    /// The records the hub keeps for a Network Port (#2852).
+    pub(super) port: Arc<super::port_records::HubPortRecorder>,
 }
 
 impl ClientRegistry {
