@@ -1,0 +1,24 @@
+[package]
+name = "bacnet-test-support"
+description = "The workspace's test timing helpers: one deadline for a step and the waits for a condition"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# A test fixture, like bacnet-test-pki: crates take it as a dev-dependency
+# through a path-only workspace entry, which `cargo publish` strips from
+# their manifests, so it is never published (#2917).
+publish = false
+
+[dependencies]
+# Tokio alone, and only the features every crate's tests already build
+# (timers, and the task yield), so the lowest crates can take it too and
+# no bacnet crate is pulled in.
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+# The crate's own tests: a paused clock, and a loopback socket for `poll_io`.
+tokio = { workspace = true, features = ["macros", "net", "rt", "test-util", "time"] }
+
+[lints]
+workspace = true

@@ -89,6 +89,8 @@ bacnet-device-core = { workspace = true, features = ["std"] }
 # report tests, whose certificates carry hand-made contents.
 bacnet-test-pki.workspace = true
 rcgen.workspace = true
+# The tests' deadlines (#2917).
+bacnet-test-support.workspace = true
 futures-util.workspace = true
 insta = "1.48"
 proptest.workspace = true

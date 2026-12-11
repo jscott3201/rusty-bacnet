@@ -11,12 +11,13 @@ use bytes::{Bytes, BytesMut};
 use tokio::time::Instant;
 
 use crate::port::TransportPort;
-use crate::sc::close_test_support::{Probe, eventually, recorder};
+use crate::sc::close_test_support::{Probe, recorder};
 use crate::sc::data_attribute_tests::hub_accept;
 use crate::sc::{
     CLOSE_GRACE, ScDisconnectCause, ScEvent, ScReconnectConfig, ScTransport, WebSocketPort,
 };
 use crate::sc_frame::{ScFunction, ScMessage, decode_sc_message, encode_sc_message};
+use bacnet_test_support::wait_until;
 
 const NODE_VMAC: [u8; 6] = [0x01; 6];
 
@@ -166,7 +167,10 @@ async fn leaving_the_failover_hub_waits_for_the_disconnect_ack() {
         tokio::time::sleep(ANSWER_AFTER).await;
         assert_eq!(failover_probe.closes(), [], "closed before the ACK");
         send_ack(&failover_probe.hub, request.message_id).await;
-        eventually("the failover close", || !failover_probe.closes().is_empty()).await;
+        wait_until("the failover close", async || {
+            !failover_probe.closes().is_empty()
+        })
+        .await;
         assert!(asked.elapsed() < CLOSE_GRACE, "{:?}", asked.elapsed());
         assert_eq!(failover_probe.closes(), [Some(1000)]);
         transport.stop().await.unwrap();

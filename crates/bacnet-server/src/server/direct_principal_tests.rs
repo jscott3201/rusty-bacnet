@@ -10,6 +10,7 @@ use bacnet_objects::life_safety::{LifeSafetyPointObject, LifeSafetyPointResetCom
 use bacnet_objects::value_types::CharacterStringValueObject;
 use bacnet_services::life_safety::LifeSafetyOperationRequest;
 use bacnet_services::write_property::WritePropertyRequest;
+use bacnet_test_support::bounded;
 use bacnet_transport::port::{DirectScIdentity, ReceivedNpdu};
 use bacnet_transport::sc::{ScConnection, WebSocketPort};
 use bacnet_transport::sc_frame::{decode_sc_message, encode_sc_message};
@@ -271,12 +272,6 @@ impl Fixture {
 struct Peer {
     ws: Arc<TlsWebSocket>,
     connection: ScConnection,
-}
-
-async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), future)
-        .await
-        .expect("fixture made no progress")
 }
 
 /// What a peer reads once the listener stops (#2520): its Disconnect-Request,

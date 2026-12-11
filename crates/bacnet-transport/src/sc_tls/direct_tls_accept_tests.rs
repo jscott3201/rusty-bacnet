@@ -4,38 +4,13 @@
 
 use std::time::Duration;
 
+use bacnet_test_support::{poll_io, spin_until};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::port_ownership::connect_loopback;
 use crate::sc::ScKeyExchangePolicy;
 use crate::sc_tls::direct_accept::direct_accept_tests::TestCa;
 use crate::sc_tls::{DirectAcceptConfig, DirectListener};
-
-// Keep a paused clock from jumping ahead while real loopback I/O waits for
-// the reactor. The wall-clock bound catches a broken barrier.
-async fn poll_io<F: std::future::Future>(future: F) -> F::Output {
-    tokio::pin!(future);
-    let started = std::time::Instant::now();
-    loop {
-        if let std::task::Poll::Ready(value) = futures_util::poll!(&mut future) {
-            return value;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "loopback I/O stalled"
-        );
-        tokio::task::yield_now().await;
-    }
-}
-
-async fn until(predicate: impl Fn() -> bool) {
-    poll_io(async {
-        while !predicate() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
 
 /// Lets the tasks the last clock advance woke run before a check that a
 /// deadline has not fired yet.
@@ -61,7 +36,10 @@ async fn a_silent_or_partial_client_hello_is_cut_at_the_connect_deadline() {
     poll_io(partial.write_all(&[0x16, 0x03, 0x01, 0x00, 0x10, 0x01]))
         .await
         .unwrap();
-    until(|| listener.active_connections() == 2).await;
+    spin_until("both connections admitted", async || {
+        listener.active_connections() == 2
+    })
+    .await;
 
     tokio::time::advance(budget - Duration::from_millis(1)).await;
     settle().await;
@@ -71,7 +49,10 @@ async fn a_silent_or_partial_client_hello_is_cut_at_the_connect_deadline() {
     let (a, b) = poll_io(async { tokio::join!(silent.read(&mut a), partial.read(&mut b)) }).await;
     assert!(matches!(a, Ok(0) | Err(_)), "silent client kept: {a:?}");
     assert!(matches!(b, Ok(0) | Err(_)), "partial client kept: {b:?}");
-    until(|| listener.active_connections() == 0).await;
+    spin_until("both connections cut", async || {
+        listener.active_connections() == 0
+    })
+    .await;
     assert!(listener.sessions().is_empty());
     poll_io(listener.stop()).await;
 }

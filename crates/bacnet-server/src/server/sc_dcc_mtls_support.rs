@@ -16,21 +16,26 @@ use bacnet_transport::sc_hub::{ScHub, ScHubHandshakeTimeouts, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
 use bacnet_types::enums::EnableDisable;
 use futures_util::FutureExt;
-use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use tokio_rustls::rustls;
 
 pub(super) const SERVER: [u8; 6] = [2, 0, 0, 0, 0, 1];
 pub(super) const PEERS: [[u8; 6]; 2] = [[2, 0, 0, 0, 0, 2], [2, 0, 0, 0, 0, 3]];
 pub(super) const PASSWORD: &str = "test-only-dcc";
+/// How long a step may take in these tests: their bound before the shared
+/// helpers (#2917). It is under the hub's default 10 s handshake budgets, so
+/// a refused socket has to be refused rather than let go at its budget, and
+/// it is the short whole-case bound the DCC rate test relies on.
+const STEP: Duration = Duration::from_secs(5);
+
+/// [`bacnet_test_support::bounded_for`] at [`STEP`].
+#[track_caller]
+pub(super) fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(STEP, future)
+}
+
 type Transport = ScTransport<TlsWebSocket>;
 type Server = BACnetServer<Transport>;
-
-pub(super) async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), future)
-        .await
-        .expect("loopback operation exceeded its deadline")
-}
 
 // All keys stay in memory. Each endpoint has its own key/certificate, including
 // the BACnet server (a TLS client of the hub). No permissive verifier is used.

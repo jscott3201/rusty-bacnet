@@ -89,7 +89,7 @@ async fn empty_reaper_wakes_on_spawn_and_releases_completed_entries() {
         drop(capture);
     }));
     poll_io(reaper).await.unwrap();
-    until(|| dropped.load(Ordering::SeqCst) == 1).await;
+    until!(|| dropped.load(Ordering::SeqCst) == 1).await;
     assert_eq!(tasks.len(), 0);
 }
 
@@ -110,10 +110,10 @@ async fn unexpected_supervisor_exit_cancels_workers_with_owner_still_alive() {
             std::future::pending::<()>().await;
         }
     });
-    until(|| tasks.len() == 1).await;
+    until!(|| tasks.len() == 1).await;
     supervisor.abort();
     assert!(supervisor.await.unwrap_err().is_cancelled());
-    until(|| dropped.load(Ordering::SeqCst) == 1).await;
+    until!(|| dropped.load(Ordering::SeqCst) == 1).await;
     tasks.drain().await;
     assert_eq!(tasks.len(), 0);
 }

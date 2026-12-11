@@ -379,10 +379,14 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
     }
 }
 
-pub(super) async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), future)
-        .await
-        .expect("in-process TUI test exceeded its deadline")
+/// How long one step of an in-process TUI test may take: these tests keep
+/// the 60 s they have had since #963, longer than the shared default.
+const TUI_STEP: Duration = Duration::from_secs(60);
+
+/// `future`'s output, or a panic naming the caller after [`TUI_STEP`].
+#[track_caller]
+pub(super) fn bounded<F: IntoFuture>(future: F) -> impl Future<Output = F::Output> {
+    bacnet_test_support::bounded_for(TUI_STEP, future)
 }
 
 /// A device with only its Device object, vendor 0, that doesn't segment.
