@@ -3,7 +3,7 @@ use super::*;
 use bacnet_client::client::{BACnetClient, ClientOptions};
 use bacnet_endpoint_core::seat::{CLIENT_SEAT_QUEUE, ClientSeat, ClientSeatCounters, SeatRoles};
 
-impl<T: TransportPort + 'static> EndpointSession<T> {
+impl<T: TransportPort + 'static> Node<T> {
     /// A seat for a client on this session's link: its network layer
     /// and invoke-ID coordinator, shared, and queues for what is the
     /// client's to receive.
@@ -11,7 +11,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         if !self.is_running() {
             return Err(self.not_running());
         }
-        let server = matches!(self.role, SessionRole::ServerOnly | SessionRole::Both);
+        let server = self.serves;
         self.ingress
             .as_ref()
             .ok_or_else(server_seat::missing_ingress)?
@@ -29,8 +29,8 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// It is the client a transport of its own gives, with every call that
     /// one has: discovery, segmented reads, files, COV, router discovery,
     /// and, through `transport()`, the link's own calls and frame tap. It
-    /// takes the session's client timers and APDU length, whatever role the
-    /// session was made with. `bacnet_ops::Client::over` takes it as it is.
+    /// takes the session's client timers and APDU length, with a Device or
+    /// without. `bacnet_ops::Client::over` takes it as it is.
     /// See [`BACnetClient::start_on_seat`] for what a seat changes.
     ///
     /// The session must be running. One client at a time: another is
@@ -38,7 +38,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// keep, share behind an `Arc`, or move into a task.
     ///
     /// **Source Audit.** With a source Audit Reporter
-    /// ([`with_source_audit_reporter`](Self::with_source_audit_reporter)),
+    /// ([`NodeBuilder::source_audit_reporter`]),
     /// the client's requests of the services Table 19-5 maps to READ and
     /// WRITE are audited (#2617): ReadProperty, ReadPropertyMultiple,
     /// ReadRange, AtomicReadFile, AuditLogQuery, WriteProperty,
@@ -69,7 +69,7 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// recorded.
     ///
     /// **Segmentation.** The client does what the session's Device says
-    /// (#2617). With an identity ([`device`](Self::device)) that receives
+    /// (#2617). With an identity ([`NodeBuilder::device`]) that receives
     /// segments (SEGMENTED_RECEIVE, or SEGMENTED_BOTH, the default) it
     /// accepts segmented answers and states in each request that it takes
     /// more than 64 segments; with one that transmits them
@@ -99,17 +99,17 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     /// a ConfirmedEventNotification, and the client still publishes it to
     /// its `event_notifications()`. One that comes in segments the server
     /// reassembles and answers, and then hands the client whole (#2743), so
-    /// the client publishes it once per transmission either way. A session with no server
-    /// role leaves the client to answer as a standalone one does,
+    /// the client publishes it once per transmission either way. A silent
+    /// client leaves the client to answer as a standalone one does,
     /// acknowledgment included. While no client is attached, the server
     /// acknowledges the confirmed COV notifications itself and counts them
-    /// (see [`with_server`](Self::with_server), #3029).
+    /// (see [`NodeBuilder::server`], #3029).
     ///
-    /// **One device.** A DeviceCommunicationControl DISABLE_INITIATION a
-    /// full server ([`with_server`](Self::with_server)) accepts binds this client too: its
+    /// **One device.** A DeviceCommunicationControl DISABLE_INITIATION the
+    /// node's server accepts binds this client too: its
     /// requests and unconfirmed sends fail with
     /// [`Error::InitiationDisabled`]
-    /// until the control ends (see [`with_server`](Self::with_server)). An
+    /// until the control ends (see [`NodeBuilder::server`]). An
     /// operator's own tool may start its client outside the node's control
     /// with [`client_with`](Self::client_with) and
     /// [`ClientOptions::with_node_dcc_override`], an override of Clause 16.1
@@ -152,15 +152,17 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     ///
     /// ```no_run
     /// use bacnet_client::client::Broadcast;
-    /// use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
+    /// use bacnet_endpoint::link::Prebuilt;
+    /// use bacnet_endpoint::{DeviceIdentity, Node};
     /// use bacnet_transport::loopback::LoopbackTransport;
     ///
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), bacnet_types::error::Error> {
     /// let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    /// let mut session =
-    ///     EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())?;
-    /// session.start().await?;
+    /// let mut session = Node::builder(Prebuilt::new(transport))
+    ///     .device(DeviceIdentity::new(1001, 42)?)
+    ///     .start()
+    ///     .await?;
     /// let client = session.client()?;
     /// client.who_is(Broadcast::Global, None).await?;
     /// session.stop().await?;

@@ -1,13 +1,14 @@
-//! The SC endpoint builder's identity check and the link's (#2852): one
-//! rule for which declared ports are the link's
+//! A node's identity check against a BACnet/SC link (#2852): one rule for
+//! which declared ports are the link's
 //! (`bacnet_objects::device_identity::sc_link_ports`), every one of them
 //! must carry the link's VMAC, and a port declared VIRTUAL with a
-//! VMAC-sized MAC is refused by name. A session's start holds an identity
-//! given on any path to the same rule.
-use super::*;
+//! VMAC-sized MAC is refused by name. A start holds an identity given on
+//! any path to the same rule.
 use crate::identity::{DeviceIdentity, NetworkPortEntry};
-use bacnet_transport::link::LinkSpec;
-use bacnet_transport::sc::LoopbackWebSocket;
+use crate::session::Node;
+use bacnet_transport::link::{LinkSpec, Prebuilt, ScSocketLink};
+use bacnet_transport::sc::{LoopbackWebSocket, ScTransport};
+use bacnet_types::MacAddr;
 use bacnet_types::enums::NetworkType;
 
 const VMAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
@@ -35,22 +36,21 @@ fn identity(ports: &[NetworkPortEntry]) -> DeviceIdentity {
     identity
 }
 
-/// The builder's verdict on `ports` and, when it takes them, the link's on
-/// what the builder tells it; both must agree, and `validate_only` with
-/// them.
+/// A BACnet/SC link over a loopback socket, with this node's VMAC and UUID.
+fn link() -> ScSocketLink<LoopbackWebSocket> {
+    ScSocketLink::new(LoopbackWebSocket::pair().0, VMAC, UUID)
+}
+
+/// The build's verdict on `ports` and, when it takes them, the MACs it
+/// tells the link, which the link takes too.
 fn check(ports: &[NetworkPortEntry]) -> Result<Vec<MacAddr>, String> {
-    let builder = ScEndpointBuilder::new(VMAC, UUID).device(identity(ports));
-    let checked = builder.check_identity();
-    assert_eq!(
-        builder.validate_only().map_err(|error| error.to_string()),
-        checked.as_ref().map(|_| ()).map_err(ToString::to_string),
-        "validate_only and the build disagree"
-    );
-    let macs = checked.map_err(|error| error.to_string())?;
-    let link = ScSocketLink::new(LoopbackWebSocket::pair().0, VMAC, UUID);
-    link.validate(builder.link_node(&macs))
-        .map_err(|error| format!("the link refused what the builder took: {error}"))?;
-    Ok(macs)
+    let (link, _server, prepared) = Node::builder(link())
+        .device(identity(ports))
+        .prepare()
+        .map_err(|error| error.to_string())?;
+    link.validate(prepared.link_node())
+        .map_err(|error| format!("the link refused what the build took: {error}"))?;
+    Ok(prepared.link_node().sc_port_macs().to_vec())
 }
 
 /// The three cases of the #2852 comment: a SECURE_CONNECT port with
@@ -122,94 +122,76 @@ fn a_six_octet_virtual_entry_is_refused_by_name() {
     assert!(refused.contains("Network Port 2"), "{refused}");
 }
 
-/// An identity with no ports, and no identity at all, tell the link of
-/// none.
+/// An identity with no ports, and a silent client, tell the link of none.
 #[test]
 fn no_sc_port_means_nothing_to_compare() {
     assert!(check(&[]).unwrap().is_empty());
-    let builder = ScEndpointBuilder::new(VMAC, UUID);
-    assert!(builder.check_identity().unwrap().is_empty());
-    assert!(builder.validate_only().is_ok());
-    assert!(builder.link_node(&[]).sc_port_macs().is_empty());
+    let (_, _, prepared) = Node::builder(link()).silent_client().prepare().unwrap();
+    assert!(prepared.link_node().sc_port_macs().is_empty());
 }
 
-/// The loopback build checks the identity as the dialling builds do.
-#[test]
-fn the_loopback_build_checks_the_identity() {
-    let build = |ports: &[NetworkPortEntry]| {
-        ScEndpointBuilder::new(VMAC, UUID)
+/// The build over a loopback socket checks the identity as the dialling
+/// links' builds do, and opens the link once it passes.
+#[tokio::test]
+async fn the_loopback_build_checks_the_identity() {
+    async fn build(ports: &[NetworkPortEntry]) -> Result<(), String> {
+        Node::builder(link())
             .device(identity(ports))
-            .build_loopback_session(LoopbackWebSocket::pair().0)
+            .build()
+            .await
             .map(drop)
             .map_err(|error| error.to_string())
-    };
-    let refused = build(&[NetworkPortEntry::sc(2, 20, [9; 6])]).unwrap_err();
+    }
+    let refused = build(&[NetworkPortEntry::sc(2, 20, [9; 6])])
+        .await
+        .unwrap_err();
     assert!(
         refused.contains(&format!("Network Port 2 {OTHER}")),
         "{refused}"
     );
-    let refused = build(&[port(2, NetworkType::VIRTUAL, &VMAC)]).unwrap_err();
-    assert!(refused.contains("Network Port 2 is VIRTUAL"), "{refused}");
-    build(&[NetworkPortEntry::sc(2, 20, VMAC)]).unwrap();
-}
-
-/// What a start of `session` refuses once `ports` are its identity's.
-async fn start_with<T: bacnet_transport::port::TransportPort + 'static>(
-    session: EndpointSession<T>,
-    ports: &[NetworkPortEntry],
-) -> String {
-    let mut session = session.device(identity(ports));
-    session
-        .start()
+    let refused = build(&[port(2, NetworkType::VIRTUAL, &VMAC)])
         .await
-        .expect_err("the identity is refused at start")
-        .to_string()
+        .unwrap_err();
+    assert!(refused.contains("Network Port 2 is VIRTUAL"), "{refused}");
+    build(&[NetworkPortEntry::sc(2, 20, VMAC)]).await.unwrap();
 }
 
-/// An identity given to the session after a builder made its checks, or
-/// to a session built on an SC transport by hand, is held to the same rule
-/// when the session starts, before its link does.
+/// A node built on an SC transport by hand, whose link names no VMAC
+/// before it opens, is held to the same rule once the build has the
+/// opened transport, before its link starts.
 #[tokio::test]
-async fn a_session_s_start_holds_its_identity_to_the_sc_link() {
-    let built = || {
-        ScEndpointBuilder::new(VMAC, UUID)
-            .build_loopback_session(LoopbackWebSocket::pair().0)
-            .unwrap()
-    };
-    let by_hand = || {
+async fn a_prebuilt_sc_transport_holds_its_identity_to_the_rule() {
+    async fn build(ports: &[NetworkPortEntry]) -> String {
         let transport = ScTransport::new(LoopbackWebSocket::pair().0, VMAC).with_device_uuid(UUID);
-        EndpointSession::new(transport, SessionRole::Both, SessionConfig::default()).unwrap()
-    };
-    let other = [NetworkPortEntry::sc(2, 20, [9; 6])];
-    let old = [port(2, NetworkType::VIRTUAL, &VMAC)];
-    for refused in [
-        start_with(built(), &other).await,
-        start_with(by_hand(), &other).await,
-    ] {
-        assert!(
-            refused.contains(&format!("Network Port 2 {OTHER}")),
-            "{refused}"
-        );
+        Node::builder(Prebuilt::new(transport))
+            .device(identity(ports))
+            .build()
+            .await
+            .map(drop)
+            .expect_err("the identity is refused")
+            .to_string()
     }
-    for refused in [
-        start_with(built(), &old).await,
-        start_with(by_hand(), &old).await,
-    ] {
-        assert!(refused.contains("Network Port 2 is VIRTUAL"), "{refused}");
-    }
+    let refused = build(&[NetworkPortEntry::sc(2, 20, [9; 6])]).await;
+    assert!(
+        refused.contains(&format!("Network Port 2 {OTHER}")),
+        "{refused}"
+    );
+    let refused = build(&[port(2, NetworkType::VIRTUAL, &VMAC)]).await;
+    assert!(refused.contains("Network Port 2 is VIRTUAL"), "{refused}");
 }
 
-/// Start a serving session with `ports` on `transport`, its server seated
-/// on the session's link, and stop it again.
+/// Start a serving node with `ports` on `transport`, its server seated
+/// on the node's link, and stop it again.
 async fn serve<T: bacnet_transport::port::TransportPort + 'static>(
     transport: T,
     ports: &[NetworkPortEntry],
 ) -> Result<(), String> {
-    let mut session =
-        EndpointSession::new(transport, SessionRole::ServerOnly, SessionConfig::default())
-            .unwrap()
-            .device(identity(ports))
-            .with_server(bacnet_server::server::BACnetServer::generic_builder());
+    let mut session = Node::builder(Prebuilt::new(transport))
+        .device(identity(ports))
+        .server(bacnet_server::server::BACnetServer::generic_builder())
+        .build()
+        .await
+        .map_err(|error| error.to_string())?;
     session.start().await.map_err(|error| error.to_string())?;
     session
         .stop()
@@ -228,7 +210,7 @@ fn moving_link() -> bacnet_transport::test_transport::TestTransport {
         .build()
 }
 
-/// The session checks its identity against the VMAC it was configured
+/// The node checks its identity against the VMAC it was configured
 /// with, before its link starts; the server it seats on the running link
 /// does not check again against the VMAC the connection ended up with.
 #[tokio::test]
@@ -236,7 +218,7 @@ async fn a_seated_server_leaves_the_sc_ports_to_the_session() {
     serve(moving_link(), &[NetworkPortEntry::sc(2, 20, VMAC)])
         .await
         .unwrap();
-    // The session's own check still refuses a port for another VMAC.
+    // The node's own check still refuses a port for another VMAC.
     let refused = serve(moving_link(), &[NetworkPortEntry::sc(2, 20, [9; 6])])
         .await
         .unwrap_err();
@@ -274,7 +256,7 @@ async fn serve_on_router(ports: &[NetworkPortEntry]) -> Result<(), String> {
     result
 }
 
-/// Beside a router's BACnet/SC port the session does not know that port's
+/// Beside a router's BACnet/SC port the node does not know that port's
 /// VMAC, so it compares none, but a six-octet VIRTUAL entry is still taken
 /// for an SC port declared the old way.
 #[tokio::test]

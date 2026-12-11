@@ -21,7 +21,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bacnet_endpoint::session::EndpointSession;
+use bacnet_endpoint::Node;
 use bacnet_types::error::Lifecycle;
 use bacnet_types::sync::MutexExt;
 use pyo3::exceptions::PyRuntimeError;
@@ -39,7 +39,7 @@ mod tests;
 
 /// An endpoint's session: over [`AppTransport`], so its full client is a
 /// Python `BACnetClient`'s.
-pub(crate) type Session = EndpointSession<AppTransport>;
+pub(crate) type Session = Node<AppTransport>;
 
 /// The runs started in this process, so each has its own number.
 static RUNS: AtomicU64 = AtomicU64::new(0);

@@ -6,8 +6,10 @@
 //! first client's frame in its send, as an MS/TP link holds one it has
 //! queued until it has the token.
 use super::*;
+use crate::{Node, read_only_server};
 use bacnet_encoding::apdu::Apdu;
 use bacnet_endpoint_core::coordinator::{LeaseOwner, NOTIFICATION_RESERVE};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::{SendLog, StartMode, TestTransport, TestTransportHandle};
 use bacnet_types::enums::ConfirmedServiceChoice;
 use bacnet_types::error::Error;
@@ -22,22 +24,37 @@ const PEER: &[u8] = &[0x0B];
 const PROBE: u8 = 0xEE;
 
 /// What a node leaves its client: the whole pool, less the server's
-/// reserve on a node with both roles.
-fn client_share(role: SessionRole) -> usize {
-    match role {
-        SessionRole::Both => 256 - NOTIFICATION_RESERVE,
-        _ => 256,
+/// reserve on a node with a Device.
+fn client_share(kind: Kind) -> usize {
+    match kind {
+        Kind::Device => 256 - NOTIFICATION_RESERVE,
+        Kind::Silent => 256,
     }
 }
 
-/// A started node with `role` on a link that answers nothing, and the
+/// What a node is: Device 123, served with the read-only server, whose
+/// server keeps its reserve of the invoke IDs, or a silent client, whose
+/// client has the whole pool. (Before #2617 PR 5b, a session of both roles
+/// and a client-only one with the same Device.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Device,
+    Silent,
+}
+
+/// A started node of `kind` on a link that answers nothing, and the
 /// link's handle.
-async fn node(role: SessionRole) -> (EndpointSession<TestTransport>, TestTransportHandle) {
+async fn node_of(kind: Kind) -> (Node<TestTransport>, TestTransportHandle) {
     let transport = TestTransport::builder().start(StartMode::Fresh(64)).build();
     let handle = transport.handle();
-    let mut session = EndpointSession::new(transport, role, SessionConfig::default())
-        .unwrap()
-        .device(crate::DeviceIdentity::new(123, 42).unwrap());
+    let node = Node::builder(Prebuilt::new(transport));
+    let node = match kind {
+        Kind::Device => node
+            .device(crate::DeviceIdentity::new(123, 42).unwrap())
+            .server(read_only_server()),
+        Kind::Silent => node.silent_client(),
+    };
+    let mut session = node.build().await.unwrap();
     session.start().await.unwrap();
     (session, handle)
 }
@@ -88,7 +105,7 @@ fn exhausted(result: &Result<bytes::Bytes, Error>) -> bool {
 /// client seated with every other invoke ID of its `share` in use: the
 /// stopped client, the next one, the first request and its invoke ID.
 async fn stopped_with_a_frame_queued(
-    session: &EndpointSession<TestTransport>,
+    session: &Node<TestTransport>,
     link: &TestTransportHandle,
     share: usize,
 ) -> (Client, Client, Request, u8) {
@@ -118,8 +135,8 @@ async fn stopped_with_a_frame_queued(
 /// pool, and the server role's reserve is untouched.
 #[tokio::test(start_paused = true)]
 async fn the_next_client_never_shares_an_invoke_id_with_a_stopped_clients_queued_frame() {
-    let share = client_share(SessionRole::Both);
-    let (mut session, link) = node(SessionRole::Both).await;
+    let share = client_share(Kind::Device);
+    let (mut session, link) = node_of(Kind::Device).await;
     let (_first, second, queued, held_id) =
         stopped_with_a_frame_queued(&session, &link, share).await;
 
@@ -158,8 +175,8 @@ async fn the_next_client_never_shares_an_invoke_id_with_a_stopped_clients_queued
 /// one, and the next client is refused rather than given it.
 #[tokio::test(start_paused = true)]
 async fn the_last_free_invoke_id_is_not_leased_while_it_is_held() {
-    let share = client_share(SessionRole::ClientOnly);
-    let (mut session, link) = node(SessionRole::ClientOnly).await;
+    let share = client_share(Kind::Silent);
+    let (mut session, link) = node_of(Kind::Silent).await;
     let (_first, second, queued, held_id) =
         stopped_with_a_frame_queued(&session, &link, share).await;
 
@@ -179,8 +196,8 @@ async fn the_last_free_invoke_id_is_not_leased_while_it_is_held() {
 /// while the old frame could still leave.
 #[tokio::test(start_paused = true)]
 async fn a_stopped_clients_invoke_ids_come_back_one_apdu_timeout_after_its_send() {
-    let share = client_share(SessionRole::ClientOnly);
-    let (mut session, link) = node(SessionRole::ClientOnly).await;
+    let share = client_share(Kind::Silent);
+    let (mut session, link) = node_of(Kind::Silent).await;
     let (first, second, queued, held_id) =
         stopped_with_a_frame_queued(&session, &link, share).await;
     let hold = first.apdu_timeout();
@@ -227,7 +244,7 @@ async fn a_stopped_clients_invoke_ids_come_back_one_apdu_timeout_after_its_send(
 /// active one: that goes with the request too.
 #[tokio::test(start_paused = true)]
 async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
-    let (mut session, link) = node(SessionRole::Both).await;
+    let (mut session, link) = node_of(Kind::Device).await;
     let client = Arc::new(session.client().unwrap());
     let hold = client.apdu_timeout();
     let mut open: Vec<Request> = (0..2).map(|data| request(&client, data)).collect();
@@ -261,7 +278,7 @@ async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
 /// leave, and the seat's close has nothing left to wait for.
 #[tokio::test(start_paused = true)]
 async fn a_stopped_node_holds_nothing_of_its_clients_open_request() {
-    let (mut session, link) = node(SessionRole::Both).await;
+    let (mut session, link) = node_of(Kind::Device).await;
     let client = Arc::new(session.client().unwrap());
     let open = request(&client, 0x09);
     link.sent().wait_for_len(1).await;
@@ -284,7 +301,7 @@ async fn a_stopped_node_holds_nothing_of_its_clients_open_request() {
 #[tokio::test(start_paused = true)]
 async fn a_nodes_stop_or_drop_ends_a_stopped_clients_hold_there() {
     for dropped in [false, true] {
-        let (mut session, link) = node(SessionRole::Both).await;
+        let (mut session, link) = node_of(Kind::Device).await;
         let coordinator = session.coordinator();
         let client = Arc::new(session.client().unwrap());
         link.block_next_send();
@@ -313,7 +330,7 @@ async fn a_nodes_stop_or_drop_ends_a_stopped_clients_hold_there() {
 /// in the link's send, holds the invoke ID as a stop does.
 #[tokio::test(start_paused = true)]
 async fn a_dropped_clients_open_request_holds_its_invoke_id_too() {
-    let (mut session, link) = node(SessionRole::Both).await;
+    let (mut session, link) = node_of(Kind::Device).await;
     let client = session.client().unwrap();
     let hold = client.apdu_timeout();
     link.block_next_send();
@@ -349,7 +366,7 @@ async fn a_dropped_clients_open_request_holds_its_invoke_id_too() {
 async fn a_busy_routers_note_does_not_keep_a_stopped_requests_invoke_id() {
     const ROUTER: &[u8] = &[0x0C];
     const DNET: u16 = 7;
-    let (mut session, link) = node(SessionRole::Both).await;
+    let (mut session, link) = node_of(Kind::Device).await;
     let client = Arc::new(session.client().unwrap());
     let hold = client.apdu_timeout();
 
@@ -432,9 +449,12 @@ async fn a_segmented_request_dropped_after_the_stop_gives_its_invoke_id_back() {
         .unwrap()
         .with_max_apdu(50)
         .unwrap();
-    let mut session = EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())
-        .unwrap()
-        .device(identity);
+    let mut session = Node::builder(Prebuilt::new(transport))
+        .device(identity)
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let client = session.client().unwrap();
     let hold = client.apdu_timeout();

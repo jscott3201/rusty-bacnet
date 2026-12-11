@@ -13,7 +13,7 @@ use bacnet_types::enums::{
 
 #[tokio::test(start_paused = true)]
 async fn answers_nobody_asked_for_and_octets_that_are_no_apdu_are_counted_and_dropped() {
-    let lab = lab(SessionRole::Both).await;
+    let lab = lab(Kind::Device).await;
     let client = lab.session.client().unwrap();
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     let service_choice = ConfirmedServiceChoice::READ_PROPERTY;
@@ -170,7 +170,7 @@ async fn ask_the_old_device(client: &BACnetClient<TestTransport>) -> [String; 2]
 
 #[tokio::test(start_paused = true)]
 async fn a_device_with_no_rpm_and_no_segmentation_fails_a_seated_client_as_a_standalone_one() {
-    let lab = lab(SessionRole::Both).await;
+    let lab = lab(Kind::Device).await;
     let device = old_device(&lab.wire).await;
     let standalone = other_client(&lab.wire).await;
     let expected = ask_the_old_device(&standalone).await;

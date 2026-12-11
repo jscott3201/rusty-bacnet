@@ -1,6 +1,6 @@
 //! Post-ingress composition publishes each cleanup owner before fallible work.
 use super::*;
-impl<T: TransportPort + 'static> EndpointSession<T> {
+impl<T: TransportPort + 'static> Node<T> {
     pub(super) fn start_roles(
         &mut self,
         receivers: bacnet_endpoint_core::endpoint_ingress::IngressReceivers,
@@ -11,19 +11,14 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.egress = Some(egress.clone());
         // Role registration shares ONE coordinator + ONE egress. No second
         // demultiplexer, no role-side Invoke-ID allocation: the client on
-        // the session's seat and the source Audit's notification pool
-        // reserve from `self.coordinator`. A full server's pool is its own, and the
-        // source Audit sends through it (#2617): the server completes and
-        // joins those records. A session with no server has a pool only for
-        // its source Audit.
-        let server_pool = self
+        // the session's seat reserves from `self.coordinator`. The source
+        // Audit sends through the full server's pool (#2617), which
+        // completes and joins those records: a Reporter needs a Device,
+        // and a node with a Device always runs a server.
+        let source_pool = self
             .server
             .as_ref()
             .map(|server| Arc::clone(server.notification_pool()));
-        self.notifications = (server_pool.is_none() && self.source_audit_reporter.is_some())
-            .then(|| NotificationTransactions::with_coordinator(Arc::clone(&self.coordinator)));
-        let notifications = self.notifications.clone();
-        let source_pool = server_pool.or_else(|| notifications.clone());
         let (source_audit, source_recipient) = if let Some(selected) = self.source_audit_reporter {
             use crate::source_audit::recipient::SourceLink;
             let mut routes = source_routes.take().expect("preflight routes");
@@ -56,7 +51,9 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
                 routes,
                 broadcast,
                 egress.clone(),
-                source_pool.as_ref().expect("source worker owner"),
+                source_pool
+                    .as_ref()
+                    .expect("a Reporter's node runs a server"),
                 self.client_config.max_apdu_length,
             )?;
             (Some(source), Some(recipient))
@@ -65,12 +62,6 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         };
         self.source_audit = source_audit.clone();
         self.source_recipient = source_recipient.clone();
-        // A maximum APDU length no request can state is refused here, with
-        // the start, not left for the first `client()` to find.
-        bacnet_encoding::apdu::max_apdu_header_at_or_below(u32::from(
-            self.client_config.max_apdu_length,
-        ))?;
-
         // Routed source Audit bindings' routers, learned and replaced only
         // through the session's own router query (#2831), whose answers
         // come from the link's controls; each step waits the APDU timeout.
@@ -169,7 +160,6 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             inbound: receivers.inbound_requests,
             terminal: receivers.terminal_or_segment,
             policy: receivers.policy_outcomes,
-            notifications: notifications.clone(),
             coordinator: Arc::clone(&self.coordinator),
             shared: Arc::clone(&self.shared),
             local_network: egress.local_network_number().clone(),
@@ -190,7 +180,6 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
         self.egress = Some(egress);
         self.source_audit = source_audit;
         self.source_recipient = source_recipient;
-        self.notifications = notifications;
         self.dispatch_task = Some(task);
         self.cancel_tx = Some(cancel_tx);
         Ok(())

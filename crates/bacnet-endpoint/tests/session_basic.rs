@@ -3,25 +3,26 @@
 //! Covers: one start/one stop, client-only, server-only, both roles,
 //! concurrent request/response with equal inbound/outbound IDs.
 
+use bacnet_endpoint::NodeBuilder;
+use bacnet_endpoint::link::LinkSpec;
 use std::time::Duration;
 
-use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
 
 const WAIT: Duration = Duration::from_secs(2);
 
-fn session_config() -> SessionConfig {
-    SessionConfig {
-        queue_capacity: 16,
-        requests: bacnet_types::request_settings::RequestSettings::new()
+/// The queue and request settings these tests' nodes run with.
+fn tuned<L: LinkSpec>(builder: NodeBuilder<L>) -> NodeBuilder<L> {
+    builder.queue_capacity(16).requests(
+        bacnet_types::request_settings::RequestSettings::new()
             .with_apdu_timeout(Duration::from_secs(1))
             .with_apdu_retries(0),
-        max_apdu_length: 480,
-        ..SessionConfig::default()
-    }
+    )
 }
 
 fn database_with_analog(instance: u32, value: f32) -> ObjectDatabase {
@@ -40,9 +41,12 @@ fn object_id(instance: u32) -> bacnet_types::primitives::ObjectIdentifier {
 #[tokio::test(start_paused = true)]
 async fn start_once_stop_once() {
     let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session = EndpointSession::new(transport, SessionRole::Both, session_config())
-        .unwrap()
-        .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap());
+    let mut session = tuned(Node::builder(Prebuilt::new(transport)))
+        .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     // Second start fails (start-once).
     assert!(session.start().await.is_err());
@@ -55,13 +59,18 @@ async fn start_once_stop_once() {
 async fn client_only_and_server_only_compose() {
     // A client-only session has no server; either gives a client.
     let (client_transport, server_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut client =
-        EndpointSession::new(client_transport, SessionRole::ClientOnly, session_config()).unwrap();
-    let mut server =
-        EndpointSession::new(server_transport, SessionRole::ServerOnly, session_config())
-            .unwrap()
-            .device(bacnet_endpoint::DeviceIdentity::new(902, 42).unwrap())
-            .with_database(database_with_analog(7, 42.0));
+    let mut client = tuned(Node::builder(Prebuilt::new(client_transport)))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
+    let mut server = tuned(Node::builder(Prebuilt::new(server_transport)))
+        .device(bacnet_endpoint::DeviceIdentity::new(902, 42).unwrap())
+        .database(database_with_analog(7, 42.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     client.start().await.unwrap();
     server.start().await.unwrap();
     assert!(client.server().is_none());
@@ -88,14 +97,20 @@ async fn client_only_and_server_only_compose() {
 #[tokio::test(start_paused = true)]
 async fn both_roles_round_trip() {
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session_a = EndpointSession::new(transport_a, SessionRole::Both, session_config())
-        .unwrap()
+    let mut session_a = tuned(Node::builder(Prebuilt::new(transport_a)))
         .device(bacnet_endpoint::DeviceIdentity::new(903, 42).unwrap())
-        .with_database(database_with_analog(1, 11.0));
-    let mut session_b = EndpointSession::new(transport_b, SessionRole::Both, session_config())
-        .unwrap()
+        .database(database_with_analog(1, 11.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    let mut session_b = tuned(Node::builder(Prebuilt::new(transport_b)))
         .device(bacnet_endpoint::DeviceIdentity::new(904, 42).unwrap())
-        .with_database(database_with_analog(2, 22.0));
+        .database(database_with_analog(2, 22.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session_a.start().await.unwrap();
     session_b.start().await.unwrap();
 
@@ -138,14 +153,20 @@ async fn concurrent_equal_inbound_outbound_ids_stay_unambiguous() {
     // wire ID 0. The classifier (request vs terminal by PDU type) + coordinator
     // owner (Requester vs Notification) keeps them unambiguous.
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session_a = EndpointSession::new(transport_a, SessionRole::Both, session_config())
-        .unwrap()
+    let mut session_a = tuned(Node::builder(Prebuilt::new(transport_a)))
         .device(bacnet_endpoint::DeviceIdentity::new(905, 42).unwrap())
-        .with_database(database_with_analog(1, 1.0));
-    let mut session_b = EndpointSession::new(transport_b, SessionRole::Both, session_config())
-        .unwrap()
+        .database(database_with_analog(1, 1.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    let mut session_b = tuned(Node::builder(Prebuilt::new(transport_b)))
         .device(bacnet_endpoint::DeviceIdentity::new(906, 42).unwrap())
-        .with_database(database_with_analog(1, 2.0));
+        .database(database_with_analog(1, 2.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session_a.start().await.unwrap();
     session_b.start().await.unwrap();
     assert_eq!(session_a.active_leases(), 0);

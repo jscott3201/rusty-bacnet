@@ -1,10 +1,10 @@
 //! Observation of the session's own link, without another socket or reader.
 
-use super::EndpointSession;
+use super::Node;
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::tap::FrameTapReceiver;
 
-impl<T: TransportPort + 'static> EndpointSession<T> {
+impl<T: TransportPort + 'static> Node<T> {
     /// Subscribe to raw frames on the node's own link.
     ///
     /// Returns `None` outside the running state or when the link gave no
@@ -32,17 +32,19 @@ mod tests {
     use bacnet_transport::loopback::LoopbackTransport;
     use bacnet_transport::tap::{TapDirection, TapPeer};
 
-    use crate::bip::BipEndpointBuilder;
-    use crate::session::{EndpointSession, SessionConfig, SessionRole};
+    use bacnet_transport::link::{BipLink, Prebuilt};
 
-    /// A B/IP-builder session hands out receivers on its own socket's tap
+    use crate::session::Node;
+
+    /// A B/IP link's session hands out receivers on its own socket's tap
     /// while it runs, malformed datagrams included, and none before start
     /// or after stop. Real UDP on loopback, so real time.
     #[tokio::test]
     async fn a_running_bip_session_observes_its_own_socket() {
-        let mut session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST)
-            .role(SessionRole::ClientOnly)
-            .build_session()
+        let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
+            .silent_client()
+            .build()
+            .await
             .unwrap();
         assert!(session.frames(4).is_none(), "not started");
         session.start().await.unwrap();
@@ -63,13 +65,15 @@ mod tests {
         assert!(session.frames(4).is_none(), "stopped");
     }
 
-    /// A session no B/IP builder made has no tap to hand out, running or not.
+    /// A session over a transport given with no handles has no tap to hand out, running or not.
     #[tokio::test(start_paused = true)]
     async fn a_session_without_a_tap_hands_out_none() {
         let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-        let mut session =
-            EndpointSession::new(transport, SessionRole::ClientOnly, SessionConfig::default())
-                .unwrap();
+        let mut session = Node::builder(Prebuilt::new(transport))
+            .silent_client()
+            .build()
+            .await
+            .unwrap();
         session.start().await.unwrap();
         assert!(session.frames(4).is_none());
         session.stop().await.unwrap();

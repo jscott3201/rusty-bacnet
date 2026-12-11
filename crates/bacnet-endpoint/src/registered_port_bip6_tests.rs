@@ -5,10 +5,12 @@
 //! the port go.
 use super::port_retry::{bind_eventually, rerun_on_lost_port};
 use super::*;
+use crate::{Node, read_only_server};
 use bacnet_client::client::BACnetClient;
 use bacnet_encoding::constructed::decode_host_n_port;
 use bacnet_encoding::primitives::decode_application_value;
 use bacnet_transport::bip6::{Bip6ForeignDeviceConfig, Bip6Transport};
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::constructed::BACnetHostNPort;
 use bacnet_types::enums::PropertyIdentifier as P;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV6};
@@ -32,14 +34,27 @@ fn identity() -> crate::DeviceIdentity {
         .unwrap()
 }
 
-/// A server-only endpoint on `transport` with port 1 registered; its
-/// database comes from [`identity`], its identity from `id`.
-fn endpoint(transport: Bip6Transport, id: crate::DeviceIdentity) -> EndpointSession<Bip6Transport> {
-    EndpointSession::new(transport, SessionRole::ServerOnly, SessionConfig::default())
-        .unwrap()
-        .with_database(identity().build_database().unwrap())
+/// An endpoint on `transport` with port 1 registered, serving its Device
+/// with the read-only server (a server-only session before #2617 PR 5b);
+/// its database comes from [`identity`], its identity from `id`.
+async fn endpoint(transport: Bip6Transport, id: crate::DeviceIdentity) -> Node<Bip6Transport> {
+    endpoint_with(transport, id, identity().build_database().unwrap()).await
+}
+
+/// [`endpoint`] with `db`.
+async fn endpoint_with(
+    transport: Bip6Transport,
+    id: crate::DeviceIdentity,
+    db: ObjectDatabase,
+) -> Node<Bip6Transport> {
+    Node::builder(Prebuilt::new(transport))
         .device(id)
-        .with_registered_network_port(port())
+        .database(db)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap()
 }
 
 fn transport() -> Bip6Transport {
@@ -47,7 +62,7 @@ fn transport() -> Bip6Transport {
 }
 
 /// The port's property as the database serves it.
-async fn local(endpoint: &EndpointSession<Bip6Transport>, property: P) -> PropertyValue {
+async fn local(endpoint: &Node<Bip6Transport>, property: P) -> PropertyValue {
     let db = endpoint.database.as_ref().unwrap().read().await;
     db.get(&port())
         .unwrap()
@@ -56,7 +71,7 @@ async fn local(endpoint: &EndpointSession<Bip6Transport>, property: P) -> Proper
 }
 
 /// The UDP port the started endpoint is bound to.
-async fn bound(endpoint: &EndpointSession<Bip6Transport>) -> u16 {
+async fn bound(endpoint: &Node<Bip6Transport>) -> u16 {
     let PropertyValue::Unsigned(bound) = local(endpoint, P::BACNET_IPV6_UDP_PORT).await else {
         panic!("BACnet_IPv6_UDP_Port is Unsigned");
     };
@@ -132,7 +147,7 @@ async fn a_normal_or_foreign_b_ipv6_endpoint_serves_its_network_port() {
                 ttl: 300,
             });
         }
-        let mut endpoint = endpoint(transport, identity());
+        let mut endpoint = endpoint(transport, identity()).await;
         endpoint.start().await.unwrap();
         let bound = bound(&endpoint).await;
         assert_ne!(bound, 0);
@@ -253,7 +268,7 @@ async fn a_mismatched_b_ipv6_identity_entry_reserves_nothing() {
             id(crate::NetworkPortEntry::bip(1, 6, Ipv4Addr::LOCALHOST, 0)),
         ),
     ] {
-        let mut endpoint = endpoint(transport(), mismatched);
+        let mut endpoint = endpoint(transport(), mismatched).await;
         let error = endpoint.start().await.unwrap_err().to_string();
         assert!(error.contains("differs from database"), "{case}: {error}");
         assert!(!endpoint.is_running(), "{case}");
@@ -268,7 +283,9 @@ async fn a_mismatched_b_ipv6_identity_entry_reserves_nothing() {
                     .unwrap_or_else(|error| panic!("{case}: {error}")),
             );
         }
-        endpoint = endpoint.device(identity());
+        // Corrected, the same database starts on a new node.
+        let db = endpoint.into_database().await.ok().unwrap();
+        endpoint = endpoint_with(transport(), identity(), db).await;
         endpoint.start().await.unwrap();
         assert_eq!(
             endpoint
@@ -283,7 +300,7 @@ async fn a_mismatched_b_ipv6_identity_entry_reserves_nothing() {
         );
         endpoint.stop().await.unwrap();
     }
-    let mut endpoint = endpoint(transport(), id(vmac));
+    let mut endpoint = endpoint(transport(), id(vmac)).await;
     endpoint.start().await.unwrap();
     let entry = &endpoint.identity.as_ref().unwrap().network_ports()[0];
     assert_eq!(entry.mac.as_slice(), &VMAC[..]);
@@ -302,8 +319,8 @@ async fn a_b_ipv6_vmac_from_another_device_reserves_nothing() {
     let none = "registered B/IPv6 refused: the transport has no Device instance in \
                 0..=4194303, so its VMAC would be random; build it with Device instance 1234";
     for (case, mut endpoint, expected) in [
-        ("other", endpoint(other(), identity()), mismatch),
-        ("random", endpoint(random(), identity()), none),
+        ("other", endpoint(other(), identity()).await, mismatch),
+        ("random", endpoint(random(), identity()).await, none),
     ] {
         let error = endpoint.start().await.unwrap_err().to_string();
         assert!(error.contains(expected), "{case}: {error}");
@@ -317,7 +334,7 @@ async fn a_b_ipv6_vmac_from_another_device_reserves_nothing() {
         );
     }
     // Device 1234 matches a transport built for it.
-    let mut endpoint = endpoint(transport(), identity());
+    let mut endpoint = endpoint(transport(), identity()).await;
     endpoint.start().await.unwrap();
     endpoint.stop().await.unwrap();
 }
@@ -331,7 +348,7 @@ async fn stop_releases_the_b_ipv6_port() {
 /// One run of the test above; the closing rebind can lose the freed port
 /// to another process, which reruns it.
 async fn stop_releases() -> std::io::Result<()> {
-    let mut endpoint = endpoint(transport(), identity());
+    let mut endpoint = endpoint(transport(), identity()).await;
     endpoint.start().await.unwrap();
     let bound = bound(&endpoint).await;
     let db = Arc::clone(endpoint.database.as_ref().unwrap());

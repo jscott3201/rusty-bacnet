@@ -8,11 +8,15 @@
 //! real B/IP (broadcast reach) or SC (provenance).
 
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
+use bacnet_endpoint::NodeBuilder;
 use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
-use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
+use bacnet_endpoint::link::LinkSpec;
+use bacnet_endpoint::read_only_server;
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::SC_PROPRIETARY_NETWORK_TYPE;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::{
     EngineeringUnits, NetworkType, ObjectType, PropertyIdentifier, Segmentation, ServiceSupported,
@@ -25,15 +29,13 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(2);
 
-fn session_config() -> SessionConfig {
-    SessionConfig {
-        queue_capacity: 16,
-        requests: bacnet_types::request_settings::RequestSettings::new()
+/// The queue and request settings these tests' nodes run with.
+fn tuned<L: LinkSpec>(builder: NodeBuilder<L>) -> NodeBuilder<L> {
+    builder.queue_capacity(16).requests(
+        bacnet_types::request_settings::RequestSettings::new()
             .with_apdu_timeout(Duration::from_secs(1))
             .with_apdu_retries(0),
-        max_apdu_length: 480,
-        ..SessionConfig::default()
-    }
+    )
 }
 
 fn analog(instance: u32, value: f32) -> Box<dyn bacnet_objects::traits::BACnetObject> {
@@ -227,18 +229,15 @@ fn identity_iam_bytes_match_server_discovery_construction() {
 
 #[tokio::test(start_paused = true)]
 async fn session_identity_overrides_480_and_iam_broadcasts() {
-    // SessionConfig 480 default is kept for standalone sessions; composed
-    // identity overrides to 1476. I-Am broadcast derives from identity.
+    // A silent client's 480 default is kept; a node's identity overrides it
+    // to 1476. I-Am broadcast derives from identity.
     let id = DeviceIdentity::new(77, 11)
         .unwrap()
         .with_max_apdu(1476)
         .unwrap();
     let db = build_database_with_extra(&id, vec![analog(1, 1.0)]).unwrap();
     let (t_a, t_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut a = EndpointSession::new(t_a, SessionRole::Both, session_config())
-        .unwrap()
-        .with_database(db)
-        .device(id.clone());
+    let mut a = serving(t_a, db, id.clone()).await;
     let mut b_net = bacnet_network::layer::NetworkLayer::new(t_b);
     let mut b_rx = b_net.start().await.unwrap();
     a.start().await.unwrap();
@@ -269,9 +268,13 @@ async fn session_identity_overrides_480_and_iam_broadcasts() {
     }
 
     // Missing identity errors without sending (no invented device). A
-    // session with a server role needs one, so this one is a client.
+    // node that serves needs one, so this one is a silent client.
     let (t_c, _t_d) = LoopbackTransport::pair(vec![0x03], vec![0x04]);
-    let mut c = EndpointSession::new(t_c, SessionRole::ClientOnly, session_config()).unwrap();
+    let mut c = tuned(Node::builder(Prebuilt::new(t_c)))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     c.start().await.unwrap();
     assert!(c.broadcast_i_am().await.is_err());
     c.stop().await.unwrap();
@@ -297,14 +300,8 @@ async fn capability_matrix_services_and_segmentation_refuse() {
     let db_b = build_database_with_extra(&id_b, vec![analog(9, 9.5)]).unwrap();
     // Pair for baseline: two full sessions so ReadProperty has a responder.
     let (t_a, t_b) = LoopbackTransport::pair(vec![0xA1], vec![0xB2]);
-    let mut a = EndpointSession::new(t_a, SessionRole::Both, session_config())
-        .unwrap()
-        .with_database(db_a)
-        .device(id);
-    let mut b = EndpointSession::new(t_b, SessionRole::Both, session_config())
-        .unwrap()
-        .with_database(db_b)
-        .device(id_b);
+    let mut a = serving(t_a, db_a, id).await;
+    let mut b = serving(t_b, db_b, id_b).await;
     a.start().await.unwrap();
     b.start().await.unwrap();
 
@@ -333,10 +330,7 @@ async fn capability_matrix_services_and_segmentation_refuse() {
         .with_segmentation(Segmentation::NO_SEGMENTATION);
     let db_c = build_database_with_extra(&id_c, vec![analog(9, 1.0)]).unwrap();
     let (t_c, t_d) = LoopbackTransport::pair(vec![0xC1], vec![0xD2]);
-    let mut c = EndpointSession::new(t_c, SessionRole::Both, session_config())
-        .unwrap()
-        .with_database(db_c)
-        .device(id_c);
+    let mut c = serving(t_c, db_c, id_c).await;
     let mut peer = bacnet_network::layer::NetworkLayer::new(t_d);
     let mut peer_rx = peer.start().await.unwrap();
     c.start().await.unwrap();
@@ -463,11 +457,15 @@ fn network_port_entry_rule_documents_configured_address() {
     assert_eq!(sc.ip, [0; 4]);
 }
 
-#[test]
-fn standalone_session_keeps_480_default() {
-    // No identity => SessionConfig 480 untouched (no existing-test churn).
+#[tokio::test]
+async fn standalone_session_keeps_480_default() {
+    // No identity => the silent client's 480 untouched (no existing-test churn).
     let (t, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let s = EndpointSession::new(t, SessionRole::ClientOnly, SessionConfig::default()).unwrap();
+    let s = Node::builder(Prebuilt::new(t))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     assert!(s.identity().is_none());
     let _ = ObjectDatabase::new();
 }
@@ -673,7 +671,7 @@ fn identity_maps_its_segment_timeout_to_both_database_builders_and_full_server()
     // stays the caller's.
     let ms = Duration::from_millis;
     let mut client = bacnet_client::client::ClientConfig {
-        requests: bacnet_endpoint::RequestSettings::new().with_apdu_timeout(ms(1234)),
+        requests: RequestSettings::new().with_apdu_timeout(ms(1234)),
         ..Default::default()
     };
     bacnet_endpoint::identity::apply_to_client_config(&unsegmented, &mut client);
@@ -693,96 +691,107 @@ fn identity_maps_its_segment_timeout_to_both_database_builders_and_full_server()
     assert_eq!(client.requests.apdu_timeout(), ms(1234));
 }
 
-/// Every role starts with every segmentation mode its identity names
-/// (#2617); a mode outside the enumeration is refused before the link
-/// starts, and the same session then starts with a valid identity.
+/// A node starts with every segmentation mode its identity names (#2617);
+/// a mode outside the enumeration is refused before the link starts, and a
+/// node built with a valid identity then starts. (Before #2617 PR 5b this
+/// ran for each role, and the refused session was corrected and retried;
+/// every role with a Device is one node now, and a silent client has no
+/// identity to segment by.)
 #[tokio::test(start_paused = true)]
 async fn endpoint_roles_start_with_every_segmentation_mode() {
-    for role in [
-        SessionRole::ClientOnly,
-        SessionRole::ServerOnly,
-        SessionRole::Both,
+    for mode in [
+        Segmentation::NO_SEGMENTATION,
+        Segmentation::SEGMENTED_TRANSMIT,
+        Segmentation::SEGMENTED_RECEIVE,
+        Segmentation::SEGMENTED_BOTH,
     ] {
-        for mode in [
-            Segmentation::NO_SEGMENTATION,
-            Segmentation::SEGMENTED_TRANSMIT,
-            Segmentation::SEGMENTED_RECEIVE,
-            Segmentation::SEGMENTED_BOTH,
-        ] {
-            let identity = DeviceIdentity::new(42, 7).unwrap().with_segmentation(mode);
-            let (transport, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
-            let mut endpoint = EndpointSession::new(transport, role, session_config())
-                .unwrap()
-                .with_database(identity.build_database().unwrap())
-                .device(identity);
-            endpoint.start().await.unwrap();
-            endpoint.stop().await.unwrap();
-        }
-        let identity = DeviceIdentity::new(42, 7).unwrap();
-        let (transport, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
-        let mut endpoint = EndpointSession::new(transport, role, session_config())
-            .unwrap()
-            .with_database(identity.build_database().unwrap())
-            .device(
-                identity
-                    .clone()
-                    .with_segmentation(Segmentation::from_raw(64)),
-            );
-        let error = endpoint
-            .start()
-            .await
-            .expect_err("a mode outside the enumeration is refused");
-        assert!(error.to_string().contains("segmentation"), "{error}");
-        let mut endpoint = endpoint.device(identity);
+        let identity = DeviceIdentity::new(42, 7).unwrap().with_segmentation(mode);
+        let mut endpoint = node(identity.build_database().unwrap(), identity).await;
         endpoint.start().await.unwrap();
         endpoint.stop().await.unwrap();
     }
+    let identity = DeviceIdentity::new(42, 7).unwrap();
+    let mut endpoint = node(
+        identity.build_database().unwrap(),
+        identity
+            .clone()
+            .with_segmentation(Segmentation::from_raw(64)),
+    )
+    .await;
+    let error = endpoint
+        .start()
+        .await
+        .expect_err("a mode outside the enumeration is refused");
+    assert!(error.to_string().contains("segmentation"), "{error}");
+    let db = endpoint.into_database().await.ok().unwrap();
+    let mut endpoint = node(db, identity).await;
+    endpoint.start().await.unwrap();
+    endpoint.stop().await.unwrap();
+}
+
+/// An unstarted node over a loopback link with `identity`, `db` and the
+/// read-only server.
+async fn node(db: ObjectDatabase, identity: DeviceIdentity) -> Node<LoopbackTransport> {
+    serving(LoopbackTransport::pair(vec![1], vec![2]).0, db, identity).await
+}
+
+/// An unstarted node over `transport` with `identity`, `db` and the
+/// read-only server.
+async fn serving(
+    transport: LoopbackTransport,
+    db: ObjectDatabase,
+    identity: DeviceIdentity,
+) -> Node<LoopbackTransport> {
+    tuned(Node::builder(Prebuilt::new(transport)))
+        .database(db)
+        .device(identity)
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap()
 }
 
 /// A supplied database whose Device states other segmentation than the
-/// identity's is refused before the link starts, and the session starts once
-/// corrected. A client-only session without an identity serves no Device, so
-/// any database goes.
+/// identity's is refused before the link starts, and a node built with a
+/// corrected database starts. A silent client serves no Device, so takes no
+/// database at all. (Before #2617 PR 5b a client-only session without an
+/// identity took any database, and the refused session was corrected and
+/// retried.)
 #[tokio::test(start_paused = true)]
 async fn a_database_disagreeing_with_the_identitys_segmentation_is_refused() {
-    for role in [SessionRole::ServerOnly, SessionRole::Both] {
-        let identity = DeviceIdentity::new(42, 7).unwrap();
-        let (transport, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
-        let mut endpoint = EndpointSession::new(transport, role, session_config())
-            .unwrap()
-            .device(identity.clone())
-            .with_database(
-                identity
-                    .clone()
-                    .with_segmentation(Segmentation::NO_SEGMENTATION)
-                    .build_database()
-                    .unwrap(),
-            );
-        let error = endpoint
-            .start()
-            .await
-            .expect_err("the Device must state the identity's segmentation");
-        assert!(
-            error.to_string().contains("SEGMENTATION_SUPPORTED"),
-            "{error}"
-        );
-        let mut endpoint = endpoint.with_database(identity.build_database().unwrap());
-        endpoint.start().await.unwrap();
-        endpoint.stop().await.unwrap();
-    }
+    let identity = DeviceIdentity::new(42, 7).unwrap();
+    let disagreeing = identity
+        .clone()
+        .with_segmentation(Segmentation::NO_SEGMENTATION)
+        .build_database()
+        .unwrap();
+    let mut endpoint = node(disagreeing, identity.clone()).await;
+    let error = endpoint
+        .start()
+        .await
+        .expect_err("the Device must state the identity's segmentation");
+    assert!(
+        error.to_string().contains("SEGMENTATION_SUPPORTED"),
+        "{error}"
+    );
+    let mut endpoint = node(identity.build_database().unwrap(), identity).await;
+    endpoint.start().await.unwrap();
+    endpoint.stop().await.unwrap();
     for mode in [Segmentation::NO_SEGMENTATION, Segmentation::SEGMENTED_BOTH] {
         let (transport, _peer) = LoopbackTransport::pair(vec![1], vec![2]);
-        let mut endpoint =
-            EndpointSession::new(transport, SessionRole::ClientOnly, session_config())
-                .unwrap()
-                .with_database(
-                    DeviceIdentity::new(42, 7)
-                        .unwrap()
-                        .with_segmentation(mode)
-                        .build_database()
-                        .unwrap(),
-                );
-        endpoint.start().await.unwrap();
-        endpoint.stop().await.unwrap();
+        let refused = tuned(Node::builder(Prebuilt::new(transport)))
+            .silent_client()
+            .database(
+                DeviceIdentity::new(42, 7)
+                    .unwrap()
+                    .with_segmentation(mode)
+                    .build_database()
+                    .unwrap(),
+            )
+            .build()
+            .await
+            .map(drop)
+            .expect_err("a silent client takes no database");
+        assert!(refused.to_string().contains("database()"), "{refused}");
     }
 }

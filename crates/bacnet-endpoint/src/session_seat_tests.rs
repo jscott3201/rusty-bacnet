@@ -19,6 +19,8 @@ use std::time::Duration;
 use super::super::eventually::eventually;
 
 use crate::session::server_seat::tests::wire::{self, Wire};
+use crate::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 
 const NODE: u8 = 1;
 const PEER: u8 = 2;
@@ -38,9 +40,12 @@ async fn a_seat_nobody_reads_keeps_room_for_the_answer_to_its_clients_request() 
     let wire = Wire::new();
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     let transport = wire.port_with_queue(NODE, 1_024).build();
-    let mut session = EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())
-        .unwrap()
-        .device(crate::DeviceIdentity::new(123, 42).unwrap());
+    let mut session = Node::builder(Prebuilt::new(transport))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut seat = session.client_seat().unwrap();
     let lease = seat
@@ -222,10 +227,12 @@ async fn a_full_seat_holds_up_no_answer_to_a_segmented_event_notification() {
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     let port = wire.port_with_queue(NODE, 1_024);
     let log = port.sent();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(crate::DeviceIdentity::new(123, 42).unwrap());
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut seat = session.client_seat().unwrap();
 
@@ -280,10 +287,12 @@ async fn copies_past_their_octets_are_dropped_and_the_server_still_answers() {
     let wire = Wire::new();
     let port = wire.port_with_queue(NODE, 1_024);
     let log = port.sent();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(crate::DeviceIdentity::new(123, 42).unwrap());
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut seat = session.client_seat().unwrap();
     // About as long as a request in segments gets: 255 segments of 1476

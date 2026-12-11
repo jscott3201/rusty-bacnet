@@ -20,6 +20,7 @@ use bacnet_encoding::apdu::{ComplexAck, ConfirmedRequest, decode_apdu, encode_ap
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_transport::bvll::encode_bip_mac;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::MacAddr;
@@ -163,8 +164,42 @@ fn peer_on(network: u16) -> Option<NpduAddress> {
     })
 }
 
+/// What a test node is (#2617 PR 5b): a silent client, or a Device that
+/// also serves. They stand where a client-only session and a session of both
+/// roles stood; a server-only session has no node of its own now, as every
+/// node with a Device also reads, so its cases run on a Device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// No Device and no server: the node only reads.
+    Silent,
+    /// Device 123 with its database, serving it with the read-only server.
+    Device,
+}
+
+/// Both kinds of node.
+const KINDS: [Kind; 2] = [Kind::Silent, Kind::Device];
+
+/// How a test node is built: from the fixture's link and request settings.
+type Builder = crate::NodeBuilder<Prebuilt<TestTransport>>;
+
+impl Kind {
+    /// `node` made this kind.
+    fn node(self, node: Builder) -> Builder {
+        match self {
+            Kind::Silent => node.silent_client(),
+            Kind::Device => {
+                let identity = crate::DeviceIdentity::new(123, 42).unwrap();
+                let db = identity.build_database().unwrap();
+                node.device(identity)
+                    .database(db)
+                    .server(crate::read_only_server())
+            }
+        }
+    }
+}
+
 struct Endpoint {
-    session: EndpointSession<TestTransport>,
+    session: Node<TestTransport>,
     inbound: mpsc::Sender<ReceivedNpdu>,
     sent: mpsc::Receiver<Sent>,
     /// The session's client, taken at the first read.
@@ -172,42 +207,46 @@ struct Endpoint {
 }
 
 impl Endpoint {
-    /// A session of `role` on the capture link, not yet started.
-    fn new(role: SessionRole) -> Self {
-        Self::with_stop_failure(role, false)
+    /// A node of `kind` on the capture link, not yet started.
+    async fn new(kind: Kind) -> Self {
+        Self::with_stop_failure(kind, false).await
     }
 
-    fn with_stop_failure(role: SessionRole, fail_stop: bool) -> Self {
+    async fn with_stop_failure(kind: Kind, fail_stop: bool) -> Self {
+        Self::built(fail_stop, |node| kind.node(node)).await
+    }
+
+    /// The node `node` makes of a builder on the capture link with the
+    /// fixture's request settings, not yet started.
+    async fn built(fail_stop: bool, node: impl FnOnce(Builder) -> Builder) -> Self {
         let (inbound, input) = mpsc::channel(32);
         let (outbound, sent) = mpsc::channel(32);
         let transport = capture(input, outbound, fail_stop);
-        let config = SessionConfig {
-            requests: bacnet_types::request_settings::RequestSettings::new()
-                .with_apdu_timeout(Duration::from_secs(5)),
-            ..SessionConfig::default()
-        };
-        let mut session = EndpointSession::new(transport, role, config).unwrap();
-        // A server role runs a full server on the node's identity.
-        if role != SessionRole::ClientOnly {
-            session = session.device(crate::DeviceIdentity::new(123, 42).unwrap());
-        }
+        Self::on(transport, inbound, sent, node).await
+    }
+
+    /// The node `node` makes of a builder on `transport`, which takes
+    /// `inbound`'s frames and gives its sends to `sent`.
+    async fn on(
+        transport: TestTransport,
+        inbound: mpsc::Sender<ReceivedNpdu>,
+        sent: mpsc::Receiver<Sent>,
+        node: impl FnOnce(Builder) -> Builder,
+    ) -> Self {
+        let requests = RequestSettings::new().with_apdu_timeout(Duration::from_secs(5));
+        let builder = Node::builder(Prebuilt::new(transport)).requests(requests);
         Self {
-            session,
+            session: node(builder).build().await.unwrap(),
             inbound,
             sent,
             client: std::sync::OnceLock::new(),
         }
     }
 
-    /// A started session of `role` that has learned `THIS_NETWORK`, or no
+    /// A started node of `kind` that has learned `THIS_NETWORK`, or no
     /// number at all.
-    async fn started(role: SessionRole, learned: bool) -> Self {
-        let mut endpoint = Self::new(role);
-        let db = crate::DeviceIdentity::new(123, 42)
-            .unwrap()
-            .build_database()
-            .unwrap();
-        endpoint.session = endpoint.session.with_database(db);
+    async fn started(kind: Kind, learned: bool) -> Self {
+        let mut endpoint = Self::new(kind).await;
         endpoint.start(learned).await;
         endpoint
     }
@@ -378,7 +417,7 @@ fn direct_read() -> Station {
 /// session's client takes it, drops it and counts it.
 #[tokio::test(start_paused = true)]
 async fn routed_reads_naming_this_network_go_local_and_only_the_direct_answer_completes_them() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
+    for role in KINDS {
         let mut endpoint = Endpoint::started(role, true).await;
         let read = endpoint.read(routed_read(THIS_NETWORK));
         let (route, request) = endpoint.request().await;
@@ -404,7 +443,7 @@ async fn routed_reads_naming_this_network_go_local_and_only_the_direct_answer_co
 /// read's invoke ID names an open request, and is counted.
 #[tokio::test(start_paused = true)]
 async fn a_relayed_answer_naming_any_network_station_or_invoke_id_completes_nothing() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
+    for role in KINDS {
         let mut endpoint = Endpoint::started(role, true).await;
         let read = endpoint.read(routed_read(THIS_NETWORK));
         let (route, request) = endpoint.request().await;
@@ -446,7 +485,7 @@ async fn a_relayed_answer_naming_any_network_station_or_invoke_id_completes_noth
 /// answer completes it.
 #[tokio::test(start_paused = true)]
 async fn with_the_number_unknown_a_relayed_answer_leaves_a_direct_read_open() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
+    for role in KINDS {
         let mut endpoint = Endpoint::started(role, false).await;
         let read = endpoint.read(direct_read());
         let (route, request) = endpoint.request().await;
@@ -472,7 +511,7 @@ async fn with_the_number_unknown_a_relayed_answer_leaves_a_direct_read_open() {
 /// from another station on this link is dropped and counted first.
 #[tokio::test(start_paused = true)]
 async fn a_read_routed_before_the_number_was_learned_completes_on_its_relayed_answer() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
+    for role in KINDS {
         let mut endpoint = Endpoint::started(role, false).await;
         // The read goes out as the router check is about to end.
         endpoint.learn_to_the_check(THIS_NETWORK).await;
@@ -499,7 +538,7 @@ async fn a_read_routed_before_the_number_was_learned_completes_on_its_relayed_an
 
 #[tokio::test(start_paused = true)]
 async fn routed_reads_keep_their_dnet_for_another_network_or_an_unknown_number() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
+    for role in KINDS {
         for learned in [true, false] {
             let mut endpoint = Endpoint::started(role, learned).await;
             // With the number known only another network is routed; while it
@@ -534,12 +573,13 @@ async fn a_registered_ports_configured_number_is_local_from_startup() {
         .with_bip_port(2, THIS_NETWORK.into(), *host(SELF).ip(), PORT)
         .unwrap();
     let db = identity.build_database().unwrap();
-    let mut endpoint = Endpoint::new(SessionRole::Both);
-    endpoint.session = endpoint
-        .session
-        .with_database(db)
-        .device(identity)
-        .with_registered_network_port(port);
+    let mut endpoint = Endpoint::built(false, |node| {
+        node.device(identity)
+            .database(db)
+            .registered_network_port(port)
+            .server(crate::read_only_server())
+    })
+    .await;
     // No Number control arrives: the port's number is published at startup.
     endpoint.start(false).await;
     let read = endpoint.read(routed_read(THIS_NETWORK));
@@ -557,44 +597,42 @@ async fn a_registered_ports_configured_number_is_local_from_startup() {
 
 #[tokio::test(start_paused = true)]
 async fn answers_keep_the_route_their_request_arrived_by() {
-    for role in [SessionRole::ServerOnly, SessionRole::Both] {
-        let mut endpoint = Endpoint::started(role, true).await;
-        let egress = endpoint.session.egress.as_ref().unwrap();
-        assert_eq!(egress.local_network_number().get(), Some(THIS_NETWORK));
-        let mut service = BytesMut::new();
-        ReadPropertyRequest {
-            object_identifier: oid(ObjectType::DEVICE, 123),
-            property_identifier: PropertyIdentifier::OBJECT_IDENTIFIER,
-            property_array_index: None,
-        }
-        .encode(&mut service);
-        let request = Apdu::ConfirmedRequest(ConfirmedRequest {
-            segmented: false,
-            more_follows: false,
-            segmented_response_accepted: false,
-            max_segments: None,
-            max_apdu_length: 1476,
-            invoke_id: 42,
-            sequence_number: None,
-            proposed_window_size: None,
-            service_choice: ConfirmedServiceChoice::READ_PROPERTY,
-            service_request: service.freeze(),
-        });
-        // A request relayed from this network by its number is answered the
-        // way it came, through the router that relayed it.
-        endpoint
-            .deliver_apdu(request, mac(ROUTER), peer_on(THIS_NETWORK))
-            .await;
-        let sent = endpoint.next().await;
-        let npdu = decode_npdu(sent.npdu).unwrap();
-        let route = Route {
-            link: sent.link,
-            destination: npdu.destination,
-        };
-        assert_eq!(route, routed(mac(ROUTER), THIS_NETWORK), "{role:?}");
-        assert!(
-            matches!(decode_apdu(npdu.payload).unwrap(), Apdu::ComplexAck(ack) if ack.invoke_id == 42)
-        );
-        endpoint.stop().await;
+    let mut endpoint = Endpoint::started(Kind::Device, true).await;
+    let egress = endpoint.session.egress.as_ref().unwrap();
+    assert_eq!(egress.local_network_number().get(), Some(THIS_NETWORK));
+    let mut service = BytesMut::new();
+    ReadPropertyRequest {
+        object_identifier: oid(ObjectType::DEVICE, 123),
+        property_identifier: PropertyIdentifier::OBJECT_IDENTIFIER,
+        property_array_index: None,
     }
+    .encode(&mut service);
+    let request = Apdu::ConfirmedRequest(ConfirmedRequest {
+        segmented: false,
+        more_follows: false,
+        segmented_response_accepted: false,
+        max_segments: None,
+        max_apdu_length: 1476,
+        invoke_id: 42,
+        sequence_number: None,
+        proposed_window_size: None,
+        service_choice: ConfirmedServiceChoice::READ_PROPERTY,
+        service_request: service.freeze(),
+    });
+    // A request relayed from this network by its number is answered the
+    // way it came, through the router that relayed it.
+    endpoint
+        .deliver_apdu(request, mac(ROUTER), peer_on(THIS_NETWORK))
+        .await;
+    let sent = endpoint.next().await;
+    let npdu = decode_npdu(sent.npdu).unwrap();
+    let route = Route {
+        link: sent.link,
+        destination: npdu.destination,
+    };
+    assert_eq!(route, routed(mac(ROUTER), THIS_NETWORK));
+    assert!(
+        matches!(decode_apdu(npdu.payload).unwrap(), Apdu::ComplexAck(ack) if ack.invoke_id == 42)
+    );
+    endpoint.stop().await;
 }

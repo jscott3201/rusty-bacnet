@@ -1,8 +1,14 @@
 //! RB-15 lease + queue ownership tests (Loopback, deterministic).
 //!
-//! Covers: lease exhaustion → release → reuse, lost consumer, a full role
-//! queue, ingress policy ownership.
+//! Covers: lost consumer, a full role queue, ingress policy ownership. The
+//! invoke-ID pool's exhaustion, reuse and reserves are counted through the
+//! node's coordinator in the crate's own tests (`node_lease_tests.rs`),
+//! since #2617 PR 5b.
 
+use bacnet_endpoint::NodeBuilder;
+use bacnet_endpoint::link::LinkSpec;
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use std::time::Duration;
 
 #[path = "support/eventually.rs"]
@@ -11,10 +17,6 @@ use eventually::eventually;
 
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::primitives::encode_property_value;
-use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
-use bacnet_endpoint_core::coordinator::{
-    CanonicalPeer, LeaseMetadata, NOTIFICATION_RESERVE, REQUESTER_RESERVE, TerminalPolicy,
-};
 use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
 use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::analog::AnalogInputObject;
@@ -28,15 +30,13 @@ use bytes::BytesMut;
 
 const WAIT: Duration = Duration::from_secs(2);
 
-fn session_config() -> SessionConfig {
-    SessionConfig {
-        queue_capacity: 4,
-        requests: bacnet_types::request_settings::RequestSettings::new()
+/// The queue and request settings these tests' nodes run with.
+fn tuned<L: LinkSpec>(builder: NodeBuilder<L>) -> NodeBuilder<L> {
+    builder.queue_capacity(4).requests(
+        bacnet_types::request_settings::RequestSettings::new()
             .with_apdu_timeout(Duration::from_millis(200))
             .with_apdu_retries(0),
-        max_apdu_length: 480,
-        ..SessionConfig::default()
-    }
+    )
 }
 
 fn database_with_analog(instance: u32, value: f32) -> ObjectDatabase {
@@ -53,74 +53,15 @@ fn object_id(instance: u32) -> bacnet_types::primitives::ObjectIdentifier {
 }
 
 #[tokio::test(start_paused = true)]
-async fn lease_exhaustion_release_reuse() {
-    let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session =
-        EndpointSession::new(transport, SessionRole::ClientOnly, session_config()).unwrap();
-    session.start().await.unwrap();
-    let coordinator = session.coordinator();
-
-    // Exhaust the device-wide pool of 256 invoke IDs.
-    let mut tokens = Vec::new();
-    for _ in 0..256 {
-        let token = coordinator
-            .reserve(LeaseMetadata::requester(
-                CanonicalPeer::direct(&[0x02]),
-                ConfirmedServiceChoice::READ_PROPERTY,
-                TerminalPolicy::ComplexAck,
-            ))
-            .expect("reserve must succeed below 256");
-        tokens.push(token);
-    }
-    assert!(
-        coordinator
-            .reserve(LeaseMetadata::requester(
-                CanonicalPeer::direct(&[0x02]),
-                ConfirmedServiceChoice::READ_PROPERTY,
-                TerminalPolicy::ComplexAck,
-            ))
-            .is_err()
-    );
-    assert_eq!(coordinator.active_count().unwrap(), 256);
-
-    // Release one lease → reuse succeeds with the same numeric ID eventually.
-    let released = tokens.pop().unwrap();
-    let invoke_id = released.invoke_id();
-    coordinator.release(released).unwrap();
-    assert_eq!(coordinator.active_count().unwrap(), 255);
-    let reused = coordinator
-        .reserve(LeaseMetadata::requester(
-            CanonicalPeer::direct(&[0x02]),
-            ConfirmedServiceChoice::READ_PROPERTY,
-            TerminalPolicy::ComplexAck,
-        ))
-        .expect("reuse after release must succeed");
-    assert_eq!(reused.invoke_id(), invoke_id);
-    tokens.push(reused);
-
-    // Release everything; the pool is fully reusable.
-    for token in tokens {
-        coordinator.release(token).unwrap();
-    }
-    assert_eq!(coordinator.active_count().unwrap(), 0);
-    coordinator
-        .reserve(LeaseMetadata::requester(
-            CanonicalPeer::direct(&[0x02]),
-            ConfirmedServiceChoice::READ_PROPERTY,
-            TerminalPolicy::ComplexAck,
-        ))
-        .expect("pool must be reusable after full release");
-
-    session.stop().await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
 async fn lost_consumer_routes_to_policy_without_hanging() {
-    // Client-only session has no server role: an inbound ConfirmedRequest
-    // from the peer is policy-owned (`no_server_role`), not served.
+    // A silent client serves nothing: an inbound ConfirmedRequest from the
+    // peer is policy-owned (`no_server_role`), not served.
     let (client_transport, peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut client =
-        EndpointSession::new(client_transport, SessionRole::ClientOnly, session_config()).unwrap();
+    let mut client = tuned(Node::builder(Prebuilt::new(client_transport)))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     client.start().await.unwrap();
     let mut peer = NetworkLayer::new(peer_transport);
     let _peer_rx = peer.start().await.unwrap();
@@ -226,10 +167,13 @@ async fn a_full_ingress_queue_drops_and_counts_instead_of_blocking() {
 #[tokio::test(start_paused = true)]
 async fn malformed_apdu_is_policy_owned() {
     let (client_transport, peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut client = EndpointSession::new(client_transport, SessionRole::Both, session_config())
-        .unwrap()
+    let mut client = tuned(Node::builder(Prebuilt::new(client_transport)))
         .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
-        .with_database(database_with_analog(5, 5.0));
+        .database(database_with_analog(5, 5.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     client.start().await.unwrap();
     let mut peer = NetworkLayer::new(peer_transport);
     let _peer_rx = peer.start().await.unwrap();
@@ -256,107 +200,4 @@ async fn malformed_apdu_is_policy_owned() {
 
     client.stop().await.unwrap();
     peer.stop().await.unwrap();
-}
-
-/// What the session's client leases for a read of the peer.
-fn client_read() -> LeaseMetadata {
-    LeaseMetadata::requester(
-        CanonicalPeer::direct(&[0x02]),
-        ConfirmedServiceChoice::READ_PROPERTY,
-        TerminalPolicy::ComplexAck,
-    )
-}
-
-/// On a session with both roles, a server flooding its confirmed
-/// notifications takes at most the pool less the client's reserve: the
-/// client's own request still leases an ID and goes out. Past its reserve,
-/// the server's share full, a request fails at once (#2617).
-#[tokio::test(start_paused = true)]
-async fn a_server_flood_leaves_the_client_its_reserve() {
-    let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session = EndpointSession::new(transport, SessionRole::Both, session_config())
-        .unwrap()
-        .device(bacnet_endpoint::DeviceIdentity::new(902, 42).unwrap());
-    session.start().await.unwrap();
-    let coordinator = session.coordinator();
-    let pool = std::sync::Arc::clone(session.server().unwrap().notification_pool());
-    let flood: Vec<_> = std::iter::from_fn(|| {
-        pool.reserve(
-            CanonicalPeer::direct(&[0x02]),
-            ConfirmedServiceChoice::CONFIRMED_COV_NOTIFICATION,
-        )
-        .ok()
-    })
-    .collect();
-    assert_eq!(flood.len(), 256 - REQUESTER_RESERVE, "the server's ceiling");
-
-    let client = std::sync::Arc::new(session.client().unwrap());
-    let read = {
-        let client = std::sync::Arc::clone(&client);
-        tokio::spawn(async move {
-            client
-                .read_property(
-                    &[0x02],
-                    object_id(5),
-                    PropertyIdentifier::PRESENT_VALUE,
-                    None,
-                )
-                .await
-        })
-    };
-    eventually(WAIT, "the client's request leased an ID", async || {
-        coordinator.active_count().unwrap() == flood.len() + 1
-    })
-    .await;
-    let rest: Vec<_> = std::iter::from_fn(|| coordinator.reserve(client_read()).ok()).collect();
-    assert_eq!(rest.len(), REQUESTER_RESERVE - 1, "the rest of its reserve");
-    let refused = client
-        .read_property(
-            &[0x02],
-            object_id(5),
-            PropertyIdentifier::PRESENT_VALUE,
-            None,
-        )
-        .await
-        .expect_err("no ID the client may take");
-    assert!(refused.to_string().contains("exhausted"), "{refused}");
-    // Unanswered, the first read times out and gives its ID back.
-    assert!(read.await.unwrap().is_err());
-    for token in rest {
-        coordinator.release(token).unwrap();
-    }
-    drop(flood);
-    drop(client);
-    session.stop().await.unwrap();
-}
-
-/// A session with one role keeps no reserve for the other: a server-only
-/// session's server may take all 256, as a client-only session's client may
-/// (`lease_exhaustion_release_reuse`).
-#[tokio::test(start_paused = true)]
-async fn a_server_only_session_gives_its_server_the_whole_pool() {
-    let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session = EndpointSession::new(transport, SessionRole::ServerOnly, session_config())
-        .unwrap()
-        .device(bacnet_endpoint::DeviceIdentity::new(903, 42).unwrap());
-    session.start().await.unwrap();
-    let pool = std::sync::Arc::clone(session.server().unwrap().notification_pool());
-    let whole: Vec<_> = std::iter::from_fn(|| {
-        pool.reserve(
-            CanonicalPeer::direct(&[0x02]),
-            ConfirmedServiceChoice::CONFIRMED_EVENT_NOTIFICATION,
-        )
-        .ok()
-    })
-    .collect();
-    assert_eq!(whole.len(), 256);
-    drop(whole);
-    // A client on it borrows, up to all but the server's reserve.
-    let coordinator = session.coordinator();
-    let borrowed: Vec<_> = std::iter::from_fn(|| coordinator.reserve(client_read()).ok()).collect();
-    assert_eq!(borrowed.len(), 256 - NOTIFICATION_RESERVE);
-    for token in borrowed {
-        coordinator.release(token).unwrap();
-    }
-    session.stop().await.unwrap();
 }

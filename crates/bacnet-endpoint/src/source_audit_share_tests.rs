@@ -33,7 +33,7 @@ async fn requests_among(
 /// ends them all.
 #[tokio::test(start_paused = true)]
 async fn a_burst_to_a_silent_station_leaves_the_slots_to_others() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
+    let mut endpoint = source(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let burst: Vec<_> = (0..SLOTS)
         .map(|_| endpoint.read(Station::local(&mac(SILENT))))
@@ -60,7 +60,7 @@ async fn a_burst_to_a_silent_station_leaves_the_slots_to_others() {
 /// goes at once.
 #[tokio::test(start_paused = true)]
 async fn the_stations_of_another_network_share_its_lane() {
-    let mut endpoint = source(SessionRole::ClientOnly, false).await;
+    let mut endpoint = source(false).await;
     let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
     let reads: Vec<_> = (0..LANE_SHARE + 2)
         .map(|n| {
@@ -90,7 +90,7 @@ async fn the_stations_of_another_network_share_its_lane() {
 #[tokio::test(start_paused = true)]
 async fn requests_admitted_together_go_the_interval_apart() {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
-    let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
+    let mut endpoint = unstarted_source(recipient, None).await;
     endpoint.session.client_config.requests = endpoint
         .session
         .client_config
@@ -153,7 +153,7 @@ async fn requests_admitted_together_go_the_interval_apart() {
 #[tokio::test(start_paused = true)]
 async fn a_request_waiting_for_its_turn_keeps_no_one_out_of_its_lane() {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
-    let mut endpoint = unstarted_source(SessionRole::ClientOnly, recipient, None);
+    let mut endpoint = unstarted_source(recipient, None).await;
     endpoint.session.client_config.requests = endpoint
         .session
         .client_config

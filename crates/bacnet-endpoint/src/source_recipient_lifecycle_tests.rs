@@ -49,7 +49,7 @@ fn protected(db: &mut ObjectDatabase) {
 #[tokio::test(start_paused = true)]
 async fn source_recipient_canceled_stop_keeps_sealed_membership_until_retry_barrier() {
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::Both, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let db = session.database.as_ref().unwrap().clone();
     let client = client_of(&session);
@@ -112,7 +112,7 @@ async fn source_recipient_canceled_stop_keeps_sealed_membership_until_retry_barr
 #[tokio::test(start_paused = true)]
 async fn source_recipient_drop_does_not_pin_membership_for_dormant_external_read() {
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let db = session.database.as_ref().unwrap().clone();
     let client = client_of(&session);
@@ -152,21 +152,10 @@ async fn source_recipient_drop_does_not_pin_membership_for_dormant_external_read
 async fn source_recipient_protected_topology_preserves_pending_failure_then_releases() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(
-        failures::failure_database(false),
-        SessionRole::ClientOnly,
-        &sink,
-    );
+    let mut session = session(failures::failure_database(false), &sink).await;
     session.start().await.unwrap();
     let permits: Vec<_> = (0..64)
-        .map(|_| {
-            session
-                .notifications
-                .as_ref()
-                .unwrap()
-                .try_admit_audit()
-                .unwrap()
-        })
+        .map(|_| pool(&session).try_admit_audit().unwrap())
         .collect();
     let client = client_of(&session);
     failures::complete_read(&client, &peer, &mut requests).await;
@@ -188,7 +177,7 @@ async fn source_recipient_protected_topology_preserves_pending_failure_then_rele
 #[tokio::test(start_paused = true)]
 async fn public_recipient_write_rechecks_sealed_owner_after_database_wait() {
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let db = session.database.as_ref().unwrap().clone();
     let guard = db.write().await;

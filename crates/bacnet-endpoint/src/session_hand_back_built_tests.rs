@@ -3,12 +3,14 @@
 //! with what that server's start drove undone and what its first passes
 //! did kept; and a refused start's wait for a handle still shared.
 use super::*;
+use crate::{Node, read_only_server};
 use bacnet_objects::load_control::{
     LoadControlObject, LoadControlPersistence, LoadControlSnapshot, LoadShedder, ShedRequest,
     ShedStatus,
 };
 use bacnet_objects::schedule::ScheduleObject;
 use bacnet_objects::trend::TrendLogObject;
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::constructed::{
     BACnetDeviceObjectPropertyReference, BACnetObjectPropertyReference,
 };
@@ -82,13 +84,11 @@ fn restored_load_control(shedder: &Arc<Shedder>) -> Box<dyn BACnetObject> {
     Box::new(object)
 }
 
-/// Start a session of both roles over `db` with a source Audit Reporter
-/// the started link refuses, which it finds once its server is built: the
-/// Audit recipient is another station before the link starts and the
-/// node's own address after. Returns the ended session and its refusal.
-async fn refused_once_built(
-    mut db: ObjectDatabase,
-) -> (EndpointSession<TestTransport>, StartError) {
+/// Start a session over `db` with a source Audit Reporter the started link
+/// refuses, which it finds once its server is built: the Audit recipient
+/// is another station before the link starts and the node's own address
+/// after. Returns the ended session and its refusal.
+async fn refused_once_built(mut db: ObjectDatabase) -> (Node<TestTransport>, StartError) {
     provision(&mut db, Wire::mac(NODE).as_slice());
     let reporter = bacnet_objects::audit::AuditReporterObject::new(1, "Reporter").unwrap();
     let reporter_oid = reporter.object_identifier();
@@ -97,11 +97,14 @@ async fn refused_once_built(
         .port(NODE)
         .local_mac_until_started(Wire::mac(9).as_slice())
         .build();
-    let mut session = EndpointSession::new(link, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut session = Node::builder(Prebuilt::new(link))
         .device(identity())
-        .with_database(db)
-        .with_source_audit_reporter(reporter_oid);
+        .database(db)
+        .server(read_only_server())
+        .source_audit_reporter(reporter_oid)
+        .build()
+        .await
+        .unwrap();
     let refused = session.start().await.unwrap_err();
     (session, refused)
 }
@@ -184,7 +187,7 @@ async fn a_refusal_after_the_server_is_built_keeps_its_first_passes() {
 #[tokio::test(start_paused = true)]
 async fn a_stopped_server_holds_no_handle_on_the_database() {
     let wire = Wire::new();
-    let (mut session, _) = default_session(&wire);
+    let (mut session, _) = default_session(&wire).await;
     session.start().await.unwrap();
     session.stop_server().await;
     assert_eq!(Arc::strong_count(session.database.as_ref().unwrap()), 1);
@@ -198,7 +201,7 @@ async fn a_stopped_server_holds_no_handle_on_the_database() {
 async fn a_cancelled_server_stop_leaves_the_rest_to_the_next() {
     for polls in 1..4 {
         let wire = Wire::new();
-        let (mut session, _) = default_session(&wire);
+        let (mut session, _) = default_session(&wire).await;
         session.start().await.unwrap();
         {
             let stopping = session.stop_server();
@@ -221,24 +224,26 @@ async fn a_cancelled_server_stop_leaves_the_rest_to_the_next() {
     }
 }
 
-/// A ClientOnly session refused once its link started (no request could
-/// state its APDU size), whose link tells `stopped` as its stop ends.
-fn refused_client(stopped: &Arc<Notify>) -> EndpointSession<TestTransport> {
+/// A session whose server build the started link refuses, as
+/// [`super::a_server_build_the_started_link_refuses_hands_the_database_back`]'s
+/// is, and whose link tells `stopped` as its stop ends. (Before #2617 PR 5b
+/// this was a client-only session whose maximum APDU no request could
+/// state; a node with a database now serves it, and takes its identity's
+/// APDU size.)
+async fn refused_late(stopped: &Arc<Notify>) -> Node<TestTransport> {
     let stopped = Arc::clone(stopped);
-    let link = Wire::new()
-        .port(NODE)
-        .after_stop(move || {
-            stopped.notify_one();
-            async { Ok(()) }
-        })
-        .build();
-    let config = SessionConfig {
-        max_apdu_length: 1,
-        ..SessionConfig::default()
-    };
-    EndpointSession::new(link, SessionRole::ClientOnly, config)
+    let link = Wire::new().port(NODE).after_stop(move || {
+        stopped.notify_one();
+        async { Ok(()) }
+    });
+    let (db, server) = audited();
+    Node::builder(Prebuilt::new(broadcasting(link, STATION)))
+        .device(identity())
+        .database(db)
+        .server(server)
+        .build()
+        .await
         .unwrap()
-        .with_database(database())
 }
 
 /// A refused start that ends its session waits a few runtime turns after
@@ -249,7 +254,7 @@ fn refused_client(stopped: &Arc<Notify>) -> EndpointSession<TestTransport> {
 #[tokio::test(start_paused = true)]
 async fn a_refused_start_waits_a_few_turns_for_a_shared_handle() {
     let stopped = Arc::new(Notify::new());
-    let mut session = refused_client(&stopped);
+    let mut session = refused_late(&stopped).await;
     let held = Arc::clone(session.database.as_ref().unwrap());
     let holder = tokio::spawn({
         let stopped = Arc::clone(&stopped);
@@ -265,7 +270,7 @@ async fn a_refused_start_waits_a_few_turns_for_a_shared_handle() {
     assert!(refused.database().is_some(), "{refused}");
     holder.await.unwrap();
 
-    let mut session = refused_client(&stopped);
+    let mut session = refused_late(&stopped).await;
     let held = Arc::clone(session.database.as_ref().unwrap());
     let refused = session.start().await.unwrap_err();
     assert!(refused.database().is_none(), "{refused}");

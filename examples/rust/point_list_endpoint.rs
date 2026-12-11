@@ -12,8 +12,8 @@
 #![allow(clippy::print_stdout)] // an example demonstrates itself by printing
 
 use bacnet_encoding::primitives::decode_application_value;
-use bacnet_endpoint::bip::BipEndpointBuilder;
-use bacnet_endpoint::{DeviceIdentity, EndpointSession, SessionRole};
+use bacnet_endpoint::link::BipLink;
+use bacnet_endpoint::{DeviceIdentity, Node, read_only_server};
 use bacnet_objects::points::{
     Access, Analog, Binary, DeviceInfo, Point, PointList, build_database,
 };
@@ -28,22 +28,22 @@ async fn start(
     instance: u32,
     name: &str,
     points: Vec<Point>,
-) -> Result<EndpointSession<BipTransport>, Box<dyn std::error::Error>> {
+) -> Result<Node<BipTransport>, Box<dyn std::error::Error>> {
     // Vendor 0 is a placeholder: use the identifier ASHRAE assigned you.
     let identity = DeviceIdentity::new(instance, 0)?.with_bip_port(1, 0, Ipv4Addr::LOCALHOST, 0)?;
     let list = PointList::new(DeviceInfo::new(instance).with_name(name), points);
     let database = build_database(list, &identity)?;
-    let mut session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST)
-        .role(SessionRole::Both)
+    let session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
         .database(database)
         .device(identity)
-        .build_session()?;
-    session.start().await?;
+        .server(read_only_server())
+        .start()
+        .await?;
     Ok(session)
 }
 
 /// `session`'s B/IP address as a MAC address.
-fn mac_of(session: &EndpointSession<BipTransport>) -> Result<[u8; 6], &'static str> {
+fn mac_of(session: &Node<BipTransport>) -> Result<[u8; 6], &'static str> {
     let address = session.bip_local_address().ok_or("not started")?;
     Ok(encode_bip_mac(address.ip().octets(), address.port()))
 }

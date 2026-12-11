@@ -66,73 +66,66 @@ async fn change_frames(endpoint: &mut Endpoint) -> (Vec<Sent>, Vec<Sent>) {
 
 #[tokio::test(start_paused = true)]
 async fn an_address_on_the_network_starts_unresolved_and_resolves_once_learned() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
-        // Before #1461 the session refused to start with this recipient.
-        let mut endpoint = source_reporting_to(role, false, address(THIS_NETWORK, SINK)).await;
-        assert_eq!(
-            reliability(&endpoint).await,
-            Reliability::CONFIGURATION_ERROR,
-            "{role:?}"
-        );
-        unreported_read(&mut endpoint).await;
-        assert_eq!(
-            reliability(&endpoint).await,
-            Reliability::CONFIGURATION_ERROR
-        );
-        // Learning the number is the next exchange, so no record went out,
-        // and health follows the number at once, before any operation.
-        endpoint.learn(THIS_NETWORK).await;
-        assert_eq!(reliability(&endpoint).await, Reliability::NO_FAULT_DETECTED);
-        audited_read(&mut endpoint, direct(), SINK).await;
-        // Both recipients resolve: one copy to each, and no broadcast.
-        let next = address(THIS_NETWORK, NEW_SINK);
-        bounded(endpoint.session.write_audit_recipient(Some(next)))
-            .await
-            .unwrap();
-        let (broadcasts, mut copies) = change_frames(&mut endpoint).await;
-        assert!(broadcasts.is_empty(), "{role:?}: no global broadcast");
-        copies.sort_by_key(|sent| sent.link.to_vec());
-        let [old, new] = <[Sent; 2]>::try_from(copies).ok().unwrap();
-        assert_eq!(record(old, SINK), record(new, NEW_SINK));
-        audited_read(&mut endpoint, direct(), NEW_SINK).await;
-        endpoint.stop().await;
-    }
+    // Before #1461 the session refused to start with this recipient.
+    let mut endpoint = source_reporting_to(false, address(THIS_NETWORK, SINK)).await;
+    assert_eq!(
+        reliability(&endpoint).await,
+        Reliability::CONFIGURATION_ERROR
+    );
+    unreported_read(&mut endpoint).await;
+    assert_eq!(
+        reliability(&endpoint).await,
+        Reliability::CONFIGURATION_ERROR
+    );
+    // Learning the number is the next exchange, so no record went out,
+    // and health follows the number at once, before any operation.
+    endpoint.learn(THIS_NETWORK).await;
+    assert_eq!(reliability(&endpoint).await, Reliability::NO_FAULT_DETECTED);
+    audited_read(&mut endpoint, direct(), SINK).await;
+    // Both recipients resolve: one copy to each, and no broadcast.
+    let next = address(THIS_NETWORK, NEW_SINK);
+    bounded(endpoint.session.write_audit_recipient(Some(next)))
+        .await
+        .unwrap();
+    let (broadcasts, mut copies) = change_frames(&mut endpoint).await;
+    assert!(broadcasts.is_empty(), "no global broadcast");
+    copies.sort_by_key(|sent| sent.link.to_vec());
+    let [old, new] = <[Sent; 2]>::try_from(copies).ok().unwrap();
+    assert_eq!(record(old, SINK), record(new, NEW_SINK));
+    audited_read(&mut endpoint, direct(), NEW_SINK).await;
+    endpoint.stop().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_replaced_number_unresolves_the_address_and_a_change_still_goes_ahead() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
-        let mut endpoint = source_reporting_to(role, true, address(THIS_NETWORK, SINK)).await;
-        audited_read(&mut endpoint, direct(), SINK).await;
-        // A later announcement replaces the learned number, and health
-        // follows it at once.
-        endpoint.learn(REMOTE_NETWORK).await;
-        assert_eq!(
-            reliability(&endpoint).await,
-            Reliability::CONFIGURATION_ERROR,
-            "{role:?}"
-        );
-        unreported_read(&mut endpoint).await;
-        // The old address has no route now. The change is not refused for
-        // it: the new recipient gets the record, and a global broadcast
-        // stands in for the old one's copy (Clause 12.11.66).
-        let next = address(REMOTE_NETWORK, NEW_SINK);
-        bounded(endpoint.session.write_audit_recipient(Some(next)))
-            .await
-            .unwrap();
-        let (mut broadcasts, mut copies) = change_frames(&mut endpoint).await;
-        let change = record(copies.pop().expect("the new recipient's copy"), NEW_SINK);
-        assert_eq!(broadcast_record(broadcasts.pop().unwrap()), change);
-        assert_eq!(change.operation, AuditOperation::WRITE);
-        let mut old = bytes::BytesMut::new();
-        bacnet_encoding::constructed::encode_recipient(&mut old, &address(THIS_NETWORK, SINK))
-            .unwrap();
-        assert_eq!(change.current_value.as_deref(), Some(&old[..]));
-        // The next frame is the read's request: nothing else went out.
-        audited_read(&mut endpoint, direct(), NEW_SINK).await;
-        assert_eq!(reliability(&endpoint).await, Reliability::NO_FAULT_DETECTED);
-        endpoint.stop().await;
-    }
+    let mut endpoint = source_reporting_to(true, address(THIS_NETWORK, SINK)).await;
+    audited_read(&mut endpoint, direct(), SINK).await;
+    // A later announcement replaces the learned number, and health
+    // follows it at once.
+    endpoint.learn(REMOTE_NETWORK).await;
+    assert_eq!(
+        reliability(&endpoint).await,
+        Reliability::CONFIGURATION_ERROR
+    );
+    unreported_read(&mut endpoint).await;
+    // The old address has no route now. The change is not refused for
+    // it: the new recipient gets the record, and a global broadcast
+    // stands in for the old one's copy (Clause 12.11.66).
+    let next = address(REMOTE_NETWORK, NEW_SINK);
+    bounded(endpoint.session.write_audit_recipient(Some(next)))
+        .await
+        .unwrap();
+    let (mut broadcasts, mut copies) = change_frames(&mut endpoint).await;
+    let change = record(copies.pop().expect("the new recipient's copy"), NEW_SINK);
+    assert_eq!(broadcast_record(broadcasts.pop().unwrap()), change);
+    assert_eq!(change.operation, AuditOperation::WRITE);
+    let mut old = bytes::BytesMut::new();
+    bacnet_encoding::constructed::encode_recipient(&mut old, &address(THIS_NETWORK, SINK)).unwrap();
+    assert_eq!(change.current_value.as_deref(), Some(&old[..]));
+    // The next frame is the read's request: nothing else went out.
+    audited_read(&mut endpoint, direct(), NEW_SINK).await;
+    assert_eq!(reliability(&endpoint).await, Reliability::NO_FAULT_DETECTED);
+    endpoint.stop().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -140,11 +133,7 @@ async fn an_address_off_a_number_known_at_startup_also_starts_unresolved() {
     // A registered port publishes its number before the source starts. An
     // address on another network starts unresolved too: the number may
     // still come to name it.
-    let mut endpoint = unstarted_source(
-        SessionRole::Both,
-        address(REMOTE_NETWORK, SINK),
-        Some(THIS_NETWORK),
-    );
+    let mut endpoint = unstarted_source(address(REMOTE_NETWORK, SINK), Some(THIS_NETWORK)).await;
     endpoint.start(false).await;
     assert_eq!(
         reliability(&endpoint).await,

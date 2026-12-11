@@ -1,5 +1,7 @@
 //! A real peer independently advertises each receive bound in Connect-Accept.
 use super::*;
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -101,10 +103,13 @@ async fn outbound_tls_endpoint_original_budget_uses_each_peer_limit_without_hub(
             assert!(matches!(decode_apdu(npdu.payload).unwrap(),Apdu::Abort(a) if a.invoke_id==75));
         });
         let (port, mut local, hub) = start_port(&ca, uri).await;
-        let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-            .unwrap()
+        let mut session = Node::builder(Prebuilt::new(port))
             .device(node())
-            .with_database(database(&"long".repeat(30)));
+            .database(database(&"long".repeat(30)))
+            .server(read_only_server())
+            .build()
+            .await
+            .unwrap();
         session.start().await.unwrap();
         bounded(async { tokio::select! {
             result=peer=>result.unwrap(),

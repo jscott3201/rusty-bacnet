@@ -34,22 +34,9 @@ fn bip_socket(mac: &[u8]) -> Option<std::net::SocketAddrV4> {
     ))
 }
 
-/// The server a node runs when its builder was given none.
-#[derive(Clone, Copy)]
-enum DefaultServer {
-    /// A silent client, or a client-only session: no server.
-    None,
-    /// A node with a Device: the standalone default.
-    Standalone,
-    /// A session with a server role made through the endpoint builders:
-    /// the read-only stance a session had without a builder.
-    ReadOnly,
-}
-
 /// A node's settings once every check that needs no I/O has passed.
 pub(crate) struct Prepared {
     settings: Box<NodeSettings>,
-    default_server: DefaultServer,
     /// The MACs of the identity's BACnet/SC ports, for a BACnet/SC link.
     sc_ports: Vec<MacAddr>,
     /// The link is IPv4 B/IP, whose bindings the node keeps as socket
@@ -58,29 +45,14 @@ pub(crate) struct Prepared {
 }
 
 impl NodeSettings {
-    /// The role of the session the node is: the endpoint builders' own, or
-    /// both roles with a Device and the client's alone without.
-    fn role(&self) -> SessionRole {
-        self.legacy_role.unwrap_or(if self.identity.is_some() {
-            SessionRole::Both
-        } else {
-            SessionRole::ClientOnly
-        })
-    }
-
-    fn default_server(&self) -> DefaultServer {
-        match self.legacy_role {
-            Some(SessionRole::ServerOnly | SessionRole::Both) => DefaultServer::ReadOnly,
-            Some(SessionRole::ClientOnly) => DefaultServer::None,
-            None if self.identity.is_some() => DefaultServer::Standalone,
-            None => DefaultServer::None,
-        }
-    }
-
     /// What the node is, and what may not stand beside that (the note's
-    /// §4.2). A session made through the endpoint builders is checked at
-    /// its start instead.
-    fn check_shape(&self, server: Option<&NodeBuilderFacts>) -> Result<(), Error> {
+    /// §4.2), on a link of kind `kind` when it is known before the link is
+    /// open.
+    fn check_shape(
+        &self,
+        server: Option<&NodeBuilderFacts>,
+        kind: Option<DataLink>,
+    ) -> Result<(), Error> {
         match (&self.identity, self.silent) {
             (None, false) => {
                 return Err(refused(
@@ -107,6 +79,12 @@ impl NodeSettings {
         let Some(identity) = &self.identity else {
             return self.check_silent(server.is_some());
         };
+        if self.max_apdu_length.is_some() {
+            return Err(refused(
+                "max_apdu_length() is a silent client's: a node with device() takes its \
+                 largest APDU from its identity (DeviceIdentity::with_max_apdu)",
+            ));
+        }
         if let Some(path) = &self.device_storage_path
             && self.database.is_some()
         {
@@ -136,8 +114,27 @@ impl NodeSettings {
                      with database()",
                 ));
             }
+        } else if self.has_bindings() {
+            return Err(refused(
+                "source Audit bindings need source_audit_reporter(): they only route the \
+                 Reporter's records, so without one they would do nothing",
+            ));
+        }
+        if self.registered_network_port.is_some()
+            && kind.is_some_and(|kind| !matches!(kind, DataLink::Bip | DataLink::Bip6))
+        {
+            return Err(refused(
+                "registered_network_port() needs a B/IP or B/IPv6 link: the node registers \
+                 no Network Port on any other kind of link, an MS/TP or BACnet/SC one among \
+                 them",
+            ));
         }
         Ok(())
+    }
+
+    /// Whether any source Audit binding was given, direct or routed.
+    fn has_bindings(&self) -> bool {
+        !self.bindings.is_empty() || !self.routed.is_empty()
     }
 
     /// A silent client has no Device: what describes or serves one would be
@@ -168,6 +165,21 @@ impl NodeSettings {
         if self.source_audit_reporter.is_some() {
             return Err(refused(
                 "source_audit_reporter() needs device(): a silent client has no Audit Reporter",
+            ));
+        }
+        if self
+            .max_apdu_length
+            .is_some_and(|len| len < bacnet_encoding::apdu::MINIMUM_MESSAGE_SIZE)
+        {
+            return Err(refused(
+                "max_apdu_length() is below 50: no request can state a smaller largest APDU \
+                 the client accepts",
+            ));
+        }
+        if self.has_bindings() {
+            return Err(refused(
+                "source Audit bindings need device() and source_audit_reporter(): a silent \
+                 client sends no source Audit records for them to route",
             ));
         }
         Ok(())
@@ -263,32 +275,27 @@ impl NodeSettings {
 
     /// Every check that needs no I/O, in the order a refusal is reported:
     /// what the node is, the node's own settings, its source Audit
-    /// bindings, the link's settings, `extra` (an endpoint builder's own
-    /// wording of a refusal), then the identity against the link. Gives the
-    /// MACs the link is told.
+    /// bindings, the link's settings, then the identity against the link.
+    /// Gives the MACs the link is told.
     pub(crate) fn check<L: LinkSpec>(
         &self,
         link: &L,
         server: Option<&NodeBuilderFacts>,
-        extra: impl FnOnce() -> Result<(), Error>,
     ) -> Result<Vec<MacAddr>, Error> {
-        if self.legacy_role.is_none() {
-            self.check_shape(server)?;
-        }
+        let kind = link.data_link();
+        self.check_shape(server, kind)?;
         if self.queue_capacity == 0 {
             return Err(refused(
                 "endpoint session queue capacity must be greater than zero",
             ));
         }
         self.requests.validate()?;
-        let kind = link.data_link();
         let reference = link
             .binding_reference()
             .map(|reference| L::peer_mac(&reference));
         self.check_bindings(kind, reference.as_ref())?;
         link.validate(LinkNode::silent())?;
-        extra()?;
-        if let (None, Some(identity), Some(kind)) = (self.legacy_role, &self.identity, kind) {
+        if let (Some(identity), Some(kind)) = (&self.identity, kind) {
             identity.protocol_revision().check_data_link(kind)?;
         }
         let sc_ports = self.sc_ports(kind, reference.as_ref())?;
@@ -310,27 +317,17 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// link to open, the server builder it was given and the rest, ready to
     /// compose the node over the opened link. A refusal hands back the
     /// database.
-    pub(crate) fn prepare(self) -> Result<Parts<L>, StartError> {
-        self.prepare_with(|_| Ok(()))
-    }
-
-    /// [`prepare`](Self::prepare), with an endpoint builder's own wording
-    /// of a refusal, `extra`, made before the identity meets the link.
     #[inline(never)]
-    pub(crate) fn prepare_with(
-        self,
-        extra: impl FnOnce(&NodeSettings) -> Result<(), Error>,
-    ) -> Result<Parts<L>, StartError> {
+    pub(crate) fn prepare(self) -> Result<Parts<L>, StartError> {
         let Self {
             link,
             mut settings,
             server,
         } = self;
         let facts = server.as_deref().map(ServerBuilder::node_facts);
-        match settings.check(&link, facts.as_ref(), || extra(&settings)) {
+        match settings.check(&link, facts.as_ref()) {
             Ok(sc_ports) => {
                 let prepared = Prepared {
-                    default_server: settings.default_server(),
                     bip: link.data_link() == Some(DataLink::Bip),
                     settings,
                     sc_ports,
@@ -339,43 +336,6 @@ impl<L: LinkSpec> NodeBuilder<L> {
             }
             Err(error) => Err(start_refused(error, settings.database.take())),
         }
-    }
-
-    /// Builds the node without waiting, over the transport `open` makes of
-    /// the link: for the endpoint builders, whose links open at once and
-    /// which may wrap the transport in another type. They give the builder
-    /// no server.
-    pub(crate) fn build_with<U: TransportPort + 'static>(
-        self,
-        open: impl FnOnce(L, LinkNode<'_>) -> Result<(U, LinkHandles), Error>,
-    ) -> Result<Node<U>, StartError> {
-        let (link, server, prepared) = self.prepare()?;
-        debug_assert!(server.is_none(), "an endpoint builder holds no server");
-        match open(link, prepared.link_node()) {
-            Ok((transport, handles)) => prepared.finish(transport, handles, None),
-            Err(error) => Err(prepared.refused(error)),
-        }
-    }
-}
-
-impl<L: LinkSpec> NodeBuilder<L> {
-    /// The link alone, for an endpoint builder's `build_transport`, which
-    /// refuses what only a session can keep: a bare transport would
-    /// discard it.
-    pub(crate) fn transport_only(self) -> Result<L, Error> {
-        let settings = &self.settings;
-        if settings.registered_network_port.is_some() {
-            return Err(refused(
-                "Network Port registration requires build_session()",
-            ));
-        }
-        if settings.device_storage_path.is_some() {
-            return Err(refused("a Device storage path requires build_session()"));
-        }
-        if !settings.bindings.is_empty() || !settings.routed.is_empty() {
-            return Err(refused("source Audit route data requires build_session()"));
-        }
-        Ok(self.link)
     }
 }
 
@@ -394,10 +354,10 @@ impl Prepared {
     /// link's `handles`, and `server` when the builder was given one for
     /// this transport type.
     ///
-    /// A node made through [`NodeBuilder`]'s own API is checked once more
-    /// here, against what only the opened link tells (a prebuilt
-    /// transport's own address and kind, the links behind a router's
-    /// application port), while the database is still the caller's.
+    /// The node is checked once more here, against what only the opened
+    /// link tells (a prebuilt transport's own address and kind, the links
+    /// behind a router's application port), while the database is still
+    /// the caller's.
     #[inline(never)]
     pub(crate) fn finish<T: TransportPort + 'static>(
         self,
@@ -407,20 +367,20 @@ impl Prepared {
     ) -> Result<Node<T>, StartError> {
         let Self {
             settings,
-            default_server,
             bip,
             sc_ports: _,
         } = self;
         let settings = *settings;
-        let config = SessionConfig {
+        let config = NodeConfig {
             queue_capacity: settings.queue_capacity,
             requests: settings.requests,
             max_apdu_length: settings
                 .max_apdu_length
-                .unwrap_or(SessionConfig::default().max_apdu_length),
+                .unwrap_or(NodeConfig::default().max_apdu_length),
             accept_complex_ack_for_simple_services: settings.accept_complex_ack_for_simple_services,
         };
-        let mut node = Node::compose(transport, handles, settings.role(), config);
+        let serves = settings.identity.is_some();
+        let mut node = Node::compose(transport, handles, serves, config);
         for (device, mac) in settings.bindings {
             match bip.then(|| bip_socket(&mac)).flatten() {
                 Some(address) => node.source_audit_bindings.push((device, address)),
@@ -428,27 +388,21 @@ impl Prepared {
             }
         }
         node.source_audit_routed_bindings = settings.routed;
-        if settings.legacy_role.is_none()
-            && let Err(error) = node.check_opened(settings.identity.as_ref())
-        {
+        if let Err(error) = node.check_opened(settings.identity.as_ref()) {
             return Err(start_refused(error, settings.database));
         }
-        if let Some(db) = settings.database {
-            node = node.with_database(db);
-        }
+        node.database = settings.database.map(|db| Arc::new(RwLock::new(db)));
         node.device_storage_path = settings.device_storage_path;
         if let Some(identity) = settings.identity {
-            node = node.device(identity);
+            node.set_identity(identity);
         }
         node.registered_network_port = settings.registered_network_port;
         node.source_audit_reporter = settings.source_audit_reporter;
+        // A node with a Device runs the standalone default unless given a
+        // server; a silent client runs none.
         node.server_builder = server
             .map(|builder| *builder)
-            .or_else(|| match default_server {
-                DefaultServer::None => None,
-                DefaultServer::Standalone => Some(BACnetServer::generic_builder()),
-                DefaultServer::ReadOnly => Some(read_only_server()),
-            });
+            .or_else(|| serves.then(BACnetServer::generic_builder));
         Ok(node)
     }
 }

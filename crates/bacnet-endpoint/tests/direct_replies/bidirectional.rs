@@ -4,7 +4,9 @@ use bacnet_encoding::{
     apdu::{ComplexAck, decode_apdu, encode_apdu},
     npdu::{Npdu, decode_npdu, encode_npdu},
 };
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_services::read_property::ReadPropertyACK;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     port::{DirectResponse, DirectResponseScope, ReceivedNpdu, TransportPort},
     sc::{LoopbackWebSocket, ScTransport, WebSocketPort},
@@ -252,11 +254,13 @@ async fn outbound_tls_live_endpoint_and_server_return_data_on_original_socket() 
         let ca = TestCa::new();
         let (mut peer, port) = Peer::start(&ca).await;
         if endpoint {
-            let mut session =
-                EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-                    .unwrap()
-                    .device(node())
-                    .with_database(database("outbound"));
+            let mut session = Node::builder(Prebuilt::new(port))
+                .device(node())
+                .database(database("outbound"))
+                .server(read_only_server())
+                .build()
+                .await
+                .unwrap();
             session.start().await.unwrap();
             peer.send(&read_name(73)).await;
             assert!(matches!(peer.receive().await,Apdu::ComplexAck(a) if a.invoke_id==73));

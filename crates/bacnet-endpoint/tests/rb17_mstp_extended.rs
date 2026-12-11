@@ -16,8 +16,8 @@ use std::time::Duration;
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_encoding::primitives::encode_property_value;
-use bacnet_endpoint::mstp::MstpEndpointBuilder;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_transport::link::{LinkNode, MstpLink};
 use bacnet_transport::mstp::codec::{MAX_EXTENDED_MPDU_DATA, MAX_STANDARD_MPDU_DATA};
 use bacnet_transport::mstp::{LoopbackSerial, MstpConfig, MstpExecutionMode, MstpTransport};
 use bacnet_transport::port::TransportPort;
@@ -27,6 +27,12 @@ use bacnet_types::primitives::PropertyValue;
 use bytes::{Bytes, BytesMut};
 use mstp_wire::{FrameType, MstpFrame};
 use rb17_harness::*;
+
+/// The unstarted transport `link` opens, as a silent client's build opens
+/// it.
+fn opened(link: MstpLink<LoopbackSerial>) -> MstpTransport<LoopbackSerial> {
+    link.open_now(LinkNode::silent()).unwrap().transport
+}
 
 /// An NPDU of `length` octets; `expecting_reply` sets the control octet's
 /// data-expecting-reply bit.
@@ -43,30 +49,27 @@ fn npdu(length: usize, expecting_reply: bool, tag: u8) -> Vec<u8> {
 #[tokio::test]
 async fn the_option_lifts_the_identity_bound_to_1476() {
     let (serial, _peer) = LoopbackSerial::pair();
-    let standard = MstpEndpointBuilder::new(serial, SESSION_MAC)
-        .build_transport()
-        .unwrap();
+    let standard = opened(MstpLink::new(serial, SESSION_MAC));
     assert!(!standard.config().extended_frames);
     assert_eq!(standard.max_npdu_length(), MAX_STANDARD_MPDU_DATA);
     assert_eq!(standard.local_receive_apdu_capacity(), 480);
 
     for (extended, expected) in [(false, 480), (true, 1476)] {
         let (serial, _peer) = LoopbackSerial::pair();
-        let mut session = MstpEndpointBuilder::new(serial, SESSION_MAC)
-            .extended_frames(extended)
-            .device(identity(Frames::Extended))
-            .build_session()
-            .unwrap();
+        let mut session =
+            Node::builder(MstpLink::new(serial, SESSION_MAC).extended_frames(extended))
+                .device(identity(Frames::Extended))
+                .server(read_only_server())
+                .build()
+                .await
+                .unwrap();
         session.start().await.unwrap();
         assert_eq!(session.identity().unwrap().max_apdu_length(), expected);
         session.stop().await.unwrap();
     }
 
     let (serial, _peer) = LoopbackSerial::pair();
-    let extended = MstpEndpointBuilder::new(serial, SESSION_MAC)
-        .extended_frames(true)
-        .build_transport()
-        .unwrap();
+    let extended = opened(MstpLink::new(serial, SESSION_MAC).extended_frames(true));
     assert!(extended.config().extended_frames);
     assert_eq!(extended.max_npdu_length(), MAX_EXTENDED_MPDU_DATA);
     assert_eq!(extended.local_receive_apdu_capacity(), 1476);
@@ -76,11 +79,12 @@ async fn the_option_lifts_the_identity_bound_to_1476() {
     let id = identity(Frames::Extended);
     assert_eq!(id.max_apdu_length(), 1476);
     assert!(
-        MstpEndpointBuilder::new(serial, SESSION_MAC)
-            .extended_frames(true)
+        Node::builder(MstpLink::new(serial, SESSION_MAC).extended_frames(true))
             .database(db_with_analog(&id, 1, 1.0))
             .device(id)
-            .build_session()
+            .server(read_only_server())
+            .build()
+            .await
             .is_ok()
     );
 }
@@ -92,12 +96,12 @@ async fn the_option_lifts_the_identity_bound_to_1476() {
 #[tokio::test(start_paused = true)]
 async fn a_1497_octet_npdu_passes_with_the_option() {
     let (endpoint_end, peer_end) = LoopbackSerial::pair();
-    let mut endpoint = MstpEndpointBuilder::new(endpoint_end, 0)
-        .max_master(1)
-        .baud_rate(38_400)
-        .extended_frames(true)
-        .build_transport()
-        .unwrap();
+    let mut endpoint = opened(
+        MstpLink::new(endpoint_end, 0)
+            .max_master(1)
+            .baud_rate(38_400)
+            .extended_frames(true),
+    );
     let mut peer = MstpTransport::new(
         peer_end,
         MstpConfig {
@@ -145,9 +149,7 @@ async fn a_1497_octet_npdu_passes_with_the_option() {
     peer.stop().await.unwrap();
 
     let (serial, _peer) = LoopbackSerial::pair();
-    let mut standard = MstpEndpointBuilder::new(serial, 0)
-        .build_transport()
-        .unwrap();
+    let mut standard = opened(MstpLink::new(serial, 0));
     let _npdus = standard.start().await.unwrap();
     let refused = standard
         .send_unicast(&npdu(MAX_EXTENDED_MPDU_DATA, false, 1), &[1])
@@ -173,7 +175,7 @@ async fn long_answer_impl(mode: MstpExecutionMode) {
         .collect();
     let id = identity(Frames::Extended);
     let db = db_with_named_analog(&id, 1, &name, 1.0);
-    let mut h = Harness::with_database(mode, SessionRole::Both, Frames::Extended, id, db).await;
+    let mut h = Harness::with_database(mode, Frames::Extended, id, db).await;
     let request = read_apdu(5, 1, PropertyIdentifier::OBJECT_NAME, 1476);
     h.peer_deliver(&MstpFrame {
         frame_type: FrameType::BACNET_DATA_EXPECTING_REPLY,

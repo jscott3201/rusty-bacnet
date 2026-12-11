@@ -1,19 +1,19 @@
 //! Independent byte/UDP helpers adapted from the full-server B/IP fixture.
 #![allow(clippy::print_stderr)] // the fixture reports skipped setups outside a test function
-use bacnet_endpoint::{bip::BipEndpointBuilder, session::EndpointSession};
+use bacnet_endpoint::{Node, RequestSettings, read_only_server};
 use bacnet_objects::{
     analog::AnalogInputObject,
     database::ObjectDatabase,
     network_port::{BipPortConfig, NetworkPortObject},
 };
-use bacnet_transport::bip::BipTransport;
+use bacnet_transport::{bip::BipTransport, link::BipLink};
 use bacnet_types::enums::EngineeringUnits;
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     time::Duration,
 };
 use tokio::net::UdpSocket;
-pub type Endpoint = EndpointSession<BipTransport>;
+pub type Endpoint = Node<BipTransport>;
 pub const BROADCAST: Ipv4Addr = Ipv4Addr::new(127, 255, 255, 255);
 pub const QUERY: &[u8] = &[1, 0x80, 0x12];
 pub async fn bounded<T>(f: impl std::future::Future<Output = T>) -> T {
@@ -155,11 +155,12 @@ pub fn observer() -> (UdpSocket, u16) {
     let port = socket.local_addr().unwrap().port();
     (socket, port)
 }
-/// Starts the endpoint and returns its start error as the I/O error
+/// Starts a node on `link`, with a Device and the read-only server, and
+/// returns its start error as the I/O error
 /// [`rerun_on_lost_port`](crate::port_retry::rerun_on_lost_port) judges: a
 /// start on an [`observer`] port can lose it to another process after the
 /// observer's bind (#2425). A start on port 0 cannot, so its callers unwrap.
-pub async fn start(builder: BipEndpointBuilder) -> std::io::Result<(Endpoint, SocketAddrV4)> {
+pub async fn start(link: BipLink) -> std::io::Result<(Endpoint, SocketAddrV4)> {
     let mut db = ObjectDatabase::new();
     db.add(Box::new(
         NetworkPortObject::new_bip(
@@ -177,12 +178,17 @@ pub async fn start(builder: BipEndpointBuilder) -> std::io::Result<(Endpoint, So
         AnalogInputObject::new(1, "Number progress", EngineeringUnits::SQUARE_METERS).unwrap();
     analog.set_present_value(42.0);
     db.add(Box::new(analog)).unwrap();
-    // A server role runs a full server on the node's identity.
     let identity = bacnet_endpoint::DeviceIdentity::new(1001, 42).unwrap();
-    let mut endpoint = builder
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(Duration::from_secs(2))
+        .with_apdu_retries(0);
+    let mut endpoint = Node::builder(link)
         .database(db)
         .device(identity)
-        .build_session()
+        .server(read_only_server())
+        .requests(requests)
+        .build()
+        .await
         .unwrap();
     // On the wall clock: the session's Number task, which takes its waits
     // as the session starts on this thread, listens briefly and holds off
@@ -201,11 +207,11 @@ pub async fn start(builder: BipEndpointBuilder) -> std::io::Result<(Endpoint, So
     let local = endpoint.bip_local_address().unwrap();
     Ok((endpoint, local))
 }
-pub fn builder() -> BipEndpointBuilder {
+pub fn builder() -> BipLink {
     builder_on(0)
 }
-pub fn builder_on(port: u16) -> BipEndpointBuilder {
-    BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, port, BROADCAST).client_timers(2000, 0)
+pub fn builder_on(port: u16) -> BipLink {
+    BipLink::new(Ipv4Addr::LOCALHOST, port, BROADCAST)
 }
 /// Stops the endpoint and binds its address, which only succeeds once the
 /// endpoint has closed its wildcard socket. The bind's result goes back to

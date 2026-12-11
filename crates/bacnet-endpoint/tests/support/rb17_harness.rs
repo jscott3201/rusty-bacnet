@@ -1,9 +1,9 @@
-//! The RB-17 MS/TP harness the proof files share: a session under test,
-//! built by [`MstpEndpointBuilder`], and a raw-frame peer, over
-//! [`LoopbackSerial::pair`]. Each file declares `mstp_wire` beside it.
+//! The RB-17 MS/TP harness the proof files share: a node under test, built
+//! on an [`MstpLink`], and a raw-frame peer, over [`LoopbackSerial::pair`].
+//! Each file declares `mstp_wire` beside it.
 //!
-//! The session's link runs standard frames, or extended ones with
-//! [`MstpEndpointBuilder::extended_frames`] (#1663), when its identity then
+//! The node's link runs standard frames, or extended ones with
+//! [`MstpLink::extended_frames`] (#1663), when its identity then
 //! advertises a Max_APDU_Length_Accepted of 1476.
 
 #![allow(dead_code)]
@@ -17,13 +17,13 @@ use bacnet_encoding::apdu::{
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_endpoint::identity::{DeviceIdentity, build_database_with_extra};
-use bacnet_endpoint::mstp::MstpEndpointBuilder;
-use bacnet_endpoint::session::{EndpointSession, SessionRole};
+use bacnet_endpoint::{Node, RequestSettings, read_only_server};
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_server::server::ServerBuilder;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_transport::link::MstpLink;
 use bacnet_transport::mstp::{
     LoopbackSerial, MstpExecutionMode, MstpThreadConfig, MstpTransport, SerialPort,
 };
@@ -87,7 +87,7 @@ fn on_test_time(mode: &MstpExecutionMode) -> bool {
 pub enum Frames {
     /// Standard frames only, the builder's default: APDUs of up to 480.
     Standard,
-    /// Extended frames on (`MstpEndpointBuilder::extended_frames`): APDUs of
+    /// Extended frames on (`MstpLink::extended_frames`): APDUs of
     /// up to 1476.
     Extended,
 }
@@ -163,8 +163,18 @@ impl SerialPort for ObservedSerial {
     }
 }
 
+/// What the node under test is: a Device, which serves and asks, or a
+/// silent client, which only asks and serves nothing. (Before #2617 PR 5b
+/// these were a session's `Both` and `ClientOnly` roles; a `ServerOnly`
+/// one is a Device now.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Device,
+    Silent,
+}
+
 pub struct Harness {
-    pub session: EndpointSession<MstpTransport<ObservedSerial>>,
+    pub session: Node<MstpTransport<ObservedSerial>>,
     pub peer: Arc<LoopbackSerial>,
     pub writes: mpsc::UnboundedReceiver<MstpFrame>,
     pub drain: tokio::task::JoinHandle<()>,
@@ -174,42 +184,52 @@ pub struct Harness {
 }
 
 impl Harness {
-    pub async fn new(mode: MstpExecutionMode, role: SessionRole, frames: Frames) -> Self {
-        let id = identity(frames);
-        let db = db_with_analog(&id, 1, 11.0);
-        Self::with_database(mode, role, frames, id, db).await
+    /// A node of `kind`: as a [`Kind::Device`], [`identity`] with AI-1 at
+    /// 11.0 and the read-only server.
+    pub async fn new(mode: MstpExecutionMode, kind: Kind, frames: Frames) -> Self {
+        match kind {
+            Kind::Device => {
+                let id = identity(frames);
+                let db = db_with_analog(&id, 1, 11.0);
+                Self::with_database(mode, frames, id, db).await
+            }
+            Kind::Silent => Self::build(mode, frames, None).await,
+        }
     }
 
+    /// A Device node over `db`, with the read-only server.
     pub async fn with_database(
         mode: MstpExecutionMode,
-        role: SessionRole,
         frames: Frames,
         id: DeviceIdentity,
         db: ObjectDatabase,
     ) -> Self {
-        Self::build(mode, role, frames, id, db, None).await
+        Self::build(mode, frames, Some((id, db, read_only_server()))).await
     }
 
-    /// [`Self::new`] for a session that builds a full server from
+    /// [`Self::new`] for a Device node that builds its full server from
     /// `builder` at start (#2617), in place of the read-only one.
     pub async fn with_server(
         mode: MstpExecutionMode,
-        role: SessionRole,
         frames: Frames,
         builder: ServerBuilder<MstpTransport<ObservedSerial>>,
     ) -> Self {
         let id = identity(frames);
         let db = db_with_analog(&id, 1, 11.0);
-        Self::build(mode, role, frames, id, db, Some(builder)).await
+        Self::build(mode, frames, Some((id, db, builder))).await
     }
 
+    /// A node on the harness's link: a Device over the database with the
+    /// server built from the builder given, or a silent client that takes
+    /// the APDUs the link carries.
     async fn build(
         mode: MstpExecutionMode,
-        role: SessionRole,
         frames: Frames,
-        id: DeviceIdentity,
-        db: ObjectDatabase,
-        server: Option<ServerBuilder<MstpTransport<ObservedSerial>>>,
+        device: Option<(
+            DeviceIdentity,
+            ObjectDatabase,
+            ServerBuilder<MstpTransport<ObservedSerial>>,
+        )>,
     ) -> Self {
         let (session_end, peer_end) = LoopbackSerial::pair();
         let (write_tx, writes) = mpsc::unbounded_channel();
@@ -217,21 +237,20 @@ impl Harness {
             inner: session_end,
             writes: write_tx,
         };
-        let mut session = MstpEndpointBuilder::new(observed, SESSION_MAC)
+        let link = MstpLink::new(observed, SESSION_MAC)
             .max_master(7)
             .extended_frames(frames.extended())
-            .execution_mode(mode.clone())
-            .role(role)
-            // Bounded queues + client timers mirror the RB-16 proof shape.
-            .queue_capacity(32)
-            .client_timers(2_000, 0)
-            .database(db)
-            .device(id)
-            .build_session()
-            .expect("mstp session must build");
-        if let Some(builder) = server {
-            session = session.with_server(builder);
-        }
+            .execution_mode(mode.clone());
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(Duration::from_secs(2))
+            .with_apdu_retries(0);
+        // Bounded queues + client timers mirror the RB-16 proof shape.
+        let node = Node::builder(link).queue_capacity(32).requests(requests);
+        let node = match device {
+            Some((id, db, server)) => node.database(db).device(id).server(server),
+            None => node.silent_client().max_apdu_length(frames.max_apdu()),
+        };
+        let mut session = node.build().await.expect("mstp session must build");
         session.start().await.expect("mstp session must start");
         let peer = Arc::new(peer_end);
         let drain_peer = Arc::clone(&peer);
@@ -296,7 +315,7 @@ impl Harness {
     /// The session's MAC state and counters, for a failure message: they
     /// tell a dropped request from a late or missing answer.
     pub fn link_report(&self) -> String {
-        match self.session.mstp_diagnostics() {
+        match &self.session.link().mstp {
             Some(diagnostics) => format!(
                 "node {:?}, {:?}",
                 diagnostics.node_state(),
@@ -341,7 +360,9 @@ impl Harness {
     pub async fn peer_deliver(&self, frame: &MstpFrame) {
         let diagnostics = self
             .session
-            .mstp_diagnostics()
+            .link()
+            .mstp
+            .clone()
             .expect("an MS/TP session has diagnostics");
         for _ in 0..DELIVERY_ATTEMPTS {
             let before = diagnostics.snapshot().mac;

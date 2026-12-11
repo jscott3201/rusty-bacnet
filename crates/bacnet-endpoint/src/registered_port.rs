@@ -11,47 +11,9 @@ use bacnet_transport::port::{Bip6Port, BipPort};
 /// capacity: B/IP's or B/IPv6's.
 pub(super) type BoundPorts = (Option<(BipPort, u16)>, Option<(Bip6Port, u16)>);
 
-impl<T: TransportPort + 'static> EndpointSession<T> {
-    /// Select one existing built-in Network Port for the owned B/IP or
-    /// B/IPv6 link, in whichever mode the transport runs: an IPV4 port for
-    /// B/IP, an IPV6 one for B/IPv6.
-    /// Startup requires a matching concrete interface, identity entry and database
-    /// snapshot, and a B/IPv6 transport built with the served Device's
-    /// instance (the identity's, else the database's Device), which is its
-    /// VMAC (#2057). It publishes the actual address, UDP port and MAC (a
-    /// B/IPv6 link's VMAC) before the server takes requests.
-    ///
-    /// There is no B/IPv6 endpoint builder, as there is no B/IPv6 server
-    /// builder: compose the session over a `Bip6Transport` (the
-    /// `bacnet-transport/ipv6` feature) and declare the port with
-    /// [`DeviceIdentity::with_bip6_port`](crate::DeviceIdentity::with_bip6_port).
-    ///
-    /// ```no_run
-    /// use std::net::Ipv6Addr;
-    /// use bacnet_endpoint::{DeviceIdentity, EndpointSession, SessionConfig, SessionRole};
-    /// use bacnet_transport::bip6::Bip6Transport;
-    /// use bacnet_types::{enums::ObjectType, primitives::ObjectIdentifier};
-    ///
-    /// # async fn example() -> Result<(), bacnet_types::error::Error> {
-    /// let identity = DeviceIdentity::new(1234, 42)?.with_bip6_port(1, 6, Ipv6Addr::LOCALHOST, 0)?;
-    /// let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1)?;
-    /// // The VMAC comes from the Device instance (Clause H.7.2).
-    /// let transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(identity.instance()));
-    /// let mut session =
-    ///     EndpointSession::new(transport, SessionRole::ServerOnly, SessionConfig::default())?
-    ///         .device(identity)
-    ///         .with_registered_network_port(port);
-    /// session.start().await?; // Port 1 now serves the bound address and VMAC.
-    /// session.stop().await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn with_registered_network_port(mut self, oid: ObjectIdentifier) -> Self {
-        self.assert_configurable();
-        self.registered_network_port = Some(oid);
-        self
-    }
-
+impl<T: TransportPort + 'static> Node<T> {
+    /// Reserve and publish the Network Port
+    /// [`NodeBuilder::registered_network_port`] named, on the started link.
     pub(super) async fn prepare_registered_port(&mut self) -> Result<(), Error> {
         let Some(oid) = self.registered_network_port else {
             return Ok(());

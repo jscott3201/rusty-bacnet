@@ -5,7 +5,9 @@
 //! end that reads and writes NPDUs, so it sees every DNET and link
 //! destination.
 use super::*;
+use crate::Node;
 use bacnet_encoding::npdu::{Npdu, decode_npdu};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendMode, TestTransport};
 
@@ -35,7 +37,7 @@ fn control_link(inner: LoopbackTransport, gate: Arc<tokio::sync::Semaphore>) -> 
 /// 999 as station 5 on network 7, and the bare peer at station 5 on the
 /// same link.
 struct Link {
-    session: EndpointSession<TestTransport>,
+    session: Node<TestTransport>,
     peer: LoopbackTransport,
     rx: tokio::sync::mpsc::Receiver<ReceivedNpdu>,
     /// The session's sends' gate, open until a test closes it.
@@ -66,19 +68,19 @@ impl Link {
             )
             .unwrap();
         let gate = Arc::new(tokio::sync::Semaphore::new(1 << 20));
-        let mut session = EndpointSession::new(
-            control_link(near, Arc::clone(&gate)),
-            SessionRole::ClientOnly,
-            SessionConfig::default(),
-        )
-        .unwrap()
-        .with_database(db)
-        .with_source_audit_routed_device_binding(
-            oid(ObjectType::DEVICE, 999),
-            BOUND,
-            MacAddr::from_slice(&STATION),
-        )
-        .with_source_audit_reporter(selected());
+        let mut session = Node::builder(Prebuilt::new(control_link(near, Arc::clone(&gate))))
+            .device(crate::DeviceIdentity::new(123, 42).unwrap())
+            .database(db)
+            .server(read_only_server())
+            .source_audit_reporter(selected())
+            .source_audit_routed_device_binding(
+                oid(ObjectType::DEVICE, 999),
+                BOUND,
+                MacAddr::from_slice(&STATION),
+            )
+            .build()
+            .await
+            .unwrap();
         session.start().await.unwrap();
         let rx = peer.start().await.unwrap();
         Self {
@@ -194,7 +196,7 @@ async fn a_number_change_takes_routed_records_in_flight_and_queued_as_local() {
     assert_eq!(npdu.destination.unwrap().network, BOUND);
     assert_eq!(record.operation, AuditOperation::DEVICE_RESET);
     // Every other admission permit held: the next record is lost, counted.
-    let owner = Arc::clone(link.session.notifications.as_ref().unwrap());
+    let owner = Arc::clone(pool(&link.session));
     let permits: Vec<_> = std::iter::from_fn(|| owner.try_admit_audit().ok()).collect();
     link.session.report_device_reset_local().await.unwrap();
     // The router's announcement has the session ask, and its answer to

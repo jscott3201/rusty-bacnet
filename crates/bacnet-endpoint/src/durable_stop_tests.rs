@@ -18,33 +18,28 @@ async fn served_snapshot(db: &RwLock<ObjectDatabase>) -> NotificationClassSnapsh
 
 #[tokio::test(flavor = "current_thread")]
 async fn graceful_stop_waits_for_save_and_correction_without_blocking_runtime() {
-    for role in [SessionRole::ServerOnly, SessionRole::Both] {
-        let storage = Storage::holding();
-        let (class, _dropped_on) = reporting_class(&storage);
-        let mut endpoint = started_with(role, class).await;
-        let db = database(&endpoint);
-        let go = stage_held_save(&db, &storage).await;
-        let expected = served_snapshot(&db).await;
-        let (progress, watchdog) = watchdog(go);
-        let stop = endpoint.session.stop();
-        tokio::pin!(stop);
-        let pending = timeout(Duration::from_millis(20), &mut stop).await.is_err();
-        tokio::spawn(async move {
-            let _ = progress.send(());
-        })
+    let storage = Storage::holding();
+    let (class, _dropped_on) = reporting_class(&storage);
+    let mut endpoint = started_with(class).await;
+    let db = database(&endpoint);
+    let go = stage_held_save(&db, &storage).await;
+    let expected = served_snapshot(&db).await;
+    let (progress, watchdog) = watchdog(go);
+    let stop = endpoint.session.stop();
+    tokio::pin!(stop);
+    let pending = timeout(Duration::from_millis(20), &mut stop).await.is_err();
+    tokio::spawn(async move {
+        let _ = progress.send(());
+    })
+    .await
+    .unwrap();
+    let stalled = tokio::task::spawn_blocking(move || watchdog.join().unwrap())
         .await
         .unwrap();
-        let stalled = tokio::task::spawn_blocking(move || watchdog.join().unwrap())
-            .await
-            .unwrap();
-        assert!(!stalled, "{role:?}: stop blocked the runtime worker");
-        assert!(
-            pending,
-            "{role:?}: stop returned while a durable save was held"
-        );
-        bounded(stop).await.unwrap();
-        assert_eq!(*storage.saved.lock().unwrap(), Some(expected), "{role:?}");
-    }
+    assert!(!stalled, "stop blocked the runtime worker");
+    assert!(pending, "stop returned while a durable save was held");
+    bounded(stop).await.unwrap();
+    assert_eq!(*storage.saved.lock().unwrap(), Some(expected));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -52,7 +47,7 @@ async fn graceful_stop_finishes_after_failed_correction_without_claiming_storage
     let storage = Storage::holding();
     storage.fail_on.store(2, Ordering::SeqCst);
     let (class, _dropped_on) = reporting_class(&storage);
-    let mut endpoint = started_with(SessionRole::Both, class).await;
+    let mut endpoint = started_with(class).await;
     let db = database(&endpoint);
     let go = stage_held_save(&db, &storage).await;
     let expected = served_snapshot(&db).await;
@@ -86,13 +81,7 @@ async fn retained_dispatch_and_ingress_errors_still_wait_for_settlement() {
     for ingress_error in [false, true] {
         let storage = Storage::holding();
         let (class, _dropped_on) = reporting_class(&storage);
-        let mut endpoint = Endpoint::with_stop_failure(SessionRole::Both, ingress_error);
-        endpoint.session = endpoint.session.with_database(
-            crate::DeviceIdentity::new(123, 42)
-                .unwrap()
-                .build_database()
-                .unwrap(),
-        );
+        let mut endpoint = Endpoint::with_stop_failure(Kind::Device, ingress_error).await;
         add_class(&mut endpoint, class);
         endpoint.start(false).await;
         if !ingress_error {
@@ -160,7 +149,7 @@ async fn retained_dispatch_and_ingress_errors_still_wait_for_settlement() {
 async fn a_guard_held_across_stop_defers_the_settling_without_holding_the_stop() {
     let storage = Storage::holding();
     let (class, _dropped_on) = reporting_class(&storage);
-    let mut endpoint = started_with(SessionRole::Both, class).await;
+    let mut endpoint = started_with(class).await;
     let db = database(&endpoint);
     let go = stage_held_save(&db, &storage).await;
     let expected = served_snapshot(&db).await;

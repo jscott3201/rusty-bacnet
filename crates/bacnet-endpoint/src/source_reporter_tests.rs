@@ -1,9 +1,11 @@
 //! Complete source ownership preflight, projection and retry boundaries.
 
 use super::*;
+use crate::Node;
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::traits::BACnetObject;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::test_transport::{SendMode, TestTransport};
 use bacnet_types::enums::{AuditLevel, PropertyIdentifier};
@@ -98,28 +100,45 @@ fn database() -> ObjectDatabase {
     db
 }
 
-fn session(
-    role: SessionRole,
-) -> (
-    EndpointSession<TestTransport>,
+/// A node's builder over a counted loopback link, with the Device a source
+/// Audit Reporter needs and the read-only server, which decides every
+/// mutation; the link's peer end; and what the link counts.
+fn session() -> (
+    NodeBuilder<Prebuilt<TestTransport>>,
     LoopbackTransport,
     Arc<Observations>,
 ) {
     let (inner, peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let observed = Arc::new(Observations::default());
-    let session = EndpointSession::new(
-        observed_transport(inner, observed.clone()),
-        role,
-        SessionConfig::default(),
-    )
-    .unwrap();
-    // A server role runs the read-only full server on the node's identity.
-    let session = if role != SessionRole::ClientOnly {
-        session.device(crate::identity::DeviceIdentity::new(123, 42).unwrap())
-    } else {
-        session
-    };
-    (session, peer, observed)
+    let builder = Node::builder(Prebuilt::new(observed_transport(inner, observed.clone())))
+        .device(crate::identity::DeviceIdentity::new(123, 42).unwrap())
+        .server(read_only_server());
+    (builder, peer, observed)
+}
+
+/// A built node with this database and selection.
+async fn built(
+    builder: NodeBuilder<Prebuilt<TestTransport>>,
+    db: ObjectDatabase,
+    selection: ObjectIdentifier,
+) -> Node<TestTransport> {
+    builder
+        .database(db)
+        .source_audit_reporter(selection)
+        .build()
+        .await
+        .unwrap()
+}
+
+/// What a corrected configuration does: a node starts once its settings
+/// are right, so the next one, built with the stock database and the
+/// selected Reporter, starts and stops.
+async fn corrected() {
+    let (builder, _peer, observed) = session();
+    let mut session = built(builder, database(), selected()).await;
+    session.start().await.unwrap();
+    session.stop().await.unwrap();
+    assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
 }
 
 fn source(db: &ObjectDatabase, oid: ObjectIdentifier) -> bool {
@@ -146,12 +165,13 @@ mod command_run;
 #[path = "source_audit_recipient_tests.rs"]
 mod recipient;
 
-async fn success(role: SessionRole) {
-    let (session, peer, observed) = session(role);
-    let mut session = session
-        .with_database(database())
-        .device(crate::identity::DeviceIdentity::new(123, 42).unwrap())
-        .with_source_audit_reporter(selected());
+/// A source Reporter's node shares its database with its server, and its
+/// start sends nothing. (Before #2617 a client-only session ran this
+/// without a server too; a node with a Device always runs one now.)
+#[tokio::test(start_paused = true)]
+async fn the_server_shares_the_source_database_and_startup_is_silent() {
+    let (builder, peer, observed) = session();
+    let mut session = built(builder, database(), selected()).await;
     assert!(!source(
         &*session.database.as_ref().unwrap().read().await,
         selected()
@@ -160,12 +180,9 @@ async fn success(role: SessionRole) {
     assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
     session.start().await.unwrap();
     assert!(session.is_running());
-    assert_eq!(session.server().is_some(), role == SessionRole::Both);
+    assert!(session.server().is_some());
     let db = session.database.as_ref().unwrap();
     let weak = Arc::downgrade(db);
-    if role == SessionRole::ClientOnly {
-        assert_eq!(Arc::strong_count(db), 2);
-    }
     {
         let db = db.read().await;
         assert!(source(&db, selected()));
@@ -186,25 +203,26 @@ async fn success(role: SessionRole) {
         ))
     ));
     assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
-    if role == SessionRole::Both {
-        // The server sees the same promoted object, not a second database.
-        let mut peer =
-            EndpointSession::new(peer, SessionRole::ClientOnly, SessionConfig::default()).unwrap();
-        peer.start().await.unwrap();
-        let ack = peer
-            .client()
-            .unwrap()
-            .read_property(
-                &[1],
-                selected(),
-                PropertyIdentifier::AUDIT_SOURCE_REPORTER,
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(ack.property_value.as_slice(), &[0x11]); // BACnet application Boolean TRUE
-        peer.stop().await.unwrap();
-    }
+    // The server sees the same promoted object, not a second database.
+    let mut peer = Node::builder(Prebuilt::new(peer))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
+    peer.start().await.unwrap();
+    let ack = peer
+        .client()
+        .unwrap()
+        .read_property(
+            &[1],
+            selected(),
+            PropertyIdentifier::AUDIT_SOURCE_REPORTER,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ack.property_value.as_slice(), &[0x11]); // BACnet application Boolean TRUE
+    peer.stop().await.unwrap();
     session.stop().await.unwrap();
     assert_eq!(observed.stops.load(Ordering::SeqCst), 1);
     assert!(!session.is_running());
@@ -228,21 +246,7 @@ async fn success(role: SessionRole) {
     .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn client_only_retains_source_database_and_startup_is_silent() {
-    success(SessionRole::ClientOnly).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn both_shares_source_database_with_its_server_and_startup_is_silent() {
-    success(SessionRole::Both).await;
-}
-
-async fn rejected(
-    session: &mut EndpointSession<TestTransport>,
-    observed: &Observations,
-    expected: &str,
-) {
+async fn rejected(session: &mut Node<TestTransport>, observed: &Observations, expected: &str) {
     let before = if let Some(db) = &session.database {
         let db = db.read().await;
         Some(
@@ -308,36 +312,28 @@ async fn rejected(
     }
 }
 
+/// A Reporter without a database is refused by the build, before the link
+/// is opened; the build given one starts.
 #[tokio::test(start_paused = true)]
-async fn server_only_rejects_source_without_consuming_start() {
-    let (session, _peer, observed) = session(SessionRole::ServerOnly);
-    let mut session = session
-        .with_database(database())
-        .with_source_audit_reporter(selected());
-    rejected(&mut session, &observed, "requires a client role").await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn missing_database_can_be_attached_after_validation_failure() {
-    let (session, _peer, observed) = session(SessionRole::ClientOnly);
-    let mut session = session.with_source_audit_reporter(selected());
-    rejected(
-        &mut session,
-        &observed,
-        "requires an attached local database",
-    )
-    .await;
-    assert!(session.database.is_none());
-    session = session.with_database(database());
-    session.start().await.unwrap();
-    session.stop().await.unwrap();
-    assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
+async fn a_missing_database_is_refused_by_the_build() {
+    let (builder, _peer, observed) = session();
+    let refused = builder
+        .source_audit_reporter(selected())
+        .build()
+        .await
+        .map(drop)
+        .unwrap_err();
+    assert!(refused.database().is_none());
+    let refused = Error::from(refused).to_string();
+    assert!(refused.contains("give it with database()"), "{refused}");
+    assert_eq!(observed.starts.load(Ordering::SeqCst), 0);
+    corrected().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn device_validation_is_atomic_and_correctable() {
     for case in ["missing", "lower", "mismatch"] {
-        let (session, _peer, observed) = session(SessionRole::Both);
+        let (builder, _peer, observed) = session();
         let mut db = database();
         if case == "missing" {
             db.remove(&oid(ObjectType::DEVICE, 123)).unwrap();
@@ -356,10 +352,7 @@ async fn device_validation_is_atomic_and_correctable() {
         let identity =
             crate::identity::DeviceIdentity::new(if case == "mismatch" { 456 } else { 123 }, 42)
                 .unwrap();
-        let mut session = session
-            .with_database(db)
-            .device(identity)
-            .with_source_audit_reporter(selected());
+        let mut session = built(builder.device(identity), db, selected()).await;
         rejected(
             &mut session,
             &observed,
@@ -370,11 +363,7 @@ async fn device_validation_is_atomic_and_correctable() {
             },
         )
         .await;
-        session = session
-            .with_database(database())
-            .device(crate::identity::DeviceIdentity::new(123, 42).unwrap());
-        session.start().await.unwrap();
-        session.stop().await.unwrap();
+        corrected().await;
     }
 }
 
@@ -427,7 +416,7 @@ async fn selection_validation_is_atomic_and_correctable() {
         "non capable",
         "mismatched capability",
     ] {
-        let (session, _peer, observed) = session(SessionRole::Both);
+        let (builder, _peer, observed) = session();
         let mut db = database();
         if matches!(case, "non capable" | "mismatched capability") {
             db.add(Box::new(ForeignReporter {
@@ -448,22 +437,16 @@ async fn selection_validation_is_atomic_and_correctable() {
             "wrong type" => "must be an Audit Reporter",
             _ => "lacks the Audit Reporter capability",
         };
-        let mut session = session
-            .with_database(db)
-            .with_source_audit_reporter(selection);
+        let mut session = built(builder, db, selection).await;
         rejected(&mut session, &observed, expected).await;
-        session = session
-            .with_database(database())
-            .with_source_audit_reporter(selected());
-        session.start().await.unwrap();
-        session.stop().await.unwrap();
+        corrected().await;
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn conflicting_or_unknown_foreign_source_is_rejected_before_mutation() {
     for state in [Some(true), None] {
-        let (session, _peer, observed) = session(SessionRole::ClientOnly);
+        let (builder, _peer, observed) = session();
         let mut db = database();
         db.add(Box::new(ForeignReporter {
             oid: target(),
@@ -471,9 +454,7 @@ async fn conflicting_or_unknown_foreign_source_is_rejected_before_mutation() {
             capability: None,
         }))
         .unwrap();
-        let mut session = session
-            .with_database(db)
-            .with_source_audit_reporter(selected());
+        let mut session = built(builder, db, selected()).await;
         rejected(
             &mut session,
             &observed,
@@ -489,19 +470,21 @@ async fn conflicting_or_unknown_foreign_source_is_rejected_before_mutation() {
 
 #[tokio::test(start_paused = true)]
 async fn existing_source_is_idempotent_but_conflicting_selection_is_not() {
-    let (session, _peer, observed) = session(SessionRole::Both);
-    let mut db = database();
-    db.add(Box::new(ForeignReporter {
-        oid: target(),
-        source: Some(true),
-        capability: Some(AuditReporterObject::new(2, "Existing source").unwrap()),
-    }))
-    .unwrap();
-    let mut session = session
-        .with_database(db)
-        .with_source_audit_reporter(selected());
+    let existing = || {
+        let mut db = database();
+        db.add(Box::new(ForeignReporter {
+            oid: target(),
+            source: Some(true),
+            capability: Some(AuditReporterObject::new(2, "Existing source").unwrap()),
+        }))
+        .unwrap();
+        db
+    };
+    let (builder, _peer, observed) = session();
+    let mut session = built(builder, existing(), selected()).await;
     rejected(&mut session, &observed, "conflicting source").await;
-    session = session.with_source_audit_reporter(target());
+    let (builder, _peer, _) = self::session();
+    let mut session = built(builder, existing(), target()).await;
     session.start().await.unwrap();
     {
         let db = session.database.as_ref().unwrap().read().await;
@@ -513,28 +496,24 @@ async fn existing_source_is_idempotent_but_conflicting_selection_is_not() {
 
 #[tokio::test(start_paused = true)]
 async fn source_database_is_released_on_drop_without_stop() {
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
-        let (session, _peer, _) = session(role);
-        let mut session = session
-            .with_database(database())
-            .with_source_audit_reporter(selected());
-        session.start().await.unwrap();
-        let weak = Arc::downgrade(session.database.as_ref().unwrap());
-        drop(session);
-        // The session's aborted tasks, and on Both its server's, let go of
-        // their handles once the runtime drops them.
-        crate::session::eventually::eventually(
-            Duration::from_secs(2),
-            "the dropped session lets go of the database",
-            async || weak.upgrade().is_none(),
-        )
-        .await;
-    }
+    let (builder, _peer, _) = session();
+    let mut session = built(builder, database(), selected()).await;
+    session.start().await.unwrap();
+    let weak = Arc::downgrade(session.database.as_ref().unwrap());
+    drop(session);
+    // The session's aborted tasks, and its server's, let go of their
+    // handles once the runtime drops them.
+    crate::session::eventually::eventually(
+        Duration::from_secs(2),
+        "the dropped session lets go of the database",
+        async || weak.upgrade().is_none(),
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn duplicate_sources_assembled_locally_are_rejected_atomically() {
-    let (session, _peer, observed) = session(SessionRole::Both);
+    let (builder, _peer, observed) = session();
     let mut first = database();
     // Downstream objects may already claim source roles; no built-in promotion
     // primitive is needed (or available) to exercise duplicate validation.
@@ -549,30 +528,20 @@ async fn duplicate_sources_assembled_locally_are_rejected_atomically() {
             }))
             .unwrap();
     }
-    let mut session = session
-        .with_database(first)
-        .with_source_audit_reporter(selected());
+    let mut session = built(builder, first, selected()).await;
     rejected(&mut session, &observed, "conflicting source").await;
 }
 
 #[tokio::test(start_paused = true)]
-#[should_panic(expected = "endpoint configuration must precede startup")]
-async fn source_selection_cannot_change_after_start() {
-    let (session, _peer, _) = session(SessionRole::ClientOnly);
-    let mut session = session
-        .with_database(database())
-        .with_source_audit_reporter(selected());
-    session.start().await.unwrap();
-    let _ = session.with_source_audit_reporter(target());
-}
-
-#[tokio::test(start_paused = true)]
 async fn repeated_pre_start_selection_only_wraps_the_final_choice() {
-    let (session, _peer, _) = session(SessionRole::ClientOnly);
-    let mut session = session
-        .with_database(database())
-        .with_source_audit_reporter(selected())
-        .with_source_audit_reporter(target());
+    let (builder, _peer, _) = session();
+    let mut session = builder
+        .database(database())
+        .source_audit_reporter(selected())
+        .source_audit_reporter(target())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     {
         let db = session.database.as_ref().unwrap().read().await;
@@ -586,7 +555,7 @@ async fn repeated_pre_start_selection_only_wraps_the_final_choice() {
 
 #[tokio::test(start_paused = true)]
 async fn selected_source_requires_typed_recipient_before_start() {
-    let (session, _peer, observed) = session(SessionRole::ClientOnly);
+    let (builder, _peer, observed) = session();
     let mut db = database();
     db.remove(&oid(ObjectType::DEVICE, 123)).unwrap();
     db.add(Box::new(
@@ -610,9 +579,7 @@ async fn selected_source_requires_typed_recipient_before_start() {
             None,
         )
         .unwrap();
-    let mut session = session
-        .with_database(db)
-        .with_source_audit_reporter(selected());
+    let mut session = built(builder, db, selected()).await;
     assert!(
         session.start().await.is_err(),
         "source profile must not activate without its Device value"
@@ -622,27 +589,31 @@ async fn selected_source_requires_typed_recipient_before_start() {
         &*session.database.as_ref().unwrap().read().await,
         selected()
     ));
-    // NONE still requires provision; repairing that value leaves startup retryable.
-    session = session.with_database(database());
-    session.start().await.unwrap();
-    session.stop().await.unwrap();
+    // NONE still requires provision; the refused start left the node ready
+    // to start again, and one built with that value repaired starts.
+    assert!(session.can_start());
+    corrected().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn source_both_needs_a_server_that_decides_mutations() {
-    // The read-only server a session runs by default decides every
-    // mutation, so source Audit starts beside it (#2617); a builder whose
-    // policy decides none is refused, before anything changes.
-    let (session, _peer, observed) = session(SessionRole::Both);
-    let mut session = session
-        .with_database(database())
-        .with_source_audit_reporter(selected())
-        .with_server(bacnet_server::server::BACnetServer::generic_builder());
-    rejected(&mut session, &observed, "decides mutations").await;
-    session = session.with_server(super::read_only_server());
-    session.start().await.unwrap();
-    session.stop().await.unwrap();
-    assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
+async fn source_audit_needs_a_server_that_decides_mutations() {
+    // The read-only server decides every mutation, so source Audit starts
+    // beside it (#2617); a builder whose policy decides none is refused by
+    // the build, before the link is opened.
+    let (builder, _peer, observed) = session();
+    let refused = builder
+        .database(database())
+        .source_audit_reporter(selected())
+        .server(bacnet_server::server::BACnetServer::generic_builder())
+        .build()
+        .await
+        .map(drop)
+        .unwrap_err();
+    assert!(refused.database().is_some(), "the build hands it back");
+    let refused = Error::from(refused).to_string();
+    assert!(refused.contains("decides mutations"), "{refused}");
+    assert_eq!(observed.starts.load(Ordering::SeqCst), 0);
+    corrected().await;
 }
 
 #[path = "source_start_cleanup_tests.rs"]

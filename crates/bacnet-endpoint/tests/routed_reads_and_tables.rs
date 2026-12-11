@@ -13,13 +13,14 @@ use bacnet_client::client::Station;
 use bacnet_client::log_reader::LogCursor;
 use bacnet_encoding::apdu::{Apdu, ComplexAck, ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
-use bacnet_endpoint::bip::BipEndpointBuilder;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_npdu::NetworkPriority;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_services::read_range::{RangeSpec, ReadRangeAck, ReadRangeRequest};
 use bacnet_transport::bip::BvlcExchangeError;
 use bacnet_transport::bvll::{Bvll, decode_bvll, encode_bvll};
+use bacnet_transport::link::BipLink;
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
@@ -142,10 +143,15 @@ async fn answer_count(router: &UdpSocket, expected: PropertyIdentifier, count: u
 /// relayed answers complete it (#2612).
 #[tokio::test]
 async fn a_routed_log_page_sends_every_request_to_the_station() {
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ClientOnly)
-        .client_timers(3_000, 0)
-        .build_session()
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+        .requests(
+            RequestSettings::new()
+                .with_apdu_timeout(std::time::Duration::from_millis(3_000))
+                .with_apdu_retries(0),
+        )
+        .silent_client()
+        .build()
+        .await
         .unwrap();
     endpoint.start().await.unwrap();
     let (router, router_mac) = peer().await;
@@ -234,15 +240,26 @@ fn not_started(error: BvlcExchangeError) {
 
 /// The session's table reader sends through the session's own socket while
 /// a read the client role started is in flight on it, fails while the
-/// session is stopped, and only a B/IP builder's session has one (#2612).
+/// session is stopped, and only a node on a `BipLink` has one (#2612).
 #[tokio::test]
 async fn the_session_reads_a_bbmd_table_through_its_own_socket() {
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::ClientOnly)
-        .client_timers(3_000, 0)
-        .build_session()
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+        .requests(
+            RequestSettings::new()
+                .with_apdu_timeout(std::time::Duration::from_millis(3_000))
+                .with_apdu_retries(0),
+        )
+        .silent_client()
+        .build()
+        .await
         .unwrap();
-    let tables = endpoint.bvlc_tables().expect("a B/IP session reads tables");
+    let tables = endpoint
+        .link()
+        .bip
+        .as_ref()
+        .expect("a B/IP session reads tables")
+        .tables
+        .clone();
     let (bbmd, bbmd_mac) = peer().await;
     not_started(tables.read_bdt(&bbmd_mac).await.unwrap_err());
     endpoint.start().await.unwrap();
@@ -327,13 +344,17 @@ async fn the_session_reads_a_bbmd_table_through_its_own_socket() {
     endpoint.stop().await.unwrap();
     not_started(tables.read_bdt(&bbmd_mac).await.unwrap_err());
 
-    let other = bacnet_endpoint::session::EndpointSession::new(
-        bacnet_transport::bip::BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST),
-        SessionRole::ClientOnly,
-        bacnet_endpoint::session::SessionConfig::default(),
-    )
+    // A B/IP transport the node did not open gives it no table reader.
+    let other = Node::builder(Prebuilt::new(bacnet_transport::bip::BipTransport::new(
+        Ipv4Addr::LOCALHOST,
+        0,
+        Ipv4Addr::BROADCAST,
+    )))
+    .silent_client()
+    .build()
+    .await
     .unwrap();
-    assert!(other.bvlc_tables().is_none());
+    assert!(other.link().bip.is_none());
 }
 
 #[path = "support/eventually.rs"]
@@ -398,17 +419,16 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
         .inbound(receiver)
         .build();
     let sent = transport.sent();
-    let mut session = bacnet_endpoint::session::EndpointSession::new(
-        transport,
-        SessionRole::ClientOnly,
-        bacnet_endpoint::session::SessionConfig {
-            requests: bacnet_types::request_settings::RequestSettings::new()
+    let mut session = Node::builder(Prebuilt::new(transport))
+        .requests(
+            bacnet_types::request_settings::RequestSettings::new()
                 .with_apdu_timeout(Duration::from_secs(1))
                 .with_apdu_retries(0),
-            ..bacnet_endpoint::session::SessionConfig::default()
-        },
-    )
-    .unwrap();
+        )
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     const ROUTER: [u8; 6] = [10, 0, 0, 1, 0xBA, 0xC0];
     let client = std::sync::Arc::new(session.client().unwrap());
@@ -510,17 +530,16 @@ async fn a_routed_read_through_a_group_router_is_refused_unsent() {
         .on_is_group_destination(|mac| mac == GROUP)
         .build();
     let sent = transport.sent();
-    let mut session = bacnet_endpoint::session::EndpointSession::new(
-        transport,
-        SessionRole::ClientOnly,
-        bacnet_endpoint::session::SessionConfig {
-            requests: bacnet_types::request_settings::RequestSettings::new()
+    let mut session = Node::builder(Prebuilt::new(transport))
+        .requests(
+            bacnet_types::request_settings::RequestSettings::new()
                 .with_apdu_timeout(Duration::from_secs(1))
                 .with_apdu_retries(0),
-            ..bacnet_endpoint::session::SessionConfig::default()
-        },
-    )
-    .unwrap();
+        )
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let client = session.client().unwrap();
     let before = sent.len();

@@ -1,10 +1,10 @@
 //! The full server a session builds (#2617), over an in-memory link with
-//! broadcasts on paused time: the read-only server a session builds when it
-//! is given no builder of its own, requests that are on the link before the
-//! session starts, and a session dropped with its server where no runtime
+//! broadcasts on paused time: the read-only server, requests that are on
+//! the link before the session starts, and a session dropped with its server where no runtime
 //! runs.
 use super::*;
 use crate::session::eventually::eventually;
+use crate::{Node, read_only_server};
 use bacnet_client::client::{BACnetClient, Broadcast};
 use bacnet_encoding::apdu::{ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
@@ -12,6 +12,7 @@ use bacnet_objects::analog::{AnalogInputObject, AnalogValueObject};
 use bacnet_services::object_mgmt::ObjectSpecifier;
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::who_has::WhoHasObject;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::{SendLog, TestTransport};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{ConfirmedServiceChoice, EngineeringUnits, ErrorClass, ErrorCode};
@@ -62,31 +63,29 @@ fn database() -> ObjectDatabase {
     crate::build_database_with_extra(&identity, extra).unwrap()
 }
 
-/// A session of both roles on node [`NODE`] of `wire`, with Device
-/// [`NODE_DEVICE`], the [`database`] and a full server from `builder`, not
-/// started, and its send log.
-fn session(
+/// A session on node [`NODE`] of `wire`, with Device [`NODE_DEVICE`], the
+/// [`database`] and a full server from `builder`, not started, and its send
+/// log.
+async fn session(
     wire: &Wire,
     builder: ServerBuilder<TestTransport>,
-) -> (EndpointSession<TestTransport>, SendLog) {
-    let (session, sent) = default_session(wire);
-    (session.with_server(builder), sent)
-}
-
-/// [`session`] given no builder: it runs the read-only server.
-fn default_session(wire: &Wire) -> (EndpointSession<TestTransport>, SendLog) {
-    default_session_as(wire, SessionRole::Both)
-}
-
-/// [`default_session`] with `role`.
-fn default_session_as(wire: &Wire, role: SessionRole) -> (EndpointSession<TestTransport>, SendLog) {
+) -> (Node<TestTransport>, SendLog) {
     let port = wire.port(NODE);
     let sent = port.sent();
-    let session = EndpointSession::new(port.build(), role, SessionConfig::default())
-        .unwrap()
+    let session = Node::builder(Prebuilt::new(port.build()))
         .device(crate::DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
-        .with_database(database());
+        .database(database())
+        .server(builder)
+        .build()
+        .await
+        .unwrap();
     (session, sent)
+}
+
+/// [`session`] with the read-only server. (Before #2617 PR 5b a session
+/// given no builder ran it; a node given none runs the standalone default.)
+async fn default_session(wire: &Wire) -> (Node<TestTransport>, SendLog) {
+    session(wire, read_only_server()).await
 }
 
 /// A standalone client on node [`PEER`].
@@ -128,14 +127,14 @@ async fn present_value(peer: &BACnetClient<TestTransport>) -> f32 {
     f32::from_be_bytes(ack.property_value[1..5].try_into().unwrap())
 }
 
-/// The read-only server a session given no builder runs: a peer reads,
+/// The read-only server: a peer reads,
 /// discovers the node and its objects and subscribes to COV, which the
 /// server reports; no peer writes, creates or deletes, each refused
 /// SERVICES / SERVICE_REQUEST_DENIED with nothing changed.
 #[tokio::test(start_paused = true)]
 async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
     let wire = Wire::new();
-    let (mut session, _) = default_session(&wire);
+    let (mut session, _) = default_session(&wire).await;
     session.start().await.unwrap();
     let peer = peer(&wire).await;
     let node = Wire::mac(NODE);
@@ -268,42 +267,13 @@ fn answers(sent: &SendLog) -> Vec<Apdu> {
         .collect()
 }
 
-/// A server-only session given no builder runs the read-only server too:
-/// a peer reads and discovers the node, and its write is denied with
-/// nothing changed.
-#[tokio::test(start_paused = true)]
-async fn a_server_only_session_runs_the_read_only_server() {
-    let wire = Wire::new();
-    let (mut session, _) = default_session_as(&wire, SessionRole::ServerOnly);
-    session.start().await.unwrap();
-    let peer = peer(&wire).await;
-    let node = Wire::mac(NODE);
-    let before = present_value(&peer).await;
-    let pv = PropertyIdentifier::PRESENT_VALUE;
-    let written = peer.write_property(&node, av7(), pv, None, real(5.0), Some(8));
-    assert!(denied(written.await));
-    assert_eq!(present_value(&peer).await, before, "nothing changed");
-    peer.who_is(Broadcast::Global, None).await.unwrap();
-    let device = ObjectIdentifier::new(ObjectType::DEVICE, NODE_DEVICE).unwrap();
-    eventually(WAIT, "the node's I-Am", async || {
-        peer.discovered_devices()
-            .await
-            .iter()
-            .any(|found| found.object_identifier == device)
-    })
-    .await;
-    let peer = peer;
-    peer.stop().await.unwrap();
-    session.stop().await.unwrap();
-}
-
 /// A start cancelled after the session runs but before it builds its server
 /// leaves a running session with no server and its database as it was,
 /// and a stop then completes.
 #[tokio::test(start_paused = true)]
 async fn a_start_cancelled_before_its_server_is_built_leaves_none() {
     let wire = Wire::new();
-    let (mut session, _) = default_session(&wire);
+    let (mut session, _) = default_session(&wire).await;
     let pauses = super::StartPauses {
         after_link: Duration::from_secs(5),
         ..Default::default()
@@ -338,7 +308,7 @@ async fn a_start_cancelled_before_its_server_is_built_leaves_none() {
 #[tokio::test(start_paused = true)]
 async fn a_request_on_the_link_before_start_is_the_servers() {
     let wire = Wire::new();
-    let (mut session, sent) = session(&wire, BACnetServer::generic_builder());
+    let (mut session, sent) = session(&wire, BACnetServer::generic_builder()).await;
     wire.deliver(&Wire::mac(NODE), read_request(41));
     session.start().await.unwrap();
     eventually(WAIT, "the answer", async || !answers(&sent).is_empty()).await;
@@ -368,8 +338,7 @@ async fn served(
     server.read_local(&object, property, None).await.unwrap()
 }
 
-/// The rest of what the read-only server a session given no builder runs
-/// refuses: WritePropertyMultiple, AddListElement, RemoveListElement,
+/// The rest of what the read-only server refuses: WritePropertyMultiple, AddListElement, RemoveListElement,
 /// AtomicWriteFile and ReinitializeDevice are answered SERVICES /
 /// SERVICE_REQUEST_DENIED, and DeviceCommunicationControl with an Error
 /// too, the node initiating as before; an inbound WriteGroup, which has no
@@ -385,7 +354,7 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
     use bacnet_types::enums::{EnableDisable, ReinitializedState};
     use bacnet_types::primitives::{Date, Time};
     let wire = Wire::new();
-    let (mut session, _) = default_session(&wire);
+    let (mut session, _) = default_session(&wire).await;
     Box::pin(session.start()).await.unwrap();
     let peer = Box::pin(peer(&wire)).await;
     let node = Wire::mac(NODE);
@@ -483,7 +452,7 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
 #[tokio::test(start_paused = true)]
 async fn requests_classified_as_the_link_starts_are_the_servers() {
     let wire = Wire::new();
-    let (mut session, sent) = session(&wire, BACnetServer::generic_builder());
+    let (mut session, sent) = session(&wire, BACnetServer::generic_builder()).await;
     for invoke_id in 1..=8 {
         wire.deliver(&Wire::mac(NODE), read_request(invoke_id));
     }
@@ -557,7 +526,7 @@ async fn the_read_only_server_lists_no_time_synchronization() {
         ("default", BACnetServer::generic_builder(), [true; 2]),
     ] {
         let wire = Wire::new();
-        let (mut session, _) = session(&wire, builder);
+        let (mut session, _) = session(&wire, builder).await;
         session.start().await.unwrap();
         let peer = peer(&wire).await;
         let (bits, rest) = services_by_peer(&peer).await;
@@ -581,7 +550,7 @@ fn a_session_with_its_server_drops_where_no_runtime_runs() {
             .unwrap();
         let session = runtime.block_on(async {
             let wire = Wire::new();
-            let (mut session, _) = session(&wire, BACnetServer::generic_builder());
+            let (mut session, _) = session(&wire, BACnetServer::generic_builder()).await;
             session.start().await.unwrap();
             session
         });
@@ -652,10 +621,13 @@ async fn a_binary_inputs_physical_side_and_polarity_reach_subscribers() {
     ];
     let database = crate::build_database_with_extra(&identity, extra).unwrap();
     let port = wire.port(NODE).build();
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut session = Node::builder(Prebuilt::new(port))
         .device(identity)
-        .with_database(database);
+        .database(database)
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let peer = peer(&wire).await;
     let mut heard = peer.cov_notifications();

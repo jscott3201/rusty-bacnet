@@ -2,10 +2,11 @@
 //! refusals, and a session whose recipient Device sits behind a
 //! `BACnetRouter`, every link an in-memory loopback on paused time.
 use super::*;
-use crate::session::bus_port::bus_port;
 use crate::source_audit::routers::SourceRoute;
+use crate::{Node, read_only_server};
 use bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination;
 use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort, StartedRouter};
+use bacnet_transport::link::{BipLink, MstpLink, Prebuilt, ScSocketLink};
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::network_number::NetworkNumber;
 
@@ -93,25 +94,28 @@ fn a_routed_binding_on_this_network_goes_direct() {
     }
 }
 
-/// Every builder refuses a routed binding to the global network, and those
-/// with a bare `build_transport` refuse any routed binding.
+/// Every builder refuses a routed binding to the global network before
+/// its link is opened.
 #[test]
 fn the_builders_check_routed_bindings() {
     let device = oid(ObjectType::DEVICE, 999);
     for network in [REMOTE, 0xFFFF] {
         let mac = MacAddr::from_slice(&STATION);
-        let sc = crate::sc::ScEndpointBuilder::new([2; 6], [0x11; 16])
+        let (socket, _hub) = bacnet_transport::sc::LoopbackWebSocket::pair();
+        let sc = reporting(ScSocketLink::new(socket, [2; 6], [0x11; 16]))
             .source_audit_routed_device_binding(device, network, mac.clone())
-            .validate_only();
-        let (line, _peer) = LoopbackSerial::pair();
-        let mstp = crate::mstp::MstpEndpointBuilder::new(line, 3)
-            .source_audit_routed_device_binding(device, network, mac.clone())
-            .build_session()
+            .prepare()
             .map(drop)
             .map_err(Error::from);
-        let bip = crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
+        let (line, _peer) = LoopbackSerial::pair();
+        let mstp = reporting(MstpLink::new(line, 3))
+            .source_audit_routed_device_binding(device, network, mac.clone())
+            .prepare()
+            .map(drop)
+            .map_err(Error::from);
+        let bip = reporting(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
             .source_audit_routed_device_binding(device, network, mac)
-            .build_session_over(bus_port())
+            .prepare()
             .map(drop)
             .map_err(Error::from);
         let expected = network == REMOTE;
@@ -119,43 +123,31 @@ fn the_builders_check_routed_bindings() {
             assert_eq!(result.is_ok(), expected, "{link} {network}");
         }
     }
-    let mac = MacAddr::from_slice(&STATION);
-    let (line, _peer) = LoopbackSerial::pair();
-    assert!(
-        crate::mstp::MstpEndpointBuilder::new(line, 3)
-            .source_audit_routed_device_binding(device, REMOTE, mac.clone())
-            .build_transport()
-            .is_err()
-    );
-    assert!(
-        crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-            .source_audit_routed_device_binding(device, REMOTE, mac)
-            .build_transport()
-            .is_err()
-    );
 }
 
-/// A session's start refuses a routed binding to the global network.
+/// A node refuses a routed binding to the global network on a prebuilt
+/// link too, whose own address the build learns only once it is opened.
+/// (Before #2617 PR 5b the session's start refused it; the build checks
+/// the bindings against the opened link now.)
 #[tokio::test(start_paused = true)]
 async fn a_session_refuses_a_routed_binding_to_the_global_network() {
     let (transport, _peer) = LoopbackTransport::pair(SESSION.to_vec(), ROUTER_NEAR.to_vec());
-    let mut session =
-        EndpointSession::new(transport, SessionRole::ClientOnly, SessionConfig::default())
-            .unwrap()
-            .with_database(provisioned())
-            .with_source_audit_routed_device_binding(
-                oid(ObjectType::DEVICE, 999),
-                0xFFFF,
-                MacAddr::from_slice(&STATION),
-            )
-            .with_source_audit_reporter(selected());
-    assert!(denied(session.start().await.map_err(Error::from)));
+    let built = reporting(Prebuilt::new(transport))
+        .source_audit_routed_device_binding(
+            oid(ObjectType::DEVICE, 999),
+            0xFFFF,
+            MacAddr::from_slice(&STATION),
+        )
+        .build()
+        .await
+        .map(drop);
+    assert!(denied(built.map_err(Error::from)));
 }
 
 /// The session on network 1, a `BACnetRouter` between networks 1 and 2,
 /// and Device 999 as station 5 on network 2.
 struct Site {
-    session: EndpointSession<LoopbackTransport>,
+    session: Node<LoopbackTransport>,
     router: BACnetRouter,
     peer: NetworkLayer<LoopbackTransport>,
     rx: bacnet_network::layer::ApduReceiver,
@@ -169,23 +161,18 @@ impl Site {
     /// The session's Reporter records `operations`, confirmed or not, to
     /// Device 999, bound behind the router.
     async fn start(confirmed: bool, operations: &[AuditOperation]) -> Self {
-        let config = SessionConfig {
-            requests: bacnet_types::request_settings::RequestSettings::new()
-                .with_apdu_timeout(std::time::Duration::from_secs(1))
-                .with_apdu_retries(0),
-            ..SessionConfig::default()
-        };
-        Self::start_with(SessionRole::Both, confirmed, operations, config).await
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(std::time::Duration::from_secs(1))
+            .with_apdu_retries(0);
+        Self::start_with(confirmed, operations, requests).await
     }
 
-    /// [`Site::start`], with a session of `role` and the session's
-    /// `config`. A server role runs a full server that lets any peer write
-    /// and carries out ReinitializeDevice.
+    /// [`Site::start`], with the node's `requests`. The node runs a full
+    /// server that lets any peer write and carries out ReinitializeDevice.
     async fn start_with(
-        role: SessionRole,
         confirmed: bool,
         operations: &[AuditOperation],
-        config: SessionConfig,
+        requests: RequestSettings,
     ) -> Self {
         let (mut near, router_near) =
             LoopbackTransport::pair(SESSION.to_vec(), ROUTER_NEAR.to_vec());
@@ -216,20 +203,24 @@ impl Site {
                 None,
             )
             .unwrap();
-        let mut session = EndpointSession::new(near, role, config)
-            .unwrap()
-            .with_database(db)
-            .with_source_audit_routed_device_binding(
+        let mut session = Node::builder(Prebuilt::new(near))
+            .device(crate::DeviceIdentity::new(123, 42).unwrap())
+            .requests(requests)
+            .database(db)
+            .server(
+                allowing()
+                    .on_reinitialize(|_, _| Ok(()))
+                    .dcc_policy(bacnet_server::server::DccPolicy::LegacyPermissive),
+            )
+            .source_audit_reporter(selected())
+            .source_audit_routed_device_binding(
                 oid(ObjectType::DEVICE, 999),
                 REMOTE,
                 MacAddr::from_slice(&STATION),
             )
-            .with_source_audit_reporter(selected());
-        if role != SessionRole::ClientOnly {
-            session = session
-                .device(crate::DeviceIdentity::new(123, 42).unwrap())
-                .with_server(allowing().on_reinitialize(|_, _| Ok(())));
-        }
+            .build()
+            .await
+            .unwrap();
         session.start().await.unwrap();
         let mut peer = NetworkLayer::new(station);
         let rx = peer.start().await.unwrap();
@@ -300,6 +291,44 @@ impl Site {
             )
             .await
             .unwrap();
+    }
+
+    /// The station restricts the session's initiation (`true`) or enables
+    /// it again with a DeviceCommunicationControl under `invoke_id`, which
+    /// the session's server takes without a password, and the answer
+    /// comes back.
+    async fn dcc(&mut self, restricted: bool, invoke_id: u8) {
+        let enable_disable = if restricted {
+            bacnet_types::enums::EnableDisable::DISABLE_INITIATION
+        } else {
+            bacnet_types::enums::EnableDisable::ENABLE
+        };
+        let mut service = BytesMut::new();
+        bacnet_services::device_mgmt::DeviceCommunicationControlRequest {
+            time_duration: None,
+            enable_disable,
+            password: None,
+        }
+        .encode(&mut service)
+        .unwrap();
+        let request = Apdu::ConfirmedRequest(ConfirmedRequest {
+            segmented: false,
+            more_follows: false,
+            segmented_response_accepted: false,
+            max_segments: None,
+            max_apdu_length: 480,
+            invoke_id,
+            sequence_number: None,
+            proposed_window_size: None,
+            service_choice: ConfirmedServiceChoice::DEVICE_COMMUNICATION_CONTROL,
+            service_request: service.freeze(),
+        });
+        self.send(request, true).await;
+        let answer = decode_apdu(self.receive().await.apdu).unwrap();
+        assert!(
+            matches!(&answer, Apdu::SimpleAck(ack) if ack.invoke_id == invoke_id),
+            "{answer:?}"
+        );
     }
 
     async fn acknowledge(&self, invoke_id: u8) {
@@ -613,22 +642,20 @@ async fn no_request_or_answer_teaches_the_router() {
     site.stop().await;
 }
 
-/// A client-only site whose session reads the station behind the router:
-/// the site, the read, its invoke ID and its request.
+/// A site whose session reads the station behind the router: the site, the
+/// read, its invoke ID and its request. (Before #2617 PR 5b this session
+/// was client-only; a node that reports source Audit serves its Device.)
 async fn client_only_read() -> (
     Site,
     tokio::task::JoinHandle<Result<(), Error>>,
     u8,
     ReadPropertyRequest,
 ) {
-    let config = SessionConfig {
-        requests: bacnet_types::request_settings::RequestSettings::new()
-            .with_apdu_timeout(std::time::Duration::from_secs(1))
-            .with_apdu_retries(0),
-        ..SessionConfig::default()
-    };
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(std::time::Duration::from_secs(1))
+        .with_apdu_retries(0);
     let operations = [AuditOperation::READ];
-    let mut site = Site::start_with(SessionRole::ClientOnly, false, &operations, config).await;
+    let mut site = Site::start_with(false, &operations, requests).await;
     assert_eq!(site.learned(), None);
     let client = site.session.client().unwrap();
     let read = tokio::spawn(async move {
@@ -647,10 +674,10 @@ async fn client_only_read() -> (
     (site, read, invoke, rp)
 }
 
-/// A client-only session, whose own dispatch takes the answers to its
-/// requests: its read of the station there is answered through the router
+/// A session's read of the station there is answered through the router
 /// and teaches nothing; the record of that read goes by broadcast, and the
-/// session's router query learns the router (#2831).
+/// session's router query learns the router (#2831). (Before #2617 PR 5b
+/// this ran on a client-only session, whose own dispatch took the answers.)
 #[tokio::test(start_paused = true)]
 async fn a_client_only_session_learns_the_router_only_by_its_query() {
     let (mut site, read, invoke, rp) = Box::pin(client_only_read()).await;

@@ -23,7 +23,7 @@ fn start_alias(
 ) -> tokio::task::JoinHandle<Result<ReadPropertyACK, Error>> {
     start_object(client, mac, oid(kind, ObjectIdentifier::WILDCARD_INSTANCE))
 }
-async fn released(session: &EndpointSession<TestTransport>) {
+async fn released(session: &Node<TestTransport>) {
     eventually(
         WAIT,
         "every lease and source operation is released",
@@ -49,70 +49,61 @@ fn value_free(record: &BACnetAuditNotification) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn source_read_alias_success_records_peer_concrete_object_both_roles_modes() {
+async fn source_read_alias_success_records_peer_concrete_object_both_modes() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
-        for confirmed in [false, true] {
-            let mut session = session(database(confirmed), role, &sink);
-            session.start().await.unwrap();
-            let client = client_of(&session);
-            for (sequence, (kind, instance, concrete)) in [
-                (ObjectType::DEVICE, ObjectIdentifier::WILDCARD_INSTANCE, 10),
-                (ObjectType::DEVICE, 22, 22),
-                (
-                    ObjectType::NETWORK_PORT,
-                    ObjectIdentifier::WILDCARD_INSTANCE,
-                    10,
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let read = start_object(&client, peer.local_mac(), oid(kind, instance));
-                let envelope = receive(&mut requests).await;
-                let (invoke, mut rp) = read_request(&envelope);
-                assert_eq!(rp.object_identifier, oid(kind, instance));
-                rp.object_identifier = oid(kind, concrete);
-                send(&peer, &envelope.source_mac, ack(invoke, &rp)).await;
-                let actual = read.await.unwrap().unwrap();
-                assert_eq!(actual.object_identifier, rp.object_identifier);
-                assert_eq!(actual.property_value, [0x21, 42]);
-                let envelope = receive(&mut records).await;
-                let (record, delivery) = notification(&envelope, confirmed);
-                value_free(&record);
-                assert_eq!(record.target_object, Some(oid(kind, concrete)));
-                if kind == ObjectType::DEVICE {
-                    assert_eq!(
-                        record.target_device,
-                        BACnetRecipient::Device(oid(kind, concrete))
-                    );
-                } else {
-                    assert!(matches!(record.target_device, BACnetRecipient::Address(_)));
-                }
-                assert_eq!(record.result, None);
-                assert_eq!(record.invoke_id, Some(invoke));
-                assert_stamp(
-                    &record.source_timestamp,
-                    role == SessionRole::Both,
-                    sequence as u16,
+    for confirmed in [false, true] {
+        let mut session = session(database(confirmed), &sink).await;
+        session.start().await.unwrap();
+        let client = client_of(&session);
+        for (kind, instance, concrete) in [
+            (ObjectType::DEVICE, ObjectIdentifier::WILDCARD_INSTANCE, 10),
+            (ObjectType::DEVICE, 22, 22),
+            (
+                ObjectType::NETWORK_PORT,
+                ObjectIdentifier::WILDCARD_INSTANCE,
+                10,
+            ),
+        ] {
+            let read = start_object(&client, peer.local_mac(), oid(kind, instance));
+            let envelope = receive(&mut requests).await;
+            let (invoke, mut rp) = read_request(&envelope);
+            assert_eq!(rp.object_identifier, oid(kind, instance));
+            rp.object_identifier = oid(kind, concrete);
+            send(&peer, &envelope.source_mac, ack(invoke, &rp)).await;
+            let actual = read.await.unwrap().unwrap();
+            assert_eq!(actual.object_identifier, rp.object_identifier);
+            assert_eq!(actual.property_value, [0x21, 42]);
+            let envelope = receive(&mut records).await;
+            let (record, delivery) = notification(&envelope, confirmed);
+            value_free(&record);
+            assert_eq!(record.target_object, Some(oid(kind, concrete)));
+            if kind == ObjectType::DEVICE {
+                assert_eq!(
+                    record.target_device,
+                    BACnetRecipient::Device(oid(kind, concrete))
                 );
-                if let Some(invoke_id) = delivery {
-                    send(
-                        &sink,
-                        &envelope.source_mac,
-                        Apdu::SimpleAck(SimpleAck {
-                            invoke_id,
-                            service_choice: ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
-                        }),
-                    )
-                    .await;
-                }
-                released(&session).await;
+            } else {
+                assert!(matches!(record.target_device, BACnetRecipient::Address(_)));
             }
-            assert!(records.try_recv().is_err());
-            session.stop().await.unwrap();
+            assert_eq!(record.result, None);
+            assert_eq!(record.invoke_id, Some(invoke));
+            assert_stamp(&record.source_timestamp, true, 0);
+            if let Some(invoke_id) = delivery {
+                send(
+                    &sink,
+                    &envelope.source_mac,
+                    Apdu::SimpleAck(SimpleAck {
+                        invoke_id,
+                        service_choice: ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
+                    }),
+                )
+                .await;
+            }
+            released(&session).await;
         }
+        assert!(records.try_recv().is_err());
+        session.stop().await.unwrap();
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -122,8 +113,9 @@ async fn source_read_alias_success_records_peer_concrete_object_both_roles_modes
 async fn source_read_alias_failure_keeps_requested_identity_without_trusting_bad_ack() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     let mut sequence = 0;
     for kind in [ObjectType::DEVICE, ObjectType::NETWORK_PORT] {
@@ -207,9 +199,10 @@ async fn source_read_alias_cancelled_retry_resolves_identity_on_original_recipie
     let (peer, mut requests) = network().await;
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &old);
+    let mut session = session(database(false), &old).await;
     session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     let read = start_alias(&client, peer.local_mac(), ObjectType::DEVICE);
     let first = receive(&mut requests).await;
@@ -281,7 +274,7 @@ async fn source_read_range_concrete_device_ack_establishes_target_device_for_thi
     use bacnet_services::read_range::{ReadRangeAck, ReadRangeRequest};
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let mac = peer.local_mac().to_vec();

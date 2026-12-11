@@ -161,8 +161,9 @@ fn rpm_answer(specs: &[ReadAccessSpecification]) -> ReadPropertyMultipleACK {
 async fn an_rpm_records_each_reference_with_its_result() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     let mac = peer.local_mac().to_vec();
     let read = spawn_call(&client, move |client| async move {
@@ -225,7 +226,7 @@ async fn an_rpm_records_each_reference_with_its_result() {
 async fn an_rpm_of_all_records_each_value_the_answer_reports() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let wildcard = oid(ObjectType::DEVICE, ObjectIdentifier::WILDCARD_INSTANCE);
@@ -316,7 +317,7 @@ fn range_answer(request: &ReadRangeRequest, object: ObjectIdentifier) -> ReadRan
 async fn a_full_client_read_range_is_recorded_by_whether_it_was_answered() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let request = ReadRangeRequest {
@@ -367,7 +368,7 @@ async fn a_full_client_read_range_is_recorded_by_whether_it_was_answered() {
 async fn a_full_client_file_read_and_log_query_name_no_property() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let file = oid(ObjectType::FILE, 3);
@@ -446,12 +447,9 @@ async fn a_full_client_file_read_and_log_query_name_no_property() {
 async fn a_write_records_its_priority_and_value() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(
-        database_for(BACnetPriorityFilter::all()),
-        SessionRole::ClientOnly,
-        &sink,
-    );
+    let mut session = session(database_for(BACnetPriorityFilter::all()), &sink).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     for (sequence, priority) in [Some(8), None].into_iter().enumerate() {
         let mac = peer.local_mac().to_vec();
@@ -515,7 +513,7 @@ async fn a_full_client_write_is_filtered_by_its_priority_alone() {
     // Every priority but 8.
     let mut filter = BACnetPriorityFilter::all();
     filter.set(8, false).unwrap();
-    let mut session = session(database_for(filter), SessionRole::ClientOnly, &sink);
+    let mut session = session(database_for(filter), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let long = [vec![0x75, 33, 0], vec![b'x'; 32]].concat();
@@ -566,11 +564,7 @@ async fn a_full_client_write_is_filtered_by_its_priority_alone() {
 async fn a_full_client_wpm_records_each_write_up_to_the_one_refused() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(
-        database_for(BACnetPriorityFilter::all()),
-        SessionRole::ClientOnly,
-        &sink,
-    );
+    let mut session = session(database_for(BACnetPriorityFilter::all()), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let other = oid(ObjectType::ANALOG_VALUE, 8);
@@ -660,11 +654,7 @@ async fn a_full_client_wpm_records_each_write_up_to_the_one_refused() {
 async fn a_full_client_file_and_list_writes_are_write_records() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(
-        database_for(BACnetPriorityFilter::all()),
-        SessionRole::ClientOnly,
-        &sink,
-    );
+    let mut session = session(database_for(BACnetPriorityFilter::all()), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let file = oid(ObjectType::FILE, 3);

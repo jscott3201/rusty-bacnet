@@ -41,8 +41,9 @@ impl Settings {
         }
     }
 
-    /// The body `BipEndpointBuilder::build_transport` had before it went
-    /// through the spec: the reference the spec is held to.
+    /// The body the B/IP endpoint builder's `build_transport` had before it
+    /// went through the spec (that builder went in #2617): the reference
+    /// the spec is held to.
     fn by_hand(self) -> Result<BipTransport, Error> {
         let mut transport = BipTransport::new(self.interface, self.port, self.broadcast);
         transport.set_share_port_by_address(self.share_port_by_address);

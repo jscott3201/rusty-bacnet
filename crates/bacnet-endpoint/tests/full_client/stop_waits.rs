@@ -5,8 +5,10 @@
 //! runtime, which paused time can't stand in for. The one wait is a short
 //! release of that send (300 ms), and the test takes about that long.
 use super::*;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov::CovNotificationRequest;
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::enums::{ConfirmedServiceChoice, PropertyIdentifier};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -94,11 +96,13 @@ async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
     let mut input = AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
     input.set_present_value(20.0);
     let database = build_database_with_extra(&identity, vec![Box::new(input)]).unwrap();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(identity)
-            .with_database(database);
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(identity)
+        .database(database)
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let client = session.client().unwrap();
     let _notifications = client.cov_notifications();

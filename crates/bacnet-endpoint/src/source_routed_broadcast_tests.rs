@@ -7,7 +7,9 @@
 //! binding marked one station (#2738) lifts the forms that are a station on
 //! some network.
 use super::*;
+use crate::{Node, read_only_server};
 use bacnet_encoding::npdu::decode_npdu;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::SendLog;
 use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
 
@@ -42,7 +44,8 @@ const MARKED_FORMS: [&[u8]; 4] = [
     &[0xFF, 0xFF, 0xFF, 0xFF, 0xBA, 0xC0],
 ];
 
-/// A ClientOnly session at [`SESSION`] whose Reporter records DEVICE_RESET,
+/// A session at [`SESSION`], serving its Device with the read-only server,
+/// whose Reporter records DEVICE_RESET,
 /// confirmed or not, to Device 999, bound at `mac` on network [`REMOTE`],
 /// marked one station when `one_station`, with Device 998 bound at
 /// [`STATION`] there. The inbound sender keeps the link open.
@@ -51,7 +54,7 @@ async fn session(
     mac: &[u8],
     one_station: bool,
 ) -> (
-    EndpointSession<TestTransport>,
+    Node<TestTransport>,
     SendLog,
     tokio::sync::mpsc::Sender<bacnet_transport::port::ReceivedNpdu>,
 ) {
@@ -77,22 +80,26 @@ async fn session(
             None,
         )
         .unwrap();
-    let session = EndpointSession::new(link, SessionRole::ClientOnly, SessionConfig::default())
-        .unwrap()
-        .with_database(db);
+    let builder = Node::builder(Prebuilt::new(link))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .database(db)
+        .server(read_only_server())
+        .source_audit_reporter(selected());
     let (device, mac) = (oid(ObjectType::DEVICE, 999), MacAddr::from_slice(mac));
-    let session = if one_station {
-        session.with_source_audit_routed_one_station_binding(device, REMOTE, mac)
+    let builder = if one_station {
+        builder.source_audit_routed_one_station_binding(device, REMOTE, mac)
     } else {
-        session.with_source_audit_routed_device_binding(device, REMOTE, mac)
+        builder.source_audit_routed_device_binding(device, REMOTE, mac)
     };
-    let mut session = session
-        .with_source_audit_routed_device_binding(
+    let mut session = builder
+        .source_audit_routed_device_binding(
             oid(ObjectType::DEVICE, 998),
             REMOTE,
             MacAddr::from_slice(&STATION),
         )
-        .with_source_audit_reporter(selected());
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     (session, log, inbound)
 }

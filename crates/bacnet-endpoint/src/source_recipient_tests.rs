@@ -19,10 +19,7 @@ fn direct(network: &NetworkLayer<TestTransport>) -> BACnetRecipient {
         mac_address: MacAddr::from_slice(network.local_mac()),
     })
 }
-async fn local(
-    session: &EndpointSession<TestTransport>,
-    value: PropertyValue,
-) -> Result<(), Error> {
+async fn local(session: &Node<TestTransport>, value: PropertyValue) -> Result<(), Error> {
     session
         .database
         .as_ref()
@@ -38,7 +35,7 @@ async fn local(
             None,
         )
 }
-async fn current(session: &EndpointSession<TestTransport>) -> PropertyValue {
+async fn current(session: &Node<TestTransport>) -> PropertyValue {
     session
         .database
         .as_ref()
@@ -53,7 +50,7 @@ async fn current(session: &EndpointSession<TestTransport>) -> PropertyValue {
 /// The application's own write of the recipient, through the session's
 /// server (#2617).
 async fn write_recipient_locally(
-    session: &EndpointSession<TestTransport>,
+    session: &Node<TestTransport>,
     value: PropertyValue,
     priority: Option<u8>,
 ) -> Result<(), Error> {
@@ -67,7 +64,7 @@ async fn write_recipient_locally(
         .await
 }
 async fn wire(
-    session: &EndpointSession<TestTransport>,
+    session: &Node<TestTransport>,
     peer: &NetworkLayer<TestTransport>,
     replies: &mut bacnet_network::layer::ApduReceiver,
     bytes: Vec<u8>,
@@ -152,10 +149,10 @@ async fn source_recipient_local_and_authorized_wire_pair_bypass_ordinary_filters
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
     let (peer, mut replies) = network().await;
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
+    // The application's own change, then a peer's write through the server.
+    for wired in [false, true] {
         for level in [AuditLevel::NONE, AuditLevel::AUDIT_ALL] {
             let mut db = database(false);
-            db.set_clock_reader(None);
             db.get_mut(&selected())
                 .unwrap()
                 .audit_reporter_mut()
@@ -169,7 +166,7 @@ async fn source_recipient_local_and_authorized_wire_pair_bypass_ordinary_filters
                     None,
                 )
                 .unwrap();
-            let mut session = session(db, role, &old);
+            let mut session = session(db, &old).await;
             session
                 .source_audit_bindings
                 .push((oid(ObjectType::DEVICE, 1000), address(&new)));
@@ -181,7 +178,7 @@ async fn source_recipient_local_and_authorized_wire_pair_bypass_ordinary_filters
             } else {
                 direct(&new)
             };
-            if role == SessionRole::Both {
+            if wired {
                 assert!(
                     matches!(wire(&session,&peer,&mut replies,value(&next),71).await,Apdu::SimpleAck(a) if a.invoke_id==71)
                 );
@@ -198,13 +195,9 @@ async fn source_recipient_local_and_authorized_wire_pair_bypass_ordinary_filters
                 &first,
                 &device(999),
                 &next,
-                if role == SessionRole::Both {
-                    direct(&peer)
-                } else {
-                    device(123)
-                },
-                (role == SessionRole::Both).then_some(71),
-                role == SessionRole::Both,
+                if wired { direct(&peer) } else { device(123) },
+                wired.then_some(71),
+                true,
             );
             assert_eq!(
                 current(&session).await,
@@ -223,10 +216,10 @@ async fn source_recipient_local_and_authorized_wire_pair_bypass_ordinary_filters
 #[tokio::test(start_paused = true)]
 async fn source_recipient_null_equal_invalid_and_second_permit_preserve_commit_state() {
     let (sink, mut records) = network().await;
-    let mut db = database(false);
-    db.set_clock_reader(None);
-    let mut session = session(db, SessionRole::ClientOnly, &sink);
+    let db = database(false);
+    let mut session = session(db, &sink).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let status = session
         .database
         .as_ref()
@@ -254,14 +247,7 @@ async fn source_recipient_null_equal_invalid_and_second_permit_preserve_commit_s
         assert!(local(&session, invalid).await.is_err());
     }
     let permits: Vec<_> = (0..63)
-        .map(|_| {
-            session
-                .notifications
-                .as_ref()
-                .unwrap()
-                .try_admit_audit()
-                .unwrap()
-        })
+        .map(|_| pool(&session).try_admit_audit().unwrap())
         .collect();
     let next = direct(&sink); // different value, same physical route still needs two permits
     assert!(
@@ -315,10 +301,10 @@ async fn source_recipient_read_keeps_admitted_route_and_later_read_uses_new_valu
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
     let (peer, mut requests) = network().await;
-    let mut db = database(false);
-    db.set_clock_reader(None);
-    let mut session = session(db, SessionRole::ClientOnly, &old);
+    let db = database(false);
+    let mut session = session(db, &old).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     let read = start_read(
         &client,
@@ -386,8 +372,8 @@ async fn source_recipient_wire_denial_panic_and_invalid_encoding_are_atomic() {
                 _ => true,
             }
         });
-    let mut session = session(db, SessionRole::Both, &sink)
-        .with_server(bacnet_server::server::BACnetServer::generic_builder().policy(policy));
+    let server = bacnet_server::server::BACnetServer::generic_builder().policy(policy);
+    let mut session = session_with(bus_port(), db, &sink, server).await;
     session.start().await.unwrap();
     let next = direct(&sink);
     for mode in [0, 1] {
@@ -441,12 +427,14 @@ async fn source_recipient_wire_denial_panic_and_invalid_encoding_are_atomic() {
     peer.stop().await.unwrap();
 }
 
-/// A session of both roles given no server builder runs the read-only
-/// server, beside which source Audit starts (#2617): a peer's write of the
-/// audited Device's Audit_Notification_Recipient is denied, the recipient
-/// stays, and nothing is recorded.
+/// A node given the read-only server, beside which source Audit starts
+/// (#2617): a peer's write of the audited Device's
+/// Audit_Notification_Recipient is denied, the recipient stays, and nothing
+/// is recorded. (Before #2617 this server was what a session with a Device
+/// and no server builder ran; a node runs the standalone default then,
+/// which a source Audit Reporter refuses.)
 #[tokio::test(start_paused = true)]
-async fn the_default_server_denies_a_peers_write_of_the_recipient() {
+async fn the_read_only_server_denies_a_peers_write_of_the_recipient() {
     let (sink, mut records) = network().await;
     let (peer, mut replies) = network().await;
     let mut db = database(false);
@@ -457,16 +445,18 @@ async fn the_default_server_denies_a_peers_write_of_the_recipient() {
         .unwrap()
         .provision_audit_recipient(device(999))
         .unwrap();
-    let config = SessionConfig {
-        requests: bacnet_types::request_settings::RequestSettings::new()
-            .with_apdu_timeout(std::time::Duration::from_millis(100))
-            .with_apdu_retries(0),
-        ..SessionConfig::default()
-    };
-    let mut session = bare_session(SessionRole::Both, config)
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(std::time::Duration::from_millis(100))
+        .with_apdu_retries(0);
+    let mut session = Node::builder(Prebuilt::new(bus_port()))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
-        .with_database(db)
-        .with_source_audit_reporter(selected());
+        .requests(requests)
+        .database(db)
+        .server(read_only_server())
+        .source_audit_reporter(selected())
+        .build()
+        .await
+        .unwrap();
     session
         .source_audit_bindings
         .push((oid(ObjectType::DEVICE, 999), address(&sink)));
@@ -493,11 +483,11 @@ async fn the_default_server_denies_a_peers_write_of_the_recipient() {
 async fn source_recipient_unresolved_device_preserves_read_and_rejects_live_change() {
     let (sink, mut records) = network().await;
     let (peer, mut requests) = network().await;
-    let mut db = database(false);
-    db.set_clock_reader(None);
-    let mut session = session(db, SessionRole::ClientOnly, &sink);
+    let db = database(false);
+    let mut session = session(db, &sink).await;
     session.source_audit_bindings.clear();
     session.start().await.unwrap();
+    unclocked(&session).await;
     assert_eq!(
         reliability(&session).await,
         Reliability::CONFIGURATION_ERROR.to_raw()
@@ -542,7 +532,7 @@ async fn a_local_write_of_the_recipient_tells_the_old_and_the_new_one() {
     let (new, mut new_records) = network().await;
     let mut db = database(false);
     db.set_clock_reader(None);
-    let mut session = session(db, SessionRole::Both, &old);
+    let mut session = session(db, &old).await;
     session.start().await.unwrap();
     let next = direct(&new);
     write_recipient_locally(&session, PropertyValue::ApplicationData(value(&next)), None)
@@ -573,7 +563,7 @@ async fn a_refused_local_write_of_the_recipient_sends_nothing() {
     let (new, mut new_records) = network().await;
     let mut db = database(false);
     db.set_clock_reader(None);
-    let mut session = session(db, SessionRole::Both, &old);
+    let mut session = session(db, &old).await;
     session.start().await.unwrap();
     let before = current(&session).await;
     let wildcard = BACnetRecipient::Device(oid(ObjectType::DEVICE, ObjectIdentifier::MAX_INSTANCE));

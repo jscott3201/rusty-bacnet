@@ -9,6 +9,7 @@ use bacnet_services::{
     write_property::WritePropertyRequest,
 };
 use bacnet_transport::bip::BipTransport;
+use bacnet_transport::link::BipLink;
 use bacnet_types::enums::{ConfirmedServiceChoice as S, PropertyIdentifier as P};
 use bytes::{Bytes, BytesMut};
 use std::{
@@ -133,7 +134,7 @@ async fn read(
 
 enum Owner {
     Server(Box<bacnet_server::server::BACnetServer<BipTransport>>),
-    Endpoint(Box<EndpointSession<BipTransport>>),
+    Endpoint(Box<Node<BipTransport>>),
 }
 impl Owner {
     async fn start(full: bool, registered: bool) -> Self {
@@ -152,20 +153,17 @@ impl Owner {
                 .unwrap(),
             ))
         } else {
+            // A server that lets any peer write, as the standalone one does.
+            // (A server-only session before #2617 PR 5b; the node reads too.)
             let mut builder =
-                crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-                    .role(SessionRole::ServerOnly)
+                Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
                     .device(identity)
-                    .database(db);
+                    .database(db)
+                    .server(bacnet_server::server::BACnetServer::generic_builder());
             if registered {
                 builder = builder.registered_network_port(port());
             }
-            // A server that lets any peer write, as the standalone one does.
-            let mut endpoint = builder
-                .build_session()
-                .unwrap()
-                .with_server(bacnet_server::server::BACnetServer::generic_builder());
-            endpoint.start().await.unwrap();
+            let endpoint = builder.start().await.unwrap();
             Self::Endpoint(Box::new(endpoint))
         }
     }

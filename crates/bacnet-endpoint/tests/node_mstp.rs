@@ -26,7 +26,6 @@ use bacnet_encoding::apdu::{
     Apdu, ConfirmedRequest, SimpleAck, UnconfirmedRequest, decode_apdu, encode_apdu,
 };
 use bacnet_encoding::npdu::decode_npdu;
-use bacnet_endpoint::session::SessionRole;
 use bacnet_server::server::BACnetServer;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
@@ -45,7 +44,6 @@ use rb17_harness::*;
 async fn node(mode: MstpExecutionMode, frames: Frames) -> Harness {
     Box::pin(Harness::with_server(
         mode,
-        SessionRole::Both,
         frames,
         BACnetServer::generic_builder(),
     ))

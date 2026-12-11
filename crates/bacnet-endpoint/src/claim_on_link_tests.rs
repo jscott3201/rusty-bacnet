@@ -1,9 +1,13 @@
 //! The claimed Protocol_Revision against the session's data link (#2846,
 //! #2852): a session on a BACnet/SC link, or on the application port of a
-//! router with a BACnet/SC port, refuses a claim of revision 24 at start.
+//! router with a BACnet/SC port, refuses a claim of revision 24. The build
+//! refuses it, as it checks the claim against the opened link (before
+//! #2617 PR 5b the start did).
 use super::*;
+use crate::Node;
 use bacnet_network::router::{BACnetRouter, RouterApplicationPorts, RouterOptions, RouterPort};
 use bacnet_server::server::BACnetServer;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::data_link::DataLink;
 use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
@@ -15,7 +19,8 @@ fn link(mac: u8, link: DataLink) -> TestTransport {
         .build()
 }
 
-/// Start a serving session claiming `claimed` on `transport`, and stop it.
+/// Build and start a serving session claiming `claimed` on `transport`, and
+/// stop it.
 async fn start<T: TransportPort + 'static>(
     transport: T,
     claimed: ProtocolRevision,
@@ -23,11 +28,12 @@ async fn start<T: TransportPort + 'static>(
     let identity = crate::DeviceIdentity::new(2852, 0)
         .unwrap()
         .with_protocol_revision(claimed);
-    let mut session =
-        EndpointSession::new(transport, SessionRole::ServerOnly, SessionConfig::default())
-            .unwrap()
-            .device(identity)
-            .with_server(BACnetServer::generic_builder());
+    let mut session = Node::builder(Prebuilt::new(transport))
+        .device(identity)
+        .server(BACnetServer::generic_builder())
+        .build()
+        .await
+        .map_err(Error::from)?;
     session.start().await.map_err(Error::from)?;
     session.stop().await.map(|_| ())
 }
