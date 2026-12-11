@@ -234,7 +234,7 @@ impl NetworkPortObject {
 
     /// Tell the port `claimed` past its refusal, as only the tests of the
     /// rows at 24 do until the port takes that claim (design note §4.3).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn claim_for_tests(&mut self, claimed: ProtocolRevision) {
         self.claimed = claimed;
     }

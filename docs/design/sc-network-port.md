@@ -595,6 +595,64 @@ are left to a PR 2c):
   PICS listing of the optional status rows. They were left out to keep
   this PR reviewable (it is about 1,200 lines without tests).
 
+As built (PR 2c, the surfaces of §8's PR 2 column):
+
+- One element table keys every surface. The five values are new
+  `ConstructedElement`s in `bacnet-encoding` (`ScHubConnection`,
+  `ScHubFunctionConnection`, `ScDirectConnection`,
+  `ScFailedConnectionRequest`, `Health`), named for the Network Port's
+  Y12/Y13, Y17, Y22, Y23, Current_Health and Command_Validation_Result;
+  another object's property of the same number keeps the generic view.
+  The CLI's `read` and JSON, the TUI's browser, MCP reads, the frame
+  decode and Python's typed reads pick them up from there.
+- The formatter (`bacnet-ops-core/src/format/sc_port.rs`, under #3060's
+  panic-free lints) writes a record as its state, then its fields by
+  label in wire order, and gives `fields` by snake-case name: the state
+  an enumerated, the times `date-time` elements, the VMAC and UUID as
+  octets, the error as class and code. A value is shown only when the
+  shared splitter decoded it to its last octet; trailing octets, a cut
+  record or one bad record in a list leave it to the generic view.
+- Bounds on what a peer sends: a URI, a host name and an error's
+  details are cut at 256 characters (a `…` after the quotes in the
+  text, as the last character in the typed data) and quoted, escapes
+  shown by their codes. A status list writes out its first 1,024
+  records, as many as our port serves of its longest lists, and counts
+  the rest (`+N more`, and an `omitted` element ending the JSON list);
+  the rest are still decoded, so a list with a bad record past the
+  1,024th falls back whole. The splitter's own bound (10,000 elements)
+  still caps the walk. MCP adds its own caps and envelopes each peer
+  string; the element kinds are not plain, so their text is enveloped
+  too.
+- The TUI's SC screen has a fourth middle view, **Port rows**: this
+  node's two hub connection records as the port would serve them, the
+  shared formatter's text. The worker reads them from the link monitor
+  with each status poll and lends the link a UTC clock to date them,
+  since a client has no device clock; the view says the times are UTC.
+  A client's link keeps no direct or hub function records, so the view
+  shows the hub rows only.
+- Python: the five values read as `TypedDict`s (`ScHubConnection` and
+  friends) with tags `sc_hub_connection` and so on; the state by name,
+  times as `BACnetDateTime`, the error as `(ErrorClass, ErrorCode)`, the
+  VMAC and UUID as `bytes` (as `ScHub` takes them), the strings
+  uncut, since a program reads them and no terminal shows them.
+  `add_sc_network_port(hub=, hub_accept_uris=)` lends a running
+  `ScHub`: the port gets its read-only `ScHubFunctionStatus` view and
+  nothing that changes the hub. A hub not running is refused
+  (`BacnetStateError`); the view keeps that run's records, all ended
+  once the hub stops, and a hub started again is not followed. The
+  docstring and `docs/python-api.md` carry §5.7's exposure note.
+- PICS: no generator change was needed; the rows come from the port's
+  metadata at the claim. A test reaches claim 24 past the refusal
+  through the objects crate's `test-support` feature
+  (`claim_past_sc_refusal_for_tests` is now hidden public there): Y12
+  and Y13 list as optional and read-only, and with a lent hub Y17 and
+  Y23 list as required, their presence conditions met.
+- The 2b review's nits: `ScHub::port_status` says a stopped hub serves
+  only ended records. The HEARTBEAT_EXHAUSTED record was already tested
+  (`each_heartbeat_retirement_has_its_own_error`), so no test was added.
+- Current_Health and Command_Validation_Result are decoded for other
+  devices' ports; ours serves neither until PR 3.
+
 ## 5. The status feed
 
 ### 5.1 The view

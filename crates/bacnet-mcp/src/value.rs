@@ -331,4 +331,72 @@ mod tests {
         assert!(envelope_leaves(&mut future, "s", 256));
         assert_eq!(future["label"]["untrusted"], json!("Fan"));
     }
+
+    /// A BACnet/SC Network Port's status rows (#2852) come out structured:
+    /// the state by number and name, the times as the formatter's own
+    /// date-times, the VMAC as octets, and what the peer wrote (its URI, its
+    /// host, an error's details) in envelopes, as is the display text; the
+    /// envelope defangs the URI's scheme and drops the bidi override.
+    #[test]
+    fn sc_status_rows_are_structured_with_peer_text_enveloped() {
+        use bacnet_encoding::constructed::encode_sc_direct_connection;
+        use bacnet_types::constructed::{
+            BACnetHostAddress, BACnetHostNPort, BACnetSCDirectConnection, UNSPECIFIED_DATE_TIME,
+        };
+        use bacnet_types::enums::{ErrorClass, ErrorCode, ScConnectionState};
+        let mut buf = BytesMut::new();
+        encode_sc_direct_connection(
+            &mut buf,
+            &BACnetSCDirectConnection {
+                uri: "wss://peer\u{202E}.example".into(),
+                connection_state: ScConnectionState::DISCONNECTED_WITH_ERRORS,
+                connect_timestamp: UNSPECIFIED_DATE_TIME,
+                disconnect_timestamp: UNSPECIFIED_DATE_TIME,
+                peer_address: Some(BACnetHostNPort {
+                    host: BACnetHostAddress::Name("peer.example".into()),
+                    port: 443,
+                }),
+                peer_vmac: Some([2, 0, 0, 0, 0, 0x1a]),
+                peer_uuid: None,
+                error: Some((ErrorClass::COMMUNICATION, ErrorCode::TIMEOUT)),
+                error_details: Some("gone".into()),
+            },
+        )
+        .unwrap();
+        let value = property_value(
+            ObjectType::NETWORK_PORT,
+            PropertyIdentifier::SC_DIRECT_CONNECT_CONNECTION_STATUS,
+            None,
+            &buf,
+            None,
+            "device 1 network-port:1 sc-direct-connect-connection-status",
+            256,
+        );
+        let display = value["display"]["untrusted"].as_str().unwrap();
+        assert!(
+            display.starts_with("[disconnected-with-errors: uri \"wss[:]//peer\\u{202e}.example\""),
+            "{display}"
+        );
+        let record = &value["typed"][0];
+        assert_eq!(record["element"], json!("sc-direct-connection"));
+        assert!(record["text"]["untrusted"].is_string(), "{record}");
+        let fields = &record["fields"];
+        assert_eq!(
+            fields["connection_state"],
+            json!({ "value": 2, "name": "disconnected-with-errors" })
+        );
+        assert_eq!(
+            fields["connect_timestamp"],
+            json!({ "element": "date-time", "text": "unspecified" })
+        );
+        assert_eq!(fields["peer_vmac"], json!({ "octets": "02000000001a" }));
+        assert_eq!(
+            fields["error_code"],
+            json!({ "value": 30, "name": "timeout" })
+        );
+        for key in ["uri", "peer_address", "error_details"] {
+            assert!(fields[key]["untrusted"].is_string(), "{key}: {fields}");
+        }
+        assert_eq!(fields["uri"]["untrusted"], json!("wss[:]//peer.example"));
+    }
 }

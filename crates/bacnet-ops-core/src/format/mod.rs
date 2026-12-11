@@ -34,6 +34,7 @@ mod logged;
 pub mod notification;
 mod primitive;
 mod recipients;
+pub mod sc_port;
 mod tagged;
 mod units;
 mod value;
@@ -453,14 +454,20 @@ impl<'a> ValueFormat<'a> {
 
     /// The text of each element of a constructed value, when the element
     /// table names the property's element and the octets decode as those
-    /// elements to the end; `None` otherwise.
+    /// elements to the end; `None` otherwise. A BACnet/SC status list gives
+    /// its first [`sc_port::MAX_RECORDS_SHOWN`] records and then one item
+    /// that counts the rest, `+5 more`.
     pub fn constructed_items(
         &self,
         property: PropertyIdentifier,
         data: &[u8],
     ) -> Option<Vec<String>> {
         let (element, _) = property_element(self.object_type, property)?;
-        constructed::elements(self, element, data, 0)
+        let (mut texts, count) = constructed::elements(self, element, data, 0)?;
+        if let Some(more) = count.checked_sub(texts.len()).filter(|more| *more > 0) {
+            texts.push(format!("+{more} more"));
+        }
+        Some(texts)
     }
 
     /// A property's value as display text: decoded as the element the table
@@ -498,10 +505,10 @@ impl<'a> ValueFormat<'a> {
         property: PropertyIdentifier,
         index: Option<u32>,
         data: &[u8],
-    ) -> Option<(ConstructedElement, ElementShape, Vec<String>)> {
+    ) -> Option<(ConstructedElement, ElementShape, Vec<String>, usize)> {
         let (element, shape, first) = self.element_at(property, index)?;
-        let texts = constructed::elements(self, element, data, first)?;
-        Some((element, shape, texts))
+        let (texts, count) = constructed::elements(self, element, data, first)?;
+        Some((element, shape, texts, count))
     }
 
     /// [`Self::value`] of a read at an array index: one element of a
@@ -512,10 +519,10 @@ impl<'a> ValueFormat<'a> {
         index: Option<u32>,
         data: &[u8],
     ) -> String {
-        if let Some((element, shape, texts)) = self.elements_at(property, index, data) {
+        if let Some((element, shape, texts, count)) = self.elements_at(property, index, data) {
             return match (shape, texts.as_slice()) {
-                (ElementShape::Single, [one]) => one.clone(),
-                _ => self.list(texts, constructed::separator(element)),
+                (ElementShape::Single, [one]) if count == 1 => one.clone(),
+                _ => self.list(texts, count, constructed::separator(element)),
             };
         }
         let values = decode_all(data);
@@ -540,6 +547,7 @@ impl<'a> ValueFormat<'a> {
                 many.iter()
                     .map(|value| self.element(property, value))
                     .collect(),
+                many.len(),
                 ", ",
             ),
         }
@@ -669,11 +677,12 @@ impl<'a> ValueFormat<'a> {
 }
 
 impl ValueFormat<'_> {
-    /// Element texts as a list, the first `max_shown` in full.
-    fn list(&self, texts: Vec<String>, separator: &str) -> String {
-        let count = texts.len();
+    /// The texts of a list of `count` elements, the first `max_shown` in
+    /// full and the rest counted. `texts` may be fewer than `count`: a
+    /// BACnet/SC status list writes out only its first records.
+    fn list(&self, texts: Vec<String>, count: usize, separator: &str) -> String {
         let shown: Vec<String> = texts.into_iter().take(self.max_shown).collect();
-        match count.saturating_sub(self.max_shown) {
+        match count.saturating_sub(shown.len()) {
             0 => format!("[{}]", shown.join(separator)),
             more => format!(
                 "[{}{separator}+{more} more] ({count} items)",

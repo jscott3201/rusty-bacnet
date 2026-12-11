@@ -614,3 +614,72 @@ fn pics_lists_the_multicast_row_of_a_port_that_can_use_multicast() {
         }
     }
 }
+
+/// A hub function that never ran, for a port's profile; the PICS reads only
+/// the port's metadata.
+struct NoHub;
+impl bacnet_types::sc_port::ScHubFunctionStatus for NoHub {
+    fn enabled(&self) -> bool {
+        false
+    }
+    fn connections(&self) -> Vec<bacnet_types::constructed::BACnetSCHubFunctionConnection> {
+        Vec::new()
+    }
+    fn failed_requests(&self) -> Vec<bacnet_types::constructed::BACnetSCFailedConnectionRequest> {
+        Vec::new()
+    }
+}
+
+/// At claim 24 a BACnet/SC port's PICS lists its read-only status rows
+/// (#2852): the record of each hub connection, optional, on every SC port;
+/// and with a hub lent, its connections and the requests it refused, which
+/// their presence conditions (footnotes 2 and 8 of Table 12-71.8) then
+/// require. Claim 24 on SC is still refused, so the claim is made past the
+/// refusal, as the objects crate's own tests make it (`test-support`).
+#[test]
+fn pics_lists_the_sc_status_rows_at_24() {
+    use bacnet_objects::network_port::{ScHubFunction, ScPortProfile};
+    use bacnet_types::protocol_revision::ProtocolRevision;
+    let status_rows = |hub: bool| {
+        let profile = match hub {
+            true => ScPortProfile::default()
+                .with_hub_function(ScHubFunction::new(std::sync::Arc::new(NoHub))),
+            false => ScPortProfile::default(),
+        };
+        let port =
+            NetworkPortObject::new_sc_with_profile(0, "SC", 0, [2; 6], 1476, profile).unwrap();
+        let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+        db.add(Box::new(port)).unwrap();
+        db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
+        let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
+            .instance_types_only(&db);
+        let rows: Vec<_> = pics.supported_object_types[0]
+            .supported_properties
+            .iter()
+            .map(|row| (row.property_id, row.access.optional, row.access.writable))
+            .filter(|(property, _, _)| {
+                [
+                    P::SC_PRIMARY_HUB_CONNECTION_STATUS,
+                    P::SC_FAILOVER_HUB_CONNECTION_STATUS,
+                    P::SC_HUB_FUNCTION_CONNECTION_STATUS,
+                    P::SC_DIRECT_CONNECT_CONNECTION_STATUS,
+                    P::SC_FAILED_CONNECTION_REQUESTS,
+                ]
+                .contains(property)
+            })
+            .collect();
+        rows
+    };
+    let hub_rows = [
+        (P::SC_PRIMARY_HUB_CONNECTION_STATUS, true, false),
+        (P::SC_FAILOVER_HUB_CONNECTION_STATUS, true, false),
+    ];
+    assert_eq!(status_rows(false), sorted_rows(&hub_rows));
+    let with_hub = [
+        hub_rows[0],
+        hub_rows[1],
+        (P::SC_HUB_FUNCTION_CONNECTION_STATUS, false, false),
+        (P::SC_FAILED_CONNECTION_REQUESTS, false, false),
+    ];
+    assert_eq!(status_rows(true), sorted_rows(&with_hub));
+}

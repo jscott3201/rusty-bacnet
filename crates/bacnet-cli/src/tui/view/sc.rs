@@ -1,7 +1,7 @@
 //! The SC screen: the hub connector and identity panels on top, the hub's
-//! certificate chain, the connection doctor or this node's own credentials
-//! in the middle (Tab switches), and the event timeline below. Every state
-//! is marked by text as well as colour.
+//! certificate chain, the connection doctor, the port's hub records or this
+//! node's own credentials in the middle (Tab switches), and the event
+//! timeline below. Every state is marked by text as well as colour.
 //!
 //! Panes fit their content (#1890): the top row splits where its panels
 //! wrap least, the middle takes what its view needs, and the timeline gets
@@ -18,8 +18,11 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
+use bacnet_ops::format::sc_port::hub_connection_text;
 use bacnet_ops::sc_report::ScTlsReport;
 use bacnet_transport::sc::ScConnectionState;
+use bacnet_types::constructed::BACnetSCHubConnection;
+use bacnet_types::enums::ScConnectionState as RecordState;
 
 use super::{Theme, WIDE_WIDTH};
 use crate::sc_doctor::CertSummary;
@@ -28,7 +31,7 @@ use crate::tui::app::App;
 use crate::tui::app::devices::age_label;
 use crate::tui::app::sc::{ScState, Severity, View};
 use crate::tui::profile::sc::Vmac;
-use crate::tui::sc::{hub_name, uuid_text};
+use crate::tui::sc::{HubRecords, hub_name, uuid_text};
 pub(super) use layout::Row;
 
 /// The timeline's least height, borders included: one event line.
@@ -43,6 +46,8 @@ const PHASE_INDENT: usize = 17;
 const CERT_INDENT: usize = 10;
 /// Where Hint, Detail and Hub sent text starts in the doctor.
 const NOTE_INDENT: usize = 9;
+/// Where a hub's record starts in the port records.
+const RECORD_INDENT: usize = 10;
 
 /// The SC screen.
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
@@ -88,6 +93,7 @@ fn narrow_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Th
     let names = [
         (View::Status, "Hub connection"),
         (View::Doctor, "Doctor"),
+        (View::Records, "Port rows"),
         (View::Credentials, credentials_name(&app.sc)),
     ];
     let title = tabs(app, &names, app.sc.view, theme);
@@ -102,6 +108,7 @@ fn wide_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Them
     // Tab still steps through all three; on the credentials, the chain shows.
     let left_view = match sc.view {
         View::Doctor => View::Doctor,
+        View::Records => View::Records,
         View::Status | View::Credentials => View::Status,
     };
     let credentials = super::sc_credentials::rows(sc.credentials.as_ref(), theme);
@@ -120,7 +127,11 @@ fn wide_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Them
     let [left_area, right_area] =
         Layout::horizontal([Constraint::Length(left_width), Constraint::Min(0)])
             .areas(Rect { height, ..rest });
-    let names = [(View::Status, "Hub connection"), (View::Doctor, "Doctor")];
+    let names = [
+        (View::Status, "Hub connection"),
+        (View::Doctor, "Doctor"),
+        (View::Records, "Port rows"),
+    ];
     let selected = if sc.view == View::Credentials {
         None
     } else {
@@ -151,6 +162,7 @@ fn view_rows<'a>(sc: &ScState, view: View, inner: usize, room: u16, theme: &Them
     match view {
         View::Status => chain(&sc.chain, sc.tls.as_deref(), theme),
         View::Credentials => super::sc_credentials::rows(sc.credentials.as_ref(), theme),
+        View::Records => records(sc.records.as_deref(), theme),
         View::Doctor => {
             let full = doctor(sc, false, theme);
             if layout::height(&full, inner) + 2 > usize::from(room) {
@@ -391,6 +403,35 @@ fn chain<'a>(chain: &[CertSummary], tls: Option<&ScTlsReport>, theme: &Theme) ->
     )));
     for (index, cert) in chain.iter().enumerate() {
         rows.extend(certificate(index, cert, theme));
+    }
+    rows
+}
+
+/// This node's record of its connection to each hub, as its Network Port
+/// object would serve it and `read` would show it (#2852): the shared
+/// formatter's text, times in the UTC the worker lends the link.
+fn records<'a>(records: Option<&HubRecords>, theme: &Theme) -> Vec<Row<'a>> {
+    let Some(records) = records else {
+        return vec![Row::flow(Line::styled(
+            "No port records yet: they come with the hub connector's first report.",
+            theme.dim(),
+        ))];
+    };
+    let style = |record: &BACnetSCHubConnection| match record.connection_state {
+        RecordState::CONNECTED => theme.accent(),
+        RecordState::NOT_CONNECTED => theme.dim(),
+        _ => theme.danger(),
+    };
+    let mut rows = vec![Row::flow(Line::styled(
+        "The hub connection records this node's Network Port serves; times in UTC.",
+        theme.dim(),
+    ))];
+    for (label, record) in [
+        ("Primary", &records.primary),
+        ("Failover", &records.failover),
+    ] {
+        let text = hub_connection_text(record);
+        rows.push(field(label, RECORD_INDENT, text, style(record), theme));
     }
     rows
 }

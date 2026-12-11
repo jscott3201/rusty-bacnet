@@ -98,7 +98,18 @@ impl BACnetServer {
     /// link's view, so its MAC_Address follows the VMAC the link connected
     /// with. The three certificate File keywords name the instances the
     /// port's certificate rows point at.
-    #[pyo3(signature = (instance, name, *, network_number=0, apdu_length=1476, operational_certificate_file=None, issuer_certificate_files=None, certificate_signing_request_file=None))]
+    ///
+    /// `hub`, a running `ScHub` this device hosts, is lent to the port as
+    /// its hub function: the port then serves the hub's connections and
+    /// the requests it refused, read-only, and `hub_accept_uris`, the URIs
+    /// nodes reach the hub by (informational, at most 16, no secrets: every
+    /// reader sees them). Lending gives the port a view of the hub's
+    /// records, never a way to change the hub; after the hub stops the view
+    /// serves that run's records, all ended. Every reader of the port
+    /// learns the address, VMAC and device UUID of each node the hub
+    /// accepted and of each peer it refused: a site that must not show them
+    /// does not lend the hub.
+    #[pyo3(signature = (instance, name, *, network_number=0, apdu_length=1476, operational_certificate_file=None, issuer_certificate_files=None, certificate_signing_request_file=None, hub=None, hub_accept_uris=None))]
     fn add_sc_network_port(
         &self,
         instance: u32,
@@ -108,6 +119,8 @@ impl BACnetServer {
         operational_certificate_file: Option<u32>,
         issuer_certificate_files: Option<(u32, u32)>,
         certificate_signing_request_file: Option<u32>,
+        hub: Option<PyRef<'_, crate::hub::PyScHub>>,
+        hub_accept_uris: Option<Vec<String>>,
     ) -> PyResult<()> {
         if self.transport_type != "sc" {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -121,11 +134,27 @@ impl BACnetServer {
             .ok_or_else(|| {
                 pyo3::exceptions::PyValueError::new_err("sc_vmac must be exactly 6 bytes")
             })?;
-        let profile = crate::sc_identity::port_profile(
+        let mut profile = crate::sc_identity::port_profile(
             operational_certificate_file,
             issuer_certificate_files,
             certificate_signing_request_file,
         )?;
+        match (hub, hub_accept_uris) {
+            (Some(hub), uris) => {
+                let function = bacnet_objects::network_port::ScHubFunction::new(hub.port_status()?)
+                    .with_accept_uris(uris.unwrap_or_default());
+                profile = profile.with_hub_function(function);
+                profile
+                    .check()
+                    .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+            }
+            (None, Some(_)) => {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "hub_accept_uris needs a hub",
+                ));
+            }
+            (None, None) => {}
+        }
         let obj = NetworkPortObject::new_sc_with_profile(
             instance,
             name,

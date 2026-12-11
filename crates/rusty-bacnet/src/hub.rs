@@ -172,6 +172,29 @@ impl HubConfig {
     }
 }
 
+impl PyScHub {
+    /// The running hub's read-only view of its connections and refused
+    /// requests, for a Network Port to serve (#2852); refused before
+    /// `start()`, after `stop()`, and while a start, a stop or another
+    /// call holds the hub (never waited for: the caller holds the GIL, and
+    /// a stop can log through it). The view stays readable after a later
+    /// stop, showing the records that hub kept, every connection ended; a
+    /// hub started again keeps new records that this view does not follow.
+    pub(crate) fn port_status(
+        &self,
+    ) -> PyResult<Arc<dyn bacnet_types::sc_port::ScHubFunctionStatus>> {
+        let guard = self.inner.try_lock().map_err(|_| {
+            PyRuntimeError::new_err(
+                "the hub is busy with a start, a stop or another call: try again",
+            )
+        })?;
+        guard
+            .as_ref()
+            .map(ScHub::port_status)
+            .ok_or_else(not_started)
+    }
+}
+
 #[pymethods]
 impl PyScHub {
     /// Create a new SC Hub.

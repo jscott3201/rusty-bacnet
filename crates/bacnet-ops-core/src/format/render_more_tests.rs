@@ -164,6 +164,11 @@ fn element_kinds_have_fixed_names() {
             "bdt-entry",
             "fdt-entry",
             "host-n-port",
+            "sc-hub-connection",
+            "sc-hub-function-connection",
+            "sc-direct-connection",
+            "sc-failed-connection-request",
+            "health",
         ]
     );
 }

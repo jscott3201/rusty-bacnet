@@ -1150,7 +1150,11 @@ line (#2902) and the scheme the hub signed its handshake with on its
 then the certificates the hub sent, leaf first, with subject, issuer and
 expiry: TLS verified the leaf, and the later entries, labelled `sent`, are
 listed as the hub sent them and may not have been used), the connection
-doctor, and **My credentials**: this node's own
+doctor, **Port rows** (this node's record of its connection to each hub,
+as its Network Port serves SC_Primary_Hub_Connection_Status and
+SC_Failover_Hub_Connection_Status and `read` shows them: state, times,
+error and details, the times in UTC, since the screen lends the link a UTC
+clock to date them; #2852), and **My credentials**: this node's own
 certificate, chain and CA file as the pre-dial lint read them (subject, issuer, key
 algorithm, SAN, EKU, days to expiry with a warning at 30 and an alarm at 7),
 the key match, whether a CA in the CA file issued the certificate directly,
@@ -1972,7 +1976,16 @@ Text output names what the device sent:
   fields, `unsigned-range: delay 30 s, low 10, high 300`; a value under a tag
   the standard doesn't assign lists its fields by context tag, each field's
   octets as `[raw …]` since their datatype isn't known: `30: [0] [raw 1e],
-  [1] [raw 0a]`;
+  [1] [raw 0a]`. A BACnet/SC Network Port's status rows (#2852) name the
+  connection's state and then its fields, `connected: connect 2026-12-11 Fri
+  10:00, disconnect unspecified, peer 192.0.2.7:47808, vmac
+  02:00:00:00:00:1a, uuid 6f1c2a9e-4407-4b3d-9a51-0e7c8821d40b`; a refused
+  request and a port's health (Current_Health, Command_Validation_Result)
+  are their fields, `at 2026-12-11 Fri 10:02, peer 192.0.2.9:51000, error
+  communication:tls-error`. What a peer wrote (a URI, a host name, an
+  error's details) is quoted and escaped as any string is, and cut after
+  256 characters with `…` after the quotes; a status list writes out its
+  first 1,024 records and counts the rest, `+76 more`;
 - a list or array whole, every element, in brackets; an indexed read of an
   array as its one element (`weekly-schedule[3]` is Wednesday), and index 0
   as the array's size;
@@ -2013,7 +2026,7 @@ names' spelling:
 | Object identifier | `{"type": "analog-input", "type_number": 0, "instance": 1}` |
 | Constructed element | `{"element": "daily-schedule", "text": "Mon 07:00 = 72.5"}`: its kind and the text form |
 | A value shown as its tags | `{"element": "tagged", "text": "[0] [raw 02]", "fields": {"data": {"raw": "0902"}}}`: the tags as text, and the value's octets under `fields.data` |
-| Several values, a list or array | an array of the above |
+| Several values, a list or array | an array of the above; a BACnet/SC status list cut short ends with `{"element": "omitted", "text": "+76 more", "fields": {"count": 76}}` |
 | Octets that don't decode | `{"raw": "0e0f"}` |
 
 A constructed element's `text` is for display, like the table: its wording
@@ -2023,13 +2036,26 @@ join it later without removing `text`. The kinds are `access-rule`,
 `authentication-factor-format`, `authentication-policy`, `bdt-entry`,
 `calendar-entry`, `cov-subscription`, `daily-schedule`, `date-range`,
 `destination`, `device-object-property-reference`,
-`device-object-reference`, `event-parameter`, `fdt-entry`, `host-n-port`
-(a Network Port's FD_BBMD_Address and BACnet_IP_Global_Address, shown as
-a BDT entry shows its BBMD), `name-value`, `object-property-reference`,
-`port-permission`, `prescale`, `property-access-result`,
-`read-access-result`, `read-access-specification`, `recipient`, `scale`,
-`shed-level`, `special-event`, `stage-limit-value`, `tagged`, `time-stamp`
-and `value-source`.
+`device-object-reference`, `event-parameter`, `fdt-entry`, `health`,
+`host-n-port` (a Network Port's FD_BBMD_Address and
+BACnet_IP_Global_Address, shown as a BDT entry shows its BBMD),
+`name-value`, `object-property-reference`, `omitted` (the count that ends a
+list cut short), `port-permission`, `prescale`, `property-access-result`,
+`read-access-result`, `read-access-specification`, `recipient`,
+`sc-direct-connection`, `sc-failed-connection-request`,
+`sc-hub-connection`, `sc-hub-function-connection`, `scale`, `shed-level`,
+`special-event`, `stage-limit-value`, `tagged`, `time-stamp` and
+`value-source`.
+
+The BACnet/SC status rows and `health` have `fields` too, by snake-case
+name in wire order: `connection_state` (an enumerated), `connect_timestamp`
+and `disconnect_timestamp` (`date-time` elements), `uri`, `peer_address`
+(text), `peer_vmac` and `peer_uuid` (octets), `error_class` and
+`error_code` (enumerateds), and `error_details`; a refused request has
+`timestamp` in place of the connection's times, and `health` has
+`timestamp`, `result_class`, `result_code`, `property` and `details`. A
+field the record leaves out is missing. Strings a peer wrote are cut as in
+the text, the cut one ending in `…`.
 
 An `event-parameter` element also has `fields`, an object of the value's
 members by their snake-case names in wire order, each in the forms above:

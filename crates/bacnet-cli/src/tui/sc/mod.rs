@@ -17,6 +17,7 @@ pub(crate) mod credentials;
 use std::time::Duration;
 
 use bacnet_transport::sc::{ScActiveHub, ScConnectionState};
+use bacnet_types::constructed::BACnetSCHubConnection;
 use bacnet_types::enums::ErrorCode;
 
 use crate::sc_doctor::{CertSummary, Fault, ScFailure};
@@ -69,6 +70,18 @@ impl From<bacnet_transport::sc::ScLinkStatus> for LinkSnapshot {
             heartbeat_rtt: status.heartbeat_rtt,
         }
     }
+}
+
+/// This node's records of its connection to each hub, as its Network Port
+/// object would serve them (SC_Primary_Hub_Connection_Status and
+/// SC_Failover_Hub_Connection_Status, #2852), dated by the UTC clock the
+/// worker lends the link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HubRecords {
+    /// The primary hub's.
+    pub(crate) primary: BACnetSCHubConnection,
+    /// The failover hub's.
+    pub(crate) failover: BACnetSCHubConnection,
 }
 
 /// A hub-connector event, from `ScEvent`.
@@ -173,6 +186,8 @@ pub(crate) enum ScReport {
     Failed(Box<ScFailure>),
     /// The link, polled once a second and after a resync.
     Status(LinkSnapshot),
+    /// The port's hub connection records, polled with the link.
+    Records(Box<HubRecords>),
     /// A hub-connector event.
     Event(LinkEvent),
     /// The worker fell behind the event stream and lost this many events;
@@ -201,18 +216,8 @@ pub(crate) fn hub_name(hub: ScActiveHub) -> &'static str {
     }
 }
 
-/// A UUID in its 8-4-4-4-12 form.
-pub(crate) fn uuid_text(uuid: &[u8; 16]) -> String {
-    let hex = bacnet_ops::octets::hex(uuid);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
-}
+/// A UUID in its 8-4-4-4-12 form, as the shared formatter writes one.
+pub(crate) use bacnet_ops::format::sc_port::uuid_text;
 
 #[cfg(test)]
 mod tests {
