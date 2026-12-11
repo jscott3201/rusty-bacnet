@@ -227,9 +227,8 @@ async fn cov_subscribe_then_cancel() {
         .await
         .unwrap();
 
-    let initial_notification = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let initial_notification = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for initial COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");
@@ -256,9 +255,8 @@ async fn cov_subscribe_then_cancel() {
         .unwrap();
 
     // Should receive the COV notification
-    let received = tokio::time::timeout(Duration::from_secs(2), cov_rx.recv())
+    let received = bounded(cov_rx.recv())
         .await
-        .expect("Timed out waiting for COV notification")
         .expect("COV channel closed")
         .into_object()
         .expect("a single-object notification");

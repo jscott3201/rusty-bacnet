@@ -34,7 +34,7 @@ async fn small_link(
     ordinary.provenance = TransportProvenance::unverified();
     ordinary.direct_response = None;
     f.feed(ordinary).await;
-    let reply = bounded(f.generic.recv()).await.unwrap();
+    let reply = bounded_for(STEP, f.generic.recv()).await.unwrap();
     assert_eq!(reply.destination, source);
     assert_eq!(reply.payload.len(), name_len + 17);
     assert!(
@@ -72,10 +72,8 @@ async fn endpoint_too_small_for_abort_fails_without_fallback_and_dispatch_contin
     let mut a = f.peer(ca.tls("tiny"), Some((4, 8))).await;
     let admitted = f.capture(&mut a, &read_name(90), None).await;
     f.feed(admitted).await;
-    bounded(async {
-        while session.server_seat_counters().apdus != 1 {
-            tokio::task::yield_now().await;
-        }
+    spin_until_for(STEP, "the server seat to take the APDU", async || {
+        session.server_seat_counters().apdus == 1
     })
     .await;
     assert!(f.generic.try_recv().is_err());
@@ -106,7 +104,7 @@ async fn client_too_small_for_fixed_reply_never_falls_back() {
     f.feed(ordinary).await;
     // Complete the tiny reply attempt while A is still current, so retirement
     // cannot mask its sizing failure. Only the ordinary marker may use egress.
-    let marker = bounded(f.generic.recv()).await.unwrap();
+    let marker = bounded_for(STEP, f.generic.recv()).await.unwrap();
     assert!(
         matches!(bacnet_encoding::apdu::decode_apdu(marker.payload).unwrap(), Apdu::Reject(r) if r.invoke_id == 94)
     );

@@ -1,12 +1,10 @@
 //! Actual NORMAL-B/IP client wire proof on isolated Linux loopback.
 #![cfg(target_os = "linux")]
 use bacnet_client::client::{BACnetClient, ClientConfig, ClientOptions};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip::BipTransport;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use tokio::{
-    net::UdpSocket,
-    time::{Duration, timeout},
-};
+use tokio::{net::UdpSocket, time::Duration};
 
 // The closing rebinds can lose the freed port to another process (#1419).
 #[path = "../../bacnet-endpoint/tests/support/port_retry.rs"]
@@ -41,8 +39,13 @@ fn frame(function: u8, npdu: &[u8]) -> Vec<u8> {
     wire.extend_from_slice(npdu);
     wire
 }
+/// How long the client's answer may take: this test's bound before the
+/// shared helpers (#2917), short of the up to 10 s the client may hold its
+/// answer to a broadcast question (Clause 6.4.19), so a held answer to an
+/// earlier question cannot stand in for the one to a unicast question.
+const UNDER_THE_ANSWER_HOLD: Duration = Duration::from_secs(3);
 async fn expect(observer: &UdpSocket, source: SocketAddrV4, number: u8) {
-    timeout(Duration::from_secs(3), async {
+    bounded_for(UNDER_THE_ANSWER_HOLD, async {
         let mut wire = [0; 256];
         loop {
             let (n, from) = observer.recv_from(&mut wire).await.unwrap();
@@ -56,8 +59,7 @@ async fn expect(observer: &UdpSocket, source: SocketAddrV4, number: u8) {
             break;
         }
     })
-    .await
-    .unwrap();
+    .await;
 }
 #[tokio::test]
 async fn client_number_normal_bip_actual_broadcast_wire_and_release() {

@@ -51,7 +51,7 @@ impl Endpoint {
         assert_eq!(route, routed(mac(ROUTER), network));
         self.deliver_apdu(ack(&request, 3), mac(ROUTER), peer_on(network))
             .await;
-        let answer = bounded(read).await.unwrap().unwrap();
+        let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 3]);
     }
 }

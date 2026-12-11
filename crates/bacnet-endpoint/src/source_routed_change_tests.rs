@@ -109,7 +109,7 @@ impl Link {
     /// NPDU and its record.
     async fn record(&mut self) -> (bool, Npdu, BACnetAuditNotification, u8) {
         loop {
-            let received = timeout(WAIT, self.rx.recv()).await.unwrap().unwrap();
+            let received = bounded_for(WAIT, self.rx.recv()).await.unwrap();
             let npdu = decode_npdu(received.npdu.clone()).unwrap();
             if npdu.is_network_message() {
                 self.queried |= is_router_query(received.link_layer_group, &npdu);
@@ -205,7 +205,7 @@ async fn a_number_change_takes_routed_records_in_flight_and_queued_as_local() {
     link.send(&number_is(BOUND), true).await;
     tokio::time::sleep(Duration::from_millis(10)).await;
     link.send(&number_is(BOUND), true).await;
-    eventually(WAIT, "the session's number is 7", async || {
+    wait_until_for(WAIT, "the session's number is 7", async || {
         link.number() == Some(BOUND)
     })
     .await;
@@ -257,7 +257,7 @@ impl Link {
             }
         }
         // Decided at the end of the second query's wait, the APDU timeout.
-        eventually(
+        wait_until_for(
             Duration::from_secs(7),
             "the answer teaches the router",
             async || routers.router(BOUND).is_some(),
@@ -332,7 +332,7 @@ async fn a_record_expired_in_the_local_queue_keeps_its_router() {
         .unwrap();
     link.session.report_device_reset_local().await.unwrap();
     let failed = Reliability::COMMUNICATION_FAILURE.to_raw();
-    eventually(
+    wait_until_for(
         Duration::from_secs(10),
         "the record expires unsent",
         async || reliability(&link.session).await == failed,

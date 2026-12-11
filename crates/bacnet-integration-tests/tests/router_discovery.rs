@@ -21,6 +21,7 @@ use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::who_has::{IHaveRequest, WhoHasObject};
 use bacnet_services::who_is::DeviceInstanceRange;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::TransportPort;
@@ -192,10 +193,7 @@ async fn every_i_have_reaches_the_event_subscribers() {
         .who_has(Broadcast::Global, WhoHasObject::Name(NAME.into()), None)
         .await
         .unwrap();
-    let event = tokio::time::timeout(WAIT, events.recv())
-        .await
-        .expect("an I-Have arrives")
-        .unwrap();
+    let event = bounded_for(WAIT, events.recv()).await.unwrap();
     assert_eq!(event.i_have.object_identifier, supply_air());
     client.stop().await.unwrap();
     server.stop().await.unwrap();
@@ -226,10 +224,7 @@ async fn routed_site() -> (
 }
 
 async fn next_report(reports: &mut Receiver<ReceivedNetworkReport>) -> ReceivedNetworkReport {
-    tokio::time::timeout(WAIT, reports.recv())
-        .await
-        .expect("a network report arrives")
-        .unwrap()
+    bounded_for(WAIT, reports.recv()).await.unwrap()
 }
 
 #[tokio::test(start_paused = true)]

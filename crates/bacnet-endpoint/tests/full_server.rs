@@ -9,8 +9,6 @@
 //! standalone client.
 #![allow(dead_code)]
 
-#[path = "support/eventually.rs"]
-mod eventually;
 #[path = "support/wire.rs"]
 mod wire;
 
@@ -72,8 +70,8 @@ use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue}
 use bytes::{Bytes, BytesMut};
 
 use bacnet_endpoint::{Node, read_only_server};
+use bacnet_test_support::{bounded_for, wait_until_for};
 use bacnet_transport::link::Prebuilt;
-use eventually::eventually;
 use wire::Wire;
 
 const NODE: u8 = 1;
@@ -220,7 +218,7 @@ async fn the_full_server_answers_for_the_node_beside_its_full_client() {
 
     // The full server answers a Who-Is for the node's Device.
     lab.other.who_is(Broadcast::Global, None).await.unwrap();
-    eventually(WAIT, "the node's I-Am", async || {
+    wait_until_for(WAIT, "the node's I-Am", async || {
         lab.other.discovered_devices().await.iter().any(|device| {
             device.object_identifier.instance_number() == NODE_DEVICE && device.mac_address == node
         })
@@ -396,14 +394,13 @@ async fn each_answer_goes_to_the_role_that_asked() {
     // next change.
     let acknowledged = async |heard: &mut tokio::sync::broadcast::Receiver<_>, what: &str| {
         let notification: bacnet_client::client::CovEvent =
-            tokio::time::timeout(WAIT, heard.recv())
-                .await
-                .unwrap_or_else(|_| panic!("no notification {what}"))
-                .unwrap();
+            bounded_for(WAIT, heard.recv()).await.unwrap();
         assert_eq!(notification.delivery(), CovNotificationDelivery::Confirmed);
-        eventually(WAIT, "the notification acknowledged", async || {
-            lab.session.active_leases() == 0
-        })
+        wait_until_for(
+            WAIT,
+            format!("the notification {what} acknowledged"),
+            async || lab.session.active_leases() == 0,
+        )
         .await;
     };
     lab.other
@@ -500,7 +497,7 @@ async fn the_server_is_borrowed_while_the_session_runs() {
 
 /// The node's AI-1 as `reader` reads it.
 async fn read_node(reader: &BACnetClient<TestTransport>) -> f32 {
-    let value = tokio::time::timeout(
+    let value = bounded_for(
         WAIT,
         reader.read_property(
             &Wire::mac(NODE),
@@ -510,7 +507,6 @@ async fn read_node(reader: &BACnetClient<TestTransport>) -> f32 {
         ),
     )
     .await
-    .expect("an answer from the node")
     .unwrap();
     f32::from_be_bytes(value.property_value[1..5].try_into().unwrap())
 }

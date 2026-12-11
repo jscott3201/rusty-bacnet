@@ -9,6 +9,7 @@ use crate::{Node, read_only_server};
 use bacnet_client::client::BACnetClient;
 use bacnet_encoding::constructed::decode_host_n_port;
 use bacnet_encoding::primitives::decode_application_value;
+use bacnet_test_support::{bounded, bounded_for};
 use bacnet_transport::bip6::{Bip6ForeignDeviceConfig, Bip6Transport};
 use bacnet_transport::link::Prebuilt;
 use bacnet_types::constructed::BACnetHostNPort;
@@ -16,9 +17,12 @@ use bacnet_types::enums::PropertyIdentifier as P;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV6};
 use std::time::Duration;
 use tokio::net::UdpSocket;
-use tokio::time::timeout;
 
 const INSTANCE: u32 = 1234;
+/// How long a read over the wire may take (#2917): under the client's 6 s
+/// APDU timeout, whose resend could stand in for a request the endpoint
+/// failed to answer.
+const UNDER_THE_APDU_RETRY: Duration = Duration::from_secs(5);
 /// The VMAC of Device 1234 (Clause H.7.2).
 const VMAC: [u8; 3] = [0x00, 0x04, 0xD2];
 
@@ -86,37 +90,31 @@ async fn client(bound: u16) -> BACnetClient<Bip6Transport> {
         .await
         .unwrap();
     let address = SocketAddrV6::new(Ipv6Addr::LOCALHOST, bound, 0, 0);
-    let vmac = timeout(
-        Duration::from_secs(5),
-        client.transport().resolve_virtual_address(address),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let vmac = bounded(client.transport().resolve_virtual_address(address))
+        .await
+        .unwrap();
     assert_eq!(vmac.octets(), VMAC);
     client
 }
 
 /// One property of the port, read over the wire.
 async fn read(client: &BACnetClient<Bip6Transport>, property: P) -> PropertyValue {
-    let ack = timeout(
-        Duration::from_secs(5),
+    let ack = bounded_for(
+        UNDER_THE_APDU_RETRY,
         client.read_property(&VMAC, port(), property, None),
     )
     .await
-    .unwrap()
     .unwrap_or_else(|error| panic!("{property}: {error:?}"));
     decode_application_value(&ack.property_value, 0).unwrap().0
 }
 
 /// The port's Property_List, read over the wire.
 async fn property_list(client: &BACnetClient<Bip6Transport>) -> Vec<P> {
-    let ack = timeout(
-        Duration::from_secs(5),
+    let ack = bounded_for(
+        UNDER_THE_APDU_RETRY,
         client.read_property(&VMAC, port(), P::PROPERTY_LIST, None),
     )
     .await
-    .unwrap()
     .unwrap();
     let bytes = ack.property_value;
     let mut listed = Vec::new();
@@ -205,12 +203,11 @@ async fn a_normal_or_foreign_b_ipv6_endpoint_serves_its_network_port() {
                 PropertyValue::Unsigned(300)
             );
             // FD_BBMD_Address names the BBMD the transport registers with.
-            let ack = timeout(
-                Duration::from_secs(5),
+            let ack = bounded_for(
+                UNDER_THE_APDU_RETRY,
                 client.read_property(&VMAC, port(), P::FD_BBMD_ADDRESS, None),
             )
             .await
-            .unwrap()
             .unwrap();
             let address = ack.property_value;
             let expected = BACnetHostNPort::from_socket_addr(

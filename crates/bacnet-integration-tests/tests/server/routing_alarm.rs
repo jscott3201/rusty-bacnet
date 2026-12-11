@@ -16,7 +16,6 @@ async fn iam_routed_back_to_remote_whois_requester() {
     use bacnet_npdu::NetworkPriority;
     use bacnet_transport::port::TransportPort;
     use bacnet_types::enums::UnconfirmedServiceChoice;
-    use tokio::time::Duration;
 
     let mut server = make_server().await;
     let server_mac = server.local_mac().to_vec();
@@ -61,9 +60,8 @@ async fn iam_routed_back_to_remote_whois_requester() {
     // Receive the response NPDU from the server.
     // The server should send the IAm as unicast back to our raw transport
     // (since we are the "router" MAC), with DNET/DADR in the NPDU header.
-    let received = tokio::time::timeout(Duration::from_secs(3), raw_rx.recv())
+    let received = bounded(raw_rx.recv())
         .await
-        .expect("Timed out waiting for routed IAm response")
         .expect("Raw transport channel closed");
 
     // Decode the NPDU to verify routing info
@@ -190,7 +188,6 @@ async fn subscribe_cov_routed_ack_and_initial_notification_return_to_remote_subs
     use bacnet_services::cov::SubscribeCOVRequest;
     use bacnet_transport::port::TransportPort;
     use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
-    use tokio::time::Duration;
 
     let mut server = make_server().await;
     let server_mac = server.local_mac().to_vec();
@@ -245,9 +242,8 @@ async fn subscribe_cov_routed_ack_and_initial_notification_return_to_remote_subs
         .await
         .unwrap();
 
-    let ack_packet = tokio::time::timeout(Duration::from_secs(3), raw_rx.recv())
+    let ack_packet = bounded(raw_rx.recv())
         .await
-        .expect("Timed out waiting for routed SubscribeCOV SimpleAck")
         .expect("Raw transport channel closed");
     let ack_npdu = decode_npdu(ack_packet.npdu.clone()).unwrap();
     assert_eq!(
@@ -263,9 +259,8 @@ async fn subscribe_cov_routed_ack_and_initial_notification_return_to_remote_subs
         other => panic!("Expected SubscribeCOV SimpleAck, got {:?}", other),
     }
 
-    let cov_packet = tokio::time::timeout(Duration::from_secs(3), raw_rx.recv())
+    let cov_packet = bounded(raw_rx.recv())
         .await
-        .expect("Timed out waiting for routed initial COV notification")
         .expect("Raw transport channel closed");
     let cov_npdu = decode_npdu(cov_packet.npdu.clone()).unwrap();
     assert_eq!(

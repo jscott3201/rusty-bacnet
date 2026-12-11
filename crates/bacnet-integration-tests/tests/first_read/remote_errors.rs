@@ -16,9 +16,8 @@ async fn remote_property_error_and_malformed_value_exit_unsuccessfully() {
         let address = socket.local_addr().unwrap();
         let child = Process::spawn(&process::binary(), &[&address.to_string()]).unwrap();
         let mut wire = [0; 2048];
-        let (length, source) = timeout(WAIT, socket.recv_from(&mut wire))
+        let (length, source) = bounded_for(WAIT, socket.recv_from(&mut wire))
             .await
-            .unwrap()
             .unwrap();
         let Bvll::OriginalUnicastNpdu(npdu) = bacnet_bip_codec::decode(&wire[..length]).unwrap()
         else {

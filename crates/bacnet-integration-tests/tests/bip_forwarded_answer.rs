@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bacnet_client::client::BACnetClient;
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_encoding::npdu::decode_npdu;
+use bacnet_test_support::{bounded, spin_until};
 use bacnet_transport::bip::BipTransport;
 use bacnet_transport::bvll::{decode_bip_mac, encode_bip_mac};
 use bacnet_types::enums::{AbortReason, ObjectType, PropertyIdentifier};
@@ -25,7 +26,6 @@ use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::Bytes;
 use tokio::net::UdpSocket;
-use tokio::time::{Duration, timeout};
 
 /// A ReadProperty-ACK for Analog Input 1's Present_Value, 666.0.
 const READ_ACK: [u8; 14] = [
@@ -57,19 +57,14 @@ fn request_invoke_id(frame: &[u8]) -> u8 {
 
 /// Wait until `client` has dropped `count` forwards for their content.
 async fn dropped(client: &BACnetClient<BipTransport>, count: u64) {
-    let counted = async {
-        while client
+    spin_until(format!("forward {count} to be dropped"), async || {
+        client
             .transport()
             .receive_counters()
             .forwarded_not_broadcast
-            < count
-        {
-            tokio::task::yield_now().await;
-        }
-    };
-    timeout(Duration::from_secs(5), counted)
-        .await
-        .unwrap_or_else(|_| panic!("forward {count} was not dropped"));
+            >= count
+    })
+    .await;
 }
 
 fn v4(socket: &UdpSocket) -> SocketAddrV4 {
@@ -114,10 +109,7 @@ async fn a_forwarded_answer_naming_the_device_never_completes_its_read() {
     let forge = async {
         // Once the request is out, so its transaction is open.
         let mut buf = [0u8; 1500];
-        let (len, _) = timeout(Duration::from_secs(2), device.recv_from(&mut buf))
-            .await
-            .expect("the read reaches the device")
-            .unwrap();
+        let (len, _) = bounded(device.recv_from(&mut buf)).await.unwrap();
         let own = request_invoke_id(&buf[..len]);
         let others = (0..=u8::MAX).filter(|invoke_id| *invoke_id != own);
         for (count, invoke_id) in (1..).zip(std::iter::once(own).chain(others)) {

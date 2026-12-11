@@ -123,7 +123,7 @@ impl Peer {
             listener.local_addr().port()
         );
         let (port, local, hub) = connect_port(ca, uri).await;
-        let route = bounded(received.recv())
+        let route = bounded_for(STEP, received.recv())
             .await
             .unwrap()
             .direct_response
@@ -147,7 +147,7 @@ impl Peer {
             .unwrap();
     }
     async fn receive(&mut self) -> Apdu {
-        let incoming=bounded(async { tokio::select! {
+        let incoming=bounded_for(STEP, async { tokio::select! {
             incoming=self.received.recv()=>incoming.unwrap(),
             hub=self.hub.recv()=>panic!("original direct response used Hub: {:?}",decode_sc_message(&hub.unwrap()).unwrap().function),
         }}).await;
@@ -236,7 +236,7 @@ async fn outbound_tls_public_client_notification_and_reject_use_original_socket(
     let mut notifications = client.cov_notifications();
     peer.send(&super::notifications::cov(71)).await;
     assert_eq!(
-        bounded(notifications.recv())
+        bounded_for(STEP, notifications.recv())
             .await
             .unwrap()
             .subscriber_process_identifier(),
@@ -370,7 +370,7 @@ async fn standard_client_hub_request_accepts_matching_direct_response() {
         .unwrap();
     let request = client.read_property(&REMOTE, csv_oid(), PropertyIdentifier::OBJECT_NAME, None);
     let remote = async {
-        let frame = decode_sc_message(&bounded(peer.hub.recv()).await.unwrap()).unwrap();
+        let frame = decode_sc_message(&bounded_for(STEP, peer.hub.recv()).await.unwrap()).unwrap();
         assert_eq!(frame.function, ScFunction::EncapsulatedNpdu);
         assert_eq!(frame.destination_vmac, Some(REMOTE));
         let npdu = decode_npdu(frame.payload).unwrap();

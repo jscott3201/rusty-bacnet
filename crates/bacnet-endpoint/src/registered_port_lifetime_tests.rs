@@ -1,6 +1,7 @@
 //! Controlled real B/IP cleanup proves leases outlive cancelled caller waiters.
 use super::*;
 use crate::{Node, read_only_server};
+use bacnet_test_support::{bounded, spin_until};
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     bip::BipTransport,
@@ -13,7 +14,6 @@ use std::{
         Mutex as SyncMutex, Weak,
         atomic::{AtomicBool, AtomicU8},
     },
-    time::Duration,
 };
 use tokio::sync::{Notify, Semaphore};
 
@@ -126,11 +126,6 @@ fn identity() -> crate::DeviceIdentity {
         .with_bip_port(1, 0, Ipv4Addr::LOCALHOST, 0)
         .unwrap()
 }
-async fn wait(notify: &Notify) {
-    tokio::time::timeout(Duration::from_secs(3), notify.notified())
-        .await
-        .unwrap();
-}
 async fn assert_protected(db: &Arc<RwLock<ObjectDatabase>>) {
     let mut db = db.write().await;
     assert!(db.remove(&port()).is_err());
@@ -178,14 +173,14 @@ async fn registered_port_server_cancelled_stop_then_drop_retains_cleanup_lease()
     {
         let stop = server.stop();
         tokio::pin!(stop);
-        tokio::select! { result = &mut stop => panic!("cleanup unexpectedly ended: {result:?}"), _ = wait(&control.stop_entered) => {} }
+        tokio::select! { result = &mut stop => panic!("cleanup unexpectedly ended: {result:?}"), _ = bounded(control.stop_entered.notified()) => {} }
     }
     assert_protected(&db).await;
     drop(server);
     assert_protected(&db).await;
     assert!(control.alive());
     control.release.add_permits(1);
-    wait(&control.stop_finished).await;
+    bounded(control.stop_finished.notified()).await;
     assert!(!control.alive());
     assert!(db.write().await.remove(&port()).unwrap().is_some());
 }
@@ -219,13 +214,13 @@ async fn registered_port_failed_postbind_start_cleanup_survives_caller_cancel() 
         id.build_database().unwrap(),
         controlled(control.clone()),
     ));
-    wait(&control.stop_entered).await;
+    bounded(control.stop_entered.notified()).await;
     assert!(control.alive());
     task.abort();
     assert!(matches!(task.await, Err(error) if error.is_cancelled()));
     assert!(control.alive());
     control.release.add_permits(1);
-    wait(&control.stop_finished).await;
+    bounded(control.stop_finished.notified()).await;
     assert!(!control.alive());
 }
 
@@ -246,14 +241,14 @@ async fn registered_port_endpoint_cancelled_start_and_stop_join_same_cleanup() {
     {
         let start = session.start();
         tokio::pin!(start);
-        tokio::select! { result = &mut start => panic!("held start returned: {result:?}"), _ = wait(&control.started) => {} }
+        tokio::select! { result = &mut start => panic!("held start returned: {result:?}"), _ = bounded(control.started.notified()) => {} }
     }
     assert!(session.bip_local_address().is_none());
     assert_protected(&db).await;
     {
         let stop = session.stop();
         tokio::pin!(stop);
-        tokio::select! { result = &mut stop => panic!("held stop returned: {result:?}"), _ = wait(&control.stop_entered) => {} }
+        tokio::select! { result = &mut stop => panic!("held stop returned: {result:?}"), _ = bounded(control.stop_entered.notified()) => {} }
     }
     assert_protected(&db).await;
     control.release.add_permits(1);
@@ -279,13 +274,7 @@ async fn registered_port_endpoint_cleanup_error_is_reported() {
     control.release.add_permits(1);
     assert!(session.stop().await.is_err());
     assert!(session.bip_local_address().is_none());
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while control.alive() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    spin_until("the link's cleanup to end", async || !control.alive()).await;
     assert!(
         session
             .database
@@ -308,18 +297,15 @@ async fn registered_port_server_cleanup_panic_releases_only_with_final_abort() {
     control.release.add_permits(1);
     assert!(server.stop().await.is_err());
     assert!(server.stop().await.is_err());
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let Some(hold) = control.lease.lock().unwrap().upgrade() else {
-                break;
-            };
-            assert_protected(&db).await;
-            drop(hold);
-            tokio::task::yield_now().await;
-        }
+    spin_until("the final abort to release the lease", async || {
+        let Some(hold) = control.lease.lock().unwrap().upgrade() else {
+            return true;
+        };
+        assert_protected(&db).await;
+        drop(hold);
+        false
     })
-    .await
-    .unwrap();
+    .await;
     assert!(db.write().await.remove(&port()).unwrap().is_some());
 }
 
@@ -340,7 +326,7 @@ async fn registered_port_active_endpoint_cancelled_stop_retains_and_then_release
     {
         let stop = session.stop();
         tokio::pin!(stop);
-        tokio::select! { result=&mut stop => panic!("held stop returned: {result:?}"), _=wait(&control.stop_entered)=>{} }
+        tokio::select! { result=&mut stop => panic!("held stop returned: {result:?}"), _=bounded(control.stop_entered.notified())=>{} }
     }
     assert!(session.bip_local_address().is_none());
     assert_protected(&db).await;
@@ -453,9 +439,8 @@ async fn a_writer_queued_during_the_preflight_does_not_refuse_the_start() {
         .build();
     let mut session = registered(link).await;
     *shared.lock().unwrap() = session.database.clone();
-    tokio::time::timeout(Duration::from_secs(3), session.start())
+    bounded(session.start())
         .await
-        .expect("the start is not wedged")
         .expect("the start is not refused");
     assert!(wrote.load(Ordering::SeqCst), "the writer had its turn");
     assert!(served(&session).await);

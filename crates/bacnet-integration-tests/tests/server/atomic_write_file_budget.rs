@@ -86,18 +86,12 @@ async fn atomic_write_file_segmented_request_budget_and_client_readback() {
                 raw.send_apdu(&encoded, server.local_mac(), true, NetworkPriority::Normal)
                     .await
                     .unwrap();
-                let ack = tokio::time::timeout(Duration::from_secs(3), rx.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let ack = bounded(rx.recv()).await.unwrap();
                 assert!(
                     matches!(decode_apdu(ack.apdu).unwrap(), Apdu::SegmentAck(a) if a.sent_by_server && !a.negative_ack && a.invoke_id == 42 && a.sequence_number == seq as u8)
                 );
             }
-            let response = tokio::time::timeout(Duration::from_secs(3), rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
+            let response = bounded(rx.recv()).await.unwrap();
             match decode_apdu(response.apdu).unwrap() {
                 Apdu::Abort(a) if over => {
                     assert!(a.sent_by_server);

@@ -9,10 +9,11 @@ use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
 use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_services::audit::AuditNotificationRequest;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::bitstring::BACnetPriorityFilter;
 use bacnet_types::enums::{ConfirmedServiceChoice, Reliability};
-use tokio::time::{Duration, timeout};
+use tokio::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(1);
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
@@ -162,7 +163,7 @@ impl Fixture {
         count: u64,
         earliest: BACnetTimeStamp,
     ) -> Option<u8> {
-        let envelope = timeout(WAIT, self.records.recv()).await.unwrap().unwrap();
+        let envelope = bounded_for(WAIT, self.records.recv()).await.unwrap();
         let (service, invoke) = match decode_apdu(envelope.apdu).unwrap() {
             Apdu::ConfirmedRequest(pdu) if confirmed => (pdu.service_request, Some(pdu.invoke_id)),
             Apdu::UnconfirmedRequest(pdu) if !confirmed => (pdu.service_request, None),
@@ -223,9 +224,8 @@ async fn source_failure_global_requester_exhaustion_wakes_and_summary_timeout_ne
         .await;
     // Withhold ACK: one three-second attempt, no recursive loss summary.
     tokio::time::advance(Duration::from_secs(3)).await;
-    timeout(WAIT, fixture.owner.join_next())
+    bounded_for(WAIT, fixture.owner.join_next())
         .await
-        .unwrap()
         .unwrap()
         .unwrap();
     assert!(fixture.records.try_recv().is_err());
@@ -265,9 +265,8 @@ async fn source_failure_invalid_oversized_and_closed_records_do_not_enter_count(
                 })
             ));
         }
-        timeout(WAIT, fixture.owner.join_next())
+        bounded_for(WAIT, fixture.owner.join_next())
             .await
-            .unwrap()
             .unwrap()
             .unwrap();
         assert_eq!(

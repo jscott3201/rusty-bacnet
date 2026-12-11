@@ -84,10 +84,10 @@ async fn source_read_queued_egress_is_owned_before_caller_cancellation() {
             None,
         )
         .unwrap();
-    timeout(WAIT, entered.notified()).await.unwrap();
+    bounded_for(WAIT, entered.notified()).await;
     let client = client_of(&session);
     let caller = start_read(&client, &peer_mac, PropertyIdentifier::PRESENT_VALUE, None);
-    eventually(WAIT, "the request holds its lease", async || {
+    wait_until_for(WAIT, "the request holds its lease", async || {
         session.active_leases() == 1
     })
     .await;
@@ -171,7 +171,7 @@ async fn source_recipient_full_egress_fails_one_sibling_after_commit_without_ret
             None,
         )
         .unwrap();
-    timeout(WAIT, entered.notified()).await.unwrap();
+    bounded_for(WAIT, entered.notified()).await;
     let next = BACnetRecipient::Address(bacnet_types::constructed::BACnetAddress {
         network_number: 0,
         mac_address: MacAddr::from_slice(&peer_mac),
@@ -193,7 +193,7 @@ async fn source_recipient_full_egress_fails_one_sibling_after_commit_without_ret
     }
     // The first postcommit attempt queues; the second encounters the bounded
     // queue while the unrelated transport operation is deliberately held.
-    eventually(WAIT, "Reliability is COMMUNICATION_FAILURE", async || {
+    wait_until_for(WAIT, "Reliability is COMMUNICATION_FAILURE", async || {
         reliability(&session).await == Reliability::COMMUNICATION_FAILURE.to_raw()
     })
     .await;
@@ -268,14 +268,13 @@ async fn queued_i_am_holds_no_database_guard() {
             None,
         )
         .unwrap();
-    timeout(WAIT, entered.notified()).await.unwrap();
+    bounded_for(WAIT, entered.notified()).await;
     let db = Arc::clone(session.database.as_ref().unwrap());
     let (announced, ()) = tokio::join!(biased; session.broadcast_i_am(), async {
         // The biased join polls the I-Am first, so it now waits behind the
         // held send.
-        let mut db = timeout(WAIT, db.write())
-            .await
-            .expect("a database write must not wait for the queued I-Am");
+        let mut db = bounded_for(WAIT, db.write())
+            .await;
         db.add(Box::new(
             bacnet_objects::analog::AnalogValueObject::new(
                 9,

@@ -133,7 +133,7 @@ async fn a_transfer_sent_again_after_its_answer_is_published_again() {
 
     for transmission in 1..=2 {
         send(&wire, &log, &parts).await;
-        eventually(WAIT, "the answer", async || {
+        wait_until_for(WAIT, "the answer", async || {
             count(&log, acknowledged(0xe1)) == transmission
         })
         .await;
@@ -143,7 +143,7 @@ async fn a_transfer_sent_again_after_its_answer_is_published_again() {
     // A whole one sent twice: the same.
     for transmission in 1..=2 {
         from_peer(&wire, &whole(0xe2, 92));
-        eventually(WAIT, "the answer", async || {
+        wait_until_for(WAIT, "the answer", async || {
             count(&log, acknowledged(0xe2)) == transmission
         })
         .await;

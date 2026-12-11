@@ -3,7 +3,6 @@
 //! the link before the session starts, and a session dropped with its server where no runtime
 //! runs.
 use super::*;
-use crate::session::eventually::eventually;
 use crate::{Node, read_only_server};
 use bacnet_client::client::{BACnetClient, Broadcast};
 use bacnet_encoding::apdu::{ConfirmedRequest, decode_apdu, encode_apdu};
@@ -12,6 +11,7 @@ use bacnet_objects::analog::{AnalogInputObject, AnalogValueObject};
 use bacnet_services::object_mgmt::ObjectSpecifier;
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::who_has::WhoHasObject;
+use bacnet_test_support::{bounded_for, wait_until_for};
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::{SendLog, TestTransport};
 use bacnet_types::MacAddr;
@@ -175,7 +175,7 @@ async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
     // Discovery: an I-Am for the node, an I-Have for its AV-7.
     let mut i_have = peer.i_have_events();
     peer.who_is(Broadcast::Global, None).await.unwrap();
-    eventually(WAIT, "the node's I-Am", async || {
+    wait_until_for(WAIT, "the node's I-Am", async || {
         peer.discovered_devices()
             .await
             .iter()
@@ -184,10 +184,7 @@ async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
     .await;
     let object = WhoHasObject::Identifier(av7());
     peer.who_has(Broadcast::Global, object, None).await.unwrap();
-    let have = tokio::time::timeout(WAIT, i_have.recv())
-        .await
-        .expect("the node's I-Have")
-        .unwrap();
+    let have = bounded_for(WAIT, i_have.recv()).await.unwrap();
     assert_eq!(have.i_have.object_identifier, av7());
 
     // A COV subscription is accepted and reported.
@@ -195,18 +192,12 @@ async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
     peer.subscribe_cov(&node, 3, ai1(), false, Some(600))
         .await
         .unwrap();
-    tokio::time::timeout(WAIT, heard.recv())
-        .await
-        .expect("the first notification")
-        .unwrap();
+    bounded_for(WAIT, heard.recv()).await.unwrap();
     server
         .set_present_value_local(&ai1(), PropertyValue::Real(9.0))
         .await
         .unwrap();
-    let changed = tokio::time::timeout(WAIT, heard.recv())
-        .await
-        .expect("a notification of the change")
-        .unwrap();
+    let changed = bounded_for(WAIT, heard.recv()).await.unwrap();
     let changed = changed
         .into_object()
         .expect("a COV notification of one object");
@@ -311,7 +302,7 @@ async fn a_request_on_the_link_before_start_is_the_servers() {
     let (mut session, sent) = session(&wire, BACnetServer::generic_builder()).await;
     wire.deliver(&Wire::mac(NODE), read_request(41));
     session.start().await.unwrap();
-    eventually(WAIT, "the answer", async || !answers(&sent).is_empty()).await;
+    wait_until_for(WAIT, "the answer", async || !answers(&sent).is_empty()).await;
     let answers = answers(&sent);
     assert!(
         matches!(&answers[..], [Apdu::ComplexAck(ack)] if ack.invoke_id == 41),
@@ -463,7 +454,7 @@ async fn requests_classified_as_the_link_starts_are_the_servers() {
     Box::pin(super::START_PAUSES.scope(pauses, session.start()))
         .await
         .unwrap();
-    eventually(WAIT, "eight answers", async || answers(&sent).len() == 8).await;
+    wait_until_for(WAIT, "eight answers", async || answers(&sent).len() == 8).await;
     assert!(
         answers(&sent)
             .iter()
@@ -578,10 +569,7 @@ fn bi(instance: u32) -> ObjectIdentifier {
 async fn notified_present_value(
     heard: &mut tokio::sync::broadcast::Receiver<bacnet_client::client::CovEvent>,
 ) -> Vec<u8> {
-    let event = tokio::time::timeout(WAIT, heard.recv())
-        .await
-        .expect("a COV notification")
-        .unwrap();
+    let event = bounded_for(WAIT, heard.recv()).await.unwrap();
     let received = event
         .into_object()
         .expect("a COV notification of one object");

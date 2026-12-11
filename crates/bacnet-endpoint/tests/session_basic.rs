@@ -10,6 +10,7 @@ use std::time::Duration;
 use bacnet_endpoint::{Node, read_only_server};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier};
@@ -76,7 +77,7 @@ async fn client_only_and_server_only_compose() {
     assert!(client.server().is_none());
     assert!(server.server().is_some());
 
-    let ack = tokio::time::timeout(
+    let ack = bounded_for(
         WAIT,
         client.client().unwrap().read_property(
             &[0x02],
@@ -86,7 +87,6 @@ async fn client_only_and_server_only_compose() {
         ),
     )
     .await
-    .expect("client read timed out")
     .expect("client read failed");
     assert_eq!(ack.object_identifier, object_id(7));
 
@@ -114,7 +114,7 @@ async fn both_roles_round_trip() {
     session_a.start().await.unwrap();
     session_b.start().await.unwrap();
 
-    let ack = tokio::time::timeout(
+    let ack = bounded_for(
         WAIT,
         session_a.client().unwrap().read_property(
             &[0x02],
@@ -124,11 +124,10 @@ async fn both_roles_round_trip() {
         ),
     )
     .await
-    .expect("A->B timed out")
     .expect("A->B failed");
     assert_eq!(ack.object_identifier, object_id(2));
 
-    let ack = tokio::time::timeout(
+    let ack = bounded_for(
         WAIT,
         session_b.client().unwrap().read_property(
             &[0x01],
@@ -138,7 +137,6 @@ async fn both_roles_round_trip() {
         ),
     )
     .await
-    .expect("B->A timed out")
     .expect("B->A failed");
     assert_eq!(ack.object_identifier, object_id(1));
 

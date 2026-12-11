@@ -66,7 +66,7 @@ async fn answers_nobody_asked_for_and_octets_that_are_no_apdu_are_counted_and_dr
         lab.wire
             .deliver(&node, wire::frame(&peer, Bytes::from(npdu), false));
     }
-    eventually(WAIT, "each stray answer counted", async || {
+    wait_until_for(WAIT, "each stray answer counted", async || {
         let counters = lab.session.policy_counters();
         (counters.unclaimed_terminal, counters.ingress_policy) == (4, 2)
     })
@@ -77,7 +77,7 @@ async fn answers_nobody_asked_for_and_octets_that_are_no_apdu_are_counted_and_dr
     // #2617). The other strays, a server's Abort among them, which an idle
     // client would only drop, stay with the endpoint, which counts them, and
     // the node says nothing back to them.
-    eventually(WAIT, "the client's two Aborts", async || {
+    wait_until_for(WAIT, "the client's two Aborts", async || {
         lab.node_sent.len() == sent + 2
     })
     .await;

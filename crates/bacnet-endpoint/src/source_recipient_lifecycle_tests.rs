@@ -76,7 +76,7 @@ async fn source_recipient_canceled_stop_keeps_sealed_membership_until_retry_barr
             .is_err()
     );
     drop(guard);
-    timeout(WAIT, session.stop()).await.unwrap().unwrap();
+    bounded_for(WAIT, session.stop()).await.unwrap();
     let mut guard = db.write().await;
     assert!(!bacnet_objects::property_metadata::has_property(
         &guard
@@ -130,7 +130,7 @@ async fn source_recipient_drop_does_not_pin_membership_for_dormant_external_read
     let owner = Arc::downgrade(&session.source_recipient.as_ref().unwrap().owner);
     drop(session);
     // An aborted dispatch frame retains membership until the executor drops it.
-    eventually(WAIT, "the recipient owner is dropped", async || {
+    wait_until_for(WAIT, "the recipient owner is dropped", async || {
         owner.upgrade().is_none()
     })
     .await;
@@ -144,7 +144,7 @@ async fn source_recipient_drop_does_not_pin_membership_for_dormant_external_read
             .is_some()
     );
     drop(guard);
-    assert!(timeout(WAIT, &mut read).await.unwrap().is_err());
+    assert!(bounded_for(WAIT, &mut read).await.is_err());
     sink.stop().await.unwrap();
 }
 

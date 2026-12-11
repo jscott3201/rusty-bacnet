@@ -32,6 +32,7 @@ use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::link::ScSocketLink;
 use bacnet_transport::sc::{ScReconnectConfig, ScTransport};
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
@@ -100,9 +101,8 @@ fn db_with_analog(
 
 async fn dial_node(hub_port: u16, node_tls: ScNodeTlsConfig) -> TlsWebSocket {
     let url = format!("wss://127.0.0.1:{hub_port}");
-    tokio::time::timeout(WAIT, TlsWebSocket::connect(&url, node_tls))
+    bounded_for(WAIT, TlsWebSocket::connect(&url, node_tls))
         .await
-        .expect("hub dial timed out")
         .expect("hub dial failed")
 }
 
@@ -130,9 +130,8 @@ impl ControlledPeer {
     }
 
     async fn respond_once(&mut self, value: f32) -> (u8, MacAddr, bool) {
-        let req = tokio::time::timeout(WAIT, self.rx.recv())
+        let req = bounded_for(WAIT, self.rx.recv())
             .await
-            .expect("peer must receive")
             .expect("peer closed");
         // Route/context preservation: hub-relayed origin is verified (not
         // unverified legacy), source is the endpoint VMAC (not the hub).
@@ -235,11 +234,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
         verified,
         "SC hub relay must be verified (not unverified legacy)"
     );
-    let ack = tokio::time::timeout(WAIT, out)
-        .await
-        .expect("outbound hung")
-        .unwrap()
-        .expect("failed");
+    let ack = bounded_for(WAIT, out).await.unwrap().expect("failed");
     assert_eq!(ack.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));
 
     // Inbound (peer→endpoint): endpoint server answers; peer sees verified.
@@ -268,10 +263,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
         .send_apdu(&enc, &src, true, NetworkPriority::Normal)
         .await
         .unwrap();
-    let reply = tokio::time::timeout(WAIT, peer.rx.recv())
-        .await
-        .expect("inbound reply hung")
-        .expect("closed");
+    let reply = bounded_for(WAIT, peer.rx.recv()).await.expect("closed");
     assert_eq!(reply.source_mac.as_slice(), &node_vmac);
     assert!(
         reply.provenance.is_verified(),
@@ -295,10 +287,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
     // I-Am over SC hub broadcast: endpoint broadcasts, peer receives the
     // same identity bytes (I-Am ≡ ReadProperty over the hub).
     endpoint.broadcast_i_am().await.unwrap();
-    let iam_msg = tokio::time::timeout(WAIT, peer.rx.recv())
-        .await
-        .expect("I-Am must relay")
-        .expect("closed");
+    let iam_msg = bounded_for(WAIT, peer.rx.recv()).await.expect("closed");
     match decode_apdu(iam_msg.apdu).unwrap() {
         Apdu::UnconfirmedRequest(u) => {
             assert_eq!(u.service_choice, UnconfirmedServiceChoice::I_AM);
@@ -376,11 +365,7 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
     });
     let (_iid, src1, _) = peer.respond_once(1.0).await;
     assert_eq!(src1.as_slice(), &vmac);
-    let _ = tokio::time::timeout(WAIT, t)
-        .await
-        .expect("hung")
-        .unwrap()
-        .expect("failed");
+    let _ = bounded_for(WAIT, t).await.unwrap().expect("failed");
 
     // Kill: stop the session (clean Disconnect). Hub stays up.
     s1.stop().await.unwrap();
@@ -416,11 +401,7 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
     // VMAC+UUID preserved across kill/reconnect (same bytes on wire).
     assert_eq!(src2.as_slice(), &vmac, "reconnect must preserve VMAC");
     assert!(verified2);
-    let _ = tokio::time::timeout(WAIT, t2)
-        .await
-        .expect("hung")
-        .unwrap()
-        .expect("failed");
+    let _ = bounded_for(WAIT, t2).await.unwrap().expect("failed");
     // Device UUID readback still the durable UUID (not zeros, not rotated).
     assert_eq!(id.device_uuid(), uuid);
 
@@ -455,11 +436,7 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
         &vmac,
         "transient VMAC must differ from durable"
     );
-    let _ = tokio::time::timeout(WAIT, t3)
-        .await
-        .expect("hung")
-        .unwrap()
-        .expect("failed");
+    let _ = bounded_for(WAIT, t3).await.unwrap().expect("failed");
 
     // Identity mismatch is fail-closed at composition (UUID must agree).
     let bad_id = DeviceIdentity::new(9999, 1)

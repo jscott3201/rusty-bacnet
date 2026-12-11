@@ -301,7 +301,7 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
         });
         send(sink, &mac, ack).await;
     }
-    eventually(WAIT, "the records' invoke IDs come back", async || {
+    wait_until_for(WAIT, "the records' invoke IDs come back", async || {
         session.active_leases() == 0
     })
     .await;
@@ -408,7 +408,7 @@ async fn the_servers_dcc_reaches_the_audited_client() {
         .await
         .unwrap();
     assert!(matches!(
-        timeout(WAIT, sent).await.unwrap().unwrap(),
+        bounded_for(WAIT, sent).await.unwrap(),
         Err(Error::InitiationDisabled { sent: true })
     ));
     let (record, _) = notification(&receive(&mut records).await, false);
@@ -421,7 +421,7 @@ async fn the_servers_dcc_reaches_the_audited_client() {
 
     let refused = read(&client, &peer);
     assert!(matches!(
-        timeout(WAIT, refused).await.unwrap().unwrap(),
+        bounded_for(WAIT, refused).await.unwrap(),
         Err(Error::InitiationDisabled { sent: false })
     ));
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -438,7 +438,7 @@ async fn the_servers_dcc_reaches_the_audited_client() {
     let request = receive(&mut requests).await;
     let (invoke, rp) = read_request(&request);
     send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, exempt_read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, exempt_read).await.unwrap().is_ok());
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(record.invoke_id, Some(invoke));
     assert_eq!(record.result, None);

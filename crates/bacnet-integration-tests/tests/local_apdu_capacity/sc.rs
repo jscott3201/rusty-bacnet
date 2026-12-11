@@ -31,10 +31,7 @@ async fn accept(hub: &LoopbackWebSocket, npdu: u16, bvlc: u16) {
     hub.send(bytes.freeze()).await.unwrap();
 }
 async fn assert_iam(hub: &LoopbackWebSocket) {
-    let wire = tokio::time::timeout(Duration::from_secs(2), hub.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let wire = bounded(hub.recv()).await.unwrap();
     let frame = decode_sc_message(&wire).unwrap();
     assert_eq!(frame.function, ScFunction::EncapsulatedNpdu);
     assert_eq!(frame.destination_vmac, Some([0xff; 6]));
@@ -104,16 +101,13 @@ async fn sc_server_egress_1474_then_failover_keeps_device_and_iam_1476() {
     server.broadcast_i_am().await.unwrap();
     assert_iam(&primary).await;
     drop(primary);
-    tokio::time::timeout(Duration::from_secs(2), accept(&failover, 480, 300))
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    bounded(accept(&failover, 480, 300)).await;
+    bounded(async {
         while *states.borrow_and_update() != ScConnectionState::Connected {
             states.changed().await.unwrap();
         }
     })
-    .await
-    .unwrap();
+    .await;
     server.broadcast_i_am().await.unwrap();
     assert_iam(&failover).await;
     assert_eq!(*sends.lock().unwrap(), [(1476, 1474), (1476, 288)]);

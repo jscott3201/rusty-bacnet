@@ -5,6 +5,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bacnet_test_support::{bounded_for, wait_until};
 use bacnet_transport::bbmd_lookup::BbmdResolver;
 use bacnet_transport::bip::{
     BipMode, ForeignDeviceConfig, ForeignRegistrationOutcome, ForeignRegistrationSnapshot,
@@ -14,6 +15,11 @@ use bacnet_transport::link::{BipLink, LinkNode, Prebuilt};
 use bacnet_types::error::Error;
 
 use crate::session::Node;
+
+/// How long a registration may take to reach its BBMD (#2917): under the
+/// resend of an unanswered one (the 3 s BVLC timeout, then as long again),
+/// which could stand in for a registration the link failed to send.
+const UNDER_THE_REGISTRATION_RESEND: Duration = Duration::from_secs(5);
 
 /// The link hands `share_port_by_address` to its transport, which
 /// refuses it without an explicit interface (#1538).
@@ -96,13 +102,10 @@ async fn the_session_reports_a_refused_foreign_registration() {
     let (len, from) = bbmd.recv_from(&mut packet).await.unwrap();
     assert_eq!(&packet[..len], &[0x81, 5, 0, 6, 0, 60]);
     bbmd.send_to(&[0x81, 0, 0, 6, 0, 0x30], from).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while registration(&endpoint).refused == 0 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+    wait_until("the refusal to reach the session's status", async || {
+        registration(&endpoint).refused != 0
     })
-    .await
-    .expect("the refusal reached the session's status");
+    .await;
     let snapshot = registration(&endpoint);
     assert!(!snapshot.registered);
     assert_eq!(
@@ -151,11 +154,9 @@ async fn the_builder_hands_the_transport_its_resolver_and_release() {
         .transport;
     let _rx = transport.start().await.unwrap();
     let mut packet = [0; 64];
-    let wait = Duration::from_secs(5);
     let mut next = async |peer: &tokio::net::UdpSocket| {
-        let (len, _) = tokio::time::timeout(wait, peer.recv_from(&mut packet))
+        let (len, _) = bounded_for(UNDER_THE_REGISTRATION_RESEND, peer.recv_from(&mut packet))
             .await
-            .expect("a datagram")
             .unwrap();
         packet[..len].to_vec()
     };

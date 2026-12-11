@@ -11,6 +11,7 @@ use super::bip6_group_confirmed::{DEVICE, database, npdu, who_is, write_present_
 use bacnet_encoding::apdu::{Apdu, SimpleAck, decode_apdu};
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_server::server::BACnetServer;
+use bacnet_test_support::bounded;
 use bacnet_transport::bip6::{
     BACNET_IPV6_MULTICAST_LINK_LOCAL, Bip6Transport, Bip6Vmac, Bvll6, decode_bvll6, encode_bvll6,
     vmac_from_device_instance,
@@ -155,7 +156,7 @@ async fn an_original_unicast_sent_to_the_multicast_group_is_not_answered() {
     )
     .unwrap();
     client.send_to(&fence, to_group).await.unwrap();
-    timeout(Duration::from_secs(5), async {
+    bounded(async {
         let mut datagram = [0u8; 1500];
         loop {
             let (length, _) = client.recv_from(&mut datagram).await.unwrap();
@@ -170,8 +171,7 @@ async fn an_original_unicast_sent_to_the_multicast_group_is_not_answered() {
             }
         }
     })
-    .await
-    .expect("the server answers the multicast Who-Is");
+    .await;
     for _ in 0..20 {
         assert_eq!(present_value(&server).await, PropertyValue::Real(0.0));
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -179,7 +179,7 @@ async fn an_original_unicast_sent_to_the_multicast_group_is_not_answered() {
 
     // Sent to the server's own address, the same request is carried out.
     client.send_to(&request, to_server).await.unwrap();
-    timeout(Duration::from_secs(5), async {
+    bounded(async {
         let mut datagram = [0u8; 1500];
         loop {
             let (length, _) = client.recv_from(&mut datagram).await.unwrap();
@@ -190,8 +190,7 @@ async fn an_original_unicast_sent_to_the_multicast_group_is_not_answered() {
             }
         }
     })
-    .await
-    .expect("the directed request is acknowledged");
+    .await;
     assert_eq!(present_value(&server).await, PropertyValue::Real(42.0));
     server.stop().await.unwrap();
 }

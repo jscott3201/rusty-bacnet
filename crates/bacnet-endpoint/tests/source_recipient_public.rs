@@ -7,6 +7,7 @@ use bacnet_endpoint::{DeviceIdentity, Node, read_only_server};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_services::audit::AuditNotificationRequest;
+use bacnet_test_support::bounded;
 use bacnet_transport::link::BipLink;
 use bacnet_transport::{bip::BipTransport, bvll::decode_bip_mac};
 use bacnet_types::{
@@ -15,7 +16,6 @@ use bacnet_types::{
     primitives::ObjectIdentifier,
 };
 use std::net::{Ipv4Addr, SocketAddrV4};
-use tokio::time::{Duration, timeout};
 
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(kind, instance).unwrap()
@@ -38,10 +38,7 @@ async fn logger() -> (
     (net, rx, SocketAddrV4::new(ip.into(), port))
 }
 async fn record(rx: &mut bacnet_network::layer::ApduReceiver) -> BACnetAuditNotification {
-    let packet = timeout(Duration::from_secs(2), rx.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let packet = bounded(rx.recv()).await.unwrap();
     let Apdu::UnconfirmedRequest(pdu) = decode_apdu(packet.apdu).unwrap() else {
         panic!("unconfirmed Audit record")
     };

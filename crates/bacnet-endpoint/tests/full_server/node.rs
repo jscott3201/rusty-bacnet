@@ -141,7 +141,7 @@ async fn a_disabled_node_still_answers() {
 
     assert_eq!(read_node(&lab.other).await, 42.0);
     lab.other.who_is(Broadcast::Global, None).await.unwrap();
-    eventually(WAIT, "the node's I-Am answer", async || {
+    wait_until_for(WAIT, "the node's I-Am answer", async || {
         lab.other
             .discovered_devices()
             .await
@@ -151,7 +151,7 @@ async fn a_disabled_node_still_answers() {
     .await;
     lab.wire
         .deliver(&node, wire::frame(&other, cov_notification(9), false));
-    eventually(WAIT, "the client's acknowledgment", async || {
+    wait_until_for(WAIT, "the client's acknowledgment", async || {
         sent_to(&lab.node_sent, &other).iter().any(|apdu| {
             matches!(apdu, Apdu::SimpleAck(ack)
                 if ack.invoke_id == 9

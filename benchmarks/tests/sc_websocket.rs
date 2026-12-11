@@ -6,6 +6,7 @@ use bacnet_benchmarks::sc_helpers::{
     CertMaterial, TlsClientWs, connect_ws_tls, generate_test_certs, make_client_tls_config_mtls,
     make_sc_transport_mtls, start_sc_hub_mtls,
 };
+use bacnet_test_support::bounded_for;
 use bacnet_transport::port::TransportPort;
 use bacnet_transport::sc::ScConnectionState;
 use bacnet_transport::sc_frame::{
@@ -20,6 +21,13 @@ use tokio_tungstenite::tungstenite::protocol::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 type ClientWs = TlsClientWs;
+
+/// How long a wait for the hub's answer or close may take: these tests'
+/// bound before the shared helpers (#2917), under the hub's own 5 s waits
+/// for a peer's Disconnect-ACK and WebSocket close, and its 10 s handshake
+/// budgets, any of which would end a connection the hub failed to close
+/// at once.
+const UNDER_THE_HUB_CLOSE_TIMERS: Duration = Duration::from_secs(2);
 
 #[tokio::test]
 async fn sc_websocket_hub_subprotocol_handshake_succeeds() {
@@ -80,9 +88,8 @@ async fn sc_websocket_text_frame_closes_with_unsupported_data() {
     ws.send(Message::Text("not a BVLC-SC binary frame".into()))
         .await
         .unwrap();
-    let message = tokio::time::timeout(Duration::from_secs(2), ws.next())
+    let message = bounded_for(UNDER_THE_HUB_CLOSE_TIMERS, ws.next())
         .await
-        .expect("hub should close promptly after a text frame")
         .expect("hub should send a close frame")
         .expect("close frame should decode");
 
@@ -556,9 +563,8 @@ async fn try_send_sc_message(
 }
 
 async fn recv_sc_message(ws: &mut ClientWs) -> ScMessage {
-    let message = tokio::time::timeout(Duration::from_secs(2), ws.next())
+    let message = bounded_for(UNDER_THE_HUB_CLOSE_TIMERS, ws.next())
         .await
-        .expect("expected SC message before timeout")
         .expect("websocket should still be open")
         .expect("websocket frame should decode");
 
@@ -585,9 +591,8 @@ async fn expect_duplicate_vmac_nak(ws: &mut ClientWs, message_id: u16) {
 }
 
 async fn expect_websocket_close(ws: &mut ClientWs) {
-    let message = tokio::time::timeout(Duration::from_secs(2), ws.next())
+    let message = bounded_for(UNDER_THE_HUB_CLOSE_TIMERS, ws.next())
         .await
-        .expect("expected WebSocket close before timeout")
         .expect("websocket should produce a close frame")
         .expect("websocket frame should decode");
 
@@ -598,9 +603,7 @@ async fn expect_websocket_close(ws: &mut ClientWs) {
 }
 
 async fn expect_websocket_closed_or_terminated(ws: &mut ClientWs) {
-    let result = tokio::time::timeout(Duration::from_secs(2), ws.next())
-        .await
-        .expect("expected WebSocket close or termination before timeout");
+    let result = bounded_for(UNDER_THE_HUB_CLOSE_TIMERS, ws.next()).await;
     match result {
         None | Some(Err(_)) | Some(Ok(Message::Close(_))) => {}
         Some(Ok(other)) => panic!("expected WebSocket close or termination, got {other:?}"),

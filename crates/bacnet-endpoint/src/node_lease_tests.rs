@@ -13,7 +13,7 @@ use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
 use std::time::Duration;
 
-use crate::session::eventually::eventually;
+use bacnet_test_support::wait_until_for;
 
 const WAIT: Duration = Duration::from_secs(2);
 
@@ -144,7 +144,7 @@ async fn a_server_flood_leaves_the_client_its_reserve() {
                 .await
         })
     };
-    eventually(WAIT, "the client's request leased an ID", async || {
+    wait_until_for(WAIT, "the client's request leased an ID", async || {
         coordinator.active_count().unwrap() == flood.len() + 1
     })
     .await;

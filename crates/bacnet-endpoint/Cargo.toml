@@ -64,8 +64,9 @@ bacnet-objects = { workspace = true, features = ["test-support"] }
 socket2.workspace = true
 tokio-tungstenite.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util", "net"] }
-# The tests' certificates (#2917).
+# The tests' certificates, deadlines and waits (#2917).
 bacnet-test-pki.workspace = true
+bacnet-test-support.workspace = true
 futures-util.workspace = true
 tokio-rustls.workspace = true
 # The instants the forwarding probe and intrinsic tests pass to event

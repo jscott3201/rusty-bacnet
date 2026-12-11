@@ -8,6 +8,8 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use bacnet_test_support::wait_until_for;
+
 use bacnet_client::client::BACnetClient;
 use bacnet_objects::{
     audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot, AuditReporterObject},
@@ -88,27 +90,30 @@ async fn served_records(logger: &BACnetServer<bacnet_transport::bip::BipTranspor
     usize::try_from(count).unwrap()
 }
 
+/// How long a wait for a notification's outcome may take: these tests'
+/// bound before the shared helpers (#2917), under the reporter's 3 s
+/// notification timeout, whose retry would deliver a notification whose
+/// first send was lost, and whose expiry would mark the reporter failed as
+/// a refusal does.
+const UNDER_THE_NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Wait until `logger`'s Audit Log serves `count` records and storage holds
 /// as many.
 ///
 /// Storage alone is not enough. The server commits a received batch with the
 /// database guard dropped and applies it under the guard once the commit
 /// returns (#1270), so for a moment storage holds a record no query sees yet.
-async fn wait_for_records(
-    logger: &BACnetServer<bacnet_transport::bip::BipTransport>,
-    persistence: &MemoryPersistence,
+#[track_caller]
+fn wait_for_records<'a>(
+    logger: &'a BACnetServer<bacnet_transport::bip::BipTransport>,
+    persistence: &'a MemoryPersistence,
     count: usize,
-) {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if served_records(logger).await == count && persistence.record_count() == count {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+) -> impl Future<Output = ()> + 'a {
+    wait_until_for(
+        UNDER_THE_NOTIFICATION_TIMEOUT,
+        format!("{count} records served and stored"),
+        async move || served_records(logger).await == count && persistence.record_count() == count,
+    )
 }
 
 async fn start_logger(
@@ -275,27 +280,24 @@ async fn exercise(confirmed: bool, selected: bool, lists: bool, files: bool) {
             )
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let db = target.database().read().await;
-                let health = db
+        wait_until_for(
+            UNDER_THE_NOTIFICATION_TIMEOUT,
+            "the logger's refusal to mark the reporter failed",
+            async || {
+                target
+                    .database()
+                    .read()
+                    .await
                     .get(&oid(ObjectType::AUDIT_REPORTER, 1))
                     .unwrap()
                     .read_property(PropertyIdentifier::RELIABILITY, None)
-                    .unwrap();
-                if health
+                    .unwrap()
                     == bacnet_types::primitives::PropertyValue::Enumerated(
                         Reliability::COMMUNICATION_FAILURE.to_raw(),
                     )
-                {
-                    break;
-                }
-                drop(db);
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+            },
+        )
+        .await;
         allowed.store(true, Ordering::Release);
     }
     let new_value = u8::from(!confirmed);
@@ -310,11 +312,15 @@ async fn exercise(confirmed: bool, selected: bool, lists: bool, files: bool) {
         )
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
+    wait_until_for(
+        UNDER_THE_NOTIFICATION_TIMEOUT,
+        "the record stored and the reporter healthy again",
+        async || {
             let count = persistence.record_count();
-            let db = target.database().read().await;
-            let healthy = db
+            let healthy = target
+                .database()
+                .read()
+                .await
                 .get(&oid(ObjectType::AUDIT_REPORTER, 1))
                 .unwrap()
                 .read_property(PropertyIdentifier::RELIABILITY, None)
@@ -322,15 +328,10 @@ async fn exercise(confirmed: bool, selected: bool, lists: bool, files: bool) {
                 == bacnet_types::primitives::PropertyValue::Enumerated(
                     Reliability::NO_FAULT_DETECTED.to_raw(),
                 );
-            if count == 1 && healthy {
-                break;
-            }
-            drop(db);
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+            count == 1 && healthy
+        },
+    )
+    .await;
 
     // A decoded, authorized semantic execution error is returned unchanged to
     // the client and separately delivered to the real Audit Log with Result.

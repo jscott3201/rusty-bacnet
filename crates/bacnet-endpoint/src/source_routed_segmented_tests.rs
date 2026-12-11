@@ -102,7 +102,7 @@ async fn a_refused_segmented_audit_frees_its_turn_and_path() {
     let db = Arc::clone(site.session.database.as_ref().unwrap());
     let guard = db.write().await;
     let refused = write(&full);
-    eventually(WAIT, "the write holds a slot", async || {
+    wait_until_for(WAIT, "the write holds a slot", async || {
         source.available_operations() != 64
     })
     .await;
@@ -115,7 +115,7 @@ async fn a_refused_segmented_audit_frees_its_turn_and_path() {
     site.dcc(true, 21).await;
     drop(guard);
     assert!(matches!(
-        timeout(WAIT, refused).await.unwrap().unwrap(),
+        bounded_for(WAIT, refused).await.unwrap(),
         Err(Error::InitiationDisabled { sent: false })
     ));
     let ended = tokio::time::Instant::now();
@@ -137,7 +137,7 @@ async fn a_refused_segmented_audit_frees_its_turn_and_path() {
         went - claimed
     );
     assert!(finish(&mut site, first).await > 1);
-    assert!(timeout(WAIT, next).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, next).await.unwrap().is_ok());
     let (record, _) = notification(&site.receive().await, false);
     assert_eq!(record.operation, AuditOperation::WRITE);
     drop(full);
@@ -176,7 +176,7 @@ async fn the_turn_travels_with_a_segmented_audited_write() {
         went - ended
     );
     assert!(finish(&mut site, second).await > 1);
-    assert!(timeout(WAIT, next).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, next).await.unwrap().is_ok());
     drop(full);
     site.stop().await;
 }

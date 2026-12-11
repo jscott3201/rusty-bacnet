@@ -95,7 +95,7 @@ async fn congestion(mode: u8) {
             .unwrap()
     };
     let mut unrelated = vec![enqueue()];
-    timeout(WAIT, entered.notified()).await.unwrap();
+    bounded_for(WAIT, entered.notified()).await;
     unrelated.extend((0..16).map(|_| enqueue()));
     let mut encoded = BytesMut::new();
     encode_apdu(&mut encoded, &response(invoke, &success(&rpm))).unwrap();
@@ -105,11 +105,11 @@ async fn congestion(mode: u8) {
     assert!(read.await.unwrap().is_ok());
     // All notification admissions and the first full-queue summary attempt settle
     // while transport remains held. No deadline or speculative retry is needed.
-    eventually(WAIT, "Reliability is COMMUNICATION_FAILURE", async || {
+    wait_until_for(WAIT, "Reliability is COMMUNICATION_FAILURE", async || {
         reliability(&session).await == Reliability::COMMUNICATION_FAILURE.to_raw()
     })
     .await;
-    timeout(
+    bounded_for(
         WAIT,
         session
             .source_audit
@@ -118,8 +118,7 @@ async fn congestion(mode: u8) {
             .summary_queue_full
             .notified(),
     )
-    .await
-    .unwrap();
+    .await;
     if mode == 1 {
         let db = Arc::clone(session.database.as_ref().unwrap());
         let guard = db.write().await;
@@ -129,7 +128,7 @@ async fn congestion(mode: u8) {
                 .is_err()
         );
         drop(guard);
-        timeout(WAIT, session.stop()).await.unwrap().unwrap();
+        bounded_for(WAIT, session.stop()).await.unwrap();
         assert_eq!(session.active_leases(), 0);
         peer.stop().await.unwrap();
         return;
@@ -226,7 +225,7 @@ async fn congestion(mode: u8) {
     assert_eq!(delivered, 0);
     assert!(lost > 0);
     assert!(summaries >= 1);
-    eventually(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
+    wait_until_for(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
         reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;
