@@ -9,6 +9,7 @@ mod guide;
 mod interactive;
 use bacnet_client::client::BACnetClient;
 use bacnet_encoding::primitives::{decode_application_value, encode_property_value};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip::BipTransport;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
@@ -17,7 +18,6 @@ use guide::{Process, WAIT};
 use interactive::Interactive;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::Path;
-use tokio::time::timeout;
 
 const READY: &str = "Press Enter to stop (or send EOF).\n";
 
@@ -43,12 +43,11 @@ async fn ready(child: &Interactive) -> SocketAddrV4 {
 /// Wait until stdout ends with `tail`, and return all of it.
 async fn wait_for(child: &Interactive, tail: &str) -> String {
     let mut stdout = child.stdout();
-    let seen = timeout(
+    let seen = bounded_for(
         WAIT,
         stdout.wait_for(|bytes| bytes.ends_with(tail.as_bytes())),
     )
     .await
-    .unwrap_or_else(|_| panic!("the program printed {tail:?}"))
     .expect("stdout stays open")
     .clone();
     String::from_utf8(seen).unwrap()

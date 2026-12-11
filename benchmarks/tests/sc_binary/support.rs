@@ -1,13 +1,13 @@
 #![allow(dead_code)]
 
 use bacnet_benchmarks::sc_helpers::CertMaterial;
+use bacnet_test_support::wait_until;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
-pub const DEADLINE: Duration = Duration::from_secs(10);
 // Fixed test provisioning, not deployment defaults. Also used by Compose smoke.
 pub const HUB_UUID_HEX: &str = "9a21f1641a15454d9ed7e3a2710d7001";
 pub const HUB_UUID: [u8; 16] = [
@@ -142,51 +142,60 @@ impl Process {
     }
 
     pub fn output(&self) -> (String, String) {
-        let stdout = fs::read_to_string(&self.stdout).unwrap();
-        let stderr = fs::read_to_string(&self.stderr).unwrap();
-        for text in [&stdout, &stderr] {
-            assert!(
-                !text.contains("PRIVATE KEY"),
-                "private key marker in output"
-            );
-        }
-        (stdout, stderr)
+        output(&self.stdout, &self.stderr)
     }
 
     pub async fn wait(&mut self) -> ExitStatus {
-        let end = Instant::now() + DEADLINE;
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status;
-            }
-            assert!(
-                Instant::now() < end,
-                "child did not exit: {:?}",
-                self.output()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let Self {
+            child,
+            stdout,
+            stderr,
+        } = self;
+        let (stdout, stderr) = (stdout.as_path(), stderr.as_path());
+        let mut status = None;
+        wait_until(
+            fmt::from_fn(|f| write!(f, "the child to exit: {:?}", output(stdout, stderr))),
+            async || {
+                status = child.try_wait().unwrap();
+                status.is_some()
+            },
+        )
+        .await;
+        status.unwrap()
     }
 
     pub async fn ready(&mut self, marker: &str) -> String {
-        let end = Instant::now() + DEADLINE;
-        loop {
-            let (_, stderr) = self.output();
-            // A regular file can be observed midway through eprintln!'s writes.
-            // Never parse a partial readiness line as an address/VMAC.
-            if let Some(line) = stderr
-                .split_inclusive('\n')
-                .find(|line| line.ends_with('\n') && line.contains(marker))
-            {
-                return line.trim_end_matches('\n').to_owned();
-            }
-            assert!(
-                self.child.try_wait().unwrap().is_none(),
-                "child exited: {stderr}"
-            );
-            assert!(Instant::now() < end, "no readiness barrier: {stderr}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let Self {
+            child,
+            stdout,
+            stderr,
+        } = self;
+        let (stdout, stderr) = (stdout.as_path(), stderr.as_path());
+        let mut ready = None;
+        wait_until(
+            fmt::from_fn(|f| {
+                let (_, stderr) = output(stdout, stderr);
+                write!(f, "the readiness line {marker:?}: {stderr}")
+            }),
+            async || {
+                let (_, stderr) = output(stdout, stderr);
+                // A regular file can be observed midway through eprintln!'s writes.
+                // Never parse a partial readiness line as an address/VMAC.
+                ready = stderr
+                    .split_inclusive('\n')
+                    .find(|line| line.ends_with('\n') && line.contains(marker))
+                    .map(|line| line.trim_end_matches('\n').to_owned());
+                if ready.is_none() {
+                    assert!(
+                        child.try_wait().unwrap().is_none(),
+                        "child exited: {stderr}"
+                    );
+                }
+                ready.is_some()
+            },
+        )
+        .await;
+        ready.unwrap()
     }
 
     /// Like [`hub_url`](Self::hub_url), but `None` when the hub exited because
@@ -195,27 +204,38 @@ impl Process {
     /// `PermissionDenied` (WSAEACCES) for a port held without sharing, the
     /// kinds `port_retry`'s `lost_to_another_socket` accepts.
     pub async fn hub_url_unless_bind_lost(&mut self) -> Option<String> {
-        let end = Instant::now() + DEADLINE;
-        loop {
-            let (_, stderr) = self.output();
-            if let Some(line) = stderr
-                .split_inclusive('\n')
-                .find(|line| line.ends_with('\n') && line.contains("BACnet/SC hub listening on "))
-            {
-                let address = line.split("listening on ").nth(1).unwrap().trim_end();
-                return Some(format!("wss://{address}"));
-            }
-            if self.child.try_wait().unwrap().is_some() {
-                let (_, stderr) = self.output();
-                let lost = stderr.contains("Hub bind failed on ")
-                    && (stderr.contains("(AddrInUse)")
-                        || (cfg!(windows) && stderr.contains("(PermissionDenied)")));
-                assert!(lost, "hub exited: {stderr}");
-                return None;
-            }
-            assert!(Instant::now() < end, "no readiness barrier: {stderr}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        let Self {
+            child,
+            stdout,
+            stderr,
+        } = self;
+        let (stdout, stderr) = (stdout.as_path(), stderr.as_path());
+        let mut url = None;
+        wait_until(
+            fmt::from_fn(|f| {
+                let (_, stderr) = output(stdout, stderr);
+                write!(f, "the hub's listening line: {stderr}")
+            }),
+            async || {
+                let (_, out) = output(stdout, stderr);
+                if let Some(line) = out.split_inclusive('\n').find(|line| {
+                    line.ends_with('\n') && line.contains("BACnet/SC hub listening on ")
+                }) {
+                    let address = line.split("listening on ").nth(1).unwrap().trim_end();
+                    url = Some(Some(format!("wss://{address}")));
+                } else if child.try_wait().unwrap().is_some() {
+                    let (_, out) = output(stdout, stderr);
+                    let lost = out.contains("Hub bind failed on ")
+                        && (out.contains("(AddrInUse)")
+                            || (cfg!(windows) && out.contains("(PermissionDenied)")));
+                    assert!(lost, "hub exited: {out}");
+                    url = Some(None);
+                }
+                url.is_some()
+            },
+        )
+        .await;
+        url.unwrap()
     }
 
     pub async fn hub_url(&mut self) -> String {
@@ -231,10 +251,18 @@ impl Drop for Process {
     }
 }
 
-pub async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(DEADLINE, future)
-        .await
-        .expect("operation deadline expired")
+/// The child's stdout and stderr, from the files they write, with no private
+/// key in either.
+fn output(stdout: &Path, stderr: &Path) -> (String, String) {
+    let stdout = fs::read_to_string(stdout).unwrap();
+    let stderr = fs::read_to_string(stderr).unwrap();
+    for text in [&stdout, &stderr] {
+        assert!(
+            !text.contains("PRIVATE KEY"),
+            "private key marker in output"
+        );
+    }
+    (stdout, stderr)
 }
 
 pub fn pem(path: &Path) -> Vec<rustls::pki_types::CertificateDer<'static>> {

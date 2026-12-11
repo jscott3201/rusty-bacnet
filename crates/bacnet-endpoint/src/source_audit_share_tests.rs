@@ -50,7 +50,7 @@ async fn a_burst_to_a_silent_station_leaves_the_slots_to_others() {
     drop(source);
     endpoint.stop().await;
     for read in burst {
-        assert!(bounded(read).await.unwrap().is_err());
+        assert!(bounded_for(STEP, read).await.unwrap().is_err());
     }
 }
 
@@ -79,7 +79,7 @@ async fn the_stations_of_another_network_share_its_lane() {
     drop(source);
     endpoint.stop().await;
     for read in reads {
-        assert!(bounded(read).await.unwrap().is_err());
+        assert!(bounded_for(STEP, read).await.unwrap().is_err());
     }
 }
 
@@ -119,7 +119,7 @@ async fn requests_admitted_together_go_the_interval_apart() {
             .await;
     }
     let mut late = requests_among(&mut endpoint, LANE_SHARE + 1).await;
-    crate::session::eventually::eventually(
+    bacnet_test_support::wait_until_for(
         Duration::from_millis(100),
         "only the one sent holds a slot",
         async || source.available_operations() == SLOTS - 1,
@@ -139,7 +139,7 @@ async fn requests_admitted_together_go_the_interval_apart() {
     }
     assert!(requests_among(&mut endpoint, 2).await.is_empty());
     for read in reads {
-        assert!(bounded(read).await.unwrap().is_ok());
+        assert!(bounded_for(STEP, read).await.unwrap().is_ok());
     }
     drop(source);
     endpoint.stop().await;

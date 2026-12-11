@@ -1,6 +1,7 @@
 //! Configured builders preserve behavior when their transport type is erased.
 use bacnet_benchmarks::sc_helpers::*;
 use bacnet_client::client::{BACnetClient, ScClientBuilder};
+use bacnet_test_support::{bounded, bounded_for, spin_until};
 use bacnet_transport::{
     any::AnyTransport,
     bip::{BbmdOptions, BipMode, BipTransport, ForeignDeviceConfig},
@@ -22,12 +23,6 @@ mod options;
 mod port_retry;
 #[path = "client_build_any/sc_lifecycle.rs"]
 mod sc_lifecycle;
-
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), future)
-        .await
-        .expect("builder test barrier timed out")
-}
 
 fn invalid_sc(builder: ScClientBuilder, case: usize) -> (ScClientBuilder, &'static str) {
     match case {
@@ -131,10 +126,8 @@ async fn foreign_registration<T: TransportPort + 'static>(
     let (n, from) = bounded(peer.recv_from(&mut buf)).await.unwrap();
     assert_eq!(&buf[..n], &[0x81, 5, 0, 6, 0, 75]);
     peer.send_to(&[0x81, 0, 0, 6, 0, 0], from).await.unwrap();
-    bounded(async {
-        while !client.foreign_registration().unwrap().registered {
-            tokio::task::yield_now().await;
-        }
+    spin_until("the BBMD's ACK to register the client", async || {
+        client.foreign_registration().unwrap().registered
     })
     .await;
     assert!(

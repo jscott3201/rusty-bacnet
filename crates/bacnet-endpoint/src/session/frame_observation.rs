@@ -27,8 +27,8 @@ impl<T: TransportPort + 'static> Node<T> {
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-    use std::time::Duration;
 
+    use bacnet_test_support::bounded;
     use bacnet_transport::loopback::LoopbackTransport;
     use bacnet_transport::tap::{TapDirection, TapPeer};
 
@@ -53,10 +53,7 @@ mod tests {
         let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         peer.send_to(b"not a BVLL message", SocketAddr::V4(to))
             .unwrap();
-        let frame = tokio::time::timeout(Duration::from_secs(5), frames.recv())
-            .await
-            .expect("the datagram is tapped")
-            .unwrap();
+        let frame = bounded(frames.recv()).await.unwrap();
         assert_eq!(frame.direction, TapDirection::Inbound);
         assert_eq!(frame.peer, TapPeer::Udp(peer.local_addr().unwrap()));
         assert_eq!(&frame.bytes[..], b"not a BVLL message");

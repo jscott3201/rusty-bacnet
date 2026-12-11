@@ -24,7 +24,7 @@ fn start_alias(
     start_object(client, mac, oid(kind, ObjectIdentifier::WILDCARD_INSTANCE))
 }
 async fn released(session: &Node<TestTransport>) {
-    eventually(
+    wait_until_for(
         WAIT,
         "every lease and source operation is released",
         async || {

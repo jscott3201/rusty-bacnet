@@ -296,9 +296,8 @@ async fn segmented_answers_impl(mode: MstpExecutionMode, frames: Frames) {
         client_done.get() && server_done.get()
     })
     .await;
-    let name = tokio::time::timeout(WAIT, read)
+    let name = bounded_for(WAIT, read)
         .await
-        .expect("the client's read ended")
         .unwrap()
         .expect("the client's read");
     assert!(name.property_value.ends_with(name_7.as_bytes()));
@@ -359,13 +358,10 @@ async fn segmented_requests_impl(mode: MstpExecutionMode, frames: Frames) {
         data: local_npdu(encoded(&i_am), false),
     })
     .await;
-    tokio::time::timeout(WAIT, async {
-        while client.discovered_devices().await.is_empty() {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+    wait_until_for(WAIT, "the peer's I-Am to be taken", async || {
+        !client.discovered_devices().await.is_empty()
     })
-    .await
-    .expect("the node's client heard station 7's I-Am");
+    .await;
 
     let mut description = BytesMut::new();
     encode_app_character_string(&mut description, &"described-".repeat(30)).unwrap();
@@ -479,9 +475,8 @@ async fn segmented_requests_impl(mode: MstpExecutionMode, frames: Frames) {
         write_done.get() && rpm_done.get()
     })
     .await;
-    tokio::time::timeout(WAIT, write)
+    bounded_for(WAIT, write)
         .await
-        .expect("the client's write ended")
         .unwrap()
         .expect("the client's write");
     assert!(write_segments >= 3, "{ring:?}");
@@ -573,10 +568,7 @@ async fn segmented_notification_impl(mode: MstpExecutionMode, frames: Frames) {
         ring.postponed[0], 0,
         "each Segment-ACK is the reply: {ring:?}"
     );
-    let event = tokio::time::timeout(WAIT, events.recv())
-        .await
-        .expect("the notification is published")
-        .unwrap();
+    let event = bounded_for(WAIT, events.recv()).await.unwrap();
     assert_eq!(event.subscriber_process_identifier(), 61);
     assert!(events.try_recv().is_err(), "published once");
     drop(client);

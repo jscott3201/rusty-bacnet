@@ -142,7 +142,7 @@ pub(super) async fn send_from(
         let before = count(log, &want);
         deliver(wire, part, source);
         if seq == 0 || seq == acknowledged + window || seq + 1 == parts.len() {
-            eventually(WAIT, "the node's Segment-ACK", async || {
+            wait_until_for(WAIT, "the node's Segment-ACK", async || {
                 count(log, &want) > before
             })
             .await;
@@ -163,10 +163,7 @@ pub(super) fn acknowledged(invoke_id: u8) -> impl Fn(&Apdu) -> bool {
 pub(super) async fn heard(
     events: &mut Receiver<ReceivedEventNotification>,
 ) -> ReceivedEventNotification {
-    tokio::time::timeout(WAIT, events.recv())
-        .await
-        .expect("no event notification published")
-        .unwrap()
+    bounded_for(WAIT, events.recv()).await.unwrap()
 }
 
 /// `events` publishes nothing more, a second later.
@@ -308,7 +305,7 @@ async fn a_subscriber_that_falls_behind_holds_nothing_up() {
     }
     // Each was handed on before the next arrived: the first was published
     // and then pushed out by the second.
-    eventually(WAIT, "both published", async || events.len() == 2).await;
+    wait_until_for(WAIT, "both published", async || events.len() == 2).await;
     assert!(matches!(events.recv().await, Err(RecvError::Lagged(1))));
     assert_eq!(heard(&mut events).await.notification, notification(32));
     nothing_more(&mut events).await;
@@ -338,7 +335,7 @@ async fn a_repeated_segment_is_acknowledged_again_and_published_once() {
     from_peer(&wire, &parts[2]);
     wire.release(&node_mac);
     sent(&log, "the server's Simple-ACK", acknowledged(0x91)).await;
-    eventually(WAIT, "the repeat acknowledged again", async || {
+    wait_until_for(WAIT, "the repeat acknowledged again", async || {
         count(&log, ack(true, 0x91, 2)) == 2
     })
     .await;
@@ -402,12 +399,8 @@ async fn every_segmented_notification_is_published_once() {
         assert_eq!(count(&log, answered), 1, "{service:?}");
     }
 
-    let next_cov = async |covs: &mut Receiver<CovEvent>| {
-        tokio::time::timeout(WAIT, covs.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    };
+    let next_cov =
+        async |covs: &mut Receiver<CovEvent>| bounded_for(WAIT, covs.recv()).await.unwrap();
     let CovEvent::Object(first) = next_cov(&mut covs).await else {
         panic!("the one-object form first");
     };

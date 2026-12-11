@@ -147,7 +147,7 @@ async fn audited_read(
     endpoint
         .deliver_apdu(ack(&request, 5), mac(PEER), None)
         .await;
-    let answer = bounded(read).await.unwrap().unwrap();
+    let answer = bounded_for(STEP, read).await.unwrap().unwrap();
     assert_eq!(answer.property_value, [0x21, 5]);
     let audit = record(endpoint.next().await, station);
     assert_eq!(audit.operation, AuditOperation::READ);
@@ -160,7 +160,7 @@ async fn audited_read(
 async fn source_records_for_an_address_on_this_network_go_without_a_dnet() {
     let mut endpoint = source(true).await;
     let next = address(THIS_NETWORK, NEW_SINK);
-    bounded(endpoint.session.write_audit_recipient(Some(next)))
+    bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
         .await
         .unwrap();
     // The change is reported to the old recipient and to the new one.
@@ -187,7 +187,10 @@ async fn source_routes_refuse_an_address_on_another_network_but_audit_a_routed_r
         let change = endpoint
             .session
             .write_audit_recipient(Some(address(network, NEW_SINK)));
-        assert!(bounded(change).await.is_err(), "learned {learned}");
+        assert!(
+            bounded_for(STEP, change).await.is_err(),
+            "learned {learned}"
+        );
         // An audited read routed there goes through the router (#2371),
         // and its record names the station by that network.
         let read = endpoint.read(routed_read(network));
@@ -196,7 +199,7 @@ async fn source_routes_refuse_an_address_on_another_network_but_audit_a_routed_r
         endpoint
             .deliver_apdu(ack(&request, 5), mac(ROUTER), peer_on(network))
             .await;
-        assert!(bounded(read).await.unwrap().is_ok());
+        assert!(bounded_for(STEP, read).await.unwrap().is_ok());
         let audit = record(endpoint.next().await, SINK);
         assert_eq!(audit.target_device, address(network, PEER));
         // The change sent nothing: the next frame is a direct read's
@@ -239,7 +242,7 @@ async fn an_audited_read_takes_its_data_attributes_along() {
     endpoint
         .deliver_apdu(ack(&request, 5), mac(PEER), None)
         .await;
-    assert!(bounded(read).await.unwrap().is_ok());
+    assert!(bounded_for(STEP, read).await.unwrap().is_ok());
     let audit = endpoint.next().await;
     assert!(audit.attributes.is_empty());
     assert_eq!(record(audit, SINK).invoke_id, Some(request.invoke_id));

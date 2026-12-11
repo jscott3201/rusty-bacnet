@@ -9,8 +9,6 @@
 //! client or frames the test writes itself.
 #![allow(dead_code)]
 
-#[path = "support/eventually.rs"]
-mod eventually;
 #[path = "support/wire.rs"]
 mod wire;
 
@@ -48,7 +46,7 @@ use bacnet_types::enums::{EngineeringUnits, ObjectType, Segmentation};
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::{Bytes, BytesMut};
 
-use eventually::eventually;
+use bacnet_test_support::{bounded_for, wait_until_for};
 use wire::Wire;
 
 /// The node under test, its `bacnet-server` peer, and a third node.

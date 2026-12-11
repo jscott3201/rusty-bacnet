@@ -41,6 +41,7 @@ use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_endpoint::{Node, PolicyCountersSnapshot, read_only_server};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::link::{LinkNode, LinkSpec, MstpLink};
 use bacnet_transport::mstp::{LoopbackSerial, MstpExecutionMode, SerialPort};
 use bacnet_transport::port::TransportPort;
@@ -103,9 +104,9 @@ async fn one_owner_impl(mode: MstpExecutionMode, frames: Frames) {
     assert!(session.start().await.is_err(), "session start-once");
     drop(session);
     let mut buf = [0u8; 64];
-    let closed = tokio::time::timeout(WAIT, peer_end.read(&mut buf)).await;
+    let closed = bounded_for(WAIT, peer_end.read(&mut buf)).await;
     assert!(
-        matches!(closed, Ok(Err(_))),
+        closed.is_err(),
         "dropped session must release the serial owner"
     );
 }
@@ -238,9 +239,8 @@ async fn bidirectional_impl(mode: MstpExecutionMode, frames: Frames) {
         data: complex_ack_npdu(outbound_iid, 22.0),
     })
     .await;
-    let ack = tokio::time::timeout(WAIT, outbound)
+    let ack = bounded_for(WAIT, outbound)
         .await
-        .expect("outbound hung")
         .expect("join failed")
         .expect("outbound failed");
     assert_eq!(ack.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));

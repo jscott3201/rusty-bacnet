@@ -38,7 +38,7 @@ async fn graceful_stop_waits_for_save_and_correction_without_blocking_runtime() 
         .unwrap();
     assert!(!stalled, "stop blocked the runtime worker");
     assert!(pending, "stop returned while a durable save was held");
-    bounded(stop).await.unwrap();
+    bounded_for(STEP, stop).await.unwrap();
     assert_eq!(*storage.saved.lock().unwrap(), Some(expected));
 }
 
@@ -64,7 +64,7 @@ async fn graceful_stop_finishes_after_failed_correction_without_claiming_storage
             .unwrap()
     );
     assert!(matches!(
-        bounded(endpoint.session.stop()).await,
+        bounded_for(STEP, endpoint.session.stop()).await,
         Ok(SessionExit::Cancelled)
     ));
     assert_eq!(storage.attempts.load(Ordering::SeqCst), 2);
@@ -120,7 +120,9 @@ async fn retained_dispatch_and_ingress_errors_still_wait_for_settlement() {
             .await
             .unwrap();
         assert!(!stalled);
-        let error = bounded(endpoint.session.stop()).await.unwrap_err();
+        let error = bounded_for(STEP, endpoint.session.stop())
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains(expected_error), "{error}");
         // An aborted dispatch task leaves the session shut for good.
         assert!(
@@ -154,7 +156,7 @@ async fn a_guard_held_across_stop_defers_the_settling_without_holding_the_stop()
     let go = stage_held_save(&db, &storage).await;
     let expected = served_snapshot(&db).await;
     let guard = Arc::clone(&db).read_owned().await;
-    bounded(endpoint.session.stop()).await.unwrap();
+    bounded_for(STEP, endpoint.session.stop()).await.unwrap();
     assert_eq!(
         endpoint.session.lifecycle.load(Ordering::Acquire),
         Lifecycle::Stopped as u8
@@ -172,7 +174,7 @@ async fn a_guard_held_across_stop_defers_the_settling_without_holding_the_stop()
     assert!(!stalled, "the deferred settling blocked the runtime");
     // The held save lands the staged list, then the correction the
     // deferred settling queued puts back the one the class serves.
-    crate::session::eventually::eventually(WAIT, "storage holds the served list", async || {
+    bacnet_test_support::wait_until_for(WAIT, "storage holds the served list", async || {
         storage.attempts.load(Ordering::SeqCst) == 2
             && *storage.saved.lock().unwrap() == Some(expected.clone())
     })

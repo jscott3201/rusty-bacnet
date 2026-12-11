@@ -90,7 +90,7 @@ fn relay_an_i_am(lab: &Lab) {
 async fn relayed_row(
     client: &BACnetClient<TestTransport>,
 ) -> bacnet_client::discovery::DiscoveredDevice {
-    eventually(WAIT, "the relayed device's row", async || {
+    wait_until_for(WAIT, "the relayed device's row", async || {
         client.get_device(RELAYED_DEVICE).await.unwrap().is_some()
     })
     .await;
@@ -147,7 +147,7 @@ async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_own
         // relayed device is on this network, at its own MAC.
         announce_the_number(&lab);
         tokio::time::sleep(Duration::from_secs(20)).await;
-        eventually(WAIT, "the relayed device made local", async || {
+        wait_until_for(WAIT, "the relayed device made local", async || {
             let row = client.get_device(RELAYED_DEVICE).await.unwrap();
             row.is_some_and(|row| row.source_network.is_none())
         })
@@ -203,10 +203,7 @@ async fn on_a_link_with_no_number_controls_nothing_is_asked_or_answered() {
     // The router's announcement still reached the client, as a report.
     let mut reports = client.network_reports();
     announce_the_number(&lab);
-    tokio::time::timeout(WAIT, reports.recv())
-        .await
-        .expect("a network report")
-        .unwrap();
+    bounded_for(WAIT, reports.recv()).await.unwrap();
 
     drop(client);
     stop(lab).await;

@@ -9,6 +9,7 @@ use bacnet_encoding::{
     apdu::{Apdu, decode_apdu},
     npdu::decode_npdu,
 };
+use bacnet_test_support::bounded;
 use bacnet_transport::bip::{BipTransport, ForeignDeviceConfig};
 use bytes::Bytes;
 use port_retry::{bind_eventually, rerun_on_lost_port};

@@ -301,7 +301,7 @@ impl<P: TransportPort + 'static> Peer<P> {
             .unwrap();
         let mut early = Vec::new();
         loop {
-            let envelope = timeout(self.wait, self.rx.recv()).await.unwrap().unwrap();
+            let envelope = bounded_for(self.wait, self.rx.recv()).await.unwrap();
             match decode_apdu(envelope.apdu.clone()).unwrap() {
                 Apdu::SimpleAck(ack) if ack.invoke_id == invoke_id => return early,
                 Apdu::UnconfirmedRequest(_) => early.push(notification(&envelope, false).0),
@@ -311,7 +311,7 @@ impl<P: TransportPort + 'static> Peer<P> {
     }
 
     async fn record(&mut self) -> BACnetAuditNotification {
-        let envelope = timeout(self.wait, self.rx.recv()).await.unwrap().unwrap();
+        let envelope = bounded_for(self.wait, self.rx.recv()).await.unwrap();
         notification(&envelope, false).0
     }
 }

@@ -8,6 +8,7 @@ use bacnet_objects::{
     network_port::{BipPortConfig, NetworkPortObject},
 };
 use bacnet_server::server::{BACnetServer, ServerConfig};
+use bacnet_test_support::bounded_for;
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     any::AnyTransport,
@@ -20,11 +21,11 @@ use bytes::BytesMut;
 use std::time::Duration;
 
 const NODE: [u8; 6] = [0x20; 6];
-async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(3), future)
-        .await
-        .expect("SC fixture made no progress")
-}
+/// How long one step of the fixture may take: the bound these tests had
+/// before the shared helpers (#2917), kept rather than widened, so none of
+/// the node's own SC timers (its connect timeout and heartbeat, the timeout
+/// on what it sends) could stand in for the step awaited.
+const STEP: Duration = Duration::from_secs(3);
 fn database() -> ObjectDatabase {
     let mut db = ObjectDatabase::new();
     db.add(Box::new(
@@ -51,11 +52,10 @@ impl Owner {
         let transport = AnyTransport::Sc(Box::new(transport));
         if server {
             Self::Server(Box::new(
-                bounded(BACnetServer::start(
-                    ServerConfig::default(),
-                    database(),
-                    transport,
-                ))
+                bounded_for(
+                    STEP,
+                    BACnetServer::start(ServerConfig::default(), database(), transport),
+                )
                 .await
                 .unwrap(),
             ))
@@ -67,15 +67,15 @@ impl Owner {
                 .build()
                 .await
                 .unwrap();
-            bounded(endpoint.start()).await.unwrap();
+            bounded_for(STEP, endpoint.start()).await.unwrap();
             Self::Endpoint(Box::new(endpoint))
         }
     }
     async fn stop(&mut self) {
         match self {
-            Self::Server(owner) => bounded(owner.stop()).await.unwrap(),
+            Self::Server(owner) => bounded_for(STEP, owner.stop()).await.unwrap(),
             Self::Endpoint(owner) => {
-                bounded(owner.stop()).await.unwrap();
+                bounded_for(STEP, owner.stop()).await.unwrap();
             }
         }
     }
@@ -89,7 +89,9 @@ impl Peer {
         let frame = self.connection.build_encapsulated_npdu(destination, npdu);
         let mut wire = BytesMut::new();
         encode_sc_message(&mut wire, &frame);
-        bounded(self.ws.send(wire.freeze())).await.unwrap();
+        bounded_for(STEP, self.ws.send(wire.freeze()))
+            .await
+            .unwrap();
     }
     async fn number(&self, expected: u16) {
         // Independent fixed local NPDU: version1, network message, type19,
@@ -99,7 +101,7 @@ impl Peer {
     }
     /// The node's next frame is `npdu`, by broadcast.
     async fn broadcast(&self, npdu: &[u8]) {
-        let bytes = bounded(self.ws.recv()).await.unwrap();
+        let bytes = bounded_for(STEP, self.ws.recv()).await.unwrap();
         let frame = decode_sc_message(&bytes).unwrap();
         assert_eq!(frame.function, ScFunction::EncapsulatedNpdu);
         assert_eq!(frame.originating_vmac, Some(NODE));
@@ -127,7 +129,7 @@ async fn real_tls(server: bool) {
         .await
         .unwrap();
     let url = format!("wss://127.0.0.1:{}", hub.local_addr().unwrap().port());
-    let ws = bounded(TlsWebSocket::connect(&url, ca.node_tls.clone()))
+    let ws = bounded_for(STEP, TlsWebSocket::connect(&url, ca.node_tls.clone()))
         .await
         .unwrap();
     let (transport, mut listener) = ScTransport::new(ws, NODE)
@@ -153,17 +155,16 @@ async fn real_tls(server: bool) {
         ),
     ));
     let mut owner = Owner::start(server, transport).await;
-    let ws = bounded(TlsWebSocket::connect(&url, ca.node_tls.clone()))
+    let ws = bounded_for(STEP, TlsWebSocket::connect(&url, ca.node_tls.clone()))
         .await
         .unwrap();
     let mut connection = ScConnection::new([0x30; 6], [0x31; 16]);
     let mut connect = BytesMut::new();
     encode_sc_message(&mut connect, &connection.build_connect_request());
-    bounded(ws.send(connect.freeze())).await.unwrap();
-    assert!(
-        connection
-            .handle_connect_accept(&decode_sc_message(&bounded(ws.recv()).await.unwrap()).unwrap())
-    );
+    bounded_for(STEP, ws.send(connect.freeze())).await.unwrap();
+    assert!(connection.handle_connect_accept(
+        &decode_sc_message(&bounded_for(STEP, ws.recv()).await.unwrap()).unwrap()
+    ));
     let mut peer = Peer { ws, connection };
     // UNKNOWN has no configured SC authority, even with unrelated B/IP999.
     peer.send(NODE, &[1, 0x80, 0x13, 3, 0xe7, 1]).await;
@@ -219,7 +220,7 @@ async fn real_tls(server: bool) {
         "wss://localhost:{}/.bacnet/sc",
         listener.local_addr().port()
     );
-    let direct = bounded(TlsWebSocket::connect_direct(&direct_url, ca.node_tls))
+    let direct = bounded_for(STEP, TlsWebSocket::connect_direct(&direct_url, ca.node_tls))
         .await
         .unwrap();
     let mut direct_connection = ScConnection::new([0x40; 6], [0x41; 16]);
@@ -230,7 +231,7 @@ async fn real_tls(server: bool) {
         .await
         .unwrap();
     assert!(direct_connection.handle_connect_accept(
-        &decode_sc_message(&bounded(direct.recv()).await.unwrap()).unwrap()
+        &decode_sc_message(&bounded_for(STEP, direct.recv()).await.unwrap()).unwrap()
     ));
     wire.clear();
     encode_sc_message(
@@ -247,7 +248,7 @@ async fn real_tls(server: bool) {
     // Remote Hub teardown is observed before owner shutdown. The still-live
     // direct peer cannot turn a Number reply into original-socket unicast.
     hub.stop().await;
-    bounded(async {
+    bounded_for(STEP, async {
         while *states.borrow_and_update() != ScConnectionState::Disconnected {
             states.changed().await.unwrap();
         }

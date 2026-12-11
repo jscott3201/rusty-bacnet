@@ -3,12 +3,12 @@
 //! from build to the next node over the same objects. On the in-memory
 //! link with broadcasts, under paused time.
 use super::*;
-use crate::session::eventually::eventually;
 use crate::session::server_seat::tests::wire::{self, Wire};
 use crate::{DeviceIdentity, Node};
 use bacnet_client::client::{BACnetClient, Broadcast};
 use bacnet_endpoint_core::coordinator::LeaseOwner;
 use bacnet_objects::analog::AnalogValueObject;
+use bacnet_test_support::wait_until_for;
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::{TestTransport, TestTransportHandle};
 use bacnet_types::enums::EngineeringUnits;
@@ -114,7 +114,7 @@ async fn a_node_given_a_device_serves_it_and_can_ask() {
     // It answers a Who-Is and a read of its Device, with no client made.
     let peer = peer(&wire).await;
     peer.who_is(Broadcast::Global, None).await.unwrap();
-    eventually(WAIT, "the node's I-Am", async || {
+    wait_until_for(WAIT, "the node's I-Am", async || {
         let found = peer.discovered_devices().await;
         found
             .iter()
@@ -169,7 +169,7 @@ async fn a_silent_client_serves_nothing_and_asks() {
     let read = peer.read_property(&to, device_oid(), name, None);
     assert!(read.await.is_err(), "nothing answers the read");
     // The Who-Is and the read reached the node, which has no server.
-    eventually(WAIT, "the requests are counted", async || {
+    wait_until_for(WAIT, "the requests are counted", async || {
         node.counters().classifier.no_server_role == 2
     })
     .await;

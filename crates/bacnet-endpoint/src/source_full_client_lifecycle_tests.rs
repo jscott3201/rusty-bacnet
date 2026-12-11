@@ -38,7 +38,7 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
         let (invoke, rp) = read_request(&request);
         if cut == "session stop" {
             session.stop().await.unwrap();
-            assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+            assert!(bounded_for(WAIT, read).await.unwrap().is_err());
             drop(client);
         } else {
             // The caller goes away; the session's task keeps the read until
@@ -62,7 +62,7 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
                 let error = Box::pin(next).await.unwrap_err();
                 assert!(error.to_string().contains("seat has closed"), "{error}");
                 let source = Arc::clone(session.source_audit.as_ref().unwrap());
-                eventually(WAIT, "every slot is free", async || {
+                wait_until_for(WAIT, "every slot is free", async || {
                     source.available_operations() == 64
                 })
                 .await;
@@ -70,7 +70,7 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_session_s
             drop(client);
         }
         send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-        eventually(WAIT, "invoke IDs are free", async || {
+        wait_until_for(WAIT, "invoke IDs are free", async || {
             session.coordinator.active_count().unwrap() == 0
         })
         .await;
@@ -120,7 +120,7 @@ async fn a_caller_that_gives_up_before_admission_sends_nothing() {
         None,
     );
     let source = Arc::clone(session.source_audit.as_ref().unwrap());
-    eventually(WAIT, "the read holds an admission", async || {
+    wait_until_for(WAIT, "the read holds an admission", async || {
         source.available_operations() != 64
     })
     .await;
@@ -164,7 +164,7 @@ async fn audited_reads_at_once_each_end_only_their_own_transaction() {
     for (request, read) in [(second_request, second), (first_request, first)] {
         let (invoke, rp) = read_request(&request);
         send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+        assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
         let (record, _) = notification(&receive(&mut records).await, false);
         assert_eq!(record.invoke_id, Some(invoke));
         assert_eq!(record.result, None);
@@ -207,7 +207,7 @@ async fn requests_the_reporter_does_not_cover_go_unrecorded() {
     let request = receive(&mut requests).await;
     let (invoke, rp) = read_request(&request);
     send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     let subscriber = Arc::clone(&client);
     let mac = peer.local_mac().to_vec();
     let subscribe = tokio::spawn(async move {
@@ -225,7 +225,7 @@ async fn requests_the_reporter_does_not_cover_go_unrecorded() {
         service_choice: pdu.service_choice,
     });
     send(&peer, &request.source_mac, answer).await;
-    assert!(timeout(WAIT, subscribe).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, subscribe).await.unwrap().is_ok());
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(records.try_recv().is_err());
     drop(client);
@@ -246,7 +246,7 @@ async fn an_audited_request_to_no_one_station_or_that_does_not_decode_is_refused
     let client = client_of(&session);
     let nowhere = encode_bip_mac([127, 0, 0, 1], 0);
     let read = start_read(&client, &nowhere, PropertyIdentifier::PRESENT_VALUE, None);
-    let error = timeout(WAIT, read).await.unwrap().unwrap().unwrap_err();
+    let error = bounded_for(WAIT, read).await.unwrap().unwrap_err();
     assert!(error.to_string().contains("unicast"), "{error}");
     let error = Box::pin(client.confirmed_request(
         peer.local_mac(),
@@ -308,7 +308,7 @@ async fn a_segmented_request_is_audited_as_any_other() {
     )
     .await;
     let watched = Arc::clone(&client);
-    eventually(WAIT, "the device is known", async || {
+    wait_until_for(WAIT, "the device is known", async || {
         !watched.discovered_devices().await.is_empty()
     })
     .await;
@@ -357,7 +357,7 @@ async fn a_segmented_request_is_audited_as_any_other() {
         }
     };
     assert!(segments > 1);
-    assert!(timeout(WAIT, write).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, write).await.unwrap().is_ok());
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(record.operation, AuditOperation::WRITE);
     assert_eq!(record.invoke_id, Some(invoke));
@@ -410,7 +410,7 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
         service_choice: pdu.service_choice,
     });
     send(&peer, &request.source_mac, answer).await;
-    assert!(timeout(WAIT, call).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, call).await.unwrap().is_ok());
 
     let call = communication_control(&client);
     let _first = receive(&mut requests).await;
@@ -418,14 +418,14 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
     let _ = call.await;
     // Its invoke ID is held for one APDU timeout, while the frame may still
     // go out (#3037).
-    eventually(
+    wait_until_for(
         WAIT,
         "the transaction ended, its invoke ID held",
         async || session.coordinator.held_count() == 1,
     )
     .await;
     assert_eq!(session.coordinator.active_count().unwrap(), 1);
-    eventually(
+    wait_until_for(
         client.apdu_timeout() + WAIT,
         "invoke IDs are free",
         async || session.coordinator.active_count().unwrap() == 0,
@@ -465,7 +465,7 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
         service_choice: pdu.service_choice,
     });
     send(&peer, &request.source_mac, answer).await;
-    assert!(timeout(WAIT, text).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, text).await.unwrap().is_ok());
 
     client
         .unconfirmed_request(peer.local_mac(), UnconfirmedServiceChoice::WHO_IS, &[])
@@ -531,7 +531,7 @@ async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
     let second = receive(&mut requests).await;
     let (invoke, rp) = read_request(&second);
     send(&peer, &second.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(record.invoke_id, Some(invoke));
     assert_eq!(record.result, None);
@@ -547,7 +547,7 @@ async fn a_new_client_after_one_dropped_mid_request_is_audited_alone() {
     assert_eq!(session.coordinator.active_count().unwrap(), 1);
     assert_eq!(session.coordinator.held_count(), 1);
     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-    eventually(WAIT, "invoke IDs are free", async || {
+    wait_until_for(WAIT, "invoke IDs are free", async || {
         session.coordinator.active_count().unwrap() == 0
     })
     .await;

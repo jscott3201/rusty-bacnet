@@ -125,7 +125,7 @@ async fn source_rpm_drop_releases_pending_operation_and_database() {
     let read = start(&client, peer.local_mac(), specs());
     receive(&mut requests).await;
     drop(session);
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_err());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_err());
     assert!(
         client
             .read_property_multiple(peer.local_mac(), specs())
@@ -133,7 +133,7 @@ async fn source_rpm_drop_releases_pending_operation_and_database() {
             .is_err()
     );
     drop(client);
-    eventually(WAIT, "the local Device can be removed", async || {
+    wait_until_for(WAIT, "the local Device can be removed", async || {
         db.write()
             .await
             .remove(&oid(ObjectType::DEVICE, 123))

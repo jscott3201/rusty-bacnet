@@ -57,10 +57,10 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
             None,
         )
         .unwrap();
-    timeout(WAIT, entered.notified()).await.unwrap();
+    bounded_for(WAIT, entered.notified()).await;
     let client = client_of(&session);
     let caller = start_write(&client, &peer_mac, PropertyIdentifier::PRESENT_VALUE, None);
-    eventually(WAIT, "the request holds its lease", async || {
+    wait_until_for(WAIT, "the request holds its lease", async || {
         session.active_leases() == 1
     })
     .await;
@@ -136,23 +136,23 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
                     None,
                 )
                 .unwrap();
-            timeout(WAIT, entered.notified()).await.unwrap();
+            bounded_for(WAIT, entered.notified()).await;
             drop(blocker);
         }
         let client = client_of(&session);
         let task = start_write(&client, &peer_mac, PropertyIdentifier::PRESENT_VALUE, None);
-        eventually(WAIT, "the request holds its lease", async || {
+        wait_until_for(WAIT, "the request holds its lease", async || {
             session.active_leases() == 1
         })
         .await;
         if !queued {
-            timeout(WAIT, entered.notified()).await.unwrap();
+            bounded_for(WAIT, entered.notified()).await;
         } else {
             tokio::task::yield_now().await;
         }
         task.abort();
         let _ = task.await;
-        eventually(WAIT, "the request's lease is held", async || {
+        wait_until_for(WAIT, "the request's lease is held", async || {
             session.coordinator().held_count() == 1
         })
         .await;
@@ -172,11 +172,7 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
             )
             .unwrap();
         gate.add_permits(3);
-        timeout(WAIT, marker.complete())
-            .await
-            .unwrap()
-            .result
-            .unwrap();
+        bounded_for(WAIT, marker.complete()).await.result.unwrap();
         let expected = if queued { 2 } else { 1 };
         for _ in 0..expected {
             let envelope = receive(&mut received).await;

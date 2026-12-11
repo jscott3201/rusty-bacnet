@@ -112,7 +112,7 @@ async fn an_agreeing_answer_heard_in_the_wait_stands_for_the_sessions() {
 async fn stopping_in_the_wait_sends_nothing() {
     let mut endpoint = Endpoint::started(Kind::Device, true).await;
     endpoint.control(QUERY, true).await;
-    bounded(endpoint.session.stop()).await.unwrap();
+    bounded_for(STEP, endpoint.session.stop()).await.unwrap();
     tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
     assert_eq!(endpoint.answers(), NONE);
 }

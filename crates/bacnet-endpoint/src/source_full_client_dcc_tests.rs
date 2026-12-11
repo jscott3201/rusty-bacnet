@@ -71,7 +71,7 @@ async fn read_and_record(
     let request = receive(requests).await;
     let (invoke, rp) = read_request(&request);
     send(peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     notification(&receive(records).await, false).0
 }
 
@@ -106,7 +106,7 @@ async fn disable_initiation_refuses_an_audited_request_before_admission() {
         None,
     );
     assert!(matches!(
-        timeout(WAIT, refused).await.unwrap().unwrap(),
+        bounded_for(WAIT, refused).await.unwrap(),
         Err(Error::InitiationDisabled { sent: false })
     ));
     assert_eq!(source.available_operations(), 64);
@@ -172,14 +172,14 @@ async fn a_request_waiting_for_the_database_takes_no_sequence_number() {
         PropertyIdentifier::PRESENT_VALUE,
         None,
     );
-    eventually(WAIT, "the read holds a slot", async || {
+    wait_until_for(WAIT, "the read holds a slot", async || {
         source.available_operations() != 64
     })
     .await;
     controller.set(true).await;
     drop(guard);
     assert!(matches!(
-        timeout(WAIT, waiting).await.unwrap().unwrap(),
+        bounded_for(WAIT, waiting).await.unwrap(),
         Err(Error::InitiationDisabled { sent: false })
     ));
     controller.set(false).await;
@@ -316,7 +316,7 @@ async fn an_audited_request_whose_retry_is_withheld_is_recorded_as_failed() {
     let (invoke, _) = read_request(&request);
     controller.set(true).await;
     assert!(matches!(
-        timeout(WAIT, read).await.unwrap().unwrap(),
+        bounded_for(WAIT, read).await.unwrap(),
         Err(Error::InitiationDisabled { sent: true })
     ));
     assert!(requests.try_recv().is_err(), "no retry went");
@@ -326,7 +326,7 @@ async fn an_audited_request_whose_retry_is_withheld_is_recorded_as_failed() {
         record.result,
         Some((ErrorClass::SERVICES, ErrorCode::COMMUNICATION_DISABLED))
     );
-    eventually(WAIT, "the invoke ID is free", async || {
+    wait_until_for(WAIT, "the invoke ID is free", async || {
         session.coordinator.active_count().unwrap() == 0
     })
     .await;
@@ -382,7 +382,7 @@ async fn a_request_its_link_stranded_is_recorded_as_cut_off() {
     let read = start_read(&client, peer.local_mac(), present, None);
     let (invoke, _) = read_request(&receive(&mut requests).await);
     refusing.store(true, Ordering::SeqCst);
-    let ended = timeout(WAIT, read).await.unwrap().unwrap();
+    let ended = bounded_for(WAIT, read).await.unwrap();
     assert!(
         matches!(ended, Err(Error::RequestCutOff { sent: true })),
         "{ended:?}"
@@ -397,7 +397,7 @@ async fn a_request_its_link_stranded_is_recorded_as_cut_off() {
     assert!(quiet.is_err(), "one record");
     // The link refuses the next request's first send: nothing went out.
     let refused = start_read(&client, peer.local_mac(), present, None);
-    let refused = timeout(WAIT, refused).await.unwrap().unwrap();
+    let refused = bounded_for(WAIT, refused).await.unwrap();
     assert!(matches!(refused, Err(Error::State(..))), "{refused:?}");
     let quiet = timeout(Duration::from_millis(100), records.recv()).await;
     assert!(quiet.is_err(), "no record for a request that went nowhere");

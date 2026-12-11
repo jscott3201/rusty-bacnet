@@ -7,6 +7,7 @@ mod composed;
 mod port_retry;
 #[path = "bip_network_numbers/support.rs"]
 mod support;
+use bacnet_test_support::bounded_for;
 use bacnet_transport::bip::{BipMode, ForeignDeviceConfig};
 use port_retry::rerun_on_lost_port;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -182,7 +183,7 @@ async fn a_session_stopped_or_dropped_under_a_live_client_releases_its_port() {
             let (mut endpoint, local) = start(builder()).await.unwrap();
             let client = endpoint.client().unwrap();
             if !bare_drop {
-                bounded(endpoint.stop()).await.unwrap();
+                bounded_for(STEP, endpoint.stop()).await.unwrap();
             }
             drop(endpoint);
             // A drop's aborted tasks let go of the socket in the background.
@@ -191,11 +192,11 @@ async fn a_session_stopped_or_dropped_under_a_live_client_releases_its_port() {
                 .await
                 .map(drop)?;
             assert!(
-                bounded(client.who_is(Broadcast::Global, None))
+                bounded_for(STEP, client.who_is(Broadcast::Global, None))
                     .await
                     .is_err()
             );
-            let sent = bounded(client.transport().send_broadcast(&[1, 0])).await;
+            let sent = bounded_for(STEP, client.transport().send_broadcast(&[1, 0])).await;
             // The B/IP link's stopped state: it starts again (#1833).
             assert!(
                 matches!(

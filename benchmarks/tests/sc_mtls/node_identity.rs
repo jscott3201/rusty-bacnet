@@ -1,9 +1,10 @@
 //! Independent Connect-Request byte oracle for the real Rust SC server builder.
 use bacnet_benchmarks::sc_helpers::*;
 use bacnet_server::server::BACnetServer;
+use bacnet_test_support::bounded;
 use bacnet_transport::sc::ScReconnectConfig;
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use std::{future::Future, panic::AssertUnwindSafe, time::Duration};
+use std::panic::AssertUnwindSafe;
 use tokio::{net::TcpListener, sync::mpsc};
 use tokio_tungstenite::tungstenite::{
     Message,
@@ -14,12 +15,6 @@ const UUID: [u8; 16] = [
     0x8e, 0x62, 0xac, 0x46, 0xd7, 0x08, 0x42, 0x26, 0x91, 0x37, 0x76, 0xa3, 0x2b, 0x61, 0x93, 0x15,
 ];
 const VMAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
-
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), future)
-        .await
-        .expect("SC identity barrier timed out")
-}
 
 // The handshake callback's error type is fixed by tungstenite.
 #[allow(clippy::result_large_err)]

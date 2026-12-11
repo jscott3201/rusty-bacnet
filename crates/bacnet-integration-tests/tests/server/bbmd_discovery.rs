@@ -13,16 +13,12 @@ use bacnet_transport::bvll::{
 use bacnet_types::enums::UnconfirmedServiceChoice;
 use std::net::SocketAddrV4;
 use tokio::net::UdpSocket;
-use tokio::time::timeout;
 
 const BBMD_DEVICE: u32 = 937;
 
 async fn recv_frame(socket: &UdpSocket) -> bacnet_transport::bvll::BvllMessage {
     let mut buf = [0u8; 2048];
-    let (len, _) = timeout(Duration::from_secs(2), socket.recv_from(&mut buf))
-        .await
-        .expect("timed out waiting for a BVLL frame")
-        .unwrap();
+    let (len, _) = bounded(socket.recv_from(&mut buf)).await.unwrap();
     decode_bvll(&buf[..len]).unwrap()
 }
 
@@ -102,16 +98,16 @@ async fn bbmd_own_i_am_reaches_bdt_peer_device_and_foreign_device() {
     );
 
     // The remote-subnet client discovers the BBMD's device at the BBMD's address.
-    let discovered = timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(device) = client.get_device(BBMD_DEVICE).await.unwrap() {
-                break device;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("remote client never discovered the BBMD's own device");
+    let mut discovered = None;
+    wait_until(
+        "the remote client to discover the BBMD's own device",
+        async || {
+            discovered = client.get_device(BBMD_DEVICE).await.unwrap();
+            discovered.is_some()
+        },
+    )
+    .await;
+    let discovered = discovered.unwrap();
     assert_eq!(discovered.mac_address.as_slice(), bbmd_mac.as_slice());
 
     client.stop().await.unwrap();

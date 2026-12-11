@@ -29,7 +29,7 @@ async fn open_read(
             .await
             .map(|_| ())
     });
-    eventually(WAIT, "the read on the link", async || {
+    wait_until_for(WAIT, "the read on the link", async || {
         apdus(&lab.node_sent).len() > sent
     })
     .await;
@@ -38,7 +38,7 @@ async fn open_read(
 
 /// No task of the test's runtime is left but the test's own.
 async fn assert_no_task_left() {
-    eventually(WAIT, "every spawned task ended", async || {
+    wait_until_for(WAIT, "every spawned task ended", async || {
         tokio::runtime::Handle::current()
             .metrics()
             .num_alive_tasks()
@@ -150,7 +150,7 @@ async fn the_client_stopping_first_leaves_the_session_and_its_link_running() {
         let at_once = lab.session.client().expect("the seat is free");
         drop(at_once);
         lab.wire.release(&Wire::mac(NODE));
-        eventually(WAIT, "the stopped client's lease released", async || {
+        wait_until_for(WAIT, "the stopped client's lease released", async || {
             lab.session.active_leases() == 0
         })
         .await;
@@ -352,9 +352,8 @@ async fn the_sessions_stop_does_not_wait_on_a_client_task_stuck_in_a_turn() {
     lab.node_link.wait_blocked().await;
 
     let asked = Instant::now();
-    tokio::time::timeout(WAIT, lab.session.stop())
+    bounded_for(WAIT, lab.session.stop())
         .await
-        .expect("the stop doesn't wait on the stuck task")
         .expect("one stop, with the client still alive (#2617)");
     assert_eq!(asked.elapsed(), Duration::ZERO);
     assert_eq!(lab.node_link.stops(), 1);

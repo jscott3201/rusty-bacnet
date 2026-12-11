@@ -232,9 +232,8 @@ impl Drop for Process {
 }
 
 pub async fn retired(done: &mut Retirement) -> Completion {
-    timeout(WAIT + WAIT + WAIT, done.wait_for(Option::is_some))
+    bacnet_test_support::bounded_for(WAIT + WAIT + WAIT, done.wait_for(Option::is_some))
         .await
-        .expect("subprocess owner must retire")
         .expect("subprocess owner must report")
         .as_ref()
         .unwrap()

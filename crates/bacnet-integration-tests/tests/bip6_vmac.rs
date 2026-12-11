@@ -13,6 +13,7 @@ use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort, StartedRou
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_server::server::BACnetServer;
+use bacnet_test_support::{bounded, bounded_for, spin_until};
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::bip6::Bip6Transport;
 use bacnet_transport::loopback::LoopbackTransport;
@@ -23,8 +24,12 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
-use tokio::time::{Duration, Instant, timeout};
+use tokio::time::{Duration, Instant};
 
+/// How long a read may take (#2917): this file's bound before the shared
+/// helpers, under the client's 6 s APDU timeout, whose resend the server
+/// would answer too, passing a read whose first answer was lost.
+const UNDER_THE_APDU_TIMEOUT: Duration = Duration::from_secs(5);
 /// The router's MAC on network 1.
 const ROUTER_ON_1: [u8; 6] = [0x0A, 0x00, 0x00, 0x01, 0xBA, 0xC0];
 /// A node on network 1.
@@ -67,10 +72,7 @@ fn original_unicast(source: [u8; 3], destination: [u8; 3], npdu: &[u8]) -> Vec<u
 /// The next NPDU from the router that isn't a network-layer message.
 async fn next_apdu_npdu(from_router: &mut mpsc::Receiver<ReceivedNpdu>) -> Vec<u8> {
     loop {
-        let npdu = timeout(Duration::from_secs(5), from_router.recv())
-            .await
-            .expect("the router forwards it")
-            .unwrap();
+        let npdu = bounded(from_router.recv()).await.unwrap();
         if npdu.npdu[1] & 0x80 == 0 {
             return npdu.npdu.to_vec();
         }
@@ -81,10 +83,7 @@ async fn next_apdu_npdu(from_router: &mut mpsc::Receiver<ReceivedNpdu>) -> Vec<u
 async fn next_unicast(socket: &UdpSocket) -> Vec<u8> {
     let mut buf = [0u8; 1500];
     loop {
-        let (len, _) = timeout(Duration::from_secs(5), socket.recv_from(&mut buf))
-            .await
-            .expect("the router sends it")
-            .unwrap();
+        let (len, _) = bounded(socket.recv_from(&mut buf)).await.unwrap();
         if buf[1] == 0x01 {
             return buf[..len].to_vec();
         }
@@ -154,14 +153,15 @@ async fn a_router_carries_a_bip6_nodes_vmac_as_sadr_and_dadr() {
 #[tokio::test]
 async fn a_routers_bip6_port_does_not_stall_behind_an_unknown_vmac() {
     let (mut router, mut node, router_address) = router().await;
-    let _from_router = node.start().await.unwrap();
+    let mut from_router = node.start().await.unwrap();
     let peer = UdpSocket::bind("[::1]:0").await.unwrap();
-    // The peer makes itself known with an unconfirmed Who-Is to network 1.
+    // The peer makes itself known with an unconfirmed Who-Is to network 1:
+    // the router has learnt its VMAC once it has passed the Who-Is on.
     let mut who_is = vec![0x01, 0x20, 0x00, 0x01, 0x00, 0xFF];
     who_is.extend_from_slice(&[0x10, 0x08]);
     let frame = original_unicast(PEER_VMAC, [0x00, 0x00, 0x0A], &who_is);
     peer.send_to(&frame, router_address).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    next_apdu_npdu(&mut from_router).await;
 
     let to = |vmac: [u8; 3]| {
         let mut npdu = vec![0x01, 0x20, 0x00, 0x02, 0x03];
@@ -274,17 +274,20 @@ async fn a_request_waiting_on_resolution_goes_out_once_the_vmac_resolves() {
         None,
     );
     let resolve = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Once the read waits on its own resolution.
+        spin_until("the read to start resolving the VMAC", async || {
+            client.transport().resolution_counters().resolutions_started > 0
+        })
+        .await;
         client
             .transport()
             .resolve_virtual_address(server_address)
             .await
     };
-    let (read, found) = timeout(Duration::from_secs(5), async {
+    let (read, found) = bounded_for(UNDER_THE_APDU_TIMEOUT, async {
         tokio::join!(read, resolve)
     })
-    .await
-    .expect("well inside the resolution timeout");
+    .await;
     assert_eq!(found.unwrap().octets(), PEER_VMAC);
     let ack = read.unwrap();
     assert_eq!(ack.object_identifier, device());

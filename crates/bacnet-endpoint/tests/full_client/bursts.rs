@@ -231,7 +231,7 @@ async fn a_client_read_completes_through_a_flood_of_stray_answers() {
         lab.wire.deliver(&node, Kind::StrayAnswers.frame(i));
     }
     let drive = async {
-        eventually(WAIT, "the peer's answer held for the node", async || {
+        wait_until_for(WAIT, "the peer's answer held for the node", async || {
             lab.wire.held(&node) == 101
         })
         .await;
@@ -264,7 +264,7 @@ async fn reads_in_flight_complete_during_a_thousand_frame_i_am_burst() {
     }
     let drive = async {
         // The peer's answer to the client, and the other node's request.
-        eventually(WAIT, "both reads held for the node", async || {
+        wait_until_for(WAIT, "both reads held for the node", async || {
             lab.wire.held(&node) == 502
         })
         .await;
@@ -323,7 +323,7 @@ async fn an_mstp_request_expecting_a_reply_is_answered_in_the_middle_of_a_burst(
         .chain((500..1_000).map(|i| Kind::IAmFromMany.frame(i)));
     burst(&lab, frames);
 
-    let reply = tokio::time::timeout(WAIT, reply_rx).await.unwrap().unwrap();
+    let reply = bounded_for(WAIT, reply_rx).await.unwrap();
     let Apdu::ComplexAck(ack) = decode_apdu(decode_npdu(reply).unwrap().payload).unwrap() else {
         panic!("a ComplexACK");
     };
@@ -346,7 +346,7 @@ async fn an_mstp_request_expecting_a_reply_is_answered_in_the_middle_of_a_burst(
     let mut answered = 0;
     let mut postponed = 0;
     for reply in replies {
-        match tokio::time::timeout(WAIT, reply).await.unwrap() {
+        match bounded_for(WAIT, reply).await {
             Ok(_) => answered += 1,
             Err(_) => postponed += 1,
         }
@@ -365,7 +365,7 @@ async fn an_mstp_request_expecting_a_reply_is_answered_in_the_middle_of_a_burst(
 /// Once `count` requests have reached the server's seat, taken or dropped:
 /// how many its seat dropped, and how many its admission dropped.
 async fn offered(lab: &Lab, count: u64) -> (u64, u64) {
-    eventually(WAIT, "every request offered to the seat", async || {
+    wait_until_for(WAIT, "every request offered to the seat", async || {
         let seat = lab.session.server_seat_counters();
         seat.apdus + seat.full_drops == count
     })

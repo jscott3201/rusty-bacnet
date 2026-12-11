@@ -59,7 +59,7 @@ async fn sent(log: &SendLog, what: &str, want: impl Fn(&Apdu) -> bool) -> Apdu {
             .map(|frame| frame.apdu())
             .find(|apdu| want(apdu))
     };
-    eventually(WAIT, what, async || found().is_some()).await;
+    wait_until_for(WAIT, what, async || found().is_some()).await;
     found().unwrap()
 }
 
@@ -127,7 +127,7 @@ async fn a_drop_midway_through_a_segmented_answer_gives_its_invoke_id_back() {
 
     drop(node);
     assert!(read.await.unwrap().is_err());
-    eventually(WAIT, "the client's invoke ID back", async || {
+    wait_until_for(WAIT, "the client's invoke ID back", async || {
         coordinator.active_count().unwrap() == 0
     })
     .await;

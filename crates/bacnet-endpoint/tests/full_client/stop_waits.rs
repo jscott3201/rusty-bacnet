@@ -112,7 +112,7 @@ async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
         &Wire::mac(NODE),
         wire::frame(&Wire::mac(OTHER), npdu_of(&notification(7), true), false),
     );
-    eventually(
+    wait_until_for(
         WAIT,
         "the client's acknowledgment in the link's send",
         async || entered.load(Ordering::SeqCst),
@@ -124,9 +124,8 @@ async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
         std::thread::sleep(RELEASE);
         let _ = release_tx.send(());
     });
-    tokio::time::timeout(WAIT, session.stop())
+    bounded_for(WAIT, session.stop())
         .await
-        .expect("the stop returns")
         .expect("the stop succeeds");
     release.join().unwrap();
     assert_eq!(node_link.stops(), 1);

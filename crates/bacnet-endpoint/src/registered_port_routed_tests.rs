@@ -16,10 +16,7 @@ async fn send(peer: &UdpSocket, address: SocketAddrV4, apdu: &[u8], routed: bool
 }
 async fn receive(peer: &UdpSocket, routed: bool) -> Apdu {
     let mut frame = [0; 2048];
-    let (size, _) = tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut frame))
-        .await
-        .unwrap()
-        .unwrap();
+    let (size, _) = bounded(peer.recv_from(&mut frame)).await.unwrap();
     assert_eq!(&frame[..2], &[0x81, 0x0a]);
     let npdu = decode_npdu(Bytes::copy_from_slice(&frame[4..size])).unwrap();
     if routed {

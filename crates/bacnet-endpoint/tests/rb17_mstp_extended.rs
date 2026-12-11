@@ -11,12 +11,11 @@ mod mstp_wire;
 #[path = "support/rb17_harness.rs"]
 mod rb17_harness;
 
-use std::time::Duration;
-
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_endpoint::{Node, read_only_server};
+use bacnet_test_support::bounded;
 use bacnet_transport::link::{LinkNode, MstpLink};
 use bacnet_transport::mstp::codec::{MAX_EXTENDED_MPDU_DATA, MAX_STANDARD_MPDU_DATA};
 use bacnet_transport::mstp::{LoopbackSerial, MstpConfig, MstpExecutionMode, MstpTransport};
@@ -114,33 +113,23 @@ async fn a_1497_octet_npdu_passes_with_the_option() {
     );
     let mut at_endpoint = endpoint.start().await.unwrap();
     let mut at_peer = peer.start().await.unwrap();
-    let wait = Duration::from_secs(10);
 
     let request = npdu(MAX_EXTENDED_MPDU_DATA, true, 0x3C);
     let answer = npdu(MAX_EXTENDED_MPDU_DATA, false, 0xA5);
     endpoint.send_unicast(&request, &[1]).await.unwrap();
-    let received = tokio::time::timeout(wait, at_peer.recv())
-        .await
-        .expect("the request arrives")
-        .unwrap();
+    let received = bounded(at_peer.recv()).await.unwrap();
     assert_eq!(received.npdu.as_ref(), request.as_slice());
     received
         .reply_tx
         .expect("a request carries a reply channel")
         .send(Bytes::from(answer.clone()))
         .unwrap();
-    let replied = tokio::time::timeout(wait, at_endpoint.recv())
-        .await
-        .expect("the answer arrives")
-        .unwrap();
+    let replied = bounded(at_endpoint.recv()).await.unwrap();
     assert_eq!(replied.npdu.as_ref(), answer.as_slice());
 
     let back = npdu(MAX_EXTENDED_MPDU_DATA, false, 0x0F);
     peer.send_unicast(&back, &[0]).await.unwrap();
-    let delivered = tokio::time::timeout(wait, at_endpoint.recv())
-        .await
-        .expect("the NPDU arrives")
-        .unwrap();
+    let delivered = bounded(at_endpoint.recv()).await.unwrap();
     assert_eq!(delivered.npdu.as_ref(), back.as_slice());
     let counts = endpoint.diagnostics().snapshot();
     assert_eq!(counts.mac.parser_errors, 0);

@@ -289,7 +289,7 @@ async fn drop_without_stop_adds_no_recipient_work_or_retained_database() {
     drop(session);
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(60)).await;
-    crate::session::eventually::eventually(
+    bacnet_test_support::wait_until_for(
         Duration::from_secs(2),
         "the dropped session lets go of the database",
         async || weak.upgrade().is_none(),

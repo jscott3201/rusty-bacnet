@@ -76,10 +76,7 @@ fn requester_abort(invoke_id: u8) -> Apdu {
 }
 
 async fn next_event(events: &mut tokio::sync::broadcast::Receiver<CovEvent>) -> CovEvent {
-    tokio::time::timeout(WAIT, events.recv())
-        .await
-        .expect("no notification published")
-        .unwrap()
+    bounded_for(WAIT, events.recv()).await.unwrap()
 }
 
 /// One peer sends the node's server a segmented ReadProperty and its
@@ -99,7 +96,7 @@ async fn each_role_reassembles_its_own_request_under_one_invoke_id() {
 
     from_peer(&wire, &read_segment(id, 0));
     from_peer(&wire, &parts[0]);
-    eventually(WAIT, "both roles' Segment-ACKs for segment 0", async || {
+    wait_until_for(WAIT, "both roles' Segment-ACKs for segment 0", async || {
         count(&log, ack(true, id, 0)) == 2
     })
     .await;

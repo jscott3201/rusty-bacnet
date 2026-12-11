@@ -8,8 +8,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use super::*;
-use crate::session::eventually::eventually;
 use crate::source_audit::slots::SLOTS;
+use bacnet_test_support::wait_until_for;
 use bacnet_types::primitives::BACnetTimeStamp;
 use futures_util::StreamExt;
 use futures_util::future::Either;
@@ -153,16 +153,14 @@ async fn a_parked_caller_holds_up_nothing() {
     assert_eq!((&to_peer.0, &to_other.0), (&local(PEER), &local(31)));
     endpoint.answer(&to_other).await;
     endpoint.answer(&to_peer).await;
-    assert!(bounded(other).await.unwrap().is_ok());
+    assert!(bounded_for(STEP, other).await.unwrap().is_ok());
     let mut ids = vec![Some(to_peer.1.invoke_id), Some(to_other.1.invoke_id)];
     ids.sort_unstable();
     assert_eq!(endpoint.frames(2).await.recorded(), ids, "both recorded");
-    assert!(bounded(parked).await.is_ok());
+    assert!(bounded_for(STEP, parked).await.is_ok());
     // The task gives the slot back once it has answered.
-    bounded(async {
-        while source.available_operations() != SLOTS {
-            tokio::task::yield_now().await;
-        }
+    spin_until_for(STEP, "the task to give its slot back", async || {
+        source.available_operations() == SLOTS
     })
     .await;
     drop(client);
@@ -212,7 +210,7 @@ async fn a_buffered_read_waiting_for_the_database_holds_up_no_body_read() {
     assert_eq!(first.0, local(30));
     let guard = db.write().await;
     go.send(()).unwrap();
-    eventually(WAIT, "the gated read holds a slot", async || {
+    wait_until_for(WAIT, "the gated read holds a slot", async || {
         source.available_operations() == SLOTS - 2
     })
     .await;
@@ -220,7 +218,7 @@ async fn a_buffered_read_waiting_for_the_database_holds_up_no_body_read() {
     endpoint.answer(&first).await;
     let frames = endpoint.frames(1).await;
     assert_eq!(frames.recorded(), [Some(first.1.invoke_id)]);
-    bounded(bodies.recv()).await.unwrap();
+    bounded_for(STEP, bodies.recv()).await.unwrap();
     assert_eq!(source.available_operations(), SLOTS - 2, "gated and body");
     drop(guard);
     let frames = endpoint.frames(2).await;
@@ -234,7 +232,7 @@ async fn a_buffered_read_waiting_for_the_database_holds_up_no_body_read() {
     let [last]: [_; 1] = frames.requests.try_into().expect("the body's last read");
     endpoint.answer(&last).await;
     assert_eq!(endpoint.frames(1).await.records.len(), 1);
-    assert_eq!(bounded(drain).await.unwrap(), 4);
+    assert_eq!(bounded_for(STEP, drain).await.unwrap(), 4);
     drop(client);
     endpoint.stop().await;
 }
@@ -256,7 +254,7 @@ async fn a_caller_gone_while_its_read_waits_for_the_database_sends_nothing() {
     assert!(poll_once(&mut parked).is_pending());
     tokio::time::sleep(Duration::from_millis(1)).await;
     drop(parked);
-    eventually(WAIT, "the slot is back, the guard still held", async || {
+    wait_until_for(WAIT, "the slot is back, the guard still held", async || {
         source.available_operations() == SLOTS
     })
     .await;
@@ -267,7 +265,7 @@ async fn a_caller_gone_while_its_read_waits_for_the_database_sends_nothing() {
     // wait is polled again.
     drop(guard);
     drop(parked);
-    eventually(WAIT, "that slot is back too", async || {
+    wait_until_for(WAIT, "that slot is back too", async || {
         source.available_operations() == SLOTS
     })
     .await;
@@ -305,9 +303,9 @@ async fn a_stop_ends_a_read_whose_caller_stopped_polling() {
     tokio::pin!(stop);
     assert!(timeout(Duration::from_millis(10), &mut stop).await.is_err());
     drop(guard);
-    bounded(stop).await.unwrap();
+    bounded_for(STEP, stop).await.unwrap();
     assert!(matches!(
-        bounded(parked).await,
+        bounded_for(STEP, parked).await,
         Err(Error::RequestCutOff { sent: true })
     ));
     assert!(endpoint.sent.try_recv().is_err(), "nothing was sent");
@@ -347,12 +345,12 @@ async fn a_read_the_reporter_does_not_select_stays_its_callers() {
         assert_eq!(endpoint.session.coordinator.active_count().unwrap(), 1);
         read.abort();
         let _ = read.await;
-        eventually(WAIT, "the transaction ended with its caller", async || {
+        wait_until_for(WAIT, "the transaction ended with its caller", async || {
             endpoint.session.coordinator.held_count() == 1
         })
         .await;
         let hold = endpoint.session.client_config.requests.apdu_timeout();
-        eventually(hold + WAIT, "its invoke ID came back", async || {
+        wait_until_for(hold + WAIT, "its invoke ID came back", async || {
             endpoint.session.coordinator.active_count().unwrap() == 0
         })
         .await;
@@ -383,8 +381,8 @@ async fn a_parked_i_am_holds_up_no_database_writer() {
     });
     tokio::task::yield_now().await;
     drop(guard);
-    bounded(writer).await.unwrap();
-    assert!(bounded(parked).await.is_ok());
+    bounded_for(STEP, writer).await.unwrap();
+    assert!(bounded_for(STEP, parked).await.is_ok());
     // The I-Am is among what the session sent; `next` fails the test if it
     // never comes.
     loop {

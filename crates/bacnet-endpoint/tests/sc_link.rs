@@ -13,6 +13,7 @@ use bacnet_client::client::BACnetClient;
 use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry};
 use bacnet_endpoint::{Node, NodeBuilder, RequestSettings, read_only_server};
 use bacnet_test_pki::{Ca, Leaf, Spec};
+use bacnet_test_support::{bounded_for, wait_until_for};
 use bacnet_transport::link::{ScHubLink, ScSocketLink};
 use bacnet_transport::sc::{
     ScActiveHub, ScConnectError, ScConnectionState, ScDisconnectCause, ScEvent, ScHubDialer,
@@ -141,9 +142,8 @@ fn monitor(session: &Session) -> ScLinkMonitor {
 }
 
 async fn recv(events: &mut broadcast::Receiver<ScEvent>) -> ScEvent {
-    tokio::time::timeout(WAIT, events.recv())
+    bounded_for(WAIT, events.recv())
         .await
-        .expect("no event in time")
         .expect("event stream ended or lagged")
 }
 
@@ -153,7 +153,7 @@ async fn until_event(
     seen: &mut Vec<ScEvent>,
     wanted: impl Fn(&ScEvent) -> bool,
 ) {
-    tokio::time::timeout(WAIT, async {
+    bounded_for(WAIT, async {
         loop {
             let event = events.recv().await.expect("event stream ended or lagged");
             seen.push(event.clone());
@@ -162,8 +162,7 @@ async fn until_event(
             }
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("event not seen in time; saw {seen:?}"));
+    .await;
 }
 
 fn is_connected(event: &ScEvent, hub: ScActiveHub, vmac: [u8; 6]) -> bool {
@@ -177,12 +176,11 @@ fn link(status: ScLinkStatus) -> Link {
 /// The client reads the endpoint's Device: the server role answers.
 async fn read_device(client: &BACnetClient<ScTransport<TlsWebSocket>>, vmac: [u8; 6]) {
     let device = ObjectIdentifier::new(ObjectType::DEVICE, instance(vmac)).unwrap();
-    let ack = tokio::time::timeout(
+    let ack = bounded_for(
         WAIT,
         client.read_property(&vmac, device, PropertyIdentifier::OBJECT_NAME, None),
     )
     .await
-    .expect("read hung")
     .expect("the endpoint answers");
     assert_eq!(ack.object_identifier, device);
 }
@@ -237,12 +235,11 @@ async fn sc_failover_and_primary_restore_read_as_the_clients_do() {
     // The session published its SC port (#2852): MAC_Address is the VMAC
     // the link connected with, an octet string of six.
     let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap();
-    let mac = tokio::time::timeout(
+    let mac = bounded_for(
         WAIT,
         client.read_property(&endpoint_vmac, port, PropertyIdentifier::MAC_ADDRESS, None),
     )
     .await
-    .expect("read hung")
     .expect("the endpoint answers");
     assert_eq!(
         mac.property_value,
@@ -338,9 +335,7 @@ async fn sc_a_stalled_primary_times_out_and_starts_on_the_failover_hub() {
         .connect_timeout_ms(CONNECT_LIMIT_MS);
     let started = Instant::now();
     let vmac = [0x02, 0, 0, 0, 0, 0x34];
-    let mut session = tokio::time::timeout(WAIT, endpoint(hubs, vmac, Some(reconnect(1))))
-        .await
-        .expect("a hub link's build must not hang on a stalled primary");
+    let mut session = bounded_for(WAIT, endpoint(hubs, vmac, Some(reconnect(1)))).await;
     // Well under the OS connect timeout; the bound is the connect limit plus load.
     assert!(started.elapsed() < Duration::from_secs(20));
     let monitor = monitor(&session);
@@ -400,7 +395,7 @@ async fn sc_a_dropped_hub_is_redialled_within_the_connect_timeout() {
             held.push(socket);
         }
     });
-    let stalled_for = tokio::time::timeout(WAIT, async {
+    let stalled_for = bounded_for(WAIT, async {
         let mut attempt_at = None;
         loop {
             let event = events.recv().await.expect("event stream ended or lagged");
@@ -416,8 +411,7 @@ async fn sc_a_dropped_hub_is_redialled_within_the_connect_timeout() {
             }
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("no dial timeout in time; saw {seen:?}"));
+    .await;
     // The configured limit, not the 10 s default.
     assert!(
         (Duration::from_millis(CONNECT_LIMIT_MS - 50)..Duration::from_secs(6))
@@ -640,9 +634,8 @@ async fn sc_a_dial_that_fails_hands_the_database_back() {
         .unwrap();
     for oid in objects {
         let read = client.read_property(&vmac, oid, PropertyIdentifier::OBJECT_NAME, None);
-        let ack = tokio::time::timeout(WAIT, read)
+        let ack = bounded_for(WAIT, read)
             .await
-            .expect("read hung")
             .unwrap_or_else(|error| panic!("{oid}: {error}"));
         assert_eq!(ack.object_identifier, oid);
     }
@@ -713,15 +706,14 @@ async fn stop_and_check_quiet(
     assert_eq!(dials(), stopped, "a hub was dialled after stop()");
     drop(session);
     drop(monitor);
-    tokio::time::timeout(WAIT, async {
+    bounded_for(WAIT, async {
         loop {
             if let Err(broadcast::error::RecvError::Closed) = events.recv().await {
                 return;
             }
         }
     })
-    .await
-    .expect("the event stream ends with the session");
+    .await;
 }
 
 /// Stopped while on the failover hub, probing a stalled primary: the probes
@@ -787,12 +779,9 @@ async fn sc_stop_while_both_hubs_are_lost_ends_the_redials() {
     failover.stop().await;
     let primary = Stall::bind(&primary_addr).await;
     let failover = Stall::bind(&failover_addr).await;
-    tokio::time::timeout(WAIT, async {
-        while primary.dials() < 2 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+    wait_until_for(WAIT, "the primary to be dialled again", async || {
+        primary.dials() >= 2
     })
-    .await
-    .expect("the session redials the lost primary");
+    .await;
     stop_and_check_quiet(session, monitor, events, &[&primary, &failover]).await;
 }

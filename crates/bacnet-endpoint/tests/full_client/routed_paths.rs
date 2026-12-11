@@ -99,7 +99,7 @@ fn send(
 
 /// The `n`th request to the router, once it has gone out.
 async fn nth_request(lab: &Lab, n: usize, within: Duration) -> u8 {
-    eventually(within, "the request to the router", async || {
+    wait_until_for(within, "the request to the router", async || {
         requests_to_router(lab).len() > n
     })
     .await;
@@ -131,7 +131,7 @@ async fn a_seated_client_frees_an_answered_path_at_once_and_gates_a_stale_reject
 
     // A reason 4 now may be for the 300-octet frames: it is dropped.
     reject(&lab);
-    eventually(WAIT, "the reject counted", async || {
+    wait_until_for(WAIT, "the reject counted", async || {
         client.too_long_reject_drops() == 1
     })
     .await;
@@ -158,7 +158,7 @@ async fn a_seated_client_drops_a_reject_for_a_frame_below_the_floor() {
     let tiny = send(&client, 1);
     let first = nth_request(&lab, 0, WAIT).await;
     reject(&lab);
-    eventually(WAIT, "the reject counted", async || {
+    wait_until_for(WAIT, "the reject counted", async || {
         client.below_minimum_reject_drops() == 1
     })
     .await;

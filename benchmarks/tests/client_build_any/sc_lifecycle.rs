@@ -24,12 +24,13 @@ const HEARTBEAT_INTERVAL_MS: u64 = 3_000;
 // Its first tick can precede one full idle period, so observe two periods plus
 // scheduling margin. This is a fixture deadline, not a transport timing promise.
 const FIRST_HEARTBEAT_BUDGET: Duration = Duration::from_millis(2 * HEARTBEAT_INTERVAL_MS + 2_000);
-
-async fn observe<T>(phase: &str, budget: Duration, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(budget, future)
-        .await
-        .unwrap_or_else(|_| panic!("{phase} exceeded {budget:?}"))
-}
+/// How long a stop, a wait for a TLS socket's close, or a wait for the next
+/// retry may take: these tests' bound before the shared helpers (#2917),
+/// under the SC client's 10 s connect timeout. That timeout would end a
+/// connection attempt that a stop or a dropped build failed to cancel, and
+/// the redial after it could look like a retry, so passing a test whose
+/// cancellation or retry never came.
+const UNDER_THE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct Peer<T>(JoinHandle<T>);
 impl<T> Drop for Peer<T> {
@@ -83,7 +84,7 @@ fn builder(url: &str, certs: &CertMaterial) -> ScClientBuilder {
 
 async fn eof(mut tcp: TcpStream) {
     let mut data = [0; 4096];
-    bounded(async {
+    bounded_for(UNDER_THE_CONNECT_TIMEOUT, async {
         loop {
             match tcp.read(&mut data).await {
                 Ok(0) => break,
@@ -116,7 +117,7 @@ async fn erased_sc_preserves_heartbeat_retry_spacing_and_stop_cancels_pending_tl
         // A configured heartbeat arrives; withholding its ACK exercises the
         // configured timeout and causes the client's reconnect connector to dial.
         loop {
-            let message = observe("first heartbeat frame", FIRST_HEARTBEAT_BUDGET, ws.next())
+            let message = bounded_for(FIRST_HEARTBEAT_BUDGET, ws.next())
                 .await
                 .unwrap()
                 .unwrap();
@@ -127,12 +128,16 @@ async fn erased_sc_preserves_heartbeat_retry_spacing_and_stop_cancels_pending_tl
                 break;
             }
         }
-        let (mut retry, _) = bounded(listener.accept()).await.unwrap();
+        let (mut retry, _) = bounded_for(UNDER_THE_CONNECT_TIMEOUT, listener.accept())
+            .await
+            .unwrap();
         let first = Instant::now();
         retry.shutdown().await.unwrap();
         drop(retry);
         events.send(1).await.unwrap();
-        let (pending, _) = bounded(listener.accept()).await.unwrap();
+        let (pending, _) = bounded_for(UNDER_THE_CONNECT_TIMEOUT, listener.accept())
+            .await
+            .unwrap();
         assert!(
             first.elapsed() >= Duration::from_millis(120),
             "retry attempts must be paced"
@@ -148,50 +153,32 @@ async fn erased_sc_preserves_heartbeat_retry_spacing_and_stop_cancels_pending_tl
         );
         drop(ws);
     }));
-    let client: BACnetClient<AnyTransport> = observe(
-        "initial SC connection",
-        Duration::from_secs(5),
-        Box::pin(
-            builder(&url, &certs)
-                .heartbeat_interval_ms(HEARTBEAT_INTERVAL_MS)
-                .heartbeat_timeout_ms(3_200)
-                .reconnect(ScReconnectConfig {
-                    initial_delay_ms: 120,
-                    max_delay_ms: 120,
-                    max_retries: Some(10),
-                })
-                .build_any(),
-        ),
-    )
+    let client: BACnetClient<AnyTransport> = bounded(Box::pin(
+        builder(&url, &certs)
+            .heartbeat_interval_ms(HEARTBEAT_INTERVAL_MS)
+            .heartbeat_timeout_ms(3_200)
+            .reconnect(ScReconnectConfig {
+                initial_delay_ms: 120,
+                max_delay_ms: 120,
+                max_retries: Some(10),
+            })
+            .build_any(),
+    ))
     .await
     .unwrap();
     assert_eq!(
-        observe(
-            "first heartbeat observation",
-            FIRST_HEARTBEAT_BUDGET,
-            received.recv()
-        )
-        .await,
+        bounded_for(FIRST_HEARTBEAT_BUDGET, received.recv()).await,
         Some(0)
     );
     for expected in 1..3 {
         assert_eq!(
-            observe(
-                "retry TCP observation",
-                Duration::from_secs(5),
-                received.recv()
-            )
-            .await,
+            bounded_for(UNDER_THE_CONNECT_TIMEOUT, received.recv()).await,
             Some(expected)
         );
     }
-    observe(
-        "stop during pending TLS",
-        Duration::from_secs(5),
-        Box::pin(client.stop()),
-    )
-    .await
-    .unwrap();
+    bounded_for(UNDER_THE_CONNECT_TIMEOUT, Box::pin(client.stop()))
+        .await
+        .unwrap();
     bounded(&mut peer.0).await.unwrap();
 }
 
@@ -260,7 +247,7 @@ async fn cancel_erased_sc_build_waiting_for_connect_accept_releases_tls() {
         };
         assert_eq!(request[0], 6);
         ready.send(()).unwrap();
-        let closed = bounded(ws.next()).await;
+        let closed = bounded_for(UNDER_THE_CONNECT_TIMEOUT, ws.next()).await;
         assert!(closed.is_none() || matches!(closed, Some(Err(_)) | Some(Ok(Message::Close(_)))));
     }));
     {

@@ -56,13 +56,9 @@ async fn a_wrapped_mstp_session_keeps_its_diagnostics() {
     session.start().await.unwrap();
     assert_eq!(diagnostics.snapshot().serial_read_errors, 0);
     drop(peer);
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while diagnostics.snapshot().serial_read_errors == 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the closed port's read error is counted"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    }
+    bacnet_test_support::wait_until("the closed port's read error to be counted", async || {
+        diagnostics.snapshot().serial_read_errors != 0
+    })
+    .await;
     let _ = session.stop().await;
 }

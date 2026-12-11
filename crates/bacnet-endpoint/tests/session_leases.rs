@@ -11,9 +11,7 @@ use bacnet_endpoint::{Node, read_only_server};
 use bacnet_transport::link::Prebuilt;
 use std::time::Duration;
 
-#[path = "support/eventually.rs"]
-mod eventually;
-use eventually::eventually;
+use bacnet_test_support::wait_until_for;
 
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::primitives::encode_property_value;
@@ -98,7 +96,7 @@ async fn lost_consumer_routes_to_policy_without_hanging() {
     .unwrap();
 
     // The dispatch task routes the request to policy without a server role.
-    eventually(WAIT, "lost inbound was not policy-owned", async || {
+    wait_until_for(WAIT, "lost inbound was not policy-owned", async || {
         client.policy_counters().no_server_role >= 1
     })
     .await;
@@ -149,7 +147,7 @@ async fn a_full_ingress_queue_drops_and_counts_instead_of_blocking() {
         .await
         .unwrap();
     }
-    eventually(WAIT, "the two that found no room counted", async || {
+    wait_until_for(WAIT, "the two that found no room counted", async || {
         endpoint.full_drop_counters().confirmed_full_drops == 2
     })
     .await;
@@ -183,7 +181,7 @@ async fn malformed_apdu_is_policy_owned() {
         .await
         .unwrap();
 
-    eventually(WAIT, "malformed APDU was not policy-owned", async || {
+    wait_until_for(WAIT, "malformed APDU was not policy-owned", async || {
         client.policy_counters().ingress_policy >= 1
     })
     .await;

@@ -6,6 +6,7 @@
 //! there (a client-only session's client given a maximum APDU of 1) went
 //! with the client-only session.
 use super::*;
+use bacnet_test_support::spin_until;
 use bacnet_transport::test_transport::SendMode;
 use tokio::sync::{Notify, Semaphore};
 
@@ -102,13 +103,10 @@ async fn canceled_failed_start_retains_cleanup_until_stop_or_drop() {
         }
         let retained_db = session.database.as_ref().unwrap().clone();
         drop(session);
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while drops.load(Ordering::SeqCst) != 1 {
-                tokio::task::yield_now().await;
-            }
+        spin_until("the session's parts to be dropped", async || {
+            drops.load(Ordering::SeqCst) == 1
         })
-        .await
-        .unwrap();
+        .await;
         let mut db = retained_db.write().await;
         assert!(!source(&db, selected()));
         assert!(db.remove(&selected()).is_ok());

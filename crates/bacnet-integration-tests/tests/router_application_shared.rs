@@ -12,6 +12,7 @@
 //! confirmed COV notification is acknowledged once, which shows each
 //! answer reached the stack that asked.
 
+use bacnet_test_support::{bounded, wait_until};
 use std::time::Duration;
 
 use bacnet_client::client::{BACnetClient, Broadcast, Station};
@@ -402,10 +403,7 @@ async fn the_ports_follow_a_router_ports_limit() {
     let before = site.to_station.try_recv().expect("the request");
 
     site.station_limits.send_replace(NpduLimits::both(501));
-    tokio::time::timeout(Duration::from_secs(1), changes.changed())
-        .await
-        .expect("a change")
-        .unwrap();
+    bounded(changes.changed()).await.unwrap();
     assert_eq!(*changes.borrow(), NpduLimits::both(501));
     assert_eq!(site.client.transport().max_npdu(), NpduLimits::both(501));
     assert_eq!(site.hosted_transport_max_npdu(), NpduLimits::both(501));
@@ -524,15 +522,9 @@ async fn an_event_notification_reaches_both_and_is_answered_once() {
         .unwrap();
     assert!(ack.is_empty(), "a Simple-ACK");
 
-    let copy = tokio::time::timeout(Duration::from_secs(5), forwarded.recv())
-        .await
-        .expect("the forwarder's copy")
-        .unwrap();
+    let copy = bounded(forwarded.recv()).await.unwrap();
     assert_eq!(copy.notification.process_identifier, 77);
-    let own = tokio::time::timeout(Duration::from_secs(5), heard.recv())
-        .await
-        .expect("the client hears it")
-        .unwrap();
+    let own = bounded(heard.recv()).await.unwrap();
     assert_eq!(own.notification.process_identifier, 5);
     sleep(Duration::from_secs(30)).await;
     // On network 1: one Simple-ACK for ConfirmedEventNotification (service
@@ -558,14 +550,11 @@ async fn found<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     instance: u32,
 ) -> bacnet_client::discovery::DiscoveredDevice {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(found) = client.get_device(instance).await.unwrap() {
-                break found;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
+    let mut found = None;
+    wait_until("the I-Am to arrive", async || {
+        found = client.get_device(instance).await.unwrap();
+        found.is_some()
     })
-    .await
-    .expect("the I-Am arrives")
+    .await;
+    found.unwrap()
 }

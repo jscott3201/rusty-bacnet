@@ -6,6 +6,7 @@ use bacnet_transport::sc::ScTransport;
 use bacnet_types::enums::ConfirmedServiceChoice as S;
 #[path = "../../bacnet-server/tests/support/sc_number_socket.rs"]
 mod socket;
+use bacnet_test_support::{bounded, spin_until};
 use socket::*;
 use std::future::Future;
 
@@ -23,11 +24,12 @@ async fn sc_number_control_queue_full_closed_and_apdu_progress() {
     for sequence in 1..=257 {
         peer.send(false, &[1, 0x80, 0x12]).await;
         // Controls are decoded as the APDU receiver is polled (#1713).
-        bounded(async {
-            while network.network_control_ingress_sequence() < sequence {
+        spin_until("the network layer to take the control in", async || {
+            let taken = network.network_control_ingress_sequence() >= sequence;
+            if !taken {
                 assert!(apdus.try_recv().is_err());
-                tokio::task::yield_now().await;
             }
+            taken
         })
         .await;
     }
@@ -71,7 +73,10 @@ async fn sc_number_control_queue_full_closed_and_apdu_progress() {
         }
     );
     bounded(network.stop()).await.unwrap();
-    count(&observed.socket_dropped, 1).await;
+    spin_until("the socket to be dropped", async || {
+        observed.socket_dropped.load(Ordering::SeqCst) == 1
+    })
+    .await;
 }
 
 async fn start() -> (Node<ScTransport<GateSocket>>, Peer, Arc<Observed>) {
@@ -123,7 +128,11 @@ async fn ack(session: &Node<ScTransport<GateSocket>>, peer: &Peer) {
 async fn sc_number_endpoint_blocked_write_flood_ack_handler_queue_and_canceled_stop() {
     let (mut session, peer, observed) = start().await;
     peer.learn_and_query().await;
-    count(&observed.numbers_started, 1).await;
+    spin_until(
+        "the node to start sending its Network-Number-Is",
+        async || observed.numbers_started.load(Ordering::SeqCst) == 1,
+    )
+    .await;
     // Each terminal ACK is an ingress FIFO barrier and independently admitted
     // Audit transaction. Control saturation cannot block this live consumer.
     for _ in 0..258 {
@@ -160,20 +169,20 @@ async fn sc_number_endpoint_blocked_write_flood_ack_handler_queue_and_canceled_s
     {
         let stop = session.stop();
         tokio::pin!(stop);
-        bounded(async {
-            tokio::select! { biased;
-                _ = &mut stop => panic!("held transport stop completed"),
-                _ = count(&observed.disconnect_started, 1) => {}
-            }
-        })
-        .await;
+        tokio::select! { biased;
+            _ = &mut stop => panic!("held transport stop completed"),
+            _ = spin_until("the stop to start sending its Disconnect-Request", async || observed.disconnect_started.load(Ordering::SeqCst) == 1) => {}
+        }
     }
     assert_eq!(observed.numbers_dropped.load(Ordering::SeqCst), 1);
     assert!(!egress.is_open());
     assert!(bounded(enqueue()).await.is_err());
     observed.disconnect_release.add_permits(1);
     bounded(session.stop()).await.unwrap();
-    count(&observed.socket_dropped, 1).await;
+    spin_until("the socket to be dropped", async || {
+        observed.socket_dropped.load(Ordering::SeqCst) == 1
+    })
+    .await;
     assert_eq!(observed.numbers_started.load(Ordering::SeqCst), 1);
     assert_eq!(observed.numbers_completed.load(Ordering::SeqCst), 0);
     assert_eq!(
@@ -189,7 +198,11 @@ async fn sc_number_endpoint_live_release_and_bare_drop_join() {
     for bare_drop in [false, true] {
         let (mut session, peer, observed) = start().await;
         peer.learn_and_query().await;
-        count(&observed.numbers_started, 1).await;
+        spin_until(
+            "the node to start sending its Network-Number-Is",
+            async || observed.numbers_started.load(Ordering::SeqCst) == 1,
+        )
+        .await;
         if !bare_drop {
             observed.number_release.add_permits(1);
             peer.number().await;
@@ -197,7 +210,10 @@ async fn sc_number_endpoint_live_release_and_bare_drop_join() {
             bounded(session.stop()).await.unwrap();
         }
         drop(session);
-        count(&observed.socket_dropped, 1).await;
+        spin_until("the socket to be dropped", async || {
+            observed.socket_dropped.load(Ordering::SeqCst) == 1
+        })
+        .await;
         assert_eq!(observed.numbers_dropped.load(Ordering::SeqCst), 1);
         assert_eq!(
             observed.numbers_completed.load(Ordering::SeqCst),

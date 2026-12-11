@@ -1,4 +1,3 @@
-use super::eventually::eventually;
 use super::*;
 use crate::session::bus_port::bus_port;
 use bacnet_encoding::apdu::{
@@ -10,6 +9,7 @@ use bacnet_objects::audit::AuditReporterObject;
 use bacnet_server::server::__endpoint_NotificationTransactions as NotificationTransactions;
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_test_support::{bounded_for, wait_until_for};
 use bacnet_transport::bvll::{decode_bip_mac, encode_bip_mac};
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::TestTransport;
@@ -29,7 +29,7 @@ use tokio::time::{Duration, timeout};
 /// on paused time, over [`bus_port`] or a loopback transport, so this is
 /// Tokio time, not the host's: a stalled host can't use it up, and a wait
 /// that never succeeds fails after 2 s of it (#2293). A wait in a loop must
-/// go through [`eventually`], since a loop that only yields stops paused
+/// go through [`wait_until_for`], since a loop that only yields stops paused
 /// time and its deadline never comes.
 const WAIT: Duration = Duration::from_secs(2);
 
@@ -177,7 +177,7 @@ async fn bare_session() -> Node<TestTransport> {
         .unwrap()
 }
 async fn receive(receiver: &mut bacnet_network::layer::ApduReceiver) -> ReceivedApdu {
-    timeout(WAIT, receiver.recv()).await.unwrap().unwrap()
+    bounded_for(WAIT, receiver.recv()).await.unwrap()
 }
 async fn send(network: &NetworkLayer<TestTransport>, mac: &[u8], pdu: Apdu) {
     let mut bytes = BytesMut::new();
@@ -323,7 +323,7 @@ async fn source_read_wire_fields_modes_and_result_before_delivery() {
         let (invoke, rp) = read_request(&request);
         assert_ne!(invoke, lease.invoke_id());
         send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+        assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
         // Confirmed audit ACK deliberately withheld until after caller result.
         let envelope = receive(&mut records).await;
         let (record, notification_invoke) = notification(&envelope, confirmed);
@@ -408,7 +408,7 @@ async fn source_read_identity_is_the_lowest_of_several_devices() {
     let request = receive(&mut requests).await;
     let (invoke, rp) = read_request(&request);
     send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-    assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+    assert!(bounded_for(WAIT, read).await.unwrap().is_ok());
     let (record, _) = notification(&receive(&mut records).await, false);
     assert_eq!(
         record.source_device,
@@ -546,7 +546,7 @@ async fn source_read_dropped_waiter_retries_once_per_logical_request() {
             .await
             .is_err()
     );
-    eventually(WAIT, "the invoke ID is free", async || {
+    wait_until_for(WAIT, "the invoke ID is free", async || {
         session.coordinator.active_count().unwrap() == 0
     })
     .await;

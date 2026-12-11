@@ -115,7 +115,7 @@ fn answer_segments(invoke_id: u8, name: &str, parts: usize) -> Vec<Apdu> {
 
 /// The first APDU the node sent the peer that `want` takes, once it has.
 pub(super) async fn sent(log: &SendLog, what: &str, want: impl Fn(&Apdu) -> bool) -> Apdu {
-    eventually(WAIT, what, async || sent_to(log, &peer()).iter().any(&want)).await;
+    wait_until_for(WAIT, what, async || sent_to(log, &peer()).iter().any(&want)).await;
     sent_to(log, &peer())
         .into_iter()
         .find(|apdu| want(apdu))
@@ -183,7 +183,7 @@ impl Reading {
                 .read_property(&peer(), ai1(), PropertyIdentifier::OBJECT_NAME, None)
                 .await
         });
-        eventually(WAIT, "the client's request", async || {
+        wait_until_for(WAIT, "the client's request", async || {
             count(&self.log, |apdu| matches!(apdu, Apdu::ConfirmedRequest(_))) > asked
         })
         .await;
@@ -449,7 +449,7 @@ async fn the_clients_segment_timeout_is_its_devices() {
     )
     .unwrap();
     wire.deliver(&Wire::mac(NODE), wire::frame(&peer(), npdu.freeze(), true));
-    eventually(WAIT, "the peer's I-Am", async || {
+    wait_until_for(WAIT, "the peer's I-Am", async || {
         lab.client
             .discovered_devices()
             .await
@@ -479,7 +479,7 @@ async fn the_clients_segment_timeout_is_its_devices() {
     };
     sent(&lab.log, "the first segment", first).await;
     let went = tokio::time::Instant::now();
-    eventually(WAIT, "the first segment again", async || {
+    wait_until_for(WAIT, "the first segment again", async || {
         count(&lab.log, first) == 2
     })
     .await;

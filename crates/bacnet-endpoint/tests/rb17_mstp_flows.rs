@@ -14,13 +14,11 @@
 //! Evidence level: simulator (LoopbackSerial), NOT physical bench or
 //! on-wire conformance; timing qualification is RB-26, routing is RB-25.
 
-#[path = "support/eventually.rs"]
-mod eventually;
 #[path = "support/mstp_wire.rs"]
 mod mstp_wire;
 #[path = "support/rb17_harness.rs"]
 mod rb17_harness;
-use eventually::eventually;
+use bacnet_test_support::{bounded_for, wait_until_for};
 
 use std::sync::Arc;
 
@@ -272,7 +270,7 @@ async fn mstp_queue_and_admission_bounds_release() {
     // Prove the session task consumed the first command and stalled inside
     // the network send (event-driven, no sleep): only then is the race below
     // independent of task scheduling.
-    eventually(
+    wait_until_for(
         WAIT,
         "session task never consumed the first egress command",
         async || send_started.load(std::sync::atomic::Ordering::Acquire),
@@ -285,7 +283,7 @@ async fn mstp_queue_and_admission_bounds_release() {
     // first finished handle is the Full proof, deterministically.
     let s2 = tokio::spawn(send_one(egress.clone()));
     let s3 = tokio::spawn(send_one(egress));
-    eventually(WAIT, "egress race never settled", async || {
+    wait_until_for(WAIT, "egress race never settled", async || {
         s2.is_finished() || s3.is_finished()
     })
     .await;
@@ -293,10 +291,7 @@ async fn mstp_queue_and_admission_bounds_release() {
     let mut full = 0;
     let mut shutdown = 0;
     for stalled in [s1, s2, s3] {
-        let outcome = tokio::time::timeout(WAIT, stalled)
-            .await
-            .expect("egress send must resolve after stop")
-            .expect("join failed");
+        let outcome = bounded_for(WAIT, stalled).await.expect("join failed");
         match outcome {
             Err(error) if error.to_string().contains("egress queue is full") => full += 1,
             Err(_) => shutdown += 1,
@@ -332,16 +327,12 @@ async fn mstp_queue_and_admission_bounds_release() {
     .unwrap();
     let bytes = buf.freeze();
     for _ in 0..300 {
-        tokio::time::timeout(WAIT, peer_side.send_unicast(&bytes, &[0x01]))
+        bounded_for(WAIT, peer_side.send_unicast(&bytes, &[0x01]))
             .await
-            .expect("peer send must not block on a full queue")
             .expect("peer send");
     }
     for _ in 0..256 {
-        tokio::time::timeout(WAIT, apdus.recv())
-            .await
-            .expect("bound item missing")
-            .expect("layer closed");
+        bounded_for(WAIT, apdus.recv()).await.expect("layer closed");
     }
     assert!(apdus.try_recv().is_err(), "only the bound is queued");
     assert_eq!(layer.transport().receive_drops(), 44);
@@ -364,13 +355,13 @@ async fn cancel_impl(mode: MstpExecutionMode, frames: Frames) {
     });
     // The lease is held from reserve (before any token): poll to 1, cancel,
     // then prove the exact lease is released.
-    eventually(WAIT, "outbound lease never held", async || {
+    wait_until_for(WAIT, "outbound lease never held", async || {
         h.session.active_leases() == 1
     })
     .await;
     pending.abort();
     let _ = pending.await;
-    eventually(WAIT, "cancelled request stranded its lease", async || {
+    wait_until_for(WAIT, "cancelled request stranded its lease", async || {
         h.session.active_leases() == 0
     })
     .await;
@@ -410,7 +401,7 @@ async fn stop_outstanding_impl(mode: MstpExecutionMode, frames: Frames) {
             )
             .await
     });
-    eventually(WAIT, "outbound lease never held", async || {
+    wait_until_for(WAIT, "outbound lease never held", async || {
         h.session.active_leases() == 1
     })
     .await;
@@ -421,9 +412,7 @@ async fn stop_outstanding_impl(mode: MstpExecutionMode, frames: Frames) {
         .await
         .expect("stop with outstanding request");
     assert_eq!(h.session.active_leases(), 0);
-    let outcome = tokio::time::timeout(WAIT, pending)
-        .await
-        .expect("stop hung");
+    let outcome = bounded_for(WAIT, pending).await;
     match outcome {
         Ok(Err(_)) => {}
         Ok(Ok(_)) => panic!("pending request must not succeed after stop"),
