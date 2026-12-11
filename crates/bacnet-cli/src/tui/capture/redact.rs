@@ -71,13 +71,27 @@ pub(crate) fn redacted(framing: Framing, frame: &[u8]) -> Option<Bytes> {
     }
     let link = link(framing, frame);
     let mut copy = frame.to_vec();
-    let masked = match link.npdu {
-        Some(Npdu::At(range)) => mask_npdu(&mut copy[range]),
+    mask_frame(&mut copy, link.npdu, link.malformed).then(|| Bytes::from(copy))
+}
+
+/// Mask the password in `frame`, whose link header puts its NPDU at `npdu`
+/// (or didn't decode, when `malformed`); true when anything was masked.
+/// Called once [`might_carry`] has seen a request's shape in the frame, so
+/// an NPDU range the frame doesn't hold has the whole frame searched
+/// rather than kept as it is.
+fn mask_frame(frame: &mut [u8], npdu: Option<Npdu>, malformed: bool) -> bool {
+    match npdu {
+        Some(Npdu::At(range)) => match frame.get_mut(range) {
+            Some(npdu) => mask_npdu(npdu),
+            // A range outside the frame, which the decode never gives (it
+            // reads such a frame as malformed): searched all the same.
+            None => scan(frame),
+        },
         // A link message without an NPDU carries no request; one whose
-        // header didn't decode might, anywhere.
-        _ => link.malformed && scan(&mut copy),
-    };
-    masked.then(|| Bytes::from(copy))
+        // header didn't decode might, anywhere. An encoded NPDU is an
+        // MS/TP frame's, which [`mstp`] masks instead.
+        Some(Npdu::Encoded { .. }) | None => malformed && scan(frame),
+    }
 }
 
 /// A cheap look before parsing: octets shaped like a confirmed request for

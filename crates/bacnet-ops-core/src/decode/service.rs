@@ -34,8 +34,8 @@ use bacnet_types::enums::{
 };
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
-use super::Field;
 use super::tag_walk::{Element, Origin, Walk, members_of};
+use super::{Field, shift};
 
 #[path = "service_events.rs"]
 mod events;
@@ -93,8 +93,9 @@ pub(super) fn parameters(
     base: usize,
     start: usize,
 ) -> Vec<Field> {
-    let data = &apdu[start..];
-    let at = base + start;
+    // The caller's `start` lies inside `apdu`.
+    let data = apdu.get(start..).unwrap_or_default();
+    let at = base.saturating_add(start);
     let secret = params.is_some_and(Params::carry_a_password);
     if secret && segment.is_some_and(|sequence| sequence != 0) {
         return vec![Field::leaf(
@@ -102,7 +103,7 @@ pub(super) fn parameters(
                 "Segment data: {} octets, hidden (may hold a password)",
                 data.len()
             ),
-            at..at + data.len(),
+            shift(at, 0..data.len()),
         )];
     }
     let doc = Doc {
@@ -221,11 +222,11 @@ struct Doc<'a> {
 
 impl<'a> Doc<'a> {
     fn whole(&self) -> Range<usize> {
-        self.at..self.at + self.data.len()
+        shift(self.at, 0..self.data.len())
     }
 
     fn abs(&self, range: &Range<usize>) -> Range<usize> {
-        self.at + range.start..self.at + range.end
+        shift(self.at, range.clone())
     }
 
     fn leaf(&self, item: &Element<'_>, label: impl Into<String>) -> Field {
@@ -293,17 +294,43 @@ impl<'a> Doc<'a> {
         {
             inner.clear();
         }
-        // Where the walk stopped inside the value, its leaf ends where the
-        // decoder says the value's closing tag starts.
-        let closing = self.at + item.range.end - item.header();
-        if let Some(last) = inner.last_mut().filter(|_| item.is_stopped()) {
-            last.range.end = last.range.end.min(closing);
+        // Where the walk stopped inside the value, the fields it read end
+        // no later than where the decoder says the value's closing tag
+        // starts, at every level. The item's range holds its opening tag,
+        // which is as long as the closing one.
+        let closing = self
+            .at
+            .saturating_add(item.range.end.saturating_sub(item.header()));
+        if item.is_stopped() {
+            end_by(&mut inner, closing);
         }
         let mut field = Field::node(format!("Value: {text}"), self.abs(&item.range), inner);
         field.device_text = format
             .data_at(property, index, octets)
             .may_hold_device_text();
         Ok((text, field))
+    }
+}
+
+/// End each of `fields`, and each of their parts at every level, no later
+/// than `end`. The elements the walk stopped in run to the end of the
+/// octets; a field already inside is left as it is, so this holds however
+/// the walk and the decoder framed the value.
+///
+/// Today only the chain of last parts runs past `end`, so trimming every
+/// field is defensive. The walk and the decoders read the same tag headers
+/// (`bacnet_encoding::tags::decode_tag`): the walk stops at a tag no later
+/// than the value's closing tag, and every element it read whole ends
+/// there or before. A pre-framing EVENT_PARAMETERS value, which its
+/// decoder delimits another way, stops the walk at its first octet: it
+/// opens with tag number 255, which the reader refuses. The elements still
+/// open at the stop, and the stop's leaf, are each the last part of their
+/// parent.
+fn end_by(fields: &mut [Field], end: usize) {
+    for field in fields {
+        field.range.end = field.range.end.min(end);
+        field.range.start = field.range.start.min(field.range.end);
+        end_by(&mut field.children, end);
     }
 }
 
