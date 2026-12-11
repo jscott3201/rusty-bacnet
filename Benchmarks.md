@@ -789,11 +789,13 @@ on storage as they save themselves today, measured before
 how they save. These figures are the baseline that work is judged by.
 They were taken on 2026-12-11 on the machine of
 [section 2](#2-test-environment), then on macOS 27.3 (build 26C60), at
-`dev` commit `27bfd181` with this suite added. Other agents' builds and
-tests were running on the machine during part of these runs, so read
-differences under a fifth as noise. The Criterion suite measures each
-benchmark for 3 seconds in 20 samples (10 for logs of 10,000 records or
-more), not the 100 samples of the other suites.
+`dev` commit `85139fa7` with this suite added, with the machine
+otherwise idle when they started. The suite measures each benchmark for
+3 seconds in 20 samples (10 for logs of 10,000 records or more), not the
+100 samples of the other suites. Between this run and one just before
+it, with the same code for all but the two columns of time under the
+guard, the rows on files moved by up to 37 percent, with the drive's
+synchronization time, and the others by up to a fifth.
 
 How a log saves itself today:
 
@@ -810,6 +812,11 @@ How a log saves itself today:
   audit notifications that the server takes is checked and copied under
   the write guard, saved with the guard released, and put in place under
   the guard again.
+- Each log's writer thread ends after 30 seconds without a save, and the
+  next save starts a new one from the append or pass that queues it,
+  under the guard. A log that saves less often than that pays for the
+  start each time; the suite and the scenario below keep their writers
+  busy, so their figures leave it out.
 - On files, a save writes the whole slot and calls Rust's
   `File::sync_all`. On Linux that is `fsync`; on macOS it is `fcntl` with
   `F_FULLFSYNC`, which also asks the drive to empty its write cache. The
@@ -819,18 +826,35 @@ How a log saves itself today:
   there than the times shown here.
 
 **Bytes written.** Suite `log_persistence` and the test
-`benchmarks/tests/log_persistence_octets.rs` count what each save writes:
-with storage kept in memory, the length of the encoded slot; with storage
-on files, the slot file's size after the write. Both give the same count.
-Each log is full, so every new record pushes the oldest one out. The test
-also checks each figure as a ceiling, so a later change can only lower it.
+`benchmarks/tests/log_persistence_octets.rs` count what each log hands
+its storage, at the storage boundary: today, the encoded image of each
+save, which the file backend writes as it is. The suite's runs on files
+are for time only and count no bytes; the stress scenario below counts
+them by encoding each image once more after its save. Each log is full,
+so every new record pushes the oldest one out.
+
+The test sums the bytes over a window of new records long enough to
+cover at least two checkpoint cycles of #2921's journal design, where a
+checkpoint is due when the journal reaches the larger of 64 KiB (65,536
+bytes) and the image. A record takes at least its share of the image in
+the journal, so the window is twice the larger of the image and 64 KiB,
+divided by that share: about twice the log's size in records once its
+image passes 64 KiB. With today's code, which writes the whole image at
+every save, the window only means more saves; once the journal lands, it
+keeps the figure honest, where a shorter window would see only journal
+appends. The test asserts each figure in the table as a ceiling, today's
+figure plus 1 to 2 percent. The 100,000-record rows come from the suite
+and are not asserted. The 10,000-record Audit Log and slowly sampled
+Trend Log rows would write 18 and 5 gigabytes over their windows, so
+they run only on request ([section 11](#11-how-to-reproduce)).
 
 | Log and record | Records in the log | Bytes per save | Bytes written per new record |
 | --- | --- | --- | --- |
 | Trend Log, a REAL value with its status flags | 1,000 | 26,091 | 260 |
 | Trend Log | 10,000 | 260,091 | 2,600 |
 | Trend Log | 100,000 | 2,600,091 | 26,000 |
-| Trend Log sampled less often than once a minute (saved after every record) | 10,000 | 260,091 | 260,091 |
+| Trend Log sampled less often than once a minute (saved after every record) | 1,000 | 26,091 | 26,091 |
+| Trend Log sampled less often than once a minute | 10,000 | 260,091 | 260,091 |
 | Event Log, an out-of-range alarm with a 19-character message | 1,000 | 104,078 | 1,040 |
 | Event Log | 10,000 | 1,040,078 | 10,400 |
 | Event Log | 100,000 | 10,400,078 | 104,000 |
@@ -840,40 +864,50 @@ also checks each figure as a ceiling, so a later change can only lower it.
 | Audit Log | 1,000 | 91,051 | 91,051 |
 | Audit Log (its largest size) | 10,000 | 910,051 | 910,051 |
 
-A Trend Log record takes 26 bytes in a slot, an Event Log alarm 104, a
+A Trend Log record takes 26 bytes of an image, an Event Log alarm 104, a
 Trend Log Multiple record of four values 40 and an Audit Log record 91;
-each slot adds a fixed 51 to 91 bytes of header and checksum. A Trend Log
-Multiple has no 100,000-record row: a log saved to storage holds at most
-15,849 of its records, so that a slot can hold a full buffer of the
+each image adds a fixed 51 to 91 bytes of header and checksum. A Trend
+Log Multiple has no 100,000-record row: a log saved to storage holds at
+most 15,848 of its records, so that a slot can hold a full buffer of the
 largest records.
 
 **Time under the write guard.** Criterion's median time for the work done
 while the server holds the database write guard. For the three logs that
 is the copy made when a save starts: on the 100th record since the last
 save, or on the once-a-second pass that finds the 60 seconds run out (the
-Trend Log row only). The Audit Log rows time a batch of one notification
-under the guard, leaving out the save in between.
+Trend Log rows only). The pass's figure belongs to today's design alone:
+with the journal, the pass hands over the new records and the copy goes;
+it is kept as the figure before. The Audit Log rows time a batch of one
+notification under the guard, leaving out the save in between.
 
-| Log | Records in the log | Append that starts a save (microseconds) | Once-a-second pass that starts a save (microseconds) |
+| Log | Records in the log | Append that starts a save (microseconds) | Once-a-second pass that starts a save, today's design only (microseconds) |
 | --- | --- | --- | --- |
-| Trend Log | 1,000 | 2.7 | 2.5 |
-| Trend Log | 10,000 | 25.5 | 25.5 |
-| Trend Log | 100,000 | 230 | 326 |
-| Event Log | 1,000 | 17.3 | |
-| Event Log | 10,000 | 115 | |
-| Event Log | 100,000 | 1,243 | |
-| Trend Log Multiple | 1,000 | 28.5 | |
-| Trend Log Multiple | 10,000 | 234 | |
-| Audit Log, a batch of one notification | 100 | 26.2 | |
-| Audit Log, a batch of one notification | 1,000 | 243 | |
-| Audit Log, a batch of one notification | 10,000 | 2,262 | |
+| Trend Log | 1,000 | 3.0 | 2.4 |
+| Trend Log | 10,000 | 21.5 | 22.8 |
+| Trend Log | 100,000 | 206 | 234 |
+| Event Log | 1,000 | 14.5 | |
+| Event Log | 10,000 | 120 | |
+| Event Log | 100,000 | 1,202 | |
+| Trend Log Multiple | 1,000 | 11.2 | |
+| Trend Log Multiple | 10,000 | 116 | |
+| Audit Log, a batch of one notification | 100 | 27.4 | |
+| Audit Log, a batch of one notification | 1,000 | 263 | |
+| Audit Log, a batch of one notification | 10,000 | 2,488 | |
 
-The copy grows with the log: 2.3 to 2.7 nanoseconds per Trend Log
-record and about 12 per Event Log record, whose message text is copied
-too. An Audit Log batch also searches the log for a record to merge with
-and checks the new state, about 0.23 microseconds per record in the log.
-At 10,000 records a single audit notification holds the guard for over 2
+The copy grows with the log: 2 to 3 nanoseconds per Trend Log record and
+12 to 15 per Event Log record, whose message text is copied too. An Audit
+Log batch also searches the log for a record to merge with and checks the
+new state, about 0.25 microseconds per record in the log. At 10,000
+records a single audit notification holds the guard for about 2.5
 milliseconds.
+
+After a save lands, the writer thread still drops its copy of the log:
+for an Event Log or a Trend Log Multiple, one block per record. The suite
+waits 100 nanoseconds per record, spinning, before the next records, so
+that drop does not run beside the timed copy. The first run had no such
+wait and a busier machine; in it the Trend Log Multiple's copy took about
+twice as long (28.5 and 234 microseconds), while the 100,000-record Event
+Log's hardly moved (1,243).
 
 **Time per record, the save included.** Criterion's median time for 100
 new records and the save they start, until the save has finished,
@@ -883,96 +917,113 @@ record and its save.
 
 | Log | Records in the log | Storage in memory (microseconds per record) | Storage on files (microseconds per record) |
 | --- | --- | --- | --- |
-| Trend Log | 1,000 | 0.96 | 37 |
-| Trend Log | 10,000 | 11.6 | 40 |
-| Trend Log | 100,000 | 99.7 | 145 |
-| Event Log | 1,000 | 12.5 | |
-| Event Log | 10,000 | 123 | |
-| Event Log | 100,000 | 1,203 | |
-| Trend Log Multiple | 1,000 | 2.6 | |
-| Trend Log Multiple | 10,000 | 21.5 | |
-| Audit Log, an application's record | 100 | 123 | 2,998 |
-| Audit Log, an application's record | 1,000 | 802 | 3,797 |
-| Audit Log, an application's record | 10,000 | 7,656 | 10,973 |
+| Trend Log | 1,000 | 0.94 | 42 |
+| Trend Log | 10,000 | 7.5 | 37 |
+| Trend Log | 100,000 | 73 | 116 |
+| Event Log | 1,000 | 11.6 | |
+| Event Log | 10,000 | 90 | |
+| Event Log | 100,000 | 1,057 | |
+| Trend Log Multiple | 1,000 | 1.6 | |
+| Trend Log Multiple | 10,000 | 14.8 | |
+| Audit Log, an application's record | 100 | 94 | 3,293 |
+| Audit Log, an application's record | 1,000 | 858 | 3,999 |
+| Audit Log, an application's record | 10,000 | 8,831 | 12,530 |
 
-The longest single save on files took 19.5 milliseconds for a
-100,000-record Trend Log and 14.3 milliseconds for a 10,000-record Audit
-Log; with storage in memory, encoding a 100,000-record Event Log took 101
+The longest single save on files took 21.6 milliseconds for a
+100,000-record Trend Log and 20.5 milliseconds for a 10,000-record Audit
+Log; with storage in memory, encoding a 100,000-record Event Log took 100
 milliseconds. Against the same save in memory, writing and synchronizing
-the slot added 3 to 5 milliseconds to each save, growing little with its
-size, so on files a small log's cost is almost all the synchronization.
+the image added 3 to 4.5 milliseconds to each save, growing little with
+its size, so on files a small log's cost is almost all the
+synchronization.
 
 **Memory allocated under the write guard.** The test counts the
 allocations made on the thread that holds the log, in a test build. The
-record that starts a Trend Log save allocates the copy in 4 calls: 56
-bytes per record. An Event Log alarm and a Trend Log Multiple record each
-own a separate block, so their copy makes one allocation per record: about
-172 and 200 bytes per record. An application's Audit Log record, whose
-save runs on the same thread, makes two allocations per record in the
-log, about 290 bytes per record with the encoded slot, and frees them
-again.
+record that starts a Trend Log save makes 4 allocation calls, one of them
+the copy: a single block of 56 bytes per record. An Event Log alarm and a
+Trend Log Multiple record each own a separate block, so their copy makes
+one more allocation per record: about 172 and 200 bytes per record. An
+application's Audit Log record copies the log with two allocations per
+record, its two encoded values, about 290 bytes per record. Its save runs
+on the log's writer thread while the caller waits, so the encoding is not
+in this count. The test's ceilings are each record type's size plus the
+blocks it owns, with 16 bytes of slack per record.
 
 **Under load.** `stress-test logs` puts file-backed logs in a B/IP
 server's database and appends records to them at a set rate, each under
 the write guard as the server's own trend sampling does, while clients
 read an Analog Input's Present_Value over loopback, one request after
 another. Each step is a log size; the logs are filled before the step's
-clock starts. Each hold of the guard is one sample; an Audit Log record
-holds it twice, once to stage its batch and once to take the saved
-state. These runs had two readers and ran 10 seconds a step.
+clock starts. The scenario times each hold of the guard in nanoseconds
+and keeps apart the holds that start a save: a Trend Log's 100th record
+since its last save, or an Audit Log record's two holds together
+(staging its batch and taking the saved state). These runs had two
+readers and ran 10 seconds a step.
 
 Ten Trend Logs taking 1,000 records a second in all, 100 each, saved after
-every 100 records:
+every 100 records. Each step has 100 holds that start a save, so their
+99th percentile is the second slowest.
 
-| Records in each log | Records appended per second | Guard held, 99.9th percentile (microseconds) | Guard held, longest (microseconds) | Reads per second | Read median (microseconds) | Read 99th percentile (microseconds) | Read 99.9th percentile (microseconds) | Bytes written per record | Longest save (milliseconds) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1,000 | 1,000 | 22 | 2,042 | 38,502 | 49 | 108 | 132 | 245 | 19.2 |
-| 10,000 | 981 | 95 | 142 | 31,905 | 52 | 146 | 2,151 | 2,385 | 27.6 |
-| 100,000 | 988 | 964 | 3,901 | 41,641 | 41 | 108 | 475 | 23,673 | 43.8 |
+| Records in each log | Records appended per second | Every hold, 99th percentile (microseconds) | Holds starting a save, median (microseconds) | Holds starting a save, 99th percentile (microseconds) | Holds starting a save, longest (microseconds) | Reads per second | Read 99th percentile (microseconds) | Read 99.9th percentile (microseconds) | Bytes written per record | Longest save (milliseconds) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,000 | 1,000 | 5.0 | 6.1 | 27.0 | 29.8 | 68,810 | 48 | 73 | 245 | 25.9 |
+| 10,000 | 1,000 | 18.5 | 25.0 | 80.5 | 80.5 | 71,092 | 45 | 66 | 2,392 | 22.6 |
+| 100,000 | 1,000 | 15.8 | 210 | 821 | 837 | 67,822 | 54 | 91 | 23,398 | 34.6 |
 
 One Audit Log taking records as fast as it can, each a batch of one
-notification saved before the next:
+notification saved before the next. This run left the byte count out
+(`--no-octets`), since counting costs each save a second encode and the
+save sets this log's pace; the bytes column is from a run with the count,
+which took 334, 209 and 59 records a second.
 
-| Records in the log | Records appended per second | Guard held, 99th percentile (microseconds) | Guard held, longest (microseconds) | Reads per second | Read median (microseconds) | Read 99th percentile (microseconds) | Read 99.9th percentile (microseconds) | Bytes written per record | Longest save (milliseconds) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 100 | 368 | 50 | 77 | 62,246 | 29 | 65 | 102 | 9,151 | 8.6 |
-| 1,000 | 266 | 268 | 1,238 | 56,909 | 29 | 225 | 382 | 91,051 | 9.4 |
-| 10,000 | 92 | 2,261 | 2,915 | 54,646 | 26 | 69 | 2,195 | 910,051 | 14.4 |
+| Records in the log | Records appended per second | Every hold, 99th percentile (microseconds) | A record's holds, median (microseconds) | A record's holds, 99th percentile (microseconds) | A record's holds, longest (microseconds) | Reads per second | Read 99th percentile (microseconds) | Read 99.9th percentile (microseconds) | Bytes written per record | Longest save (milliseconds) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100 | 397 | 31.5 | 27.9 | 36.2 | 369 | 62,941 | 54 | 76 | 9,151 | 8.6 |
+| 1,000 | 282 | 232 | 234 | 250 | 278 | 59,776 | 75 | 264 | 91,051 | 8.4 |
+| 10,000 | 85 | 2,458 | 2,351 | 2,671 | 4,461 | 41,154 | 120 | 2,363 | 910,051 | 16.1 |
 
 What the runs show:
 
-- One Trend Log record in 100 starts a save, so the copy shows only in the
-  slowest tenth of a percent of holds: about 1 millisecond for a
-  100,000-record log under this load, and 3.9 milliseconds at worst,
-  four to 17 times the 230 microseconds Criterion measured on a quiet
-  thread.
-- An Audit Log record's own save sets its pace: at 10,000 records it
-  takes 92 records a second and writes 84 megabytes a second to do it.
-  Staging each record holds the guard for over 2 milliseconds, and a
+- One Trend Log record in 100 starts a save, so those holds are about the
+  slowest 1 percent of all holds, and the 99th percentile of every hold
+  does not show them. Kept apart, their median under this load matched
+  Criterion's quiet copy (210 microseconds against 206 for a
+  100,000-record log, 25 against 21.5 at 10,000). For a 100,000-record
+  log their 99th percentile and their longest, 821 and 837 microseconds,
+  were about four times that median. An earlier run, on a busier machine
+  and without this split, had a longest hold of 3.9 milliseconds.
+- The longest hold of all in the 1,000-record step, 2.1 milliseconds, did
+  not start a save; the step's slowest read took 2.6 milliseconds. The
+  scenario does not say what held the guard that long.
+- An Audit Log record's own save sets its pace: at 10,000 records it took
+  85 records a second and wrote about 77 megabytes a second to do it.
+  Each record holds the guard for about 2.4 milliseconds in all, and a
   reader that arrives meanwhile waits: the readers' 99.9th percentile
-  rose from about 100 microseconds to 2.2 milliseconds.
-- The Trend Logs' bytes written per record are a little under the
-  counted figures above because the saves still running when a step's
-  time ends are not counted, while their records are.
-- The slowest single read took 1.7 to 11 milliseconds in every run,
-  including runs where the guard was never held for more than 142
-  microseconds, so those maxima come from the machine, which was busy
-  with other work, rather than from the logs.
+  rose to 2.4 milliseconds, and they completed a third fewer reads than
+  beside a 100-record log.
+- The Trend Logs' bytes written per record are a little under the counted
+  figures above because the saves still running when a step's time ends
+  are not counted, while their records are.
+- The slowest single read is noisy, from 0.2 to 8 milliseconds across
+  these runs, so the tables give the 99.9th percentile instead.
 
 A third run took ten Trend Logs at one record a second each with a
 one-second time trigger, so that each log is saved every few seconds
-rather than every 100 records. Each log was saved about every 3 seconds
-(30 saves in 10 seconds), with about 3 new records in each save: 77,254
-bytes written per record for 10,000-record logs and 772,304 for
-100,000-record logs. These saves start on the server's own once-a-second
-pass, whose hold of the guard the scenario does not time (the Criterion
-row for that pass above does); the readers' 99.9th percentile stayed
-under 80 microseconds, and their median was 26 to 27 microseconds with
-the appender mostly idle.
+rather than every 100 records. Each log was saved every 2.5 to 3.3
+seconds (30 saves of the 10,000-record logs in 10 seconds, 40 of the
+100,000-record ones), with 2.5 to 3.4 new records in each save on
+average: 77,254 bytes written per record for 10,000-record logs and
+1,029,739 for 100,000-record logs. These saves start on the server's own
+once-a-second pass, whose hold of the guard the scenario does not time
+(the suite's pass column above does). The readers' 99.9th percentile
+stayed at or under 80 microseconds; their slowest single read took 1
+millisecond in the 10,000-record step and 8 in the 100,000-record step,
+and since the pass is not timed the scenario cannot tell whether it
+delayed them.
 
-The scenario's JSON output has these figures for each step, with the
-median, 99th and 99.9th percentiles of the guard's hold, the number of
-saves and their mean time.
+The scenario's JSON output has these figures for each step, and also the
+median and 99.9th percentile of every hold, the number of saves and their
+mean time.
 
 ## 7. Docker cross-network results
 
@@ -2080,8 +2131,10 @@ cargo bench -p bacnet-benchmarks --bench codecs
 cargo bench -p bacnet-benchmarks --bench read_range
 cargo bench -p bacnet-benchmarks --bench event_summary
 cargo bench -p bacnet-benchmarks --bench log_persistence
-# ...and the bytes each durable log writes and allocates per record (section 6.8)
+# ...and the bytes each durable log hands storage and allocates per record (section 6.8);
+# the two longest rows run only on request, in release
 cargo nextest run -p bacnet-benchmarks --test log_persistence_octets --no-capture
+cargo test --release -p bacnet-benchmarks --test log_persistence_octets -- --ignored --nocapture
 cargo bench -p bacnet-benchmarks --bench bip_latency
 cargo bench -p bacnet-benchmarks --bench bip_throughput
 cargo bench -p bacnet-benchmarks --bench bip6_latency
@@ -2113,6 +2166,7 @@ $ST device-scan --steps 5,10,25,50
 $ST logs --steps 1000,10000,100000 --duration 10
 $ST logs --steps 10000,100000 --rate 10 --commit-interval 1 --duration 10
 $ST logs --log audit --logs 1 --rate 0 --steps 100,1000,10000 --duration 10
+$ST logs --log audit --logs 1 --rate 0 --no-octets --steps 100,1000,10000 --duration 10
 
 # Embedded image sizes (needs the four targets: rustup target add ...)
 bash scripts/ci/check-firmware-link.sh

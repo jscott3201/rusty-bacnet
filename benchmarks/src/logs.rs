@@ -1,12 +1,16 @@
 //! Durable logs for the `log_persistence` suite, its octets test and the
-//! `stress-test logs` scenario (#2921): a storage that counts what each
-//! commit writes, the four durable log kinds filled to a given size, and the
+//! `stress-test logs` scenario (#2921): a storage that counts what each log
+//! hands it, the four durable log kinds filled to a given size, and the
 //! records they take.
 //!
-//! The storage keeps a log's two slots in memory, encoding them with the
-//! public snapshot codecs as the file backends do, or hands them to those
-//! file backends and counts the slot files' sizes. Either way it counts
-//! commits, octets and the time each commit took on the writer thread.
+//! The count is taken at the storage boundary: the octets of each image a
+//! log hands its storage (today the whole encoded snapshot, once per
+//! commit), not what a backend lays out on disk. In memory the storage
+//! encodes each image with the public snapshot codec, as the file backends
+//! do, and keeps the last one. On files it hands each commit to the stack's
+//! file backend for its wall time; that backend encodes the image itself,
+//! so the octets are counted only when asked for, by encoding it once more
+//! after the save ([`CountingStorage::file_counted`]).
 //!
 //! A commit queued while an earlier one still waits for the writer replaces
 //! it, so a caller that counts commits waits for each one before queuing
@@ -45,16 +49,18 @@ use bacnet_types::sync::{CondvarExt, MutexExt};
 /// What a [`CountingStorage`] has taken so far.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// Commits that returned `Ok`.
-    pub commits: u64,
-    /// Octets those commits wrote: each slot as encoded, or the slot file's
-    /// size after the write.
+    /// Storage calls that succeeded and that a file backend ends with a
+    /// synchronization: today one per commit of the whole image; with a
+    /// journal, one per append, image write or journal empty.
+    pub syncs: u64,
+    /// Octets handed to storage by those calls (see the module comment);
+    /// zero for [`CountingStorage::file`], which counts none.
     pub octets: u64,
-    /// Time spent in those commits, on the writer thread.
+    /// Time the storage spent in those calls, on the writer thread.
     pub commit_time: Duration,
     /// The longest of them (see [`since`](Self::since)).
     pub longest_commit: Duration,
-    /// Commits that failed.
+    /// Storage calls that failed.
     pub failures: u64,
 }
 
@@ -64,7 +70,7 @@ impl Counts {
     /// [cleared it](CountingStorage::clear_longest).
     pub fn since(&self, earlier: &Counts) -> Counts {
         Counts {
-            commits: self.commits - earlier.commits,
+            syncs: self.syncs - earlier.syncs,
             octets: self.octets - earlier.octets,
             commit_time: self.commit_time - earlier.commit_time,
             longest_commit: self.longest_commit,
@@ -73,44 +79,58 @@ impl Counts {
     }
 }
 
-enum Backend {
-    /// The two slots, as the codec encodes them.
-    Memory(Mutex<[Option<Vec<u8>>; 2]>),
-    /// The stack's file backends at one base path; a log uses one of them.
-    File {
-        log: FileLogPersistence,
-        audit: FileAuditLogPersistence,
-    },
+/// The stack's file backends at one base path; a log uses one of them.
+struct Files {
+    log: FileLogPersistence,
+    audit: FileAuditLogPersistence,
+    /// Encode each image once more after the save to count its octets.
+    count_octets: bool,
 }
 
-/// One log's storage, counting each commit. See the module comment.
+/// One log's storage, counting what it is handed. See the module comment.
 pub struct CountingStorage {
-    backend: Backend,
+    /// The image a load returns: in memory, the last one committed; on
+    /// files, only a [seeded](Self::seed_audit) one.
+    image: Mutex<Option<Vec<u8>>>,
+    files: Option<Files>,
     counts: Mutex<Counts>,
     landed: Condvar,
 }
 
 impl CountingStorage {
-    /// Slots in memory.
+    /// Storage in memory, which keeps the last image.
     pub fn memory() -> Arc<Self> {
-        Self::with(Backend::Memory(Mutex::new([None, None])))
+        Self::with(None)
     }
 
-    /// Slots in files at `base.slot0` and `base.slot1`, through the file
-    /// backends: each commit writes its slot and calls `File::sync_all` on it.
+    /// The stack's file backends at `base` (each commit writes the image and
+    /// calls `File::sync_all`), for their wall time. Counts syncs and time,
+    /// not octets.
     pub fn file(base: &Path) -> Arc<Self> {
-        Self::with(Backend::File {
-            log: FileLogPersistence::new(base).expect("a base path"),
-            audit: FileAuditLogPersistence::new(base).expect("a base path"),
-        })
+        Self::with(Some(Files::at(base, false)))
     }
 
-    fn with(backend: Backend) -> Arc<Self> {
+    /// [`file`](Self::file), and counts each image's octets by encoding it
+    /// once more on the writer thread after the save. That encode is not in
+    /// the commit's time, but the next save waits for it.
+    pub fn file_counted(base: &Path) -> Arc<Self> {
+        Self::with(Some(Files::at(base, true)))
+    }
+
+    fn with(files: Option<Files>) -> Arc<Self> {
         Arc::new(Self {
-            backend,
+            image: Mutex::new(None),
+            files,
             counts: Mutex::new(Counts::default()),
             landed: Condvar::new(),
         })
+    }
+
+    /// Hand an Audit Log opened on this storage `snapshot` as its stored
+    /// state, without counting it.
+    pub fn seed_audit(&self, snapshot: &AuditLogSnapshot) {
+        let image = audit_log::encode(snapshot).expect("the seed encodes");
+        *self.image.locked() = Some(image);
     }
 
     /// What it has taken so far.
@@ -123,56 +143,68 @@ impl CountingStorage {
         self.counts.locked().longest_commit = Duration::ZERO;
     }
 
-    /// Block until `commits` commits in all have landed. Panics once a
-    /// commit has failed, which would leave the wait without an end.
-    pub fn wait_for(&self, commits: u64) -> Counts {
+    /// Block until `syncs` syncs in all have landed. Panics once a storage
+    /// call has failed, which would leave the wait without an end.
+    pub fn wait_for(&self, syncs: u64) -> Counts {
         let mut counts = self.counts.locked();
-        while counts.commits < commits {
-            assert_eq!(counts.failures, 0, "a commit failed");
+        while counts.syncs < syncs {
+            assert_eq!(counts.failures, 0, "a storage call failed");
             counts = self.landed.wait_locked(counts);
         }
         *counts
     }
 
-    /// Count a commit that took `took` and wrote `octets`, or failed.
+    /// Count a storage call that took `took` and was handed `octets`, or
+    /// failed.
     fn count(&self, octets: Result<u64, Error>, took: Duration) -> Result<(), Error> {
         let mut counts = self.counts.locked();
         match &octets {
             Ok(octets) => {
-                counts.commits += 1;
+                counts.syncs += 1;
                 counts.octets += octets;
                 counts.commit_time += took;
                 counts.longest_commit = counts.longest_commit.max(took);
             }
             Err(error) => {
                 counts.failures += 1;
-                eprintln!("A counted commit failed: {error}");
+                eprintln!("A counted storage call failed: {error}");
             }
         }
         self.landed.notify_all();
         octets.map(drop)
     }
 
-    fn keep(&self, generation: u64, octets: Vec<u8>) -> u64 {
-        let Backend::Memory(slots) = &self.backend else {
-            unreachable!("only the memory backend keeps octets");
-        };
-        let len = octets.len() as u64;
-        slots.locked()[(generation % 2) as usize] = Some(octets);
+    /// In memory: keep `image` as the one a load returns, and its length.
+    fn keep(&self, image: Vec<u8>) -> u64 {
+        let len = image.len() as u64;
+        *self.image.locked() = Some(image);
         len
     }
 
-    fn slots(&self) -> [Option<Vec<u8>>; 2] {
-        match &self.backend {
-            Backend::Memory(slots) => slots.locked().clone(),
-            Backend::File { .. } => [None, None],
-        }
+    /// Time `save` (a file backend's commit), then count `octets` of the
+    /// image when asked.
+    fn file_commit(
+        &self,
+        files: &Files,
+        save: impl FnOnce() -> Result<(), Error>,
+        octets: impl FnOnce() -> Result<u64, Error>,
+    ) -> Result<(), Error> {
+        let started = Instant::now();
+        let saved = save();
+        let took = started.elapsed();
+        let counted = saved.and_then(|()| if files.count_octets { octets() } else { Ok(0) });
+        self.count(counted, took)
     }
 }
 
-/// The size of the slot file at `path`.
-fn file_len(path: &Path) -> Result<u64, Error> {
-    Ok(std::fs::metadata(path)?.len())
+impl Files {
+    fn at(base: &Path, count_octets: bool) -> Self {
+        Self {
+            log: FileLogPersistence::new(base).expect("a base path"),
+            audit: FileAuditLogPersistence::new(base).expect("a base path"),
+            count_octets,
+        }
+    }
 }
 
 impl<R> LogPersistence<R> for CountingStorage
@@ -181,48 +213,54 @@ where
     FileLogPersistence: LogPersistence<R>,
 {
     fn load(&self, expected: ObjectIdentifier) -> Result<Option<LogSnapshot<R>>, Error> {
-        if let Backend::File { log, .. } = &self.backend {
-            return log.load(expected);
+        if let Some(files) = &self.files {
+            return files.log.load(expected);
         }
-        let slots = self.slots();
-        let newest = log::newest::<R>(expected, [slots[0].as_deref(), slots[1].as_deref()])?;
-        Ok(newest.map(|newest| newest.snapshot))
+        match self.image.locked().as_deref() {
+            Some(image) => Ok(Some(log::decode(expected, image)?)),
+            None => Ok(None),
+        }
     }
 
     fn commit(&self, snapshot: &LogSnapshot<R>) -> Result<(), Error> {
+        if let Some(files) = &self.files {
+            return self.file_commit(
+                files,
+                || files.log.commit(snapshot),
+                || Ok(log::encode(snapshot)?.len() as u64),
+            );
+        }
         let started = Instant::now();
-        let octets = match &self.backend {
-            Backend::Memory(_) => log::encode(snapshot)
-                .map_err(Error::from)
-                .map(|octets| self.keep(snapshot.generation, octets)),
-            Backend::File { log, .. } => log
-                .commit(snapshot)
-                .and_then(|()| file_len(&log.slot_paths()[(snapshot.generation % 2) as usize])),
-        };
+        let octets = log::encode(snapshot)
+            .map_err(Error::from)
+            .map(|image| self.keep(image));
         self.count(octets, started.elapsed())
     }
 }
 
 impl AuditLogPersistence for CountingStorage {
     fn load(&self, expected: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        if let Backend::File { audit, .. } = &self.backend {
-            return audit.load(expected);
+        if let Some(image) = self.image.locked().as_deref() {
+            return Ok(Some(audit_log::decode(expected, image)?));
         }
-        let slots = self.slots();
-        let newest = audit_log::newest(expected, [slots[0].as_deref(), slots[1].as_deref()])?;
-        Ok(newest.map(|newest| newest.snapshot))
+        match &self.files {
+            Some(files) => files.audit.load(expected),
+            None => Ok(None),
+        }
     }
 
     fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
+        if let Some(files) = &self.files {
+            return self.file_commit(
+                files,
+                || files.audit.commit(snapshot),
+                || Ok(audit_log::encode(snapshot)?.len() as u64),
+            );
+        }
         let started = Instant::now();
-        let octets = match &self.backend {
-            Backend::Memory(_) => audit_log::encode(snapshot)
-                .map_err(Error::from)
-                .map(|octets| self.keep(snapshot.generation, octets)),
-            Backend::File { audit, .. } => audit
-                .commit(snapshot)
-                .and_then(|()| file_len(&audit.slot_paths()[(snapshot.generation % 2) as usize])),
-        };
+        let octets = audit_log::encode(snapshot)
+            .map_err(Error::from)
+            .map(|image| self.keep(image));
         self.count(octets, started.elapsed())
     }
 }
@@ -315,8 +353,17 @@ pub trait DurableLog: Sized + Timed {
     /// `trend_log_multiple`.
     const NAME: &'static str;
 
-    /// Instance `instance` with `buffer_size` records, kept in `storage`.
-    fn open(instance: u32, buffer_size: u32, storage: Arc<CountingStorage>) -> Self;
+    /// Instance `instance` with `buffer_size` records, kept in `storage`,
+    /// or why the log refuses that size.
+    fn try_open(
+        instance: u32,
+        buffer_size: u32,
+        storage: Arc<CountingStorage>,
+    ) -> Result<Self, Error>;
+    /// [`try_open`](Self::try_open), for a size known to be durable.
+    fn open(instance: u32, buffer_size: u32, storage: Arc<CountingStorage>) -> Self {
+        Self::try_open(instance, buffer_size, storage).expect("a durable log of this size")
+    }
     /// Record `index` of this family.
     fn record(index: u32) -> Self::Record;
     /// Append `record`, as the log's `add_record` does.
@@ -329,9 +376,12 @@ impl DurableLog for TrendLogObject {
     type Record = BACnetLogRecord;
     const NAME: &'static str = "trend_log";
 
-    fn open(instance: u32, buffer_size: u32, storage: Arc<CountingStorage>) -> Self {
+    fn try_open(
+        instance: u32,
+        buffer_size: u32,
+        storage: Arc<CountingStorage>,
+    ) -> Result<Self, Error> {
         Self::with_persistence(instance, format!("TL-{instance}"), buffer_size, storage)
-            .expect("a durable Trend Log")
     }
 
     /// A REAL sample with its status flags: 22 octets encoded.
@@ -357,9 +407,12 @@ impl DurableLog for EventLogObject {
     type Record = BACnetEventLogRecord;
     const NAME: &'static str = "event_log";
 
-    fn open(instance: u32, buffer_size: u32, storage: Arc<CountingStorage>) -> Self {
+    fn try_open(
+        instance: u32,
+        buffer_size: u32,
+        storage: Arc<CountingStorage>,
+    ) -> Result<Self, Error> {
         Self::with_persistence(instance, format!("EL-{instance}"), buffer_size, storage)
-            .expect("a durable Event Log")
     }
 
     /// A high-limit alarm from an Analog Input, with its message text and
@@ -407,9 +460,12 @@ impl DurableLog for TrendLogMultipleObject {
     type Record = BACnetLogMultipleRecord;
     const NAME: &'static str = "trend_log_multiple";
 
-    fn open(instance: u32, buffer_size: u32, storage: Arc<CountingStorage>) -> Self {
+    fn try_open(
+        instance: u32,
+        buffer_size: u32,
+        storage: Arc<CountingStorage>,
+    ) -> Result<Self, Error> {
         Self::with_persistence(instance, format!("TLM-{instance}"), buffer_size, storage)
-            .expect("a durable Trend Log Multiple")
     }
 
     /// Four REAL samples.
@@ -450,10 +506,34 @@ pub fn filled<L: DurableLog>(
         log.append(L::record(index));
     }
     log.cadence(LogCommitCadence::default());
-    let before = storage.counts().commits;
+    let before = storage.counts().syncs;
     log.append(L::record(buffer_size));
     storage.wait_for(before + 1);
     (log, buffer_size + 1)
+}
+
+/// Whether a log of kind `L` can keep `buffer_size` records durably: the
+/// log's own refusal when it can't.
+pub fn check_durable<L: DurableLog>(buffer_size: u32) -> Result<(), Error> {
+    L::try_open(1, buffer_size, CountingStorage::memory()).map(drop)
+}
+
+/// The smallest checkpoint threshold of #2921's journal design.
+const JOURNAL_FLOOR: u64 = 64 * 1024;
+
+/// How many new records a measurement of octets per record must span to
+/// cover at least two checkpoint cycles of #2921's journal design, for a
+/// log of `records` records whose image is `image_octets` long.
+///
+/// A checkpoint is due when the journal reaches the larger of 64 KiB and
+/// the image. A record takes no fewer octets in the journal than its share
+/// of the image, so the journal reaches that size within
+/// `max(64 KiB, image) / (image / records)` records. Twice that is two
+/// cycles, whatever the journal's framing; with today's code, which writes
+/// the image for every commit, it is simply more commits.
+pub fn checkpoint_window(image_octets: u64, records: u32) -> u64 {
+    let per_record = (image_octets / u64::from(records.max(1))).max(1);
+    2 * JOURNAL_FLOOR.max(image_octets).div_ceil(per_record)
 }
 
 /// Audit Log record `index`: the target device's own record of a
@@ -498,10 +578,10 @@ pub fn audit_record(index: u32) -> BACnetAuditLogRecord {
     }
 }
 
-/// Audit Log `instance` on `storage`, full: `buffer_size` records, put in
-/// storage as one snapshot before the log opens and loads it, so filling it
-/// costs one commit, not one per record. [`FixedClock`] is bound, so it
-/// takes notification batches. Returns the log and the index of the next
+/// Audit Log `instance` on `storage`, full: `buffer_size` records, seeded
+/// into storage as the state the log loads when it opens, so filling it
+/// costs no commit, rather than one per record. [`FixedClock`] is bound, so
+/// it takes notification batches. Returns the log and the index of the next
 /// record.
 pub fn audit_filled(
     instance: u32,
@@ -524,7 +604,7 @@ pub fn audit_filled(
         completed_receipts: Vec::new(),
         description: None,
     };
-    AuditLogPersistence::commit(&**storage, &snapshot).expect("storage takes the snapshot");
+    storage.seed_audit(&snapshot);
     let mut log = AuditLogObject::new(
         instance,
         format!("AL-{instance}"),

@@ -2,13 +2,12 @@
 //! costs a server's readers, and what it writes.
 //!
 //! Each step puts `--logs` full logs of the step's size in a B/IP server's
-//! database, saved through the file backends in a temporary directory
-//! (each commit writes its slot and calls `File::sync_all`). For
-//! `--duration` seconds one task appends records to them in turn at
-//! `--rate` records a second (0: as fast as it can), as the trend poller
-//! does, each under its own hold of the database write guard, while
-//! `--readers` clients read an Analog Input's Present_Value over loopback,
-//! one request after another.
+//! database, saved through the file backend in a temporary directory (each
+//! commit writes the image and calls `File::sync_all`). For `--duration`
+//! seconds one task appends records to them in turn at `--rate` records a
+//! second (0: as fast as it can), as the trend poller does, each under its
+//! own hold of the database write guard, while `--readers` clients read an
+//! Analog Input's Present_Value over loopback, one request after another.
 //!
 //! - `trend`: Trend Logs at the default cadence, 100 records, or
 //!   `--commit-interval` seconds after the last commit, which the server's
@@ -17,9 +16,19 @@
 //!   the server stages one: built and checked under the guard, committed
 //!   with the guard dropped, taken under the guard again.
 //!
+//! Each hold of the guard is timed in nanoseconds. Beside all holds, the
+//! scenario keeps the holds that start a save: a Trend Log's 100th record
+//! since its last save (a save the time trigger starts is not told apart,
+//! and the server's own pass, which starts it, is not timed), or an Audit
+//! Log record's two holds together. The octets handed to storage are
+//! counted by encoding each image once more after its save, on the log's
+//! writer thread ([`CountingStorage::file_counted`]); the next save waits
+//! for that encode, so `--no-octets` leaves it out where the save sets the
+//! pace (an Audit Log taking records as fast as it can).
+//!
 //! The step's curve point is the readers'; the persistence figures (records
-//! appended a second, the guard held per record, read latency up to the
-//! maximum, commits and octets written) are in the result's parameters.
+//! appended a second, the guard's holds, read latency up to the maximum,
+//! saves and octets) are in the result's parameters.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,11 +39,13 @@ use bacnet_objects::log_persistence::LogCommitCadence;
 use bacnet_objects::trend::TrendLogObject;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
+use hdrhistogram::Histogram;
 use tokio::sync::RwLock;
 use tokio::time::MissedTickBehavior;
 
 use crate::logs::{
-    CountingStorage, Counts, DurableLog, TempDir, audit_filled, audit_notification, filled,
+    CountingStorage, Counts, DurableLog, TempDir, audit_filled, audit_notification, check_durable,
+    filled,
 };
 use crate::stress::harness::{make_bip_server_with_db, make_large_db, make_stress_client};
 use crate::stress::output::{DegradationPoint, LatencyRecorder, LatencyStats};
@@ -76,12 +87,57 @@ pub struct LogsOptions {
     pub readers: u32,
     /// The Trend Logs' time trigger.
     pub commit_interval: Duration,
+    /// Count the octets handed to storage (see the module comment).
+    pub count_octets: bool,
+}
+
+/// Refuse steps a durable log of `options.kind` can't be built at.
+pub fn check(options: &LogsOptions, steps: &[u64]) -> Result<(), String> {
+    for &step in steps {
+        if options.kind == Kind::Trend {
+            check_durable::<TrendLogObject>(step as u32).map_err(|error| {
+                format!("a durable Trend Log can't keep {step} records: {error}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Hold times in nanoseconds.
+struct Holds(Histogram<u64>);
+
+impl Holds {
+    fn new() -> Self {
+        Self(Histogram::new_with_bounds(1, 60_000_000_000, 3).expect("valid bounds"))
+    }
+
+    fn record(&mut self, held: Duration) {
+        let nanos = u64::try_from(held.as_nanos()).unwrap_or(u64::MAX);
+        self.0.saturating_record(nanos.max(1));
+    }
+
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "count": self.0.len(),
+            "p50": self.0.value_at_quantile(0.50),
+            "p99": self.0.value_at_quantile(0.99),
+            "p999": self.0.value_at_quantile(0.999),
+            "max": self.0.max(),
+        })
+    }
+
+    /// `quantile` in microseconds, to a tenth.
+    fn micros(&self, quantile: f64) -> f64 {
+        (self.0.value_at_quantile(quantile) / 100) as f64 / 10.0
+    }
 }
 
 /// One step's logs, in `db`, and their storages.
 struct Logs {
     oids: Vec<ObjectIdentifier>,
     next: Vec<u32>,
+    /// Records each Trend Log took since its last save by count.
+    since_save: Vec<u32>,
     storages: Vec<Arc<CountingStorage>>,
 }
 
@@ -90,10 +146,16 @@ impl Logs {
         let mut logs = Self {
             oids: Vec::new(),
             next: Vec::new(),
+            since_save: Vec::new(),
             storages: Vec::new(),
         };
         for instance in 1..=options.logs {
-            let storage = CountingStorage::file(&dir.join(&format!("log-{instance}")));
+            let base = dir.join(&format!("log-{instance}"));
+            let storage = if options.count_octets {
+                CountingStorage::file_counted(&base)
+            } else {
+                CountingStorage::file(&base)
+            };
             let next = match options.kind {
                 Kind::Trend => {
                     let (mut log, next) = filled::<TrendLogObject>(instance, size, &storage);
@@ -115,6 +177,8 @@ impl Logs {
                     .expect("a valid identifier"),
             );
             logs.next.push(next);
+            // A filled log has just saved.
+            logs.since_save.push(0);
             logs.storages.push(storage);
         }
         logs
@@ -125,7 +189,7 @@ impl Logs {
         self.storages.iter().map(|storage| storage.counts()).fold(
             Counts::default(),
             |sum, counts| Counts {
-                commits: sum.commits + counts.commits,
+                syncs: sum.syncs + counts.syncs,
                 octets: sum.octets + counts.octets,
                 commit_time: sum.commit_time + counts.commit_time,
                 longest_commit: sum.longest_commit.max(counts.longest_commit),
@@ -136,13 +200,15 @@ impl Logs {
 }
 
 /// Append one record to log `index`, timing each hold of the write guard
-/// into `held`. Returns whether the log took it.
+/// into `held`, and the holds that start a save into `saving` (see the
+/// module comment). Returns whether the log took it.
 async fn append(
     kind: Kind,
     db: &RwLock<ObjectDatabase>,
     logs: &mut Logs,
     index: usize,
-    held: &mut LatencyRecorder,
+    held: &mut Holds,
+    saving: &mut Holds,
 ) -> bool {
     let oid = logs.oids[index];
     let number = logs.next[index];
@@ -158,7 +224,13 @@ async fn append(
                 .expect("a Trend Log")
                 .add_trend_record(record);
             drop(guard);
-            held.record_latency(started.elapsed());
+            let took = started.elapsed();
+            held.record(took);
+            logs.since_save[index] += 1;
+            if logs.since_save[index] == LogCommitCadence::DEFAULT_RECORDS {
+                logs.since_save[index] = 0;
+                saving.record(took);
+            }
             added.is_ok()
         }
         Kind::Audit => {
@@ -173,7 +245,8 @@ async fn append(
                     .expect("an Audit Log")
                     .stage_notification_batch(&batch, APDU_TIMEOUT_MS, None);
                 drop(guard);
-                held.record_latency(started.elapsed());
+                let staging = started.elapsed();
+                held.record(staging);
                 let staged = match stage {
                     Ok(AuditBatchStage::Staged(staged)) => staged,
                     Ok(AuditBatchStage::Busy(wait)) => {
@@ -192,7 +265,9 @@ async fn append(
                     .expect("an Audit Log")
                     .finish_notification_batch(staged);
                 drop(guard);
-                held.record_latency(started.elapsed());
+                let finishing = started.elapsed();
+                held.record(finishing);
+                saving.record(staging + finishing);
                 return finished.is_ok();
             }
         }
@@ -264,7 +339,8 @@ pub async fn run(
             }));
         }
 
-        let mut held = LatencyRecorder::new();
+        let mut held = Holds::new();
+        let mut saving = Holds::new();
         let mut appended = 0u64;
         let mut refused = 0u64;
         let mut pace = (options.rate > 0).then(|| {
@@ -278,7 +354,16 @@ pub async fn run(
             if let Some(pace) = &mut pace {
                 pace.tick().await;
             }
-            if append(options.kind, &database, &mut logs, index, &mut held).await {
+            if append(
+                options.kind,
+                &database,
+                &mut logs,
+                index,
+                &mut held,
+                &mut saving,
+            )
+            .await
+            {
                 appended += 1;
             } else {
                 refused += 1;
@@ -300,32 +385,50 @@ pub async fn run(
         }
         let point = DegradationPoint::from_clients(step, started, results);
         point.log();
-        let held_stats = held.stats();
         let read_stats = reads.stats();
         let records_per_sec = appended as f64 / appending.as_secs_f64();
-        let octets_per_record = written.octets / appended.max(1);
+        let octets_per_record = options
+            .count_octets
+            .then(|| written.octets / appended.max(1));
         eprintln!(
-            "  appended {appended} ({refused} refused) = {records_per_sec:.0} per second; guard held p99 {} µs, max {} µs; reads max {} µs",
-            held_stats.p99, held_stats.max, read_stats.max,
+            "  appended {appended} ({refused} refused) = {records_per_sec:.0} per second; guard held p99 {} µs, max {} µs; reads p999 {} µs, max {} µs",
+            held.micros(0.99),
+            held.micros(1.0),
+            read_stats.p999,
+            read_stats.max,
         );
         eprintln!(
-            "  {} commits ({} failed), {} octets = {octets_per_record} per record; longest commit {:?}",
-            written.commits, written.failures, written.octets, written.longest_commit,
+            "  holds that start a save: {}, median {} µs, p99 {} µs, max {} µs",
+            saving.0.len(),
+            saving.micros(0.5),
+            saving.micros(0.99),
+            saving.micros(1.0),
+        );
+        eprintln!(
+            "  {} saves ({} failed), {}; longest save {:?}",
+            written.syncs,
+            written.failures,
+            match octets_per_record {
+                Some(per_record) => format!("{} octets = {per_record} per record", written.octets),
+                None => "octets not counted".into(),
+            },
+            written.longest_commit,
         );
         figures.push(serde_json::json!({
             "buffer_size": size,
             "records_appended": appended,
             "records_refused": refused,
             "records_per_sec": records_per_sec,
-            "guard_held_us": stats_json(&held_stats),
+            "guard_held_ns": held.json(),
+            "save_start_held_ns": saving.json(),
             "read_us": stats_json(&read_stats),
-            "commits": written.commits,
-            "commits_failed": written.failures,
-            "octets_written": written.octets,
+            "saves": written.syncs,
+            "saves_failed": written.failures,
+            "octets_written": options.count_octets.then_some(written.octets),
             "octets_per_record": octets_per_record,
-            "mean_commit_ms": written.commit_time.as_secs_f64() * 1_000.0
-                / written.commits.max(1) as f64,
-            "longest_commit_ms": written.longest_commit.as_secs_f64() * 1_000.0,
+            "mean_save_ms": written.commit_time.as_secs_f64() * 1_000.0
+                / written.syncs.max(1) as f64,
+            "longest_save_ms": written.longest_commit.as_secs_f64() * 1_000.0,
         }));
         curve.push(point);
 

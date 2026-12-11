@@ -131,15 +131,24 @@ enum Command {
         /// Logs in the database, appended to in turn
         #[arg(long, default_value = "10", value_parser = clap::value_parser!(u32).range(1..))]
         logs: u32,
-        /// Records a second over all logs; 0 appends as fast as it can
-        #[arg(long, default_value = "1000")]
+        /// Records a second over all logs, up to 1,000,000; 0 appends as
+        /// fast as it can
+        #[arg(
+            long,
+            default_value = "1000",
+            value_parser = clap::value_parser!(u64).range(0..=1_000_000)
+        )]
         rate: u64,
         /// Clients reading one Present_Value, one request after another
-        #[arg(long, default_value = "2")]
+        #[arg(long, default_value = "2", value_parser = clap::value_parser!(u32).range(1..))]
         readers: u32,
         /// The Trend Logs' time trigger, in seconds (0 turns it off)
         #[arg(long, default_value = "60")]
         commit_interval: u64,
+        /// Don't count the octets handed to storage, which costs each save
+        /// a second encode
+        #[arg(long)]
+        no_octets: bool,
         #[arg(long, default_value = "10")]
         duration: u64,
         /// Each log's Buffer_Size; an Audit Log's is capped at 10,000
@@ -333,6 +342,7 @@ fn main() {
                 rate,
                 readers,
                 commit_interval,
+                no_octets,
                 duration,
                 steps,
             } => {
@@ -346,7 +356,12 @@ fn main() {
                     rate,
                     readers,
                     commit_interval: std::time::Duration::from_secs(commit_interval),
+                    count_octets: !no_octets,
                 };
+                if let Err(refusal) = bacnet_benchmarks::stress::logs::check(&options, &steps) {
+                    eprintln!("Error: {refusal}");
+                    std::process::exit(2);
+                }
                 let (curve, persistence) =
                     bacnet_benchmarks::stress::logs::run(options, duration, &steps).await;
                 let params = serde_json::json!({
@@ -355,6 +370,7 @@ fn main() {
                     "rate": rate,
                     "readers": readers,
                     "commit_interval_secs": commit_interval,
+                    "count_octets": !no_octets,
                     "duration_secs": duration,
                     "steps": steps,
                     "persistence": persistence,
