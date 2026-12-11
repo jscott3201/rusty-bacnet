@@ -5,8 +5,9 @@ and a first review's crash-safety findings are worked in (§6.3 to §6.8).
 Part 1 of #2921, the one durable publish (`bacnet_types::durable`), merged
 as #3045. Line references are to dev at `40b757f9d`; paths without a crate
 are in `crates/bacnet-objects/src/`. BACnet references are clause numbers
-in ANSI/ASHRAE 135-2020. Nothing here was built or measured: every cost
-figure in §3 is computed from the code, and the first PR measures them.
+in ANSI/ASHRAE 135-2020. Nothing here was built. The cost figures in §3
+were computed from the code; the first PR measured them, and §3 marks the
+measured ones.
 
 ## 1. Summary
 
@@ -78,12 +79,15 @@ applications with storage of their own, through `AuditLogPersistence`
 (`log_persistence.rs:228`). Without std a save runs on the caller's thread
 (`durable/inline.rs`).
 
-## 3. Current cost (computed, not measured)
+## 3. Current cost (computed; some figures since measured)
 
-The benchmarks have no durable log, so nothing below is measured. A Trend
-Log record holding a REAL with status flags encodes to 22 octets and takes
-26 in a slot; in memory it is about 48 bytes (from the field types). An
-Audit Log record for a property write encodes to roughly 80 to 140 octets
+These figures were computed from the code before the benchmarks had a
+durable log. Those marked "measured" come from PR 1's suite and test
+(2026-12-11, `Benchmarks.md` section 6.8). A Trend Log record holding a
+REAL with status flags encodes to 22 octets and takes 26 in a slot; in
+memory it is 56 bytes (measured 2026-12-11, Benchmarks.md 6.8). An Audit
+Log record for a property write of a REAL encodes to 79 octets (measured
+2026-12-11, Benchmarks.md 6.8; larger values or comments make it longer)
 and takes 12 more in a slot.
 
 | Log | Size | Octets written and synchronized per record today |
@@ -98,17 +102,34 @@ and takes 12 more in a slot.
 A site with 500 trend logs of 10,000 records, sampling every 15 minutes,
 hands its storage about 12.5 GB a day (48,000 records x 260 kB); the
 records themselves are 1.25 MB. An Audit Log at its cap taking a record a
-second writes 80 to 130 GB a day for about 12 MB of records.
+second writes about 79 GB a day for about 12 MB of records with the
+benchmark's records (measured 2026-12-11, Benchmarks.md 6.8: 910,051
+octets per record), up to 130 GB with larger ones.
 
-**Guard hold.** The three logs: one copy of the buffer, about 4.8 MB
-allocated and filled for 100,000 REAL records (a few milliseconds), 40 MB
-at the cap; the records of the other two kinds own heap data, so each
-clone allocates. The Audit Log, per batch: N clones with their heap
-parts (two to four allocations each, and as many frees), a move of N - 1
-records, a scan of N and N encodes. Each commit also allocates a
-slot-sized buffer on the writer thread.
+**Guard hold.** The three logs: one copy of the buffer, about 5.6 MB
+allocated and filled for 100,000 REAL records and about 46 MB at the cap
+(56 bytes a record, measured 2026-12-11, Benchmarks.md 6.8). That copy
+takes about 0.21 ms on a quiet thread when an append starts the save and
+0.23 ms on the once-a-second pass, not a few milliseconds; under a
+ReadProperty load the holds that start a save had a median of 0.21 ms, a
+99th percentile of 0.82 ms and a longest of 0.84 ms, and an earlier run
+on a busier machine reached 3.9 ms (all measured 2026-12-11,
+Benchmarks.md 6.8). The records of the other two kinds own heap data, so
+each clone allocates: about 172 bytes a record for an Event Log alarm and
+200 for a Trend Log Multiple record of four values, and 1.2 ms for a
+100,000-record Event Log (measured 2026-12-11, Benchmarks.md 6.8). The
+Audit Log, per batch: N clones with their heap parts (two to four
+allocations each, and as many frees), a move of N - 1 records, a scan of
+N and N encodes; a batch of one notification at the cap holds the guard
+for about 2.5 ms (measured 2026-12-11, Benchmarks.md 6.8). Each commit
+also allocates a slot-sized buffer on the writer thread.
 
-PR 1 (§10) measures all of this before anything changes.
+Measured, the three logs' hold is a fraction of a millisecond, smaller
+than first computed, so it is the lesser of the two costs in §1; the
+octets written per record above remain the main case for this design.
+
+PR 1 (§10) measures all of this before anything changes; its figures
+are in `Benchmarks.md` section 6.8.
 
 ## 4. What the standard constrains
 
@@ -519,7 +540,7 @@ has no sync setting, and Python gains no keyword.
 
 **Wear.** A sync rewrites at least one block: the Audit Log at a record a
 second costs about 350 MB a day in blocks (86,400 x 4 KiB), where today's
-figure is 80 to 130 GB. A trend log's 100 records are one or two blocks.
+figure is about 79 GB measured, up to 130 GB with larger records (§3). A trend log's 100 records are one or two blocks.
 
 ## 9. Storage trait, layering and no_std
 
