@@ -1474,8 +1474,9 @@ one.
 MS/TP and B/IP codecs (#1610), the MS/TP master core (#1640), the APDU,
 application value, constructed value and service codecs, the restores
 of the object crate's saved state (#2180), the NPDU decoder, the router
-core's network-message payloads and its engine, and the transport's
-BACnet/SC messages and Ethernet LLC frames (#2851) with
+core's network-message payloads and its engine, the transport's
+BACnet/SC messages and Ethernet LLC frames, and the frame decode of
+`bacnet-ops-core` (#2851) with
 [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz), which drives libFuzzer.
 No check here is required for merging: every job's name starts with `Fuzz:`,
 so none can pass for `CI OK` or `Native OK`, and the release's
@@ -1506,9 +1507,26 @@ and compare the decoders against it. The transport's builds the crate
 without `sc-tls`, so none of the TLS stack, and takes the BACnet/SC message
 codec and its receive-admission checks from `bacnet-sc-codec`
 (`bacnet_sc_codec::admission`, hidden and not a stable API).
+The ops-core fuzz crate, `crates/bacnet-ops-core/fuzz`, feeds the frame
+decode that the CLI, the TUI, the MCP server and Python read captures and
+pasted hex through (`bacnet_ops_core::decode`): the summary, the field tree
+with its octet ranges, and the bare NPDU and APDU readers. The codecs under
+it have targets of their own, so it holds the decode to its own
+consistency instead of a reference reading. A frame of up to 65,535
+octets, or a pasted NPDU or APDU of any length, can hold more than the
+10,000 elements the tag walk reads, more than libFuzzer's length bound
+lets one input hold, so a selector with all three of its repeat bits set
+(one input in eight) makes the rest a prefix, a chunk repeated up to
+10,500 times and a tail, up to 16,384 octets in all: room for 10,500
+one-octet elements beside the longest prefix and tail an input holds. A
+repeat's checks read far more octets than a plain input's, which is why
+it is rare and short: at one input in two and up to 65,535 octets, a
+two-minute run from the seeds made about a third fewer executions a
+second (#2851).
 The oracle of each target is in the doc comment at the top of its file (for
-the object crate's targets, of its `src/lib.rs`; for the NPDU, router core
-and transport targets, of the module in `src/` that the target calls).
+the object and ops-core crates' targets, of their `src/lib.rs`; for the
+NPDU, router core and transport targets, of the module in `src/` that the
+target calls).
 
 | Target | Input | Oracle |
 | --- | --- | --- |
@@ -1530,6 +1548,7 @@ and transport targets, of the module in `src/` that the target calls).
 | `router_engine` | up to 8,192 octets: a router of one to four ports (networks, MACs, limits, options, the classes the host refuses), then up to 512 timed steps: frames of any octets on any port, sweeps, egress backlogs, new port limits, the router's own requests, startup, and sends refused at once or later; time may step back | every send goes to a port the router has, decodes, carries the priority it reports, fits the port's unicast or broadcast limit, goes to a MAC of 1 to 18 octets when unicast, and has a hop count left when it has a DNET; polling ends; the router's own request to a DADR over 18 octets is refused; after each step the table holds at most its size and the route cap, ascending, without network 0 or 0xFFFF, each port keeping its direct route; searches stay within their size; nothing is dropped undrained; only a sweep moves the next deadline, past the latest time seen |
 | `sc_bvlc_decode` | any octets, up to 5,705 (the default maximum BVLC length: the 16-octet envelope, 4,192 octets of options and a 1,497-octet NPDU) | `decode_sc_message` agrees with the harness's own walk of the envelope (VMACs, both option lists, payload); an accepted message encodes back to the input, two octets shorter for each option whose data flag carries no data, and decodes to an equal message; the octet scan for the first Must-Understand destination option finds the option the decoded message has first; `decode_sc_bvlc_result` reads a Result as the harness does; each receive-admission check (Connect, the control messages, Advertisement and its solicitation, Address-Resolution and its ACK's URI list, Proprietary, a missing NPDU) gives the error a table of each function's shape gives, in their documented order, and a Must-Understand refusal finds its marker in the octets; a connecting `ScConnection` takes a Connect-Accept exactly when it carries the request's message ID and the Connect check passes it, and a connected one hands up an NPDU, and changes state, only as its docs say |
 | `ethernet_llc_decode` | any octets, up to 1,514 | `decode_ethernet_frame` takes exactly the frames the harness's own reading of Clause 7 takes (length field 3 to 1,500 and covered, BACnet's access points, the UI control); a taken frame encodes back to the same octets up to its length, padded with zeros to 60, and decodes back; `check_llc_control` agrees with it and with the harness (length covered too); the receive loop's decision (`classify_frame`) answers an XID or TEST command from a station only when that check gives its control, and a TEST echoes only its information field, without the padding (#2851); the responses swap the addresses and set the response bit; any NPDU of up to 1,497 octets encodes and decodes back |
+| `ops_decode` | a selector octet (B/IP, B/IPv6, BACnet/SC or MS/TP, by its value modulo 4), then up to 5,705 octets (the default maximum BVLC length, which covers the longest extended MS/TP frame too), read as a frame of that link and on their own as an NPDU and an APDU; that bound leaves out longer B/IP frames and pasted NPDUs and APDUs, which can hold more elements than the tag walk reads, so with all three of the selector's repeat bits (`0x1C`) set the rest is a prefix, a chunk and its count, and a tail, which stand for up to 16,384 octets | no panic in the frame summary, the field tree or the bare NPDU and APDU readers, which reach the named service decoders and the tag walk; every field's range runs forwards inside its input and its parent field's; the NPDU the link finds lies inside the frame; the summary's parse error is set exactly when the link reports the frame malformed or the NPDU layer refuses its NPDU (for a bare NPDU, exactly when the NPDU layer refuses it); the tree's link header names the summary's link message |
 | `mstp_core` | one `MasterCore`, its address, Max_Master, Max_Info_Frames, timers, extended frames and storage from the input, then up to 2,048 steps with injected time: octets, receive errors and silences; whole frames of every type for it, another station or broadcast, on the line or from a host assembler, some damaged or cut off part way; deadlines on time or late; the adapter's starts (some refused or deferred), completions with or without echo, and aborts; queued NPDUs, oversize ones included; request decisions; calls stamped in the past | after every step, by a checker that reads only the line and the adapter's side, never the core's state: no panic; data, Tokens and polls only while the station holds the token, as the frames on the line show it, or as a token retry, a successor search or token generation when Clause 9.5.6 allows them, and otherwise only answers to what was asked, once and in time; at most Max_Info_Frames data frames per token use; poll sweeps one address at a time within Max_Master; T_turnaround before every frame; owed answers sent on a quiet line in time; Tokens to NS and a use's first poll to PS + 1 or TS + 1; queues and delivery slots within their sizes; the adapter contract on every action (one frame at a time, starts only for polled frames, completion only after a start, echo ignored, payloads in the action buffers); deliveries matching frames heard; a call stamped earlier than the last doing what it would at the last |
 
 The encoding crate's round trip: when a decoder accepts its input, ending
@@ -1580,7 +1599,10 @@ Postponed handled as an abandoned request within five.
 `crates/bacnet-time/**`, `crates/bacnet-npdu/**`,
 `crates/bacnet-router-core/**`,
 `crates/bacnet-encoding/**`, `crates/bacnet-services/**`,
-`crates/bacnet-types/**`, `crates/bacnet-sc-codec/**`, the transport's
+`crates/bacnet-types/**`, `crates/bacnet-sc-codec/**`,
+the ops-core decode and what its tree formats values with (its fuzz
+crate, `src/*.rs`, `src/decode/**`, `src/format/**` and its `Cargo.toml`;
+the value grammar and write commands wait for the scheduled run), the transport's
 BACnet/SC and Ethernet code (its fuzz crate, `src/sc_frame.rs`,
 `src/sc/connection.rs`, `src/sc/source_admission.rs`, `src/sc_limits.rs`,
 `src/ethernet/**`, and its `Cargo.toml`, which holds the features the fuzz
@@ -1611,8 +1633,8 @@ can't work.
   (`cargo fetch --locked`), rustfmt and clippy with warnings denied, runs
   its tests (for `mstp_core`, the checker's own and a replay of the inputs
   saved in `crates/bacnet-mstp-core/fuzz/regressions/mstp_core/`; for the
-  encoding, object, NPDU, router core and transport crates' targets, a
-  replay of their seeds), and
+  encoding, object, NPDU, router core, transport and ops-core crates'
+  targets, a replay of their seeds), and
   builds every target.
 - **Fuzz: `<target>`**, one job per target from that list, so a new
   `[[bin]]` runs without a workflow change, builds its target and runs it.
@@ -1711,6 +1733,7 @@ bash scripts/ci/fuzz.sh run object_file_restore 60    # the one-file formats' re
 bash scripts/ci/fuzz.sh run log_restore_file 60       # the log snapshot restores from files
 bash scripts/ci/fuzz.sh run router_engine 120         # the router engine, from its seeds
 bash scripts/ci/fuzz.sh run sc_bvlc_decode 60         # BACnet/SC messages and their admission checks
+bash scripts/ci/fuzz.sh run ops_decode 60             # the ops-core frame decode, summary and tree
 FUZZ_WORK=/tmp/fuzz bash scripts/ci/fuzz.sh run bip_encode 600 -max_len=16384
 ```
 

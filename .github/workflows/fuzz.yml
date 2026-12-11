@@ -3,19 +3,22 @@ name: Fuzz
 # Fuzzes the MS/TP and B/IP codecs (#1610), the MS/TP master core (#1640),
 # the APDU, value and service codecs and the object crate's persistence
 # restores (#2180), the NPDU decoder, the router core's network messages and
-# engine, and the transport's BACnet/SC and Ethernet LLC frames (#2851): the
+# engine, the transport's BACnet/SC and Ethernet LLC frames, and the frame
+# decode of bacnet-ops-core (#2851): the
 # cargo-fuzz targets in crates/bacnet-mstp-codec/fuzz,
 # crates/bacnet-bip-codec/fuzz, crates/bacnet-mstp-core/fuzz,
 # crates/bacnet-encoding/fuzz, crates/bacnet-objects/fuzz,
-# crates/bacnet-npdu/fuzz, crates/bacnet-router-core/fuzz and
-# crates/bacnet-transport/fuzz, through scripts/ci/fuzz.sh, on the nightly
-# that .github/ci-pins.env pins. See docs/ci.md, "Fuzzing".
+# crates/bacnet-npdu/fuzz, crates/bacnet-router-core/fuzz,
+# crates/bacnet-transport/fuzz and crates/bacnet-ops-core/fuzz, through
+# scripts/ci/fuzz.sh, on the nightly that .github/ci-pins.env pins. See
+# docs/ci.md, "Fuzzing".
 #
 #   pull request  a PR to dev or main that changes either codec crate, the
 #                 core or its time crate, the NPDU or router core crate, the
 #                 encoding, services or types crate, the object crate's
 #                 persistence code, the transport's BACnet/SC frame or
-#                 Ethernet code, the fuzz crates included, or this
+#                 Ethernet code, the ops-core decode and the modules it
+#                 formats with, the fuzz crates included, or this
 #                 workflow, its scripts or the pins: the fuzz crates'
 #                 lockfiles, rustfmt
 #                 and clippy, every target built, then each target fuzzed
@@ -64,6 +67,17 @@ on:
       - crates/bacnet-encoding/**
       - crates/bacnet-services/**
       - crates/bacnet-types/**
+      # The ops-core frame decode front ends read captures through, the
+      # value formatter and the top-level modules (labels, octets) its tree
+      # writes values with, the crate's features, and its fuzz crate
+      # (#2851). The value grammar (src/parse) and the write commands
+      # (src/write), which the decode only takes types from, wait for the
+      # scheduled run.
+      - crates/bacnet-ops-core/src/*.rs
+      - crates/bacnet-ops-core/src/decode/**
+      - crates/bacnet-ops-core/src/format/**
+      - crates/bacnet-ops-core/fuzz/**
+      - crates/bacnet-ops-core/Cargo.toml
       # The object crate's saved formats and the restore check its fuzz
       # crate shares with the crate's corruption test: the file backends,
       # the durable file plumbing and checksum, and the fuzz crate. Other
