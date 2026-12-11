@@ -118,5 +118,9 @@ harness = false
 name = "event_summary"
 harness = false
 
+[[bench]]
+name = "log_persistence"
+harness = false
+
 [lints]
 workspace = true

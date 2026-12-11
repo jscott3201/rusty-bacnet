@@ -3,8 +3,8 @@
 //! limit, gone when the peer or the listener is.
 
 use std::net::SocketAddr;
-use std::time::Duration;
 
+use bacnet_test_support::{bounded, wait_until};
 use bytes::BytesMut;
 
 use super::*;
@@ -18,22 +18,6 @@ use crate::sc_tls::{DirectAcceptConfig, TlsWebSocket};
 
 const LISTENER_VMAC: [u8; 6] = [0xAA; 6];
 const LISTENER_UUID: [u8; 16] = [9; 16];
-
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("a loopback step took more than 10 seconds")
-}
-
-async fn until(what: &str, check: impl Fn() -> bool) {
-    for _ in 0..1000 {
-        if check() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("never happened: {what}");
-}
 
 /// The listener's peer chain limit: not the default, so a session that
 /// recorded the default instead shows (#2902).
@@ -179,7 +163,7 @@ async fn each_established_peer_is_listed_once_and_never_more_than_the_limit() {
 
     // A peer that goes is taken off; the stop takes the rest.
     drop(second);
-    until("the closed peer is taken off", || {
+    wait_until("the closed peer is taken off", async || {
         vmacs(&listener) == [[0x01; 6]]
     })
     .await;

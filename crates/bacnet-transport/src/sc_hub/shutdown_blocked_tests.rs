@@ -96,7 +96,7 @@ async fn stop_cancels_committed_handler_waiting_to_send_accept() {
     let socket = Arc::downgrade(&sink);
     let held = sink.lock_owned().await;
     ws.send(request([0x42; 6], [0x42; 16])).await.unwrap();
-    until(|| deadline.is_committed()).await;
+    until!(|| deadline.is_committed()).await;
     // The normal Connect deadline is retired at commit, even while Accept waits.
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(6)).await;
@@ -146,7 +146,7 @@ async fn stop_cancels_heartbeat_ack_and_unicast_sink_waits() {
             .send(Message::Binary(wire.freeze()))
             .await
             .unwrap();
-        until(|| sender.deadline.received.load(Ordering::Acquire) == 2).await;
+        until!(|| sender.deadline.received.load(Ordering::Acquire) == 2).await;
         // The current-thread handler has run to its sink wait after observing
         // the message. The test keeps that sink locked throughout shutdown.
         stopped(&mut hub).await;

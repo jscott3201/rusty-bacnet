@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bacnet_test_pki::{Ca, Leaf, Spec};
+use bacnet_test_support::wait_until;
 use bacnet_transport::sc::{
     ScAuthenticationCertificateFault as Fault, ScAuthenticationFailure as Failure,
     ScAuthenticationPolicy as Policy, ScConnectError, ScDisconnectCause, ScKeyExchangePolicy as Kx,
@@ -29,7 +30,7 @@ use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::{CertificateDer, SubjectPublicKeyInfoDer};
 use rustls::sign::{CertifiedKey, Signer, SigningKey, SingleCertAndKey};
 use rustls::{RootCertStore, SignatureAlgorithm, SignatureScheme};
-use sc_kx::{KeyAlg, Seen, bounded, dial, kx, raw_dial, serve_raw, start_hub, until, upgrade, url};
+use sc_kx::{KeyAlg, Seen, bounded, dial, kx, raw_dial, serve_raw, start_hub, upgrade, url};
 
 /// One CA with a key of `keys`, and what it issues.
 struct Pki {
@@ -114,7 +115,7 @@ async fn refusals(hub: &ScHub) -> u64 {
 
 /// The hub has let go of every connection, with `count` refusals counted.
 async fn refused(hub: &ScHub, count: u64) {
-    until("the hub counts the refusal", || async {
+    wait_until("the hub counts the refusal", || async {
         let status = hub.status().await;
         status.handshake_count == 0 && status.outcomes.authentication_refusals == count
     })

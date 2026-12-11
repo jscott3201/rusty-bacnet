@@ -231,7 +231,7 @@ async fn expired_registry_wait_never_calls_conflict_policy_or_replaces_incumbent
     poll_io(other.ws.send(request([0x22; 6], [0x11; 16])))
         .await
         .unwrap();
-    super::super::deadline_test_support::until(|| {
+    super::super::deadline_test_support::until!(|| {
         other.deadline.admission_started.load(Ordering::Acquire)
     })
     .await;

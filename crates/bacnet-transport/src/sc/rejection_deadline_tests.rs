@@ -10,6 +10,7 @@
 
 use super::test_waits::until;
 use super::*;
+use bacnet_test_support::bounded;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use tokio::time::timeout;
 
@@ -130,12 +131,6 @@ fn expected_naks() -> [Vec<u8>; 5] {
     [control, source, mu, empty, unknown]
 }
 
-async fn within<F: std::future::Future>(future: F) -> F::Output {
-    timeout(Duration::from_secs(2), future)
-        .await
-        .expect("bounded test operation timed out")
-}
-
 /// Wait until `count` reaches `expected`; see [`until`].
 async fn wait_count(count: &AtomicUsize, expected: usize) {
     let what = format!("count reaching {expected}");
@@ -147,7 +142,7 @@ async fn wait_count(count: &AtomicUsize, expected: usize) {
 }
 
 async fn recv_function(hub: &LoopbackWebSocket, function: u8) -> Bytes {
-    within(async {
+    bounded(async {
         loop {
             let wire = hub.recv().await.unwrap();
             if wire[0] == function {
@@ -183,7 +178,7 @@ async fn started(
     transport: &mut ScTransport<GateSocket>,
     hub: &LoopbackWebSocket,
 ) -> mpsc::Receiver<ReceivedNpdu> {
-    let (rx, ()) = within(async {
+    let (rx, ()) = bounded(async {
         tokio::join!(
             transport.start(),
             super::data_attribute_tests::hub_accept(hub, [0x10; 6])

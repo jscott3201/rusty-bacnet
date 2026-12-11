@@ -96,6 +96,8 @@ bacnet-bip-core = { workspace = true, features = ["test-support"] }
 # The tests' certificates (#2917); rcgen itself only for the certificate
 # inspection tests' hand-made extensions and the hub's doc examples.
 bacnet-test-pki.workspace = true
+# The tests' deadlines and waits (#2917).
+bacnet-test-support.workspace = true
 rcgen.workspace = true
 # `tls12` on purpose: the tests then prove that an SC ClientHello lists no
 # TLS 1.2 suite even in a build that compiles TLS 1.2 in (#2871).

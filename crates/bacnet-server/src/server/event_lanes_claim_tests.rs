@@ -59,7 +59,7 @@ async fn a_strangers_i_am_does_not_move_a_device_recipient() {
 /// STRANGER for the first check, broadcast on this network for the second.
 async fn stranger_answers(h: &Harness, broadcast: bool) {
     let mut asked = Vec::new();
-    until("the check's Who-Is", || {
+    wait_until("the check's Who-Is", async || {
         let directed = directed_who_is_sent(h)
             .into_iter()
             .map(|(mac, (_, who_is))| (Some(mac), who_is));
@@ -108,7 +108,7 @@ async fn a_device_recipient_that_moved_gets_nothing_there_before_the_move() {
         let table = h.server.device_bindings.try_read().unwrap();
         table.resolve_at(&device(9), now, |_| false)
     };
-    until("the move", || {
+    wait_until("the move", async || {
         assert_eq!(confirmed_ids(&h, &STRANGER), []);
         matches!(bound_at(&h), DeviceResolution::ResolvedLocal { peer_mac, .. }
             if peer_mac.as_slice() == STRANGER)

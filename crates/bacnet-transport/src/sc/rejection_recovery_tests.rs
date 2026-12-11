@@ -55,7 +55,7 @@ async fn expire(
 }
 
 async fn accept(hub: &LoopbackWebSocket, vmac: Vmac, npdu: u16, bvlc: u16) {
-    let request = within(hub.recv()).await.unwrap();
+    let request = bounded(hub.recv()).await.unwrap();
     let msg = decode_sc_message(&request).unwrap();
     assert_eq!(msg.function, ScFunction::ConnectRequest);
     assert_eq!(&msg.payload[..6], &[1; 6]);
@@ -76,7 +76,7 @@ async fn rejection_deadline_no_factory_never_rehandshakes_or_flushes_retired_soc
         let _rx = started(&mut transport, &hub).await;
         expire(&transport, &hub, &observed).await;
         let before = snapshot(&observed);
-        within(transport.recv_task.get_mut().unwrap().take().unwrap())
+        bounded(transport.recv_task.get_mut().unwrap().take().unwrap())
             .await
             .unwrap();
         assert!(transport.send_broadcast(&[1, 0]).await.is_err());
@@ -99,7 +99,7 @@ async fn rejection_deadline_without_reconnect_does_not_dial_or_consume_failover(
         });
     let _rx = started(&mut transport, &hub).await;
     expire(&transport, &hub, &observed).await;
-    within(transport.recv_task.get_mut().unwrap().take().unwrap())
+    bounded(transport.recv_task.get_mut().unwrap().take().unwrap())
         .await
         .unwrap();
     assert_eq!(dials.load(Ordering::SeqCst), 0);
@@ -141,16 +141,16 @@ async fn fresh_redial_validates_probe(wire_index: usize) {
         .unwrap();
     assert_eq!(observed.nak_dropped.load(Ordering::SeqCst), 1);
     let old = snapshot(&observed);
-    let (failed, failed_observed) = within(dials.recv()).await.unwrap();
+    let (failed, failed_observed) = bounded(dials.recv()).await.unwrap();
     // Mismatched identity must not publish a fresh but unaccepted socket.
-    let request = within(failed.recv()).await.unwrap();
+    let request = bounded(failed.recv()).await.unwrap();
     let mut wrong = vec![7, 0, request[2], request[3].wrapping_add(1)];
     wrong.extend_from_slice(&[0x66; 6]);
     wrong.extend_from_slice(&[0x55; 16]);
     wrong.extend_from_slice(&[0, 32, 0, 40]);
     failed.send(Bytes::copy_from_slice(&wrong)).await.unwrap();
     assert!(transport.send_broadcast(&[1, 0]).await.is_err());
-    let (fresh, fresh_observed) = within(dials.recv()).await.unwrap();
+    let (fresh, fresh_observed) = bounded(dials.recv()).await.unwrap();
     assert_ne!(
         transport.connection().unwrap().lock().await.hub_vmac,
         Some([0x66; 6])
@@ -185,7 +185,7 @@ async fn fresh_redial_validates_probe(wire_index: usize) {
     incoming.extend_from_slice(&[1, 0, 0x30]);
     fresh.send(Bytes::copy_from_slice(&incoming)).await.unwrap();
     assert_eq!(
-        within(rx.recv()).await.unwrap().npdu.as_ref(),
+        bounded(rx.recv()).await.unwrap().npdu.as_ref(),
         &[1, 0, 0x30]
     );
     assert_eq!(count.load(Ordering::SeqCst), 2);
@@ -297,7 +297,7 @@ async fn rejection_deadline_fresh_primary_restore_and_outstanding_disconnect_cle
         .hold_disconnect
         .store(true, Ordering::SeqCst);
     accept(&failover_hub, [0x20; 6], 1476, 1476).await;
-    let (fresh, fresh_observed) = within(dials.recv()).await.unwrap();
+    let (fresh, fresh_observed) = bounded(dials.recv()).await.unwrap();
     accept(&fresh, [0x11; 6], 32, 40).await;
     let restoring = &transport;
     until("restored primary published", || async move {
@@ -312,7 +312,7 @@ async fn rejection_deadline_fresh_primary_restore_and_outstanding_disconnect_cle
     expire(&transport, &fresh, &fresh_observed).await;
     wait_count(&failover_observed.disconnect_dropped, 1).await;
     let fresh_before = snapshot(&fresh_observed);
-    within(transport.recv_task.get_mut().unwrap().take().unwrap())
+    bounded(transport.recv_task.get_mut().unwrap().take().unwrap())
         .await
         .unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 3);
@@ -348,7 +348,7 @@ async fn rejection_deadline_active_failover_expiry_does_not_reuse_or_change_reco
     let primary_before = snapshot(&observed);
     expire(&transport, &failover_hub, &failover_observed).await;
     let failover_before = snapshot(&failover_observed);
-    within(transport.recv_task.get_mut().unwrap().take().unwrap())
+    bounded(transport.recv_task.get_mut().unwrap().take().unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -381,14 +381,14 @@ async fn rejection_deadline_active_failover_redials_only_fresh_failover() {
     let _rx = started(&mut transport, &hub).await;
     expire(&transport, &hub, &observed).await;
     let primary_before = snapshot(&observed);
-    let (first, first_observed) = within(dials.recv()).await.unwrap();
+    let (first, first_observed) = bounded(dials.recv()).await.unwrap();
     accept(&first, [0x20; 6], 1476, 1476).await;
     wait_for_state(&transport, ScConnectionState::Connected)
         .await
         .unwrap();
     expire(&transport, &first, &first_observed).await;
     let failover_before = snapshot(&first_observed);
-    let (fresh, _fresh_observed) = within(dials.recv()).await.unwrap();
+    let (fresh, _fresh_observed) = bounded(dials.recv()).await.unwrap();
     accept(&fresh, [0x21; 6], 1476, 1476).await;
     wait_for_state(&transport, ScConnectionState::Connected)
         .await

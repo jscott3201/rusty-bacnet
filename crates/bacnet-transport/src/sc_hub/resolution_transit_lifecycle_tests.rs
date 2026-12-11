@@ -121,8 +121,8 @@ async fn resolution_transit_activity_rejection_purity_and_activity_supersedes_un
     // Without activity since the probe, it retires through the existing owners.
     activity.store(0, Ordering::Release);
     heartbeat::sweep(&hub.clients, &ids, &ClockIo(AtomicU64::new(106_000))).await;
-    until(|| a.deadline.close_started.load(Ordering::Acquire)).await;
-    until(|| hub.active.load(Ordering::Acquire) == 2).await;
+    until!(|| a.deadline.close_started.load(Ordering::Acquire)).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 2).await;
     assert_eq!(ids.load(Ordering::Acquire), 0x2234);
     barrier(&mut b).await;
     barrier(&mut observer).await;
@@ -160,7 +160,7 @@ async fn resolution_transit_held_source_target_retirement_and_replacement() {
                 .lock_owned()
                 .await;
                 send(&mut a, operation(kind)).await;
-                until(|| a.deadline.received.load(Ordering::Acquire) == 2).await;
+                until!(|| a.deadline.received.load(Ordering::Acquire) == 2).await;
                 if source {
                     send(&mut a, vec![10, 0, 0, 25]).await;
                 }
@@ -185,7 +185,7 @@ async fn resolution_transit_held_source_target_retirement_and_replacement() {
                     );
                     None
                 };
-                until(|| retired.deadline.close_started.load(Ordering::Acquire)).await;
+                until!(|| retired.deadline.close_started.load(Ordering::Acquire)).await;
                 if source {
                     assert_eq!(a.deadline.received.load(Ordering::Acquire), 2);
                 } else {
@@ -198,7 +198,7 @@ async fn resolution_transit_held_source_target_retirement_and_replacement() {
                 }
                 tokio::time::pause();
                 tokio::time::advance(Duration::from_secs(6)).await;
-                until(|| hub.active.load(Ordering::Acquire) == if replace { 3 } else { 2 }).await;
+                until!(|| hub.active.load(Ordering::Acquire) == if replace { 3 } else { 2 }).await;
                 drop(held);
                 let (old, mut survivor) = if source { (a, b) } else { (b, a) };
                 let ControlledPeer { mut ws, sink, .. } = old;
@@ -244,7 +244,7 @@ async fn resolution_transit_stop_cancels_held_paths_and_joins_workers() {
         let weak = Arc::downgrade(&sink);
         let held = sink.lock_owned().await;
         send(&mut a, operation(kind)).await;
-        until(|| a.deadline.received.load(Ordering::Acquire) == 2).await;
+        until!(|| a.deadline.received.load(Ordering::Acquire) == 2).await;
         stopped(&mut hub).await;
         drop(a.sink);
         drop(b.sink);
@@ -272,19 +272,19 @@ async fn resolution_transit_prereg_request_nak_absolute_deadline_and_capacity_re
     }
     let held = a.sink.clone().lock_owned().await;
     send(&mut a, operation(1)).await;
-    until(|| a.deadline.received.load(Ordering::Acquire) == 4).await;
+    until!(|| a.deadline.received.load(Ordering::Acquire) == 4).await;
     a.ws.send(request([0x42; 6], [0x42; 16])).await.unwrap();
     tokio::time::advance(expires.saturating_duration_since(tokio::time::Instant::now())).await;
     assert!(a.deadline.expired());
     // Existing millisecond timer-wheel wake allowance, after exact expiry proof.
     tokio::time::advance(Duration::from_millis(2)).await;
-    until(|| a.deadline.close_started.load(Ordering::Acquire)).await;
+    until!(|| a.deadline.close_started.load(Ordering::Acquire)).await;
     assert!(!a.deadline.is_committed());
     assert_eq!(a.deadline.received.load(Ordering::Acquire), 4);
     assert_eq!(hub.active.load(Ordering::Acquire), 2);
     before.unchanged(hub.clients.lock().await.get(&[0x43; 6]).unwrap());
     tokio::time::advance(Duration::from_secs(2)).await;
-    until(|| hub.active.load(Ordering::Acquire) == 1).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 1).await;
     drop(held);
     drop(a.sink);
     assert!(!matches!(

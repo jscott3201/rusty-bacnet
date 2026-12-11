@@ -116,7 +116,7 @@ async fn delayed_terminal_failure_cannot_remove_replacement_after_registry_wait(
         .send(request([0x42; 6], [0x42; 16]))
         .await
         .unwrap();
-    until(|| {
+    until!(|| {
         replacement
             .deadline
             .admission_started
@@ -126,12 +126,12 @@ async fn delayed_terminal_failure_cannot_remove_replacement_after_registry_wait(
     // Tokio's registry mutex grants the queued replacement admission before
     // the now-failing send can inspect the registry. Its target capture is old.
     io.release.notify_one();
-    until(|| closed.load(Ordering::Acquire)).await;
+    until!(|| closed.load(Ordering::Acquire)).await;
     drop(held);
     assert!(matches!(poll_io(replacement.ws.next()).await,
         Some(Ok(Message::Binary(data))) if data[0] == 7));
     assert!(poll_io(operation).await.unwrap().is_err());
-    until(|| hub.active.load(Ordering::Acquire) == 1).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 1).await;
     let map = hub.clients.lock().await;
     let current = map.get(&[0x42; 6]).unwrap();
     assert!(Arc::ptr_eq(&current.sink, &replacement.sink));
@@ -153,7 +153,7 @@ async fn heartbeat_send_failure_interrupts_source_relay_and_releases_admission()
     target.connect(0x43).await;
     let held = target.sink.clone().lock_owned().await;
     source.ws.send(unicast_wire([0x43; 6])).await.unwrap();
-    until(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
+    until!(|| source.deadline.received.load(Ordering::Acquire) == 2).await;
     hub.clients
         .lock()
         .await
@@ -189,7 +189,7 @@ async fn heartbeat_send_failure_interrupts_source_relay_and_releases_admission()
     poll_io(io.sent.notified()).await; // real TLS/WebSocket write reached peer
     io.release.notify_one(); // fail at existing completion boundary
     poll_io(work).await.unwrap();
-    until(|| hub.active.load(Ordering::Acquire) == 1).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 1).await;
     assert!(!hub.clients.lock().await.contains_key(&[0x42; 6]));
     assert!(hub.clients.lock().await.contains_key(&[0x43; 6]));
     drop(held);
@@ -239,7 +239,7 @@ async fn target_retirement_cancels_inflight_send_before_io_completion() {
     // Never release the I/O gate: retirement must drop this pending send,
     // releasing its sink guard so the owner can complete Close and Admission.
     assert!(poll_io(operation).await.unwrap().is_ok());
-    until(|| hub.active.load(Ordering::Acquire) == 0).await;
+    until!(|| hub.active.load(Ordering::Acquire) == 0).await;
     assert!(hub.clients.lock().await.is_empty());
     hub.hub.stop().await;
 }

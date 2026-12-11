@@ -12,9 +12,9 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use bacnet_test_pki::{Ca, Spec};
+use bacnet_test_support::bounded;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 use super::key_exchange::exposure::exposed;
@@ -49,12 +49,6 @@ impl Site {
         let (cert, key) = self.identity();
         ScHubTlsConfig::from_der(vec![self.0.der()], vec![cert], key).unwrap()
     }
-}
-
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), future)
-        .await
-        .expect("a loopback step took more than 10 seconds")
 }
 
 async fn start_hub(config: ScHubTlsConfig) -> ScHub {

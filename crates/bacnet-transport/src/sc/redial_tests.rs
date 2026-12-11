@@ -12,6 +12,7 @@
 
 use super::test_waits::until;
 use super::*;
+use bacnet_test_support::wait_until_for;
 use bacnet_types::error::Error;
 use std::future::{Future, pending};
 use std::pin::Pin;
@@ -195,50 +196,44 @@ async fn hub_accept<W: WebSocketPort>(ws_hub: &W, hub_vmac: Vmac) {
     ws_hub.send(buf.freeze()).await.unwrap();
 }
 
-async fn wait_for_hub_vmac(conn: &Arc<Mutex<ScConnection>>, expected: Vmac, timeout: Duration) {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if conn.lock().await.hub_vmac == Some(expected) {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for hub VMAC {expected:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+/// Wait until the connection names `expected` as its hub, for at most
+/// `within` of the paused clock: each caller's bound is its own.
+#[track_caller]
+fn wait_for_hub_vmac(
+    conn: &Arc<Mutex<ScConnection>>,
+    expected: Vmac,
+    within: Duration,
+) -> impl Future<Output = ()> {
+    let what = format!("hub VMAC {expected:02x?}");
+    wait_until_for(within, what, async move || {
+        conn.lock().await.hub_vmac == Some(expected)
+    })
 }
 
-async fn wait_for_dial_count(count: &AtomicUsize, expected: usize, timeout: Duration) {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if count.load(Ordering::SeqCst) >= expected {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for dial count {expected}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+/// Wait until `count` dials have been made, for at most `within`.
+#[track_caller]
+fn wait_for_dial_count(
+    count: &AtomicUsize,
+    expected: usize,
+    within: Duration,
+) -> impl Future<Output = ()> {
+    let what = format!("dial count {expected}");
+    wait_until_for(within, what, async move || {
+        count.load(Ordering::SeqCst) >= expected
+    })
 }
 
-async fn wait_for_state(
+/// Wait until the connection is in `expected`, for at most `within`.
+#[track_caller]
+fn wait_for_state(
     conn: &Arc<Mutex<ScConnection>>,
     expected: ScConnectionState,
-    timeout: Duration,
-) {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        if conn.lock().await.state == expected {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for SC state {expected:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    within: Duration,
+) -> impl Future<Output = ()> {
+    let what = format!("SC state {expected:?}");
+    wait_until_for(within, what, async move || {
+        conn.lock().await.state == expected
+    })
 }
 
 #[tokio::test(start_paused = true)]

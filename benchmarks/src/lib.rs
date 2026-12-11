@@ -7,5 +7,6 @@
 #![forbid(unsafe_code)]
 
 pub mod helpers;
+pub mod logs;
 pub mod sc_helpers;
 pub mod stress;

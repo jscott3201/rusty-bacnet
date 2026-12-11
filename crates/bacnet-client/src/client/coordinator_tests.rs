@@ -5,6 +5,7 @@ use std::sync::Arc;
 use bacnet_encoding::apdu::{self, Apdu};
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_endpoint_core::coordinator::CanonicalPeer;
+use bacnet_test_support::spin_until;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
@@ -34,16 +35,11 @@ async fn receive_invoke_id(
 }
 
 async fn wait_for_active_count(client: &BACnetClient<LoopbackTransport>, expected: usize) {
-    timeout(Duration::from_secs(2), async {
-        loop {
-            if client.tsm.lock().coordinated_active_count() == expected {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("coordinator active count did not reach {expected}"));
+    spin_until(
+        &format!("a coordinator active count of {expected}"),
+        async || client.tsm.lock().coordinated_active_count() == expected,
+    )
+    .await;
 }
 
 async fn seed_pending_transaction(client: &BACnetClient<LoopbackTransport>) {
