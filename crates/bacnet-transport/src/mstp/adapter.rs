@@ -86,8 +86,9 @@ use bacnet_mstp_codec::{
     BROADCAST_MAC, FrameType, MAX_EXTENDED_FRAME_LENGTH, MAX_EXTENDED_MPDU_DATA,
 };
 use bacnet_mstp_core::{
-    Action, DEFAULT_DELIVERY_SLOTS, Direction, MasterCore, MasterState, MstpCoreConfig,
-    QueueRefusal, ReplyDecision, RequestError, RequestId, Storage, TransmitId,
+    Action, DEFAULT_DELIVERY_SLOTS, Direction, EchoEnded, EchoFilter, EchoPushed, MasterCore,
+    MasterState, MstpCoreConfig, QueueRefusal, ReplyDecision, RequestError, RequestId, Storage,
+    TransmitId,
 };
 use bacnet_time::{HostClock, earliest};
 use bacnet_types::MacAddr;
@@ -97,7 +98,6 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use super::diagnostics::{Counters, increment};
-use super::echo::{EchoFilter, Ended, Pushed};
 use super::queues::{CoreQueues, EnqueueError, SharedQueues};
 use super::replies::{Finished, Late, Replies, Resolved};
 use super::{Echo, SerialPort};
@@ -115,9 +115,14 @@ const READ_CHUNK: usize = 512;
 /// from a port that breaks the contract does not end it.
 pub(super) const END_OF_FILE_READS: u32 = 3;
 
+/// The longest frame the core sends, an extended one: the size of its frame
+/// buffer and of the echo filter's copy, named once so they can't part.
+/// A filter that held less would refuse a frame and let its echo reach the
+/// core as line activity.
+const FRAME: usize = MAX_EXTENDED_FRAME_LENGTH;
+
 /// What the core borrows, sized for extended frames.
-type CoreStorage =
-    Storage<CoreQueues, DEFAULT_DELIVERY_SLOTS, MAX_EXTENDED_MPDU_DATA, MAX_EXTENDED_FRAME_LENGTH>;
+type CoreStorage = Storage<CoreQueues, DEFAULT_DELIVERY_SLOTS, MAX_EXTENDED_MPDU_DATA, FRAME>;
 
 type Core<'a> = MasterCore<'a, &'a mut CoreQueues, MAX_EXTENDED_MPDU_DATA>;
 
@@ -173,7 +178,9 @@ impl<S: SerialPort> Task<S> {
             read_buf: vec![0; READ_CHUNK],
             outgoing: None,
             replies: Replies::new(max_age),
-            filter: EchoFilter::new(Duration::from_millis(super::HOST_FRAME_ABORT_MS)),
+            filter: Box::new(EchoFilter::new(bacnet_mstp_core::Duration::from_millis(
+                super::HOST_FRAME_ABORT_MS,
+            ))),
             empty_reads: 0,
             tap,
             tap_decoder: tap::TapDecoder::new(&mut tap_storage, config.t_frame_abort),
@@ -265,7 +272,9 @@ struct Mac<'t, S> {
     transmit_pad: Duration,
     read_buf: Vec<u8>,
     outgoing: Option<Outgoing>,
-    filter: EchoFilter,
+    /// Boxed, as the `Vec` it replaced was: it holds a whole extended frame,
+    /// which would otherwise sit in the task's future.
+    filter: Box<EchoFilter<FRAME>>,
     /// Reads in a row that returned no octets.
     empty_reads: u32,
     tap: FrameTap,
@@ -288,7 +297,10 @@ impl<S: SerialPort> Mac<'_, S> {
                 core.next_deadline()
                     .and_then(|at| self.clock.to_std(at))
                     .map(tokio::time::Instant::from_std),
-                self.filter.deadline(),
+                self.filter
+                    .deadline()
+                    .and_then(|at| self.clock.to_std(at))
+                    .map(tokio::time::Instant::from_std),
                 self.replies.next_expiry(),
             ]);
             let sleep =
@@ -511,12 +523,11 @@ impl<S: SerialPort> Mac<'_, S> {
         range: Range<usize>,
         now: bacnet_mstp_core::Instant,
     ) {
-        let read_at = tokio::time::Instant::now();
-        let ended = self.filter.timer(read_at);
+        let ended = self.filter.timer(now);
         self.hunt_ended(core, ended, now);
         for index in range {
             let octet = self.read_buf[index];
-            let pushed = self.filter.push(octet, read_at);
+            let pushed = self.filter.push(octet, now);
             self.pass_on(core, pushed, octet, now);
         }
     }
@@ -526,7 +537,7 @@ impl<S: SerialPort> Mac<'_, S> {
     fn pass_on(
         &mut self,
         core: &mut Core<'_>,
-        pushed: Pushed,
+        pushed: EchoPushed,
         octet: u8,
         now: bacnet_mstp_core::Instant,
     ) {
@@ -543,7 +554,12 @@ impl<S: SerialPort> Mac<'_, S> {
     }
 
     /// Carry out the end of a grace, a probe or a hunt.
-    fn hunt_ended(&mut self, core: &mut Core<'_>, ended: Ended, now: bacnet_mstp_core::Instant) {
+    fn hunt_ended(
+        &mut self,
+        core: &mut Core<'_>,
+        ended: EchoEnded,
+        now: bacnet_mstp_core::Instant,
+    ) {
         if ended.missing {
             increment(&self.counts.echo_missing);
         }
@@ -573,8 +589,8 @@ impl<S: SerialPort> Mac<'_, S> {
     /// Service whatever timer is due: the echo filter's (the end of a grace
     /// or a probe) and the core's deadline.
     fn timers(&mut self, core: &mut Core<'_>) {
-        let ended = self.filter.timer(tokio::time::Instant::now());
         let now = self.clock.now();
+        let ended = self.filter.timer(now);
         self.hunt_ended(core, ended, now);
         self.overdue(core);
     }

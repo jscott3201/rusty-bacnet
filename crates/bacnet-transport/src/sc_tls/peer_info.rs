@@ -1,6 +1,6 @@
 //! Owned observations, independent of TLS policy and runtime ownership.
 
-use std::fmt::{self, Write};
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -256,43 +256,12 @@ pub(super) fn metadata(cert: &X509Certificate<'_>) -> ScCertificateMetadata {
     }
 }
 
-// A bounded formatting sink avoids allocating an arbitrarily long Display
-// result first. Escape controls and non-ASCII, including bidi control text.
-pub(super) fn escaped(value: &impl fmt::Display, truncated: &mut bool) -> String {
-    escaped_bounded(value, truncated, 1024)
-}
-
-pub(super) fn escaped_bounded(
-    value: &impl fmt::Display,
-    truncated: &mut bool,
-    limit: usize,
-) -> String {
-    struct Escaped {
-        value: String,
-        truncated: bool,
-        limit: usize,
-    }
-    impl Write for Escaped {
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            for c in s.chars() {
-                let escaped = c.escape_default();
-                if self.value.len() + escaped.len() > self.limit {
-                    self.truncated = true;
-                    return Err(fmt::Error);
-                }
-                self.value.extend(escaped);
-            }
-            Ok(())
-        }
-    }
-    let mut output = Escaped {
-        value: String::new(),
-        truncated: false,
-        limit,
-    };
-    let _ = write!(&mut output, "{value}");
-    *truncated |= output.truncated;
-    output.value
+/// `value` escaped and cut at 1024 characters, as every peer text is
+/// ([`crate::peer_text`]); a cut sets `truncated`.
+fn escaped(value: &impl fmt::Display, truncated: &mut bool) -> String {
+    let kept = crate::peer_text::escaped(value, 1024);
+    *truncated |= kept.more > 0;
+    kept.text
 }
 
 #[cfg(test)]

@@ -351,7 +351,8 @@ pub fn label(
     format!("device {device} {object} {property}{index}{priority}")
 }
 
-/// A previewed change: one WriteProperty, or a WritePropertyMultiple batch.
+/// A previewed change: one WriteProperty, a WritePropertyMultiple batch,
+/// or a revert's WriteProperty for each entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     /// The address every write goes to, the one its pre-images were read
@@ -363,6 +364,10 @@ pub struct Preview {
     pub items: Vec<Planned>,
     /// Sent as one WritePropertyMultiple.
     pub batch: bool,
+    /// A revert's ([`plan::undo_preview`], #3050): the desk's revert sends
+    /// a WriteProperty for each item, one after another, newest first as
+    /// listed, rather than the preview going out as one request.
+    pub reverts: bool,
     /// The whole change's tier.
     pub gate: Gate,
     /// Why the change takes that tier when it is above T1, in one short
@@ -391,6 +396,29 @@ impl Preview {
             "WritePropertyMultiple"
         } else {
             "WriteProperty"
+        }
+    }
+
+    /// What goes out and where, as a confirmation says it above the writes
+    /// (#3050): one WritePropertyMultiple of them, one WriteProperty, or,
+    /// for a revert's of several ([`reverts`](Self::reverts)), a
+    /// WriteProperty for each, one after another, newest first, as
+    /// [`plan::undo_preview`] lists them. `at` is the address as the front
+    /// end writes it.
+    pub fn requests(&self, at: &str) -> String {
+        let (count, device) = (self.items.len(), self.device);
+        if self.batch {
+            format!("one WritePropertyMultiple of {count} write(s) to device {device} at {at}")
+        } else if self.reverts && count > 1 {
+            format!(
+                "{count} WriteProperty requests to device {device} at {at}, one after another, \
+                 newest first"
+            )
+        } else {
+            // Any other preview of several writes is a batch: one that
+            // isn't sends only its first (`send::send`).
+            debug_assert!(count <= 1, "{count} writes, neither a batch nor a revert");
+            format!("one WriteProperty to device {device} at {at}")
         }
     }
 }

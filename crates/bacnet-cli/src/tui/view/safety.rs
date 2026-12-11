@@ -13,13 +13,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
 
 use super::{Theme, centered};
+use crate::tui::app::safety::pages::Dialog;
 use crate::tui::app::safety::{Form, Modal};
 use crate::tui::app::{App, Link};
 use crate::tui::safety::audit::Secret;
 use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::manage::{Action, DccTime, MAX_PASSWORD, Request};
-use crate::tui::safety::revert::Revert;
-use crate::tui::safety::{Change, Effect, Gate, Occupancy, Outcome, Planned, Tier};
+use crate::tui::safety::{Change, Effect, Gate, Occupancy, Outcome, Planned, Preview, Tier};
+
+mod paged;
 
 /// Draw `modal` over the screen.
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, theme: &Theme) {
@@ -56,27 +58,25 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, modal: &Modal, them
             ..
         } => {
             // The key guard runs from the first frame that shows it.
-            app.drawing_confirm(*req);
+            app.drawing(Dialog::Confirm(*req));
             let tier = tier_name(&change.gate());
-            let lines = confirm(change, app.style, typed, error.as_deref(), theme);
-            // An attached agent's request (#2185): who asks, and the queue.
-            match app.safety.agents.banner(*req) {
-                Some((who, queue)) => {
-                    let mut banner = vec![
-                        Line::styled(who, theme.danger()),
-                        Line::styled(queue, theme.dim()),
-                        Line::raw(""),
-                    ];
-                    banner.extend(lines);
-                    (format!(" Agent request: confirm ({tier}) "), banner)
-                }
-                None => (format!(" Confirm ({tier}) "), lines),
-            }
+            let (title, lines) = banner(app, *req, tier, theme);
+            let (gate, why) = (change.gate(), change_why(change));
+            let keys = keys(&gate, why, change.device(), typed, error.as_deref(), theme);
+            // Every item it sends, paged under the banner, the keys pinned
+            // (#3021, #3050).
+            let parts = (title, lines, keys);
+            return paged::confirmation(frame, area, app, (*req, change), parts, theme);
         }
         Modal::Result(outcomes) => (" Result ".to_string(), result(outcomes, theme)),
-        Modal::Ledger { notice, confirm } => (
+        // R asked: every change the light `y` sends, paged (#3021).
+        Modal::Ledger {
+            notice,
+            confirm: true,
+        } => return paged::light(frame, area, app, notice.as_deref(), theme),
+        Modal::Ledger { notice, .. } => (
             format!(" Session ledger ({}) ", app.safety.ledger.len()),
-            ledger(app, notice.as_deref(), *confirm, theme),
+            ledger(app, notice.as_deref(), theme),
         ),
         Modal::ExitGuard(error) => (
             " Changes still in effect ".to_string(),
@@ -295,85 +295,54 @@ fn request_lines(request: &Request, style: AddressStyle, theme: &Theme) -> Vec<L
     lines
 }
 
-/// One device's entries in a revert-all (#2968): each one's value now and
-/// the old one it puts back, whose they are, and how many devices are
-/// still to confirm before anything is sent.
-fn revert_lines(revert: &Revert, style: AddressStyle, theme: &Theme) -> Vec<Line<'static>> {
-    let group = &revert.group;
-    let at = group
-        .address
-        .as_ref()
-        .map_or_else(|| "where it is found".into(), |at| at.styled(style));
-    let mut lines = vec![Line::raw(format!(
-        "Revert {} change(s) on device {} at {at}, newest first, each read first:",
-        group.entries.len(),
-        group.device
-    ))];
-    for entry in &group.entries {
-        let undo = entry.undo();
-        let to = undo.as_ref().map_or("?".into(), |u| value_text(&u.text));
-        lines.push(Line::styled(entry.label(), theme.accent()));
-        let by = written_by(entry);
-        let now = value_text(&entry.written.text);
-        lines.push(Line::raw(format!("  {now} -> {to}{by}")));
-        lines.extend(undo.and_then(|undo| unshown(&entry.written, &undo, theme)));
+/// A confirmation's title, and above it, for an attached agent's request
+/// (#2185), who asks and the queue.
+fn banner(app: &App, req: u64, tier: &str, theme: &Theme) -> (String, Vec<Line<'static>>) {
+    match app.safety.agents.banner(req) {
+        Some((who, queue)) => (
+            format!(" Agent request: confirm ({tier}) "),
+            vec![
+                Line::styled(who, theme.danger()),
+                Line::styled(queue, theme.dim()),
+                Line::raw(""),
+            ],
+        ),
+        None => (format!(" Confirm ({tier}) "), Vec::new()),
     }
-    if !revert.rest.is_empty() {
-        lines.push(Line::styled(
-            format!(
-                "Nothing is sent until the {} other device(s) are confirmed too.",
-                revert.rest.len()
-            ),
-            theme.dim(),
-        ));
-    }
-    lines
 }
 
-/// The confirmation: what goes where (the device and its address, the one
-/// the change is bound to, #2560), and the tier's keys.
-fn confirm(
-    change: &Change,
-    style: AddressStyle,
+/// Why the change is above T1, as the planner (or, for an agent's
+/// request, the MCP server) gave it (#2973).
+fn change_why(change: &Change) -> Option<&'static str> {
+    match change {
+        Change::Write(preview) => preview.why,
+        Change::Device(_) => Some("device management reaches the whole device"),
+        Change::Revert(revert) => revert.group.tier.1,
+    }
+}
+
+/// What a write sends, and where (the device and its address, the one
+/// the change is bound to, #2560), as the tool says it for every front end
+/// (#3050): the line above its items.
+fn write_head(preview: &Preview, style: AddressStyle) -> Line<'static> {
+    let requests = preview.requests(&preview.address.styled(style));
+    let mut chars = requests.chars();
+    let first: String = (chars.next().map(|c| c.to_uppercase().collect())).unwrap_or_default();
+    Line::raw(format!("{first}{}:", chars.as_str()))
+}
+
+/// A confirmation's keys at its tier, and why it is above T1, after a
+/// blank line: the typed instance at T3, and why the last try failed.
+fn keys(
+    gate: &Gate,
+    why: Option<&str>,
+    device: u32,
     typed: &str,
     error: Option<&str>,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    // Why the change is above T1, as the planner (or, for an agent's
-    // request, the MCP server) gave it (#2973).
-    let (gate, why) = match change {
-        Change::Write(preview) => {
-            let at = preview.address.styled(style);
-            lines.push(Line::raw(if preview.batch {
-                format!(
-                    "One WritePropertyMultiple of {} write(s) to device {} at {at}:",
-                    preview.items.len(),
-                    preview.device
-                )
-            } else {
-                format!("One WriteProperty to device {} at {at}:", preview.device)
-            }));
-            for item in &preview.items {
-                lines.extend(item_lines(item, theme));
-            }
-            (preview.gate.clone(), preview.why)
-        }
-        Change::Device(request) => {
-            lines.extend(request_lines(request, style, theme));
-            (
-                request.gate(),
-                Some("device management reaches the whole device"),
-            )
-        }
-        Change::Revert(revert) => {
-            lines.extend(revert_lines(revert, style, theme));
-            (revert.gate(), revert.group.tier.1)
-        }
-    };
-    let device = change.device();
-    lines.push(Line::raw(""));
-    match &gate {
+    let mut lines = vec![Line::raw("")];
+    match gate {
         Gate::Allowed(Tier::T1) => lines.push(Line::styled(
             "T1: Enter sends it | Esc cancels",
             theme.accent(),
@@ -436,6 +405,19 @@ fn written_by(entry: &Entry) -> String {
 /// and cleaned and cut short here, #2985), and where it stands.
 fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
     let undo = entry.undo().map_or("?".into(), |u| value_text(&u.text));
+    Line::from(vec![
+        Span::raw(entry.label()),
+        Span::raw(format!(
+            ": {} (undo: {undo})",
+            value_text(&entry.written.text)
+        )),
+        Span::styled(marks(app, entry), theme.warn()),
+    ])
+}
+
+/// Where an entry stands, after its label: unanswered, from an earlier
+/// run, and whose it is.
+fn marks(app: &App, entry: &Entry) -> String {
     let state = match entry.state {
         State::Applied => "",
         State::Sending => " [sending]",
@@ -450,17 +432,10 @@ fn entry_line(app: &App, entry: &Entry, theme: &Theme) -> Line<'static> {
     // principal: the TUI reverts it in an armed session, and only that
     // writer's change (#2988).
     let by = written_by(entry);
-    Line::from(vec![
-        Span::raw(entry.label()),
-        Span::raw(format!(
-            ": {} (undo: {undo})",
-            value_text(&entry.written.text)
-        )),
-        Span::styled(format!("{state}{origin}{by}"), theme.warn()),
-    ])
+    format!("{state}{origin}{by}")
 }
 
-fn ledger(app: &App, notice: Option<&str>, confirm: bool, theme: &Theme) -> Vec<Line<'static>> {
+fn ledger(app: &App, notice: Option<&str>, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(notice) = notice {
         lines.extend(text_lines(notice, theme.warn()));
@@ -485,20 +460,10 @@ fn ledger(app: &App, notice: Option<&str>, confirm: bool, theme: &Theme) -> Vec<
         lines.push(entry_line(app, entry, theme));
     }
     lines.push(Line::raw(""));
-    if confirm {
-        lines.push(Line::styled(
-            format!(
-                "Revert {} change(s), newest first? y yes | Esc no",
-                app.safety.ledger.len()
-            ),
-            theme.warn(),
-        ));
-    } else {
-        lines.push(Line::styled(
-            "R revert all (relinquish our slots, restore old values) | Esc close",
-            theme.dim(),
-        ));
-    }
+    lines.push(Line::styled(
+        "R revert all (relinquish our slots, restore old values) | Esc close",
+        theme.dim(),
+    ));
     lines
 }
 

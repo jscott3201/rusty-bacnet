@@ -23,6 +23,10 @@ fn notify_state(state_tx: Option<&watch::Sender<ScConnectionState>>, state: ScCo
     }
 }
 
+/// The most characters of a NAK's details the connect error keeps, escapes
+/// counted, as of a WebSocket close reason.
+pub(crate) const NAK_DETAILS_CHARS: usize = 256;
+
 fn malformed_bvlc_result_error(error: Error) -> Error {
     match error {
         Error::Decoding(refused) => ScConnectError::MalformedBvlcResult {
@@ -37,6 +41,10 @@ fn malformed_bvlc_result_error(error: Error) -> Error {
 #[cfg(test)]
 #[path = "connect_validation_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "nak_details_tests.rs"]
+mod nak_details_tests;
 
 /// Close a socket the transport gives up after [`perform_handshake`]
 /// failed, as the initiator does on leaving AWAITING_ACCEPT (Annex
@@ -154,7 +162,13 @@ pub(super) async fn perform_handshake<W: WebSocketPort>(
                                 error_header_marker: *error_header_marker,
                                 error_class: *error_class,
                                 error_code: *error_code,
-                                error_details: error_details.clone(),
+                                // The hub's own text, up to about 64 KiB of
+                                // any UTF-8: escaped and cut before any
+                                // message holds it (#2909).
+                                error_details: crate::peer_text::bounded(
+                                    error_details,
+                                    NAK_DETAILS_CHARS,
+                                ),
                                 duplicate_vmac_reseeded: duplicate_vmac,
                             }
                             .into_bacnet_error())

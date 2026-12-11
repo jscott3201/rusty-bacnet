@@ -825,8 +825,14 @@ connections. A profile sets them with `hub_name_check = "off"` and
 `hub_key_pins = ["spki-sha256:..."]` in its `[sc]` table; the defaults are
 left out of a saved file, any other value is part of what an MCP consent
 covers, the flags override them (pins given on the command line replace the
-profile's), and the connection view shows both. The profile editor has no
-field for them. The preview asks for `y` on "Hub name check off" and, without
+profile's), and the connection view shows both. The profile editor's "Name
+check" field takes `required` or `off`, with a one-line warning under it when
+off, and its "Hub key pins" field takes the pins separated by commas or
+spaces, held to the profile file's rules (#2903). On that field Ctrl-F asks
+for the path of the hub's certificate file (a leading `~/` is the home
+directory) and adds the pin `sc-check` computes for it, naming the
+certificate's subject, so a CA's pin taken by mistake shows; the file must be
+a regular file, and is read while a session is up too. The preview asks for `y` on "Hub name check off" and, without
 a pin, on "No key pin". Both flags are refused wherever `--sc-key-exchange`
 is, a ninth or repeated pin at parse time, and an MCP server takes them from
 its profile only.
@@ -1154,7 +1160,9 @@ DNS, TCP, TLS, the WebSocket upgrade with the hub subprotocol, and
 Connect-Request/Accept), marks the one that failed and says what to try: an
 untrusted CA, an expired or future-dated certificate (with clock skew when it
 is close), a hub certificate for another host (the hint says every other check
-passed, and how to pin the hub's key if the check is turned off), a hub key
+passed, and how to pin the hub's key if the check is turned off, and a Names
+line under it lists the DNS names and IP addresses the certificate carries,
+at most 8, each cut at 64 characters and escaped; #2909), a hub key
 that matches no pin, a key mismatch, a missing client-authentication key usage, a proxy
 that drops the upgrade or refuses it with an HTTP status (which the hint
 names), an upgrade answer with a bad WebSocket header, a malformed one or
@@ -1446,12 +1454,26 @@ location, state texts and units, at any priority (an Access Door's
 Present_Value at 16 included). The preview says why a write is above T1. The
 full lists are in `crates/bacnet-tool/src/safety/tiers.rs`.
 
-Enter and `y` are ignored for 300 ms after a preview opens, so a repeating key
+A preview lists every write it sends, in the order they are sent (an
+agent's revert newest first, each a WriteProperty of its own). One
+longer than the screen (a long `writem`, or an agent's batch of up to 20
+writes) pages as a revert's list does (`PgDn`, `PgUp`, with a page line
+above the keys): what the write is and the keys stay in view, and Enter,
+`y` or the typed instance sends only once every page has been shown whole;
+a write not yet shown that the screen is too small for is named, and
+nothing is sent until the terminal is large enough to show it (#3050).
+
+Enter and `y` are ignored for 300 ms after a preview (or a revert's dialog) first
+appears, so a repeating key
 can't confirm a write unseen, and a preview left unconfirmed for two minutes is
 declined. Just before sending, the TUI reads the targets again; if a pre-image
 or a slot's holder changed since the preview, nothing is sent and the result
 says to review it again. A priority array that was read but isn't 16 values
 refuses the write. Esc declines; nothing is sent and the audit log records it.
+Quitting with a confirmation open declines it, as does the TUI ending
+another way (a signal, for one). No key disconnects or reconnects while
+one is open; a session that ends under it anyway records the decline with
+the reason `session-ended` (#3022).
 The result shows
 each write's outcome; one the device's policy refuses
 (SERVICE_REQUEST_DENIED) is shown as `DENIED by the device's policy`, apart
@@ -1544,14 +1566,23 @@ read before each revert catches it, and only while the target still
 holds its value. A revert is a write, at the tier of the write that puts the
 old value back (a priority 6 entry reverts at T3, whatever the profile
 says): when every entry is your own and T1, `R` then `y` reverts
-them, armed or not; otherwise the session must be armed, and each device's
+them, armed or not, and the dialog lists every entry newest first, in the
+order they go (each target, the value written and the value its revert
+sends); otherwise the session must be armed, and each device's
 entries are confirmed together at the tier of the strongest (Enter, `y`, or
-the device instance typed) before anything is sent; one device found at two
-addresses is confirmed once for each. Reverting needs a connection. The
+the device instance typed) before anything is sent, its dialog listing
+them all, those that set the tier first (not the order they are sent);
+one device found at two addresses is confirmed once for each. A revert's
+list longer than the screen pages (`PgDn`, `PgUp`, with a page line above
+the keys), and its dialog sends only once every page has been shown whole;
+an entry not yet shown that the screen is too small for is named, and the
+dialog sends nothing until the terminal is large enough to show it (#3021).
+While a write is still out, `R` and the exit guard's `r` wait for its
+answer, so its change is reverted too. Reverting needs a connection. The
 result names each entry left and why, and an entry that changed after it
 was confirmed is left too (#2988). Quitting with entries in the
 ledger, or with a write session request still out, opens the exit guard: `r`
-reverts all, through the same confirmations, and quits, `k` keeps them, records that in the audit log and quits
+reverts all, through the same dialogs as `R`, and quits, `k` keeps them, records that in the audit log and quits
 (also when passive or disconnected), Esc cancels. Entries left by an earlier
 run, whether kept or left by a crash, are listed when the next session on the
 profile starts; one a crash cut off mid-request is recorded as unknown. Changes
@@ -1673,8 +1704,8 @@ port isn't contended for. The agent host launches it as it launches
 (below), unless its `[mcp]` table sets `tui_listener = false`; the status
 bar shows `MCP n` with the agents attached. Over the socket or pipe the tools are
 read-only unless `mcp_writes = "elicit"`: then each write an agent asks
-for opens the TUI's preview dialog, and only your confirmation there
-sends it. Disarming the TUI refuses every request still waiting
+for opens the TUI's preview dialog, and only your confirmation there,
+once every page of it has been shown, sends it. Disarming the TUI refuses every request still waiting
 (`not-armed`). Screen `8`, the agent pane, lists every call the agents
 made, newest first, with its outcome and cost (the requests charged to it),
 and the write requests waiting for you with their ages; the watch list's
@@ -1877,8 +1908,10 @@ object and property they belong to, the same way the terminal UI does; see
 prints the count. An empty array prints `[]`. Names and text values are quoted
 and escaped as any character string is ([Value output](#value-output)); a
 semantic tag has no equals sign, while a valued NULL prints
-`"name"=null`. Invalid Tags bytes produce one `[invalid Tags] [raw ...]`
-marker for the complete payload. JSON keeps the `object`, `property` and
+`"name"=null`, and an enumerated value `"mode"=enumerated:2`, since nothing
+names a Tags value's enumeration. Invalid Tags bytes produce one
+`[invalid Tags] [raw ...]` marker for the complete payload. JSON keeps the
+`object`, `property` and
 string `value` fields, with an array index included in the property name, and
 adds the typed `decoded` form.
 
@@ -1887,8 +1920,19 @@ adds the typed `decoded` form.
 Text output names what the device sent:
 
 - enumerations by name in kebab case: `offnormal`, `open-loop`,
-  `degrees-fahrenheit`; a binary object's state as `active` or `inactive`. A
-  number the property's enumeration doesn't name prints as the number;
+  `degrees-fahrenheit`; a binary object's state as `active` or `inactive`,
+  and the states whose enumeration the object type sets by the same means: a
+  life safety point's or zone's (`alarm`), a Binary Lighting Output's
+  (`warn-relinquish`), an Access Door's command and alarm values
+  (`pulse-unlock`) and a Load Control's Present_Value (`shed-compliant`). A
+  number the enumeration doesn't name (a vendor's Event_State
+  value) prints as the number, which a write of that property reads back as
+  an enumeration. Where no enumeration is known, as for a Tags value, a
+  value of a property that takes any datatype (a Schedule's Present_Value
+  and Weekly_Schedule entries, a Channel's value) or a proprietary property,
+  an enumerated value prints as `enumerated:3`, the explicit form of the
+  [value grammar](#writing-properties), so it isn't taken for the Unsigned
+  `3` and writes back as an enumeration (#3046);
 - with `read` and `readm`, a binary or multi-state object's state (its
   Present_Value, Relinquish_Default, a Priority_Array slot and the like)
   followed by the object's own text: `active (Running)`, `2 (Low)`. The

@@ -134,14 +134,20 @@ fn sort(entries: &[Entry], chosen: impl Fn(&Entry) -> bool, plan: Option<&PlanGr
     sorted
 }
 
-/// A digest of the entries a client confirms putting back: each one's id,
+/// A digest of the entries a client confirms putting back, in the order
+/// the confirmation lists them and the desk sends them, newest first
+/// ([`Entry::revert_order`], #3050): each one's id, sequence number,
 /// target, address, what its write left and what puts the old value back.
+/// An entry that moved in that order since (its target written again) is
+/// another digest, so the revert is stale rather than sent in an order the
+/// client wasn't shown.
 fn digest(entries: &[Entry]) -> String {
-    let items: Vec<Value> = entries
-        .iter()
+    let items: Vec<Value> = newest_first(entries)
+        .into_iter()
         .map(|e| {
             json!([
                 e.id,
+                e.seq,
                 e.label(),
                 e.address.as_ref().map(ToString::to_string),
                 hex(&e.written.bytes),
@@ -152,17 +158,26 @@ fn digest(entries: &[Entry]) -> String {
     hex(&Sha256::digest(Value::Array(items).to_string().as_bytes()))
 }
 
-/// What the client is asked to confirm: each entry's revert, its target at
+/// `entries` as the desk reverts them: newest first.
+fn newest_first(entries: &[Entry]) -> Vec<&Entry> {
+    let mut sorted: Vec<&Entry> = entries.iter().collect();
+    sorted.sort_by_key(|entry| entry.revert_order());
+    sorted
+}
+
+/// What the client is asked to confirm: each entry's revert, newest first
+/// as the desk sends them ([`Entry::revert_order`], #3050), its target at
 /// its address (as the link writes it, `style`), from the value its write
 /// left to the one put back. Values came from devices, so are cleaned; a
 /// change whose two values show alike here though their bytes differ says
 /// so.
 fn message(entries: &[Entry], style: AddressStyle) -> String {
     let mut message = String::from(
-        "Confirm this T1 revert (WriteProperty): put back what these writes replaced. Each \
-         target is read first, and one that no longer holds the value written is left:\n",
+        "Confirm this T1 revert, a WriteProperty for each change, newest first as listed: put \
+         back what these writes replaced. Each target is read first, and one that no longer \
+         holds the value written is left:\n",
     );
-    for entry in entries {
+    for entry in newest_first(entries) {
         let at = entry
             .address
             .as_ref()

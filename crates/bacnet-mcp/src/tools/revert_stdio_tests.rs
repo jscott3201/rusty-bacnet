@@ -147,6 +147,57 @@ fn the_confirmation_names_the_entries_and_their_old_values() {
     assert_ne!(base, digest(&[rewritten]), "written");
 }
 
+/// Entry `id` of AO:`instance`'s Present_Value at 12, written `seq`-th.
+fn written(id: u64, seq: u64, instance: u32) -> Entry {
+    Entry {
+        seq,
+        instance,
+        ..pv(id, 12)
+    }
+}
+
+/// The confirmation lists the entries newest first, as the desk sends
+/// them (#3050): by sequence number, then id, whatever order the ledger
+/// file holds them in, here with entry 1 written again last (its id and
+/// sequence number disagree) and entries 2 and 3 tied.
+#[test]
+fn the_confirmation_lists_the_entries_newest_first() {
+    let entries = [
+        written(1, 9, 1),
+        written(2, 4, 2),
+        written(3, 4, 3),
+        written(4, 6, 4),
+    ];
+    let shown = message(&entries, AddressStyle::Bip);
+    assert!(shown.contains("newest first as listed"), "{shown}");
+    let at = |instance: u32| {
+        let label = format!("analog-output {instance} present-value");
+        (shown.find(&label)).unwrap_or_else(|| panic!("{label} in\n{shown}"))
+    };
+    let places: Vec<usize> = [1, 4, 3, 2].into_iter().map(at).collect();
+    assert!(places.is_sorted(), "1, 4, 3, 2 in\n{shown}");
+}
+
+/// The digest binds the entries in the order listed: the same entries in
+/// another file order are the same digest, while an entry written again
+/// since (a new sequence number, the same bytes, as the ledger continues
+/// an entry in place) is another, whether it moved in that order or not.
+#[test]
+fn the_digest_binds_the_order_listed() {
+    let entries = [written(1, 2, 1), written(2, 3, 2)];
+    let base = digest(&entries);
+    let swapped = [entries[1].clone(), entries[0].clone()];
+    assert_eq!(base, digest(&swapped), "file order");
+    let moved = [written(1, 4, 1), written(2, 3, 2)];
+    assert_ne!(base, digest(&moved), "entry 1 now first");
+    let rewritten = [written(1, 2, 1), written(2, 5, 2)];
+    assert_ne!(
+        base,
+        digest(&rewritten),
+        "entry 2 written again, still first"
+    );
+}
+
 /// A revert whose two values show alike in the confirmation, each cut
 /// before they differ, says they differ (#2985); one shown apart doesn't.
 #[test]

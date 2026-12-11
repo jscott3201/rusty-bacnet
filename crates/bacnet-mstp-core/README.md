@@ -50,6 +50,11 @@ serial port.
   with a starvation limit: `FixedQueues`, in arrays sized at compile
   time, `AllocQueues` with the `alloc` feature, or a `QueueStorage` of your
   own, whose methods are part of the crate's semver.
+- `EchoFilter`, for an adapter whose receiver hears the station's own
+  frames and can't tell when the echo has all come back (a host serial
+  port behind a USB adapter, say): after each frame it recognizes the echo
+  by its content, drops it, and passes everything else on. It keeps its
+  copy of the frame in an array sized at compile time.
 
 The Tokio MS/TP transport in `bacnet-transport` and the MS/TP simulator in
 `bacnet-mstp-sim` both drive this core.

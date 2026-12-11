@@ -93,6 +93,21 @@
 //! its state watches for, or a time limit taken from that state, drops it,
 //! and the drop is counted.
 //!
+//! # Echo
+//!
+//! A receiver left on while the driver sends hears the station's own frame.
+//! The core takes everything from the confirmed start to the completion as
+//! that echo, which suits a UART that hears each octet as it goes out. An
+//! adapter that can't tell when its echo has all come back, such as a host
+//! serial port read in chunks behind a USB adapter's receive latency, runs
+//! an [`EchoFilter`] after each frame instead: it recognizes the echo by
+//! its content, drops it, and passes everything else on, peers' octets that
+//! came with it included, to feed the core. Like the core it reads no
+//! clock: the adapter stamps each octet and services its
+//! [`deadline`](EchoFilter::deadline). The Tokio MS/TP transport in
+//! `bacnet-transport` runs it on a port that declares an echo, and so does
+//! the simulator in `bacnet-mstp-sim`.
+//!
 //! # Storage, and building the core on a microcontroller
 //!
 //! The core's large buffers belong to the caller, in one [`Storage`]
@@ -185,6 +200,7 @@ extern crate std;
 mod actions;
 mod config;
 mod counters;
+mod echo;
 mod errors;
 mod queue;
 mod state;
@@ -211,6 +227,7 @@ pub use config::{
     MstpCoreConfig, N_MIN_OCTETS, N_POLL, N_RETRY_TOKEN, T_NO_TOKEN, T_SLOT,
 };
 pub use counters::{LATENESS_BUCKETS, LatenessHistogram, MstpCounters, QueueCounters};
+pub use echo::{EchoEnded, EchoFilter, EchoFrameTooLong, EchoPushed};
 pub use errors::{RequestError, TransmitError};
 #[cfg(feature = "alloc")]
 pub use queue::AllocQueues;

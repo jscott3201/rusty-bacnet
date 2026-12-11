@@ -1,7 +1,9 @@
 //! Revert-all takes the tier of what it sends (#2968): each entry's revert
 //! is the write that puts its old value back, at that write's tier
 //! ([`plan::undo_gate`]). A person's own entries whose reverts are all T1
-//! keep the ledger's one light confirmation (`y`, armed or not); otherwise
+//! keep the ledger's one light confirmation (`y`, armed or not), which
+//! lists each entry's target, the value it wrote and the value its revert
+//! sends (#3021); otherwise
 //! the session must be armed and each device's entries are confirmed
 //! together, at the tier of the strongest (`Enter`, `y`, or the device
 //! instance typed), before anything is sent. The worker reverts only the
@@ -75,7 +77,7 @@ impl Revert {
             return Step::Send(ledger.to_vec());
         }
         let mut newest: Vec<&Entry> = ledger.iter().collect();
-        newest.sort_by_key(|e| std::cmp::Reverse(e.seq));
+        newest.sort_by_key(|e| e.revert_order());
         let mut confirmed = Vec::new();
         let mut groups: Vec<Group> = Vec::new();
         for entry in newest {

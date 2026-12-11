@@ -413,6 +413,34 @@ async fn the_probe_ends_at_its_deadline() {
     }
 }
 
+/// An octet held in the probe that nothing follows passes on at the probe's
+/// own deadline, which the task wakes for. Here a lone preamble octet read
+/// inside PASS_TOKEN's probe is line activity from the probe's end, so the
+/// station retries the token T_usage_timeout after that (RetrySendToken,
+/// Clause 9.5.6.6), not after a later wake.
+#[tokio::test(start_paused = true)]
+async fn an_octet_held_in_the_probe_passes_on_at_its_deadline() {
+    let (mut bus, token) = ring(SHORT_GRACE).await;
+    bus.return_token(&token, 4).await;
+    let passed = bus.next().await;
+    assert_eq!(passed.frame_type, FrameType::TOKEN);
+    // The grace ends with no echo; inside the probe, an octet that could
+    // begin it is held.
+    bus.until(passed.end + GRACE + TICK * 2).await;
+    bus.send_raw(&[0x55]);
+    let retry = bus.next().await;
+    assert_eq!((retry.frame_type, retry.destination), (FrameType::TOKEN, 4));
+    let released = passed.end + GRACE * 2;
+    assert!(retry.start >= released + T_USAGE_TIMEOUT);
+    assert!(retry.start <= released + T_USAGE_TIMEOUT + TICK * 2);
+    let counts = bus.transport.diagnostics().snapshot();
+    assert_eq!(counts.echo_missing, 1);
+    assert_eq!(counts.echo_mismatches, 0);
+    assert_eq!(counts.echo_fragments_dropped, 0);
+    assert_eq!(counts.mac.token_retries, 1);
+    bus.stop().await;
+}
+
 /// At a baud rate whose octet takes a whole millisecond, every instant the
 /// test and the station use falls on the timer's millisecond grid, so a copy
 /// of the station's frame can arrive at exactly the probe's end. Its deadline

@@ -52,7 +52,8 @@ use bacnet_encoding::primitives::{decode_application_value, decode_priority_date
 use bacnet_encoding::tags::TagClass;
 use bacnet_encoding::tags::tree::decode_tag_tree;
 use bacnet_types::enums::{
-    EngineeringUnits, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier,
+    BinaryLightingPV, BinaryPV, DoorAlarmState, DoorValue, EngineeringUnits, ErrorClass, ErrorCode,
+    LifeSafetyState, ObjectType, PropertyIdentifier, ResolvedEnum, ShedState,
 };
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{Date, PropertyValue, Time};
@@ -296,6 +297,97 @@ pub(crate) fn holds_state(property: PropertyIdentifier) -> bool {
     .contains(&property)
 }
 
+/// Whether an object type is a life safety point or zone.
+fn is_life_safety(object_type: ObjectType) -> bool {
+    [ObjectType::LIFE_SAFETY_POINT, ObjectType::LIFE_SAFETY_ZONE].contains(&object_type)
+}
+
+/// The life safety properties whose values are a BACnetLifeSafetyState.
+fn holds_life_safety_state(object_type: ObjectType, property: PropertyIdentifier) -> bool {
+    is_life_safety(object_type)
+        && [
+            PropertyIdentifier::PRESENT_VALUE,
+            PropertyIdentifier::ALARM_VALUES,
+            PropertyIdentifier::FAULT_VALUES,
+            PropertyIdentifier::LIFE_SAFETY_ALARM_VALUES,
+        ]
+        .contains(&property)
+}
+
+/// The enumeration an object type gives `property` where the property
+/// alone names none (Clause 12's property tables): a binary object's state
+/// is a BACnetBinaryPV, a life safety point's or zone's a
+/// BACnetLifeSafetyState, a Binary Lighting Output's a
+/// BACnetBinaryLightingPV, an Access Door's command a BACnetDoorValue and
+/// its alarm and fault value lists BACnetDoorAlarmStates, and a Load
+/// Control's Present_Value a BACnetShedState.
+fn object_enumeration(
+    object_type: ObjectType,
+    property: PropertyIdentifier,
+) -> Option<ResolvedEnum> {
+    type O = ObjectType;
+    type P = PropertyIdentifier;
+    let commanded =
+        [P::PRESENT_VALUE, P::RELINQUISH_DEFAULT, P::PRIORITY_ARRAY].contains(&property);
+    Some(match object_type {
+        _ if holds_state(property) && is_binary(object_type) => {
+            ResolvedEnum::BinaryPV(BinaryPV::INACTIVE)
+        }
+        _ if holds_life_safety_state(object_type, property) => {
+            ResolvedEnum::LifeSafetyState(LifeSafetyState::QUIET)
+        }
+        O::BINARY_LIGHTING_OUTPUT if commanded || property == P::FEEDBACK_VALUE => {
+            ResolvedEnum::BinaryLightingPV(BinaryLightingPV::OFF)
+        }
+        O::ACCESS_DOOR if commanded => ResolvedEnum::DoorValue(DoorValue::LOCK),
+        O::ACCESS_DOOR
+            if [P::ALARM_VALUES, P::FAULT_VALUES, P::MASKED_ALARM_VALUES].contains(&property) =>
+        {
+            ResolvedEnum::DoorAlarmState(DoorAlarmState::NORMAL)
+        }
+        O::LOAD_CONTROL if property == P::PRESENT_VALUE => {
+            ResolvedEnum::ShedState(ShedState::SHED_INACTIVE)
+        }
+        _ => return None,
+    })
+}
+
+/// The enumeration `property` itself holds ([`ResolvedEnum::from_property`]),
+/// with no object type to go by.
+fn property_enumeration(property: PropertyIdentifier) -> Option<ResolvedEnum> {
+    match ResolvedEnum::from_property(property, 0) {
+        ResolvedEnum::Unknown(_) => None,
+        known => Some(known),
+    }
+}
+
+/// The enumeration a value of `property` of an `object_type` object is
+/// from, when that is known: the one the object type gives it
+/// (`object_enumeration`: a binary, life safety, Binary Lighting Output,
+/// Access Door or Load Control state), or else the property's own, but
+/// none for a multi-state object's state, which is an Unsigned, and for
+/// Tracking_Value off the life safety objects (a Lighting Output's is a
+/// REAL). The value parser reads a name or a number typed for a property
+/// with one as an Enumerated, and the formatter shows an Enumerated of such
+/// a property by this enumeration's name, or as the bare number when it
+/// names none; an Enumerated of any other property (Tags, an ANY-typed
+/// property, a proprietary one) shows as `enumerated:N` (#3046).
+pub(crate) fn enumeration_of(
+    object_type: ObjectType,
+    property: PropertyIdentifier,
+) -> Option<ResolvedEnum> {
+    if holds_state(property) && is_multistate(object_type) {
+        return None;
+    }
+    if let Some(known) = object_enumeration(object_type, property) {
+        return Some(known);
+    }
+    if property == PropertyIdentifier::TRACKING_VALUE && !is_life_safety(object_type) {
+        return None;
+    }
+    property_enumeration(property)
+}
+
 /// Formats the values of one object.
 #[derive(Debug, Clone, Copy)]
 pub struct ValueFormat<'a> {
@@ -486,7 +578,12 @@ impl<'a> ValueFormat<'a> {
         }
     }
 
-    /// One application value of `property`.
+    /// One application value of `property`. An Enumerated shows by name,
+    /// or as the bare number its enumeration doesn't name, where the
+    /// property's enumeration is known (by the property, or by the object
+    /// type for a binary, life safety, Binary Lighting Output, Access Door
+    /// or Load Control state), and as `enumerated:N` where it isn't, so it
+    /// can't be taken for an Unsigned.
     pub fn element(&self, property: PropertyIdentifier, value: &PropertyValue) -> String {
         if holds_state(property)
             && let Some(state) = self.state(value)
@@ -495,6 +592,9 @@ impl<'a> ValueFormat<'a> {
         }
         if let Some((date, time)) = self.priority_date_time(property, value) {
             return primitive::date_time(&date, &time);
+        }
+        if let PropertyValue::Enumerated(raw) = value {
+            return primitive::enumerated(enumeration_of(self.object_type, property), *raw);
         }
         primitive::text(property, value, self.floats)
     }

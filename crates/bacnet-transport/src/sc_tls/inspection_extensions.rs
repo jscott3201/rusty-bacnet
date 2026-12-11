@@ -9,7 +9,6 @@ use x509_parser::{
     prelude::*,
 };
 
-use super::super::peer_info::escaped_bounded;
 use super::{
     ScExtensionInspection, ScFindingArea as Area, ScFindingKind as Kind, ScInspectedCertificate,
     ScInspectionFinding,
@@ -81,11 +80,9 @@ fn value(
         finding(findings, area, Kind::Truncated);
         return;
     }
-    let mut truncated = false;
-    output
-        .values
-        .push(escaped_bounded(text, &mut truncated, 256));
-    if truncated {
+    let kept = crate::peer_text::escaped(text, 256);
+    output.values.push(kept.text);
+    if kept.more > 0 {
         finding(findings, area, Kind::Truncated);
     }
 }

@@ -382,6 +382,32 @@ fn outcomes(sent: Vec<Sent>) -> Vec<(String, Outcome)> {
     sent.into_iter().map(|s| (s.label, s.outcome)).collect()
 }
 
+/// The reason a `declined` record gives for a confirmation its session's
+/// end cleared, by a reconnect or a disconnect (#3022).
+pub(crate) const SESSION_ENDED: &str = "session-ended";
+
+/// What a `declined` record says of `change`: a write's targets and tier;
+/// for a revert-all, every entry of it, those of the devices confirmed
+/// before this one and after it too (#2988), with the device declined; a
+/// device management request as its own record gives it, without its
+/// password (the app dropped it).
+fn declined(change: &Change) -> Value {
+    match change {
+        Change::Write(preview) => {
+            let items: Vec<Value> = preview.items.iter().map(item_json).collect();
+            json!({ "items": items, "tier": preview.gate.name() })
+        }
+        Change::Revert(revert) => {
+            let after = revert.rest.iter().flat_map(|group| &group.entries);
+            let all = revert.confirmed.iter().chain(&revert.group.entries);
+            let ids: Vec<u64> = all.chain(after).map(|e| e.id).collect();
+            let device = revert.group.device;
+            json!({ "revert": ids, "device": device, "tier": revert.gate().name() })
+        }
+        Change::Device(request) => request.audit_json(),
+    }
+}
+
 impl<'a> Runner<'a> {
     /// Run `job` on this desk for an attached agent, then show the ledger
     /// and how it went.
@@ -467,34 +493,13 @@ impl<'a> Runner<'a> {
                 }
                 tell(sink, SafetyEvent::Disarmed).await;
             }
-            SafetyCommand::Declined {
-                change: Change::Write(preview),
-            } => {
-                let items: Vec<Value> = preview.items.iter().map(item_json).collect();
-                let fields = json!({ "items": items, "tier": preview.gate.name() });
-                self.desk
-                    .record(&self.caller(sink), "declined", fields)
-                    .await;
-            }
-            SafetyCommand::Declined {
-                change: Change::Revert(revert),
-            } => {
-                // Every entry of the revert-all is declined: those of the
-                // devices confirmed before this one and after it too (#2988).
-                let after = revert.rest.iter().flat_map(|group| &group.entries);
-                let all = revert.confirmed.iter().chain(&revert.group.entries);
-                let ids: Vec<u64> = all.chain(after).map(|e| e.id).collect();
-                let device = revert.group.device;
-                let fields =
-                    json!({ "revert": ids, "device": device, "tier": revert.gate().name() });
-                self.desk
-                    .record(&self.caller(sink), "declined", fields)
-                    .await;
-            }
-            SafetyCommand::Declined {
-                change: Change::Device(request),
-            } => {
-                let fields = request.audit_json();
+            SafetyCommand::Declined { change, ended } => {
+                let mut fields = declined(&change);
+                // One its session's end cleared says so (#3022); the
+                // person's own decline gives no reason, as before.
+                if ended {
+                    fields["why"] = json!(SESSION_ENDED);
+                }
                 self.desk
                     .record(&self.caller(sink), "declined", fields)
                     .await;

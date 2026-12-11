@@ -9,7 +9,7 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
 use super::*;
 use crate::tui::app::Overlay;
-use crate::tui::app::safety::Modal;
+use crate::tui::app::safety::{CONFIRM_GUARD, Modal};
 use crate::tui::profile::Safety;
 use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::{Change, Level, SafetyCommand, SafetyEvent, Stored};
@@ -154,6 +154,7 @@ fn ctrl_c_on_a_preview_declines_it() {
         device: 100,
         items: Vec::new(),
         batch: false,
+        reverts: false,
         gate: Gate::Allowed(Tier::T1),
         why: None,
     });
@@ -168,7 +169,8 @@ fn ctrl_c_on_a_preview_declines_it() {
     assert_eq!(
         commands,
         [Command::Safety(SafetyCommand::Declined {
-            change: Change::Write(preview)
+            change: Change::Write(preview),
+            ended: false,
         })]
     );
     assert_eq!(app.overlay, Overlay::None);
@@ -190,6 +192,7 @@ fn confirming() -> App {
             device: 100,
             items: Vec::new(),
             batch: false,
+            reverts: false,
             gate: Gate::Allowed(Tier::T1),
             why: None,
         })),
@@ -202,7 +205,6 @@ fn confirming() -> App {
 
 #[test]
 fn enter_right_after_a_preview_opens_is_ignored() {
-    use crate::tui::app::safety::CONFIRM_GUARD;
     let mut app = confirming();
     assert!(
         press(&mut app, KeyCode::Enter).is_empty(),
@@ -428,6 +430,7 @@ fn write(before: Stored, value: Stored) -> Change {
         device: 100,
         items: vec![item],
         batch: false,
+        reverts: false,
         gate: Gate::Allowed(Tier::T1),
         why: None,
     }))
@@ -579,15 +582,21 @@ fn shown_modal(app: &App) -> Option<Modal> {
 }
 
 /// An armed session's exit guard, then its revert-all of `entries`: the
-/// worker asked when each is light, else the first device's dialog.
-/// Returns the request sent, if one was.
+/// worker asked when each is light (through the light `y`'s dialog, drawn
+/// first), else the first device's dialog. Returns the request sent, if
+/// one was.
 fn revert_on_the_way_out(app: &mut App, entries: Vec<Entry>) -> Option<u64> {
     ready(app, true, entries);
     worker(app, WorkerEvent::Safety(SafetyEvent::Armed { minutes: 10 }));
     press_with(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
     press_with(app, KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert!(matches!(shown_modal(app), Some(Modal::ExitGuard(_))));
-    match press(app, KeyCode::Char('r')).as_slice() {
+    let mut commands = press(app, KeyCode::Char('r'));
+    if let Some(Modal::Ledger { confirm: true, .. }) = shown_modal(app) {
+        advance(app, CONFIRM_GUARD);
+        commands = press(app, KeyCode::Char('y'));
+    }
+    match commands.as_slice() {
         [Command::Safety(SafetyCommand::Revert { req, .. })] => Some(*req),
         [] => None,
         other => panic!("{other:?}"),
@@ -601,6 +610,7 @@ fn later_revert_all(app: &mut App, entries: Vec<Entry>) -> (Option<Modal>, bool)
     press(app, KeyCode::Char('u'));
     let mut commands = press(app, KeyCode::Char('R'));
     if let Some(Modal::Ledger { confirm: true, .. }) = shown_modal(app) {
+        advance(app, CONFIRM_GUARD);
         commands = press(app, KeyCode::Char('y'));
     }
     if let [Command::Safety(SafetyCommand::Revert { req, .. })] = commands.as_slice() {

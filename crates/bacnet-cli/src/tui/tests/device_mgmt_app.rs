@@ -171,7 +171,13 @@ fn a_blank_password_sends_none_and_a_decline_drops_it() {
     type_text(&mut app, "s3cret");
     press(&mut app, KeyCode::Enter);
     let commands = press(&mut app, KeyCode::Esc);
-    let [Command::Safety(SafetyCommand::Declined { change })] = commands.as_slice() else {
+    let [
+        Command::Safety(SafetyCommand::Declined {
+            change,
+            ended: false,
+        }),
+    ] = commands.as_slice()
+    else {
         panic!("{commands:?}");
     };
     let Change::Device(declined) = change else {

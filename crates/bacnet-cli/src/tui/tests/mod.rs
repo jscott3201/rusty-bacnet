@@ -88,6 +88,8 @@ mod mcp_approve;
 #[cfg(feature = "mcp")]
 mod mcp_approve_keys;
 #[cfg(feature = "mcp")]
+mod mcp_approve_pages;
+#[cfg(feature = "mcp")]
 mod mcp_approve_revert;
 #[cfg(feature = "mcp")]
 mod mcp_attach;
@@ -131,8 +133,12 @@ mod routed_path_hint;
 mod sc_codes;
 #[cfg(feature = "sc-tls")]
 mod sc_hub;
+#[cfg(feature = "sc-tls")]
+mod sc_hub_names;
 mod sc_layout;
 mod sc_lint;
+mod sc_pin_file;
+mod sc_profile_hub;
 mod sc_profile_tls;
 mod sc_profiles;
 #[cfg(feature = "sc-tls")]
@@ -154,11 +160,14 @@ mod writes_app;
 mod writes_arrays;
 mod writes_by_instance;
 mod writes_by_name;
+mod writes_confirm_pages;
 mod writes_indexed;
 mod writes_ledger;
 mod writes_ledger_refused;
 mod writes_outcomes;
+mod writes_pages;
 mod writes_revert;
+mod writes_session_end;
 mod writes_tiers;
 
 use std::net::Ipv4Addr;

@@ -329,7 +329,12 @@ pub enum ScConnectError {
         error_class: u16,
         /// BACnet Error Code value carried by the NAK.
         error_code: u16,
-        /// Optional UTF-8 details carried by the NAK.
+        /// The details the NAK carried, empty when it had none: the hub's
+        /// own text, so escaped and cut (#2909). Printable ASCII stays as
+        /// it is, but for `"`, `'` and `\`, which take a backslash; tab,
+        /// carriage return and line feed show as `\t`, `\r` and `\n`, and
+        /// any other character as `\u{..}`. Past 256 characters it is cut
+        /// and ends with `… (N more characters)`.
         error_details: String,
         /// Whether a duplicate-VMAC NAK caused the transport to reseed its local VMAC.
         duplicate_vmac_reseeded: bool,

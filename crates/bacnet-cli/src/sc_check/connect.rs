@@ -63,6 +63,11 @@ struct Failure {
     error_code: Option<String>,
     /// The certificates a refused hub presented, leaf first; not verified.
     presented: Vec<Presented>,
+    /// For a hub certificate for another host, the names it carries, as
+    /// the text shows them under the hint (#2909); the JSON has them in
+    /// `presented`.
+    #[serde(skip)]
+    names: Option<String>,
     /// The phase that failed, and each phase's mark, for the human
     /// timeline.
     #[serde(skip)]
@@ -80,6 +85,20 @@ struct Presented {
     #[serde(skip)]
     not_after: String,
     signature_algorithm: String,
+    /// Its first DNS names and IP addresses, bounded (#2909).
+    names: Vec<PresentedName>,
+    /// How many more it carries.
+    more_names: usize,
+}
+
+/// One name a refused hub's certificate carries.
+#[derive(Serialize)]
+struct PresentedName {
+    /// The name as the certificate has it, a DNS name cut at 64
+    /// characters. Not escaped here: the JSON writer escapes.
+    name: String,
+    /// Whether the name went on past the cut.
+    cut: bool,
 }
 
 /// Dial the hub once with the command line's SC settings, and disconnect.
@@ -132,6 +151,7 @@ fn run(args: &TransportArgs) -> Result<Option<ScTlsReport>, Error> {
 fn failure(error: &Error) -> Failure {
     let failure = ScFailure::from_error(error);
     let diagnosis = sc_doctor::diagnose(&failure.fault);
+    let names = failure.mismatched_names().map(ToString::to_string);
     Failure {
         phase: diagnosis.failed.map(phase_key),
         summary: diagnosis.summary,
@@ -141,14 +161,27 @@ fn failure(error: &Error) -> Failure {
         presented: failure
             .presented
             .into_iter()
-            .map(|cert| Presented {
-                subject: cert.subject,
-                issuer: cert.issuer,
-                not_after_unix: cert.not_after_unix,
-                not_after: cert.not_after,
-                signature_algorithm: cert.signature_algorithm,
+            .map(|cert| {
+                let names = cert.names.unwrap_or_default();
+                Presented {
+                    subject: cert.subject,
+                    issuer: cert.issuer,
+                    not_after_unix: cert.not_after_unix,
+                    not_after: cert.not_after,
+                    signature_algorithm: cert.signature_algorithm,
+                    names: names
+                        .names
+                        .iter()
+                        .map(|name| PresentedName {
+                            name: name.raw(),
+                            cut: name.is_cut(),
+                        })
+                        .collect(),
+                    more_names: names.more,
+                }
             })
             .collect(),
+        names,
         at: diagnosis.failed,
         marks: diagnosis.marks,
     }
@@ -231,13 +264,16 @@ fn failed(failure: &Failure, output: &mut impl Write) -> io::Result<()> {
         writeln!(output, "  {}", timeline.join(", "))?;
     }
     writeln!(output, "  Hint: {}", failure.hint)?;
+    if let Some(names) = &failure.names {
+        writeln!(output, "  Names: {names} (as presented, not verified)")?;
+    }
+    // A hub's reason for a NAK is its own text. The transport escapes it;
+    // this is printed escaped and bounded on its one line as well, so
+    // nothing in it can pass for a line of the report.
+    let detail = crate::screen_text::one_line(&failure.detail);
     match &failure.error_code {
-        Some(code) => writeln!(
-            output,
-            "  Detail: {} (BACnet/SC error code {code})",
-            failure.detail
-        )?,
-        None => writeln!(output, "  Detail: {}", failure.detail)?,
+        Some(code) => writeln!(output, "  Detail: {detail} (BACnet/SC error code {code})")?,
+        None => writeln!(output, "  Detail: {detail}")?,
     }
     for (index, cert) in failure.presented.iter().enumerate() {
         writeln!(

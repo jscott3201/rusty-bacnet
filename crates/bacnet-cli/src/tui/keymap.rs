@@ -578,6 +578,8 @@ fn safety(key: KeyEvent) -> Option<Action> {
         KeyCode::Tab | KeyCode::Down => ModalKey::Next,
         KeyCode::BackTab | KeyCode::Up => ModalKey::Prev,
         KeyCode::Backspace => ModalKey::Backspace,
+        KeyCode::PageDown => ModalKey::PageDown,
+        KeyCode::PageUp => ModalKey::PageUp,
         _ => ModalKey::Char(typed(key)?),
     }))
 }
@@ -657,7 +659,11 @@ fn connection(app: &App, key: KeyEvent) -> Option<Action> {
     if !editing && key.code == KeyCode::Char('x') {
         return Some(Action::Disconnect);
     }
+    // Ctrl-F: the SC editor's pins field takes a pin from a certificate
+    // file (#2903). The key reference lists it as `Ctrl-F`.
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     Some(Action::Connection(match key.code {
+        KeyCode::Char(ch) if editing && ctrl && ch.eq_ignore_ascii_case(&'f') => Key::PinFile,
         KeyCode::Tab | KeyCode::Down => Key::Next,
         KeyCode::BackTab | KeyCode::Up => Key::Prev,
         KeyCode::Enter => Key::Submit,

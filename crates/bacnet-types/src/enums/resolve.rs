@@ -38,7 +38,11 @@ macro_rules! resolved_enum {
         /// identifier to decide which `BACnetXxx` enum a raw number denotes.
         /// Values whose enumeration cannot be determined from the property alone
         /// (vendor-proprietary or object-type-dependent properties) become
-        /// [`ResolvedEnum::Unknown`], preserving the raw number.
+        /// [`ResolvedEnum::Unknown`], preserving the raw number. Three variants
+        /// (the commanded value of a Binary Lighting Output or an Access Door,
+        /// and a Load Control's Present_Value) are known only by the object
+        /// type, so [`ResolvedEnum::from_property`] never yields them; a
+        /// caller that knows the object type builds them.
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub enum ResolvedEnum {
             $(
@@ -56,6 +60,23 @@ macro_rules! resolved_enum {
             pub const fn name(&self) -> Option<&'static str> {
                 match self {
                     $( Self::$variant(v) => v.name(), )+
+                    Self::Unknown(_) => None,
+                }
+            }
+
+            /// The named constant `value` is in this value's enumeration
+            /// (`"OFFNORMAL"` for 2 in an EventState), or `None` when the
+            /// enumeration names no constant `value` (a vendor or reserved
+            /// value) or this is [`ResolvedEnum::Unknown`]. For naming a value
+            /// by an enumeration known some other way than by its property,
+            /// such as a Binary Lighting Output's Present_Value by its object
+            /// type.
+            pub fn value_name(&self, value: u32) -> Option<&'static str> {
+                match self {
+                    $( Self::$variant(_) => <$ty>::ALL_NAMED
+                        .iter()
+                        .find(|&&(_, named)| u32::from(named.to_raw()) == value)
+                        .map(|&(name, _)| name), )+
                     Self::Unknown(_) => None,
                 }
             }
@@ -146,6 +167,10 @@ resolved_enum! {
     LiftCarDirection(LiftCarDirection),
     LiftCarDoorCommand(LiftCarDoorCommand),
     AuditLevel(AuditLevel),
+    // The object type gives these; `from_property` never yields them.
+    BinaryLightingPV(BinaryLightingPV),
+    DoorValue(DoorValue),
+    ShedState(ShedState),
 }
 
 impl ResolvedEnum {

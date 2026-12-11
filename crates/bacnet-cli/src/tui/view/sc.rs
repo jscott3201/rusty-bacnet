@@ -485,6 +485,11 @@ fn doctor<'a>(sc: &ScState, compact: bool, theme: &Theme) -> Vec<Row<'a>> {
         Row::hang(Line::from(vec![label, text]), NOTE_INDENT)
     };
     rows.push(note("Hint", theme.warn(), Span::raw(d.hint.clone())));
+    // A hub certificate for another host: the names it does carry, bounded
+    // and escaped, as the hub sent them (#2909).
+    if let Some(names) = last.failure.mismatched_names() {
+        rows.push(note("Names", theme.warn(), Span::raw(names.to_string())));
+    }
     // The BACnet error code by name, as a management tool would report the
     // failure (Annex AB.7.5); its number only when it has no name (#2438).
     if let Some(code) = last.failure.code {

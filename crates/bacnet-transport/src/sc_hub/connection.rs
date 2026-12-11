@@ -289,9 +289,12 @@ pub(super) async fn serve_connection(
                         "Hub refused the TLS handshake from {peer_addr}: {refusal}"
                     );
                 } else {
+                    // The library's text can hold the client's certificate
+                    // names, as the client wrote them (#2909).
                     crate::warn_throttled!(
                         ctx.admission.connection_warning,
-                        "Hub TLS handshake failed for {peer_addr}: {e}"
+                        "Hub TLS handshake failed for {peer_addr}: {}",
+                        crate::peer_text::bounded(&e, crate::sc_tls::tls_failure::LIBRARY_CHARS)
                     );
                 }
                 if let Some(tcp_stream) = tcp_stream {

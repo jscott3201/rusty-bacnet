@@ -138,7 +138,8 @@ async fn a_value_shows_as_its_bytes_in_the_revert_dialog() {
     site.press(KeyCode::Char('R')).await;
     let shown = screen(&mut site.app, 120, 40);
     assert!(shown.contains("Revert 1 change(s)"), "{shown}");
-    assert!(shown.contains("@12: 42 (undo: 7)"), "{shown}");
+    assert!(shown.contains("@12 [earlier run]"), "{shown}");
+    assert!(shown.contains("  wrote 42; sends 7"), "{shown}");
     assert!(
         !shown.contains("SPOOF") && !shown.contains("EVIL"),
         "{shown}"
@@ -266,6 +267,7 @@ async fn a_refused_ledger_is_shown_and_nothing_is_written_or_reverted() {
             device: LAB,
             items: Vec::new(),
             batch: false,
+            reverts: false,
             gate: Gate::Allowed(Tier::T1),
             why: None,
         }),

@@ -7,16 +7,12 @@
 //! text.
 
 use bacnet_encoding::constructed::{ConstructedElement, ElementShape};
-use bacnet_types::enums::{
-    PropertyIdentifier, ResolvedBits, ResolvedEnum, resolve_bits, resolve_enum,
-};
+use bacnet_types::enums::{PropertyIdentifier, ResolvedBits, resolve_bits};
 use bacnet_types::primitives::PropertyValue;
 use serde::Serialize;
 
 use super::primitive::{date_text, plain_bits, time_text};
-use super::{
-    ValueFormat, constructed, decode_all, event_parameter, holds_state, is_binary, tagged,
-};
+use super::{ValueFormat, constructed, decode_all, enumeration_of, event_parameter, tagged};
 use crate::label::kebab;
 use crate::octets::hex;
 
@@ -290,7 +286,7 @@ impl ValueFormat<'_> {
             PropertyValue::OctetString(bytes) => Datum::Octets { octets: hex(bytes) },
             PropertyValue::Enumerated(raw) => Datum::Enumerated {
                 value: *raw,
-                name: self.enum_name(property, value),
+                name: self.enum_name(property, *raw),
             },
             PropertyValue::BitString { .. } => Datum::Bits {
                 bits: bit_digits(value),
@@ -329,20 +325,13 @@ impl ValueFormat<'_> {
         }
     }
 
-    /// The name of an enumerated value of `property`: a binary object's
-    /// state, or the property's own enumeration.
-    fn enum_name(&self, property: PropertyIdentifier, value: &PropertyValue) -> Option<String> {
-        if let PropertyValue::Enumerated(raw @ (0 | 1)) = value
-            && holds_state(property)
-            && is_binary(self.object_type)
-        {
-            return Some(if *raw == 1 { "active" } else { "inactive" }.into());
-        }
-        match resolve_enum(property, value)? {
-            ResolvedEnum::Unknown(_) => None,
-            // A number outside the enumeration's names prints as itself.
-            named => Some(kebab(named)).filter(|name| name.parse::<u64>().is_err()),
-        }
+    /// The name of an enumerated value of `property` in the enumeration the
+    /// text names it by ([`super::enumeration_of`]): the one the object type
+    /// gives the property (a binary object's state, say), or else the
+    /// property's own. `None` for a number the enumeration doesn't name.
+    fn enum_name(&self, property: PropertyIdentifier, raw: u32) -> Option<String> {
+        let name = enumeration_of(self.object_type, property)?.value_name(raw)?;
+        Some(kebab(name))
     }
 }
 
