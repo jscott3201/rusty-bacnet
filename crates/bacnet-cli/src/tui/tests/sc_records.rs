@@ -9,6 +9,7 @@ use bacnet_types::enums::{ErrorClass, ErrorCode, ScConnectionState};
 use bacnet_types::primitives::{Date, Time};
 use insta::assert_snapshot;
 
+use super::sc_lint::credentials;
 use super::sc_screen::{PRIMARY_VMAC, connected, identity, sc, sc_app};
 use super::*;
 use crate::tui::app::sc::View;
@@ -61,6 +62,9 @@ fn session() -> App {
         },
     );
     sc(&mut app, ScReport::Dialing(identity()));
+    // Read credentials, so the wide frame is the same in every build.
+    let checked = Ok(credentials(Vec::new()));
+    sc(&mut app, ScReport::Credentials(Box::new(checked)));
     tick(&mut app, at(1));
     sc(
         &mut app,
