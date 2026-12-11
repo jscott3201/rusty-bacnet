@@ -1,8 +1,7 @@
 //! Replay of damaged and hostile journals: each refusal, what still
 //! verifies after it, and how far the count may move.
 
-use super::replay_tests::raw_transaction;
-use super::tests::{append, image, journal, lenient, mark, strict, transaction};
+use super::tests::{append, image, journal, lenient, mark, raw_transaction, strict, transaction};
 use super::*;
 
 const NARROW: SequenceCycle = SequenceCycle::Unsigned32;
@@ -358,6 +357,19 @@ fn an_entry_that_does_not_fit_the_counts_is_damage_and_none_of_its_transaction_a
         replay(&shrunk).1.damage.unwrap().cause,
         DamageCause::DoesNotFit
     );
+}
+
+#[test]
+fn a_log_that_has_counted_nothing_holds_nothing_to_replace() {
+    // An image that claims records under a count of 0 gets none replaced.
+    let replace = Entry::Replace {
+        sequence_number: 1,
+        record: &[],
+    };
+    let octets = journal(mark(4, 0), &[transaction(5, &[replace])]);
+    let (applied, replayed) = lenient(&octets, Some(image(4, 0, 8, 3)), NARROW);
+    assert!(applied.is_empty());
+    assert_eq!(replayed.damage.unwrap().cause, DamageCause::DoesNotFit);
 }
 
 #[test]

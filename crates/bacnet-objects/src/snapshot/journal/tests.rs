@@ -35,6 +35,18 @@ pub(super) fn journal(mark: Option<Mark>, transactions: &[Vec<u8>]) -> Vec<u8> {
     journal
 }
 
+/// A transaction with `body` as it stands, both checksums right.
+pub(super) fn raw_transaction(number: u64, body: &[u8]) -> Vec<u8> {
+    let mut octets = (body.len() as u32).to_be_bytes().to_vec();
+    octets.extend_from_slice(&number.to_be_bytes());
+    let checksum = crate::durable::crc32(&octets);
+    octets.extend_from_slice(&checksum.to_be_bytes());
+    octets.extend_from_slice(body);
+    let checksum = crate::durable::crc32(&octets);
+    octets.extend_from_slice(&checksum.to_be_bytes());
+    octets
+}
+
 pub(super) fn mark(generation: u64, total_record_count: u64) -> Option<Mark> {
     Some(Mark {
         generation,
@@ -152,11 +164,10 @@ fn hand_built_entries() -> [Entry<'static>; 6] {
 }
 
 #[test]
-fn the_layout_is_fixed_and_the_mark_lies_in_the_first_512_octets() {
+fn the_layout_is_fixed() {
     assert_eq!(HEADER_LEN, 18);
     assert_eq!((MARK_OFFSET, MARK_LEN), (18, 24));
     assert_eq!(TRANSACTIONS_OFFSET, 42);
-    assert!(MARK_OFFSET + MARK_LEN <= 512);
     assert_eq!(TRANSACTION_HEADER_LEN + TRANSACTION_TRAILER_LEN, 20);
     assert_eq!(MAX_BODY_LEN + 20, MAX_TRANSACTION_LEN);
     assert_eq!(ZERO_MARK, [0; 24]);

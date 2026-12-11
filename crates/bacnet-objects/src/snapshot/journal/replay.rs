@@ -241,9 +241,14 @@ impl Counts {
             Entry::Replace {
                 sequence_number, ..
             } => {
-                // Held: within `held` numbers back from the newest.
+                // Held: within `held` numbers back from the newest. A log
+                // that has counted no record holds none, whatever the
+                // caller's image says.
                 let back = cycle.distance(*sequence_number, self.total_record_count);
-                if !cycle.holds(*sequence_number) || back >= u64::from(self.held) {
+                if !cycle.holds(*sequence_number)
+                    || !cycle.holds(self.total_record_count)
+                    || back >= u64::from(self.held)
+                {
                     return None;
                 }
             }

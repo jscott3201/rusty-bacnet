@@ -111,6 +111,9 @@ pub const MARK_OFFSET: usize = HEADER_LEN;
 pub const MARK_LEN: usize = 8 + 8 + 4 + 4;
 /// Where the first transaction starts, and the length of an empty journal.
 pub const TRANSACTIONS_OFFSET: usize = MARK_OFFSET + MARK_LEN;
+// The mark is rewritten in place, and is taken as written whole or not at
+// all: it must lie inside the first sector of any medium.
+const _: () = assert!(TRANSACTIONS_OFFSET <= 512);
 /// The octets of a transaction before its body: the body's length, the
 /// transaction's number and their checksum.
 pub const TRANSACTION_HEADER_LEN: usize = 4 + 8 + 4;
@@ -346,5 +349,7 @@ impl TransactionBuilder {
 mod damage_tests;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod sequence_tests;
 #[cfg(test)]
 mod tests;
