@@ -619,8 +619,10 @@ As built (PR 2c, the surfaces of §8's PR 2 column):
   records, as many as our port serves of its longest lists, and counts
   the rest (`+N more`, and an `omitted` element ending the JSON list);
   the rest are still decoded, so a list with a bad record past the
-  1,024th falls back whole. The splitter's own bound (10,000 elements)
-  still caps the walk. MCP adds its own caps and envelopes each peer
+  1,024th falls back whole. A single value (a hub connection, a health)
+  that a device sends as several records is shown as a list and cut the
+  same way. The splitter's own bound (10,000 elements) still caps the
+  walk. MCP adds its own caps and envelopes each peer
   string; the element kinds are not plain, so their text is enveloped
   too.
 - The TUI's SC screen has a fourth middle view, **Port rows**: this
@@ -634,13 +636,19 @@ As built (PR 2c, the surfaces of §8's PR 2 column):
   friends) with tags `sc_hub_connection` and so on; the state by name,
   times as `BACnetDateTime`, the error as `(ErrorClass, ErrorCode)`, the
   VMAC and UUID as `bytes` (as `ScHub` takes them), the strings
-  uncut, since a program reads them and no terminal shows them.
+  uncut, since a program reads them and no terminal shows them. A
+  single value sent as several records reads as `.octets` only, where
+  the formatter shows the list; left so, as no device of ours sends one.
   `add_sc_network_port(hub=, hub_accept_uris=)` lends a running
   `ScHub`: the port gets its read-only `ScHubFunctionStatus` view and
-  nothing that changes the hub. A hub not running is refused
+  nothing that changes the hub. The `ScHub` keeps that view in a slot of
+  its own, set when a start stores the hub and cleared when a stop takes
+  it, so a lend never waits for a call that holds the hub across an
+  await (`status()`, `sessions()`). A hub not running is refused
   (`BacnetStateError`); the view keeps that run's records, all ended
   once the hub stops, and a hub started again is not followed. The
-  docstring and `docs/python-api.md` carry §5.7's exposure note.
+  records are dated by the clock of the server that lent the hub last.
+  The docstring and `docs/python-api.md` carry §5.7's exposure note.
 - PICS: no generator change was needed; the rows come from the port's
   metadata at the claim. A test reaches claim 24 past the refusal
   through the objects crate's `test-support` feature

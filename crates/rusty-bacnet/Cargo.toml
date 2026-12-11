@@ -38,6 +38,8 @@ tracing.workspace = true
 [dev-dependencies]
 # The ReinitializeDevice context's after-reply runner (#2924).
 bacnet-server = { workspace = true, features = ["test-support"] }
+# The certificates of the hub lending tests (#2852).
+bacnet-test-pki.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 

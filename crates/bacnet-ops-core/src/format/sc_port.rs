@@ -93,15 +93,13 @@ pub(super) fn element_name(element: ConstructedElement) -> Option<&'static str> 
 }
 
 /// How many of `element`'s records a value writes out:
-/// [`MAX_RECORDS_SHOWN`] for the status lists, and no bound for any other
-/// element.
+/// [`MAX_RECORDS_SHOWN`] for every kind here, a single value that a device
+/// sends as many records included, and no bound for any other element.
 pub(super) fn records_shown(element: ConstructedElement) -> usize {
-    use ConstructedElement as E;
-    match element {
-        E::ScHubFunctionConnection | E::ScDirectConnection | E::ScFailedConnectionRequest => {
-            MAX_RECORDS_SHOWN
-        }
-        _ => usize::MAX,
+    if element_name(element).is_some() {
+        MAX_RECORDS_SHOWN
+    } else {
+        usize::MAX
     }
 }
 

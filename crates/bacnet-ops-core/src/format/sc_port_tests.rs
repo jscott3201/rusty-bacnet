@@ -476,6 +476,25 @@ fn a_long_list_is_cut_and_counted() {
     );
 }
 
+/// A single value that a device sends as many records is cut as a list
+/// is: its first records written out, then the count, in text and JSON.
+#[test]
+fn a_single_value_sent_as_many_records_is_cut_too() {
+    let total = MAX_RECORDS_SHOWN + 5;
+    let records = vec![BACnetSCHubConnection::NEVER; total];
+    let octets = octets(&records, encode_sc_hub_connection);
+    let shown = text(P::SC_PRIMARY_HUB_CONNECTION_STATUS, &octets);
+    assert!(
+        shown.ends_with(&format!("; +5 more] ({total} items)")),
+        "{}",
+        &shown[shown.len() - 60..]
+    );
+    let json = data(P::SC_PRIMARY_HUB_CONNECTION_STATUS, &octets);
+    let items = json.as_array().unwrap();
+    assert_eq!(items.len(), MAX_RECORDS_SHOWN + 1);
+    assert_eq!(items[MAX_RECORDS_SHOWN]["text"], json!("+5 more"));
+}
+
 /// An empty list reads as one, and the rows are the Network Port's only:
 /// another object's property with the same number keeps the generic view.
 #[test]

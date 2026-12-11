@@ -84,7 +84,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
     timeline(frame, events, app, theme);
 }
 
-/// The middle as one pane with three views; returns its height.
+/// The middle as one pane with four views; returns its height.
 fn narrow_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Theme) -> u16 {
     let inner = usize::from(rest.width.saturating_sub(2));
     let rows = view_rows(&app.sc, app.sc.view, inner, room, theme);
@@ -101,11 +101,11 @@ fn narrow_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Th
     height
 }
 
-/// The middle at [`WIDE_WIDTH`] and up: the chain or the doctor, with the
-/// credentials beside it; returns its height.
+/// The middle at [`WIDE_WIDTH`] and up: the chain, the doctor or the port
+/// rows, with the credentials beside it; returns its height.
 fn wide_middle(frame: &mut Frame, rest: Rect, room: u16, app: &App, theme: &Theme) -> u16 {
     let sc = &app.sc;
-    // Tab still steps through all three; on the credentials, the chain shows.
+    // Tab still steps through all four; on the credentials, the chain shows.
     let left_view = match sc.view {
         View::Doctor => View::Doctor,
         View::Records => View::Records,

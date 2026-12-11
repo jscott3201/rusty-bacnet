@@ -105,7 +105,9 @@ impl BACnetServer {
     /// nodes reach the hub by (informational, at most 16, no secrets: every
     /// reader sees them). Lending gives the port a view of the hub's
     /// records, never a way to change the hub; after the hub stops the view
-    /// serves that run's records, all ended. Every reader of the port
+    /// serves that run's records, all ended. The port dates the records by
+    /// its server's clock: a hub lent to two servers dates them by the clock
+    /// of the server that lent it last. Every reader of the port
     /// learns the address, VMAC and device UUID of each node the hub
     /// accepted and of each peer it refused: a site that must not show them
     /// does not lend the hub.

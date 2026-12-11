@@ -4,7 +4,7 @@
 //! It accepts TLS WebSocket connections from SC nodes and relays messages
 //! between them per ASHRAE 135-2020 Annex AB.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -18,6 +18,8 @@ use bacnet_transport::sc_hub::{
     ScHubGracefulTimeouts, ScHubHandshakeTimeouts, ScHubProbePolicy, ScHubRegistrationKind,
     ScHubShutdownOutcome,
 };
+use bacnet_types::sc_port::ScHubFunctionStatus;
+use bacnet_types::sync::MutexExt;
 
 use crate::errors::to_py_err;
 
@@ -69,9 +71,18 @@ use crate::errors::to_py_err;
 #[pyclass(name = "ScHub", module = "rusty_bacnet")]
 pub struct PyScHub {
     inner: Arc<Mutex<Option<ScHub>>>,
+    /// The running hub's port view (#2852), kept beside `inner` so a lend
+    /// never waits for a call that holds the hub across an await: set when
+    /// a start stores the hub, cleared when a stop or shutdown takes it.
+    /// Held only to copy or swap the `Arc`, never across an await or a call
+    /// into Python.
+    lent: Arc<StdMutex<Option<HubView>>>,
     config: HubConfig,
     address: Arc<Mutex<Option<String>>>,
 }
+
+/// What a Network Port is lent: the hub's read-only records.
+type HubView = Arc<dyn ScHubFunctionStatus>;
 
 #[derive(Clone, Copy)]
 enum AdmissionPolicy {
@@ -175,23 +186,41 @@ impl HubConfig {
 impl PyScHub {
     /// The running hub's read-only view of its connections and refused
     /// requests, for a Network Port to serve (#2852); refused before
-    /// `start()`, after `stop()`, and while a start, a stop or another
-    /// call holds the hub (never waited for: the caller holds the GIL, and
-    /// a stop can log through it). The view stays readable after a later
-    /// stop, showing the records that hub kept, every connection ended; a
-    /// hub started again keeps new records that this view does not follow.
-    pub(crate) fn port_status(
-        &self,
-    ) -> PyResult<Arc<dyn bacnet_types::sc_port::ScHubFunctionStatus>> {
-        let guard = self.inner.try_lock().map_err(|_| {
-            PyRuntimeError::new_err(
-                "the hub is busy with a start, a stop or another call: try again",
-            )
-        })?;
-        guard
-            .as_ref()
-            .map(ScHub::port_status)
-            .ok_or_else(not_started)
+    /// `start()` and after `stop()`. Never waits: the view is kept apart
+    /// from the hub, so a call that holds the hub (`status()`) doesn't
+    /// hold up a lend. The view stays readable after a later stop, showing
+    /// the records that hub kept, every connection ended; a hub started
+    /// again keeps new records that this view does not follow.
+    pub(crate) fn port_status(&self) -> PyResult<HubView> {
+        // Copied out first: the refusal is built through Python.
+        let view = self.lent.locked().clone();
+        view.ok_or_else(not_started)
+    }
+
+    /// Binds a hub from `config` and stores it, its port view beside it.
+    async fn begin(
+        inner: &Mutex<Option<ScHub>>,
+        lent: &StdMutex<Option<HubView>>,
+        address: &Mutex<Option<String>>,
+        config: &HubConfig,
+    ) -> PyResult<()> {
+        let (hub, addr) = config.start().await?;
+        *address.lock().await = Some(addr);
+        let mut held = inner.lock().await;
+        *lent.locked() = Some(hub.port_status());
+        *held = Some(hub);
+        Ok(())
+    }
+
+    /// Takes the running hub out, its port view with it, and stops it; a
+    /// hub not running is left alone.
+    async fn end(inner: &Mutex<Option<ScHub>>, lent: &StdMutex<Option<HubView>>) {
+        let mut held = inner.lock().await;
+        let view = lent.locked().take();
+        drop(view);
+        if let Some(mut hub) = held.take() {
+            hub.stop().await;
+        }
     }
 }
 
@@ -445,6 +474,7 @@ impl PyScHub {
         let certificate_bindings = crate::hub_bindings::bindings(certificate_bindings, vmac_arr)?;
         Ok(Self {
             inner: Arc::new(Mutex::new(None)),
+            lent: Arc::default(),
             config: HubConfig {
                 listen: listen.to_string(),
                 cert: cert.to_string(),
@@ -476,17 +506,11 @@ impl PyScHub {
     fn start<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         crate::logging_bridge::refresh_at_start(py);
         let inner = self.inner.clone();
+        let lent = self.lent.clone();
         let config = self.config.clone();
         let address = self.address.clone();
 
-        let future = async move {
-            let (hub, addr) = config.start().await?;
-
-            *address.lock().await = Some(addr);
-            *inner.lock().await = Some(hub);
-
-            Ok(())
-        };
+        let future = async move { Self::begin(&inner, &lent, &address, &config).await };
         crate::py_async::future_into_py(py, crate::unit_result(future))
     }
 
@@ -497,10 +521,9 @@ impl PyScHub {
     /// started hub is a safe no-op.
     fn stop<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
+        let lent = self.lent.clone();
         let future = async move {
-            if let Some(mut hub) = inner.lock().await.take() {
-                hub.stop().await;
-            }
+            Self::end(&inner, &lent).await;
             Ok(())
         };
         crate::py_async::future_into_py(py, crate::unit_result(future))
@@ -519,9 +542,12 @@ impl PyScHub {
     /// safe to call afterwards.
     fn shutdown_gracefully<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
+        let lent = self.lent.clone();
         crate::py_async::future_into_py(py, async move {
             let mut hub = {
                 let mut guard = inner.lock().await;
+                let view = lent.locked().take();
+                drop(view);
                 guard.take().ok_or_else(not_started)?
             };
             let outcome = hub.shutdown_gracefully().await;
@@ -684,6 +710,7 @@ impl PyScHub {
         crate::logging_bridge::refresh_at_start(py);
         let self_ref = slf.clone().unbind();
         let inner = slf.borrow().inner.clone();
+        let lent = slf.borrow().lent.clone();
         let config = slf.borrow().config.clone();
         let address = slf.borrow().address.clone();
         crate::py_async::future_into_py(py, async move {
@@ -693,11 +720,7 @@ impl PyScHub {
                     return Ok(self_ref);
                 }
             }
-            let (hub, addr) = config.start().await?;
-
-            *address.lock().await = Some(addr);
-            *inner.lock().await = Some(hub);
-
+            Self::begin(&inner, &lent, &address, &config).await?;
             Ok(self_ref)
         })
     }
@@ -714,10 +737,9 @@ impl PyScHub {
         _exc_tb: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.clone();
+        let lent = self.lent.clone();
         let future = async move {
-            if let Some(mut hub) = inner.lock().await.take() {
-                hub.stop().await;
-            }
+            Self::end(&inner, &lent).await;
             Ok(())
         };
         crate::py_async::future_into_py(py, crate::unit_result(future))
@@ -748,3 +770,7 @@ impl PyScHub {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "hub_lend_tests.rs"]
+mod lend_tests;

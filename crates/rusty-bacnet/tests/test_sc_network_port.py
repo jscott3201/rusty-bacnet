@@ -7,8 +7,8 @@ import asyncio
 import unittest
 
 from rusty_bacnet import (
-    BACnetServer, BacnetProtocolError, ObjectIdentifier, ObjectType, PropertyIdentifier as P,
-    PropertyValue as V, ScEndpoint,
+    BACnetServer, BacnetProtocolError, BacnetStateError, ObjectIdentifier, ObjectType,
+    PropertyIdentifier as P, PropertyValue as V, ScEndpoint,
 )
 from test_sc_hub_mtls import MtlsFixture, SERVER_UUID
 
@@ -98,6 +98,31 @@ class LentHubTests(MtlsFixture):
         self.assertEqual(server._pending_registration_count(), 0)
         server.add_sc_network_port(2, "SC port", hub=hub,
                                    hub_accept_uris=[await hub.url()])
+        self.assertEqual(server._pending_registration_count(), 1)
+
+    async def test_a_lend_does_not_wait_for_a_status_call(self):
+        hub = self.hub()
+        self.addAsyncCleanup(self.stop_hub, hub)
+        await asyncio.wait_for(hub.start(), 3)
+        # Each status() holds the hub across an await on Tokio's threads; a
+        # lend made meanwhile neither waits for it nor fails.
+        calls = [asyncio.ensure_future(hub.status()) for _ in range(64)]
+        for _ in range(64):
+            sc_server().add_sc_network_port(2, "SC port", hub=hub)
+        for status in await asyncio.wait_for(asyncio.gather(*calls), 5):
+            self.assertTrue(status["listening"])
+
+    async def test_a_stopped_hub_is_not_lent_and_a_restarted_one_is(self):
+        hub = self.hub()
+        self.addAsyncCleanup(self.stop_hub, hub)
+        await asyncio.wait_for(hub.start(), 3)
+        await asyncio.wait_for(hub.stop(), 5)
+        with self.assertRaises(BacnetStateError) as refused:
+            sc_server().add_sc_network_port(2, "SC port", hub=hub)
+        self.assertEqual(refused.exception.state, "not_running")
+        await asyncio.wait_for(hub.start(), 3)
+        server = sc_server()
+        server.add_sc_network_port(2, "SC port", hub=hub)
         self.assertEqual(server._pending_registration_count(), 1)
 
 
