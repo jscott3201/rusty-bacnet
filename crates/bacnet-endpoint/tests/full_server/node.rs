@@ -3,15 +3,18 @@
 //! it serves states what both roles do.
 use super::*;
 use bacnet_client::client::{Broadcast, ClientOptions};
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_services::cov::CovNotificationRequest;
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::constructed::BACnetPropertyValue;
 use bacnet_types::enums::{EnableDisable, ReinitializedState, ServiceSupported};
 use bacnet_types::error::Error;
 use std::sync::Arc;
 
-/// A node like [`lab`]'s, built with `config`, whose full server accepts
-/// DeviceCommunicationControl and ReinitializeDevice from anyone.
-async fn dcc_lab(config: SessionConfig) -> Lab {
+/// A node like [`lab`]'s, with `requests` (the default when `None`), whose
+/// full server accepts DeviceCommunicationControl and ReinitializeDevice
+/// from anyone.
+async fn dcc_lab(requests: Option<RequestSettings>) -> Lab {
     let wire = Wire::new();
     let peer = BACnetServer::generic_builder()
         .device(DeviceIdentity::new(PEER_DEVICE, 42).unwrap())
@@ -29,15 +32,19 @@ async fn dcc_lab(config: SessionConfig) -> Lab {
         .unwrap();
     let port = wire.port(NODE);
     let (node_sent, node_link) = (port.sent(), port.handle());
-    let mut session = EndpointSession::new(port.build(), SessionRole::Both, config)
-        .unwrap()
+    let node = Node::builder(Prebuilt::new(port.build()))
         .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
-        .with_database(database(NODE_DEVICE, 42.0))
-        .with_server(
+        .database(database(NODE_DEVICE, 42.0))
+        .server(
             BACnetServer::generic_builder()
                 .dcc_policy(bacnet_server::server::DccPolicy::LegacyPermissive)
                 .on_reinitialize(|_, _| Ok(())),
         );
+    let node = match requests {
+        Some(requests) => node.requests(requests),
+        None => node,
+    };
+    let mut session = node.build().await.unwrap();
     session.start().await.unwrap();
     let client = session.client().unwrap();
     Lab {
@@ -106,7 +113,7 @@ fn cov_notification(invoke_id: u8) -> Bytes {
 /// fail with the typed error, and nothing is sent.
 #[tokio::test(start_paused = true)]
 async fn disable_initiation_stops_every_initiation_on_the_node() {
-    let lab = dcc_lab(SessionConfig::default()).await;
+    let lab = dcc_lab(None).await;
     control(&lab, EnableDisable::DISABLE_INITIATION, None).await;
     let before = lab.node_sent.len();
 
@@ -128,7 +135,7 @@ async fn disable_initiation_stops_every_initiation_on_the_node() {
 /// acknowledgment of a COV notification (Clause 16.1).
 #[tokio::test(start_paused = true)]
 async fn a_disabled_node_still_answers() {
-    let lab = dcc_lab(SessionConfig::default()).await;
+    let lab = dcc_lab(None).await;
     let (node, other) = (Wire::mac(NODE), Wire::mac(OTHER));
     control(&lab, EnableDisable::DISABLE_INITIATION, None).await;
 
@@ -159,7 +166,7 @@ async fn a_disabled_node_still_answers() {
 /// enable both roles again.
 #[tokio::test(start_paused = true)]
 async fn the_duration_and_a_restart_enable_the_node_again() {
-    let lab = dcc_lab(SessionConfig::default()).await;
+    let lab = dcc_lab(None).await;
     control(&lab, EnableDisable::DISABLE_INITIATION, Some(1)).await;
     assert!(disabled(client_reads(&lab.client).await));
     tokio::time::sleep(Duration::from_secs(61)).await;
@@ -186,7 +193,7 @@ async fn an_operator_override() {
         other,
         node_link,
         ..
-    } = dcc_lab(SessionConfig::default()).await;
+    } = dcc_lab(None).await;
     other
         .device_communication_control(
             &Wire::mac(NODE),
@@ -217,12 +224,11 @@ async fn an_operator_override() {
 /// notifications do.
 #[tokio::test(start_paused = true)]
 async fn a_waiting_request_loses_its_retry() {
-    let lab = dcc_lab(SessionConfig {
-        requests: bacnet_types::request_settings::RequestSettings::new()
+    let lab = dcc_lab(Some(
+        bacnet_types::request_settings::RequestSettings::new()
             .with_apdu_timeout(std::time::Duration::from_secs(1))
             .with_apdu_retries(2),
-        ..SessionConfig::default()
-    })
+    ))
     .await;
     let silent = Wire::mac(9);
     let read =
@@ -327,12 +333,11 @@ async fn services_by_group_read_range(lab: &Lab) -> Vec<u8> {
 /// the session's.
 #[tokio::test(start_paused = true)]
 async fn the_node_device_states_both_roles() {
-    let lab = dcc_lab(SessionConfig {
-        requests: bacnet_types::request_settings::RequestSettings::new()
+    let lab = dcc_lab(Some(
+        bacnet_types::request_settings::RequestSettings::new()
             .with_apdu_timeout(std::time::Duration::from_millis(2_500))
             .with_apdu_retries(2),
-        ..SessionConfig::default()
-    })
+    ))
     .await;
     let PropertyValue::BitString { data, .. } =
         node_device(&lab, PropertyIdentifier::PROTOCOL_SERVICES_SUPPORTED).await
@@ -363,35 +368,32 @@ async fn the_node_device_states_both_roles() {
     stop(lab).await;
 }
 
-/// The node's settings have one place, the session's Device identity: a
-/// session without one builds no full server, and a builder's other
-/// identity is refused rather than replaced, both before the link starts.
+/// The node's settings have one place, the node's Device identity: a
+/// node without one builds no full server, and a builder's other identity
+/// is refused rather than replaced, both before the link starts. (Since
+/// #2617 PR 5b the first is refused at build, where it was refused at
+/// start.)
 #[tokio::test(start_paused = true)]
 async fn the_node_settings_have_one_place() {
     let wire = Wire::new();
-    let mut anonymous = EndpointSession::new(
-        wire.port(NODE).build(),
-        SessionRole::Both,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_server(BACnetServer::generic_builder());
-    let error = anonymous
-        .start()
+    let error = Node::builder(Prebuilt::new(wire.port(NODE).build()))
+        .silent_client()
+        .server(BACnetServer::generic_builder())
+        .build()
         .await
-        .expect_err("no identity, no full server");
-    assert!(error.to_string().contains("identity"), "{error}");
+        .err()
+        .expect("no identity, no full server");
+    assert!(error.to_string().contains("needs device()"), "{error}");
 
-    let mut session = EndpointSession::new(
-        wire.port(PEER).build(),
-        SessionRole::Both,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
-    .with_server(
-        BACnetServer::generic_builder().device(DeviceIdentity::new(NODE_DEVICE + 1, 42).unwrap()),
-    );
+    let mut session = Node::builder(Prebuilt::new(wire.port(PEER).build()))
+        .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
+        .server(
+            BACnetServer::generic_builder()
+                .device(DeviceIdentity::new(NODE_DEVICE + 1, 42).unwrap()),
+        )
+        .build()
+        .await
+        .unwrap();
     let error = session
         .start()
         .await
@@ -407,19 +409,17 @@ async fn the_node_settings_have_one_place() {
 async fn the_sessions_own_identity_is_taken_on_a_small_link() {
     let wire = Wire::new();
     let identity = DeviceIdentity::new(NODE_DEVICE, 42).unwrap();
-    let mut session = EndpointSession::new(
-        wire.port(NODE).receive_capacity(480).build(),
-        SessionRole::Both,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .device(identity.clone())
-    .with_server(
-        BACnetServer::generic_builder().device(identity.clone().with_services(&[
-            ServiceSupported::READ_PROPERTY,
-            ServiceSupported::WRITE_PROPERTY,
-        ])),
-    );
+    let mut session = Node::builder(Prebuilt::new(wire.port(NODE).receive_capacity(480).build()))
+        .device(identity.clone())
+        .server(
+            BACnetServer::generic_builder().device(identity.clone().with_services(&[
+                ServiceSupported::READ_PROPERTY,
+                ServiceSupported::WRITE_PROPERTY,
+            ])),
+        )
+        .build()
+        .await
+        .unwrap();
     session.start().await.expect("the session's own identity");
     let accepted = session
         .server()
@@ -481,14 +481,15 @@ async fn a_who_is_behind_the_number_question_is_held_back() {
         })
     };
     let node_sent = port.sent();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
-            .with_server(
-                BACnetServer::generic_builder()
-                    .dcc_policy(bacnet_server::server::DccPolicy::LegacyPermissive),
-            );
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
+        .server(
+            BACnetServer::generic_builder()
+                .dcc_policy(bacnet_server::server::DccPolicy::LegacyPermissive),
+        )
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let client = session.client().unwrap();
 

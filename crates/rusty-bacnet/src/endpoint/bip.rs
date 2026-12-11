@@ -11,10 +11,11 @@
 //! The default vendor identifier is 555 and flows through this single identity.
 
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
-use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::link::BipLink;
+use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_transport::bip::{BipMode, BipTransport};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::data_link::DataLink;
@@ -69,7 +70,8 @@ async fn bvlc_tables(
         .read()
         .await
         .as_ref()
-        .and_then(|session| session.bvlc_tables())
+        .and_then(|session| session.link().bip.as_ref())
+        .map(|bip| bip.tables.clone())
         .ok_or_else(|| not_running("endpoint not started"))
 }
 
@@ -108,15 +110,18 @@ impl BipEndpointConfig {
         if let Some(source) = &config.source_audit {
             source.provision(&config.identity, &mut db)?;
         }
-        let mut builder = BipEndpointBuilder::new(config.interface, config.port, config.broadcast)
+        let link = BipLink::new(config.interface, config.port, config.broadcast)
             .share_port_by_address(config.share_port_by_address)
             .share_wildcard_port(config.share_wildcard_port)
-            .role(SessionRole::Both)
-            .queue_capacity(config.queue_capacity)
-            .client_timers(config.apdu_timeout_ms, config.apdu_retries)
-            .min_request_interval_ms(config.min_request_interval_ms)
             .mode(config.mode.clone())
-            .multicast(config.multicast)
+            .multicast(config.multicast);
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(config.apdu_timeout_ms))
+            .with_apdu_retries(config.apdu_retries)
+            .with_min_request_interval(Duration::from_millis(config.min_request_interval_ms));
+        let mut builder = Node::builder(link)
+            .queue_capacity(config.queue_capacity)
+            .requests(requests)
             .database(db)
             .device(config.identity.clone());
         if let Some(instance) = config.registered_network_port {
@@ -128,17 +133,19 @@ impl BipEndpointConfig {
             builder = builder.registered_network_port(oid);
         }
         if let Some(source) = &config.source_audit {
-            builder = source.bind(builder);
+            builder = source.select(builder, Some, |_| None);
         }
         // A refusal's database goes: the next start builds the objects
         // again from their registrations (#2766).
-        let mut session = builder
-            .build_session_wrapped(crate::app_transport::AppTransport::from)
-            .map_err(|refused| to_py_err(refused.into()))?;
-        if let Some(source) = &config.source_audit {
-            session = source.select(session);
-        }
-        Ok(Running::new(config.server.install(session)))
+        let session = Box::pin(
+            builder
+                .map_transport(crate::app_transport::AppTransport::from)
+                .server(config.server.builder())
+                .build(),
+        )
+        .await
+        .map_err(|refused| to_py_err(refused.into()))?;
+        Ok(Running::new(session))
     }
 }
 
@@ -692,7 +699,8 @@ impl PyBipEndpoint {
                 let guard = inner.read().await;
                 guard
                     .as_ref()
-                    .and_then(|session| session.foreign_registration())
+                    .and_then(|session| session.link().bip.as_ref())
+                    .map(|bip| bip.status.snapshot().foreign_registration)
                     .ok_or_else(|| not_running("endpoint not started"))?
             };
             crate::registration_dicts::registration_dict(registration)

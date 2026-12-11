@@ -38,7 +38,7 @@ pub fn encode_iam_apdu(identity: &DeviceIdentity) -> Result<Vec<u8>, Error> {
 
 /// Standalone client settings. Its existing API takes a header-table value,
 /// so this adapter floors the raw Device ceiling; Device and I-Am stay raw.
-/// EndpointSession itself retains the raw ceiling and floors only its headers.
+/// A [`Node`](crate::Node) itself retains the raw ceiling and floors only its headers.
 pub fn client_config(identity: &DeviceIdentity) -> bacnet_client::client::ClientConfig {
     let mut config = bacnet_client::client::ClientConfig::default();
     apply_to_client_config(identity, &mut config);
@@ -48,7 +48,7 @@ pub fn client_config(identity: &DeviceIdentity) -> bacnet_client::client::Client
 /// Apply the Device's receive capacity and segmentation without changing
 /// the client's APDU timeout or retries. The client then does what the
 /// Device's segmentation says, as an endpoint session's client does
-/// (#2617): see [`EndpointSession::client`](crate::session::EndpointSession::client).
+/// (#2617): see [`Node::client`](crate::Node::client).
 pub fn apply_to_client_config(
     identity: &DeviceIdentity,
     config: &mut bacnet_client::client::ClientConfig,

@@ -1,5 +1,7 @@
 use super::super::*;
+use crate::Node;
 use bacnet_endpoint_core::coordinator::CanonicalPeer;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::sc::ScTransport;
 use bacnet_types::enums::ConfirmedServiceChoice as S;
 #[path = "../../bacnet-server/tests/support/sc_number_socket.rs"]
@@ -72,33 +74,25 @@ async fn sc_number_control_queue_full_closed_and_apdu_progress() {
     count(&observed.socket_dropped, 1).await;
 }
 
-async fn start() -> (
-    EndpointSession<ScTransport<GateSocket>>,
-    Peer,
-    Arc<Observed>,
-) {
+async fn start() -> (Node<ScTransport<GateSocket>>, Peer, Arc<Observed>) {
     let (transport, peer, observed) = fixture();
-    let mut session = EndpointSession::new(
-        transport,
-        SessionRole::Both,
-        SessionConfig {
-            queue_capacity: 2,
-            ..Default::default()
-        },
-    )
-    .unwrap()
-    .with_database(database())
-    .device(
-        crate::DeviceIdentity::new(7, 0)
-            .unwrap()
-            .with_name("progress"),
-    )
-    .with_server(bacnet_server::server::BACnetServer::generic_builder());
+    let mut session = Node::builder(Prebuilt::new(transport))
+        .queue_capacity(2)
+        .device(
+            crate::DeviceIdentity::new(7, 0)
+                .unwrap()
+                .with_name("progress"),
+        )
+        .database(database())
+        .server(bacnet_server::server::BACnetServer::generic_builder())
+        .build()
+        .await
+        .unwrap();
     let (result, ()) = bounded(async { tokio::join!(session.start(), peer.accept()) }).await;
     result.unwrap();
     (session, peer, observed)
 }
-async fn ack(session: &EndpointSession<ScTransport<GateSocket>>, peer: &Peer) {
+async fn ack(session: &Node<ScTransport<GateSocket>>, peer: &Peer) {
     let (operation, acknowledged) = session
         .server()
         .unwrap()

@@ -26,7 +26,6 @@ use std::sync::Arc;
 
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
-use bacnet_endpoint::session::SessionRole;
 use bacnet_endpoint_core::endpoint_ingress::{EndpointApduDestination, EndpointIngress};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
@@ -43,9 +42,9 @@ use mstp_wire::{FrameType, MstpFrame, pfm_frame, token_frame};
 use rb17_harness::*;
 
 async fn dropped_sender_impl(mode: MstpExecutionMode, frames: Frames) {
-    // Client-only session has no server role: the lone reply sender is
+    // A silent client serves nothing: the lone reply sender is
     // released without bytes, yet the MAC still answers ReplyPostponed.
-    let mut h = Harness::new(mode, SessionRole::ClientOnly, frames).await;
+    let mut h = Harness::new(mode, Kind::Silent, frames).await;
     assert!(h.session.server().is_none());
     h.peer_deliver(&data_expecting(1, 44)).await;
     let postponed = h
@@ -103,7 +102,7 @@ async fn mstp_dropped_sender_releases_extended_dedicated() {
 }
 
 async fn token_during_work_impl(mode: MstpExecutionMode, frames: Frames) {
-    let mut h = Harness::new(mode, SessionRole::Both, frames).await;
+    let mut h = Harness::new(mode, Kind::Device, frames).await;
     // The server's read waits for the database the test holds: the
     // application at work.
     let database = std::sync::Arc::clone(h.session.server().expect("server role").database());
@@ -351,7 +350,7 @@ async fn mstp_queue_and_admission_bounds_release() {
 }
 
 async fn cancel_impl(mode: MstpExecutionMode, frames: Frames) {
-    let h = Harness::new(mode, SessionRole::Both, frames).await;
+    let h = Harness::new(mode, Kind::Device, frames).await;
     let client = h.session.client().expect("the session's client");
     let pending = tokio::spawn(async move {
         client
@@ -399,7 +398,7 @@ async fn mstp_cancel_releases_lease_extended_dedicated() {
 }
 
 async fn stop_outstanding_impl(mode: MstpExecutionMode, frames: Frames) {
-    let mut h = Harness::new(mode, SessionRole::Both, frames).await;
+    let mut h = Harness::new(mode, Kind::Device, frames).await;
     let client = h.session.client().expect("the session's client");
     let pending = tokio::spawn(async move {
         client
@@ -454,7 +453,7 @@ async fn mstp_stop_with_outstanding_extended_dedicated() {
 }
 
 async fn nonrouting_impl(mode: MstpExecutionMode, frames: Frames) {
-    let mut h = Harness::new(mode, SessionRole::Both, frames).await;
+    let mut h = Harness::new(mode, Kind::Device, frames).await;
     // Non-decodable bytes (no preamble): assembly discards them and the link
     // resynchronizes on the next preamble.
     h.peer.write(&[0xAA, 0xAA, 0xAA, 0x55]).await.unwrap();

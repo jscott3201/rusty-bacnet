@@ -1,22 +1,17 @@
-//! What a session that would build a full server refuses before its link
-//! starts (#2617): what it can't build one with, and what the server's own
-//! start would refuse, each leaving the session ready to retry with its
-//! database.
+//! What a node that would build a full server refuses before its link
+//! starts (#2617): what it can't build one with, at build, and what the
+//! server's own start would refuse, at start, each leaving the node's
+//! database for a corrected node to start with.
 use super::*;
+use bacnet_endpoint::{Node, NodeBuilder};
 use bacnet_objects::audit::AuditReporterObject;
+use bacnet_transport::link::Prebuilt;
 use bacnet_types::bitstring::AuditOperationFlags;
 use bacnet_types::constructed::{BACnetAddress, BACnetRecipient};
 use bacnet_types::enums::{AuditLevel, AuditOperation};
 
-/// A session that would build its server at start refuses, before its
-/// link starts, every setting it could not build one with, and starts once
-/// corrected: the refusal leaves it as it was.
 /// Refused at start: whose error says it, and whose link never started.
-async fn refused(
-    session: &mut EndpointSession<TestTransport>,
-    link: &TestTransportHandle,
-    why: &str,
-) {
+async fn refused(session: &mut Node<TestTransport>, link: &TestTransportHandle, why: &str) {
     let error = Box::pin(session.start())
         .await
         .expect_err("refused at start");
@@ -25,68 +20,67 @@ async fn refused(
     assert_eq!(link.starts(), 0, "{why}: the link started");
 }
 
+/// Refused at build: whose error says it.
+async fn refused_at_build(node: NodeBuilder<Prebuilt<TestTransport>>, why: &str) {
+    let error = node.build().await.map(drop).expect_err("refused at build");
+    assert!(error.to_string().contains(why), "{why}: {error}");
+}
+
+/// A node refuses every setting it could not build a full server with:
+/// what the build sees, at build (before #2617 PR 5b the start refused
+/// these too), and the server builder's own Device, at start, with the
+/// link unstarted. Corrected, a node starts and serves.
 #[tokio::test(start_paused = true)]
 async fn a_full_server_the_session_could_not_build_is_refused_before_the_link_starts() {
     let wire = Wire::new();
     let identity = || DeviceIdentity::new(NODE_DEVICE, 42).unwrap();
-    let port = wire.port(NODE);
-    let link = port.handle();
-    let mut session = EndpointSession::new(
-        port.build(),
-        SessionRole::ClientOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .device(identity())
-    .with_server(BACnetServer::generic_builder());
-    refused(&mut session, &link, "no server role").await;
-
-    let port = wire.port(PEER);
-    let link = port.handle();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .with_server(BACnetServer::generic_builder());
-    refused(&mut session, &link, "Device identity").await;
-    let mut session = session.device(identity());
-    // The builder's own database, link, port and identity.
-    let cases: [(bacnet_server::server::ServerBuilder<TestTransport>, &str); 4] = [
+    let node = || Node::builder(Prebuilt::new(wire.port(NODE).build()));
+    // A silent client serves nothing, and a node is given a Device or made
+    // a silent client. (Before #2617 PR 5b: a client-only session given a
+    // server, and a serving session given no Device.)
+    let generic = BACnetServer::generic_builder;
+    refused_at_build(node().silent_client().server(generic()), "needs device()").await;
+    refused_at_build(node().server(generic()), "silent_client()").await;
+    // The builder's own database, link and port.
+    let cases: [(bacnet_server::server::ServerBuilder<TestTransport>, &str); 3] = [
         (
-            BACnetServer::generic_builder().database(database(NODE_DEVICE, 1.0)),
-            "give it to the session",
+            generic().database(database(NODE_DEVICE, 1.0)),
+            "give it to the node",
         ),
         (
-            BACnetServer::generic_builder().transport(Wire::new().port(9).build()),
+            generic().transport(Wire::new().port(9).build()),
             "transport",
         ),
         (
-            BACnetServer::generic_builder().registered_network_port(
+            generic().registered_network_port(
                 ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1).unwrap(),
             ),
             "registered Network Port",
         ),
-        (
-            BACnetServer::generic_builder()
-                .device(DeviceIdentity::new(NODE_DEVICE + 1, 42).unwrap()),
-            "Device identity",
-        ),
     ];
     for (builder, why) in cases {
-        session = session.with_server(builder);
-        refused(&mut session, &link, why).await;
+        refused_at_build(node().device(identity()).server(builder), why).await;
     }
+    // The builder's own Device, which the server's start refuses.
+    let port = wire.port(PEER);
+    let link = port.handle();
+    let other = DeviceIdentity::new(NODE_DEVICE + 1, 42).unwrap();
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(identity())
+        .server(generic().device(other))
+        .build()
+        .await
+        .unwrap();
+    refused(&mut session, &link, "Device identity").await;
     // Corrected, it starts and serves.
     let port = wire.port(OTHER);
     let link = port.handle();
-    let mut session = EndpointSession::new(
-        port.build(),
-        SessionRole::ServerOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_server(BACnetServer::generic_builder());
-    refused(&mut session, &link, "Device identity").await;
-    let mut session = session.device(identity());
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(identity())
+        .server(generic())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let device = ObjectIdentifier::new(ObjectType::DEVICE, NODE_DEVICE).unwrap();
     assert!(
@@ -102,11 +96,12 @@ async fn a_full_server_the_session_could_not_build_is_refused_before_the_link_st
 }
 
 /// What every server start checks of its settings, on the settings the
-/// seat gives the server, is checked before the session's link starts too:
+/// seat gives the server, is checked before the node's link starts too:
 /// the policies and budgets the server's requests are held to, the device
 /// bindings against the link's group rule, the Audit Reporters and their
-/// routes, and the Device's segment timeout. Each refusal leaves the
-/// session ready, with its database: corrected, it starts and serves it.
+/// routes, and the Device's segment timeout. Each refusal hands the
+/// database back: a node built with it and corrected starts and serves it.
+/// (Before #2617 PR 5b one session was corrected and retried in turn.)
 #[tokio::test(start_paused = true)]
 async fn a_server_setting_its_start_would_refuse_is_refused_before_the_link_starts() {
     use bacnet_server::server::{AuditReportersConfig, DeviceBinding, TimeSyncPolicy};
@@ -115,16 +110,6 @@ async fn a_server_setting_its_start_would_refuse_is_refused_before_the_link_star
     // A MAC the link's own group check calls a group address: its
     // transport's, which a server's start asks, not a stored copy.
     let group = Wire::mac(77);
-    let member = group.clone();
-    let port = wire
-        .port(PEER)
-        .on_is_group_destination(move |mac| mac == member.as_slice());
-    let link = port.handle();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(identity())
-            .with_database(database(NODE_DEVICE, 7.0));
     let device = |instance| ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap();
     let reporter = ObjectIdentifier::new(ObjectType::AUDIT_REPORTER, 1).unwrap();
     let time_sync = TimeSyncPolicy {
@@ -157,12 +142,37 @@ async fn a_server_setting_its_start_would_refuse_is_refused_before_the_link_star
             "write-access-denied",
         ),
     ];
+    let mut db = database(NODE_DEVICE, 7.0);
     for (builder, why) in cases {
-        session = session.with_server(builder);
+        let member = group.clone();
+        let port = Wire::new()
+            .port(PEER)
+            .on_is_group_destination(move |mac| mac == member.as_slice());
+        let link = port.handle();
+        let mut session = Node::builder(Prebuilt::new(port.build()))
+            .device(identity())
+            .database(db)
+            .server(builder)
+            .build()
+            .await
+            .unwrap();
         refused(&mut session, &link, why).await;
+        db = session
+            .into_database()
+            .await
+            .ok()
+            .expect("the database back");
     }
-    // Corrected, it starts and serves the database it was given.
-    session = session.with_server(BACnetServer::generic_builder());
+    // Corrected, a node starts and serves the database it was given.
+    let port = wire.port(PEER);
+    let link = port.handle();
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(identity())
+        .database(db)
+        .server(BACnetServer::generic_builder())
+        .build()
+        .await
+        .unwrap();
     Box::pin(session.start()).await.unwrap();
     assert_eq!(link.starts(), 1);
     let value = session
@@ -179,12 +189,13 @@ async fn a_server_setting_its_start_would_refuse_is_refused_before_the_link_star
     let link = port.handle();
     let long = identity().with_apdu_segment_timeout_ms(u64::MAX / 2);
     let db = build_database_with_extra(&long, Vec::new()).unwrap();
-    let mut session =
-        EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-            .unwrap()
-            .device(long)
-            .with_database(db)
-            .with_server(BACnetServer::generic_builder());
+    let mut session = Node::builder(Prebuilt::new(port.build()))
+        .device(long)
+        .database(db)
+        .server(BACnetServer::generic_builder())
+        .build()
+        .await
+        .unwrap();
     refused(&mut session, &link, "segment timeout").await;
 }
 
@@ -237,12 +248,13 @@ async fn an_audit_recipient_at_a_group_address_is_refused_before_the_link_starts
                 reporters: vec![reporter],
             },
         );
-        let mut session =
-            EndpointSession::new(port.build(), SessionRole::Both, SessionConfig::default())
-                .unwrap()
-                .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
-                .with_database(audited(&recipient))
-                .with_server(builder);
+        let mut session = Node::builder(Prebuilt::new(port.build()))
+            .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
+            .database(audited(&recipient))
+            .server(builder)
+            .build()
+            .await
+            .unwrap();
         match refused_why {
             Some(why) => refused(&mut session, &link, why).await,
             None => {

@@ -54,7 +54,7 @@ fn denied(result: Result<(), Error>) {
 
 #[tokio::test]
 async fn built_in_configuration_identity_metadata_and_writes_survive_wrapping() {
-    let (session, _peer, _) = session(SessionRole::Both);
+    let (builder, _peer, _) = session();
     let mut db = database();
     let selectors: Option<Vec<BACnetObjectSelector>> = None;
     let priorities = BACnetPriorityFilter::from_bits(1 << 7);
@@ -81,9 +81,7 @@ async fn built_in_configuration_identity_metadata_and_writes_survive_wrapping() 
         .collect();
     let reporter_ptr = std::ptr::from_ref(original.audit_reporter().unwrap());
     let status = original.audit_reporter().unwrap().status_internal();
-    let mut session = session
-        .with_database(db)
-        .with_source_audit_reporter(selected());
+    let mut session = built(builder, db, selected()).await;
     session.start().await.unwrap();
     {
         let mut db = session.database.as_ref().unwrap().write().await;
@@ -372,9 +370,35 @@ impl AuditLogStorage for ExtendedReporter {
     }
 }
 
+/// How many times a node's server binds the clocks of an
+/// [`ExtendedReporter`] in its database as it starts, with no source Audit
+/// Reporter selected: the binds the test below allows beside the source
+/// Audit's, which are none. (Before #2617 PR 5b it ran on a client-only
+/// session, which had no server to bind them.)
+async fn server_clock_binds() -> usize {
+    let calls = Arc::new(Calls::default());
+    let mut db = database();
+    db.add(Box::new(ExtendedReporter {
+        reporter: AuditReporterObject::new(1, "Custom Reporter").unwrap(),
+        calls: calls.clone(),
+        value: 7,
+        eval: EventEnrollmentEvalState::default(),
+        source: None,
+    }))
+    .unwrap();
+    let before = calls.clock_bindings.load(Ordering::SeqCst);
+    let (builder, _peer, _) = session();
+    let mut node = builder.database(db).build().await.unwrap();
+    node.start().await.unwrap();
+    let binds = calls.clock_bindings.load(Ordering::SeqCst) - before;
+    node.stop().await.unwrap();
+    binds
+}
+
 #[tokio::test]
 async fn custom_capabilities_clocks_indexes_and_private_state_are_retained() {
-    let (session, _peer, _) = session(SessionRole::ClientOnly);
+    let server_binds = server_clock_binds().await;
+    let (builder, _peer, _) = session();
     let calls = Arc::new(Calls::default());
     let monitored = (target(), PropertyIdentifier::DESCRIPTION, None);
     let mut db = database();
@@ -404,9 +428,7 @@ async fn custom_capabilities_clocks_indexes_and_private_state_are_retained() {
             .unwrap(),
     )
     .cast::<()>();
-    let mut session = session
-        .with_database(db)
-        .with_source_audit_reporter(selected());
+    let mut session = built(builder, db, selected()).await;
     session.start().await.unwrap();
     {
         let mut db = session.database.as_ref().unwrap().write().await;
@@ -429,7 +451,11 @@ async fn custom_capabilities_clocks_indexes_and_private_state_are_retained() {
         );
         assert!(db.enrollment_eval_state_invalidated(&selected()));
         assert_eq!(db.enrollment_eval_source(&selected()), Some(monitored));
-        assert_eq!(calls.clock_bindings.load(Ordering::SeqCst), clock_binds);
+        assert_eq!(
+            calls.clock_bindings.load(Ordering::SeqCst),
+            clock_binds + server_binds,
+            "the source Audit binds no clock of its own"
+        );
         assert!(db.check_removable(&selected()).is_err());
         let object = db.get_mut(&selected()).unwrap();
         assert!(std::ptr::eq(capability, object.audit_reporter().unwrap()));

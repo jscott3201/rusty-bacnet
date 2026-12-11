@@ -7,7 +7,7 @@ async fn source_rpm_segmented_answer_is_reassembled_and_recorded() {
     use bacnet_encoding::apdu::SegmentAck;
     let (peer, mut requests) = network().await;
     let (sink, mut received) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = start(&client, peer.local_mac(), specs());
@@ -60,9 +60,10 @@ async fn source_rpm_cancelled_retry_retains_one_snapshot_and_stop_joins() {
     let (peer, mut requests) = network().await;
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &old);
+    let mut session = session(database(false), &old).await;
     session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     let read = start(&client, peer.local_mac(), specs());
     let first = receive(&mut requests).await;
@@ -116,7 +117,7 @@ async fn source_rpm_cancelled_retry_retains_one_snapshot_and_stop_joins() {
 async fn source_rpm_drop_releases_pending_operation_and_database() {
     let (peer, mut requests) = network().await;
     let (sink, _) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let db = Arc::clone(session.database.as_ref().unwrap());
     let coordinator = Arc::clone(&session.coordinator);
@@ -165,9 +166,10 @@ async fn source_rpm_partial_notification_admission_counts_only_dropped_occurrenc
             None,
         )
         .unwrap();
-    let mut session = session(db, SessionRole::ClientOnly, &sink);
+    let mut session = session(db, &sink).await;
     session.start().await.unwrap();
-    let owner = Arc::clone(session.notifications.as_ref().unwrap());
+    unclocked(&session).await;
+    let owner = Arc::clone(pool(&session));
     let held: Vec<_> = (0..62).map(|_| owner.try_admit_audit().unwrap()).collect();
     let client = client_of(&session);
     let read = start(&client, peer.local_mac(), specs());

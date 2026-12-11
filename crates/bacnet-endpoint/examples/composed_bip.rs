@@ -11,14 +11,14 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest as ConfirmedPdu, decode_apdu, encode_apdu};
-use bacnet_endpoint::bip::BipEndpointBuilder;
 use bacnet_endpoint::identity::{DeviceIdentity, build_database_with_extra};
-use bacnet_endpoint::session::SessionRole;
+use bacnet_endpoint::{Node, read_only_server};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
-use bacnet_transport::bip::BipTransport;
+use bacnet_transport::bip::{BipTransport, LoopbackBroadcastRefused};
+use bacnet_transport::link::BipLink;
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{
     ConfirmedServiceChoice, EngineeringUnits, ObjectType, PropertyIdentifier,
@@ -27,6 +27,9 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::BytesMut;
 
 const WAIT: Duration = Duration::from_secs(5);
+/// Loopback's own broadcast address: the B/IP transport refuses a
+/// broadcast to 255.255.255.255 from a loopback interface.
+const BROADCAST: Ipv4Addr = LoopbackBroadcastRefused::LOOPBACK_BROADCAST;
 
 fn oid(t: ObjectType, i: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(t, i).unwrap()
@@ -39,17 +42,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     point.set_present_value(11.0);
     let db = build_database_with_extra(&identity, vec![Box::new(point)])?;
 
-    let mut endpoint = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-        .role(SessionRole::Both)
+    let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, BROADCAST))
         .database(db)
-        .device(identity.clone())
-        .build_session()?;
+        .device(identity)
+        .server(read_only_server())
+        .build()
+        .await?;
     endpoint.start().await?;
     assert!(endpoint.is_running());
-    assert_eq!(endpoint.session_role(), SessionRole::Both);
+    assert!(endpoint.server().is_some(), "a node with a Device serves");
 
     // Controlled peer over a second real socket.
-    let peer_transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
+    let peer_transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, BROADCAST);
     let mut peer_net = NetworkLayer::new(peer_transport);
     let mut peer_rx = peer_net.start().await?;
     let peer_mac = MacAddr::from_slice(peer_net.local_mac());

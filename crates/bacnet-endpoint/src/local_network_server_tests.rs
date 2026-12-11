@@ -71,13 +71,13 @@ async fn the_full_server_serves_the_sessions_registered_port() {
         .with_bip_port(2, 0, *host(SELF).ip(), PORT)
         .unwrap();
     let db = identity.build_database().unwrap();
-    let mut endpoint = Endpoint::new(SessionRole::Both);
-    endpoint.session = endpoint
-        .session
-        .with_database(db)
-        .device(identity)
-        .with_registered_network_port(port)
-        .with_server(BACnetServer::generic_builder());
+    let mut endpoint = Endpoint::built(false, |node| {
+        node.device(identity)
+            .database(db)
+            .registered_network_port(port)
+            .server(BACnetServer::generic_builder())
+    })
+    .await;
     endpoint.start(true).await;
     assert!(endpoint.session.server().is_some());
     assert_eq!(
@@ -119,9 +119,9 @@ impl bacnet_types::bip_port::IpMulticast for Group {
     }
 }
 
-/// A session of both roles on a capture link like [`capture`]'s, whose
-/// B/IP port lends [`Group`].
-fn multicast_endpoint() -> Endpoint {
+/// The node `node` makes on a capture link like [`capture`]'s, whose B/IP
+/// port lends [`Group`].
+async fn multicast_endpoint(node: impl FnOnce(Builder) -> Builder) -> Endpoint {
     let (inbound, input) = mpsc::channel(32);
     let (outbound, sent) = mpsc::channel(32);
     let port = bacnet_transport::port::BipPort::new(
@@ -146,13 +146,7 @@ fn multicast_endpoint() -> Endpoint {
             async { Ok(()) }
         })
         .build();
-    Endpoint {
-        session: EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())
-            .unwrap(),
-        inbound,
-        sent,
-        client: std::sync::OnceLock::new(),
-    }
+    Endpoint::on(transport, inbound, sent, node).await
 }
 
 /// A peer's write of the port's BACnet_IP_Multicast_Address waits for
@@ -174,13 +168,13 @@ async fn written_port_values_follow_the_builders_reinitialize_handler() {
         } else {
             builder
         };
-        let mut endpoint = multicast_endpoint();
-        endpoint.session = endpoint
-            .session
-            .with_database(db)
-            .device(identity)
-            .with_registered_network_port(port)
-            .with_server(builder);
+        let mut endpoint = multicast_endpoint(|node| {
+            node.device(identity)
+                .database(db)
+                .registered_network_port(port)
+                .server(builder)
+        })
+        .await;
         endpoint.start(false).await;
         let mut service = BytesMut::new();
         WritePropertyRequest {

@@ -7,9 +7,11 @@
 //! request's end, or until the node's link has stopped. A request that
 //! ends with its answer gives the ID back at once, as before.
 use super::*;
+use crate::read_only_server;
 use bacnet_encoding::apdu::{Apdu, SimpleAck, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, encode_npdu};
 use bacnet_endpoint_core::coordinator::{LeaseOwner, NOTIFICATION_RESERVE};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_transport::test_transport::{SendLog, StartMode, TestTransport, TestTransportHandle};
 use bacnet_types::MacAddr;
@@ -25,21 +27,36 @@ const PEER: &[u8] = &[0x0B];
 /// The service data of the request made to see whether an ID is free.
 const PROBE: u8 = 0xEE;
 
-/// A started node with `role` on a link that answers nothing, and the
+/// What a node is: Device 123, served with the read-only server, whose
+/// server keeps its reserve of the invoke IDs, or a silent client, whose
+/// client has the whole pool. (Before #2617 PR 5b, a session of both roles
+/// and a client-only one with the same Device.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Device,
+    Silent,
+}
+
+/// A started node of `kind` on a link that answers nothing, and the
 /// link's handle.
-async fn node_with(role: SessionRole) -> (EndpointSession<TestTransport>, TestTransportHandle) {
+async fn node_of(kind: Kind) -> (Node<TestTransport>, TestTransportHandle) {
     let transport = TestTransport::builder().start(StartMode::Fresh(64)).build();
     let handle = transport.handle();
-    let mut session = EndpointSession::new(transport, role, SessionConfig::default())
-        .unwrap()
-        .device(crate::DeviceIdentity::new(123, 42).unwrap());
+    let node = Node::builder(Prebuilt::new(transport));
+    let node = match kind {
+        Kind::Device => node
+            .device(crate::DeviceIdentity::new(123, 42).unwrap())
+            .server(read_only_server()),
+        Kind::Silent => node.silent_client(),
+    };
+    let mut session = node.build().await.unwrap();
     session.start().await.unwrap();
     (session, handle)
 }
 
-/// [`node_with`] both roles.
-async fn node() -> (EndpointSession<TestTransport>, TestTransportHandle) {
-    node_with(SessionRole::Both).await
+/// [`node_of`] a Device.
+async fn node() -> (Node<TestTransport>, TestTransportHandle) {
+    node_of(Kind::Device).await
 }
 
 /// A WriteProperty with the one octet `data` to the peer, in a task.
@@ -164,19 +181,19 @@ async fn dropped_with_its_frame_queued(
 /// request's, the only one not in use.
 #[tokio::test(start_paused = true)]
 async fn a_dropped_requests_invoke_id_is_not_leased_again_while_its_frame_is_queued() {
-    for (role, in_send) in [
-        (SessionRole::Both, true),
-        (SessionRole::Both, false),
-        (SessionRole::ClientOnly, true),
-        (SessionRole::ClientOnly, false),
+    for (kind, in_send) in [
+        (Kind::Device, true),
+        (Kind::Device, false),
+        (Kind::Silent, true),
+        (Kind::Silent, false),
     ] {
-        let both = matches!(role, SessionRole::Both);
+        let both = kind == Kind::Device;
         let share = if both {
             256 - NOTIFICATION_RESERVE
         } else {
             256
         };
-        let (mut session, link) = node_with(role).await;
+        let (mut session, link) = node_of(kind).await;
         let client = Arc::new(session.client().unwrap());
         let hold = client.apdu_timeout();
         let held_id = dropped_with_its_frame_queued(&client, &link, in_send).await;

@@ -1,5 +1,7 @@
 use super::super::queued::gated;
 use super::*;
+use crate::Node;
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use tokio::sync::{Notify, Semaphore};
 /// An audited write whose caller goes away while it waits in the egress
@@ -11,14 +13,18 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
     let (transport, peer) = LoopbackTransport::pair(source_mac.to_vec(), peer_mac.to_vec());
     let entered = Arc::new(Notify::new());
     let gate = Arc::new(Semaphore::new(0));
-    let mut session = EndpointSession::new(
-        gated(transport, Arc::clone(&entered), Arc::clone(&gate)),
-        SessionRole::ClientOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(write_database(false))
-    .with_source_audit_reporter(selected());
+    let mut session = Node::builder(Prebuilt::new(gated(
+        transport,
+        Arc::clone(&entered),
+        Arc::clone(&gate),
+    )))
+    .device(crate::DeviceIdentity::new(123, 42).unwrap())
+    .database(write_database(false))
+    .server(read_only_server())
+    .source_audit_reporter(selected())
+    .build()
+    .await
+    .unwrap();
     session.source_audit_bindings.push((
         oid(ObjectType::DEVICE, 999),
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 30002),
@@ -100,11 +106,14 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
         let (transport, peer) = LoopbackTransport::pair(source_mac.to_vec(), peer_mac.to_vec());
         let entered = Arc::new(Notify::new());
         let gate = Arc::new(Semaphore::new(0));
-        let mut session = EndpointSession::new(
-            gated(transport, entered.clone(), gate.clone()),
-            SessionRole::ClientOnly,
-            SessionConfig::default(),
-        )
+        let mut session = Node::builder(Prebuilt::new(gated(
+            transport,
+            entered.clone(),
+            gate.clone(),
+        )))
+        .silent_client()
+        .build()
+        .await
         .unwrap();
         let mut peer = NetworkLayer::new(peer);
         let mut received = peer.start().await.unwrap();

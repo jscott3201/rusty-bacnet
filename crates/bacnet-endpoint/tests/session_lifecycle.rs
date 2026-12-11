@@ -4,6 +4,10 @@
 //! replies/segments, single ingress consumer + one-use reply ownership, no
 //! detached role outlives the endpoint.
 
+use bacnet_endpoint::NodeBuilder;
+use bacnet_endpoint::link::LinkSpec;
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use std::time::Duration;
 
 #[path = "support/eventually.rs"]
@@ -12,7 +16,6 @@ use eventually::eventually;
 
 use bacnet_encoding::apdu::{Apdu, ComplexAck, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::NpduAddress;
-use bacnet_endpoint::session::{EndpointSession, SessionConfig, SessionRole};
 use bacnet_network::layer::ReceivedApdu;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
@@ -27,15 +30,13 @@ use tokio::sync::oneshot;
 
 const WAIT: Duration = Duration::from_secs(2);
 
-fn session_config() -> SessionConfig {
-    SessionConfig {
-        queue_capacity: 8,
-        requests: bacnet_types::request_settings::RequestSettings::new()
+/// The queue and request settings these tests' nodes run with.
+fn tuned<L: LinkSpec>(builder: NodeBuilder<L>) -> NodeBuilder<L> {
+    builder.queue_capacity(8).requests(
+        bacnet_types::request_settings::RequestSettings::new()
             .with_apdu_timeout(Duration::from_millis(200))
             .with_apdu_retries(0),
-        max_apdu_length: 480,
-        ..SessionConfig::default()
-    }
+    )
 }
 
 fn database_with_analog(instance: u32, value: f32) -> ObjectDatabase {
@@ -55,8 +56,11 @@ fn object_id(instance: u32) -> bacnet_types::primitives::ObjectIdentifier {
 #[tokio::test(start_paused = true)]
 async fn cancel_pending_request_releases_exact_lease() {
     let (client_transport, peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut client =
-        EndpointSession::new(client_transport, SessionRole::ClientOnly, session_config()).unwrap();
+    let mut client = tuned(Node::builder(Prebuilt::new(client_transport)))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     client.start().await.unwrap();
     // Peer never replies: hold its receiver without responding.
     let mut peer = bacnet_network::layer::NetworkLayer::new(peer_transport);
@@ -100,8 +104,11 @@ async fn cancel_pending_request_releases_exact_lease() {
 #[tokio::test(start_paused = true)]
 async fn shutdown_with_pending_reply_cleans_up() {
     let (client_transport, peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut client =
-        EndpointSession::new(client_transport, SessionRole::ClientOnly, session_config()).unwrap();
+    let mut client = tuned(Node::builder(Prebuilt::new(client_transport)))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     client.start().await.unwrap();
     let mut peer = bacnet_network::layer::NetworkLayer::new(peer_transport);
     let mut peer_rx = peer.start().await.unwrap();
@@ -145,12 +152,14 @@ async fn shutdown_with_pending_segmented_response_cleans_up() {
     // the client acknowledges the segment and waits. A stop with that
     // reassembly in flight ends the request and releases its lease.
     let (client_transport, peer_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut client =
-        EndpointSession::new(client_transport, SessionRole::ClientOnly, session_config()).unwrap();
+    let mut client = tuned(Node::builder(Prebuilt::new(client_transport)))
+        .silent_client()
+        .build()
+        .await
+        .unwrap();
     client.start().await.unwrap();
     let mut peer = bacnet_network::layer::NetworkLayer::new(peer_transport);
     let mut peer_rx = peer.start().await.unwrap();
-    let coordinator = client.coordinator();
 
     let client_handle = client.client().unwrap();
     let pending = tokio::spawn(async move {
@@ -202,14 +211,14 @@ async fn shutdown_with_pending_segmented_response_cleans_up() {
         }
         other => panic!("expected a SegmentACK, got {other:?}"),
     }
-    assert_eq!(coordinator.active_count().unwrap(), 1);
+    assert_eq!(client.active_leases(), 1);
     assert!(!pending.is_finished());
     client.stop().await.unwrap();
     let outcome = tokio::time::timeout(WAIT, pending)
         .await
         .expect("segment path hung");
     assert!(outcome.unwrap().is_err());
-    assert_eq!(coordinator.active_count().unwrap(), 0);
+    assert_eq!(client.active_leases(), 0);
     peer.stop().await.unwrap();
 }
 
@@ -280,14 +289,20 @@ async fn reply_sender_is_single_consumer_one_use() {
 #[tokio::test(start_paused = true)]
 async fn no_detached_role_outlives_session() {
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session_a = EndpointSession::new(transport_a, SessionRole::Both, session_config())
-        .unwrap()
+    let mut session_a = tuned(Node::builder(Prebuilt::new(transport_a)))
         .device(bacnet_endpoint::DeviceIdentity::new(1, 42).unwrap())
-        .with_database(database_with_analog(1, 1.0));
-    let mut session_b = EndpointSession::new(transport_b, SessionRole::Both, session_config())
-        .unwrap()
+        .database(database_with_analog(1, 1.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    let mut session_b = tuned(Node::builder(Prebuilt::new(transport_b)))
         .device(bacnet_endpoint::DeviceIdentity::new(2, 42).unwrap())
-        .with_database(database_with_analog(1, 2.0));
+        .database(database_with_analog(1, 2.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session_a.start().await.unwrap();
     session_b.start().await.unwrap();
 
@@ -319,14 +334,20 @@ async fn context_preservation_does_not_change_group_decision() {
     // decisions). A unicast NPDU carried over a group link (routed unicast
     // via broadcast DA, Clause 6.5.3) is still served.
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session_a = EndpointSession::new(transport_a, SessionRole::Both, session_config())
-        .unwrap()
+    let mut session_a = tuned(Node::builder(Prebuilt::new(transport_a)))
         .device(bacnet_endpoint::DeviceIdentity::new(1, 42).unwrap())
-        .with_database(database_with_analog(8, 8.0));
-    let mut session_b = EndpointSession::new(transport_b, SessionRole::Both, session_config())
-        .unwrap()
+        .database(database_with_analog(8, 8.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
+    let mut session_b = tuned(Node::builder(Prebuilt::new(transport_b)))
         .device(bacnet_endpoint::DeviceIdentity::new(2, 42).unwrap())
-        .with_database(database_with_analog(8, 9.0));
+        .database(database_with_analog(8, 9.0))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session_a.start().await.unwrap();
     session_b.start().await.unwrap();
 

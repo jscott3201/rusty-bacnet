@@ -1,4 +1,6 @@
 use super::*;
+use bacnet_endpoint::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::TransportProvenance;
 use bacnet_types::enums::AbortReason;
 
@@ -10,10 +12,13 @@ async fn small_link(
 ) {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut session = Node::builder(Prebuilt::new(port))
         .device(node())
-        .with_database(database(&"x".repeat(name_len)));
+        .database(database(&"x".repeat(name_len)))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut peer = f.peer(ca.tls("small"), Some((npdu, bvlc))).await;
     let admitted = f.capture(&mut peer, &read_name(80), source.clone()).await;
@@ -56,10 +61,13 @@ async fn endpoint_saved_routed_header_budget_selects_abort() {
 async fn endpoint_too_small_for_abort_fails_without_fallback_and_dispatch_continues() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = EndpointSession::new(port, SessionRole::Both, SessionConfig::default())
-        .unwrap()
+    let mut session = Node::builder(Prebuilt::new(port))
         .device(node())
-        .with_database(database("x"));
+        .database(database("x"))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let mut a = f.peer(ca.tls("tiny"), Some((4, 8))).await;
     let admitted = f.capture(&mut a, &read_name(90), None).await;

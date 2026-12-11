@@ -7,9 +7,11 @@ use bacnet_encoding::apdu::{
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::audit::AuditReporterObject;
+use bacnet_server::server::__endpoint_NotificationTransactions as NotificationTransactions;
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_transport::bvll::{decode_bip_mac, encode_bip_mac};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::MacAddr;
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
@@ -30,6 +32,16 @@ use tokio::time::{Duration, timeout};
 /// go through [`eventually`], since a loop that only yields stops paused
 /// time and its deadline never comes.
 const WAIT: Duration = Duration::from_secs(2);
+
+/// The pool the node's source Audit sends its records through: its
+/// server's, as a node that reports serves. (Before #2617 PR 5b a
+/// client-only session had a pool of its own.)
+fn pool<T: TransportPort + 'static>(session: &Node<T>) -> &Arc<NotificationTransactions> {
+    session
+        .server()
+        .expect("a serving node")
+        .notification_pool()
+}
 
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(kind, instance).unwrap()
@@ -74,52 +86,58 @@ fn address(network: &NetworkLayer<TestTransport>) -> SocketAddrV4 {
     let (ip, port) = decode_bip_mac(network.local_mac()).unwrap();
     SocketAddrV4::new(ip.into(), port)
 }
-fn session(
-    db: ObjectDatabase,
-    role: SessionRole,
-    sink: &NetworkLayer<TestTransport>,
-) -> EndpointSession<TestTransport> {
-    session_on(bus_port(), db, role, sink)
+/// A built node whose source Audit Reporter is selected and bound to
+/// `sink`, serving `db`.
+async fn session(db: ObjectDatabase, sink: &NetworkLayer<TestTransport>) -> Node<TestTransport> {
+    session_on(bus_port(), db, sink).await
 }
 /// [`session`] on `link`, such as a [`bus_port`] behind a test hook.
-fn session_on(
+///
+/// The node has the Device a source Audit Reporter needs, so it runs a full
+/// server on its identity; this one lets any peer write, and decides
+/// mutations, as source Audit requires. (Before #2617 a client-only session
+/// reported without serving; a node with a Device always serves.)
+async fn session_on(
+    link: TestTransport,
+    db: ObjectDatabase,
+    sink: &NetworkLayer<TestTransport>,
+) -> Node<TestTransport> {
+    session_with(link, db, sink, allowing()).await
+}
+/// [`session_on`], with the node's server from `server`, which must decide
+/// mutations.
+async fn session_with(
     link: TestTransport,
     mut db: ObjectDatabase,
-    role: SessionRole,
     sink: &NetworkLayer<TestTransport>,
-) -> EndpointSession<TestTransport> {
+    server: bacnet_server::server::ServerBuilder<TestTransport>,
+) -> Node<TestTransport> {
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
         .device_authority_internal()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
-    let config = SessionConfig {
-        requests: bacnet_types::request_settings::RequestSettings::new()
-            .with_apdu_timeout(Duration::from_millis(100))
-            .with_apdu_retries(0),
-        ..SessionConfig::default()
-    };
-    let mut session = EndpointSession::new(link, role, config)
-        .unwrap()
-        .with_database(db)
-        .with_source_audit_reporter(selected());
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(Duration::from_millis(100))
+        .with_apdu_retries(0);
+    let mut session = Node::builder(Prebuilt::new(link))
+        .device(crate::DeviceIdentity::new(123, 42).unwrap())
+        .requests(requests)
+        .database(db)
+        .server(server)
+        .source_audit_reporter(selected())
+        .build()
+        .await
+        .unwrap();
     session
         .source_audit_bindings
         .push((oid(ObjectType::DEVICE, 999), address(sink)));
-    // A server role runs a full server on the node's identity; this one
-    // lets any peer write, and decides mutations, as source Audit requires.
-    if role == SessionRole::Both {
-        session
-            .device(crate::DeviceIdentity::new(123, 42).unwrap())
-            .with_server(allowing())
-    } else {
-        session
-    }
+    session
 }
 /// Check a record's timestamp: the Device's date and time where the
-/// session runs a full server (`clocked`), whose clock the database reads
-/// (#2617), and its `sequence` number otherwise.
+/// node's server runs its clock (`clocked`), which the database reads
+/// (#2617), and its `sequence` number on a node made [`unclocked`].
 #[track_caller]
 fn assert_stamp(stamp: &Option<BACnetTimeStamp>, clocked: bool, sequence: u16) {
     if clocked {
@@ -139,9 +157,24 @@ fn allowing<T: TransportPort + 'static>() -> bacnet_server::server::ServerBuilde
             .mutation(|_| true),
     )
 }
-/// A session on its own [`bus_port`], with no database or source Audit.
-fn bare_session(role: SessionRole, config: SessionConfig) -> EndpointSession<TestTransport> {
-    EndpointSession::new(bus_port(), role, config).unwrap()
+
+/// Takes the running node's Device clock away, so that records carry the
+/// Device's event sequence numbers, as on a Device without a wall clock:
+/// for the tests that tell records apart by their number. (Before #2617
+/// these ran on client-only sessions, which had no server and so no clock;
+/// a node with a Device runs a server, whose start installs one.)
+async fn unclocked<T: TransportPort + 'static>(session: &Node<T>) {
+    let mut db = session.database.as_ref().unwrap().write().await;
+    db.set_clock_reader(None);
+}
+/// A silent client on its own [`bus_port`], with no database or source
+/// Audit.
+async fn bare_session() -> Node<TestTransport> {
+    Node::builder(Prebuilt::new(bus_port()))
+        .silent_client()
+        .build()
+        .await
+        .unwrap()
 }
 async fn receive(receiver: &mut bacnet_network::layer::ApduReceiver) -> ReceivedApdu {
     timeout(WAIT, receiver.recv()).await.unwrap().unwrap()
@@ -209,7 +242,7 @@ fn notification(envelope: &ReceivedApdu, confirmed: bool) -> (BACnetAuditNotific
     assert_eq!(request.notifications.len(), 1);
     (request.notifications.remove(0), invoke)
 }
-async fn reliability<T: TransportPort + 'static>(session: &EndpointSession<T>) -> u32 {
+async fn reliability<T: TransportPort + 'static>(session: &Node<T>) -> u32 {
     let db = session.database.as_ref().unwrap().read().await;
     let PropertyValue::Enumerated(value) = db
         .get(&selected())
@@ -225,7 +258,7 @@ async fn reliability<T: TransportPort + 'static>(session: &EndpointSession<T>) -
 type Client = Arc<bacnet_client::client::BACnetClient<TestTransport>>;
 
 /// The one client a running session gives at a time.
-fn client_of(session: &EndpointSession<TestTransport>) -> Client {
+fn client_of(session: &Node<TestTransport>) -> Client {
     Arc::new(session.client().unwrap())
 }
 
@@ -262,86 +295,84 @@ fn filling(peer: &NetworkLayer<TestTransport>, n: usize) -> Vec<u8> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn source_read_wire_fields_both_roles_modes_and_result_before_delivery() {
+async fn source_read_wire_fields_modes_and_result_before_delivery() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    for role in [SessionRole::ClientOnly, SessionRole::Both] {
-        for confirmed in [false, true] {
-            let mut session = session(database(confirmed), role, &sink);
-            session.start().await.unwrap();
-            let client = client_of(&session);
-            assert!(records.try_recv().is_err());
-            // Reserve a competing request ID to prove record IDs are not guessed.
-            let lease = session
-                .coordinator
-                .reserve(
-                    bacnet_endpoint_core::coordinator::LeaseMetadata::notification(
-                        bacnet_endpoint_core::coordinator::CanonicalPeer::direct(peer.local_mac()),
-                        ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
-                    ),
-                )
-                .unwrap();
-            let read = start_read(
-                &client,
-                peer.local_mac(),
-                PropertyIdentifier::OBJECT_NAME,
-                Some(2),
-            );
-            let request = receive(&mut requests).await;
-            let (invoke, rp) = read_request(&request);
-            assert_ne!(invoke, lease.invoke_id());
-            send(&peer, &request.source_mac, ack(invoke, &rp)).await;
-            assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
-            // Confirmed audit ACK deliberately withheld until after caller result.
-            let envelope = receive(&mut records).await;
-            let (record, notification_invoke) = notification(&envelope, confirmed);
-            assert_stamp(&record.source_timestamp, role == SessionRole::Both, 0);
-            assert_eq!(
-                record.source_device,
-                BACnetRecipient::Device(oid(ObjectType::DEVICE, 123))
-            );
-            let BACnetRecipient::Address(address) = record.target_device else {
-                panic!("no invented target Device")
-            };
-            assert_eq!(address.network_number, 0);
-            assert_eq!(address.mac_address.as_slice(), peer.local_mac());
-            assert_eq!(record.target_object, Some(target()));
-            assert_eq!(record.invoke_id, Some(invoke));
-            assert_eq!(record.operation, AuditOperation::READ);
-            let property = record.target_property.unwrap();
-            assert_eq!(
-                property.property_identifier,
-                PropertyIdentifier::OBJECT_NAME
-            );
-            assert_eq!(property.property_array_index, Some(2));
-            assert_eq!(record.result, None);
-            assert!(
-                record.target_timestamp.is_none()
-                    && record.source_object.is_none()
-                    && record.source_comment.is_none()
-                    && record.target_comment.is_none()
-                    && record.source_user_id.is_none()
-                    && record.source_user_role.is_none()
-                    && record.target_priority.is_none()
-                    && record.target_value.is_none()
-                    && record.current_value.is_none()
-            );
-            if let Some(invoke_id) = notification_invoke {
-                assert_ne!(invoke_id, lease.invoke_id());
-                send(
-                    &sink,
-                    &envelope.source_mac,
-                    Apdu::SimpleAck(SimpleAck {
-                        invoke_id,
-                        service_choice: ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
-                    }),
-                )
-                .await;
-            }
-            session.coordinator.cancel(lease).unwrap();
-            session.stop().await.unwrap();
-            assert_eq!(session.coordinator.active_count().unwrap(), 0);
+    for confirmed in [false, true] {
+        let mut session = session(database(confirmed), &sink).await;
+        session.start().await.unwrap();
+        let client = client_of(&session);
+        assert!(records.try_recv().is_err());
+        // Reserve a competing request ID to prove record IDs are not guessed.
+        let lease = session
+            .coordinator
+            .reserve(
+                bacnet_endpoint_core::coordinator::LeaseMetadata::notification(
+                    bacnet_endpoint_core::coordinator::CanonicalPeer::direct(peer.local_mac()),
+                    ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
+                ),
+            )
+            .unwrap();
+        let read = start_read(
+            &client,
+            peer.local_mac(),
+            PropertyIdentifier::OBJECT_NAME,
+            Some(2),
+        );
+        let request = receive(&mut requests).await;
+        let (invoke, rp) = read_request(&request);
+        assert_ne!(invoke, lease.invoke_id());
+        send(&peer, &request.source_mac, ack(invoke, &rp)).await;
+        assert!(timeout(WAIT, read).await.unwrap().unwrap().is_ok());
+        // Confirmed audit ACK deliberately withheld until after caller result.
+        let envelope = receive(&mut records).await;
+        let (record, notification_invoke) = notification(&envelope, confirmed);
+        assert_stamp(&record.source_timestamp, true, 0);
+        assert_eq!(
+            record.source_device,
+            BACnetRecipient::Device(oid(ObjectType::DEVICE, 123))
+        );
+        let BACnetRecipient::Address(address) = record.target_device else {
+            panic!("no invented target Device")
+        };
+        assert_eq!(address.network_number, 0);
+        assert_eq!(address.mac_address.as_slice(), peer.local_mac());
+        assert_eq!(record.target_object, Some(target()));
+        assert_eq!(record.invoke_id, Some(invoke));
+        assert_eq!(record.operation, AuditOperation::READ);
+        let property = record.target_property.unwrap();
+        assert_eq!(
+            property.property_identifier,
+            PropertyIdentifier::OBJECT_NAME
+        );
+        assert_eq!(property.property_array_index, Some(2));
+        assert_eq!(record.result, None);
+        assert!(
+            record.target_timestamp.is_none()
+                && record.source_object.is_none()
+                && record.source_comment.is_none()
+                && record.target_comment.is_none()
+                && record.source_user_id.is_none()
+                && record.source_user_role.is_none()
+                && record.target_priority.is_none()
+                && record.target_value.is_none()
+                && record.current_value.is_none()
+        );
+        if let Some(invoke_id) = notification_invoke {
+            assert_ne!(invoke_id, lease.invoke_id());
+            send(
+                &sink,
+                &envelope.source_mac,
+                Apdu::SimpleAck(SimpleAck {
+                    invoke_id,
+                    service_choice: ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
+                }),
+            )
+            .await;
         }
+        session.coordinator.cancel(lease).unwrap();
+        session.stop().await.unwrap();
+        assert_eq!(session.coordinator.active_count().unwrap(), 0);
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -365,7 +396,7 @@ async fn source_read_identity_is_the_lowest_of_several_devices() {
             .unwrap(),
     )
     .unwrap();
-    let mut session = session(db, SessionRole::ClientOnly, &sink);
+    let mut session = session(db, &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = start_read(
@@ -396,8 +427,9 @@ async fn source_read_identity_is_the_lowest_of_several_devices() {
 async fn source_read_peer_and_local_failure_outcomes_are_not_success() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     for case in 0..7 {
         let read = start_read(
@@ -488,7 +520,7 @@ async fn source_read_peer_and_local_failure_outcomes_are_not_success() {
 async fn source_read_dropped_waiter_retries_once_per_logical_request() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::Both, &sink);
+    let mut session = session(database(false), &sink).await;
     session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
@@ -541,7 +573,7 @@ async fn source_read_selector_preflight_is_atomic_and_adapter_rejects_mutation()
                 None,
             )
             .unwrap();
-        let mut session = session(db, SessionRole::ClientOnly, &sink);
+        let mut session = session(db, &sink).await;
         assert!(session.start().await.is_err());
         assert_eq!(
             session.lifecycle.load(Ordering::Acquire),
@@ -654,7 +686,7 @@ async fn source_read_ignores_remote_and_same_oid_local_value_object_policy() {
         AnalogValueObject::new(7, "unrelated same OID", EngineeringUnits::DEGREES_CELSIUS).unwrap();
     local.set_audit_policy(policy);
     db.add(Box::new(local)).unwrap();
-    let mut session = session(db, SessionRole::ClientOnly, &sink);
+    let mut session = session(db, &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     for property in [

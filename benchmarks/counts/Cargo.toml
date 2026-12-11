@@ -40,7 +40,7 @@ path = "src/bin/counts.rs"
 name = "codec-counts"
 path = "src/bin/codec_counts.rs"
 
-# The round trips between two nodes (#2617): `EndpointSession`s whose client
+# The round trips between two nodes (#2617): `Node`s whose client
 # and server are seated on their links. Behind the `node` feature, so a
 # build without it is the package it was before, with the same `counts` and
 # `codec-counts` binaries, and so a baseline older than the node's seats

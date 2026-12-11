@@ -7,6 +7,7 @@ use super::*;
 use bacnet_encoding::apdu::{ComplexAck, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_transport::test_transport::{SendMode, TestTransport};
 use bacnet_types::MacAddr;
@@ -107,25 +108,24 @@ fn answer(
     }))
 }
 
-/// A started client-only session over [`devices`] with a 100 ms APDU
-/// timeout, `retries` retries and the given interval, and its client.
+/// A started silent client over [`devices`] with a 100 ms APDU timeout,
+/// `retries` retries and the given interval, and its client.
 async fn paced(
     interval_ms: u64,
     retries: u8,
     unanswered: usize,
     reply_after: Duration,
-) -> (EndpointSession<TestTransport>, Client, Sends) {
+) -> (Node<TestTransport>, Client, Sends) {
     let sends = Sends::default();
     let devices = devices(&sends, unanswered, reply_after);
-    let config = SessionConfig {
-        requests: bacnet_types::request_settings::RequestSettings::new()
-            .with_apdu_timeout(Duration::from_millis(100))
-            .with_apdu_retries(retries)
-            .with_min_request_interval(Duration::from_millis(interval_ms)),
-        ..SessionConfig::default()
-    };
-    let mut session = EndpointSession::new(devices, SessionRole::ClientOnly, config).unwrap();
-    session.start().await.unwrap();
+    let requests = RequestSettings::new()
+        .with_apdu_timeout(Duration::from_millis(100))
+        .with_apdu_retries(retries)
+        .with_min_request_interval(Duration::from_millis(interval_ms));
+    let session = Node::builder(Prebuilt::new(devices))
+        .silent_client()
+        .requests(requests);
+    let session = session.start().await.unwrap();
     let client = Arc::new(session.client().unwrap());
     (session, client, sends)
 }
@@ -280,20 +280,23 @@ async fn an_open_endpoint_request_is_cut_off_as_sent_when_the_session_stops() {
 /// to one destination are spaced.
 #[tokio::test(start_paused = true)]
 async fn an_endpoint_with_an_identity_keeps_its_interval() {
-    use std::net::Ipv4Addr;
     let sends = Sends::default();
     let identity = crate::DeviceIdentity::new(2928, 42)
         .unwrap()
         .with_apdu_segment_timeout_ms(7_300);
     let builder = || {
-        crate::bip::BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST)
-            .client_timers(100, 0)
-            .min_request_interval_ms(50)
+        let requests = RequestSettings::new()
+            .with_apdu_timeout(Duration::from_millis(100))
+            .with_apdu_retries(0)
+            .with_min_request_interval(Duration::from_millis(50));
+        Node::builder(Prebuilt::new(devices(&sends, 0, Duration::ZERO))).requests(requests)
     };
-    // What the client holds before it is given a Device: the builder's
-    // settings whole, whatever fields they come to have.
+    // What the client holds with no Device: the builder's settings whole,
+    // whatever fields they come to have.
     let before = builder()
-        .build_session_over(devices(&sends, 0, Duration::ZERO))
+        .silent_client()
+        .build()
+        .await
         .unwrap()
         .client_config
         .requests;
@@ -303,7 +306,9 @@ async fn an_endpoint_with_an_identity_keeps_its_interval() {
     assert!(!before.segment_timeout_is_set());
     let mut session = builder()
         .device(identity)
-        .build_session_over(devices(&sends, 0, Duration::ZERO))
+        .server(crate::read_only_server())
+        .build()
+        .await
         .unwrap();
     assert_eq!(
         session.client_config.requests,
@@ -324,23 +329,27 @@ async fn an_endpoint_with_an_identity_keeps_its_interval() {
         .with_segmentation(bacnet_types::enums::Segmentation::NO_SEGMENTATION);
     let session = builder()
         .device(unsegmented)
-        .build_session_over(devices(&sends, 0, Duration::ZERO))
+        .server(crate::read_only_server())
+        .build()
+        .await
         .unwrap();
     assert_eq!(session.client_config.requests, before);
 }
 
-/// More than an hour is refused when the session is made, as
+/// More than an hour is refused when the node is built, as
 /// `BACnetClient`'s builders refuse it.
 #[test]
 fn an_endpoint_interval_past_an_hour_is_refused() {
     let new = |interval_ms| {
-        let config = SessionConfig {
-            requests: bacnet_types::request_settings::RequestSettings::new()
-                .with_min_request_interval(Duration::from_millis(interval_ms)),
-            ..SessionConfig::default()
-        };
+        let requests =
+            RequestSettings::new().with_min_request_interval(Duration::from_millis(interval_ms));
         let devices = devices(&Sends::default(), 0, Duration::ZERO);
-        EndpointSession::new(devices, SessionRole::ClientOnly, config).map(drop)
+        let node = Node::builder(Prebuilt::new(devices))
+            .silent_client()
+            .requests(requests);
+        node.prepare()
+            .map(drop)
+            .map_err(|refused| refused.into_parts().0)
     };
     let hour = 3_600_000;
     assert_eq!(

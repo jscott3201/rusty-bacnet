@@ -1,5 +1,7 @@
 //! Controlled real B/IP cleanup proves leases outlive cancelled caller waiters.
 use super::*;
+use crate::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     bip::BipTransport,
     test_transport::{SendMode, TestTransport, TestTransportBuilder},
@@ -232,15 +234,14 @@ async fn registered_port_endpoint_cancelled_start_and_stop_join_same_cleanup() {
     let control = Control::new();
     control.hold_start.store(true, Ordering::SeqCst);
     let id = identity();
-    let mut session = EndpointSession::new(
-        controlled(control.clone()),
-        SessionRole::ServerOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(id.build_database().unwrap())
-    .device(id)
-    .with_registered_network_port(port());
+    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     let db = session.database.as_ref().unwrap().clone();
     {
         let start = session.start();
@@ -265,15 +266,14 @@ async fn registered_port_endpoint_cancelled_start_and_stop_join_same_cleanup() {
 async fn registered_port_endpoint_cleanup_error_is_reported() {
     let control = Control::new();
     let id = identity();
-    let mut session = EndpointSession::new(
-        controlled(control.clone()),
-        SessionRole::ServerOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(id.build_database().unwrap())
-    .device(id)
-    .with_registered_network_port(port());
+    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     control.stop_outcome.store(1, Ordering::SeqCst);
     control.release.add_permits(1);
@@ -327,15 +327,14 @@ async fn registered_port_server_cleanup_panic_releases_only_with_final_abort() {
 async fn registered_port_active_endpoint_cancelled_stop_retains_and_then_releases() {
     let control = Control::new();
     let id = identity();
-    let mut session = EndpointSession::new(
-        controlled(control.clone()),
-        SessionRole::ServerOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(id.build_database().unwrap())
-    .device(id)
-    .with_registered_network_port(port());
+    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     let db = session.database.as_ref().unwrap().clone();
     {
@@ -370,15 +369,14 @@ async fn both_registered_bip_snapshots_use_local_capacity_not_smaller_egress() {
 
     let control = Control::new();
     let id = identity();
-    let mut session = EndpointSession::new(
-        controlled(control.clone()),
-        SessionRole::ServerOnly,
-        SessionConfig::default(),
-    )
-    .unwrap()
-    .with_database(id.build_database().unwrap())
-    .device(id)
-    .with_registered_network_port(port());
+    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+        .database(id.build_database().unwrap())
+        .device(id)
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap();
     session.start().await.unwrap();
     assert_eq!(
         session
@@ -398,17 +396,20 @@ async fn both_registered_bip_snapshots_use_local_capacity_not_smaller_egress() {
 }
 
 /// A session over a registered port, its stop not held.
-fn registered(link: TestTransport) -> EndpointSession<TestTransport> {
+async fn registered(link: TestTransport) -> Node<TestTransport> {
     let id = identity();
-    EndpointSession::new(link, SessionRole::ServerOnly, SessionConfig::default())
-        .unwrap()
-        .with_database(id.build_database().unwrap())
+    Node::builder(Prebuilt::new(link))
+        .database(id.build_database().unwrap())
         .device(id)
-        .with_registered_network_port(port())
+        .registered_network_port(port())
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap()
 }
 
 /// Whether the session's database is marked served.
-async fn served(session: &EndpointSession<TestTransport>) -> bool {
+async fn served(session: &Node<TestTransport>) -> bool {
     let db = session.database.as_ref().expect("the session's database");
     db.read().await.is_served()
 }
@@ -450,7 +451,7 @@ async fn a_writer_queued_during_the_preflight_does_not_refuse_the_start() {
             Ok(())
         })
         .build();
-    let mut session = registered(link);
+    let mut session = registered(link).await;
     *shared.lock().unwrap() = session.database.clone();
     tokio::time::timeout(Duration::from_secs(3), session.start())
         .await
@@ -474,7 +475,7 @@ async fn a_start_refused_late_in_the_preflight_can_be_retried() {
     let link = controlled_builder(control)
         .on_bip_port(move |port| (!flag.load(Ordering::SeqCst)).then_some(port).flatten())
         .build();
-    let mut session = registered(link);
+    let mut session = registered(link).await;
     let refused = session.start().await.unwrap_err();
     assert!(refused.database().is_none(), "{refused}");
     assert!(session.can_start());

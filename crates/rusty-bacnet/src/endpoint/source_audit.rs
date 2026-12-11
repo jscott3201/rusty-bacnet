@@ -7,11 +7,10 @@
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 
-use bacnet_endpoint::bip::BipEndpointBuilder;
+use bacnet_endpoint::NodeBuilder;
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::session::EndpointSession;
+use bacnet_endpoint::link::LinkSpec;
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
 use bacnet_types::constructed::BACnetRecipient;
 use bacnet_types::enums::ObjectType;
@@ -402,46 +401,53 @@ impl SourceAuditKeywords {
             .map_err(to_py_err)
     }
 
-    /// Add the B/IP Device routes to the B/IP builder.
-    pub(super) fn bind(&self, builder: BipEndpointBuilder) -> BipEndpointBuilder {
-        self.bindings
-            .iter()
-            .fold(builder, |builder, (device, address)| match address {
-                Binding::Bip(address) => builder.source_audit_device_binding(*device, *address),
-                Binding::Mac(_) | Binding::Routed { .. } => builder,
-            })
-    }
-
-    /// Select the Reporter on `session`, with the routes of a link other
-    /// than B/IP and the routed ones of any link. Its start refuses a
-    /// Reporter that isn't an Audit Reporter in the database, with a
-    /// BacnetError naming it.
-    pub(super) fn select<T: TransportPort + 'static>(
+    /// Select the Reporter on `builder`, with its Device routes: a direct
+    /// one as the link's peer, which `bip` reads from an IPv4 B/IP address
+    /// and `mac` from an SC or MS/TP MAC, and the routed ones of any link.
+    /// The parse gives each link only its own format, so neither ever
+    /// meets another link's address. The node's start refuses a Reporter
+    /// that isn't an Audit Reporter in the database, with a BacnetError
+    /// naming it.
+    pub(super) fn select<L: LinkSpec>(
         &self,
-        session: EndpointSession<T>,
-    ) -> EndpointSession<T> {
+        builder: NodeBuilder<L>,
+        bip: impl Fn(SocketAddrV4) -> Option<L::Peer>,
+        mac: impl Fn(&MacAddr) -> Option<L::Peer>,
+    ) -> NodeBuilder<L> {
         self.bindings
             .iter()
-            .fold(session, |session, (device, address)| match address {
-                Binding::Mac(mac) => session.with_source_audit_device_binding(*device, mac.clone()),
-                Binding::Routed {
-                    network,
-                    mac,
-                    one_station: false,
-                } => {
-                    session.with_source_audit_routed_device_binding(*device, *network, mac.clone())
+            .fold(builder, |builder, (device, address)| {
+                let peer = match address {
+                    Binding::Bip(address) => bip(*address),
+                    Binding::Mac(address) => mac(address),
+                    Binding::Routed {
+                        network,
+                        mac,
+                        one_station: false,
+                    } => {
+                        return builder.source_audit_routed_device_binding(
+                            *device,
+                            *network,
+                            mac.clone(),
+                        );
+                    }
+                    Binding::Routed {
+                        network,
+                        mac,
+                        one_station: true,
+                    } => {
+                        return builder.source_audit_routed_one_station_binding(
+                            *device,
+                            *network,
+                            mac.clone(),
+                        );
+                    }
+                };
+                match peer {
+                    Some(peer) => builder.source_audit_device_binding(*device, peer),
+                    None => builder,
                 }
-                Binding::Routed {
-                    network,
-                    mac,
-                    one_station: true,
-                } => session.with_source_audit_routed_one_station_binding(
-                    *device,
-                    *network,
-                    mac.clone(),
-                ),
-                Binding::Bip(_) => session,
             })
-            .with_source_audit_reporter(self.reporter)
+            .source_audit_reporter(self.reporter)
     }
 }

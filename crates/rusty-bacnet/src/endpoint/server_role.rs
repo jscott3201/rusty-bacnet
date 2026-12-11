@@ -5,7 +5,7 @@
 //! at each start.
 //!
 //! Without `mutation_policy` the server takes the read-only stance of
-//! [`bacnet_endpoint::session::read_only_server`]: no peer writes, creates
+//! [`bacnet_endpoint::read_only_server`]: no peer writes, creates
 //! or deletes, so an endpoint nobody gave a policy is never writable by a
 //! peer. With one, it is the server `BACnetServer(mutation_policy=...)` is,
 //! with that policy as given. Time synchronization is off on every
@@ -21,7 +21,6 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::app_transport::AppTransport;
-use crate::endpoint::running::Session;
 use crate::mutation_policy::MutationSetting;
 use crate::reinitialize::EndpointReinitialize;
 
@@ -111,15 +110,11 @@ impl ServerKeywords {
         self.reinitialize.bind_event_loop(py)
     }
 
-    /// Have `session`'s start build its full server from these keywords.
-    pub(crate) fn install(&self, session: Session) -> Session {
-        session.with_server(self.builder())
-    }
-
-    /// The server builder for one start.
-    fn builder(&self) -> ServerBuilder<AppTransport> {
+    /// The server builder for one start: what the node's start builds its
+    /// full server from.
+    pub(crate) fn builder(&self) -> ServerBuilder<AppTransport> {
         let builder = match &self.mutation {
-            None => bacnet_endpoint::session::read_only_server(),
+            None => bacnet_endpoint::read_only_server(),
             Some(setting) => {
                 let builder = BACnetServer::generic_builder().mutation_policy(setting.mode);
                 match crate::mutation_policy::server_policy(false, setting.callback.clone()) {

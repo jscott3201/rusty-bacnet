@@ -10,7 +10,7 @@ use crate::source_audit::slots::SLOTS;
 async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop() {
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(write_database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(write_database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let source = Arc::clone(session.source_audit.as_ref().unwrap());
@@ -62,7 +62,7 @@ async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop(
 async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(write_database(true), SessionRole::ClientOnly, &sink);
+    let mut session = session(write_database(true), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let mut first_notification = None;
@@ -170,7 +170,7 @@ async fn source_write_stop_and_drop_cancel_owned_work_with_held_client_clones() 
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for stop in [true, false] {
-        let mut session = session(write_database(true), SessionRole::Both, &sink);
+        let mut session = session(write_database(true), &sink).await;
         session.client_config.requests = session
             .client_config
             .requests
@@ -226,7 +226,7 @@ async fn source_write_captures_recipient_and_policy_before_peer_completion() {
     let (peer, mut requests) = network().await;
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
-    let mut session = session(write_database(false), SessionRole::ClientOnly, &old);
+    let mut session = session(write_database(false), &old).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let pending = write_value(

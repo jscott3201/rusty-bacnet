@@ -46,11 +46,7 @@ impl Endpoint {
 /// answer.
 #[tokio::test(start_paused = true)]
 async fn a_broadcast_question_is_answered_once_after_the_wait() {
-    for role in [
-        SessionRole::ClientOnly,
-        SessionRole::ServerOnly,
-        SessionRole::Both,
-    ] {
+    for role in KINDS {
         let mut endpoint = Endpoint::started(role, true).await;
         endpoint.control(QUERY, true).await;
         tokio::time::sleep(ANSWER_DELAY_MIN / 2).await;
@@ -69,7 +65,7 @@ async fn a_broadcast_question_is_answered_once_after_the_wait() {
 /// broadcast, so it settles a broadcast question still waiting.
 #[tokio::test(start_paused = true)]
 async fn a_question_to_the_session_alone_is_answered_at_once() {
-    let mut endpoint = Endpoint::started(SessionRole::Both, true).await;
+    let mut endpoint = Endpoint::started(Kind::Device, true).await;
     endpoint.control(QUERY, true).await;
     endpoint.control(QUERY, false).await;
     assert_eq!(endpoint.answers(), [THIS_NETWORK]);
@@ -85,7 +81,7 @@ async fn a_question_to_the_session_alone_is_answered_at_once() {
 #[tokio::test(start_paused = true)]
 async fn an_agreeing_answer_heard_in_the_wait_stands_for_the_sessions() {
     for (number, flag) in [(THIS_NETWORK, 0), (THIS_NETWORK, 1)] {
-        let mut endpoint = Endpoint::started(SessionRole::Both, true).await;
+        let mut endpoint = Endpoint::started(Kind::Device, true).await;
         endpoint.control(QUERY, true).await;
         let [high, low] = number.to_be_bytes();
         endpoint
@@ -101,7 +97,7 @@ async fn an_agreeing_answer_heard_in_the_wait_stands_for_the_sessions() {
     }
 
     for flag in [0, 1] {
-        let mut endpoint = Endpoint::started(SessionRole::Both, true).await;
+        let mut endpoint = Endpoint::started(Kind::Device, true).await;
         endpoint.control(QUERY, true).await;
         endpoint.control(&[1, 0x80, 0x13, 0, 78, flag], true).await;
         tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
@@ -114,7 +110,7 @@ async fn an_agreeing_answer_heard_in_the_wait_stands_for_the_sessions() {
 /// nothing goes out, then or after the wait would have ended.
 #[tokio::test(start_paused = true)]
 async fn stopping_in_the_wait_sends_nothing() {
-    let mut endpoint = Endpoint::started(SessionRole::Both, true).await;
+    let mut endpoint = Endpoint::started(Kind::Device, true).await;
     endpoint.control(QUERY, true).await;
     bounded(endpoint.session.stop()).await.unwrap();
     tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;

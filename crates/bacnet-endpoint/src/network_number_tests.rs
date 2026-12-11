@@ -1,5 +1,7 @@
 //! Raw BVLL/NPDU fixtures exercise the two actual NORMAL B/IP owners.
 use super::*;
+use crate::{Node, read_only_server};
+use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
     bip::BipTransport,
     port::ReceivedNpdu,
@@ -88,7 +90,7 @@ fn observed_bip(
 )]
 enum Owner {
     Server(bacnet_server::server::BACnetServer<TestTransport>),
-    Endpoint(EndpointSession<TestTransport>),
+    Endpoint(Node<TestTransport>),
 }
 struct Fixture {
     owner: Owner,
@@ -146,14 +148,14 @@ impl Fixture {
                     .unwrap(),
             )
         } else {
-            let mut session =
-                EndpointSession::new(transport, SessionRole::Both, SessionConfig::default())
-                    .unwrap()
-                    .with_database(db)
-                    .device(identity);
+            let mut node = Node::builder(Prebuilt::new(transport))
+                .device(identity)
+                .database(db)
+                .server(read_only_server());
             if registered {
-                session = session.with_registered_network_port(selected());
+                node = node.registered_network_port(selected());
             }
+            let mut session = node.build().await.unwrap();
             session.start().await.unwrap();
             Owner::Endpoint(session)
         };

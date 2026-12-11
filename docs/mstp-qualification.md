@@ -42,8 +42,8 @@ Use the [result template](mstp-qualification-result.json) for each campaign.
 `bacnet_transport::mstp::{MstpDiagnostics, MstpDiagnosticsSnapshot}` is Rust-only.
 Keep the handle in each downstream router/mini process before its existing owner
 consumes `MstpTransport`. No change to `TransportPort` or Python status is required.
-A session that `MstpEndpointBuilder::build_session` builds keeps the handle for you:
-`EndpointSession::mstp_diagnostics` returns it, before start, while running and
+A node built over an `MstpLink` keeps the handle for you:
+`Node::link().mstp` holds it, before start, while running and
 after stop. The client and server builders take a transport you built, so take
 `MstpTransport::diagnostics` before handing it over.
 

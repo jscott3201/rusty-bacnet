@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use bacnet_client::client::BACnetClient;
 use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry};
-use bacnet_endpoint::sc::ScEndpointBuilder;
-use bacnet_endpoint::session::EndpointSession;
+use bacnet_endpoint::{Node, NodeBuilder, RequestSettings, read_only_server};
 use bacnet_test_pki::{Ca, Leaf, Spec};
+use bacnet_transport::link::{ScHubLink, ScSocketLink};
 use bacnet_transport::sc::{
     ScActiveHub, ScConnectError, ScConnectionState, ScDisconnectCause, ScEvent, ScHubDialer,
     ScLinkMonitor, ScLinkStatus, ScReconnectConfig, ScTransport, ScWebSocketErrorKind,
@@ -39,7 +39,7 @@ const WAIT: Duration = Duration::from_secs(30);
 /// runner once timed out in the upgrade of the first, real connection.
 const CONNECT_LIMIT_MS: u64 = 1_500;
 
-type Session = EndpointSession<ScTransport<TlsWebSocket>>;
+type Session = Node<ScTransport<TlsWebSocket>>;
 type Link = (ScConnectionState, Option<ScActiveHub>, Option<[u8; 6]>);
 
 struct Pki {
@@ -117,17 +117,27 @@ fn reconnect(max_retries: u32) -> ScReconnectConfig {
     }
 }
 
-/// An unstarted session for `vmac`, connected through `hubs`.
+/// An unstarted node for `vmac` with the read-only server, through `hubs`.
 async fn endpoint(
     hubs: ScHubDialer,
     vmac: [u8; 6],
     reconnect: Option<ScReconnectConfig>,
 ) -> Session {
-    let mut builder = ScEndpointBuilder::new(vmac, uuid(vmac)).device(identity(vmac));
+    let mut link = ScHubLink::new(hubs, vmac, uuid(vmac));
     if let Some(config) = reconnect {
-        builder = builder.reconnect(config);
+        link = link.reconnect(config);
     }
-    builder.connect_hub_session(hubs).await.unwrap()
+    Node::builder(link)
+        .device(identity(vmac))
+        .server(read_only_server())
+        .build()
+        .await
+        .unwrap()
+}
+
+/// The link handles' monitor of `session`'s SC link.
+fn monitor(session: &Session) -> ScLinkMonitor {
+    session.link().sc.clone().expect("an SC link")
 }
 
 async fn recv(events: &mut broadcast::Receiver<ScEvent>) -> ScEvent {
@@ -187,7 +197,7 @@ async fn sc_failover_and_primary_restore_read_as_the_clients_do() {
 
     let endpoint_vmac = [0x02, 0, 0, 0, 0, 0x31];
     let mut session = endpoint(hubs, endpoint_vmac, Some(reconnect(1))).await;
-    let monitor = session.sc_link().expect("an SC session has a link monitor");
+    let monitor = monitor(&session);
     assert_eq!(
         link(monitor.connection_status()),
         (ScConnectionState::Disconnected, None, None)
@@ -330,10 +340,10 @@ async fn sc_a_stalled_primary_times_out_and_starts_on_the_failover_hub() {
     let vmac = [0x02, 0, 0, 0, 0, 0x34];
     let mut session = tokio::time::timeout(WAIT, endpoint(hubs, vmac, Some(reconnect(1))))
         .await
-        .expect("connect_hub_session must not hang on a stalled primary");
+        .expect("a hub link's build must not hang on a stalled primary");
     // Well under the OS connect timeout; the bound is the connect limit plus load.
     assert!(started.elapsed() < Duration::from_secs(20));
-    let monitor = session.sc_link().unwrap();
+    let monitor = monitor(&session);
     let mut events = monitor.connection_events();
     session.start().await.unwrap();
     let first = recv(&mut events).await;
@@ -363,7 +373,7 @@ async fn sc_a_dropped_hub_is_redialled_within_the_connect_timeout() {
     let addr = hub.local_addr().unwrap();
     let hubs = ScHubDialer::new(&url(&hub), pki.node.clone()).connect_timeout_ms(CONNECT_LIMIT_MS);
     let mut session = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x33], Some(reconnect(50))).await;
-    let monitor = session.sc_link().unwrap();
+    let monitor = monitor(&session);
     let mut events = monitor.connection_events();
     session.start().await.unwrap();
     let mut seen = Vec::new();
@@ -444,15 +454,17 @@ async fn sc_without_reconnect_a_lost_hub_stays_lost() {
     let ws = TlsWebSocket::connect(&url(&hub), pki.node.clone())
         .await
         .unwrap();
-    let dialled = ScEndpointBuilder::new(dialled_vmac, uuid(dialled_vmac))
+    let dialled = Node::builder(ScSocketLink::new(ws, dialled_vmac, uuid(dialled_vmac)))
         .device(identity(dialled_vmac))
-        .build_hub_session(ws)
+        .server(read_only_server())
+        .build()
+        .await
         .unwrap();
     let hubs = ScHubDialer::new(&url(&hub), pki.node.clone());
     let connected = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x37], None).await;
     let mut sessions = Vec::new();
     for mut session in [dialled, connected] {
-        let monitor = session.sc_link().unwrap();
+        let monitor = monitor(&session);
         let mut events = monitor.connection_events();
         session.start().await.unwrap();
         let first = recv(&mut events).await;
@@ -493,21 +505,29 @@ async fn sc_without_reconnect_a_lost_hub_stays_lost() {
 async fn sc_hub_settings_are_checked_before_any_dial() {
     let pki = Pki::new();
     let vmac = [0x02, 0, 0, 0, 0, 0x35];
-    let builder = || ScEndpointBuilder::new(vmac, uuid(vmac));
     // Port 1 refuses: a dial would fail with a different error.
     let hubs = || ScHubDialer::new("wss://localhost:1", pki.node.clone());
-    let error = builder()
-        .connect_hub_session(hubs().failover_url("wss://localhost:2"))
-        .await
-        .err()
-        .expect("a failover hub needs reconnect");
+    let link = |hubs: ScHubDialer| ScHubLink::new(hubs, vmac, uuid(vmac));
+    let refused = async |node: NodeBuilder<ScHubLink>, what: &str| {
+        node.build().await.err().unwrap_or_else(|| panic!("{what}"))
+    };
+    let silent = |link: ScHubLink| Node::builder(link).silent_client();
+    let serving = |link: ScHubLink, identity: DeviceIdentity| {
+        Node::builder(link)
+            .device(identity)
+            .server(read_only_server())
+    };
+    let error = refused(
+        silent(link(hubs().failover_url("wss://localhost:2"))),
+        "a failover hub needs reconnect",
+    )
+    .await;
     assert!(error.to_string().contains("requires reconnect"), "{error}");
-    let error = builder()
-        .reconnect(reconnect(1))
-        .connect_hub_session(hubs().failover_url("https://localhost:2"))
-        .await
-        .err()
-        .expect("a non-wss failover URL is refused");
+    let error = refused(
+        silent(link(hubs().failover_url("https://localhost:2")).reconnect(reconnect(1))),
+        "a non-wss failover URL is refused",
+    )
+    .await;
     assert!(matches!(
         ScConnectError::from_error(error.error()),
         Some(ScConnectError::WebSocket {
@@ -515,13 +535,14 @@ async fn sc_hub_settings_are_checked_before_any_dial() {
             ..
         })
     ));
-    let error = builder()
-        .device(identity([0x02, 0, 0, 0, 0, 0x36]))
-        .connect_hub_session(hubs())
-        .await
-        .err()
-        .expect("another identity is refused");
-    assert!(error.to_string().contains("must equal builder"), "{error}");
+    // Another node's UUID. (A whole other identity is refused too, first
+    // for its BACnet/SC port, whose VMAC is another node's: below.)
+    let other = identity(vmac).with_device_uuid(uuid([0x02, 0, 0, 0, 0, 0x36]));
+    let error = refused(serving(link(hubs()), other), "another UUID is refused").await;
+    assert!(
+        error.to_string().contains("must equal the link's"),
+        "{error}"
+    );
     // A port declared VIRTUAL with a VMAC-sized MAC, and a second SC port
     // naming another node beside the link's own (#2852).
     let declared = |port: NetworkPortEntry| identity(vmac).with_network_port(port).unwrap();
@@ -530,54 +551,42 @@ async fn sc_hub_settings_are_checked_before_any_dial() {
         sc: None,
         ..NetworkPortEntry::sc(3, 77, vmac)
     };
-    let error = builder()
-        .device(declared(old))
-        .connect_hub_session(hubs())
-        .await
-        .err()
-        .expect("a six-octet VIRTUAL port is refused");
+    let error = refused(
+        serving(link(hubs()), declared(old)),
+        "a six-octet VIRTUAL port is refused",
+    )
+    .await;
     assert!(
         error.to_string().contains("Network Port 3 is VIRTUAL"),
         "{error}"
     );
-    let error = builder()
-        .device(declared(NetworkPortEntry::sc(3, 77, [0x09; 6])))
-        .connect_hub_session(hubs())
-        .await
-        .err()
-        .expect("a second SC port with another VMAC is refused");
+    let error = refused(
+        serving(
+            link(hubs()),
+            declared(NetworkPortEntry::sc(3, 77, [0x09; 6])),
+        ),
+        "a second SC port with another VMAC is refused",
+    )
+    .await;
     assert!(
         error
             .to_string()
             .contains("Network Port 3 is a BACnet/SC port whose VMAC is not the link's"),
         "{error}"
     );
-    // validate_only makes the same checks.
-    let error = builder()
-        .device(declared(NetworkPortEntry::sc(3, 77, [0x09; 6])))
-        .validate_only()
-        .expect_err("validate_only refuses a second SC port with another VMAC");
-    assert!(
-        error
-            .to_string()
-            .contains("Network Port 3 is a BACnet/SC port whose VMAC is not the link's"),
-        "{error}"
-    );
-    // The session's own settings too, which only starting a session checked.
-    let session_errors = [
-        (builder().queue_capacity(0), "queue capacity"),
+    // The node's own settings too, which a build checks before its link
+    // opens (#2617 PR 5b; validate_only checked them without a dial).
+    let interval =
+        RequestSettings::new().with_min_request_interval(Duration::from_millis(3_600_001));
+    let node_errors = [
+        (silent(link(hubs())).queue_capacity(0), "queue capacity"),
         (
-            builder().min_request_interval_ms(3_600_001),
+            silent(link(hubs())).requests(interval),
             "minimum request interval",
         ),
     ];
-    for (builder, wanted) in session_errors {
-        assert!(builder.validate_only().is_err(), "{wanted}");
-        let error = builder
-            .connect_hub_session(hubs())
-            .await
-            .err()
-            .expect("a bad session setting is refused");
+    for (node, wanted) in node_errors {
+        let error = refused(node, "a bad node setting is refused").await;
         assert!(error.to_string().contains(wanted), "{error}");
     }
 }
@@ -592,24 +601,34 @@ async fn sc_a_dial_that_fails_hands_the_database_back() {
     let db = identity(vmac).build_database().unwrap();
     let objects: Vec<_> = db.object_list().collect();
     // Port 1 refuses the connection.
-    let refused = ScEndpointBuilder::new(vmac, uuid(vmac))
-        .device(identity(vmac))
-        .database(db)
-        .connect_hub_session(ScHubDialer::new("wss://localhost:1", pki.node.clone()))
-        .await
-        .err()
-        .expect("nothing listens on port 1");
+    let refused = Node::builder(ScHubLink::new(
+        ScHubDialer::new("wss://localhost:1", pki.node.clone()),
+        vmac,
+        uuid(vmac),
+    ))
+    .device(identity(vmac))
+    .database(db)
+    .server(read_only_server())
+    .build()
+    .await
+    .err()
+    .expect("nothing listens on port 1");
     let (error, back) = refused.into_parts();
     let back = back.unwrap_or_else(|| panic!("no database came back with: {error}"));
     assert_eq!(back.object_list().collect::<Vec<_>>(), objects);
 
     let mut hub = pki.hub(0, "127.0.0.1:0", PRIMARY_VMAC).await.unwrap();
-    let mut session = ScEndpointBuilder::new(vmac, uuid(vmac))
-        .device(identity(vmac))
-        .database(back)
-        .connect_hub_session(ScHubDialer::new(&url(&hub), pki.node.clone()))
-        .await
-        .unwrap();
+    let mut session = Node::builder(ScHubLink::new(
+        ScHubDialer::new(&url(&hub), pki.node.clone()),
+        vmac,
+        uuid(vmac),
+    ))
+    .device(identity(vmac))
+    .database(back)
+    .server(read_only_server())
+    .build()
+    .await
+    .unwrap();
     session.start().await.unwrap();
     let client = BACnetClient::sc_builder()
         .hub_url(&url(&hub))
@@ -719,7 +738,7 @@ async fn sc_stop_on_the_failover_hub_ends_the_primary_probes() {
     .failover_url(&url(&failover))
     .connect_timeout_ms(CONNECT_LIMIT_MS);
     let mut session = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x38], Some(reconnect(1))).await;
-    let monitor = session.sc_link().unwrap();
+    let monitor = monitor(&session);
     let mut events = monitor.connection_events();
     session.start().await.unwrap();
     let mut seen = Vec::new();
@@ -755,7 +774,7 @@ async fn sc_stop_while_both_hubs_are_lost_ends_the_redials() {
         max_retries: Some(1_000),
     };
     let mut session = endpoint(hubs, [0x02, 0, 0, 0, 0, 0x39], Some(retries)).await;
-    let monitor = session.sc_link().unwrap();
+    let monitor = monitor(&session);
     let mut events = monitor.connection_events();
     session.start().await.unwrap();
     let first = recv(&mut events).await;

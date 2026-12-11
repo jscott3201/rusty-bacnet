@@ -18,6 +18,14 @@ use std::time::Duration;
 #[path = "node_stance_tests.rs"]
 mod stance;
 
+/// The invoke-ID pool a node's roles share, through its coordinator.
+#[path = "node_lease_tests.rs"]
+mod leases;
+
+/// A node dropped midway through its client's segmented answer.
+#[path = "node_segmented_drop_tests.rs"]
+mod segmented_drop;
+
 pub(super) const NODE: u8 = 1;
 pub(super) const PEER: u8 = 2;
 pub(super) const NODE_DEVICE: u32 = 1001;
@@ -319,11 +327,16 @@ async fn a_build_refuses_bad_settings_and_hands_back_the_database() {
 async fn a_build_checks_the_bindings_against_the_opened_link() {
     let wire = Wire::new();
     let logger = ObjectIdentifier::new(ObjectType::DEVICE, 999).unwrap();
+    // Bindings route a source Reporter's records, so they are given beside
+    // one, and the server that decides mutations it needs.
+    let reporter = ObjectIdentifier::new(ObjectType::AUDIT_REPORTER, 1).unwrap();
     let node = |n| {
         builder_at(&wire, n)
             .0
             .device(identity())
             .database(database())
+            .server(read_only_server())
+            .source_audit_reporter(reporter)
     };
     let own = node(NODE).source_audit_device_binding(logger, Wire::mac(NODE));
     let refused = own
@@ -341,6 +354,115 @@ async fn a_build_checks_the_bindings_against_the_opened_link() {
     assert!(database.get(&av7()).is_some());
     let other = node(3).source_audit_device_binding(logger, Wire::mac(PEER));
     assert!(other.build().await.is_ok(), "a binding to a peer");
+}
+
+/// Two refusals a start made before #2617 PR 5b are the build's: source
+/// Audit bindings without a source Reporter, which would route nothing,
+/// and a registered Network Port on a link that registers none (MS/TP or
+/// BACnet/SC), before the link is opened. Each hands the database back.
+/// A silent client's bindings are refused too: it sends no records.
+#[tokio::test(start_paused = true)]
+async fn a_build_refuses_bindings_without_a_reporter_and_a_port_off_ip() {
+    use bacnet_transport::link::{MstpLink, ScSocketLink};
+    use bacnet_transport::mstp::LoopbackSerial;
+    use bacnet_transport::sc::LoopbackWebSocket;
+    let wire = Wire::new();
+    let logger = ObjectIdentifier::new(ObjectType::DEVICE, 999).unwrap();
+    let refused = builder(&wire)
+        .device(identity())
+        .database(database())
+        .source_audit_device_binding(logger, Wire::mac(PEER))
+        .build()
+        .await
+        .map(drop)
+        .unwrap_err();
+    assert!(refused.database().is_some());
+    let refused = Error::from(refused).to_string();
+    assert!(
+        refused.contains("need source_audit_reporter()"),
+        "{refused}"
+    );
+    let refused = builder(&wire)
+        .silent_client()
+        .source_audit_device_binding(logger, Wire::mac(PEER))
+        .build()
+        .await
+        .map(drop)
+        .unwrap_err();
+    let refused = Error::from(refused).to_string();
+    assert!(
+        refused.contains("need device() and source_audit_reporter()"),
+        "{refused}"
+    );
+    for routed in [false, true] {
+        let builder = builder(&wire).device(identity());
+        let builder = if routed {
+            builder.source_audit_routed_one_station_binding(logger, 7, MacAddr::from_slice(&[5]))
+        } else {
+            builder.source_audit_routed_device_binding(logger, 7, MacAddr::from_slice(&[5]))
+        };
+        let refused = Error::from(builder.build().await.map(drop).unwrap_err()).to_string();
+        assert!(
+            refused.contains("need source_audit_reporter()"),
+            "{refused}"
+        );
+    }
+    let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1).unwrap();
+    let uuid = [0x11; 16];
+    let sc = ScSocketLink::new(LoopbackWebSocket::pair().0, [0x02, 0, 0, 0, 0, 3], uuid);
+    let built = [
+        Node::builder(MstpLink::new(LoopbackSerial::pair().0, 3))
+            .device(identity())
+            .database(database())
+            .registered_network_port(port)
+            .build()
+            .await
+            .map(drop),
+        Node::builder(sc)
+            .device(identity().with_device_uuid(uuid))
+            .database(database())
+            .registered_network_port(port)
+            .build()
+            .await
+            .map(drop),
+    ];
+    for refused in built {
+        let refused = refused.unwrap_err();
+        assert!(refused.database().is_some());
+        let refused = Error::from(refused).to_string();
+        assert!(
+            refused.contains("registered_network_port() needs a B/IP or B/IPv6 link"),
+            "{refused}"
+        );
+    }
+}
+
+/// `max_apdu_length()` is a silent client's: a node with a Device takes its
+/// identity's, so the build refuses it there rather than ignore it (#2886),
+/// and refuses a silent client's below 50, which no request can state.
+#[tokio::test(start_paused = true)]
+async fn a_build_refuses_a_max_apdu_it_would_not_use() {
+    let wire = Wire::new();
+    let refused = builder(&wire)
+        .device(identity())
+        .max_apdu_length(480)
+        .build()
+        .await
+        .map(drop)
+        .unwrap_err();
+    let refused = Error::from(refused).to_string();
+    assert!(refused.contains("is a silent client's"), "{refused}");
+    let refused = builder(&wire)
+        .silent_client()
+        .max_apdu_length(49)
+        .build()
+        .await
+        .map(drop)
+        .unwrap_err();
+    let refused = Error::from(refused).to_string();
+    assert!(refused.contains("below 50"), "{refused}");
+    let node = builder(&wire).silent_client().max_apdu_length(50).build();
+    assert!(node.await.is_ok(), "50 is the least a silent client takes");
 }
 
 /// A start refused before the link starts leaves the node ready, with its
@@ -467,10 +589,10 @@ async fn a_mapped_transport_carries_the_server_and_the_handles() {
 /// probe on each poll). The builder now keeps its settings and the
 /// server's builder boxed.
 ///
-/// - `Node<BipTransport>`: 4272 bytes, as `EndpointSession<BipTransport>`
-///   was on dev before the step (1ec38e052).
-/// - `NodeBuilder<BipLink>` and `BipEndpointBuilder`: 304 bytes at
-///   most, the link spec and two pointers.
+/// - `Node<BipTransport>`: 4272 bytes at most, its size on dev before
+///   the step (1ec38e052).
+/// - `NodeBuilder<BipLink>`: 304 bytes at most, the link spec and two
+///   pointers (as the B/IP endpoint builder it replaced was).
 ///
 /// Measured on aarch64 macOS, where the gates run; other targets lay the
 /// runtime's types out differently.
@@ -481,8 +603,6 @@ fn a_node_and_its_builder_stay_the_size_the_count_rows_were_measured_at() {
     use bacnet_transport::link::BipLink;
     let node = size_of::<Node<BipTransport>>();
     let builder = size_of::<NodeBuilder<BipLink>>();
-    let wrapper = size_of::<crate::bip::BipEndpointBuilder>();
     assert!(node <= 4272, "Node<BipTransport> is {node} bytes");
     assert!(builder <= 304, "NodeBuilder<BipLink> is {builder} bytes");
-    assert!(wrapper <= 304, "BipEndpointBuilder is {wrapper} bytes");
 }

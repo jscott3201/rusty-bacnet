@@ -9,13 +9,6 @@ use super::*;
 
 /// A station on the link that is no router.
 const FORGER: u8 = 66;
-const ROLES: [SessionRole; 3] = [
-    SessionRole::ClientOnly,
-    SessionRole::ServerOnly,
-    SessionRole::Both,
-];
-/// The roles with a client to read through.
-const READERS: [SessionRole; 2] = [SessionRole::ClientOnly, SessionRole::Both];
 
 fn number_is(number: u16, flag: u8) -> Bytes {
     let [high, low] = number.to_be_bytes();
@@ -70,7 +63,7 @@ impl Endpoint {
 /// network numbers.
 #[tokio::test(start_paused = true)]
 async fn an_unsolicited_announcement_decides_nothing() {
-    for role in ROLES {
+    for role in KINDS {
         let mut endpoint = Endpoint::started(role, false).await;
         endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
         assert_eq!(endpoint.number(), None, "{role:?}: not taken as it comes");
@@ -89,9 +82,7 @@ async fn an_unsolicited_announcement_decides_nothing() {
         assert_eq!(endpoint.asked(), Vec::<Vec<u8>>::new(), "{role:?}");
         assert_eq!(endpoint.number(), None);
         assert_eq!(endpoint.slot().disagreements(), 0, "an unanswered window");
-        if READERS.contains(&role) {
-            endpoint.reads_through_the_router(REMOTE_NETWORK).await;
-        }
+        endpoint.reads_through_the_router(REMOTE_NETWORK).await;
         endpoint.stop().await;
     }
 }
@@ -103,7 +94,7 @@ async fn an_unsolicited_announcement_decides_nothing() {
 /// reading devices on that network through the router.
 #[tokio::test(start_paused = true)]
 async fn a_forged_number_never_makes_a_routed_device_local() {
-    for role in ROLES {
+    for role in KINDS {
         let mut endpoint = Endpoint::started(role, false).await;
         endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
         assert_eq!(endpoint.asked(), [WHAT_IS.to_vec()], "{role:?}");
@@ -123,9 +114,7 @@ async fn a_forged_number_never_makes_a_routed_device_local() {
         tokio::time::sleep(THE_CHECK + Duration::from_millis(100)).await;
         assert_eq!(endpoint.number(), None, "{role:?}: a router routes there");
         assert_eq!(endpoint.slot().disagreements(), 1, "{role:?}");
-        if READERS.contains(&role) {
-            endpoint.reads_through_the_router(REMOTE_NETWORK).await;
-        }
+        endpoint.reads_through_the_router(REMOTE_NETWORK).await;
         endpoint.stop().await;
     }
 }
@@ -134,7 +123,7 @@ async fn a_forged_number_never_makes_a_routed_device_local() {
 /// learned number stays, and the routed network stays routed.
 #[tokio::test(start_paused = true)]
 async fn a_forged_number_never_replaces_a_learned_one_a_router_contradicts() {
-    for role in READERS {
+    for role in KINDS {
         let mut endpoint = Endpoint::started(role, true).await;
         tokio::time::sleep(PAST_ANY_HOLD).await;
         endpoint.hears(FORGER, REMOTE_NETWORK, 1).await;
@@ -162,7 +151,7 @@ async fn a_forged_number_never_replaces_a_learned_one_a_router_contradicts() {
 /// session holds no number, asks no router, and counts the window.
 #[tokio::test(start_paused = true)]
 async fn answers_that_disagree_decide_nothing() {
-    for role in ROLES {
+    for role in KINDS {
         let mut endpoint = Endpoint::started(role, false).await;
         endpoint.hears(ROUTER, THIS_NETWORK, 0).await;
         assert_eq!(endpoint.asked(), [WHAT_IS.to_vec()], "{role:?}");
@@ -187,12 +176,13 @@ async fn a_registered_ports_configured_number_is_untouched_and_asks_nothing() {
         .with_bip_port(2, THIS_NETWORK.into(), *host(SELF).ip(), PORT)
         .unwrap();
     let db = identity.build_database().unwrap();
-    let mut endpoint = Endpoint::new(SessionRole::Both);
-    endpoint.session = endpoint
-        .session
-        .with_database(db)
-        .device(identity)
-        .with_registered_network_port(port);
+    let mut endpoint = Endpoint::built(false, |node| {
+        node.device(identity)
+            .database(db)
+            .registered_network_port(port)
+            .server(crate::read_only_server())
+    })
+    .await;
     endpoint.start(false).await;
     for flag in [0, 1] {
         for _ in 0..3 {
@@ -217,7 +207,7 @@ async fn a_registered_ports_configured_number_is_untouched_and_asks_nothing() {
 #[tokio::test(start_paused = true)]
 async fn an_answer_at_the_windows_close_never_moves_the_number() {
     const UNUSED: u16 = 99;
-    for role in ROLES {
+    for role in KINDS {
         for (late_by, number, disagreements) in [(-20_i64, None, 1), (20, Some(THIS_NETWORK), 0)] {
             let mut endpoint = Endpoint::started(role, false).await;
             endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
@@ -261,7 +251,7 @@ async fn an_answer_at_the_windows_close_never_moves_the_number() {
 /// second question, whose answers the queue may have dropped.
 #[tokio::test(start_paused = true)]
 async fn an_answer_lost_to_the_sessions_full_queue_refuses_the_number() {
-    let mut endpoint = Endpoint::started(SessionRole::Both, false).await;
+    let mut endpoint = Endpoint::started(Kind::Device, false).await;
     endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
     endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
     tokio::time::sleep(PAST_THE_WINDOW).await;

@@ -99,7 +99,7 @@ async fn source_read_range_choices_empty_and_multiple_items_both_modes() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for confirmed in [false, true] {
-        let mut session = session(database(confirmed), SessionRole::Both, &sink);
+        let mut session = session(database(confirmed), &sink).await;
         session.start().await.unwrap();
         let client = client_of(&session);
         let mut sequence = 0;
@@ -167,7 +167,7 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
     use bacnet_encoding::apdu::SegmentAck;
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = range_start(&client, peer.local_mac(), None);
@@ -223,8 +223,9 @@ async fn source_read_range_segmented_answer_is_reassembled_and_recorded() {
 async fn source_read_range_terminal_errors_are_reported() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     for case in 0..8 {
         let read = range_start(&client, peer.local_mac(), None);
@@ -302,8 +303,9 @@ async fn source_read_range_terminal_errors_are_reported() {
 async fn source_read_range_invalid_preflight_does_not_consume_sequence_or_lease() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
+    unclocked(&session).await;
     let client = client_of(&session);
     for (property, index, range) in [
         (PropertyIdentifier::ALL, None, None),
@@ -407,7 +409,7 @@ async fn source_read_range_lenient_keeps_a_zero_first_sequence_page() {
 
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let shared = client_of(&session);
     let request = ReadRangeRequest {
@@ -479,7 +481,7 @@ async fn read_log_page_finds_the_oldest_record_and_decodes_its_page() {
 
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let mac = peer.local_mac().to_vec();
@@ -568,7 +570,7 @@ async fn read_log_page_finds_the_oldest_record_and_decodes_its_page() {
 async fn source_read_range_cancelled_caller_keeps_one_retry_record_and_stop_releases() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
     session.start().await.unwrap();
     let client = client_of(&session);
@@ -604,7 +606,7 @@ async fn source_read_range_snapshot_and_generation_survive_recipient_change() {
     let (peer, mut requests) = network().await;
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &old);
+    let mut session = session(database(false), &old).await;
     session.start().await.unwrap();
     let client = client_of(&session);
     let read = range_start(&client, peer.local_mac(), None);
@@ -668,7 +670,7 @@ async fn source_read_range_snapshot_and_generation_survive_recipient_change() {
 async fn source_read_range_drop_unblocks_retained_caller_and_releases_database() {
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(database(false), SessionRole::ClientOnly, &sink);
+    let mut session = session(database(false), &sink).await;
     session.start().await.unwrap();
     let db = Arc::clone(session.database.as_ref().unwrap());
     let client = client_of(&session);

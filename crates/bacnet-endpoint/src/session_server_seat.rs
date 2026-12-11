@@ -11,172 +11,14 @@ use bacnet_server::server::{BACnetServer, ServerBuilder};
 pub(super) type SourceSlot =
     Arc<std::sync::OnceLock<std::sync::Weak<crate::source_audit::SourceAudit>>>;
 
-impl<T: TransportPort + 'static> EndpointSession<T> {
-    /// Have [`start`](Self::start) build the session's server from
-    /// `builder` (before start). A session with a server role always runs a
-    /// full [`BACnetServer`] on its link: one transport, one address, one
-    /// pool of invoke IDs, beside the session's client roles. Without this
-    /// call it is the read-only one, [`read_only_server`]: peers read,
-    /// discover and subscribe to COV, and no peer writes, creates, deletes,
-    /// reinitializes, controls communication or sets the clock (#2617).
-    /// The session owns it; [`server`](Self::server) borrows it while the
-    /// session runs, and [`stop`](Self::stop) stops it first.
-    ///
-    /// It is the server a transport of its own gives, with every service,
-    /// policy and counter that one has, and `builder`'s settings as given:
-    /// its policies (a builder with none lets any peer write, create and
-    /// delete, as a standalone server does; one from [`read_only_server`]
-    /// lets none), budgets, handlers, COV policy, device bindings and clock
-    /// zone. It serves the session's database, which the session hands it
-    /// at start ([`with_database`](Self::with_database), or a stock one
-    /// built from the identity).
-    ///
-    /// **One device.** The node has one set of device settings, the
-    /// session's, and the server serves them as the node's Device:
-    ///
-    /// - the session's [`DeviceIdentity`](crate::identity::DeviceIdentity),
-    ///   with Max_APDU_Length_Accepted the smaller of the identity's and the
-    ///   client role's [`SessionConfig::max_apdu_length`] (Clause 12.11.18),
-    ///   resolved to the link. A builder identity that is not the default
-    ///   is compared with it as the link serves both (after each is
-    ///   resolved to the link) and leaving out the service list, which the
-    ///   full server builds itself: one that differs otherwise is refused;
-    /// - APDU_Timeout and Number_Of_APDU_Retries are
-    ///   those of [`SessionConfig::requests`] (default 6 s and 3), which the
-    ///   client roles use and the server's confirmed notifications use too.
-    ///   A builder that set other values, or a database whose Device
-    ///   declares others, is refused; a Device that declares the object
-    ///   model's defaults (6000 ms and 3, as one built from an identity
-    ///   does) is given the session's;
-    /// - on a [`SessionRole::Both`] session, Protocol_Services_Supported
-    ///   lists what the node's client executes (I-Am, I-Have, both COV
-    ///   notifications) beside the server's services (Clause 12.11.14);
-    /// - Segmentation_Supported, Max_Segments_Accepted and
-    ///   APDU_Segment_Timeout are the identity's, and both roles do what
-    ///   they say: the server reassembles segmented requests and segments
-    ///   its answers as the identity allows, and the
-    ///   [`client`](Self::client) follows it too, reassembling a segmented
-    ///   COV notification of either form when the identity receives
-    ///   segments (#2646);
-    /// - a registered Network Port ([`with_registered_network_port`](Self::with_registered_network_port))
-    ///   is the session's to reserve and publish, and the server serves it
-    ///   for wildcard reads; written values take effect through the
-    ///   builder's ReinitializeDevice handler.
-    ///
-    /// **Refused at start**, before the link starts, leaving the session
-    /// ready to correct and start again with its database: a builder on a
-    /// session without a server role ([`SessionRole::ClientOnly`]); a
-    /// server role, with this builder or the default, without a Device
-    /// identity ([`device`](Self::device)); a builder with a
-    /// transport, a database (give it to the session), a registered
-    /// Network Port or a Device storage path (name either on the session)
-    /// of its own, or with device
-    /// settings that contradict the session's as above; a builder whose
-    /// settings a server's start would refuse, which the session checks as
-    /// the server will get them (policies and budgets, device bindings,
-    /// Audit Reporters and their routes, the Device's segment timeout); and,
-    /// beside a source Audit Reporter
-    /// ([`with_source_audit_reporter`](Self::with_source_audit_reporter)),
-    /// a builder with Audit Reporters of its own (the Device has one Audit
-    /// recipient) or one that decides no mutations: give it a policy whose
-    /// [`decides_mutations`](bacnet_server::ServerPolicy::decides_mutations)
-    /// is `true`, or [`MutationPolicy::DenyAll`](bacnet_server::mutation::MutationPolicy::DenyAll),
-    /// so that no peer rewrites the Device's Audit_Notification_Recipient
-    /// by default. `decides_mutations` is `true` unless a policy says
-    /// otherwise, and so is `authorize_mutation`: a policy of your own that
-    /// overrides neither passes this check and lets any peer rewrite the
-    /// recipient. Decide the recipient write in `authorize_mutation`.
-    ///
-    /// One check needs the started link, and comes after it: target Audit's
-    /// recipient as the started link sees it, an Address that names this
-    /// network by its number or a group address only the bound link
-    /// reveals. Its refusal ends the session, and the start's
-    /// [`StartError`] hands back the database (#2766).
-    ///
-    /// **Source Audit beside the server.** The session's source Audit
-    /// sends its records through the server's pool of notifications, which
-    /// completes and joins them; the server reports each ReinitializeDevice
-    /// it accepts to the session's Reporter, which records it with its
-    /// requester. A peer's write of the Device's Audit_Notification_Recipient
-    /// that the policy allows is recorded with its requester as the source.
-    ///
-    /// **From the first request.** The server's seat is attached as the
-    /// link starts, before its first request is classified, and the server
-    /// takes what waits there once the session's start is done, so no
-    /// request goes unanswered while the server builds. A start that fails after the server is built
-    /// stops it; one cancelled there leaves it holding what waits,
-    /// unanswered, until [`stop`](Self::stop) or drop. A server build that
-    /// fails ends the session, whose start hands the database back; one
-    /// cancelled drops it.
-    ///
-    /// **Who answers what.** The server answers every confirmed request but
-    /// a confirmed COV notification of either form, which is the client's; a
-    /// ConfirmedEventNotification is the server's to acknowledge, and the
-    /// client hears a copy. It hears every unconfirmed request (Who-Is among
-    /// them), as the client does. While no [`client`](Self::client) is
-    /// attached, on a [`SessionRole::Both`] session, the server answers a
-    /// confirmed COV notification itself, as the client's default policy
-    /// would (#3029): it acknowledges one that decodes, counts it in
-    /// [`ServerSeatCounters::unclaimed_cov_notifications`] and drops it,
-    /// and rejects one that doesn't as the client does. The Device lists
-    /// the service either way. Once a client is attached, it takes them.
-    ///
-    /// **A server that falls behind.** The session never waits for it:
-    /// what its seat's queue has no room for is dropped and counted in
-    /// [`server_seat_counters`](Self::server_seat_counters), and the
-    /// client's traffic goes on. The queue is as deep as the session's
-    /// request queue ([`SessionConfig::queue_capacity`]). Unconfirmed
-    /// requests fill at most half of it, confirmed requests all but its last
-    /// quarter, and answers to the server's own requests all of it. Past the
-    /// queue, the server's own admission
-    /// ([`RequestAdmissionPolicy`](bacnet_server::server::RequestAdmissionPolicy))
-    /// refuses work its handlers have no room for.
-    ///
-    /// **One pool of invoke IDs.** The server and the client roles lease
-    /// from the session's one pool of 256, in which each role the session
-    /// runs keeps a reserve ([`SessionRole`], #2617). With both roles the
-    /// server always finds 64 for its confirmed notifications (COV, event
-    /// and Audit, the source Audit's records among them) and the requests
-    /// its runs make, and may hold 128; the client always finds 128 and may
-    /// hold 192. Past its share, each piece of the server's work does what
-    /// it does when the pool is empty: an event notification waits for an
-    /// ID, a COV notification's subscription waits for an ID to come back
-    /// and is then looked at again, an Audit record is counted lost or kept
-    /// for a retry. A waiting event notification is passed over by the
-    /// client only while the server holds its reserve or more.
-    ///
-    /// **DeviceCommunicationControl binds the node.** The standard has it
-    /// bind the whole device (Clause 16.1). While the server holds a
-    /// DISABLE_INITIATION it accepted, the node initiates nothing but I-Am
-    /// answers to Who-Is and audit notifications, and nothing is sent: the
-    /// server holds its own requests and notifications, and its
-    /// [`broadcast_i_am`](BACnetServer::broadcast_i_am) fails with a
-    /// SERVICES / COMMUNICATION_DISABLED [`Error::Remote`], as on a
-    /// standalone server; the [`client`](Self::client)'s requests and
-    /// unconfirmed sends and the session's own
-    /// [`broadcast_i_am`](Self::broadcast_i_am) fail with
-    /// [`Error::InitiationDisabled`] and `sent: false`. A client request
-    /// already waiting ends with `sent: true` when its retry falls due.
-    /// Answers, and network-layer messages, still go. It ends when the
-    /// control's duration runs out, on an ENABLE or an accepted WARMSTART or
-    /// COLDSTART ReinitializeDevice, or when the server stops or is dropped.
-    /// A client its operator started with
-    /// [`ClientOptions::with_node_dcc_override`](bacnet_client::client::ClientOptions::with_node_dcc_override)
-    /// keeps initiating; the session logs a warning then.
-    pub fn with_server(mut self, builder: ServerBuilder<T>) -> Self {
-        self.assert_configurable();
-        self.server_builder = Some(builder);
-        self
-    }
-
-    /// Borrows the session's server: the one [`with_server`](Self::with_server)
-    /// had it build, or the read-only one. `Some` from the start that built
-    /// it until a [`stop`](Self::stop) has stopped it: a start that failed
-    /// after building it, or a stop, has stopped it too, while a cancelled
-    /// start or stop leaves it `Some` until the next stop. `None` before
-    /// start and for a session without a server role. For another task,
-    /// clone what it needs from it ([`database`](BACnetServer::database),
-    /// an `Arc`).
+impl<T: TransportPort + 'static> Node<T> {
+    /// Borrows the session's server: the one [`NodeBuilder::server`] gave,
+    /// or the standalone default. `Some` from the start that built it until
+    /// a [`stop`](Self::stop) has stopped it: a start that failed after
+    /// building it, or a stop, has stopped it too, while a cancelled start
+    /// or stop leaves it `Some` until the next stop. `None` before start
+    /// and on a silent client. For another task, clone what it needs from
+    /// it ([`database`](BACnetServer::database), an `Arc`).
     pub fn server(&self) -> Option<&BACnetServer<T>> {
         self.server.as_ref()
     }
@@ -192,81 +34,24 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
             .unwrap_or_default()
     }
 
-    /// The node's device settings, which a seated server serves.
+    /// The node's device settings, which a seated server serves. A node
+    /// with a server was given a Device, and so can always ask: its Device
+    /// lists the services its client executes (Clause 12.11.14).
     fn node_device(&self) -> NodeDevice {
         NodeDevice {
-            client: matches!(self.role, SessionRole::Both),
+            client: true,
             client_max_apdu_length: self.client_config.max_apdu_length,
             apdu_timeout: self.config.requests.apdu_timeout(),
             apdu_retries: self.config.requests.apdu_retries(),
         }
     }
 
-    /// Refuse, before anything changes, a full server the session could
-    /// not build (see [`with_server`](Self::with_server)), but for the
-    /// device and server settings, which
-    /// [`check_server_settings`](Self::check_server_settings) checks once
-    /// the identity is resolved.
-    pub(super) fn check_server_builder(&self) -> Result<(), Error> {
-        let Some(builder) = &self.server_builder else {
-            return Ok(());
-        };
-        // Each a static label: the reason after one shared lead-in.
-        macro_rules! refused {
-            ($why:literal) => {
-                Err(Error::invalid_config(concat!(
-                    "no full server here: ",
-                    $why
-                )))
-            };
-        }
-        if !matches!(self.role, SessionRole::ServerOnly | SessionRole::Both) {
-            return refused!("the session has no server role (ServerOnly or Both)");
-        }
-        if self.identity.is_none() {
-            return refused!(
-                "a session with a server role runs a full server, which needs the node's \
-                 Device identity, its one set of device settings: compose one with device(), \
-                 or make a node that only asks a SessionRole::ClientOnly session (a link \
-                 builder's role(), or the role EndpointSession::new takes)"
-            );
-        }
-        let facts = builder.node_facts();
-        if facts.transport {
-            return refused!("the builder has a transport: the server takes the session's link");
-        }
-        if facts.database {
-            return refused!(
-                "the builder has a database: give it to the session (with_database), whose \
-                 database the server serves"
-            );
-        }
-        if facts.registered_network_port {
-            return refused!(
-                "the builder names a registered Network Port: name it on the session \
-                 (with_registered_network_port), which reserves and publishes it"
-            );
-        }
-        if facts.device_storage {
-            return refused!(
-                "the builder names a Device storage path: name it on the session \
-                 (with_device_storage_path), which builds the node's Device"
-            );
-        }
-        if self.source_audit_reporter.is_some() && facts.audit_reporters {
-            return refused!(
-                "the builder has Audit Reporters beside the session's source Audit Reporter: \
-                 the Device has one Audit recipient"
-            );
-        }
-        Ok(())
-    }
-
     /// Refuse, once [`prepare_identity`](Self::prepare_identity) resolved
-    /// the identity and made the database, a `with_server` the server's
+    /// the identity and made the database, a server builder the server's
     /// build would refuse without the started link: device settings that
     /// contradict the session's, and whatever every server start checks of
-    /// its settings, as the seat will give them. The link is still
+    /// its settings, as the seat will give them. What the builder may not
+    /// bring at all was refused by [`NodeBuilder::build`]. The link is still
     /// unstarted, so the session stays ready to retry with its database.
     pub(super) async fn check_server_settings(&self) -> Result<(), Error> {
         let (Some(builder), Some(identity)) = (&self.server_builder, &self.identity) else {
@@ -436,10 +221,11 @@ impl<T: TransportPort + 'static> EndpointSession<T> {
     }
 }
 
-/// The read-only full server (#2617): the stance a node takes when no one
-/// has said who may write. A session with a server role and no builder of
-/// its own ([`EndpointSession::with_server`]) runs it, and the Python
-/// endpoints build their server from it unless given a `mutation_policy`.
+/// The read-only full server (#2617): a stance to pass to
+/// [`NodeBuilder::server`] for a node whose peers may only read, discover
+/// and subscribe, where the node's default is the standalone server, which
+/// lets peers write. The Python endpoints build their server from it unless
+/// given a `mutation_policy`.
 /// Peers read, discover and subscribe to COV; no peer writes, creates or
 /// deletes. Each covered mutation but the
 /// three COV subscriptions is denied (SERVICES / SERVICE_REQUEST_DENIED,

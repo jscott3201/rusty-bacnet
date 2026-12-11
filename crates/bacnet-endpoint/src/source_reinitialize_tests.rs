@@ -51,7 +51,7 @@ const FAIL: u8 = 3;
 
 /// The session's own address, learned from a frame it sends `peer`.
 async fn session_mac(
-    session: &EndpointSession<TestTransport>,
+    session: &Node<TestTransport>,
     peer: &NetworkLayer<TestTransport>,
     replies: &mut bacnet_network::layer::ApduReceiver,
 ) -> MacAddr {
@@ -163,7 +163,7 @@ async fn endpoint_records_accepted_reinitialize_requests_only() {
             },
             ..Default::default()
         });
-    let mut session = session(db, SessionRole::Both, &sink).with_server(server);
+    let mut session = session_with(bus_port(), db, &sink, server).await;
     session.start().await.unwrap();
     let mac = session_mac(&session, &peer, &mut replies).await;
     let requester = BACnetRecipient::Address(BACnetAddress {
@@ -215,7 +215,7 @@ async fn endpoint_records_accepted_reinitialize_requests_only() {
 
 /// Point the session's Reporter at `level` and `operations`.
 async fn configure_reporter(
-    session: &EndpointSession<TestTransport>,
+    session: &Node<TestTransport>,
     level: AuditLevel,
     operations: &[AuditOperation],
 ) {
@@ -253,7 +253,7 @@ async fn endpoint_records_a_local_reset_through_the_reporters_filters() {
     let (sink, mut records) = network().await;
     let mut db = database(false);
     db.set_clock_reader(None);
-    let mut session = session(db, SessionRole::Both, &sink);
+    let mut session = session(db, &sink).await;
     assert!(session.report_device_reset_local().await.is_err());
     session.start().await.unwrap();
     // Filtered out by the operations, then by the level.
@@ -300,7 +300,7 @@ async fn a_reset_report_whose_caller_stopped_polling_holds_no_guard() {
     let (sink, mut records) = network().await;
     let mut db = database(false);
     db.set_clock_reader(None);
-    let mut session = session(db, SessionRole::Both, &sink);
+    let mut session = session(db, &sink).await;
     session.start().await.unwrap();
     configure_reporter(
         &session,

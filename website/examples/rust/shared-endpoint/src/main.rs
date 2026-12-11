@@ -1,7 +1,7 @@
 //! Start and stop one shared B/IP owner with observable role and socket state.
 #![forbid(unsafe_code)]
 
-use bacnet_endpoint::{DeviceIdentity, SessionRole, bip::BipEndpointBuilder};
+use bacnet_endpoint::{DeviceIdentity, Node, link::BipLink, read_only_server};
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, UdpSocket};
 use tokio::io::AsyncBufReadExt;
@@ -15,12 +15,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database = identity.build_database()?;
     // LOCALHOST is the announced interface and synthetic broadcast destination.
     // The default OS listener still binds wildcard; it is not loopback-confined.
-    let mut session = BipEndpointBuilder::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST)
-        .role(SessionRole::Both)
+    let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
         .database(database)
         .device(identity)
-        .build_session()?;
-    session.start().await?;
+        .server(read_only_server())
+        .start()
+        .await?;
 
     let address = session.bip_local_address();
 
