@@ -167,17 +167,40 @@ impl bacnet_types::sc_port::ScHubFunctionStatus for LentHub {
     }
 }
 
+fn port_lending(hub: &Arc<LentHub>) -> Box<NetworkPortObject> {
+    use crate::network_port::{ScHubFunction, ScPortProfile};
+    let profile = ScPortProfile::default().with_hub_function(ScHubFunction::new(hub.clone()));
+    let port = NetworkPortObject::new_sc_with_profile(2, "port-2", 7, VMAC, 1476, profile);
+    Box::new(port.unwrap())
+}
+
+/// A port that comes in with a hub lent after the reader was bound, and
+/// is never published, is lent the clock as it is added; with no reader
+/// bound an add lends none.
+#[test]
+fn a_port_added_after_the_reader_lends_its_hub_the_clock() {
+    let hub = Arc::new(LentHub::default());
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    db.add(port_lending(&hub)).unwrap();
+    assert!(hub.0.lock().unwrap().is_none(), "no reader, no clock");
+
+    let hub = Arc::new(LentHub::default());
+    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    let now = frame(7, 1, 9);
+    db.set_clock_reader(Some(Arc::new(Wall(Mutex::new(Some(now))))));
+    db.add(port_lending(&hub)).unwrap();
+    let lent = hub.0.lock().unwrap().take().expect("lent at the add");
+    assert_eq!(lent(Duration::ZERO), Some((now.local_date, now.local_time)));
+}
+
 /// A hub lent to a port's declaration is lent the clock the link is, at
 /// publication and when a reader is bound later; a port with no hub lends
 /// only its link one.
 #[test]
 fn a_lent_hub_is_lent_the_clock_too() {
-    use crate::network_port::{ScHubFunction, ScPortProfile};
     let hub = Arc::new(LentHub::default());
-    let profile = ScPortProfile::default().with_hub_function(ScHubFunction::new(hub.clone()));
-    let port = NetworkPortObject::new_sc_with_profile(2, "port-2", 7, VMAC, 1476, profile);
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
-    db.add(Box::new(port.unwrap())).unwrap();
+    db.add(port_lending(&hub)).unwrap();
     let now = frame(7, 1, 9);
     db.set_clock_reader(Some(Arc::new(Wall(Mutex::new(Some(now))))));
     let lent = hub.0.lock().unwrap().take().expect("lent with the reader");

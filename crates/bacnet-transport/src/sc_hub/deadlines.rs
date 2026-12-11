@@ -121,8 +121,10 @@ pub(super) async fn serve(
     }; // An expired, unregistered handler is dropped before cleanup I/O.
     if expired {
         super::outcomes::increment(&clients.outcomes.connect_timeouts);
+        // Kept unless the handler had already kept why it refused the
+        // request, and was still writing the NAK when the wait ran out.
         let timeout = crate::sc::failed_requests::RequestFailure::CONNECT_TIMEOUT;
-        clients.port.request_failed(peer_addr, None, timeout);
+        super::peer_warnings::request_failed(&clients, &mut lease, peer_addr, None, timeout);
     }
     if lease.vmac.is_some() || lease.peer_close_observed() {
         #[cfg(test)]

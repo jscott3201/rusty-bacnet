@@ -40,26 +40,61 @@ pub(super) enum ConnectRefusal {
     MaxClients,
 }
 
-/// Keep a malformed Connect-Request from `peer` for the port's
-/// failed-request row (#2852), with the error its NAK carried. Its claimed
-/// VMAC and device UUID are not read: the payload may be too short to hold
-/// them.
+/// Keep `failure` of the connection request from `peer` for the port's
+/// failed-request row (#2852), unless the connection is registered (its
+/// own record then says how it ended) or a cause is already kept for it.
+pub(super) fn request_failed(
+    clients: &super::Clients,
+    lease: &mut super::retirement::Lease,
+    peer: SocketAddr,
+    claimed: Option<(Vmac, super::DeviceUuid)>,
+    failure: RequestFailure,
+) {
+    if lease.vmac.is_none() && lease.first_request_failure() {
+        clients.port.request_failed(peer, claimed, failure);
+    }
+}
+
+/// Keep a malformed Connect-Request from `peer`, with the error its NAK
+/// carries. Its claimed VMAC and device UUID are not read: the payload may
+/// be too short to hold them.
 pub(super) fn malformed_connect(
     clients: &super::Clients,
+    lease: &mut super::retirement::Lease,
     peer: SocketAddr,
     request: &crate::sc_frame::ScMessage,
 ) {
     use bacnet_types::enums::{ErrorClass, ErrorCode};
     let code = crate::sc_frame::connect_message_error(request).unwrap_or(ErrorCode::OTHER);
     let failure = RequestFailure::malformed((ErrorClass::COMMUNICATION, code));
-    clients.port.request_failed(peer, None, failure);
+    request_failed(clients, lease, peer, None, failure);
+}
+
+/// Keep a frame that is not binary, sent where the Connect-Request was due.
+pub(super) fn non_binary(
+    c: &super::Clients,
+    lease: &mut super::retirement::Lease,
+    peer: SocketAddr,
+) {
+    request_failed(c, lease, peer, None, RequestFailure::NOT_A_CONNECT_REQUEST);
+}
+
+/// Keep a receive error that came before any Connect-Request.
+pub(super) fn receive_error(
+    c: &super::Clients,
+    lease: &mut super::retirement::Lease,
+    peer: SocketAddr,
+) {
+    request_failed(c, lease, peer, None, RequestFailure::RECEIVE_ERROR);
 }
 
 impl ConnectRefusal {
     /// What the port's failed-request row keeps of this refusal (#2852),
     /// with the error its NAK carried. A second Connect-Request on a
-    /// registered connection is no failed request: it ends that
-    /// connection, whose own record says so.
+    /// registered connection is no failed request: the row is of requests
+    /// to connect that failed (Addendum 135-2020cc, Clause 12.56.Y23), and
+    /// this node's request succeeded. The repeat ends that connection,
+    /// whose own record says so (Y17).
     pub(super) fn failure(self) -> Option<RequestFailure> {
         use bacnet_types::enums::{ErrorClass, ErrorCode};
         match self {

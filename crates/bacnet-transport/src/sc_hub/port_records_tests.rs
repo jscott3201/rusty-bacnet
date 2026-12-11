@@ -147,20 +147,108 @@ fn the_list_is_bounded_and_keeps_what_is_up() {
     drop(live);
 }
 
-/// However many clients a hub is configured for, it keeps no more records
-/// than a port serves.
+fn device(id: u32) -> DeviceUuid {
+    let mut uuid = [0; 16];
+    uuid[..4].copy_from_slice(&id.to_be_bytes());
+    uuid
+}
+
+/// However many clients a hub is configured for, a churn of devices that
+/// connect and leave keeps no more records than a port serves.
 #[test]
-fn the_list_is_never_longer_than_a_port_serves() {
+fn a_churn_never_makes_the_list_longer_than_a_port_serves() {
     let recorder = recorder(usize::MAX);
     assert_eq!(recorder.capacity(), MAX_HUB_FUNCTION_CONNECTIONS_SERVED);
     for id in 0..=(MAX_HUB_FUNCTION_CONNECTIONS_SERVED as u32 + 50) {
-        let mut uuid = [0; 16];
-        uuid[..4].copy_from_slice(&id.to_be_bytes());
-        drop(recorder.connected(address(1), [1; 6], uuid));
+        drop(recorder.connected(address(1), [1; 6], device(id)));
     }
     assert_eq!(
         recorder.connections().len(),
         MAX_HUB_FUNCTION_CONNECTIONS_SERVED
+    );
+}
+
+/// A hub configured for more clients than a port serves, with that many
+/// connected: every one has a record, so the list is as long as they are
+/// many, never longer than `max_clients`, and keeps none that ended until
+/// the live ones leave room below what a port serves.
+#[test]
+fn more_live_clients_than_a_port_serves_each_have_a_record_and_no_ended_one_is_kept() {
+    const MAX: usize = 1500;
+    let most = MAX_HUB_FUNCTION_CONNECTIONS_SERVED;
+    let recorder = recorder(MAX);
+    let ended = |recorder: &HubPortRecorder| {
+        let list = recorder.connections();
+        let up = |r: &&BACnetSCHubFunctionConnection| r.connection_state == RowState::CONNECTED;
+        (list.len(), list.len() - list.iter().filter(up).count())
+    };
+    // A few come and go first: their ended records are in the list.
+    for id in 0..10 {
+        drop(recorder.connected(address(1), [1; 6], device(10_000 + id)));
+    }
+    assert_eq!(ended(&recorder), (10, 10));
+    let mut live: Vec<_> = (0..MAX as u32)
+        .map(|id| {
+            let token = recorder.connected(address(1), [1; 6], device(id));
+            assert!(recorder.connections().len() <= MAX);
+            token
+        })
+        .collect();
+    assert_eq!(ended(&recorder), (MAX, 0), "the ended ten made way");
+    // The first of the list are the longest connected: what a port serves.
+    assert_eq!(recorder.connections()[0].peer_uuid, device(0));
+
+    // Above what a port serves, an end leaves no record.
+    for _ in 0..(MAX - most) {
+        live.pop();
+    }
+    assert_eq!(ended(&recorder), (most, 0));
+    // Below it, the room is kept for the latest that ended.
+    for _ in 0..40 {
+        live.pop();
+    }
+    assert_eq!(ended(&recorder), (most, 40));
+    // A new connection takes the place of the one that ended longest ago.
+    live.push(recorder.connected(address(1), [1; 6], device(20_000)));
+    assert_eq!(ended(&recorder), (most, 39));
+}
+
+/// A stop ends every record that is up in one pass, in order and in
+/// place; the tokens dropped after it change nothing, a fault told to one
+/// included, and the list is cut to its target. A client registered after
+/// it is recorded and ended as any other.
+#[tokio::test(start_paused = true)]
+async fn ending_all_at_once_leaves_the_tokens_nothing_to_do() {
+    let recorder = recorder(1500);
+    recorder.lend_clock(clock(9));
+    let gone = register(&recorder, 250);
+    drop(gone);
+    let mut live: Vec<_> = (0..1200)
+        .map(|id| recorder.connected(address(1), [1; 6], device(id)))
+        .collect();
+    recorder.end_all();
+    let list = recorder.connections();
+    assert_eq!(list.len(), MAX_HUB_FUNCTION_CONNECTIONS_SERVED);
+    assert!(
+        list.iter()
+            .all(|record| record.connection_state == RowState::NOT_CONNECTED
+                && hour(record.disconnect_timestamp) == Some(9)
+                && record.error.is_none())
+    );
+    // The earliest registrations went; the order of the rest stands.
+    assert_eq!(list[0].peer_uuid, device(1200 - 1024));
+    live[1199].fail(HEARTBEAT_TIMEOUT);
+    drop(live);
+    assert_eq!(recorder.connections(), list);
+
+    let later = register(&recorder, 251);
+    let last = recorder.connections().pop().unwrap();
+    assert_eq!(last.connection_state, RowState::CONNECTED);
+    drop(later);
+    let last = recorder.connections().pop().unwrap();
+    assert_eq!(
+        (last.peer_vmac, last.connection_state),
+        ([251; 6], RowState::NOT_CONNECTED)
     );
 }
 

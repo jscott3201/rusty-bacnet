@@ -10,16 +10,24 @@
 //! one short critical section for each connection made, ended or refused,
 //! and nothing for a frame relayed.
 //!
-//! **Bounded memory.** One record for each client the hub may hold at once
-//! (its `max_clients`) and [`ENDED_RECORDS_KEPT`] more for those that
-//! ended, and never more than a port serves
-//! ([`MAX_HUB_FUNCTION_CONNECTIONS_SERVED`]). The list is in the order of
-//! each record's last event. A new connection takes the place of the
-//! record of the same device UUID, or of the record that ended longest
-//! ago once the list is full; a connection that is up is never given up
-//! for another. The refused requests are a fixed ring
-//! ([`FailedRequests`]). A record holds addresses and identifiers the hub
-//! parsed itself and words chosen here; none of a peer's text.
+//! **Bounded memory.** The list never holds more than the hub's
+//! `max_clients` and [`ENDED_RECORDS_KEPT`] records, a bound the hub's
+//! configuration sets and no peer can move. Within it: a connection that
+//! is up always has a record, which is never given up for another, and
+//! records of connections that ended are kept only while the list is
+//! shorter than its target, `max_clients` and [`ENDED_RECORDS_KEPT`] or
+//! what a port serves ([`MAX_HUB_FUNCTION_CONNECTIONS_SERVED`]),
+//! whichever is less. So the room for ended records shrinks to nothing
+//! as live ones fill the target, and a hub configured for more clients
+//! than a port serves keeps, while that many are connected, a record for
+//! each and none that ended. The port then serves the first 1,024 of the
+//! live ones in the list's order, the longest-connected (the rule of the
+//! direct connection records). The list is in the order of each record's
+//! last event. A new connection takes the place of the record of the same
+//! device UUID, and the records that ended longest ago go first. The
+//! refused requests are a fixed ring ([`FailedRequests`]). A record holds
+//! addresses and identifiers the hub parsed itself and words chosen
+//! here; none of a peer's text.
 //!
 //! **Identifiers are claims.** The VMAC and device UUID are what the
 //! node's Connect-Request said. With certificate bindings the hub holds
@@ -29,7 +37,9 @@
 //! **Locks.** Two leaf mutexes, the clock's and then the records'
 //! (`record_dates`). A connection is recorded and ended under the hub's
 //! client registry lock, so the registry and the list agree; neither leaf
-//! is held across an await, and a read of a row takes only the records'.
+//! is held across an await, and a read of a row takes only the records',
+//! for one copy of the list: the row's strings are built after it is let
+//! go, so a reader never holds up a registration for an allocation each.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
@@ -61,6 +71,20 @@ pub(super) const HEARTBEAT_TIMEOUT: Fault = (
     "no Heartbeat-ACK in time",
 );
 
+/// The hub's Heartbeat-Request could not be written to the node, or not
+/// in the time a send has.
+pub(super) const HEARTBEAT_SEND_FAILED: Fault = (
+    (ErrorClass::COMMUNICATION, ErrorCode::OTHER),
+    "Heartbeat-Request could not be sent",
+);
+
+/// The hub ran out of heartbeat generations for this registration, a
+/// limit of ours and no fault of the node's: it must connect again.
+pub(super) const HEARTBEAT_EXHAUSTED: Fault = (
+    (ErrorClass::DEVICE, ErrorCode::INTERNAL_ERROR),
+    "heartbeat counter exhausted",
+);
+
 /// The connection ended on the node's fault: a receive error, a frame that
 /// is not binary, or a second Connect-Request.
 pub(super) const PEER_FAULT: Fault = (
@@ -69,7 +93,7 @@ pub(super) const PEER_FAULT: Fault = (
 );
 
 /// One accepted connection's record.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Connection {
     /// Which registration this is: what its end is recorded by.
     id: u64,
@@ -94,6 +118,9 @@ pub(super) struct HubPortRecorder {
     /// Taken after the clock's, or alone.
     records: StdMutex<Records>,
     next_id: AtomicU64,
+    /// Registrations with an id below this were ended together
+    /// ([`end_all`](Self::end_all)); their tokens have nothing left to do.
+    all_ended_before: AtomicU64,
     /// The most clients the hub holds at once, as configured.
     max_clients: AtomicUsize,
     /// Whether the hub's accept loop runs.
@@ -109,9 +136,23 @@ impl Default for HubPortRecorder {
                 failed: FailedRequests::new(),
             }),
             next_id: AtomicU64::new(0),
+            all_ended_before: AtomicU64::new(0),
             max_clients: AtomicUsize::new(super::DEFAULT_MAX_CLIENTS),
             running: AtomicBool::new(false),
         }
+    }
+}
+
+/// Give up the records that ended longest ago until `list` is no longer
+/// than `target`, or holds only connections that are up. One pass.
+fn trim(list: &mut VecDeque<Connection>, target: usize) {
+    let mut excess = list.len().saturating_sub(target);
+    if excess != 0 {
+        list.retain(|held| {
+            let goes = excess != 0 && held.state != RowState::CONNECTED;
+            excess -= usize::from(goes);
+            !goes
+        });
     }
 }
 
@@ -138,7 +179,8 @@ impl HubPortRecorder {
         Running(Arc::clone(self))
     }
 
-    /// The most connection records kept.
+    /// The length the list is trimmed to by giving up ended records; live
+    /// records alone may take it past this, up to `max_clients`.
     fn capacity(&self) -> usize {
         (self.max_clients.load(Ordering::Relaxed))
             .saturating_add(ENDED_RECORDS_KEPT)
@@ -159,13 +201,7 @@ impl HubPortRecorder {
             let list = &mut self.records.locked().connections;
             // The device's earlier record, whatever VMAC it then used.
             list.retain(|held| held.uuid != uuid);
-            while list.len() >= capacity {
-                let ended = list
-                    .iter()
-                    .position(|held| held.state != RowState::CONNECTED);
-                let Some(ended) = ended else { break };
-                list.remove(ended);
-            }
+            trim(list, capacity.saturating_sub(1));
             list.push_back(Connection {
                 id,
                 state: RowState::CONNECTED,
@@ -188,6 +224,10 @@ impl HubPortRecorder {
     /// goes to the back of the list, the place of the latest event; one a
     /// later connection of the same device replaced is left alone.
     fn ended(&self, id: u64, fault: Option<Fault>) {
+        if id < self.all_ended_before.load(Ordering::Acquire) {
+            return;
+        }
+        let capacity = self.capacity();
         self.clock.record(|now| {
             let list = &mut self.records.locked().connections;
             let live = list.iter().position(|held| held.id == id);
@@ -199,7 +239,31 @@ impl HubPortRecorder {
                 record.disconnected = now;
                 record.fault = fault;
                 list.push_back(record);
+                // With more live records than the target, none that
+                // ended is kept: this one included.
+                trim(list, capacity);
             }
+        });
+    }
+
+    /// The hub lets every client go at once, as its stop does: each record
+    /// that is up ends in order, in one pass and in place. The clients'
+    /// tokens, dropped afterwards, then find nothing to do, so a stop
+    /// costs one walk of the list and not one for each client.
+    pub(super) fn end_all(&self) {
+        let capacity = self.capacity();
+        self.clock.record(|now| {
+            let list = &mut self.records.locked().connections;
+            // Every registration so far has an id below the next one's.
+            let next = self.next_id.load(Ordering::Acquire);
+            self.all_ended_before.fetch_max(next, Ordering::AcqRel);
+            for record in list.iter_mut() {
+                if record.state == RowState::CONNECTED {
+                    record.state = RowState::NOT_CONNECTED;
+                    record.disconnected = now;
+                }
+            }
+            trim(list, capacity);
         });
     }
 
@@ -228,8 +292,12 @@ impl ScHubFunctionStatus for HubPortRecorder {
     }
 
     fn connections(&self) -> Vec<BACnetSCHubFunctionConnection> {
-        let records = self.records.locked();
-        (records.connections.iter())
+        // One copy under the mutex; the strings are built with it let go.
+        let records: Vec<Connection> = {
+            let records = self.records.locked();
+            records.connections.iter().copied().collect()
+        };
+        (records.iter())
             .map(|record| BACnetSCHubFunctionConnection {
                 connection_state: record.state,
                 connect_timestamp: record.connected.shown(),
@@ -300,9 +368,13 @@ impl super::ScHub {
     /// stays readable after [`stop`](Self::stop), and keeps no connection
     /// and no task alive.
     ///
-    /// The records are bounded by the hub's configuration: one for each
-    /// client it may hold and 16 that ended (1,024 at most), and the
-    /// latest refused request of each of 16 sources.
+    /// The records are bounded by the hub's configuration: at most its
+    /// `max_clients` and 16 more, with a record for each client connected
+    /// and, while the list is shorter than 1,024 (or `max_clients` and
+    /// 16, if that is less), the latest that ended; and the latest refused
+    /// request of each of 16 sources. A port serves 1,024 connection
+    /// records at most: of more clients connected than that, the
+    /// longest-connected.
     pub fn port_status(&self) -> Arc<dyn ScHubFunctionStatus> {
         Arc::clone(&self.clients.port) as Arc<dyn ScHubFunctionStatus>
     }

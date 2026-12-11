@@ -236,7 +236,7 @@ async fn the_acceptor_closes_each_refused_handshake_by_why() {
             &mut OneFrame(frame),
             &config,
             crate::sc::direct_membership::DirectSession::for_tests(loopback_addr()),
-            &membership,
+            (&membership, &Default::default()),
             &super::super::DirectWarnings::default(),
         )
         .await;

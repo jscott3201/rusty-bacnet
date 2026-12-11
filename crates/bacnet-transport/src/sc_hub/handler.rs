@@ -46,7 +46,7 @@ pub(super) async fn run(
     let refused = |lease: &mut super::retirement::Lease, why: ConnectRefusal, claimed| {
         lease.note_hub_ends();
         if let Some(failure) = why.failure() {
-            clients.port.request_failed(peer_addr, claimed, failure);
+            super::peer_warnings::request_failed(&clients, lease, peer_addr, claimed, failure);
         }
         super::peer_warnings::connect_refused(&admission.connection_warning, peer_addr, why)
     };
@@ -100,6 +100,7 @@ pub(super) async fn run(
                     admission.connection_warning,
                     "Hub: non-binary frame from {peer_addr}, closing with 1003"
                 );
+                super::peer_warnings::non_binary(&clients, lease, peer_addr);
                 lease.note_fault();
                 let mut w = write.lock().await;
                 let _ = w.send(super::retirement::non_binary_close()).await;
@@ -110,6 +111,7 @@ pub(super) async fn run(
                     admission.connection_warning,
                     "Hub: recv error from {peer_addr}: {e}"
                 );
+                super::peer_warnings::receive_error(&clients, lease, peer_addr);
                 // Not an orderly end: a frame past the size limit, a
                 // WebSocket protocol fault or a lost link (#2463).
                 lease.note_fault();
@@ -154,6 +156,11 @@ pub(super) async fn run(
         }
 
         if let Err(nak) = crate::sc_frame::validate_connect_request(&sc_msg, &data) {
+            // Kept before the NAK is written: a write that outlasts the
+            // Connect wait must not turn the cause into a timeout.
+            if lease.vmac.is_none() {
+                super::peer_warnings::malformed_connect(&clients, lease, peer_addr, &sc_msg);
+            }
             if let Some(nak) = nak
                 && let Err(e) = write.lock().await.send(Message::Binary(nak)).await
             {
@@ -165,7 +172,6 @@ pub(super) async fn run(
             // A malformed request is the peer's fault: after the NAK, the
             // lease closes with no status (#2463).
             if lease.vmac.is_none() {
-                super::peer_warnings::malformed_connect(&clients, peer_addr, &sc_msg);
                 lease.note_hub_ends();
                 lease.note_fault();
                 break;

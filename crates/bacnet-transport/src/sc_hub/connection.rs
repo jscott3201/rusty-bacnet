@@ -165,7 +165,10 @@ pub(super) async fn accept_loop_with_counter(
         tasks.set_outcome(super::graceful::ScHubShutdownOutcome::Forced);
     }
     // Cancellation skips per-client tail cleanup. No owned mutator remains.
-    clients.lock().await.clear();
+    let mut map = clients.lock().await;
+    // One pass over the port's records, then the tokens have nothing to do.
+    clients.port.end_all();
+    map.clear();
 }
 
 /// Count and warn about one connection refused at accept.

@@ -153,6 +153,19 @@ impl Source {
     }
 }
 
+/// One connection attempt's turn at the ring: the first cause kept for
+/// it stands. A later one (the Connect wait running out while the NAK of
+/// a refusal is still being written, say) would only hide why it failed.
+#[derive(Debug, Default)]
+pub(crate) struct FirstFailure(std::sync::atomic::AtomicBool);
+
+impl FirstFailure {
+    /// Whether a failure may be kept for this attempt: true once.
+    pub(crate) fn take(&self) -> bool {
+        !self.0.swap(true, std::sync::atomic::Ordering::AcqRel)
+    }
+}
+
 #[derive(Debug)]
 struct Entry {
     source: Source,

@@ -62,20 +62,44 @@ async fn a_refused_request_is_kept_with_its_claim() {
 async fn a_flood_of_failed_handshakes_leaves_one_entry() {
     let mut f = Fixture::new(1).await;
     let address = f.local.local_addr();
-    for _ in 0..200 {
+    let bad = || async {
         let mut tcp = crate::port_ownership::connect_loopback(address).await;
+        let port = tcp.local_addr().unwrap().port();
         // Not a ClientHello.
         let _ = tcp.write_all(b"GET / HTTP/1.1\r\n\r\n").await;
-        drop(tcp);
+        port
+    };
+    let mut last = 0;
+    for _ in 0..200 {
+        last = bad().await;
     }
-    // A connection of the flood may have been turned away at a cap
-    // (RESOURCES); whatever each met, they share one entry.
-    let failed = failed_when(&f, |failed| !failed.is_empty()).await;
+    // A connection of the flood may have been turned away at a cap;
+    // whatever each met, they share one entry.
+    let of = |port| {
+        move |failed: &[BACnetSCFailedConnectionRequest]| {
+            failed
+                .last()
+                .is_some_and(|entry| entry.peer_address.port == port)
+        }
+    };
+    let failed = failed_when(&f, of(last)).await;
     assert_eq!(failed.len(), 1, "{failed:?}");
-    assert!(
-        [ErrorClass::COMMUNICATION, ErrorClass::RESOURCES].contains(&failed[0].error.0),
-        "{failed:?}"
-    );
+    // One more, alone, once the flood's handshakes are over: it is not
+    // turned away, and fails as what it is. While any of the flood's
+    // still holds a pending slot it may be, so it is sent until it is not.
+    let tls_error = (ErrorClass::COMMUNICATION, ErrorCode::TLS_ERROR);
+    let failed = tokio::time::timeout(WAIT, async {
+        loop {
+            let port = bad().await;
+            let failed = failed_when(&f, of(port)).await;
+            if failed[0].error == tls_error {
+                return failed;
+            }
+        }
+    })
+    .await
+    .expect("a lone bad handshake fails as a TLS error");
+    assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!((failed[0].peer_vmac, failed[0].peer_uuid), (None, None));
     assert!(f.records.direct_connections().is_empty());
 

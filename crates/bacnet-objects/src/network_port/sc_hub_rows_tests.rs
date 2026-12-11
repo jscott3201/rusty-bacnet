@@ -319,6 +319,24 @@ fn the_port_bounds_what_a_hub_hands_it() {
     assert_eq!(served[2].peer_address, address(502));
     assert_eq!(served[most - 1].peer_address, address(most as u16 + 499));
 
+    // More connected than a port serves, as a hub configured for more
+    // clients holds: the first of the list, the longest connected, and
+    // none that ended.
+    let mut records: Vec<_> = (0..most as u16 + 500)
+        .map(|id| connection(id, RowState::CONNECTED))
+        .collect();
+    records.insert(7, connection(9_999, RowState::NOT_CONNECTED));
+    *hub.connections.lock().unwrap() = records;
+    let served = connections(&port);
+    assert_eq!(served.len(), most);
+    assert!(
+        served
+            .iter()
+            .all(|r| r.connection_state == RowState::CONNECTED)
+    );
+    assert_eq!(served[0].peer_address, address(0));
+    assert_eq!(served[most - 1].peer_address, address(most as u16 - 1));
+
     let mut wordy = connection(1, RowState::DISCONNECTED_WITH_ERRORS);
     wordy.error = Some((ErrorClass::COMMUNICATION, ErrorCode::OTHER));
     wordy.error_details = Some(format!("caf\u{e9}\n{}", "x".repeat(500)));

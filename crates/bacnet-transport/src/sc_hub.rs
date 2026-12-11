@@ -591,6 +591,8 @@ mod heartbeat_validation_tests;
 #[cfg(test)]
 mod peer_uuid_tests;
 #[cfg(test)]
+mod port_records_fault_tests;
+#[cfg(test)]
 mod port_records_live_tests;
 #[cfg(test)]
 mod response_silence_lifecycle_tests;

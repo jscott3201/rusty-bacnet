@@ -170,7 +170,9 @@ impl ScHubFunction {
     /// The same hub function, with `uris` as the WebSocket URIs a node may
     /// reach it by, which SC_Hub_Function_Accept_URIs shows (Clause
     /// 12.56.Y15). They are for a reader's information: they configure
-    /// nothing, and the hub listens where the application bound it.
+    /// nothing, and the hub listens where the application bound it. Each
+    /// is served as given, query string and all, to every reader of the
+    /// object, so none may hold a token or any other secret.
     /// [`ScPortProfile::check`] refuses more than 16, and one a row can't
     /// show ([`uri_fits_row`]).
     pub fn with_accept_uris(mut self, uris: impl IntoIterator<Item = impl Into<String>>) -> Self {

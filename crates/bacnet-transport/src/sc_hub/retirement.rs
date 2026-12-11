@@ -51,6 +51,9 @@ pub(super) struct Lease {
     end: End,
     /// The hub ends this unregistered connection on purpose (#2463).
     hub_ends: bool,
+    /// This connection's request is already in the port's failed-request
+    /// ring (#2852): the first cause kept for an attempt stands.
+    request_failed: bool,
     pub closed: Arc<AtomicBool>,
     pub notify: Arc<Notify>,
 }
@@ -62,6 +65,7 @@ impl Lease {
             peer_close_observed: false,
             end: End::Orderly,
             hub_ends: false,
+            request_failed: false,
             closed: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(Notify::new()),
         }
@@ -104,6 +108,14 @@ impl Lease {
 
     pub fn hub_ends(&self) -> bool {
         self.hub_ends
+    }
+
+    /// Whether a failure of this connection's request may be kept: true
+    /// once, for the first cause. A later one (the Connect wait running
+    /// out while the NAK of a refusal is still being written, say) would
+    /// only hide why the request failed.
+    pub fn first_request_failure(&mut self) -> bool {
+        !core::mem::replace(&mut self.request_failed, true)
     }
 
     /// The close frame this connection ends with: 1000, or 1001 for a

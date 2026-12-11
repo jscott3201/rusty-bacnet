@@ -158,7 +158,11 @@ async fn a_refused_request_is_kept_with_its_claim() {
     let failed = view.failed_requests();
     assert_eq!(failed.len(), 1);
     assert_eq!((failed[0].peer_vmac, failed[0].peer_uuid), (None, None));
-    assert_eq!(failed[0].error.0, ErrorClass::COMMUNICATION);
+    // One octet short: the error the NAK of such a payload carries.
+    assert_eq!(
+        failed[0].error,
+        (ErrorClass::COMMUNICATION, ErrorCode::MESSAGE_INCOMPLETE)
+    );
     assert_eq!(
         failed[0].error_details.as_deref(),
         Some("malformed Connect-Request")
@@ -198,17 +202,25 @@ async fn a_flood_of_failed_handshakes_leaves_one_entry() {
     let view = hub.port_status();
     let address = hub.local_addr().unwrap();
     // The flood, then one more once it has drained: a connection of the
-    // flood may have been turned away at a cap, the last is not.
+    // flood may have been turned away at a cap, the last is not. Each
+    // connection's source port tells its entry from an earlier one's.
+    let mut last_port = 0;
     for burst in [300, 1] {
         for _ in 0..burst {
             let mut tcp = poll_io(crate::port_ownership::connect_loopback(address)).await;
+            last_port = tcp.local_addr().unwrap().port();
             // Not a ClientHello.
             let _ = poll_io(tcp.write_all(b"GET / HTTP/1.1\r\n\r\n")).await;
             drop(tcp);
         }
-        // Every handshake has ended.
+        // The burst's last connection has failed, and no handshake is left.
         poll_io(async {
-            while view.failed_requests().is_empty() || hub.status().await.handshake_count != 0 {
+            loop {
+                let latest = view.failed_requests().pop();
+                let seen = latest.is_some_and(|entry| entry.peer_address.port == last_port);
+                if seen && hub.status().await.handshake_count == 0 {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
         })
@@ -217,6 +229,7 @@ async fn a_flood_of_failed_handshakes_leaves_one_entry() {
         assert_eq!(failed.len(), 1, "{failed:?}");
     }
     let failed = view.failed_requests();
+    assert_eq!(failed[0].peer_address.port, last_port);
     assert_eq!(
         failed[0].error,
         (ErrorClass::COMMUNICATION, ErrorCode::TLS_ERROR)

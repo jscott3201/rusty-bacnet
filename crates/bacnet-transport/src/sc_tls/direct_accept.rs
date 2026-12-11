@@ -630,7 +630,13 @@ async fn serve_connection(
         membership,
         warnings,
     } = shared;
-    let failed = |failure| membership.request_failed(peer_addr, None, failure);
+    // The first cause kept for this attempt stands (#2852).
+    let first = crate::sc::failed_requests::FirstFailure::default();
+    let failed = |failure| {
+        if first.take() {
+            membership.request_failed(peer_addr, None, failure);
+        }
+    };
     let accept = super::direct_tls_accept::accept(
         &config.tls,
         tcp,
@@ -671,31 +677,10 @@ async fn serve_connection(
         }
     };
     let (mut write, mut read) = ws_stream.split();
-    let (member, _limits) = match super::boxed(|| {
-        tokio::time::timeout(
-            config.connect_timeout,
-            serve_handshake(
-                &mut write,
-                &mut read,
-                &config,
-                session,
-                &membership,
-                &warnings,
-            ),
-        )
-    })
-    .await
-    {
-        Ok(Some(member)) => member,
-        Ok(None) => return,
-        // The connect wait ran out: an orderly end, 1000, as the hub's
-        // (#2520). This outer bound fires before the handshake's own.
-        Err(_) => {
-            debug!("direct handshake timed out for {peer_addr}");
-            failed(RequestFailure::CONNECT_TIMEOUT);
-            socket::close_with(&mut write, Some(crate::sc::CLOSE_NORMAL)).await;
-            return;
-        }
+    let recorder = (&membership, &first);
+    let handshake = bounded_handshake(&mut write, &mut read, &config, session, recorder, &warnings);
+    let Some((member, _limits)) = super::boxed(|| handshake).await else {
+        return;
     };
     drop(pending);
     established.store(true, Ordering::Release);
@@ -727,19 +712,61 @@ async fn serve_connection(
     .await;
 }
 
-async fn serve_handshake<W>(
+/// [`serve_handshake`] within the connect wait. When the wait runs out the
+/// end is an orderly one, 1000, as the hub's (#2520), and the attempt is
+/// kept as a timeout unless the handshake had already kept why it refused
+/// the request (it was still writing the NAK). This bound fires before the
+/// handshake's own on its first frame.
+async fn bounded_handshake<W>(
     write: &mut W,
     read: &mut W::Read,
     config: &DirectAcceptConfig,
     session: DirectSession,
-    membership: &Arc<DirectMembership>,
+    (membership, first): (
+        &Arc<DirectMembership>,
+        &crate::sc::failed_requests::FirstFailure,
+    ),
     warnings: &DirectWarnings,
 ) -> Option<(Arc<Membership>, (u16, u16))>
 where
     W: DirectWs,
 {
     let peer_addr = session.peer_address;
-    let failed = |failure| membership.request_failed(peer_addr, None, failure);
+    let handshake = serve_handshake(write, read, config, session, (membership, first), warnings);
+    match tokio::time::timeout(config.connect_timeout, handshake).await {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            debug!("direct handshake timed out for {peer_addr}");
+            if first.take() {
+                membership.request_failed(peer_addr, None, RequestFailure::CONNECT_TIMEOUT);
+            }
+            socket::close_with(write, Some(crate::sc::CLOSE_NORMAL)).await;
+            None
+        }
+    }
+}
+
+async fn serve_handshake<W>(
+    write: &mut W,
+    read: &mut W::Read,
+    config: &DirectAcceptConfig,
+    session: DirectSession,
+    (membership, first): (
+        &Arc<DirectMembership>,
+        &crate::sc::failed_requests::FirstFailure,
+    ),
+    warnings: &DirectWarnings,
+) -> Option<(Arc<Membership>, (u16, u16))>
+where
+    W: DirectWs,
+{
+    let peer_addr = session.peer_address;
+    let failed_as = |claimed, failure| {
+        if first.take() {
+            membership.request_failed(peer_addr, claimed, failure);
+        }
+    };
+    let failed = |failure| failed_as(None, failure);
     let data = match tokio::time::timeout(config.connect_timeout, read.next_data()).await {
         Ok(Some(Ok(DirectFrame::Binary(data)))) => data,
         Ok(Some(Ok(_))) => {
@@ -833,8 +860,7 @@ where
                     u128::from_be_bytes(peer_uuid)
                 );
             }
-            membership.request_failed(
-                peer_addr,
+            failed_as(
                 Some((peer_vmac, peer_uuid)),
                 RequestFailure::refused(refusal_error(refusal)),
             );
