@@ -5,6 +5,7 @@
 use std::io;
 use std::time::Duration;
 
+use bacnet_types::enums::ErrorCode;
 use bacnet_types::error::Error;
 use rustls::{AlertDescription, CertificateError};
 
@@ -22,6 +23,27 @@ use crate::sc::{
 pub(crate) fn classify(error: &io::Error) -> Option<ScTlsFailure> {
     let tls = error.get_ref()?.downcast_ref::<rustls::Error>()?;
     Some(from_rustls(tls))
+}
+
+/// The BACnet error code for a TLS handshake this end accepted and that
+/// failed (Annex AB.7.5), for the record a hub or a direct listener keeps
+/// of it (#2852). This end is the TLS server, so a certificate it refused
+/// is the client's: outside its validity, revoked, vouched for by no
+/// configured CA, or otherwise unfit. Anything else, a failure that is not
+/// a TLS one included, is the layer's catch-all.
+pub(crate) fn accepted_code(error: &io::Error) -> ErrorCode {
+    use ScCertificateRejection as R;
+    match classify(error) {
+        Some(ScTlsFailure::PeerCertificate(rejection)) => match rejection {
+            R::Expired { .. } | R::NotYetValid { .. } => ErrorCode::TLS_CLIENT_CERTIFICATE_EXPIRED,
+            R::Revoked => ErrorCode::TLS_CLIENT_CERTIFICATE_REVOKED,
+            R::UnknownIssuer | R::BadSignature | R::KeyNotPinned { .. } => {
+                ErrorCode::TLS_CLIENT_AUTHENTICATION_FAILED
+            }
+            _ => ErrorCode::TLS_CLIENT_CERTIFICATE_ERROR,
+        },
+        _ => ErrorCode::TLS_ERROR,
+    }
 }
 
 /// The reason a failed dial carries, under the policies of `local`, this

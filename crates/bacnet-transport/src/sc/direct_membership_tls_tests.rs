@@ -364,5 +364,8 @@ mod direct_remote_control_tests;
 #[path = "direct_records_tls_tests.rs"]
 mod direct_records_tls_tests;
 
+#[path = "direct_failed_requests_tls_tests.rs"]
+mod direct_failed_requests_tls_tests;
+
 #[path = "direct_outbound_race_tests.rs"]
 mod direct_outbound_race_tests;

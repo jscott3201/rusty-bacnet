@@ -41,6 +41,8 @@ use std::time::Duration;
 use crate::sc::direct_membership::{
     Claim, DirectMembership, DirectRole, DirectSession, Membership, Refusal,
 };
+use crate::sc::failed_requests::RequestFailure;
+use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 use bytes::{Bytes, BytesMut};
 use futures_util::StreamExt;
@@ -533,6 +535,7 @@ async fn accept_loop(state: AcceptLoop) {
         let Some((pending_guard, guard)) =
             admission::admit(&pending, sockets, peer, &shared.warnings)
         else {
+            (shared.membership).request_failed(peer_addr, None, RequestFailure::AT_CAPACITY);
             drop(tcp);
             continue;
         };
@@ -627,12 +630,19 @@ async fn serve_connection(
         membership,
         warnings,
     } = shared;
+    // The first cause kept for this attempt stands (#2852).
+    let first = crate::sc::failed_requests::FirstFailure::default();
+    let failed = |failure| {
+        if first.take() {
+            membership.request_failed(peer_addr, None, failure);
+        }
+    };
     let accept = super::direct_tls_accept::accept(
         &config.tls,
         tcp,
-        peer_addr,
-        tls_deadline,
+        (peer_addr, tls_deadline),
         &warnings.connection,
+        &failed,
     );
     let Some((tls_stream, session)) = accept.await else {
         return;
@@ -659,38 +669,18 @@ async fn serve_connection(
                 warnings.connection,
                 "direct WebSocket upgrade failed for {peer_addr}: {e}"
             );
-            return;
+            return failed(RequestFailure::UPGRADE_FAILED);
         }
         Err(_) => {
             debug!("direct WebSocket upgrade timed out for {peer_addr}");
-            return;
+            return failed(RequestFailure::UPGRADE_TIMEOUT);
         }
     };
     let (mut write, mut read) = ws_stream.split();
-    let (member, _limits) = match super::boxed(|| {
-        tokio::time::timeout(
-            config.connect_timeout,
-            serve_handshake(
-                &mut write,
-                &mut read,
-                &config,
-                session,
-                &membership,
-                &warnings,
-            ),
-        )
-    })
-    .await
-    {
-        Ok(Some(member)) => member,
-        Ok(None) => return,
-        // The connect wait ran out: an orderly end, 1000, as the hub's
-        // (#2520). This outer bound fires before the handshake's own.
-        Err(_) => {
-            debug!("direct handshake timed out for {peer_addr}");
-            socket::close_with(&mut write, Some(crate::sc::CLOSE_NORMAL)).await;
-            return;
-        }
+    let recorder = (&membership, &first);
+    let handshake = bounded_handshake(&mut write, &mut read, &config, session, recorder, &warnings);
+    let Some((member, _limits)) = super::boxed(|| handshake).await else {
+        return;
     };
     drop(pending);
     established.store(true, Ordering::Release);
@@ -722,18 +712,61 @@ async fn serve_connection(
     .await;
 }
 
-async fn serve_handshake<W>(
+/// [`serve_handshake`] within the connect wait. When the wait runs out the
+/// end is an orderly one, 1000, as the hub's (#2520), and the attempt is
+/// kept as a timeout unless the handshake had already kept why it refused
+/// the request (it was still writing the NAK). This bound fires before the
+/// handshake's own on its first frame.
+async fn bounded_handshake<W>(
     write: &mut W,
     read: &mut W::Read,
     config: &DirectAcceptConfig,
     session: DirectSession,
-    membership: &Arc<DirectMembership>,
+    (membership, first): (
+        &Arc<DirectMembership>,
+        &crate::sc::failed_requests::FirstFailure,
+    ),
     warnings: &DirectWarnings,
 ) -> Option<(Arc<Membership>, (u16, u16))>
 where
     W: DirectWs,
 {
     let peer_addr = session.peer_address;
+    let handshake = serve_handshake(write, read, config, session, (membership, first), warnings);
+    match tokio::time::timeout(config.connect_timeout, handshake).await {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            debug!("direct handshake timed out for {peer_addr}");
+            if first.take() {
+                membership.request_failed(peer_addr, None, RequestFailure::CONNECT_TIMEOUT);
+            }
+            socket::close_with(write, Some(crate::sc::CLOSE_NORMAL)).await;
+            None
+        }
+    }
+}
+
+async fn serve_handshake<W>(
+    write: &mut W,
+    read: &mut W::Read,
+    config: &DirectAcceptConfig,
+    session: DirectSession,
+    (membership, first): (
+        &Arc<DirectMembership>,
+        &crate::sc::failed_requests::FirstFailure,
+    ),
+    warnings: &DirectWarnings,
+) -> Option<(Arc<Membership>, (u16, u16))>
+where
+    W: DirectWs,
+{
+    let peer_addr = session.peer_address;
+    let failed_as = |claimed, failure| {
+        if first.take() {
+            membership.request_failed(peer_addr, claimed, failure);
+        }
+    };
+    let failed = |failure| failed_as(None, failure);
     let data = match tokio::time::timeout(config.connect_timeout, read.next_data()).await {
         Ok(Some(Ok(DirectFrame::Binary(data)))) => data,
         Ok(Some(Ok(_))) => {
@@ -741,6 +774,7 @@ where
                 warnings.connection,
                 "direct non-binary frame from {peer_addr}, closing with 1003"
             );
+            failed(RequestFailure::NOT_A_CONNECT_REQUEST);
             socket::refuse_non_binary(write).await;
             return None;
         }
@@ -749,11 +783,13 @@ where
                 warnings.connection,
                 "direct handshake recv error from {peer_addr}: {e}"
             );
+            failed(RequestFailure::RECEIVE_ERROR);
             return None;
         }
         Ok(None) => return None,
         Err(_) => {
             debug!("direct handshake timed out for {peer_addr}");
+            failed(RequestFailure::CONNECT_TIMEOUT);
             socket::close_with(write, Some(crate::sc::CLOSE_NORMAL)).await;
             return None;
         }
@@ -765,6 +801,7 @@ where
             warnings.connection,
             "direct handshake frame exceeds local Max-BVLC-Length, closing {peer_addr}"
         );
+        failed(RequestFailure::NOT_A_CONNECT_REQUEST);
         socket::close_with(write, None).await;
         return None;
     }
@@ -775,16 +812,21 @@ where
                 warnings.connection,
                 "direct handshake decode error from {peer_addr}: {e}"
             );
+            failed(RequestFailure::NOT_A_CONNECT_REQUEST);
             socket::close_with(write, None).await;
             return None;
         }
     };
     if msg.function != ScFunction::ConnectRequest {
         debug!("direct handshake expected Connect-Request from {peer_addr}, closing");
+        failed(RequestFailure::NOT_A_CONNECT_REQUEST);
         socket::close_with(write, None).await;
         return None;
     }
     if let Err(nak) = validate_connect_request(&msg, &data) {
+        // The claimed VMAC and UUID of a malformed request are not read.
+        let code = crate::sc_frame::connect_message_error(&msg).unwrap_or(ErrorCode::OTHER);
+        failed(RequestFailure::malformed((ErrorClass::COMMUNICATION, code)));
         if let Some(nak) = nak {
             let _ = write.send_data(&nak).await;
         }
@@ -818,6 +860,10 @@ where
                     u128::from_be_bytes(peer_uuid)
                 );
             }
+            failed_as(
+                Some((peer_vmac, peer_uuid)),
+                RequestFailure::refused(refusal_error(refusal)),
+            );
             let nak = admission_nak(msg.message_id, refusal);
             let mut buf = BytesMut::new();
             encode_sc_message(&mut buf, &nak);
@@ -849,52 +895,6 @@ where
             u16::from_be_bytes([msg.payload[24], msg.payload[25]]),
         ),
     ))
-}
-
-fn build_connect_accept(message_id: u16, config: &DirectAcceptConfig) -> ScMessage {
-    let mut payload = Vec::with_capacity(26);
-    payload.extend_from_slice(&config.local_vmac);
-    payload.extend_from_slice(&config.device_uuid);
-    payload.extend_from_slice(&config.max_bvlc_length.to_be_bytes());
-    payload.extend_from_slice(&config.max_apdu_length.to_be_bytes());
-    ScMessage {
-        function: ScFunction::ConnectAccept,
-        message_id,
-        originating_vmac: None,
-        destination_vmac: None,
-        dest_options: Vec::new(),
-        data_options: Vec::new(),
-        payload: Bytes::from(payload),
-    }
-}
-
-fn admission_nak(message_id: u16, refusal: Refusal) -> ScMessage {
-    use bacnet_types::enums::{ErrorClass, ErrorCode};
-    let (class, code) = match refusal {
-        Refusal::DuplicateVmac | Refusal::OtherHolder => {
-            (ErrorClass::COMMUNICATION, ErrorCode::NODE_DUPLICATE_VMAC)
-        }
-        Refusal::Resources | Refusal::Busy => (ErrorClass::RESOURCES, ErrorCode::OTHER),
-    };
-    let class = class.to_raw().to_be_bytes();
-    let code = code.to_raw().to_be_bytes();
-    ScMessage {
-        function: ScFunction::Result,
-        message_id,
-        originating_vmac: None,
-        destination_vmac: None,
-        dest_options: Vec::new(),
-        data_options: Vec::new(),
-        payload: Bytes::from(vec![
-            ScFunction::ConnectRequest.to_raw(),
-            0x01,
-            0x00,
-            class[0],
-            class[1],
-            code[0],
-            code[1],
-        ]),
-    }
 }
 
 /// Immutable context for this task, never looked up again by claimed VMAC.
@@ -949,6 +949,10 @@ use response_loop::serve_npdu_loop;
 
 #[path = "direct_socket.rs"]
 mod socket;
+
+#[path = "direct_handshake_replies.rs"]
+mod replies;
+use replies::{admission_nak, build_connect_accept, refusal_error};
 
 #[path = "direct_admission.rs"]
 mod admission;

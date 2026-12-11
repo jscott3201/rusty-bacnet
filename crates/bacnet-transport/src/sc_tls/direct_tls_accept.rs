@@ -16,6 +16,7 @@ use tracing::{debug, warn};
 use super::{ScNodeTlsConfig, key_exchange, tls_failure};
 use crate::sc::ScKeyExchangeFailure;
 use crate::sc::direct_membership::DirectSession;
+use crate::sc::failed_requests::RequestFailure;
 use crate::warn_throttle::WarnThrottle;
 
 /// Run the TLS handshake on `tcp` before `deadline`: the stream and the
@@ -26,9 +27,9 @@ use crate::warn_throttle::WarnThrottle;
 pub(super) async fn accept(
     tls: &ScNodeTlsConfig,
     tcp: TcpStream,
-    peer_addr: SocketAddr,
-    deadline: Instant,
+    (peer_addr, deadline): (SocketAddr, Instant),
     warning: &WarnThrottle,
+    failed: &(dyn Fn(RequestFailure) + Sync),
 ) -> Option<(tokio_rustls::server::TlsStream<TcpStream>, DirectSession)> {
     let policy = tls.key_exchange().policy;
     let authentication = tls.authentication_policy();
@@ -43,6 +44,7 @@ pub(super) async fn accept(
                     warning,
                     "direct listener refused the TLS handshake from {peer_addr}: {failure}"
                 );
+                failed(RequestFailure::TLS_KEY_EXCHANGE);
             } else if let Some(failure) = super::authentication::refusal_of(
                 &e,
                 authentication,
@@ -54,12 +56,14 @@ pub(super) async fn accept(
                     warning,
                     "direct listener refused the TLS handshake from {peer_addr}: {failure}"
                 );
+                failed(RequestFailure::TLS_AUTHENTICATION);
             } else if let Some(refusal) = super::chain_limit::refusal(&e) {
                 // Over the peer chain limit (#2891), before any check.
                 crate::warn_throttled!(
                     warning,
                     "direct listener refused the TLS handshake from {peer_addr}: {refusal}"
                 );
+                failed(RequestFailure::TLS_PEER_CHAIN);
             } else {
                 // The library's text can hold the client's certificate names (#2909).
                 crate::warn_throttled!(
@@ -67,6 +71,7 @@ pub(super) async fn accept(
                     "direct TLS handshake failed for {peer_addr}: {}",
                     crate::peer_text::bounded(&e, tls_failure::LIBRARY_CHARS)
                 );
+                failed(RequestFailure::tls(tls_failure::accepted_code(&e)));
             }
             // The socket comes back after every failure (see
             // `ServerAcceptor::accept`), so each refusal closes here.
@@ -77,6 +82,7 @@ pub(super) async fn accept(
         }
         Err(_) => {
             debug!("direct TLS handshake timed out for {peer_addr}");
+            failed(RequestFailure::TLS_TIMEOUT);
             return None;
         }
     };
@@ -87,6 +93,7 @@ pub(super) async fn accept(
             warning,
             "direct listener closed the connection from {peer_addr}: {failure}"
         );
+        failed(RequestFailure::TLS_KEY_EXCHANGE);
         return None;
     }
     // The same for the authentication policy (#2872), resumed sessions
@@ -97,10 +104,12 @@ pub(super) async fn accept(
             warning,
             "direct listener closed the connection from {peer_addr}: {failure}"
         );
+        failed(RequestFailure::TLS_AUTHENTICATION);
         return None;
     }
     let Some(leaf_sha256) = super::direct_accept::verified_leaf_sha256(peer_chain) else {
         warn!("direct TLS peer has no verified leaf certificate");
+        failed(RequestFailure::TLS_NO_CERTIFICATE);
         return None;
     };
     // The report of this session: decoded and bounded, no certificate kept.

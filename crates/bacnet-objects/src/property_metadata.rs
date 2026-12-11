@@ -179,6 +179,15 @@ pub enum PropertyPresenceCondition {
     /// requires SC_Direct_Connect_Connection_Status (Addendum 135-2020cc,
     /// Table 12-71.8 footnote 7, #2852).
     ScDirectConnect,
+    /// A BACnet/SC port whose device runs the hub function on it, which
+    /// requires SC_Hub_Function_Enable, SC_Hub_Function_Accept_URIs and
+    /// SC_Hub_Function_Connection_Status (Addendum 135-2020cc, Table
+    /// 12-71.8 footnote 2, #2852).
+    ScHubFunction,
+    /// A BACnet/SC port that runs the hub function or accepts direct
+    /// connections, which requires SC_Failed_Connection_Requests (Addendum
+    /// 135-2020cc, Table 12-71.8 footnote 8, #2852).
+    ScFailedRequests,
 }
 
 /// The write capability implemented by an object's property-write routes.
@@ -297,6 +306,8 @@ impl PropertyMetadata {
                         | PropertyPresenceCondition::ScDirectInitiate
                         | PropertyPresenceCondition::ScDirectAccept
                         | PropertyPresenceCondition::ScDirectConnect
+                        | PropertyPresenceCondition::ScHubFunction
+                        | PropertyPresenceCondition::ScFailedRequests
                 )
             )
     }

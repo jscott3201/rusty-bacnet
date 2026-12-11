@@ -43,8 +43,11 @@ pub(super) async fn run(
     let mut control_rate = super::control_rate::SourceControl::for_connection(principal);
     let mut graceful_signal = graceful.signal();
     // A refusal ends the connection on purpose: the lease closes it (#2463).
-    let refused = |lease: &mut super::retirement::Lease, why| {
+    let refused = |lease: &mut super::retirement::Lease, why: ConnectRefusal, claimed| {
         lease.note_hub_ends();
+        if let Some(failure) = why.failure() {
+            super::peer_warnings::request_failed(&clients, lease, peer_addr, claimed, failure);
+        }
         super::peer_warnings::connect_refused(&admission.connection_warning, peer_addr, why)
     };
 
@@ -97,6 +100,7 @@ pub(super) async fn run(
                     admission.connection_warning,
                     "Hub: non-binary frame from {peer_addr}, closing with 1003"
                 );
+                super::peer_warnings::non_binary(&clients, lease, peer_addr);
                 lease.note_fault();
                 let mut w = write.lock().await;
                 let _ = w.send(super::retirement::non_binary_close()).await;
@@ -107,6 +111,7 @@ pub(super) async fn run(
                     admission.connection_warning,
                     "Hub: recv error from {peer_addr}: {e}"
                 );
+                super::peer_warnings::receive_error(&clients, lease, peer_addr);
                 // Not an orderly end: a frame past the size limit, a
                 // WebSocket protocol fault or a lost link (#2463).
                 lease.note_fault();
@@ -151,6 +156,11 @@ pub(super) async fn run(
         }
 
         if let Err(nak) = crate::sc_frame::validate_connect_request(&sc_msg, &data) {
+            // Kept before the NAK is written: a write that outlasts the
+            // Connect wait must not turn the cause into a timeout.
+            if lease.vmac.is_none() {
+                super::peer_warnings::malformed_connect(&clients, lease, peer_addr, &sc_msg);
+            }
             if let Some(nak) = nak
                 && let Err(e) = write.lock().await.send(Message::Binary(nak)).await
             {
@@ -383,7 +393,11 @@ pub(super) async fn run(
         match sc_msg.function {
             ScFunction::ConnectRequest => {
                 if let Some(registered_vmac) = lease.vmac {
-                    refused(lease, ConnectRefusal::AlreadyConnected(registered_vmac));
+                    refused(
+                        lease,
+                        ConnectRefusal::AlreadyConnected(registered_vmac),
+                        None,
+                    );
                     // A protocol fault, not an orderly end: no 1000 (#2463).
                     lease.note_fault();
                     let mut w = write.lock().await;
@@ -396,6 +410,7 @@ pub(super) async fn run(
                 // Parse Device UUID (bytes 6..22) and max lengths (bytes 22..26).
                 let mut client_uuid = [0u8; 16];
                 client_uuid.copy_from_slice(&sc_msg.payload[6..22]);
+                let claimed = Some((vmac, client_uuid));
                 let client_max_bvlc = u16::from_be_bytes([sc_msg.payload[22], sc_msg.payload[23]]);
                 let client_max_npdu = u16::from_be_bytes([sc_msg.payload[24], sc_msg.payload[25]]);
                 debug!(
@@ -406,7 +421,7 @@ pub(super) async fn run(
                     ConnectRequestVmacDisposition::Accept => {}
                     ConnectRequestVmacDisposition::Nak(error_class, error_code) => {
                         super::outcomes::increment(&clients.outcomes.vmac_collision_rejections);
-                        refused(lease, ConnectRefusal::VmacCollision(vmac));
+                        refused(lease, ConnectRefusal::VmacCollision(vmac), claimed);
                         send_connect_nak(&write, sc_msg.message_id, error_class, error_code).await;
                         break;
                     }
@@ -443,7 +458,7 @@ pub(super) async fn run(
                     }) || admission.evaluate(&input) == ScHubAdmissionDecision::Deny
                     {
                         admission.note_denied();
-                        refused(lease, ConnectRefusal::AdminDenied);
+                        refused(lease, ConnectRefusal::AdminDenied, claimed);
                         drop(map); // release lock before sending
                         let error_result = connect_denied_nak(sc_msg.message_id);
                         let mut buf = BytesMut::new();
@@ -484,7 +499,7 @@ pub(super) async fn run(
                         }
                         HubClientRegistrationDecision::NakDuplicateVmac => {
                             super::outcomes::increment(&clients.outcomes.vmac_collision_rejections);
-                            refused(lease, ConnectRefusal::VmacCollision(vmac));
+                            refused(lease, ConnectRefusal::VmacCollision(vmac), claimed);
                             drop(map); // release lock before sending
                             send_connect_nak(
                                 &write,
@@ -499,7 +514,7 @@ pub(super) async fn run(
                             super::outcomes::increment(
                                 &clients.outcomes.registered_capacity_rejections,
                             );
-                            refused(lease, ConnectRefusal::MaxClients);
+                            refused(lease, ConnectRefusal::MaxClients, claimed);
                             drop(map);
                             send_connect_nak(
                                 &write,
@@ -511,18 +526,17 @@ pub(super) async fn run(
                             break;
                         }
                     };
-                    map.insert(
-                        vmac,
-                        HubClient::new(
-                            write.clone(),
-                            close_requested.clone(),
-                            close_notify.clone(),
-                            client_uuid,
-                            client_max_bvlc,
-                            client_max_npdu,
-                            client_activity.clone(),
-                        ),
+                    let mut client = HubClient::new(
+                        write.clone(),
+                        close_requested.clone(),
+                        close_notify.clone(),
+                        client_uuid,
+                        client_max_bvlc,
+                        client_max_npdu,
+                        client_activity.clone(),
                     );
+                    client.record = Some(clients.port.connected(peer_addr, vmac, client_uuid));
+                    map.insert(vmac, client);
                     sessions::attach(&mut map, vmac, peer_addr, &tls, &clients.sessions);
                     lease.vmac = Some(vmac);
                 }

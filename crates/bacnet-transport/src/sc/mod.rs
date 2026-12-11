@@ -65,11 +65,14 @@ pub use {authentication::*, tls_algorithms::*, tls_session::*};
 mod peer_info;
 #[cfg(feature = "sc-tls")]
 pub use peer_info::ScHubPeerInfo;
+#[cfg(feature = "sc-tls")]
+pub(crate) mod failed_requests;
 mod lifecycle;
 mod loopback;
 mod observability;
 pub(crate) mod port_records;
 pub(crate) mod port_status;
+pub(crate) mod record_dates;
 pub use observability::ScLinkMonitor;
 pub use observability::{SC_EVENT_CAPACITY, ScActiveHub, ScDisconnectCause, ScEvent, ScLinkStatus};
 use observability::{ScDisconnectCause as Cause, ScObserver};

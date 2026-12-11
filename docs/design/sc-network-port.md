@@ -460,6 +460,141 @@ As built (PR 2a, the status feed of §5 without the lent hub):
   Y12 and Y13 are optional rows with no condition, served by every SC
   port.
 
+As built (PR 2b, the lent hub and the failed requests; the surfaces of §8
+are left to a PR 2c):
+
+- The hub is lent through the port's declaration, as §5.3 says:
+  `ScHub::port_status()` gives the hub's view (`ScHubFunctionStatus` in
+  `bacnet-types`, beside `ScPortStatus`), and
+  `ScPortProfile::with_hub_function(ScHubFunction::new(view))` puts it
+  on the entry. No server, endpoint or node builder changed: the profile
+  already travels with `NetworkPortEntry`. The view holds the hub's
+  recorder and not the hub, so it stays readable after the hub stops and
+  keeps no socket or task alive. A port with a lent hub serves Y14, Y15
+  and Y17; one with none serves none of them. Python cannot lend a hub
+  yet (PR 2c).
+- Y14 (SC_Hub_Function_Enable) is read-only and reads whether the hub's
+  accept loop runs: true from `ScHub::start` until the loop ends, by
+  `stop`, a drop or a fault. Y15 is the URIs the application gives the
+  declaration (`ScHubFunction::with_accept_uris`), for a reader's
+  information only; `ScPortProfile::check` refuses more than 16, and one
+  a row can't show (longer than 256 octets, not printable ASCII, or with
+  an `@`). The hub knows the address it bound, not the name its clients
+  dial, so it can't supply them itself.
+- Y17: the hub keeps one record for each registered client, made under
+  the registry's lock when the client is registered and ended by a token
+  the client's registry entry owns, so every path that takes a client
+  out of the registry ends its record (the pattern of the hub's session
+  entries). An end is in order (NOT_CONNECTED) unless the heartbeat
+  retired the client (no Heartbeat-ACK in time: COMMUNICATION / TIMEOUT;
+  a Heartbeat-Request that could not be sent: COMMUNICATION / OTHER; the
+  hub's own generation counter exhausted: DEVICE / INTERNAL_ERROR) or the
+  serving task ended on a fault (a receive error, a frame that is not
+  binary, a second Connect-Request: COMMUNICATION / OTHER). The details
+  are fixed words of ours. A record is keyed by device UUID: a device
+  that connects again takes its earlier record's place.
+- Y17's bound. A connection that is up always has a record, never given
+  up for another, so the list can be as long as the hub's `max_clients`,
+  which has no upper limit. Records of connections that ended are kept
+  only while the list is shorter than its target: `max_clients` and 16,
+  or the 1,024 a port serves (`MAX_HUB_FUNCTION_CONNECTIONS_SERVED`),
+  whichever is less. The list therefore never holds more than
+  `max_clients` and 16 records, and the room for ended ones shrinks to
+  nothing as live ones fill the target; the records that ended longest
+  ago go first, at a connection and at an end alike. A hub configured
+  for more than 1,024 clients, with more than that connected, keeps a
+  record for each and none that ended, and its port serves the first
+  1,024 of them in list order, the longest-connected (2a's rule for the
+  direct records: CONNECTED first, then the latest others). A stop ends
+  every live record in one pass, in place. A row's read copies the list
+  under the records' mutex and builds its strings after. A hub lent to
+  no port keeps the same records (one short critical section for each
+  connection made, ended or refused, nothing for a relayed frame); there
+  is no switch for it.
+- Y23: one ring type (`sc/failed_requests.rs`) is used by the hub and by
+  the direct listener (inside the link's recorder, fed through the
+  shared membership registry). It keeps 16 entries, fixed: there is no
+  setting for the size, which §5.3 called a default. The key is the
+  IPv4 address (an IPv4-mapped IPv6 address counts as its IPv4 one) or
+  the IPv6 /64, without the on-link exception the handshake admission
+  makes; the same source replaces its entry and becomes the latest,
+  otherwise the oldest goes. The port serves the hub's entries and then
+  the listener's, the last 32 of each should a view hand over more
+  (`MAX_FAILED_REQUESTS_SERVED` is 64), and takes the listener's only
+  from a link that accepts direct connections. Y23 is served by a port
+  with a lent hub or an accepting link (footnote 8).
+- What is recorded: a connection turned away at accept for one of the
+  admission caps (pending handshakes, in all or from one source, and
+  active connections: RESOURCES / OTHER);
+  a TLS handshake that failed or ran out of time, with the code from
+  the client-certificate set where the failure names one and TLS_ERROR
+  otherwise, and a peer that presented no certificate; a WebSocket
+  upgrade that failed or ran out of time; no Connect-Request in time; a
+  frame that is not binary, or a receive error, where the
+  Connect-Request was due; a malformed Connect-Request (the error of
+  the NAK it got, or of the one it would have got); and a
+  Connect-Request refused with a NAK, with that NAK's error. Only the
+  last carries the VMAC and UUID claimed: they are taken only from a
+  Connect-Request that decoded whole. The hub and the listener keep the
+  same causes, with one difference that was there before: the listener
+  closes on a first binary frame it can't decode, or that is too long
+  or not a Connect-Request, and keeps it as such, while the hub ignores
+  such a frame and keeps the attempt when its Connect wait runs out.
+- The first cause kept for a connection attempt stands. A refusal or a
+  malformed request is kept before its NAK is written, and a Connect
+  wait that runs out while the NAK is still going out is counted as a
+  timeout but does not replace the entry.
+- A registered client's second Connect-Request is not a failed request.
+  Y23 is the list of requests to connect that failed (Clause 12.56.Y23),
+  and that node's request succeeded; the BVLC exchange it breaks is an
+  established connection's (Annex AB.6.2). The repeat ends the
+  connection, and its Y17 record ends with an error. The same holds for
+  any fault of a registered client. A flood from one source costs
+  one entry however it fails, and one from many sources can turn the
+  ring over, as §5.3 accepts. Each failure takes the recorder's two leaf
+  mutexes for one short critical section, on the accepting task.
+- An entry's details are one of a fixed set of strings in the binary
+  (`RequestFailure` holds a `&'static str`), so no text of a peer's can
+  reach a row by type; the hostile-text bounds of #3056 are not needed
+  on this path because no peer text is taken. The object still cuts
+  details to 64 printable ASCII characters and drops a record whose
+  host name can't be shown, since a view is a trait another crate can
+  implement.
+- The hub is lent the database's clock with the link
+  (`lend_sc_clock_internal`), and dates its records as the link's
+  recorder does: the dating moved to `sc/record_dates.rs`, shared by
+  both. A port added with a lent hub after the clock reader was bound is
+  lent the clock as it is added, so it needs no publication. A hub lent
+  to a port of a database that never binds a clock reads unspecified
+  times.
+- Presence conditions: `ScHubFunction` (footnote 2) and
+  `ScFailedRequests` (footnote 8). The two binding rows (Y16 and Y21,
+  footnotes 3 and 6) are optional and not served, so they get no
+  condition; §4.4 planned one for each.
+- For PR 3: `NetworkPortObject::sc_hub_lent()` says whether the port's
+  declaration lends a hub, which is what the refusal of certificate
+  writes to such a port reads (decision of 2026-12-07). PR 2b builds no
+  write path, and claim 24 stays refused, so the new rows are reached
+  only by the objects crate's own tests (`sc_hub_rows_tests.rs`) until
+  PR 3; no test reads them over the wire.
+- One request path moved, though §9 expected none before PR 3: the two
+  new presence conditions lengthen the list `PropertyMetadata::is_required`
+  tests, which was inlined into ReadPropertyMultiple's planner by way of
+  the ALL, REQUIRED and OPTIONAL expansion. A request naming ten
+  properties, which never runs that test, cost 23 instructions more
+  (rpm/ct, 2.7 times the floor, all in `plan_specs`'s own count). The
+  expansion is now an `#[inline(never)]` function in
+  `bacnet-device-core/src/read/rpm.rs`, and the row reads 8 lower than
+  dev.
+- Proposed PR 2c, the surfaces of §8's PR 2 column: the `bacnet-ops`
+  decoders and labels for the four constructed types and BACnetHealth
+  (in the value formatter, `bacnet-ops-core/src/format/constructed.rs`,
+  checking that a single value's decode reached the end); the decoded
+  rows in the CLI `read`, the TUI SC pane and MCP reads; Python typed
+  values and a way to lend an `ScHub` to `add_sc_network_port`; the
+  PICS listing of the optional status rows. They were left out to keep
+  this PR reviewable (it is about 1,200 lines without tests).
+
 ## 5. The status feed
 
 ### 5.1 The view

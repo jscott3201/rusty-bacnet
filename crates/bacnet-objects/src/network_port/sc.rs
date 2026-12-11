@@ -16,7 +16,9 @@
 //! (`sc_records`), read live from the link, and the identifiers of its
 //! certificate Files. A port with no link lent (a test, or one a device on
 //! another link declares) reports the settings' defaults, NO_HUB_CONNECTION
-//! and hubs never connected.
+//! and hubs never connected. A port whose declaration lends a hub
+//! ([`ScHubFunction`](super::ScHubFunction)) also serves the hub function
+//! rows, read live from that hub.
 //!
 //! Revision 24 also has the port take writes to those Files and to its
 //! direct-connect settings, waiting for activation, which it does not yet
@@ -58,7 +60,8 @@ pub(super) fn sc_network_type(claimed: ProtocolRevision) -> NetworkType {
 
 /// What a BACnet/SC port holds beyond the common rows.
 pub(super) struct ScPort {
-    /// What the declaration chose: the certificate File instances.
+    /// What the declaration chose: the certificate File instances, and the
+    /// hub function lent, if any.
     pub(super) profile: ScPortProfile,
     /// The link's settings, copied when the port was last published; the
     /// defaults until then.
@@ -157,6 +160,23 @@ impl NetworkPortObject {
     /// The certificate File instances, for an SC port.
     pub(crate) fn sc_profile_internal(&self) -> Option<&ScPortProfile> {
         self.sc_port().map(|sc| &sc.profile)
+    }
+
+    /// Whether the port's declaration lends a hub: its device runs the hub
+    /// function on this port, and the port serves the hub function rows
+    /// from claim 24. `false` for a port that is not a BACnet/SC port.
+    ///
+    /// The hub's TLS configuration is the application's, built through the
+    /// hub's own API, so a port with a lent hub is to refuse every change
+    /// to its certificates once the port takes such changes (#2852,
+    /// decision of 2026-12-07); this is what that refusal reads.
+    pub fn sc_hub_lent(&self) -> bool {
+        (self.sc_port()).is_some_and(|sc| sc.profile.hub_function.is_some())
+    }
+
+    /// The hub function an SC port's declaration lends, if any.
+    pub(crate) fn sc_hub_function_internal(&self) -> Option<&super::ScHubFunction> {
+        self.sc_port()?.profile.hub_function.as_ref()
     }
 
     /// The link's view an SC port was lent, if any.
