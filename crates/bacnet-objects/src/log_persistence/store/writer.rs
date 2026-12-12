@@ -2,6 +2,11 @@
 //! has opened, made one at a time in the order the log's side queued the
 //! work (`durable`'s writer thread with std, the caller's without).
 //!
+//! There is one writer for every image family
+//! ([`ImageFamily`]): the family gives the image's codec,
+//! its applier, its count and the [`Policy`](super::family::Policy) read
+//! below; everything else here is the same for all of them.
+//!
 //! # Order
 //!
 //! One pass, for whatever is queued when it starts:
@@ -20,7 +25,7 @@
 //!    run there is no room for. It is not a failure.
 //! 3. **Sync**, when the log's side asked for one and something was
 //!    appended since the last: synchronize the journal, then append a
-//!    sync marker (below).
+//!    sync marker (below), unless the family takes none.
 //! 4. **Checkpoint**, when the journal has reached the larger of 64 KiB
 //!    and the last image's size and nothing more is queued: read the valid
 //!    slot and the journal, replay strictly to exactly the last number
@@ -51,7 +56,8 @@
 //! # The sync marker
 //!
 //! After each sync of the journal that covered an append, the writer
-//! appends a transaction holding one Settings entry with no octets. An
+//! appends a transaction holding one Settings entry with no octets,
+//! unless the family's policy says it takes no markers. An
 //! empty Settings entry changes nothing; a transaction that holds only
 //! it, found whole, proves that a sync covered every octet before it. A
 //! start uses that to tell damage to synchronized transactions from what
@@ -66,14 +72,12 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::delta::Pending;
-use super::replay::Replaying;
+use super::family::{Apply, ImageFamily};
 use super::{MAX_QUEUED_OCTETS, MAX_QUEUED_TRANSACTIONS, MIN_CHECKPOINT_OCTETS};
-use crate::log_persistence::LogSnapshot;
-use crate::log_persistence::codec::{self, MAX_SNAPSHOT_BYTES, SnapshotRecord};
 use crate::log_persistence::storage::{LogPart, LogStorage};
 use crate::prelude::*;
 use crate::snapshot::journal::{
-    self, Entry, Mark, SequenceCycle, StrictReplay, TRANSACTIONS_OFFSET, TransactionBuilder,
+    self, Entry, Mark, StrictReplay, TRANSACTIONS_OFFSET, TransactionBuilder,
 };
 use crate::sync::{AtomicU64, Mutex};
 
@@ -84,12 +88,12 @@ pub(super) const CHUNK: usize = 64 * 1024;
 /// What the log's side queues for the writer, and what the writer tells
 /// it. One lock, held for a few statements at a time, never across a
 /// storage call.
-pub(super) struct Queue<R> {
+pub(super) struct Queue<F: ImageFamily> {
     /// The transactions to append, in order.
     pub(super) pending: Pending,
     /// An image to write from this state first, in place of everything
     /// queued before it.
-    pub(super) resync: Option<LogSnapshot<R>>,
+    pub(super) resync: Option<F::Snapshot>,
     /// Synchronize the journal after the appends.
     pub(super) sync: bool,
     /// Callers waiting for the writer under the guard.
@@ -106,8 +110,8 @@ pub(super) struct Queue<R> {
     pub(super) late: core::time::Duration,
 }
 
-impl<R: SnapshotRecord> Queue<R> {
-    pub(super) fn new(journal: &Journal<R>) -> Self {
+impl<F: ImageFamily> Queue<F> {
+    pub(super) fn new(journal: &Journal<F>) -> Self {
         Self {
             pending: Pending::default(),
             resync: None,
@@ -161,18 +165,18 @@ impl Wake {
 }
 
 /// What the save writer's thread runs.
-pub(super) struct WriterSide<R: SnapshotRecord> {
+pub(super) struct WriterSide<F: ImageFamily> {
     /// `None` once the log has let go of its storage; see
     /// [`close`](Self::close).
-    journal: Mutex<Option<Journal<R>>>,
-    queue: Arc<Mutex<Queue<R>>>,
+    journal: Mutex<Option<Journal<F>>>,
+    queue: Arc<Mutex<Queue<F>>>,
     generation: Arc<AtomicU64>,
 }
 
-impl<R: SnapshotRecord> WriterSide<R> {
+impl<F: ImageFamily> WriterSide<F> {
     pub(super) fn new(
-        journal: Journal<R>,
-        queue: Arc<Mutex<Queue<R>>>,
+        journal: Journal<F>,
+        queue: Arc<Mutex<Queue<F>>>,
         generation: Arc<AtomicU64>,
     ) -> Self {
         Self {
@@ -229,7 +233,7 @@ impl<R: SnapshotRecord> WriterSide<R> {
     }
 }
 
-impl<R: SnapshotRecord> WriterSide<R> {
+impl<F: ImageFamily> WriterSide<F> {
     /// Let go of the storage, and close it. The log's store calls this
     /// once its writer has nothing left to run, so the storage's lock is
     /// free when the log's release or drop returns: not whenever the
@@ -253,7 +257,7 @@ enum Checkpoint {
 }
 
 /// The writer's own state: where storage stands.
-pub(super) struct Journal<R: SnapshotRecord> {
+pub(super) struct Journal<F: ImageFamily> {
     oid: ObjectIdentifier,
     storage: Arc<dyn LogStorage>,
     /// The last number spent.
@@ -263,11 +267,11 @@ pub(super) struct Journal<R: SnapshotRecord> {
     last_number: u64,
     /// Total_Record_Count as storage holds it: the image's, moved on by
     /// each record appended.
-    total_record_count: u32,
+    total_record_count: u64,
     /// The slot of the newest image known whole.
     valid: Option<usize>,
     image_generation: u64,
-    image_total_record_count: u32,
+    image_total_record_count: u64,
     /// That image's octets.
     image_len: usize,
     /// The journal's octets.
@@ -279,17 +283,17 @@ pub(super) struct Journal<R: SnapshotRecord> {
     /// The queue's buffers as the last pass left them, emptied: the next
     /// pass gives them back to the queue for the ones it takes.
     taken: Pending,
-    family: PhantomData<fn() -> R>,
+    family: PhantomData<fn() -> F>,
 }
 
 /// Where storage stood when a start had put it in order.
 pub(super) struct Opened {
     pub(super) counter: u64,
     pub(super) last_number: u64,
-    pub(super) total_record_count: u32,
+    pub(super) total_record_count: u64,
     pub(super) valid: Option<usize>,
     pub(super) image_generation: u64,
-    pub(super) image_total_record_count: u32,
+    pub(super) image_total_record_count: u64,
     pub(super) image_len: usize,
     pub(super) journal_len: usize,
 }
@@ -301,7 +305,7 @@ fn refusing() -> Error {
     .into()
 }
 
-impl<R: SnapshotRecord> Journal<R> {
+impl<F: ImageFamily> Journal<F> {
     pub(super) fn new(oid: ObjectIdentifier, storage: Arc<dyn LogStorage>, at: Opened) -> Self {
         Self {
             oid,
@@ -334,7 +338,7 @@ impl<R: SnapshotRecord> Journal<R> {
     /// The most the journal ever holds: twice that, and never more than a
     /// slot may.
     pub(super) fn hard_cap(&self) -> usize {
-        self.due().saturating_mul(2).min(MAX_SNAPSHOT_BYTES)
+        self.due().saturating_mul(2).min(F::MAX_IMAGE_OCTETS)
     }
 
     /// The next number of the counter, spent as it is taken. A counter at
@@ -349,7 +353,7 @@ impl<R: SnapshotRecord> Journal<R> {
 
     fn pass(
         &mut self,
-        resync: Option<LogSnapshot<R>>,
+        resync: Option<F::Snapshot>,
         pending: &Pending,
         sync: bool,
         checkpoint: bool,
@@ -435,13 +439,17 @@ impl<R: SnapshotRecord> Journal<R> {
     }
 
     /// Synchronize the journal, if anything was appended since the last
-    /// sync, and append the marker that says so.
+    /// sync, and append the marker that says so, for a family that takes
+    /// markers.
     pub(super) fn sync(&mut self) -> Result<(), Error> {
         if !self.unsynced {
             return Ok(());
         }
         self.storage.sync()?;
         self.unsynced = false;
+        if F::POLICY.no_sync_markers {
+            return Ok(());
+        }
         let marker_len = journal::TRANSACTION_HEADER_LEN + 1 + 4 + journal::TRANSACTION_TRAILER_LEN;
         if self.journal_len.saturating_add(marker_len) > self.hard_cap() {
             // No room: the checkpoint that is due empties the journal.
@@ -459,24 +467,24 @@ impl<R: SnapshotRecord> Journal<R> {
 
     /// Write `snapshot`, numbered here, as the newest image, and empty the
     /// journal after it.
-    pub(super) fn write_resync(&mut self, snapshot: &mut LogSnapshot<R>) -> Result<(), Error> {
+    pub(super) fn write_resync(&mut self, snapshot: &mut F::Snapshot) -> Result<(), Error> {
         let number = self.next_number()?;
-        snapshot.generation = number;
-        let image = codec::encode(snapshot)?;
+        F::set_generation(snapshot, number);
+        let image = F::encode(snapshot)?;
         self.write_image(&image, &|| false)?;
-        self.image_written(number, snapshot.total_record_count, image.len())
+        self.image_written(number, F::total_record_count(snapshot), image.len())
     }
 
     /// The image is whole in the spare slot: it is the valid one now.
     /// Empty the journal behind it.
-    fn image_written(&mut self, generation: u64, total: u32, len: usize) -> Result<(), Error> {
+    fn image_written(&mut self, generation: u64, total: u64, len: usize) -> Result<(), Error> {
         self.valid = Some(self.spare());
         self.image_generation = generation;
         self.image_total_record_count = total;
         self.image_len = len;
         let mark = Mark {
             generation,
-            total_record_count: u64::from(total),
+            total_record_count: total,
         }
         .encode()?;
         self.storage.empty_journal(&mark)?;
@@ -517,29 +525,24 @@ impl<R: SnapshotRecord> Journal<R> {
         let Some(valid) = self.valid.and_then(LogPart::slot) else {
             return Err(crate::snapshot::backend_failed("log has no image to checkpoint").into());
         };
-        let Some(slot) = read_part(&*self.storage, valid, MAX_SNAPSHOT_BYTES, presses)? else {
+        let Some(slot) = read_part(&*self.storage, valid, F::MAX_IMAGE_OCTETS, presses)? else {
             return Ok(Checkpoint::GaveWay);
         };
-        let image = codec::decode::<R>(&slot, self.oid)?;
+        let image = F::decode(&slot, self.oid)?;
         drop(slot);
-        if image.generation != self.image_generation {
+        if F::generation(&image) != self.image_generation {
             return Err(crate::snapshot::damaged(
                 "valid slot does not hold the image the journal follows",
             )
-            .in_format(codec::WHAT)
+            .in_format(F::WHAT)
             .into());
         }
         let Some(journal) = read_part(&*self.storage, LogPart::Journal, self.hard_cap(), presses)?
         else {
             return Ok(Checkpoint::GaveWay);
         };
-        let mut replaying = Replaying::of(image);
-        let mut replay = StrictReplay::new(
-            self.oid,
-            &journal,
-            replaying.image(),
-            SequenceCycle::Unsigned32,
-        )?;
+        let mut replaying = F::replaying(image);
+        let mut replay = StrictReplay::new(self.oid, &journal, replaying.image(), F::CYCLE)?;
         let mut since_look = 0usize;
         while let Some(transaction) = replay.next_transaction() {
             if let Err(detail) = replaying.apply(transaction.entries()) {
@@ -555,12 +558,12 @@ impl<R: SnapshotRecord> Journal<R> {
         }
         // Exactly what was written, or no image: never an older state
         // under a newer number.
-        replay.finish(self.last_number, u64::from(self.total_record_count))?;
+        replay.finish(self.last_number, self.total_record_count)?;
         drop(journal);
         let mut snapshot = replaying.into_snapshot();
-        snapshot.generation = self.last_number;
-        let total = snapshot.total_record_count;
-        let image = codec::encode(&snapshot)?;
+        F::set_generation(&mut snapshot, self.last_number);
+        let total = F::total_record_count(&snapshot);
+        let image = F::encode(&snapshot)?;
         drop(snapshot);
         if !self.write_image(&image, presses)? {
             return Ok(Checkpoint::GaveWay);

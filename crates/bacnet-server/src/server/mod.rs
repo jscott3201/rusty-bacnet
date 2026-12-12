@@ -267,7 +267,7 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     broadcaster: Arc<broadcaster::BroadcasterState<T>>,
     transport_cleanup: Option<TransportCleanup<T>>,
     transport_cleanup_error: Option<Box<str>>,
-    /// Set by a stop that found objects whose storage holds less than
+    /// Set by a stop that found objects whose storage may hold less than
     /// they served, and returned by the stop that finishes (#2921).
     /// Boxed, and the text above a `Box<str>`, so that the two take the
     /// 24 bytes the text took as a `String`: a node holds its server

@@ -1,0 +1,334 @@
+//! The family's policy (#2921 part 2, PR 5b): each switch of
+//! [`Policy`], held from both sides. The three logs take the side of
+//! [`Policy::AT_CADENCE`]; a family made here for the tests, of the same
+//! image, takes the other side of every switch, as a log that has
+//! acknowledged each record it stored does.
+//!
+//! The writer is driven directly, one call at a time, so nothing here
+//! waits on a thread.
+
+use std::sync::Arc;
+
+use bacnet_types::constructed::BACnetEventLogRecord;
+use bacnet_types::enums::ObjectType;
+use bacnet_types::error::PersistenceError;
+use bacnet_types::primitives::ObjectIdentifier;
+use bytes::BytesMut;
+
+use super::delta::{self, Delta, Pending};
+use super::family::{ImageFamily, Policy};
+use super::logs::{Logs, Replaying};
+use super::replay::{Finding, Recovered, SlotRead, recover};
+use super::{LogState, start};
+use crate::log_buffer::LogRecordBuffer;
+use crate::log_persistence::codec::MAX_SNAPSHOT_BYTES;
+use crate::log_persistence::tests::{Counted, event_record};
+use crate::log_persistence::{LogSnapshot, MemoryLogFiles};
+use crate::log_reporting::BufferReadyReporting;
+use crate::log_window::LogWindow;
+use crate::snapshot::journal::{DamageCause, SequenceCycle, transactions_after};
+
+type EventLogs = Logs<BACnetEventLogRecord>;
+
+/// The Event Log's image under the other side of every switch.
+struct Acknowledged;
+
+impl ImageFamily for Acknowledged {
+    type Snapshot = LogSnapshot<BACnetEventLogRecord>;
+    type Replaying = Replaying<BACnetEventLogRecord>;
+
+    const WHAT: &'static str = EventLogs::WHAT;
+    const SCHEMA_VERSION: u16 = EventLogs::SCHEMA_VERSION;
+    const MAX_IMAGE_OCTETS: usize = EventLogs::MAX_IMAGE_OCTETS;
+    const CYCLE: SequenceCycle = EventLogs::CYCLE;
+    const POLICY: Policy = Policy {
+        no_sync_markers: true,
+        torn_write_is_damage: true,
+        copy_failure_refuses: true,
+        over_cap_journal_refuses: true,
+    };
+
+    fn encode(snapshot: &Self::Snapshot) -> Result<Vec<u8>, PersistenceError> {
+        EventLogs::encode(snapshot)
+    }
+    fn decode(octets: &[u8], object: ObjectIdentifier) -> Result<Self::Snapshot, PersistenceError> {
+        EventLogs::decode(octets, object)
+    }
+    fn generation(snapshot: &Self::Snapshot) -> u64 {
+        EventLogs::generation(snapshot)
+    }
+    fn set_generation(snapshot: &mut Self::Snapshot, generation: u64) {
+        EventLogs::set_generation(snapshot, generation);
+    }
+    fn total_record_count(snapshot: &Self::Snapshot) -> u64 {
+        EventLogs::total_record_count(snapshot)
+    }
+    fn set_total_record_count(snapshot: &mut Self::Snapshot, count: u64) {
+        EventLogs::set_total_record_count(snapshot, count);
+    }
+    fn replaying(image: Self::Snapshot) -> Self::Replaying {
+        EventLogs::replaying(image)
+    }
+}
+
+fn oid() -> ObjectIdentifier {
+    ObjectIdentifier::new(ObjectType::EVENT_LOG, 1).unwrap()
+}
+
+fn state(buffer: &LogRecordBuffer<BACnetEventLogRecord>) -> LogState {
+    LogState::of(
+        buffer,
+        true,
+        false,
+        &LogWindow::default(),
+        &BufferReadyReporting::default(),
+    )
+}
+
+/// The files a new log of family `F` leaves after `records` records, each
+/// appended as its own transaction and synchronized.
+fn journaled<F>(records: u8) -> MemoryLogFiles
+where
+    F: ImageFamily<Snapshot = LogSnapshot<BACnetEventLogRecord>>,
+{
+    let storage = Counted::new();
+    let read = start::read::<F>(oid(), storage.clone()).unwrap();
+    assert!(read.snapshot.is_none(), "a new log");
+    let mut buffer = LogRecordBuffer::new(8);
+    let mut handed = state(&buffer);
+    let started = read
+        .starting
+        .finish(|| handed.snapshot(oid(), Vec::new()))
+        .unwrap();
+    let mut journal = started.journal;
+    let mut pending = Pending::default();
+    let mut scratch = BytesMut::new();
+    for hour in 1..=records {
+        buffer.insert_forced(event_record(hour));
+        let now = state(&buffer);
+        let pushed = delta::push(&handed, &now, &buffer, &mut pending, &mut scratch);
+        assert_eq!(pushed, Delta::Pushed { records: 1 });
+        journal.append(&pending).unwrap();
+        journal.sync().unwrap();
+        pending.clear();
+        handed = now;
+    }
+    assert_eq!(storage.syncs(), u64::from(records));
+    storage.files.detached()
+}
+
+/// The transactions `journal` holds whole, as (offset, length).
+fn transactions(journal: &[u8]) -> Vec<(usize, usize)> {
+    transactions_after(journal, 0)
+        .map(|transaction| (transaction.offset(), transaction.encoded_len()))
+        .collect()
+}
+
+/// `files` with the last octet of its journal's transaction `index`
+/// changed: its whole checksum fails.
+fn with_failed_checksum(files: &MemoryLogFiles, index: usize) -> MemoryLogFiles {
+    let files = files.detached();
+    let mut journal = files.journal().unwrap();
+    let (offset, length) = transactions(&journal)[index];
+    journal[offset + length - 1] ^= 0x55;
+    files.set_journal(Some(journal));
+    files
+}
+
+fn recovered<F: ImageFamily>(files: &MemoryLogFiles) -> Result<Recovered<F>, PersistenceError> {
+    let slots = [files.slot(0), files.slot(1)];
+    let journal = files.journal().unwrap_or_default();
+    let [first, second] = &slots;
+    recover::<F>(
+        oid(),
+        [
+            SlotRead::of(first.as_deref(), MAX_SNAPSHOT_BYTES),
+            SlotRead::of(second.as_deref(), MAX_SNAPSHOT_BYTES),
+        ],
+        Some(&journal),
+    )
+}
+
+/// `no_sync_markers`, the writer's half: a family that takes markers gets
+/// one after each sync, and one that takes none gets none.
+#[test]
+fn the_writer_appends_a_marker_after_a_sync_only_for_a_family_that_takes_them() {
+    let with = journaled::<EventLogs>(3);
+    assert_eq!(
+        transactions(&with.journal().unwrap()).len(),
+        6,
+        "three records and a marker after each"
+    );
+    let without = journaled::<Acknowledged>(3);
+    assert_eq!(
+        transactions(&without.journal().unwrap()).len(),
+        3,
+        "three records"
+    );
+    for (files, what) in [(&with, "with markers"), (&without, "without")] {
+        let found = recovered::<EventLogs>(files).unwrap();
+        assert_eq!(found.finding, Finding::Sound, "{what}");
+        assert_eq!(found.total_record_count, 3, "{what}");
+    }
+}
+
+/// `no_sync_markers`, the start's half: a transaction that fails its
+/// checksum with no marker after it is a hole to cut for a family that
+/// takes markers, and damage for one that takes none, whose count then
+/// moves past the record the later transaction shows.
+#[test]
+fn a_failed_checksum_with_no_marker_after_it_is_a_hole_only_where_markers_are_taken() {
+    let files = with_failed_checksum(&journaled::<Acknowledged>(3), 1);
+    let at = transactions(&journaled::<Acknowledged>(3).journal().unwrap())[1].0;
+
+    let found = recovered::<EventLogs>(&files).unwrap();
+    assert_eq!(found.finding, Finding::Cut(at));
+    assert_eq!((found.total_record_count, found.skipped), (1, 0));
+
+    let found = recovered::<Acknowledged>(&files).unwrap();
+    assert_eq!(found.finding, Finding::Damaged(DamageCause::BodyChecksum));
+    assert_eq!((found.total_record_count, found.skipped), (3, 2));
+    assert_eq!(found.snapshot.unwrap().records.len(), 1);
+}
+
+/// `torn_write_is_damage`: a last transaction begun and not finished is
+/// cut off for a log that had not promised it, and is damage for one
+/// that may have answered for it, which skips the number the torn
+/// record carried.
+#[test]
+fn a_torn_write_is_damage_only_for_a_family_that_says_so() {
+    let files = with_failed_checksum(&journaled::<Acknowledged>(3), 2);
+    let at = transactions(&journaled::<Acknowledged>(3).journal().unwrap())[2].0;
+
+    let found = recovered::<EventLogs>(&files).unwrap();
+    assert_eq!(found.finding, Finding::Cut(at));
+    assert_eq!((found.total_record_count, found.skipped), (2, 0));
+
+    let found = recovered::<Acknowledged>(&files).unwrap();
+    assert_eq!(found.finding, Finding::Damaged(DamageCause::TornTail));
+    assert_eq!((found.total_record_count, found.skipped), (3, 1));
+    let snapshot = found.snapshot.unwrap();
+    assert_eq!(
+        (snapshot.records.len(), snapshot.total_record_count),
+        (2, 3)
+    );
+}
+
+/// `over_cap_journal_refuses`: a journal too long to read is damage to
+/// set aside for the three logs, and refuses the start of a family that
+/// says so.
+#[test]
+fn a_journal_too_long_to_read_refuses_only_a_family_that_says_so() {
+    let files = journaled::<Acknowledged>(1);
+    let slot = files.slot(0);
+    let slots = || {
+        [
+            SlotRead::of(slot.as_deref(), MAX_SNAPSHOT_BYTES),
+            SlotRead::Empty,
+        ]
+    };
+    let found = recover::<EventLogs>(oid(), slots(), None).unwrap();
+    assert_eq!(found.finding, Finding::Damaged(DamageCause::Length));
+    let error = recover::<Acknowledged>(oid(), slots(), None)
+        .err()
+        .expect("refused");
+    assert!(
+        error
+            .to_string()
+            .contains("is longer than a journal may be"),
+        "{error}"
+    );
+}
+
+/// A start of family `F` on a copy of `files` whose storage fails the
+/// copy of the damaged journal: how it came out, the storage, and the
+/// files as it left them.
+fn start_that_cannot_copy<F>(files: &MemoryLogFiles) -> (bool, Arc<Counted>, MemoryLogFiles)
+where
+    F: ImageFamily<Snapshot = LogSnapshot<BACnetEventLogRecord>>,
+{
+    // Which step the copy is, from a start nothing fails.
+    let copy_step = {
+        let storage = Counted::on(&files.detached());
+        let read = start::read::<F>(oid(), storage.clone()).unwrap();
+        let snapshot = read.snapshot.clone().expect("an image");
+        assert!(read.starting.finish(|| snapshot).is_ok());
+        let trace = storage.faults().trace();
+        trace
+            .iter()
+            .position(|step| step == "copy damaged")
+            .unwrap_or_else(|| panic!("no copy in {trace:?}"))
+    };
+    let files = files.detached();
+    let storage = Counted::on(&files);
+    storage.arm_fail(copy_step);
+    let read = start::read::<F>(oid(), storage.clone()).unwrap();
+    assert!(read.damaged);
+    let snapshot = read.snapshot.clone().expect("an image");
+    let started = read.starting.finish(|| snapshot).is_ok();
+    (started, storage, files)
+}
+
+/// `copy_failure_refuses`: when the copy of a damaged journal cannot be
+/// kept, the three logs warn and start, writing the image that takes the
+/// journal's place; a family that says so is refused, with its storage
+/// closed and the slots and the journal as they were found.
+#[test]
+fn a_copy_that_cannot_be_kept_refuses_only_a_family_that_says_so() {
+    // Damage both families read as damage: a failed transaction with a
+    // marker after it, and one in a journal without markers.
+    let marked = with_failed_checksum(&journaled::<EventLogs>(3), 2);
+    let (started, storage, after) = start_that_cannot_copy::<EventLogs>(&marked);
+    assert!(started);
+    assert_eq!(after.damaged().len(), 0);
+    assert_eq!(storage.images(), 1, "the image in place of the journal");
+    assert_eq!(storage.closes(), 0);
+
+    let unmarked = with_failed_checksum(&journaled::<Acknowledged>(3), 1);
+    let (started, storage, after) = start_that_cannot_copy::<Acknowledged>(&unmarked);
+    assert!(!started);
+    assert_eq!(after.damaged().len(), 0);
+    assert_eq!(storage.images(), 0);
+    assert_eq!(storage.closes(), 1, "a refused start closes its storage");
+    assert_eq!(after.slot(0), unmarked.slot(0));
+    assert_eq!(after.slot(1), unmarked.slot(1));
+    assert_eq!(after.journal(), unmarked.journal());
+}
+
+/// The cycle is the family's: the three logs' numbers run to 2^32 - 1
+/// and then start again at 1, so a record numbered 1 follows on from an
+/// image that counts 2^32 - 1 and replays.
+#[test]
+fn the_three_logs_number_their_records_round_32_bits() {
+    use crate::log_buffer::ResidentLogRecord;
+    use crate::snapshot::journal::{Entry, Mark, TransactionBuilder, new_journal};
+
+    let buffer = LogRecordBuffer::new(8);
+    let mut image = state(&buffer).snapshot(oid(), Vec::new());
+    image.generation = 1;
+    image.total_record_count = u32::MAX;
+    let files = MemoryLogFiles::new();
+    files.set_slot(0, Some(EventLogs::encode(&image).unwrap()));
+    let mut journal = new_journal(oid()).to_vec();
+    let mark = Mark {
+        generation: 1,
+        total_record_count: u64::from(u32::MAX),
+    };
+    let at = journal.len() - mark.encode().unwrap().len();
+    journal[at..].copy_from_slice(&mark.encode().unwrap());
+    let mut record = BytesMut::new();
+    event_record(1).encode(&mut record).unwrap();
+    let mut transaction = TransactionBuilder::after(journal, 2);
+    transaction
+        .push(&Entry::Append {
+            sequence_number: 1,
+            record: &record,
+        })
+        .unwrap();
+    files.set_journal(Some(transaction.finish().unwrap()));
+
+    let found = recovered::<EventLogs>(&files).unwrap();
+    assert_eq!(found.finding, Finding::Sound);
+    assert_eq!(found.total_record_count, 1);
+    assert_eq!(found.snapshot.unwrap().records.len(), 1);
+}

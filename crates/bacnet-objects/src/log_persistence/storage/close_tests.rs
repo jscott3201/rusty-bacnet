@@ -82,18 +82,23 @@ fn a_storage_closed_before_it_was_opened_is_never_opened() {
 }
 
 #[test]
-fn closing_leaves_an_image_in_progress_and_a_failed_storage_as_they_are() {
-    // An image begun and not finished: the slot holds no image a start
-    // would read, and the journal is whole.
+fn closing_empties_an_image_in_progress_and_leaves_a_failed_storage_as_it_is() {
+    // An image begun and not finished: its slot is emptied, so a start
+    // finds no part of an image to pass over, and the journal and the
+    // other slot are whole.
     let files = MemoryLogFiles::new();
     let (storage, _) = open(&files);
     checkpoint(&storage, 0, 1).unwrap();
     storage.append(&transaction(2)).unwrap();
     storage.sync().unwrap();
+    let before = parts(&files);
     storage.begin_image(1).unwrap();
     storage.write_image(&image(2)[..8]).unwrap();
+    assert_eq!(files.slot(1).map(|slot| slot.len()), Some(8));
     storage.close();
     assert!(!files.is_locked());
+    assert_eq!(files.slot(1).unwrap_or_default(), Vec::<u8>::new());
+    assert_eq!(parts(&files)[..2], before[..2]);
     let (again, found) = open(&files);
     assert_eq!(judge(&found).last, 2);
     drop(again);

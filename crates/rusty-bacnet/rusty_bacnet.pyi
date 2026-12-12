@@ -10579,7 +10579,7 @@ class BACnetServer:
         A log that keeps its records in files lets go of them here, so the
         same files can be opened again when stop() returns. When a log's
         storage failed and could not be written again by then, the files
-        hold less than the log served: stop() still stops everything and
+        may hold less than the log served: stop() still stops everything and
         frees the files, then raises BacnetError naming each such log.
         Call stop() again, which then returns, to finish the shutdown.
         """

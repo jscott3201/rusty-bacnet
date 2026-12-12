@@ -182,7 +182,7 @@ fn a_log_that_let_go_answers_as_it_did() {
 
 /// A log whose storage failed, and whose image from memory then failed
 /// too, says so when it lets go: the release's outcome is an error, since
-/// storage holds less than the log served. The storage is closed and free
+/// storage may hold less than the log served. The storage is closed and free
 /// all the same.
 #[test]
 fn a_release_says_when_the_last_save_failed() {
@@ -203,7 +203,9 @@ fn a_release_says_when_the_last_save_failed() {
         panic!("a failed last save is the release's outcome");
     };
     assert!(
-        failed.to_string().contains("last changes are not in it"),
+        failed
+            .to_string()
+            .contains("storage may not hold the log as it was last served"),
         "{failed}"
     );
     assert_eq!(storage.closes(), 1);
@@ -274,4 +276,32 @@ fn the_last_hand_over_does_not_wait_for_the_writer_at_the_hard_cap() {
         found.notification_threshold,
         expected.notification_threshold
     );
+}
+
+/// An image begun in the spare slot and never finished, as a call beside
+/// the log's own would leave one, is emptied when the log closes its
+/// storage: the next start finds an empty slot, passes over nothing and
+/// warns of no damaged slot.
+#[test]
+fn a_close_empties_a_begun_image_so_the_next_start_passes_over_no_slot() {
+    use super::store::replay::Finding;
+    use super::tests::recovered;
+    use bacnet_types::constructed::BACnetLogRecord;
+
+    let storage = Counted::new();
+    let mut log = log_on(storage.clone()).unwrap();
+    log.add_record(trend_record(1)).unwrap();
+    if let Some(wait) = log.journal_final() {
+        wait.block();
+    }
+    // The first image is in slot 0, so slot 1 is the spare one.
+    storage.begin_image(1).unwrap();
+    storage.write_image(&[0xAA; 8]).unwrap();
+    assert_eq!(storage.files.slot(1).map(|slot| slot.len()), Some(8));
+    drop(log);
+    assert_eq!(storage.files.slot(1).unwrap_or_default(), Vec::<u8>::new());
+    let found = recovered::<BACnetLogRecord>(&storage.files, super::journal_tests::oid()).unwrap();
+    assert_eq!(found.passed_over, [None, None]);
+    assert_eq!(found.finding, Finding::Sound);
+    assert_eq!(found.total_record_count, 1);
 }
