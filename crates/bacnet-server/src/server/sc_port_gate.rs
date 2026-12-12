@@ -51,8 +51,8 @@ fn denied() -> Error {
 /// Whether a WriteProperty request names a Network Port object: its first
 /// parameter is the object identifier, context tag 0, whose leading ten
 /// bits are the type. Every WriteProperty makes this one comparison; only
-/// a match goes on to [`decide_write`]. A request this misses is written
-/// through the object, which refuses a BACnet/SC port's rows.
+/// a match goes on, out of line, to [`decide_write`]. A request this misses
+/// is written through the object, which refuses a BACnet/SC port's rows.
 #[inline]
 pub(in crate::server) fn names_network_port(service_request: &[u8]) -> bool {
     const TYPE: u16 = (ObjectType::NETWORK_PORT.to_raw() as u16) << 6;
@@ -199,54 +199,41 @@ impl ScPortGate {
     }
 }
 
-/// What `request`, a WriteProperty that names a Network Port, would change
-/// on a BACnet/SC port, decided: `None` when the server holds no such
-/// port, and no decision when the write is to anything else, which the
-/// object answers. Called after `authorize_mutation` allowed the write.
-///
-/// Kept out of line and on the heap, so a WriteProperty to any other
-/// object pays the comparison in [`names_network_port`] and nothing else.
-#[inline(never)]
-pub(in crate::server) fn decide_write<'a, T: TransportPort + 'static>(
-    services: &'a RequestServices<T>,
-    asker: Asker<'a>,
-    service_request: &'a [u8],
-) -> Pin<Box<dyn Future<Output = Option<Vec<Decided>>> + Send + 'a>> {
-    Box::pin(async move {
-        let gate = &services.sc_ports;
-        if !gate.holds_ports() {
-            return None;
-        }
-        let found = recognise_write(services, service_request).await;
-        let mut decided = Vec::new();
-        if let Some((port, property, kind)) = found {
-            let allowed = gate.ask(&asker, port, kind, Vec::new(), None).await;
-            decided.push(Decided {
-                port,
-                property,
-                kind,
-                allowed,
-            });
-        }
-        Some(decided)
-    })
-}
+/// A change a write would make, as recognised under a read guard.
+type Recognised = (ObjectIdentifier, PropertyIdentifier, ScPortChangeKind);
 
-/// What a WriteProperty would change, judged under a read guard that is
-/// gone before the policy is asked.
-async fn recognise_write<T: TransportPort + 'static>(
+/// What a WriteProperty that names a Network Port would change on a
+/// BACnet/SC port, decided, after `authorize_mutation` allowed the write.
+/// `None` when the server holds no such port or the write is to anything
+/// else, which the object answers; an error when the value is one the row
+/// can never hold. The read guard is gone before the policy is asked.
+pub(in crate::server) async fn decide_write<T: TransportPort + 'static>(
     services: &RequestServices<T>,
+    asker: Asker<'_>,
     service_request: &[u8],
-) -> Option<(ObjectIdentifier, PropertyIdentifier, ScPortChangeKind)> {
+) -> Option<Result<Vec<Decided>, Error>> {
+    let gate = &services.sc_ports;
+    if !gate.holds_ports() {
+        return None;
+    }
     let request = WritePropertyRequest::decode(service_request).ok()?;
-    let db = services.db.read().await;
-    recognise(
-        &db,
-        request.object_identifier,
-        request.property_identifier,
-        request.property_array_index,
-        &request.property_value,
-    )
+    let found = {
+        let db = services.db.read().await;
+        let (oid, property) = (request.object_identifier, request.property_identifier);
+        let index = request.property_array_index;
+        recognise(&db, oid, property, index, &request.property_value)?
+    };
+    let (port, property, kind) = match found {
+        Ok(found) => found,
+        Err(error) => return Some(Err(error)),
+    };
+    let allowed = gate.ask(&asker, port, kind, Vec::new(), None).await;
+    Some(Ok(vec![Decided {
+        port,
+        property,
+        kind,
+        allowed,
+    }]))
 }
 
 /// The change a write would make to a BACnet/SC port that takes it now,
@@ -257,15 +244,16 @@ fn recognise(
     property: PropertyIdentifier,
     index: Option<u32>,
     value: &[u8],
-) -> Option<(ObjectIdentifier, PropertyIdentifier, ScPortChangeKind)> {
+) -> Option<Result<Recognised, Error>> {
     let value = gate_and_decode_write(db.get(&oid)?, property, index, value).ok()?;
-    let kind = db
-        .sc_port_change_kind_internal(&oid, property, &value)
-        .ok()??;
-    Some((oid, property, kind))
+    match db.sc_port_change_kind_internal(&oid, property, &value) {
+        Ok(kind) => Some(Ok((oid, property, kind?))),
+        Err(error) => Some(Err(error)),
+    }
 }
 
-/// [`decide_write`] for a WritePropertyMultiple: its attempts that would
+/// [`decide_write`] for a WritePropertyMultiple, boxed and out of line: its
+/// attempts that would
 /// change a BACnet/SC port, in wire order, each decided up to the first
 /// the policy refuses. `limit` is how many leading attempts
 /// `authorize_mutation` allowed, when it was asked ahead: the handler stops

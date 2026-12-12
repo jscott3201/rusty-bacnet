@@ -1379,7 +1379,13 @@ through the test-only bypass.
   serves WriteProperty and WritePropertyMultiple.
 - *The request path.* WriteProperty compares the first three octets of
   the request with the Network Port type, after `authorize_mutation`; a
-  match goes to an out-of-line, boxed function. WritePropertyMultiple
+  match goes to an out-of-line, boxed function, which carries out the
+  whole write when it is an SC change (decision, guard, token, the
+  transition and COV that follow a change) and hands any other write
+  back. A first version kept the decision in the request's own future and
+  chose the observer at the write; `perf-counts` showed +27 instructions
+  on every WriteProperty, all self time with no call moved, so the SC
+  write left that future altogether. WritePropertyMultiple
   walks its attempts for SC changes only on a server that holds an SC
   port, up to the first attempt `authorize_mutation` did not allow.
   AtomicWriteFile gets its test in 3b, with the File kinds; the Files

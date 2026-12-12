@@ -18,6 +18,7 @@ use bacnet_services::list_manipulation::ListElementRequest;
 use bacnet_services::write_property::WritePropertyRequest;
 
 mod object_lifecycle;
+mod sc_port_write;
 
 /// The pass of each Schedule among `written`, objects a request's write
 /// committed to under `db`, its guard ([`crate::schedule::reevaluate_written`]):
@@ -264,14 +265,6 @@ impl Request<'_> {
         audit: &mut audit_reporter::WriteAudit<'_, T>,
     ) -> Apdu {
         let (db, cov_table) = (&services.db, &services.cov_table);
-        let MutationEffects {
-            settle,
-            coarse_cov_oids,
-            life_safety_cov_changes,
-            staging_plans,
-            command_runs,
-            ..
-        } = effects;
         if let Err(error) = self
             .authorize(|| {
                 WritePropertyRequest::decode(&self.req.service_request)
@@ -282,12 +275,20 @@ impl Request<'_> {
             return self.error(&error);
         }
         // A BACnet/SC port's settings have a decision of their own (#2852).
-        // One comparison for every write; the rest is out of line.
-        let sc_decided = if sc_port_gate::names_network_port(&self.req.service_request) {
-            sc_port_gate::decide_write(services, self.sc_asker(), &self.req.service_request).await
-        } else {
-            None
-        };
+        // One comparison for every write; such a change is made out of line.
+        if sc_port_gate::names_network_port(&self.req.service_request)
+            && let Some(reply) = self.write_sc_port(services, effects, audit).await
+        {
+            return reply;
+        }
+        let MutationEffects {
+            settle,
+            coarse_cov_oids,
+            life_safety_cov_changes,
+            staging_plans,
+            command_runs,
+            ..
+        } = effects;
         // A write the object saves first saves here, without the guard.
         let staged = durable_writes::stage(
             db,
@@ -302,26 +303,13 @@ impl Request<'_> {
                 &self.req.service_request,
             );
             let source = audit.write_source();
-            let result = {
-                // A decided change to a BACnet/SC port is made here, with
-                // the gate's token.
-                let mut sc_writes;
-                let observer: &mut dyn write::WriteCommitObserver = match &sc_decided {
-                    Some(decided) => {
-                        sc_writes =
-                            sc_port_gate::ScPortWrites::new(audit, &services.sc_ports, decided);
-                        &mut sc_writes
-                    }
-                    None => audit,
-                };
-                bacnet_device_core::write::write_property(
-                    &mut db,
-                    &self.req.service_request,
-                    Some(observer),
-                    Some(&source),
-                    self.command_origin,
-                )
-            };
+            let result = bacnet_device_core::write::write_property(
+                &mut db,
+                &self.req.service_request,
+                Some(audit),
+                Some(&source),
+                self.command_origin,
+            );
             staged.release(&mut db);
             // Post-write work follows a change. A NULL the property left as
             // it was (`bacnet_device_core::write::relinquish`) is acknowledged with none.
