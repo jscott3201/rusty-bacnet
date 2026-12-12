@@ -406,25 +406,42 @@ fn lock_failed(error: &io::Error) -> bool {
         .is_some_and(|inner| inner.is::<LockFailed>())
 }
 
-/// Whether a lock failed only because the filesystem has no advisory locks
-/// (`ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, or what std calls unsupported). Any
-/// other failure, such as `ENOLCK` from a lock daemon that is down, or
-/// `EBADF` from a lock NFS won't take, says nothing about the file.
-fn lock_unsupported(error: &io::Error) -> bool {
-    if error.kind() == io::ErrorKind::Unsupported {
-        return true;
-    }
+/// Whether a lock ([`File::try_lock`]) failed only because the filesystem
+/// has no advisory locks (`ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, or what std
+/// calls unsupported). Any other failure, such as `ENOLCK` from a lock
+/// daemon that is down, or `EBADF` from a lock NFS won't take, says nothing
+/// about the file. Not a stable API: public for the stack's other lock
+/// file (a durable log's, #2921), so both read a failed lock by one rule.
+#[doc(hidden)]
+pub fn lock_unsupported(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Unsupported || errno_in(error, UNSUPPORTED_ERRNOS)
+}
+
+/// Whether a hard link ([`Options::create_new`]'s last step) failed only
+/// because the filesystem has none: FAT and exFAT answer `EPERM` on Linux,
+/// an unsupported errno elsewhere on Unix, and `ERROR_INVALID_FUNCTION` or
+/// `ERROR_NOT_SUPPORTED` on Windows. Not a stable API (#2921).
+#[doc(hidden)]
+pub fn link_unsupported(error: &io::Error) -> bool {
     #[cfg(unix)]
-    {
-        const UNSUPPORTED: [i32; 3] = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
-        error
-            .raw_os_error()
-            .is_some_and(|errno| UNSUPPORTED.contains(&errno))
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+    const NO_LINKS: &[i32] = &[libc::EPERM];
+    #[cfg(windows)]
+    const NO_LINKS: &[i32] = &[1, 50];
+    #[cfg(not(any(unix, windows)))]
+    const NO_LINKS: &[i32] = &[];
+    lock_unsupported(error) || errno_in(error, NO_LINKS)
+}
+
+/// The errnos that say a filesystem can't do what was asked.
+#[cfg(unix)]
+const UNSUPPORTED_ERRNOS: &[i32] = &[libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS];
+#[cfg(not(unix))]
+const UNSUPPORTED_ERRNOS: &[i32] = &[];
+
+fn errno_in(error: &io::Error, errnos: &[i32]) -> bool {
+    error
+        .raw_os_error()
+        .is_some_and(|errno| errnos.contains(&errno))
 }
 
 /// Whether `file` is still the one at `path`: a probe that took the lock
@@ -497,7 +514,14 @@ thread_local! {
 /// as a controlling terminal.
 fn open_probe(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.read(true).write(true);
+    no_follow(options.read(true).write(true)).open(path)
+}
+
+/// Make `options` open the file at a path as itself: not through a link,
+/// without waiting on a FIFO, and never as a controlling terminal. On
+/// Windows a link then opens as the link, so the caller checks that what
+/// it got is a regular file.
+fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -509,7 +533,35 @@ fn open_probe(path: &Path) -> io::Result<File> {
         // FILE_FLAG_OPEN_REPARSE_POINT: a link opens as itself.
         options.custom_flags(0x0020_0000);
     }
-    options.open(path)
+    options
+}
+
+/// The file at `path`, opened as `options` say and as itself, for reading
+/// and writing its contents: never through a link, which opens as the link
+/// (Windows) or not at all (Unix), so the caller checks that what it got
+/// is a regular file. On Windows a file can be a reparse point without
+/// being a link (deduplicated, compressed by the system, a cloud file's
+/// placeholder), and opened as itself it would be its stub: such a file is
+/// opened again the ordinary way. Between the two opens the name could be
+/// given to a link, which std has no means to rule out. `options` must not
+/// truncate. Not a stable API: public for the durable log's files (#2921).
+#[doc(hidden)]
+pub fn open_as_itself(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    let file = no_follow(options).open(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+        /// FILE_ATTRIBUTE_REPARSE_POINT.
+        const REPARSE_POINT: u32 = 0x0400;
+        let found = file.metadata()?;
+        // std calls symbolic links and junctions links; any other
+        // reparse point is a file with its data somewhere else.
+        if !found.file_type().is_symlink() && found.file_attributes() & REPARSE_POINT != 0 {
+            drop(file);
+            return options.custom_flags(0).open(path);
+        }
+    }
+    Ok(file)
 }
 
 /// Write and synchronize `bytes` to `file`, at `temporary`, and put it in
