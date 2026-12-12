@@ -31,6 +31,10 @@ const PASSWORD: &str = "open sesame";
 struct Link {
     refuse: AtomicBool,
     activated: AtomicUsize,
+    /// Set, the link takes no changes.
+    fixed: AtomicBool,
+    /// Not zero: the link refuses an activation once it has made this many.
+    activations_taken: AtomicUsize,
 }
 
 impl ScPortStatus for Link {
@@ -47,7 +51,7 @@ impl ScPortStatus for Link {
         Some(settings)
     }
     fn can_change(&self) -> bool {
-        true
+        !self.fixed.load(Ordering::SeqCst)
     }
     fn check(&self, _: &ScPortChanges) -> Result<(), ScPortRefusal> {
         match self.refuse.load(Ordering::SeqCst) {
@@ -57,6 +61,10 @@ impl ScPortStatus for Link {
     }
     fn activate(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
         self.check(changes)?;
+        let limit = self.activations_taken.load(Ordering::SeqCst);
+        if limit != 0 && self.activated.load(Ordering::SeqCst) >= limit {
+            return Err(ScPortRefusal::not_changeable());
+        }
         self.activated.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -77,6 +85,12 @@ struct Site {
 /// GENERAL operations, a ReinitializeDevice handler and password, and
 /// `policy`.
 async fn site(policy: Option<FnPolicy>) -> Site {
+    site_with(policy, false).await
+}
+
+/// [`site`], with a second BACnet/SC port, 3, on the same link when
+/// `second` is set.
+async fn site_with(policy: Option<FnPolicy>, second: bool) -> Site {
     let mut reporter = reporter();
     let mut operations = AuditOperationFlags::empty();
     operations.insert(AuditOperation::WRITE);
@@ -116,6 +130,18 @@ async fn site(policy: Option<FnPolicy>) -> Site {
         // no Device_UUID, which a start with a BACnet/SC port asks for.
         let mut db = f.server.db.write().await;
         db.add(Box::new(sc)).unwrap();
+        if second {
+            // Each port names Files of its own.
+            let files = bacnet_objects::network_port::ScCertificateFiles {
+                operational: 3000,
+                issuers: [3001, 3002],
+                signing_request: 3003,
+            };
+            let profile = bacnet_objects::network_port::ScPortProfile::default()
+                .with_certificate_files(files);
+            let third = NetworkPortObject::new_sc_with_profile(3, "sc-3", 8, [3; 6], 1476, profile);
+            db.add(Box::new(third.unwrap())).unwrap();
+        }
         db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
         let view: Arc<dyn ScPortStatus> = link.clone();
         db.publish_sc_ports_internal(Some(view), &Default::default(), [0; 16])
@@ -161,7 +187,17 @@ impl Site {
         property: PropertyIdentifier,
         value: PropertyValue,
     ) -> Option<(ErrorClass, ErrorCode)> {
-        let request = wp(port(), property, encoded(&value), None);
+        self.write_to(port(), property, value).await
+    }
+
+    /// A peer's WriteProperty to `object`.
+    async fn write_to(
+        &self,
+        object: ObjectIdentifier,
+        property: PropertyIdentifier,
+        value: PropertyValue,
+    ) -> Option<(ErrorClass, ErrorCode)> {
+        let request = wp(object, property, encoded(&value), None);
         code(
             &dispatch(
                 &self.f.server,
@@ -674,3 +710,6 @@ fn the_write_test_matches_network_port_identifiers_only() {
     assert!(!sc_port_gate::names_network_port(&[0x0C, 0x0E, 0x00]));
     assert!(!sc_port_gate::names_network_port(&[]));
 }
+
+#[path = "sc_port_change_guard_tests.rs"]
+mod guard;

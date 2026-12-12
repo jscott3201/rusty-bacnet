@@ -13,15 +13,23 @@
 //! the write's result, so an Audit Reporter records it as it records any
 //! failed write.
 //!
+//! The decisions of a request ride on its audit
+//! ([`WriteAudit`](super::audit_reporter::WriteAudit), [`ScPortWrites`]),
+//! the one observer every write of the request passes under the guard:
+//! its `commit_policy` judges each target again and makes or refuses the
+//! change. A write that names no Network Port, on a server with such a
+//! port or not, carries no decisions and pays one test of an empty slot.
+//!
 //! The lease the tokens borrow is the one the database gave this server at
-//! start. Objects, handlers and application code hold the database, never
-//! the lease, so no write they make can carry a token.
+//! start, and the database gives no second one while it is alive. Objects,
+//! handlers and application code hold the database, never the lease, so no
+//! write they make can carry a token.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use bacnet_device_core::write::{WriteCommitObserver, WriteTarget, gate_and_decode_write};
+use bacnet_device_core::write::{WriteTarget, gate_and_decode_write, relinquish};
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::{ScPortChange, ScPortChangeKind};
@@ -31,7 +39,9 @@ use bacnet_transport::port::{TransportPort, TransportProvenance};
 use bacnet_transport::warn_throttle::WarnThrottle;
 use bacnet_transport::warn_throttled;
 use bacnet_types::MacAddr;
-use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier};
+use bacnet_types::enums::{
+    ErrorClass, ErrorCode, NetworkPortCommand, ObjectType, PropertyIdentifier,
+};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use tokio::sync::RwLock;
@@ -92,6 +102,9 @@ pub(in crate::server) struct ScPortGate {
     owner: Option<Arc<()>>,
     decisions: ScPortDecisions,
     refusals: WarnThrottle,
+    /// Holds a write between its ahead pass and the policy's question.
+    #[cfg(test)]
+    pub(in crate::server) after_recognition: test_pause::Pause,
     /// Holds a ReinitializeDevice between its ahead pass and its guard.
     #[cfg(test)]
     pub(in crate::server) after_ahead_pass: test_pause::Pause,
@@ -205,38 +218,48 @@ impl ScPortGate {
 /// A change a write would make, as recognised under a read guard.
 type Recognised = (ObjectIdentifier, PropertyIdentifier, ScPortChangeKind);
 
-/// What a WriteProperty that names a Network Port would change on a
-/// BACnet/SC port, decided, after `authorize_mutation` allowed the write.
-/// `None` when the server holds no such port or the write is to anything
-/// else, which the object answers; an error when the value is one the row
-/// can never hold. The read guard is gone before the policy is asked.
+/// The decisions for a WriteProperty that names a Network Port, made
+/// after `authorize_mutation` allowed the write: the one change it would
+/// make to a BACnet/SC port that takes it now, decided, or none. `None`
+/// on a server that holds no such port. The read guard is gone before the
+/// policy is asked.
+///
+/// A write that is no such change now gets empty decisions all the same,
+/// so its target is still judged under the guard: a port that began to
+/// take changes meanwhile refuses it as undecided. A value the row can
+/// never hold needs no decision: the guarded pass answers it, after the
+/// audit has seen the attempt.
 pub(in crate::server) async fn decide_write<T: TransportPort + 'static>(
     services: &RequestServices<T>,
     asker: Asker<'_>,
     service_request: &[u8],
-) -> Option<Result<Vec<Decided>, Error>> {
+) -> Option<ScPortWrites> {
     let gate = &services.sc_ports;
     if !gate.holds_ports() {
         return None;
     }
-    let request = WritePropertyRequest::decode(service_request).ok()?;
-    let found = {
-        let db = services.db.read().await;
-        let (oid, property) = (request.object_identifier, request.property_identifier);
-        let index = request.property_array_index;
-        recognise(&db, oid, property, index, &request.property_value)?
+    let found = match WritePropertyRequest::decode(service_request) {
+        Ok(request) => {
+            let db = services.db.read().await;
+            let (oid, property) = (request.object_identifier, request.property_identifier);
+            let index = request.property_array_index;
+            recognise(&db, oid, property, index, &request.property_value)
+        }
+        Err(_) => None,
     };
-    let (port, property, kind) = match found {
-        Ok(found) => found,
-        Err(error) => return Some(Err(error)),
-    };
-    let allowed = gate.ask(&asker, port, kind, Vec::new(), None).await;
-    Some(Ok(vec![Decided {
-        port,
-        property,
-        kind,
-        allowed,
-    }]))
+    #[cfg(test)]
+    gate.after_recognition.wait().await;
+    let mut decided = Vec::new();
+    if let Some((port, property, kind)) = found {
+        let allowed = gate.ask(&asker, port, kind, Vec::new(), None).await;
+        decided.push(Decided {
+            port,
+            property,
+            kind,
+            allowed,
+        });
+    }
+    Some(ScPortWrites::new(gate, decided))
 }
 
 /// The change a write would make to a BACnet/SC port that takes it now,
@@ -247,28 +270,28 @@ fn recognise(
     property: PropertyIdentifier,
     index: Option<u32>,
     value: &[u8],
-) -> Option<Result<Recognised, Error>> {
+) -> Option<Recognised> {
     let value = gate_and_decode_write(db.get(&oid)?, property, index, value).ok()?;
-    match db.sc_port_change_kind_internal(&oid, property, &value) {
-        Ok(kind) => Some(Ok((oid, property, kind?))),
-        Err(error) => Some(Err(error)),
-    }
+    let kind = db.sc_port_change_kind_internal(&oid, property, &value);
+    Some((oid, property, kind.ok()??))
 }
 
-/// [`decide_write`] for a WritePropertyMultiple, boxed and out of line: its
-/// attempts that would
-/// change a BACnet/SC port, in wire order, each decided up to the first
-/// the policy refuses. `limit` is how many leading attempts
-/// `authorize_mutation` allowed, when it was asked ahead: the handler stops
-/// at the next, so nothing past it is asked about.
+/// [`decide_write`] for a WritePropertyMultiple on a server that holds a
+/// BACnet/SC port, boxed and out of line: its attempts that would change
+/// such a port, in wire order, each decided up to the first the policy
+/// refuses. `limit` is how many leading attempts `authorize_mutation`
+/// allowed, when it was asked ahead: the handler stops at the next, so
+/// nothing past it is asked about. A value a row can never hold needs no
+/// decision, and the walk goes on past it.
 #[inline(never)]
 pub(in crate::server) fn decide_attempts<'a, T: TransportPort + 'static>(
     services: &'a RequestServices<T>,
     asker: Asker<'a>,
     service_request: &'a [u8],
     limit: Option<usize>,
-) -> Pin<Box<dyn Future<Output = Vec<Decided>> + Send + 'a>> {
+) -> Pin<Box<dyn Future<Output = ScPortWrites> + Send + 'a>> {
     Box::pin(async move {
+        let gate = &services.sc_ports;
         let found = {
             let db = services.db.read().await;
             let mut cursor = WritePropertyMultipleCursor::new(service_request);
@@ -285,26 +308,24 @@ pub(in crate::server) fn decide_attempts<'a, T: TransportPort + 'static>(
                 let reference = &attempt.reference;
                 let oid = reference.object_identifier;
                 let property = PropertyIdentifier::from_raw(reference.property_identifier);
-                let Some(object) = db.get(&oid) else { break };
                 let index = reference.property_array_index;
                 // The handler stops at an attempt that fails these checks.
+                let Some(object) = db.get(&oid) else { break };
                 let Ok(value) = gate_and_decode_write(object, property, index, &attempt.value)
                 else {
                     break;
                 };
-                match db.sc_port_change_kind_internal(&oid, property, &value) {
-                    Ok(Some(kind)) => found.push((oid, property, kind)),
-                    Ok(None) => {}
-                    Err(_) => break,
+                if let Ok(Some(kind)) = db.sc_port_change_kind_internal(&oid, property, &value) {
+                    found.push((oid, property, kind));
                 }
             }
             found
         };
+        #[cfg(test)]
+        gate.after_recognition.wait().await;
         let mut decided = Vec::with_capacity(found.len());
         for (port, property, kind) in found {
-            let allowed = (services.sc_ports)
-                .ask(&asker, port, kind, Vec::new(), None)
-                .await;
+            let allowed = gate.ask(&asker, port, kind, Vec::new(), None).await;
             decided.push(Decided {
                 port,
                 property,
@@ -315,31 +336,57 @@ pub(in crate::server) fn decide_attempts<'a, T: TransportPort + 'static>(
                 break;
             }
         }
-        decided
+        ScPortWrites::new(gate, decided)
     })
 }
 
-/// The write observer of a request that may change a BACnet/SC port: it
-/// passes every call on to the request's own, and makes the changes that
-/// were decided ahead, in the order they were decided.
-pub(in crate::server) struct ScPortWrites<'a> {
-    inner: &'a mut dyn WriteCommitObserver,
-    gate: &'a ScPortGate,
-    decided: &'a [Decided],
+/// The decisions of one request on changes to BACnet/SC ports, made ahead
+/// of the write guard, and the gate that makes the changes. The request's
+/// audit holds it and passes each write of the request through
+/// [`commit`](Self::commit) under the guard.
+pub(in crate::server) struct ScPortWrites {
+    gate: Arc<ScPortGate>,
+    decided: Vec<Decided>,
     taken: usize,
 }
 
-impl<'a> ScPortWrites<'a> {
-    pub(in crate::server) fn new(
-        inner: &'a mut dyn WriteCommitObserver,
-        gate: &'a ScPortGate,
-        decided: &'a [Decided],
-    ) -> Self {
+impl ScPortWrites {
+    fn new(gate: &Arc<ScPortGate>, decided: Vec<Decided>) -> Self {
         Self {
-            inner,
-            gate,
+            gate: Arc::clone(gate),
             decided,
             taken: 0,
+        }
+    }
+
+    /// Under the write guard, for each write of the request: judge the
+    /// target again, as the database stands now, and make or refuse a
+    /// change to a BACnet/SC port. `None` for any other write, which the
+    /// object makes.
+    ///
+    /// A value the row can never hold is answered here, after the audit
+    /// has seen the attempt. A NULL among those is refused as a change
+    /// nobody decided on: answered as the wrong datatype it would be
+    /// acknowledged as a write that leaves the property as it was
+    /// (`relinquish::leaves_unchanged`), and no write to these rows is
+    /// acknowledged without a decision.
+    #[inline(never)]
+    pub(in crate::server) fn commit(
+        &mut self,
+        db: &mut ObjectDatabase,
+        write: WriteTarget<'_>,
+        value: &PropertyValue,
+    ) -> Option<Result<(), Error>> {
+        match db.sc_port_change_kind_internal(&write.oid, write.property, value) {
+            Ok(Some(kind)) => Some(self.change(db, write, value, kind)),
+            Ok(None) => None,
+            Err(_) if relinquish::is_null_octets(write.value) => {
+                // No command value to name: IDLE, what a relinquished
+                // Command would read.
+                let kind = ScPortChangeKind::Command(NetworkPortCommand::IDLE);
+                Some(Err(self.gate.refuse_undecided(write.oid, kind)))
+            }
+            Err(error) => Some(Err(error)),
         }
     }
 
@@ -365,38 +412,6 @@ impl<'a> ScPortWrites<'a> {
         }
         let token = self.gate.token(write.oid, kind).ok_or_else(denied)?;
         db.apply_sc_port_change_internal(token, &write.oid, write.property, value)
-    }
-}
-
-impl WriteCommitObserver for ScPortWrites<'_> {
-    fn before(&mut self, db: &ObjectDatabase, write: WriteTarget<'_>) {
-        self.inner.before(db, write);
-    }
-
-    fn commit_policy(
-        &mut self,
-        db: &mut ObjectDatabase,
-        write: WriteTarget<'_>,
-        value: &PropertyValue,
-    ) -> Option<Result<(), Error>> {
-        // The target is judged again here, as the database stands now.
-        match db.sc_port_change_kind_internal(&write.oid, write.property, value) {
-            Ok(Some(kind)) => Some(self.change(db, write, value, kind)),
-            Ok(None) => self.inner.commit_policy(db, write, value),
-            Err(error) => Some(Err(error)),
-        }
-    }
-
-    fn committed(&mut self, db: &mut ObjectDatabase) {
-        self.inner.committed(db);
-    }
-
-    fn failed(&mut self, db: &mut ObjectDatabase, error: &Error) {
-        self.inner.failed(db, error);
-    }
-
-    fn applied(&mut self, db: &ObjectDatabase, oid: ObjectIdentifier) {
-        self.inner.applied(db, oid);
     }
 }
 
@@ -430,7 +445,7 @@ impl ScPortGate {
         }
         for port in &pending {
             if let Err(refusal) = port.check() {
-                debug!(port = %port.port, details = refusal.details, "BACnet/SC port check refused");
+                debug!(port = %port.port, details = %refusal.details, "BACnet/SC port check refused");
                 return Err((Some(port.port), invalid()));
             }
         }
@@ -439,43 +454,56 @@ impl ScPortGate {
         Ok(decided)
     }
 
-    /// Under the write guard, before anything runs: every BACnet/SC port
-    /// with values waiting must have an activation decided for the change
-    /// generation it has now. One that has none (nothing waited at the
-    /// first pass, or a write landed since) refuses the request, so a
-    /// password alone activates nothing and restarts nothing.
+    /// Under the write guard, before anything runs: every activation
+    /// decided must still be for the change generation its port has now,
+    /// and every BACnet/SC port with values waiting must have one. A port
+    /// whose generation moved since the first pass (a write landed, the
+    /// values were written back, the link was published again) or that has
+    /// no decision (nothing waited then) refuses the request here, ahead
+    /// of the handler and of every other port's activation: a password
+    /// alone activates nothing and restarts nothing, and a request that is
+    /// refused for this puts nothing into effect.
     pub(in crate::server) fn check_decided(
         &self,
         db: &ObjectDatabase,
         decided: &[Activation],
     ) -> Result<(), Refused> {
+        let kind = ScPortChangeKind::Activate;
+        for (port, generation) in decided {
+            if db.sc_port_generation_internal(port) != Some(*generation) {
+                return Err((Some(*port), self.refuse_undecided(*port, kind)));
+            }
+        }
         for port in db.sc_ports_pending_internal() {
             if !decided.contains(&(port.port, port.generation)) {
-                let kind = ScPortChangeKind::Activate;
                 return Err((Some(port.port), self.refuse_undecided(port.port, kind)));
             }
         }
         Ok(())
     }
 
-    /// Put the decided activations into effect, each for its generation.
+    /// Put the decided activations into effect, each for its generation,
+    /// in order, stopping at the first the port or its link refuses: how
+    /// many went into effect, and that refusal. The caller reports each.
     pub(in crate::server) fn activate(
         &self,
         db: &mut ObjectDatabase,
         decided: &[Activation],
-    ) -> Result<(), Refused> {
-        for (port, generation) in decided {
-            let refused = |error| (Some(*port), error);
-            let token =
-                (self.token(*port, ScPortChangeKind::Activate)).ok_or_else(|| refused(denied()))?;
-            db.activate_sc_port_changes_internal(token, port, *generation)
-                .map_err(refused)?;
+    ) -> (usize, Result<(), Refused>) {
+        for (done, (port, generation)) in decided.iter().enumerate() {
+            let activated = match self.token(*port, ScPortChangeKind::Activate) {
+                Some(token) => db.activate_sc_port_changes_internal(token, port, *generation),
+                None => Err(denied()),
+            };
+            if let Err(error) = activated {
+                return (done, Err((Some(*port), error)));
+            }
             info!(
                 port = port.instance_number(),
                 "BACnet/SC port changes activated"
             );
         }
-        Ok(())
+        (decided.len(), Ok(()))
     }
 }
 
