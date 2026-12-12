@@ -12,8 +12,10 @@
 //! declaration lends a hub serves the hub function rows (Y14, Y15 and Y17,
 //! footnote 2), and one with a hub or a direct listener the failed
 //! connection requests (Y23, footnote 8). The two binding rows (footnotes
-//! 3 and 6) are optional and not served. Every row is read-only until the
-//! writable phase.
+//! 3 and 6) are optional and not served. Every row is read-only, but for
+//! a port that takes changes (`sc_change`): there the two direct-connect
+//! enable rows are writable and wait for activation, and the port serves
+//! Command and Command_Validation_Result (Clauses 12.56.14 and 12.56.Y28).
 //!
 //! Each read of a record row is one copy of the link's records
 //! (`sc_records`), so a record is consistent with itself; two rows read in
@@ -37,7 +39,7 @@ use crate::property_metadata::{
     PropertyPresenceCondition::{
         ScDirectAccept, ScDirectConnect, ScDirectInitiate, ScFailedRequests, ScHubFunction,
     },
-    PropertyWriteCapability::ReadOnly,
+    PropertyWriteCapability::{Always, ReadOnly},
 };
 
 /// The rows every SC port carries beyond the common ones (Table 12-71.8).
@@ -142,6 +144,15 @@ const FAILED_REQUESTS: &[PropertyMetadata] = &[PropertyMetadata::new(
     ReadOnly,
 )];
 
+/// A port that takes changes: its Command and the verdict of its last
+/// VALIDATE_CHANGES. Table 12-71 has Command present exactly when the
+/// port carries out a command, and Clause 12.56.Y28 has the verdict
+/// present with VALIDATE_CHANGES, so neither has a condition of its own.
+const COMMAND: &[PropertyMetadata] = &[
+    PropertyMetadata::new(P::COMMAND, Optional, None, Always),
+    PropertyMetadata::new(P::COMMAND_VALIDATION_RESULT, Optional, None, ReadOnly),
+];
+
 /// Whether the port keeps refused connection requests: it hosts a hub, or
 /// its link accepts direct connections.
 fn keeps_failed_requests(sc: &ScPort) -> bool {
@@ -184,6 +195,8 @@ pub(super) fn metadata<'a>(
     } else {
         &[]
     };
+    let changes = sc.takes_changes();
+    let command: &[PropertyMetadata] = if changes { COMMAND } else { &[] };
     Cow::Owned(
         common
             .iter()
@@ -199,11 +212,18 @@ pub(super) fn metadata<'a>(
                 row
             })
             .chain(EVERY_PORT.iter().copied())
-            .chain(initiate.iter().copied())
-            .chain(accept.iter().copied())
+            // Writable only where a written value can take effect, as the
+            // B/IP rows that wait for activation are.
+            .chain(initiate.iter().chain(accept).copied().map(|mut row| {
+                if changes && row.property_identifier != P::SC_DIRECT_CONNECT_ACCEPT_URIS {
+                    row.write_capability = Always;
+                }
+                row
+            }))
             .chain(direct.iter().copied())
             .chain(hub.iter().copied())
             .chain(failed.iter().copied())
+            .chain(command.iter().copied())
             .collect(),
     )
 }
@@ -283,11 +303,19 @@ pub(super) fn read(
             });
         }
         P::CERTIFICATE_SIGNING_REQUEST_FILE => return Some(file(files.signing_request)),
+        // The value written and waiting, or the one in effect.
         P::SC_DIRECT_CONNECT_INITIATE_ENABLE if settings.direct_initiate => {
-            PropertyValue::Boolean(true)
+            PropertyValue::Boolean(sc.changes.direct_initiate())
         }
         P::SC_DIRECT_CONNECT_ACCEPT_ENABLE if settings.direct_accept_uris.is_some() => {
-            PropertyValue::Boolean(true)
+            PropertyValue::Boolean(sc.changes.direct_accept())
+        }
+        // A command is carried out before its write is answered.
+        P::COMMAND if sc.takes_changes() => {
+            PropertyValue::Enumerated(bacnet_types::enums::NetworkPortCommand::IDLE.to_raw())
+        }
+        P::COMMAND_VALIDATION_RESULT if sc.takes_changes() => {
+            return Some(sc.changes.validation_result());
         }
         P::SC_DIRECT_CONNECT_ACCEPT_URIS => {
             let uris = settings.direct_accept_uris.as_ref()?;

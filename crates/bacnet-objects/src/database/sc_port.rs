@@ -40,7 +40,19 @@ impl ScCertificatePems {
 
 impl ObjectDatabase {
     /// The built-in BACnet/SC port at `oid`, if that is what it holds.
-    fn builtin_sc_port_mut(&mut self, oid: &ObjectIdentifier) -> Option<&mut NetworkPortObject> {
+    pub(super) fn builtin_sc_port(&self, oid: &ObjectIdentifier) -> Option<&NetworkPortObject> {
+        self.objects
+            .get(oid)?
+            .as_stored_any(crate::traits::ObjectStorageAccess(()))
+            .downcast_ref::<NetworkPortObject>()
+            .filter(|port| port.is_sc_internal())
+    }
+
+    /// [`builtin_sc_port`](Self::builtin_sc_port), to change.
+    pub(super) fn builtin_sc_port_mut(
+        &mut self,
+        oid: &ObjectIdentifier,
+    ) -> Option<&mut NetworkPortObject> {
         self.objects
             .get_mut(oid)?
             .as_mut()
@@ -50,7 +62,7 @@ impl ObjectDatabase {
     }
 
     /// The identifiers of the built-in BACnet/SC ports held.
-    fn sc_port_oids(&self) -> Vec<ObjectIdentifier> {
+    pub(super) fn sc_port_oids(&self) -> Vec<ObjectIdentifier> {
         self.find_by_type(ObjectType::NETWORK_PORT)
             .into_iter()
             .filter(|oid| {
