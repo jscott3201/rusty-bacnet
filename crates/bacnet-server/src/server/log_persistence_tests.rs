@@ -127,6 +127,8 @@ struct GatedStorage {
     /// Whether synchronizations wait, and the wait.
     shut: (std::sync::Mutex<bool>, std::sync::Condvar),
     reached: (std::sync::Mutex<bool>, std::sync::Condvar),
+    /// Set by a test: appends and images fail from then on.
+    broken: std::sync::atomic::AtomicBool,
 }
 
 impl GatedStorage {
@@ -135,7 +137,20 @@ impl GatedStorage {
             inner: MemoryLogStorage::new(files.clone()),
             shut: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
             reached: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+            broken: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Fail every append and every image from now on.
+    fn break_writes(&self) {
+        self.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn broken(&self) -> Result<(), Error> {
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::limit_reached("the storage of this test is broken"));
+        }
+        Ok(())
     }
 
     /// Make synchronizations wait (`true`), or let them through.
@@ -168,6 +183,7 @@ impl LogStorage for GatedStorage {
     }
 
     fn append(&self, transactions: &[u8]) -> Result<(), Error> {
+        self.broken()?;
         self.inner.append(transactions)
     }
 
@@ -187,6 +203,7 @@ impl LogStorage for GatedStorage {
     }
 
     fn begin_image(&self, spare: usize) -> Result<(), Error> {
+        self.broken()?;
         self.inner.begin_image(spare)
     }
 
@@ -208,6 +225,10 @@ impl LogStorage for GatedStorage {
 
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {
         self.inner.keep_damaged(most)
+    }
+
+    fn close(&self) {
+        self.inner.close();
     }
 }
 
@@ -421,4 +442,79 @@ async fn a_guard_held_as_the_saves_land_still_leaves_the_storage_free() {
     stopped.unwrap();
     let again = trend_log_on(&files).expect("the storage is free");
     assert_eq!(again.records().front(), Some(&record(1)));
+}
+
+/// A log whose storage fails, and cannot be written again by the time
+/// the server stops, holds less in storage than it served. Stop does all
+/// it does, the storage is closed and free (though the test still holds
+/// it), and stop then returns an error naming the log, once.
+#[tokio::test(start_paused = true)]
+async fn stop_reports_a_log_whose_last_save_failed() {
+    let files = MemoryLogFiles::new();
+    let storage = GatedStorage::on(&files);
+    let mut log = TrendLogObject::with_storage(1, "TL-1", 50, storage.clone()).unwrap();
+    // The first record is in storage before storage breaks: the log
+    // synchronizes at every record, and the writer has come to that.
+    log.set_commit_cadence(LogCommitCadence {
+        records: 1,
+        interval: Duration::from_secs(60),
+    })
+    .unwrap();
+    log.add_record(record(1)).unwrap();
+    storage.wait_for_a_sync();
+    let oid = log.object_identifier();
+    let mut server = server_with(vec![Box::new(log)]).await;
+    storage.break_writes();
+    server
+        .database()
+        .write()
+        .await
+        .get_mut(&oid)
+        .unwrap()
+        .log_buffer_mut()
+        .unwrap()
+        .add_trend_record(record(2))
+        .unwrap();
+
+    let Err(Error::Persistence(failed)) = server.stop().await else {
+        panic!("stop says that storage holds less than the log served");
+    };
+    let text = failed.to_string();
+    assert!(text.contains(&oid.to_string()), "{text}");
+    assert!(text.contains("last saves failed"), "{text}");
+    // Told once: the server is stopped, and a second stop has no more
+    // to say.
+    server.stop().await.unwrap();
+
+    let again = trend_log_on(&files).expect("the storage is free");
+    assert_eq!(again.records().front(), Some(&record(1)));
+    assert!(
+        !again.records().contains(&record(2)),
+        "it never reached storage"
+    );
+    drop(storage);
+}
+
+/// Only a log that holds storage brings stop's wait for a held database:
+/// with a log that keeps its records in memory alone, stop does not wait
+/// for a guard the application holds (a read guard here: stop waits
+/// for a database it cannot look into, whatever is in it).
+#[tokio::test(start_paused = true)]
+async fn a_log_without_storage_does_not_make_stop_wait_for_the_database() {
+    let log = TrendLogObject::new(1, "TL-1", 50).unwrap();
+    let mut server = server_with(vec![Box::new(log)]).await;
+    let held = server.database().clone().read_owned().await;
+    let started = tokio::time::Instant::now();
+    server.stop().await.unwrap();
+    assert!(started.elapsed() < super::durable_writes::RELEASE_GUARD_WAIT);
+    drop(held);
+
+    // The same guard with a log that holds storage is waited for.
+    let files = MemoryLogFiles::new();
+    let mut server = server_with(vec![Box::new(trend_log_on(&files).unwrap())]).await;
+    let held = server.database().clone().read_owned().await;
+    let started = tokio::time::Instant::now();
+    server.stop().await.unwrap();
+    assert!(started.elapsed() >= super::durable_writes::RELEASE_GUARD_WAIT);
+    drop(held);
 }

@@ -67,6 +67,7 @@
 //! | [`abandon_image`](LogStorage::abandon_image) | truncate the slot; synchronize it |
 //! | [`empty_journal`](LogStorage::empty_journal) | write the header and the mark at the journal's start; truncate after them; synchronize the journal |
 //! | [`keep_damaged`](LogStorage::keep_damaged) | copy the journal under the next free number, whole or not at all; remove the oldest but the first while more than eight are kept |
+//! | [`close`](LogStorage::close) | let go of every file held open, then of the lock |
 //!
 //! No name the log writes under is made after it is opened, with two
 //! exceptions that each end in a directory sync of their own: a damaged
@@ -326,10 +327,21 @@ pub trait LogStorage: Send + Sync {
     /// call: the journal and the slots are as they were, and what a log
     /// does without its copy is the log's choice.
     fn keep_damaged(&self, most: usize) -> Result<(), Error>;
+
+    /// Let go of the storage for good: give up its lock and whatever it
+    /// holds open, so that another storage can open the same log at once,
+    /// whoever still holds a handle on this one. Every later call,
+    /// [`open`](Self::open) included, is refused. Calling it again does
+    /// nothing. A log calls it when it lets go of its storage (at its
+    /// server's stop, or when it is dropped), after the last call it
+    /// makes; an append no sync has covered by then was promised nothing.
+    fn close(&self);
 }
 
 #[cfg(test)]
 mod bound_tests;
+#[cfg(test)]
+mod close_tests;
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]

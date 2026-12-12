@@ -266,7 +266,14 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     network: Option<Arc<NetworkLayer<T>>>,
     broadcaster: Arc<broadcaster::BroadcasterState<T>>,
     transport_cleanup: Option<TransportCleanup<T>>,
-    transport_cleanup_error: Option<String>,
+    transport_cleanup_error: Option<Box<str>>,
+    /// Set by a stop that found objects whose storage holds less than
+    /// they served, and returned by the stop that finishes (#2921).
+    /// Boxed, and the text above a `Box<str>`, so that the two take the
+    /// 24 bytes the text took as a `String`: a node holds its server
+    /// inline, and its size is pinned for the instruction counts
+    /// (`bacnet-endpoint`, `node_builder_tests.rs`).
+    unsaved_at_stop: Option<Box<Error>>,
     /// What this server's BACnet/SC TLS configuration can negotiate, for
     /// its PICS (#2871); `None` on every other link.
     pub(crate) sc_tls: Option<bacnet_transport::sc::ScTlsAlgorithms>,

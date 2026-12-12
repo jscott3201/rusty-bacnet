@@ -295,6 +295,11 @@ impl BACnetObject for Probe {
         self.called("durable_writes", ());
         self.audit_log.durable_writes()
     }
+    fn holds_storage_lock(&self) -> bool {
+        self.called("holds_storage_lock", ());
+        // Not the default's answer.
+        true
+    }
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
         self.called("file_configuration", ());
         Some(&self.file)

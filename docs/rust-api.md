@@ -7671,7 +7671,7 @@ port:
 
 | Item | What it is |
 |------|------------|
-| `LogStorage` | the files of one log: `open`, `read`, `append` and `sync` for the journal, `begin_image`, `write_image`, `finish_image` and `abandon_image` for a slot, `cut_journal`, `empty_journal` and `keep_damaged`. The log decides what is written and in which order; the storage only stores |
+| `LogStorage` | the files of one log: `open`, `read`, `append` and `sync` for the journal, `begin_image`, `write_image`, `finish_image` and `abandon_image` for a slot, `cut_journal`, `empty_journal` and `keep_damaged`, and `close`, which gives up the lock for good whoever else holds the storage. The log decides what is written and in which order; the storage only stores |
 | `FileLogStorage` | `<base>.slot0`, `<base>.slot1`, `<base>.journal` and `<base>.lock`, with `<base>.journal.damaged.<n>` copies; `FileLogStorage::new(base, LockPolicy)`, `paths()` |
 | `LockPolicy` | what to do where the file system has no locks: `WarnIfUnsupported` (the choice for these three logs) or `Require` |
 | `MemoryLogStorage`, `MemoryLogFiles` | the same storage in memory, for tests and for hosts without files |
@@ -12835,6 +12835,17 @@ is free. An abort lands when a request's task
 next yields, so a request already running when `stop()` begins can still make
 its write; its answer is sealed, but the object serves that write and storage
 holds it (#1457).
+A log that keeps its records in storage (`with_storage`) then lets go of it:
+its last changes are synchronized and the storage is closed, so the same files
+can be opened again as soon as `stop()` returns, whoever still holds the
+server, the database or the storage object (#2921). `stop()` gives a held
+database guard up to 5 s for that only when an object in the database holds
+storage through a lock. When a log's storage failed and could not be written
+again by then, storage holds less than the log served: `stop()` still does
+everything else and closes that storage, then returns `Error::Persistence`
+naming each such object, once (a second `stop()` returns `Ok`). A failure of
+the transport's cleanup is returned first, and the `stop()` that then succeeds
+returns this one.
 Call `stop()` before dropping the server. A server dropped without it in async
 code aborts its tasks and hands its object database to a task that drops it on
 Tokio's blocking pool once those tasks have let go (#1409), so the drop doesn't

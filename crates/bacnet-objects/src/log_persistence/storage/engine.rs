@@ -89,6 +89,9 @@ struct State<M> {
     /// The slot of the last image this storage finished: the newest one,
     /// which the next image is not written over.
     finished: Option<LogPart>,
+    /// The log let go of the storage: its lock is given up, and every
+    /// call is refused from then on.
+    closed: bool,
 }
 
 /// A storage over the medium `M`.
@@ -97,6 +100,7 @@ pub(super) struct Engine<M>(Mutex<State<M>>);
 
 const NOT_OPENED: &str = "has not been opened";
 const OPENED: &str = "is open already: a storage is opened once";
+const CLOSED: &str = "was closed by its log: open the log's files through a new storage";
 const REFUSING: &str =
     "failed earlier and takes no append until an image is written and the journal emptied";
 const IMAGE_FIRST: &str = "failed earlier and empties its journal only after an image is written";
@@ -128,6 +132,7 @@ impl<M: Medium> Engine<M> {
             names_unsynced: false,
             image: None,
             finished: None,
+            closed: false,
         }))
     }
 
@@ -180,6 +185,9 @@ impl<M: Medium> LogStorage for Engine<M> {
         limits: LogLimits,
     ) -> Result<LogLengths, Error> {
         let mut state = self.0.lock();
+        if state.closed {
+            return Err(state.medium.located(refusal(CLOSED)));
+        }
         if state.open.is_some() {
             return Err(state.medium.located(refusal(OPENED)));
         }
@@ -234,10 +242,29 @@ impl<M: Medium> LogStorage for Engine<M> {
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {
         self.look(|state| state.keep_damaged(most))
     }
+
+    fn close(&self) {
+        let mut state = self.0.lock();
+        if core::mem::replace(&mut state.closed, true) {
+            return;
+        }
+        // Whatever is open goes first, the lock last: nobody else is let
+        // in while this storage still holds a file. An image in progress
+        // stays as far as it got, which no start reads as an image.
+        state.medium.done_reading();
+        for part in LogPart::ALL {
+            state.medium.close(part);
+        }
+        state.image = None;
+        state.medium.release_lock();
+    }
 }
 
 impl<M: Medium> State<M> {
     fn ready(&self, needs: Needs) -> Result<(), Error> {
+        if self.closed {
+            return Err(refusal(CLOSED));
+        }
         if self.open.is_none() {
             return Err(refusal(NOT_OPENED));
         }

@@ -144,6 +144,9 @@ pub const QUERIES: &[(&str, Query)] = &[
         format!("{:?}", o.calendar_state().map(address))
     }),
     ("audit_log", |o| format!("{:?}", o.audit_log().map(address))),
+    ("holds_storage_lock", |o| {
+        format!("{:?}", o.holds_storage_lock())
+    }),
     ("file_configuration", |o| {
         format!("{:?}", o.file_configuration().map(address))
     }),
