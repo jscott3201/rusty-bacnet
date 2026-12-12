@@ -1,0 +1,545 @@
+//! The writer's side of a durable log: every storage call after the log
+//! has opened, made one at a time in the order the log's side queued the
+//! work (`durable`'s writer thread with std, the caller's without).
+//!
+//! # Order
+//!
+//! One pass, for whatever is queued when it starts:
+//!
+//! 1. **An image from memory** (a resync), if the log's side queued one:
+//!    take the next number of the counter, write the image under it into
+//!    the spare slot, synchronize the slot, then empty the journal with a
+//!    mark for that image. Storage that had failed takes appends again
+//!    only after this.
+//! 2. **Append**: the queued entries become one transaction under the
+//!    next number, written at the journal's end. A journal that would
+//!    pass its hard cap is checkpointed first, to the end.
+//! 3. **Sync**, when the log's side asked for one and something was
+//!    appended since the last: synchronize the journal, then append a
+//!    sync marker (below).
+//! 4. **Checkpoint**, when the journal has reached the larger of 64 KiB
+//!    and the last image's size and nothing more is queued: read the valid
+//!    slot and the journal, replay strictly to exactly the last number
+//!    and count written, write the image under that number into the spare
+//!    slot, synchronize it, then empty the journal with its mark. It gives
+//!    way between parts to a caller waiting under the guard and to a queue
+//!    half way to its bound, unless the journal is at its hard cap.
+//!
+//! Any error stops the pass, and the writer refuses every later pass
+//! until an image from memory has landed (step 1): what storage holds
+//! after a failed call is in doubt, and the log's side has served what
+//! was queued.
+//!
+//! # The counter
+//!
+//! One counter numbers the transactions and the images from memory. A
+//! number is spent when it is taken, whether or not the call it was taken
+//! for succeeds: a failed append may have written its transaction whole.
+//! A checkpoint's image takes the number of the last transaction folded
+//! into it, and spends none.
+//!
+//! # The spare slot
+//!
+//! `valid` is the slot of the newest image known whole: the one loaded,
+//! or the last one written and synchronized. Only the other is ever
+//! written.
+//!
+//! # The sync marker
+//!
+//! After each sync of the journal that covered an append, the writer
+//! appends a transaction holding one Settings entry with no octets. An
+//! empty Settings entry changes nothing; a transaction that holds only
+//! it, found whole, proves that a sync covered every octet before it. A
+//! start uses that to tell damage to synchronized transactions from what
+//! a power loss does to appends no sync had covered ([`super::replay`]).
+
+use alloc::sync::Arc;
+use core::marker::PhantomData;
+use core::sync::atomic::Ordering;
+
+use bacnet_types::error::Error;
+use bacnet_types::primitives::ObjectIdentifier;
+
+use super::delta::Pending;
+use super::replay::Replaying;
+use super::{MAX_QUEUED_OCTETS, MAX_QUEUED_TRANSACTIONS, MIN_CHECKPOINT_OCTETS};
+use crate::log_persistence::LogSnapshot;
+use crate::log_persistence::codec::{self, MAX_SNAPSHOT_BYTES, SnapshotRecord};
+use crate::log_persistence::storage::{LogPart, LogStorage};
+use crate::prelude::*;
+use crate::snapshot::journal::{
+    self, Entry, Mark, SequenceCycle, StrictReplay, TRANSACTIONS_OFFSET, TransactionBuilder,
+};
+use crate::sync::{AtomicU64, Mutex};
+
+/// The octets a part is read or an image written in at a time; between
+/// two of them a checkpoint can give way.
+pub(super) const CHUNK: usize = 64 * 1024;
+
+/// What the log's side queues for the writer, and what the writer tells
+/// it. One lock, held for a few statements at a time, never across a
+/// storage call.
+pub(super) struct Queue<R> {
+    /// The transactions to append, in order.
+    pub(super) pending: Pending,
+    /// An image to write from this state first, in place of everything
+    /// queued before it.
+    pub(super) resync: Option<LogSnapshot<R>>,
+    /// Synchronize the journal after the appends.
+    pub(super) sync: bool,
+    /// Callers waiting for the writer under the guard.
+    pub(super) waiters: u32,
+    /// The journal's octets, as of the writer's last pass.
+    pub(super) journal_len: usize,
+    /// The most the journal may hold before a checkpoint must run through.
+    pub(super) hard_cap: usize,
+    /// The writer takes nothing until an image from memory has landed.
+    pub(super) refusing: bool,
+}
+
+impl<R: SnapshotRecord> Queue<R> {
+    pub(super) fn new(journal: &Journal<R>) -> Self {
+        Self {
+            pending: Pending::default(),
+            resync: None,
+            sync: false,
+            waiters: 0,
+            journal_len: journal.journal_len,
+            hard_cap: journal.hard_cap(),
+            refusing: false,
+        }
+    }
+
+    /// Whether there is anything for the writer to take.
+    pub(super) fn has_work(&self) -> bool {
+        self.resync.is_some() || self.sync || !self.pending.is_empty()
+    }
+
+    /// Whether a checkpoint that need not run through gives way: a caller
+    /// waits under the guard, an image from memory is queued, or the queue
+    /// is half way to its bound.
+    fn presses(&self) -> bool {
+        self.waiters > 0
+            || self.resync.is_some()
+            || self.pending.transactions() >= MAX_QUEUED_TRANSACTIONS / 2
+            || self.pending.octets() >= MAX_QUEUED_OCTETS / 2
+    }
+}
+
+/// One job on the save writer: take what is queued. The work itself is in
+/// the [`Queue`], so a job that replaces one not yet started loses nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Wake {
+    /// Synchronize the journal in this pass, whatever the queue says: the
+    /// job's outcome is then that everything queued before it is durable.
+    pub(super) sync: bool,
+    /// Run a checkpoint that is due through in this pass: the appender
+    /// is waiting at the hard cap.
+    pub(super) checkpoint: bool,
+}
+
+impl Wake {
+    /// A job whose outcome is that everything queued before it is
+    /// durable.
+    pub(super) const fn synchronized() -> Self {
+        Self {
+            sync: true,
+            checkpoint: false,
+        }
+    }
+}
+
+/// What the save writer's thread runs.
+pub(super) struct WriterSide<R: SnapshotRecord> {
+    /// `None` once the log is gone; see [`close`](Self::close).
+    journal: Mutex<Option<Journal<R>>>,
+    queue: Arc<Mutex<Queue<R>>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl<R: SnapshotRecord> WriterSide<R> {
+    pub(super) fn new(
+        journal: Journal<R>,
+        queue: Arc<Mutex<Queue<R>>>,
+        generation: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            journal: Mutex::new(Some(journal)),
+            queue,
+            generation,
+        }
+    }
+
+    /// One pass; see the [module](self).
+    pub(super) fn run(&self, wake: &Wake) -> Result<(), Error> {
+        let mut journal = self.journal.lock();
+        let Some(journal) = journal.as_mut() else {
+            return Err(Error::invalid_config("log storage is closed"));
+        };
+        let (resync, pending, sync) = {
+            let mut queue = self.queue.lock();
+            (
+                queue.resync.take(),
+                core::mem::take(&mut queue.pending),
+                core::mem::take(&mut queue.sync),
+            )
+        };
+        let presses = || self.queue.lock().presses();
+        let result = journal.pass(
+            resync,
+            &pending,
+            sync || wake.sync,
+            wake.checkpoint,
+            &presses,
+        );
+        if result.is_err() {
+            journal.refusing = true;
+        }
+        self.generation
+            .store(journal.image_generation, Ordering::Release);
+        let mut queue = self.queue.lock();
+        queue.journal_len = journal.journal_len;
+        queue.hard_cap = journal.hard_cap();
+        // An image queued since this pass began is the answer to a failure
+        // it does not know of yet.
+        queue.refusing = journal.refusing && queue.resync.is_none();
+        result
+    }
+}
+
+impl<R: SnapshotRecord> WriterSide<R> {
+    /// Let go of the storage. The log's store calls this once its writer
+    /// has ended, so the storage's lock is free when the log's drop
+    /// returns, not whenever the writer's thread has finished exiting: a
+    /// log dropped and built again on the same files finds them unlocked.
+    pub(super) fn close(&self) {
+        *self.journal.lock() = None;
+    }
+}
+
+/// What a checkpoint came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Checkpoint {
+    /// The image is in its slot and the journal is empty.
+    Done,
+    /// It gave way; the spare slot is empty and nothing else changed.
+    GaveWay,
+}
+
+/// The writer's own state: where storage stands.
+pub(super) struct Journal<R: SnapshotRecord> {
+    oid: ObjectIdentifier,
+    storage: Arc<dyn LogStorage>,
+    /// The last number spent.
+    counter: u64,
+    /// The number of the last transaction the journal holds; the image's
+    /// generation when it holds none.
+    last_number: u64,
+    /// Total_Record_Count as storage holds it: the image's, moved on by
+    /// each record appended.
+    total_record_count: u32,
+    /// The slot of the newest image known whole.
+    valid: Option<usize>,
+    image_generation: u64,
+    image_total_record_count: u32,
+    /// That image's octets.
+    image_len: usize,
+    /// The journal's octets.
+    pub(super) journal_len: usize,
+    /// Something was appended since the last sync.
+    unsynced: bool,
+    /// A call failed: nothing is taken until an image from memory lands.
+    refusing: bool,
+    family: PhantomData<fn() -> R>,
+}
+
+/// Where storage stood when a start had put it in order.
+pub(super) struct Opened {
+    pub(super) counter: u64,
+    pub(super) last_number: u64,
+    pub(super) total_record_count: u32,
+    pub(super) valid: Option<usize>,
+    pub(super) image_generation: u64,
+    pub(super) image_total_record_count: u32,
+    pub(super) image_len: usize,
+    pub(super) journal_len: usize,
+}
+
+fn refusing() -> Error {
+    crate::snapshot::backend_failed(
+        "log storage failed earlier; nothing is appended until an image from memory lands",
+    )
+    .into()
+}
+
+impl<R: SnapshotRecord> Journal<R> {
+    pub(super) fn new(oid: ObjectIdentifier, storage: Arc<dyn LogStorage>, at: Opened) -> Self {
+        Self {
+            oid,
+            storage,
+            counter: at.counter,
+            last_number: at.last_number,
+            total_record_count: at.total_record_count,
+            valid: at.valid,
+            image_generation: at.image_generation,
+            image_total_record_count: at.image_total_record_count,
+            image_len: at.image_len,
+            journal_len: at.journal_len,
+            unsynced: false,
+            refusing: false,
+            family: PhantomData,
+        }
+    }
+
+    pub(super) fn image_generation(&self) -> u64 {
+        self.image_generation
+    }
+
+    /// The journal length a checkpoint is due at: the image's size, and
+    /// never under 64 KiB.
+    fn due(&self) -> usize {
+        self.image_len.max(MIN_CHECKPOINT_OCTETS)
+    }
+
+    /// The most the journal ever holds: twice that, and never more than a
+    /// slot may.
+    pub(super) fn hard_cap(&self) -> usize {
+        self.due().saturating_mul(2).min(MAX_SNAPSHOT_BYTES)
+    }
+
+    /// The next number of the counter, spent as it is taken. A counter at
+    /// its end is reported by that name: the log can change no more.
+    fn next_number(&mut self) -> Result<u64, Error> {
+        self.counter = self
+            .counter
+            .checked_add(1)
+            .ok_or_else(|| Error::limit_reached("log journal transaction counter is exhausted"))?;
+        Ok(self.counter)
+    }
+
+    fn pass(
+        &mut self,
+        resync: Option<LogSnapshot<R>>,
+        pending: &Pending,
+        sync: bool,
+        checkpoint: bool,
+        presses: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
+        if let Some(mut snapshot) = resync {
+            self.write_resync(&mut snapshot)?;
+        }
+        if self.refusing {
+            return Err(refusing());
+        }
+        if !pending.is_empty() {
+            self.append(pending)?;
+        }
+        if sync {
+            self.sync()?;
+        }
+        if self.journal_len >= self.due() && self.last_number != self.image_generation {
+            if checkpoint {
+                // The appender is waiting at the hard cap.
+                self.checkpoint(&|| false)?;
+            } else if !presses() {
+                self.checkpoint(presses)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Append the queued entries as one transaction.
+    pub(super) fn append(&mut self, pending: &Pending) -> Result<(), Error> {
+        let number = self.next_number()?;
+        let mut transaction = TransactionBuilder::new(number);
+        for entry in pending.entries() {
+            transaction.push(&entry)?;
+        }
+        let octets = transaction.finish()?;
+        if self.journal_len.saturating_add(octets.len()) > self.hard_cap()
+            && self.last_number != self.image_generation
+        {
+            // At the hard cap the checkpoint runs through first.
+            self.checkpoint(&|| false)?;
+        }
+        if self.journal_len.saturating_add(octets.len()) > self.hard_cap() {
+            return Err(Error::limit_reached(
+                "log journal transaction is longer than the journal may be",
+            ));
+        }
+        // A transaction follows on from the one before it by number.
+        debug_assert_eq!(self.last_number.checked_add(1), Some(number));
+        self.storage.append(&octets)?;
+        self.journal_len += octets.len();
+        self.last_number = number;
+        if let Some(count) = pending.last_sequence_number() {
+            self.total_record_count = count;
+        }
+        self.unsynced = true;
+        Ok(())
+    }
+
+    /// Synchronize the journal, if anything was appended since the last
+    /// sync, and append the marker that says so.
+    pub(super) fn sync(&mut self) -> Result<(), Error> {
+        if !self.unsynced {
+            return Ok(());
+        }
+        self.storage.sync()?;
+        self.unsynced = false;
+        let marker_len = journal::TRANSACTION_HEADER_LEN + 1 + 4 + journal::TRANSACTION_TRAILER_LEN;
+        if self.journal_len.saturating_add(marker_len) > self.hard_cap() {
+            // No room: the checkpoint that is due empties the journal.
+            return Ok(());
+        }
+        let number = self.next_number()?;
+        let mut marker = TransactionBuilder::new(number);
+        marker.push(&Entry::Settings(&[]))?;
+        let octets = marker.finish()?;
+        self.storage.append(&octets)?;
+        self.journal_len += octets.len();
+        self.last_number = number;
+        Ok(())
+    }
+
+    /// Write `snapshot`, numbered here, as the newest image, and empty the
+    /// journal after it.
+    pub(super) fn write_resync(&mut self, snapshot: &mut LogSnapshot<R>) -> Result<(), Error> {
+        let number = self.next_number()?;
+        snapshot.generation = number;
+        let image = codec::encode(snapshot)?;
+        self.write_image(&image, &|| false)?;
+        self.image_written(number, snapshot.total_record_count, image.len())
+    }
+
+    /// The image is whole in the spare slot: it is the valid one now.
+    /// Empty the journal behind it.
+    fn image_written(&mut self, generation: u64, total: u32, len: usize) -> Result<(), Error> {
+        self.valid = Some(self.spare());
+        self.image_generation = generation;
+        self.image_total_record_count = total;
+        self.image_len = len;
+        let mark = Mark {
+            generation,
+            total_record_count: u64::from(total),
+        }
+        .encode()?;
+        self.storage.empty_journal(&mark)?;
+        self.journal_len = TRANSACTIONS_OFFSET;
+        self.last_number = generation;
+        self.total_record_count = total;
+        self.unsynced = false;
+        self.refusing = false;
+        Ok(())
+    }
+
+    /// The slot that does not hold the newest image known whole.
+    fn spare(&self) -> usize {
+        match self.valid {
+            Some(0) => 1,
+            _ => 0,
+        }
+    }
+
+    /// Write `image` into the spare slot in parts and synchronize it.
+    /// Returns false, with the slot emptied again, if `presses` said to
+    /// give way between two parts.
+    fn write_image(&mut self, image: &[u8], presses: &dyn Fn() -> bool) -> Result<bool, Error> {
+        self.storage.begin_image(self.spare())?;
+        for part in image.chunks(CHUNK) {
+            if presses() {
+                self.storage.abandon_image()?;
+                return Ok(false);
+            }
+            self.storage.write_image(part)?;
+        }
+        self.storage.finish_image()?;
+        Ok(true)
+    }
+
+    /// Fold the journal into a new image, from storage alone.
+    fn checkpoint(&mut self, presses: &dyn Fn() -> bool) -> Result<Checkpoint, Error> {
+        let Some(valid) = self.valid.and_then(LogPart::slot) else {
+            return Err(crate::snapshot::backend_failed("log has no image to checkpoint").into());
+        };
+        let Some(slot) = read_part(&*self.storage, valid, MAX_SNAPSHOT_BYTES, presses)? else {
+            return Ok(Checkpoint::GaveWay);
+        };
+        let image = codec::decode::<R>(&slot, self.oid)?;
+        drop(slot);
+        if image.generation != self.image_generation {
+            return Err(crate::snapshot::damaged(
+                "valid slot does not hold the image the journal follows",
+            )
+            .in_format(codec::WHAT)
+            .into());
+        }
+        let Some(journal) = read_part(&*self.storage, LogPart::Journal, self.hard_cap(), presses)?
+        else {
+            return Ok(Checkpoint::GaveWay);
+        };
+        let mut replaying = Replaying::of(image);
+        let mut replay = StrictReplay::new(
+            self.oid,
+            &journal,
+            replaying.image(),
+            SequenceCycle::Unsigned32,
+        )?;
+        let mut since_look = 0usize;
+        while let Some(transaction) = replay.next_transaction() {
+            if let Err(detail) = replaying.apply(transaction.entries()) {
+                replay.refuse(detail);
+            }
+            since_look += transaction.encoded_len();
+            if since_look >= CHUNK {
+                since_look = 0;
+                if presses() {
+                    return Ok(Checkpoint::GaveWay);
+                }
+            }
+        }
+        // Exactly what was written, or no image: never an older state
+        // under a newer number.
+        replay.finish(self.last_number, u64::from(self.total_record_count))?;
+        drop(journal);
+        let mut snapshot = replaying.into_snapshot();
+        snapshot.generation = self.last_number;
+        let total = snapshot.total_record_count;
+        let image = codec::encode(&snapshot)?;
+        drop(snapshot);
+        if !self.write_image(&image, presses)? {
+            return Ok(Checkpoint::GaveWay);
+        }
+        self.image_written(self.last_number, total, image.len())?;
+        Ok(Checkpoint::Done)
+    }
+}
+
+/// Read `part` whole, a chunk at a time, into a buffer that grows with
+/// what is read: `None` if `presses` said to give way between two chunks.
+/// A part longer than `most` is refused.
+pub(super) fn read_part(
+    storage: &dyn LogStorage,
+    part: LogPart,
+    most: usize,
+    presses: &dyn Fn() -> bool,
+) -> Result<Option<Vec<u8>>, Error> {
+    let mut octets = Vec::new();
+    loop {
+        let held = octets.len();
+        if held > most {
+            return Err(Error::limit_reached(
+                "log storage part is longer than it may be",
+            ));
+        }
+        octets.resize(held + CHUNK, 0);
+        let read = storage.read(part, held, octets.get_mut(held..).unwrap_or_default())?;
+        octets.truncate(held + read.min(CHUNK));
+        if read < CHUNK {
+            return Ok(Some(octets));
+        }
+        if presses() {
+            return Ok(None);
+        }
+    }
+}

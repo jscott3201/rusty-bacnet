@@ -15,7 +15,7 @@ bacnet-services = { workspace = true, features = ["std"] }
 bacnet-transport = { workspace = true, features = ["sc-tls", "ipv6"] }
 bacnet-network.workspace = true
 bacnet-client = { workspace = true, features = ["sc-tls", "ipv6"] }
-bacnet-objects = { workspace = true, features = ["std"] }
+bacnet-objects = { workspace = true, features = ["std", "durable-writes"] }
 bacnet-device-core = { workspace = true, features = ["std"] }
 bacnet-time.workspace = true
 bacnet-server = { workspace = true, features = ["sc-tls"] }

@@ -109,8 +109,9 @@ pub(super) fn reseal(data: &mut [u8]) {
 fn slot_and_block<R: codec::SnapshotRecord>(snapshot: &LogSnapshot<R>) -> (Vec<u8>, usize) {
     let mut bare = snapshot.clone();
     bare.reporting = LogReportingSettings::default();
-    // With nothing written the settings are the two-octet mask alone.
-    let start = codec::encode(&bare).unwrap().len() - TRAILER_LEN - 2;
+    // With nothing written the settings are the two-octet mask and the
+    // Description's presence octet.
+    let start = codec::encode(&bare).unwrap().len() - TRAILER_LEN - 3;
     (codec::encode(snapshot).unwrap(), start)
 }
 
@@ -143,13 +144,15 @@ fn every_setting_round_trips_on_each_log() {
     );
 }
 
-/// The Trend Log's settings take 52 octets after the records: the mask,
-/// then each setting in the order the codec documents.
+/// The Trend Log's settings take 53 octets after the records: the mask,
+/// then each setting in the order the codec documents, then the
+/// Description's presence octet.
 #[test]
 fn the_settings_follow_the_records_in_the_documented_layout() {
     let (data, start) = slot_and_block(&trend(trend_settings(Some(0.5))));
     let block = &data[start..data.len() - TRAILER_LEN];
-    assert_eq!(block.len(), 52);
+    assert_eq!(block.len(), 53);
+    assert_eq!(block[52], 0);
     assert_eq!(&block[..2], &0x01FFu16.to_be_bytes());
     assert_eq!(&block[2..6], &7u32.to_be_bytes());
     assert_eq!(block[6], EventTransitionBits::TO_FAULT.bits());
@@ -157,7 +160,7 @@ fn the_settings_follow_the_records_in_the_documented_layout() {
     assert_eq!(block[11], 0);
     assert_eq!(&block[12..19], b"\0\0\0\x03off");
     assert_eq!(&block[43..48], &[1, 0x3F, 0, 0, 0]);
-    assert_eq!(&block[48..], &600u32.to_be_bytes());
+    assert_eq!(&block[48..52], &600u32.to_be_bytes());
 }
 
 /// A slot of the first schema, which ends with the records, loads with no
@@ -166,7 +169,7 @@ fn the_settings_follow_the_records_in_the_documented_layout() {
 fn a_version_1_slot_loads_with_nothing_written() {
     let snapshot = trend(LogReportingSettings::default());
     let (mut data, start) = slot_and_block(&snapshot);
-    data.drain(start..start + 2);
+    data.drain(start..start + 3);
     data[8..10].copy_from_slice(&SCHEMA_VERSION_1.to_be_bytes());
     reseal(&mut data);
     assert_eq!(
@@ -242,8 +245,9 @@ fn a_value_no_write_could_leave_is_damage() {
 fn cov_settings_off_a_trend_log_are_refused() {
     let (mut data, start) = slot_and_block(&event(LogReportingSettings::default()));
     data[start..start + 2].copy_from_slice(&0x0100u16.to_be_bytes());
+    // Before the Description's presence octet, which ends the payload.
     data.splice(
-        data.len() - TRAILER_LEN..data.len() - TRAILER_LEN,
+        data.len() - TRAILER_LEN - 1..data.len() - TRAILER_LEN - 1,
         600u32.to_be_bytes(),
     );
     reseal(&mut data);
@@ -299,34 +303,33 @@ fn a_snapshot_holding_a_setting_no_write_leaves_never_encodes() {
     }
 }
 
-/// A version 1 slot pair on disk reopens a Trend Log with nothing written,
-/// so its setters apply, and the next commit writes version 2.
-// std: the file backend.
-#[cfg(feature = "std")]
+/// A version 1 image, as a build before the written settings left it,
+/// reopens a Trend Log with nothing written, so its setters apply; the
+/// start writes it again as the version this build writes, and a write
+/// after that is kept.
 #[test]
-fn a_trend_log_reopens_from_version_1_files() {
+fn a_trend_log_reopens_from_a_version_1_image() {
     use crate::traits::BACnetObject;
     use crate::trend::TrendLogObject;
     use bacnet_types::primitives::PropertyValue;
-    use std::sync::Arc;
 
-    let base = super::tests::TempBase::new("v1-reporting");
-    let store = FileLogPersistence::new(base.path()).unwrap();
     let mut snapshot = trend(LogReportingSettings::default());
     snapshot.object_identifier = ObjectIdentifier::new(ObjectType::TREND_LOG, 1).unwrap();
-    store.commit(&snapshot).unwrap();
-    // Generation 3 lands in slot 1; make it a version 1 slot.
-    let slot = store.slot_paths()[1].clone();
-    let mut data = std::fs::read(&slot).unwrap();
-    let at = data.len() - TRAILER_LEN - 2;
-    data.drain(at..at + 2);
+    // Generation 3 lands in slot 1; make it a version 1 image.
+    let (mut data, start) = slot_and_block(&snapshot);
+    data.drain(start..data.len() - TRAILER_LEN);
     data[8..10].copy_from_slice(&SCHEMA_VERSION_1.to_be_bytes());
-    reseal(&mut data);
-    std::fs::write(&slot, &data).unwrap();
+    super::codec_tests::reseal_with_length(&mut data);
+    let files = MemoryLogFiles::new();
+    files.set_slot(1, Some(data));
 
-    let mut log = TrendLogObject::with_persistence(1, "TL", 4, Arc::new(store.clone())).unwrap();
+    let storage = super::tests::Counted::on(&files);
+    let mut log = TrendLogObject::with_storage(1, "TL", 4, storage.clone()).unwrap();
     assert!(log.reopened());
     assert_eq!(log.written_reporting(), LogReportingSettings::default());
+    let written = files.slot(0).expect("the upgrade's image");
+    assert_eq!(&written[8..10], &codec::SCHEMA_VERSION.to_be_bytes());
+    assert_eq!(&written[14..22], &4_u64.to_be_bytes());
     log.set_notification_class(4);
     assert_eq!(
         log.read_property(PropertyIdentifier::NOTIFICATION_CLASS, None)
@@ -341,11 +344,7 @@ fn a_trend_log_reopens_from_version_1_files() {
     )
     .unwrap();
     drop(log);
-    let written = std::fs::read(&store.slot_paths()[0]).unwrap();
-    assert_eq!(&written[8..10], &codec::SCHEMA_VERSION.to_be_bytes());
-    let loaded = LogPersistence::<BACnetLogRecord>::load(&store, snapshot.object_identifier)
-        .unwrap()
-        .unwrap();
+    let loaded = storage.stored::<BACnetLogRecord>(snapshot.object_identifier);
     assert_eq!(loaded.reporting.notify_type, Some(NotifyType::ALARM));
     assert_eq!(loaded.reporting.notification_class, None);
 }

@@ -9,10 +9,10 @@
 //! A storage call can be slow, since the file backends write, synchronize and
 //! rename, so none of these objects makes one while its caller holds the
 //! database's write guard. They all follow the pattern this module provides.
-//! The Trend Log, Trend Log Multiple and Event Log commit to their
-//! [`LogPersistence`] through the same writer, mostly on a cadence rather
+//! The Trend Log, Trend Log Multiple and Event Log append to their
+//! [`LogStorage`] through the same writer, synchronized on a cadence rather
 //! than per request (see [`crate::log_persistence`]); only a write of a
-//! reporting setting they keep stages its commit (#1952).
+//! reporting setting they keep stages its synchronized transaction (#1952).
 //!
 //! - Under the guard, the object copies the state to keep and queues the copy
 //!   on its save writer. The writer's own thread makes the storage calls, one
@@ -140,7 +140,7 @@
 //! [`NotificationForwarderPersistence`]: crate::notification_forwarder::NotificationForwarderPersistence
 //! [`NotificationClassPersistence`]: crate::notification_class::NotificationClassPersistence
 //! [`AccessRightsPersistence`]: crate::access_control::AccessRightsPersistence
-//! [`LogPersistence`]: crate::log_persistence::LogPersistence
+//! [`LogStorage`]: crate::log_persistence::LogStorage
 //! [`WriteConfigPersistence`]: crate::write_config::WriteConfigPersistence
 //! [`LoadControlPersistence`]: crate::load_control::LoadControlPersistence
 

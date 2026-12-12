@@ -5621,8 +5621,10 @@ logging four billion records first. A value outside Unsigned32 raises
 `OverflowError`.
 
 All three also take a keyword-only `storage_path` (a `str`) that keeps the
-log across restarts in `<storage_path>.slot0` and `<storage_path>.slot1`
-(#1541):
+log across restarts in four files: `<storage_path>.slot0` and
+`<storage_path>.slot1` (two images of the log), `<storage_path>.journal`
+(the records since the newer image) and `<storage_path>.lock` (#1541,
+#2921):
 
 ```python
 server.add_trend_log_multiple(
@@ -5637,13 +5639,31 @@ server.add_trend_log_multiple(
 
 - `storage_path` is a `str`; a `pathlib.Path` raises `TypeError`, so pass
   `str(path)`.
-- The log commits a snapshot every 100 records or, while it changes, once a
-  minute, whichever comes first (after a quiet spell, the first change
-  commits within about a second), and once more when `stop()` runs; `stop()`
-  returns once that commit has landed. A commit that fails is logged and
-  tried again at the next pass or at `stop()`. A power loss costs at most
-  about a minute of records, and a log polling every second writes its file
-  about once a minute rather than on every sample.
+- Each record is appended to the journal as the log takes it, without
+  waiting for the disk. The journal is synchronized every 100 records or
+  one minute after the first record not yet synchronized, whichever comes
+  first, and once more when `stop()` runs; `stop()` returns once that has
+  landed. A power loss costs at most about a minute of records; a process
+  that dies loses only the few records its writer had not yet written. What
+  a synchronization writes is the new records, not the log: when the
+  journal has grown to the size of the log's image (64 KiB at least), the
+  log writes a new image into the older slot and empties the journal.
+- Storage that fails is logged, and the log then writes itself whole into
+  the older slot, trying again at the next pass, with a pause that grows to
+  a minute, and at `stop()`.
+- One process opens a log at a time: a second `add_*` on the same files,
+  in this process or another, raises `BacnetError` while the first log
+  lives. The lock is released when the log is dropped or the process ends;
+  the `.lock` file stays.
+- Back the four files up and restore them together, with the server
+  stopped. Deleting them all starts the log afresh.
+- A journal damaged in the middle (not merely cut short by a power loss) is
+  kept as `<storage_path>.journal.damaged.<n>`, the first such copy and the
+  seven most recent; the log logs a warning, serves what came before the
+  damage and moves Total_Record_Count on past the records it lost.
+- Files written by 0.16 are upgraded at the first open: the log writes its
+  state as a new image. From then on 0.16 refuses the files, so going back
+  to 0.16 means restoring the backup made before the upgrade.
 - A log reopened from its files serves the records, sequence numbers and
   Total_Record_Count it saved, plus one LOG_INTERRUPTED status record that
   marks the restart, stamped with the server's clock when it starts (or, if
@@ -5678,7 +5698,7 @@ server.add_trend_log_multiple(
   check whether `<storage_path>.slot0` or `.slot1` exists before the call.
   The files outlive the log: deleting the object leaves them, and a log
   added again with the same `storage_path` reopens from them.
-- A file pair that can't be read raises `BacnetError`. One damaged slot (cut
+- Files that can't be read raise `BacnetError`. One damaged slot (cut
   short, or a bad checksum) is passed over for the other; a slot holding
   another object's state is refused rather than passed over.
 

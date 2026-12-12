@@ -1,8 +1,9 @@
 """Logs kept across a restart with ``storage_path`` (#1541).
 
 ``add_trend_log``, ``add_trend_log_multiple`` and ``add_event_log`` take a
-keyword-only ``storage_path``. The log commits to ``<path>.slot0`` and
-``.slot1`` on a cadence and once more at ``stop()``; a server started on the
+keyword-only ``storage_path``. The log keeps two images (``<path>.slot0`` and
+``.slot1``) and a journal of what changed since (``<path>.journal``, #2921),
+synchronized on a cadence and once more at ``stop()``; a server started on the
 same files serves the saved records, numbering and settings, plus one
 LOG_INTERRUPTED record that marks the restart. A reporting setting a write
 set is saved before it is served and wins over ``add_trend_log``'s keywords
@@ -187,7 +188,7 @@ class LogRestartTests(unittest.IsolatedAsyncioTestCase):
             before = await self.records(server, MULTIPLE)
             self.assertEqual(before["item_count"], 3)
         finally:
-            # stop() commits each log and waits for the commit.
+            # stop() synchronizes each log's journal and waits for that.
             await server.stop()
 
         # Another Log_Interval keyword: the saved one wins. Buffer_Size is the
@@ -223,7 +224,9 @@ class LogRestartTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await server.stop()
         for name in ("tlm-1", "tl-1", "el-1"):
-            self.assertTrue((self.state / f"{name}.slot0").exists() or (self.state / f"{name}.slot1").exists())
+            for suffix in ("slot0", "slot1", "journal", "lock"):
+                with self.subTest(name=name, suffix=suffix):
+                    self.assertTrue((self.state / f"{name}.{suffix}").exists())
 
 
 class WrittenReportingTests(unittest.IsolatedAsyncioTestCase):

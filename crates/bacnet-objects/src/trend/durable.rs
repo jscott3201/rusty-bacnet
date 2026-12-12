@@ -10,14 +10,12 @@ use bacnet_types::primitives::{Date, Time};
 
 use super::{CovSettings, TrendLogObject};
 use crate::log_buffer::LogRecordBuffer;
-use crate::log_persistence::store::{
-    DurableLog, LogState, LogStore, fit_to_buffer_size, impl_durable_log, staging,
-};
-use crate::log_persistence::{LogCommitCadence, LogPersistence, LogReportingSettings};
+use crate::log_persistence::store::{DurableLog, LogState, LogStore, impl_durable_log, staging};
+use crate::log_persistence::{LogCommitCadence, LogReportingSettings, LogStorage};
 use crate::log_reporting::BufferReadyReporting;
 
 impl TrendLogObject {
-    /// Open a Trend Log kept in `persistence`, or start one there when it
+    /// Open a Trend Log kept in `storage`, or start one there when it
     /// holds none yet.
     ///
     /// A log storage holds comes back as it was saved: Enable,
@@ -34,34 +32,40 @@ impl TrendLogObject {
     /// the newest records.
     /// It then owes a LOG_INTERRUPTED record, appended once it can read a
     /// valid clock, unless it reopens full and stopped. See
-    /// [`crate::log_persistence`] for when it commits.
+    /// [`crate::log_persistence`] for what is durable when, and for what a
+    /// start does with a journal a power loss or damage left.
+    ///
+    /// The first open by this build writes the log's image at a schema
+    /// version 0.16 does not read, so an older build refuses the files
+    /// from then on.
     ///
     /// Fails with [`Error::Range`] for a `buffer_size` a slot can't
-    /// hold, with storage's error when the snapshot can't be loaded, and
-    /// when it doesn't hold together as a Trend Log's: another object's
+    /// hold, with storage's error when it can't be opened, read or put in
+    /// order (a second opener of the same log is refused), and when the
+    /// image doesn't hold together as a Trend Log's: another object's
     /// identity, a zero generation, more records than Buffer_Size, records
     /// with a Total_Record_Count of zero, a full buffer while Stop_When_Full
     /// and Enable are both TRUE, a window end that isn't an actual moment, a
     /// Logging_Type a Trend Log can't take, more than one reference, or a
     /// reporting setting no write could leave.
-    pub fn with_persistence(
+    pub fn with_storage(
         instance: u32,
         name: impl Into<String>,
         buffer_size: u32,
-        persistence: Arc<dyn LogPersistence<BACnetLogRecord>>,
+        storage: Arc<dyn LogStorage>,
     ) -> Result<Self, Error> {
         let mut log = Self::new(instance, name, buffer_size)?;
-        let (mut store, loaded) = LogStore::open(log.oid, buffer_size, persistence)?;
+        let (opening, loaded) = LogStore::open(log.oid, buffer_size, storage, &log.log_state())?;
         if let Some(mut snapshot) = loaded {
-            let resized = fit_to_buffer_size(&mut snapshot, buffer_size);
             log.lifecycle().reopen(&mut snapshot)?;
             if let Some(acquisition) = snapshot.acquisition {
                 log.acquisition.restore(acquisition);
             }
             log.log_device_object_property = snapshot.log_device_object_property.pop();
             staging::restore(&mut log, &snapshot.reporting);
-            store.reopened(log.log_state(), resized);
         }
+        let state = log.log_state();
+        let store = opening.finish(&state, log.durable_parts().1)?;
         log.store = Some(store);
         Ok(log)
     }
@@ -72,22 +76,25 @@ impl TrendLogObject {
         self.store.as_ref().is_some_and(LogStore::is_reopened)
     }
 
-    /// When the log commits to its storage; `None` without storage.
+    /// When the log synchronizes its journal; `None` without storage.
     pub fn commit_cadence(&self) -> Option<LogCommitCadence> {
         self.store.as_ref().map(LogStore::cadence)
     }
 
-    /// Set when the log commits to its storage. Does nothing without
-    /// storage.
-    pub fn set_commit_cadence(&mut self, cadence: LogCommitCadence) {
-        if let Some(store) = &mut self.store {
-            store.set_cadence(cadence);
-        }
+    /// Set when the log synchronizes its journal. Refused with
+    /// [`Error::InvalidConfig`] on a log without storage, where the
+    /// setting would have no effect.
+    pub fn set_commit_cadence(&mut self, cadence: LogCommitCadence) -> Result<(), Error> {
+        let store = self.store.as_mut().ok_or(Error::invalid_config(
+            "a log without storage has no commit cadence to set",
+        ))?;
+        store.set_cadence(cadence);
+        Ok(())
     }
 
-    /// The generation of the last snapshot storage took: the loaded one's
-    /// until a commit lands, zero for storage that held none, and `None`
-    /// without storage.
+    /// The generation of the newest image storage holds, which is the
+    /// number of the last journal transaction folded into it; `None`
+    /// without storage. It moves at a checkpoint, not with each record.
     pub fn storage_generation(&self) -> Option<u64> {
         self.store.as_ref().map(LogStore::generation)
     }

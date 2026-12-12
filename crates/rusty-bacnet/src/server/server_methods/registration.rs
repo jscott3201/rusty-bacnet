@@ -773,8 +773,9 @@ impl BACnetServer {
     /// `log_received_notifications` it also records the event notifications
     /// the server receives, a few per source each second.
     /// `total_record_count` seeds Total_Record_Count, as on `add_trend_log`.
-    /// With `storage_path` (a `str`) the log is kept in that file pair, as
-    /// on `add_trend_log`: a log reopened from it keeps its saved records
+    /// With `storage_path` (a `str`) the log is kept in files beside that
+    /// path, as on `add_trend_log_multiple`: a log reopened from them keeps
+    /// its saved records
     /// and settings, ignores `total_record_count`, and appends a
     /// LOG_INTERRUPTED record (#1541); `buffer_size` wins over the saved
     /// Buffer_Size. The settings include the reporting settings a write set
@@ -804,9 +805,12 @@ impl BACnetServer {
         self.precheck_pending(ObjectType::EVENT_LOG, instance, name)?;
         let mut obj = match storage_path {
             Some(path) => {
-                let storage = bacnet_objects::log_persistence::FileLogPersistence::new(path)
-                    .map_err(to_py_err)?;
-                EventLogObject::with_persistence(instance, name, buffer_size, Arc::new(storage))
+                let storage = bacnet_objects::log_persistence::FileLogStorage::new(
+                    path,
+                    bacnet_objects::log_persistence::LockPolicy::WarnIfUnsupported,
+                )
+                .map_err(to_py_err)?;
+                EventLogObject::with_storage(instance, name, buffer_size, Arc::new(storage))
             }
             None => EventLogObject::new(instance, name, buffer_size),
         }

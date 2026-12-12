@@ -355,18 +355,22 @@ fragment showing a minimal implementation.
    sequence number one of those transactions carries. The lost numbers
    are thus skipped, never given to other records; the move is bounded by
    the mark and the entries the octets could hold. A LOG_INTERRUPTED
-   record is appended (the three logs owe one anyway). Then, in order: the recovered state is written as a resync
-   image (§6.7); the journal's octets, at most its hard cap, are copied
-   to the next `.damaged.<n>` through `publish`; and `<path>.journal` is
-   emptied in place, so no new record goes into a newly named file. A
-   warning names the copy; a crash between the steps can copy it twice.
+   record is appended (the three logs owe one anyway). Then, in order
+   (corrected in PR 4 to the order §14.6 fixed and the storage's crash
+   tests run): the journal's octets, at most its hard cap, are copied to
+   the next `.damaged.<n>`; the recovered state is written as a resync
+   image (§6.7); and `<path>.journal` is emptied in place, so no new
+   record goes into a newly named file. The copy comes first so that one
+   that fails leaves the files as they were found. A warning names the
+   copy; a crash between the steps can copy it twice.
 
    **Kept copies:** the first one ever made (the original evidence) and
    the seven most recent. When a ninth arrives, the oldest of the recent
    seven is removed. An error is logged at every start while any exist.
 6. Buffer_Size is fitted as today (`fit_to_buffer_size`,
-   `log_persistence/store.rs:375`). A changed size is journaled as a State
-   entry before anything else, or replay would evict at the old size.
+   `log_persistence/store.rs:375`). A changed size is made durable before
+   anything else, or replay would evict at the old size. As built (§15.5)
+   that is an image of the fitted log, not a State entry.
 
 One function applies an entry to a snapshot. Replay uses it, and the live
 log's buffer is tested against it (§11).
@@ -1307,3 +1311,226 @@ checksum, written in three parts; the logs' own images come with PR 4.
   leaves after a power loss, is the model's assumption, not a test.
 - **A directory with thousands of logs**: each open lists it once for
   damaged copies, which grows with the square of the number of logs.
+
+## 15. As built (PR 4): the Trend, Event and Trend-Multiple logs
+
+`log_persistence/store.rs` (the log's side, under the database guard),
+`store/delta.rs` (what changed, as entries), `store/writer.rs` (every
+storage call after the start), `store/replay.rs` (the one function that
+applies an entry, and what a start reads) and `store/start.rs`.
+`LogPersistence<R>` and `FileLogPersistence` are gone; each log has
+`with_storage(instance, name, buffer_size, Arc<dyn LogStorage>)`. The
+Audit Log is untouched and still commits whole images through
+`AuditLogPersistence`.
+
+### 15.1 Order of operations
+
+**Append.** A hook on the log's side (a record landing, the server's
+pass, a setter) compares the log with the state it handed over last and
+queues the difference as entries: Append for each new record, State for
+the counts and flags, Settings for the kept settings. Nothing in the
+buffer tracks changes. A difference no entry expresses (a
+`restore_log_buffer`, a purge, records that do not follow on) queues an
+image from memory instead. The writer turns what is queued into one
+transaction under the next number and appends it.
+
+**Sync.** The log's side asks for one when `records` records have been
+queued since the last request, when `interval` has run since the pass
+that first saw an unsynchronized change, and at stop or drop. The writer
+synchronizes the journal and then appends a sync marker (§15.3). A
+staged write of a kept setting is one transaction and one sync, answered
+when the sync returns.
+
+**Checkpoint.** Due when the journal reaches the larger of 64 KiB and
+the last image's length, run by the writer when nothing else is queued:
+read the valid slot and the journal back from storage, replay strictly
+to exactly the last number and count written, write the image under
+that last number into the spare slot, synchronize the slot, then write
+the mark, cut the journal and synchronize it. A replay that does not
+come to what was written writes nothing and queues an image from memory.
+Between parts it gives way to a caller waiting under the guard and to a
+queue half way to its bound. At the hard cap, twice the checkpoint size
+(at most the slot cap), it runs through, and the record that found the
+journal there waits for it under the guard (§12.2 row 12).
+
+**Resync.** After any storage call fails, the writer refuses every pass
+until an image written from memory has landed: the next number of the
+counter, the spare slot, synchronized, then the journal emptied with
+that image's mark. The log's side queues it at the next hook, then on a
+backoff of 1 s to 60 s counted by the server's pass, and at stop or
+drop. The same image answers a queue past 256 transactions or 1 MiB.
+
+**Start.** In two phases. The first only reads: open the storage (which
+takes the lock and creates what is missing), read both slots and the
+journal, choose the image, replay leniently, fit Buffer_Size, and hand
+the state to the log object, which may refuse it. A refused start has
+written nothing. The second acts on what was found: cut a torn tail or
+an uncovered failure (§15.3); finish an empty a checkpoint left; for
+damage keep the copy, warn, write the image, empty the journal; for a
+new log, a 0.16 image, a journal lost beside its image or a changed
+Buffer_Size, write the log as it stands in memory as an image under the
+next number and empty the journal. The start's storage calls run on the
+constructing thread; every later one on the writer.
+
+### 15.2 The counter and the slots
+
+The writer owns the one counter. A number is spent when it is taken,
+whether or not the call succeeds, since a failed append may have written
+its transaction whole. A checkpoint's image takes the number of the
+last transaction folded in and spends none. After damage, or a lost
+newest image, the counter goes on above the highest number that
+verifies anywhere in the journal, not the last one applied. At 2^64 - 1
+the writer refuses (`Error::limit_reached`). Only the slot that does not
+hold the newest image known whole is ever written.
+
+### 15.3 The hole (§14.7), decided
+
+**Rule.** After each journal sync that covered an append, the writer
+appends a sync marker: a transaction holding one Settings entry with no
+octets, 25 octets in all. It changes nothing when replayed, is valid in
+format version 1, and the strict replay accepts it. At a start, a header
+or body that fails its checksum is damage only if a marker transaction,
+numbered above the last one applied, verifies somewhere after it;
+otherwise the journal is cut at the failure exactly as a torn tail is,
+with no copy, no warning and no number skipped.
+
+**Why it is sound.** A marker is written only after a sync returned, so
+a marker found whole after a failed transaction proves a sync covered
+the failed octets: that is damage to synchronized data and is reported.
+A hole only ever forms among appends no sync covered, and no marker can
+follow those except the unsynchronized marker of the sync before them,
+which lies before them in the file. So an ordinary power loss never
+leaves a damage report, and a number out of order, an entry that does
+not fit or a bad mark stay damage whatever follows.
+
+**The trade-off.** A marker is durable only with the next sync. Media
+damage to the transactions of the very last sync, together with a power
+loss before the next one, is cut silently where it would have been
+reported: two faults at once, bounded to one cadence of records, which
+the unsynchronized tail may cost anyway. Without a format change no
+rule decides that case from the file alone. The cost is 25 octets per
+sync: at the default cadence a quarter of an octet per record, and for
+a log sampled slower than its interval 25 octets on each record (see
+the figures below). Octets a peer chooses cannot hide damage: content
+that happens to spell a marker can only turn a cut into a report.
+`Tail::TornWrite` is unchanged and is still cut (§12.2 row 14).
+
+### 15.4 Damage and record numbers
+
+On damage the count moves as §6.5 says, past every number the journal
+shows was given out. A trend or event record's number is not stored: it
+is its position counted back from Total_Record_Count. So when the count
+moves on by k, the records kept are numbered k higher than before; they
+are not left with a gap, which the buffer and ReadRange by sequence
+number cannot express. No new record takes a number a lost one had, and
+a reader that resumes by sequence number above what it has read misses
+nothing; one that resumes below sees kept records again under higher
+numbers, before the LOG_INTERRUPTED record. This is the nearest the
+three logs come to "skipped, never given to other records" (§6.5,
+§12.2 row 7); the Audit Log stores each number and is not affected.
+
+### 15.5 Smaller decisions
+
+- **The image is schema version 4**: version 3's octets with a presence
+  octet before the Description, the only version written, so 0.16
+  refuses every image this build writes (`UnknownVersion`). Versions 1
+  to 3 load. A 0.16 log is written again at generation g + 1 into the
+  spare slot; the old image stays in the other until a checkpoint.
+- **No image verifies.** With a journal header, a zero mark and no
+  transaction it is a first open cut short and is done again. With a
+  mark above zero or a transaction it is damage and the log starts as
+  configured, past the numbers given out. Slots that hold octets none of
+  which load, with no journal, are a 0.16 log damaged in both slots:
+  refused, as 0.16 refused it.
+- **A blank journal beside an image this build wrote** means the
+  journal was lost: a warning, then an image and an empty journal.
+- **A failed damaged copy** is a second warning and no more for these
+  logs; the copy is still attempted first, so PR 5 can refuse there.
+- **A changed Buffer_Size** is written as an image of the fitted log at
+  the start, not a State entry: one path for every start that changes
+  the stored state, and nothing depends on replaying at the old size.
+- **The interval** counts from the pass that first sees an
+  unsynchronized change, since nothing under the guard reads a clock.
+- **Buffer_Size 0** on a durable log: every record is a difference no
+  entry expresses, so each is an image.
+- **The slot bound.** `with_storage` refuses, before it opens storage, a
+  Buffer_Size whose full buffer of the family's largest stack-made
+  records cannot fit a slot, as 0.16 did (828,251, 178,426 and 15,848
+  records). No allocation is sized from a State's Buffer_Size. An
+  application that adds records longer than the stack makes can still
+  build a log whose image is too long to write; the image is then
+  refused by the codec, and the store warns and retries on its backoff,
+  as 0.16's failed commit did. Closing that needs a per-record length
+  bound in `add_record`, which is a behaviour change left out here.
+- **Old octets after a new image.** The storage ends a slot at the
+  image's last octet, so a shorter image leaves none behind; the image
+  decoder itself refuses an image followed by anything, as damage. Both
+  are pinned by tests.
+- **Storage is released when the log is dropped**, not when its writer
+  thread has exited, so a log dropped and built again on the same files
+  never meets its own lock.
+- **`snapshot::log::recover`** is public: what a start would serve from
+  two slots and a journal, with no storage and nothing written. The
+  restore harness and the fuzz crate use it.
+- **`log_restore` fuzz targets** start from the two slots with no
+  journal; the journal codec has `log_journal_restore`. A target that
+  feeds both to `recover` is left for later.
+- **The in-memory "commits inline" test mode** of the old store is gone;
+  tests settle the writer instead.
+- **The upgrade page.** The site has one guide per release, written when
+  the release is cut; the migration fragment carries §6.4's text for it.
+
+### 15.6 Figures
+
+Octets handed to storage per new record, full log, default cadence, over
+two checkpoint cycles (`benchmarks/tests/log_persistence_octets.rs`,
+memory storage; the figure moves a few percent with where a checkpoint
+falls):
+
+| Log | Records | 0.16 | Now |
+|---|---|---|---|
+| Trend Log | 1,000 | 265 | 61 to 63 |
+| Trend Log | 10,000 | 2,650 | 83 to 88 |
+| Event Log | 1,000 | 1,060 | 262 |
+| Event Log | 10,000 | 10,600 | 265 |
+| Trend Log Multiple | 1,000 | 408 | 95 to 98 |
+| Trend Log Multiple | 10,000 | 4,080 | 114 to 116 |
+| Trend Log, each record synchronized | 1,000 | 26,500 | 111 |
+| Trend Log, each record synchronized | 10,000 | 265,000 | 160 |
+
+Above 64 KiB of image a record is written about twice plus its framing
+(the journal grows to the image's size before each checkpoint), which is
+maintainer decision 2's bound. The append that asks for a sync allocates
+for its own record under the guard (3 to 7 calls on the trend logs, 61
+on an Event Log alarm), where 0.16 copied the log. `Benchmarks.md` is
+PR 6's.
+
+### 15.7 For PR 5
+
+- `LogStore`, the writer and the replay are generic over the record
+  type through `SnapshotRecord`; the Audit Log needs its own delta
+  (Replace, Receipt) and its own `Replaying` rules, not a new writer.
+- **One synchronized transaction per batch**: the staged path here
+  already appends one transaction and synchronizes before answering
+  (`store/staging.rs`); the Audit Log uses it for every batch. It has no
+  two unsynchronized appends, so it needs no sync marker, and must not
+  apply §15.3's cut: for it a failed checksum is damage with or without
+  a marker, and `Tail::TornWrite` is damage. Both choices sit in one
+  function (`replay::finding`), which wants a policy argument.
+- **Lock policy** is the caller's argument to `FileLogStorage::new`.
+- **A copy that cannot be kept**: `Starting::finish` calls
+  `keep_damaged` before any write and today turns its error into a
+  warning; PR 5 returns it instead, leaves the journal, and has the log
+  refuse records and retry.
+- **The in-place wait that abandons a checkpoint** is here: a checkpoint
+  gives way between parts to a waiter under the guard.
+
+### Not verified
+
+- **Windows and Linux** were not run by the author; cross-target clippy
+  only. The tests read storage through `MemoryLogFiles`, and the file
+  tests read only after the log has been dropped.
+- **Throughput.** The hook builds the log's state for the comparison on
+  every record; no benchmark of records per second was run against 0.16.
+- **A real power loss** on a real file system: the crash tests run the
+  storage's fault model (§14.7), holes included.

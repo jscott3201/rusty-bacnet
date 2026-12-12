@@ -1,37 +1,66 @@
-//! How a durable log keeps its storage: the cadence bookkeeping, the writer
-//! thread its commits run on, the staged writes of its reporting settings
+//! How a durable log keeps its storage (#2921): what it hands its writer
+//! as it changes, when it asks for a sync, an image from memory or a
+//! checkpoint to run through, the staged writes of its reporting settings
 //! ([`staging`]), and the hooks the three log objects share.
+//!
+//! The log's side works under the database guard and makes no storage
+//! call after the log has opened. At each hook (a record landed, the
+//! server's pass, a stop or drop) it compares the log with the state it
+//! last handed over and queues the difference as the entries of one
+//! journal transaction ([`delta`]). The [`writer`] thread takes what is
+//! queued, numbers it, and makes the storage calls. A start reads storage
+//! and puts it in order before any of that ([`start`]).
 
 use crate::prelude::*;
-use alloc::collections::VecDeque;
-use core::sync::atomic::{AtomicBool, Ordering};
-
 use alloc::sync::Arc;
-
-use crate::sync::{AtomicU64, Mutex};
+use core::sync::atomic::Ordering;
 use core::time::Duration;
 
 use bacnet_types::constructed::BACnetDeviceObjectPropertyReference;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
+use bytes::BytesMut;
 
-use super::codec::{self, SnapshotRecord};
-use super::{
-    LogAcquisitionSettings, LogCommitCadence, LogPersistence, LogReportingSettings, LogSnapshot,
-};
+use super::codec::{LogSettings, SnapshotRecord};
+use super::storage::LogStorage;
+use super::{LogAcquisitionSettings, LogCommitCadence, LogReportingSettings, LogSnapshot};
+use crate::durable::SaveWait;
+use crate::durable::SaveWriter;
 use crate::durable::staged::StagedSaves;
-use crate::durable::{SaveWait, SaveWriter};
 use crate::log_buffer::{LogRecordBuffer, ResidentLogRecord};
-use crate::log_reporting::{BufferReadyReporting, records_between};
+use crate::log_reporting::BufferReadyReporting;
 use crate::log_window::LogWindow;
+use crate::snapshot::journal;
+use crate::sync::{AtomicU64, Mutex};
 use crate::traits::BACnetObject;
 use crate::trend::CovSettings;
 
+mod delta;
+pub(crate) mod replay;
 pub(crate) mod staging;
+mod start;
+mod writer;
 
-/// Everything a snapshot holds but the records themselves, plus how many
-/// records are resident: what tells whether the log changed since the last
-/// commit.
+use delta::Delta;
+use writer::{Queue, Wake};
+
+/// The most transactions a log queues for its writer before the queue is
+/// replaced by one image from memory.
+pub(crate) const MAX_QUEUED_TRANSACTIONS: usize = 256;
+/// The most octets of them.
+pub(crate) const MAX_QUEUED_OCTETS: usize = 1024 * 1024;
+/// The journal length below which no checkpoint is due, whatever the
+/// image's size.
+pub(crate) const MIN_CHECKPOINT_OCTETS: usize = 64 * 1024;
+/// The first wait before an image that failed is tried again; it doubles
+/// up to [`LONGEST_RETRY`].
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+/// The longest wait between two tries.
+const LONGEST_RETRY: Duration = Duration::from_secs(60);
+
+/// Everything an image holds but the records themselves, plus how many
+/// records are resident: what the log is compared by, against the state it
+/// last handed its writer.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LogState {
     buffer_size: u32,
@@ -96,16 +125,36 @@ impl LogState {
         self
     }
 
-    fn snapshot<R: Clone>(&self, oid: ObjectIdentifier, records: &VecDeque<R>) -> LogSnapshot<R> {
+    /// The state `snapshot` holds: what storage holds once it does.
+    fn of_snapshot<R>(snapshot: &LogSnapshot<R>) -> Self {
+        Self {
+            buffer_size: snapshot.buffer_size,
+            log_enable: snapshot.log_enable,
+            stop_when_full: snapshot.stop_when_full,
+            total_record_count: snapshot.total_record_count,
+            record_count: snapshot.records.len(),
+            last_notify_record: snapshot.last_notify_record,
+            records_since_notification_from: snapshot.records_since_notification_from,
+            notification_threshold: snapshot.notification_threshold,
+            start_time: snapshot.start_time,
+            stop_time: snapshot.stop_time,
+            acquisition: snapshot.acquisition,
+            log_device_object_property: snapshot.log_device_object_property.clone(),
+            reporting: snapshot.reporting.clone(),
+        }
+    }
+
+    /// This state as a snapshot holding `records`. The writer gives it its
+    /// generation.
+    pub(crate) fn snapshot<R>(&self, oid: ObjectIdentifier, records: Vec<R>) -> LogSnapshot<R> {
         LogSnapshot {
             object_identifier: oid,
-            // The writer numbers it as it commits.
             generation: 0,
             buffer_size: self.buffer_size,
             log_enable: self.log_enable,
             stop_when_full: self.stop_when_full,
             total_record_count: self.total_record_count,
-            records: records.iter().cloned().collect(),
+            records,
             last_notify_record: self.last_notify_record,
             records_since_notification_from: self.records_since_notification_from,
             notification_threshold: self.notification_threshold,
@@ -116,140 +165,217 @@ impl LogState {
             reporting: self.reporting.clone(),
         }
     }
+
+    /// The counts and switches a journal's State entry carries.
+    fn counts(&self) -> journal::LogState {
+        journal::LogState {
+            buffer_size: self.buffer_size,
+            log_enable: self.log_enable,
+            stop_when_full: self.stop_when_full,
+            total_record_count: u64::from(self.total_record_count),
+            last_notify_record: u64::from(self.last_notify_record),
+            records_since_notification_from: u64::from(self.records_since_notification_from),
+            notification_threshold: self.notification_threshold,
+        }
+    }
+
+    /// Whether a State entry written for `other` still holds for this
+    /// state. Total_Record_Count is not compared: only records move it.
+    fn same_counts(&self, other: &Self) -> bool {
+        self.buffer_size == other.buffer_size
+            && self.log_enable == other.log_enable
+            && self.stop_when_full == other.stop_when_full
+            && self.last_notify_record == other.last_notify_record
+            && self.records_since_notification_from == other.records_since_notification_from
+            && self.notification_threshold == other.notification_threshold
+    }
+
+    /// Whether a Settings entry written for `other` still holds for this
+    /// state.
+    fn same_settings(&self, other: &Self) -> bool {
+        self.start_time == other.start_time
+            && self.stop_time == other.stop_time
+            && self.acquisition == other.acquisition
+            && self.log_device_object_property == other.log_device_object_property
+            && self.reporting == other.reporting
+    }
+
+    /// What a journal's Settings entry carries.
+    fn settings(&self) -> LogSettings {
+        LogSettings {
+            start_time: self.start_time,
+            stop_time: self.stop_time,
+            acquisition: self.acquisition,
+            log_device_object_property: self.log_device_object_property.clone(),
+            reporting: self.reporting.clone(),
+        }
+    }
 }
 
-/// What a log's writer saves: a snapshot it numbers as it commits.
-type Commit<R> = Mutex<LogSnapshot<R>>;
+/// When the journal is made durable with what a hook hands over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SyncWhen {
+    /// When the cadence's record count is reached.
+    Counted,
+    /// At the server's pass at this monotonic time: also when the
+    /// cadence's interval has run out.
+    Pass(Duration),
+    /// Now: a stop, a drop, or storage put back after a dropped write.
+    Now,
+}
 
-/// One durable log's storage: the writer its commits run on, with the write
-/// of a reporting setting staged on it, and what the cadence needs to
-/// decide the next commit.
+/// One durable log's storage: the writer its storage calls run on, with
+/// the write of a reporting setting staged on it, and what the log's side
+/// needs to tell the next change from the last.
 pub(crate) struct LogStore<R: SnapshotRecord> {
     oid: ObjectIdentifier,
     /// The writer, and a staged write's steps (#1952): each holds only its
     /// write (#2431).
-    saves: StagedSaves<Commit<R>, ()>,
+    saves: StagedSaves<Wake, ()>,
+    /// Lets go of the storage once `saves`, declared before it and so
+    /// dropped first, has ended the writer.
+    _close: CloseStorage<R>,
     /// Writes of the reporting settings the log keeps made so far, so a
     /// staged step is taken only if no other came between (#1952).
     writes: u64,
-    /// The generation of the last snapshot storage took.
+    /// What the writer takes its work from, and says how it went.
+    queue: Arc<Mutex<Queue<R>>>,
+    /// The generation of the newest image storage holds.
     generation: Arc<AtomicU64>,
     cadence: LogCommitCadence,
-    /// The state of the last snapshot queued, or loaded; `None` before
-    /// either.
-    queued: Option<LogState>,
-    /// Whether the last commit the writer ran failed. The writer's done
-    /// hook sets it after each commit, so it tells the outcome of the latest
-    /// one; while it is set the log counts as changed, and the next interval
-    /// pass, or the final commit, queues its state again.
-    last_failed: Arc<AtomicBool>,
-    /// Total_Record_Count in that snapshot.
-    queued_total: u32,
-    /// The monotonic time the commit interval counts from, once the first
-    /// look has set it.
-    interval_from: Option<Duration>,
-    /// A commit was queued since the last look: the next look restarts the
-    /// interval.
-    restart_interval: bool,
+    /// The state storage holds once the writer has made every call queued
+    /// so far; `None` when that is not known, and only an image from
+    /// memory can put storage and the log in step again.
+    handed: Option<LogState>,
+    /// Records handed over since the last sync was asked for.
+    unsynced_records: u32,
+    /// Anything was handed over since the last sync was asked for.
+    unsynced: bool,
+    /// The pass that first saw it.
+    unsynced_since: Option<Duration>,
+    /// The wait before the next try of an image that failed; `None` while
+    /// none has since the last one that landed.
+    retry_delay: Option<Duration>,
+    /// When that wait ends, once a pass has started it.
+    retry_at: Option<Duration>,
     reopened: bool,
     interruption_pending: bool,
-    /// The storage is the in-memory test backend, whose final commit may
-    /// run on the dropping thread ([`closing`](Self::closing)).
-    #[cfg(feature = "test-support")]
-    commits_inline: bool,
+    /// Scratch space a record is encoded in before it is queued.
+    scratch: BytesMut,
+    /// In tests that ask for it: the log at each hand-over, which is each
+    /// state storage can come to hold.
+    #[cfg(test)]
+    handed_trace: Option<Vec<LogSnapshot<R>>>,
+}
+
+/// Closes the writer's side when dropped.
+struct CloseStorage<R: SnapshotRecord>(Arc<writer::WriterSide<R>>);
+
+impl<R: SnapshotRecord> Drop for CloseStorage<R> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// A log's storage, opened and read, while the log takes the state it
+/// held; see [`LogStore::open`].
+pub(crate) struct Opening<R: SnapshotRecord> {
+    oid: ObjectIdentifier,
+    starting: start::Starting<R>,
+    reopened: bool,
+}
+
+impl<R: SnapshotRecord> Opening<R> {
+    /// Put the storage in order as a start does ([`start`]) and set up
+    /// the writer. `state` and `buffer` are the log now that it has taken
+    /// what storage held: a start that writes an image writes these. A
+    /// log that took a state owes a LOG_INTERRUPTED record from here on.
+    pub(crate) fn finish(
+        self,
+        state: &LogState,
+        buffer: &LogRecordBuffer<R>,
+    ) -> Result<LogStore<R>, Error> {
+        let oid = self.oid;
+        let live = || state.snapshot(oid, buffer.records().iter().cloned().collect());
+        let started = self.starting.finish(live)?;
+        Ok(LogStore::started(oid, started, self.reopened))
+    }
 }
 
 impl<R: SnapshotRecord> LogStore<R> {
-    /// Load the log's snapshot from `persistence`, if it holds one, and set
-    /// up the writer its commits go through. The caller applies the snapshot
-    /// to the log and then calls [`reopened`](Self::reopened).
+    /// Open the log's `storage` and read it, as a start does
+    /// ([`start`]). Returns the state storage held, fitted to
+    /// `buffer_size`, for the caller to apply to the log before it calls
+    /// [`Opening::finish`]; `None` for a new log, which starts as
+    /// configured (`initial`). Nothing is written before the finish, so a
+    /// log that refuses the state leaves its storage as it was found.
     ///
     /// `buffer_size` is the log's configured Buffer_Size; one whose
-    /// worst-case snapshot could outgrow a slot is refused before anything
-    /// is loaded. The loaded snapshot is checked again here, as a guard for
-    /// backends other than `FileLogPersistence`, the `std` file backend,
-    /// which checks it as it reads each slot.
+    /// worst-case image could outgrow a slot is refused before storage is
+    /// opened, so a log can never reach the slot's limit.
     pub(crate) fn open(
         oid: ObjectIdentifier,
         buffer_size: u32,
-        persistence: Arc<dyn LogPersistence<R>>,
-    ) -> Result<(Self, Option<LogSnapshot<R>>), Error> {
-        codec::check_buffer_size::<R>(buffer_size)?;
-        let loaded = persistence.load(oid)?;
-        if let Some(snapshot) = &loaded {
-            if snapshot.object_identifier != oid {
-                return Err(bacnet_types::error::PersistenceError::new(
-                    bacnet_types::error::PersistenceErrorKind::OtherObject,
-                    "log snapshot belongs to another object",
-                )
-                .into());
-            }
-            codec::validate(snapshot).map_err(|error| Error::from(error.in_format(codec::WHAT)))?;
-        }
-        let last_failed = Arc::new(AtomicBool::new(false));
-        let failed = Arc::clone(&last_failed);
-        let generation = Arc::new(AtomicU64::new(
-            loaded.as_ref().map_or(0, |snapshot| snapshot.generation),
+        storage: Arc<dyn LogStorage>,
+        initial: &LogState,
+    ) -> Result<(Opening<R>, Option<LogSnapshot<R>>), Error> {
+        super::codec::check_buffer_size::<R>(buffer_size)?;
+        let (starting, loaded) = start::read::<R>(oid, buffer_size, storage, initial)?;
+        let opening = Opening {
+            oid,
+            starting,
+            reopened: loaded.is_some(),
+        };
+        Ok((opening, loaded))
+    }
+
+    fn started(oid: ObjectIdentifier, started: start::Started<R>, reopened: bool) -> Self {
+        let generation = Arc::new(AtomicU64::new(started.journal.image_generation()));
+        let queue = Arc::new(Mutex::new(Queue::new(&started.journal)));
+        let side = Arc::new(writer::WriterSide::new(
+            started.journal,
+            Arc::clone(&queue),
+            Arc::clone(&generation),
         ));
-        let committed = Arc::clone(&generation);
-        #[cfg(feature = "test-support")]
-        let commits_inline = persistence.commits_inline();
+        let close = CloseStorage(Arc::clone(&side));
         let writer = SaveWriter::new(
             format!(
                 "bacnet-log-{}-{}-save",
                 oid.object_type().to_raw(),
                 oid.instance_number()
             ),
-            move |pending: &Commit<R>| {
-                let mut snapshot = pending.lock();
-                snapshot.generation = committed
-                    .load(Ordering::Acquire)
-                    .checked_add(1)
-                    .ok_or_else(|| Error::limit_reached("log snapshot generation exhausted"))?;
-                persistence.commit(&snapshot)?;
-                committed.store(snapshot.generation, Ordering::Release);
-                Ok(())
-            },
+            move |wake: &Wake| side.run(wake),
             move |_, result| {
-                failed.store(result.is_err(), Ordering::Release);
                 if let Err(error) = result {
                     log_warn!(
                         log = %oid,
                         %error,
-                        "Failed to commit a log snapshot; the next pass or stop tries again"
+                        "A log's storage failed; it is written again whole from memory, \
+                         now and then on a backoff"
                     );
                 }
             },
         );
-        Ok((
-            Self {
-                oid,
-                saves: StagedSaves::new(writer),
-                writes: 0,
-                generation,
-                cadence: LogCommitCadence::default(),
-                queued: None,
-                last_failed,
-                queued_total: 0,
-                interval_from: None,
-                restart_interval: false,
-                reopened: false,
-                interruption_pending: false,
-                #[cfg(feature = "test-support")]
-                commits_inline,
-            },
-            loaded,
-        ))
-    }
-
-    /// The log took its loaded snapshot and now holds `state`, and a
-    /// LOG_INTERRUPTED record is owed. `resized` says the configured
-    /// Buffer_Size replaced the saved one, so storage no longer matches.
-    pub(crate) fn reopened(&mut self, state: LogState, resized: bool) {
-        self.queued_total = state.total_record_count;
-        self.queued = (!resized).then_some(state);
-        self.reopened = true;
-        self.interruption_pending = true;
+        Self {
+            oid,
+            saves: StagedSaves::new(writer),
+            _close: close,
+            writes: 0,
+            queue,
+            generation,
+            cadence: LogCommitCadence::default(),
+            handed: Some(started.handed),
+            unsynced_records: 0,
+            unsynced: false,
+            unsynced_since: None,
+            retry_delay: None,
+            retry_at: None,
+            reopened,
+            interruption_pending: reopened,
+            scratch: BytesMut::new(),
+            #[cfg(test)]
+            handed_trace: None,
+        }
     }
 
     pub(crate) fn is_reopened(&self) -> bool {
@@ -273,91 +399,230 @@ impl<R: SnapshotRecord> LogStore<R> {
         self.cadence = cadence;
     }
 
-    /// The generation of the last snapshot storage took: the loaded one's
-    /// until a commit lands, zero for storage that held none.
+    /// The generation of the newest image storage holds: the number of the
+    /// last journal transaction folded into it.
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// Whether Total_Record_Count `total` is the cadence's record count past
-    /// the last commit.
-    pub(crate) fn count_due(&self, total: u32) -> bool {
-        self.cadence.records > 0
-            && records_between(self.queued_total, total) >= self.cadence.records
-    }
-
-    /// Whether the commit interval has run out at monotonic time `now`. The
-    /// first look, and the first after a commit, start it instead.
-    pub(crate) fn interval_due(&mut self, now: Duration) -> bool {
-        match self.interval_from {
-            Some(from) if !self.restart_interval => {
-                !self.cadence.interval.is_zero()
-                    && now.saturating_sub(from) >= self.cadence.interval
-            }
-            _ => {
-                self.interval_from = Some(now);
-                self.restart_interval = false;
-                false
-            }
-        }
-    }
-
-    /// Whether `state` differs from the last snapshot queued or loaded, or
-    /// the last commit failed, so storage may hold an older state.
-    pub(crate) fn changed(&self, state: &LogState) -> bool {
-        self.last_failed.load(Ordering::Acquire) || self.queued.as_ref() != Some(state)
-    }
-
-    /// Queue a commit of `state` with `records` on the writer thread. A
-    /// commit still waiting to start is replaced by this one.
-    pub(crate) fn queue(&mut self, state: LogState, records: &VecDeque<R>) {
-        let snapshot = state.snapshot(self.oid, records);
-        self.saves.submit_coalescing(Mutex::new(snapshot));
-        self.note_queued(state);
-    }
-
-    /// `state` is the latest one handed to the writer.
-    fn note_queued(&mut self, state: LogState) {
-        self.queued_total = state.total_record_count;
-        self.queued = Some(state);
-        self.restart_interval = true;
+    /// The log's records were replaced without its count saying so (a
+    /// restore): what storage holds can no longer be compared with the
+    /// log, so the next hook writes an image from memory.
+    pub(crate) fn forget(&mut self) {
+        self.handed = None;
     }
 
     /// Whether a write of a reporting setting is staged, its request still
-    /// to take or release it. The cadence's commits wait meanwhile: one of
-    /// the served state would leave storage behind a write about to be
+    /// to take or release it. Nothing else is handed over meanwhile: the
+    /// log still serves the old setting, and a transaction of the served
+    /// state would put it back in storage behind a write about to be
     /// answered (#1952).
     pub(crate) fn staged(&self) -> bool {
         self.saves.is_staged()
     }
 
-    /// Drop a staged write, as when the log stops or drops with its request
-    /// gone, and count the log changed if its commit may have left storage
-    /// holding settings the log never served, so the next commit puts
-    /// storage back.
+    /// Drop a staged write, as when the log stops or drops with its
+    /// request gone. Its transaction may have left storage holding
+    /// settings the log never served; the next hook hands over the served
+    /// ones, since they differ from the ones handed last.
     fn drop_staged(&mut self) {
         self.saves.drop_staged();
-        if self.saves.take_correction() {
-            self.queued = None;
-        }
+        let _ = self.saves.take_correction();
     }
 
-    /// A wait that ends once every commit queued so far has run.
+    /// A wait that ends once every storage call queued so far has run.
     pub(crate) fn idle(&self) -> SaveWait {
         self.saves.idle()
     }
 
-    /// The log is dropping. With the in-memory test backend, its final
-    /// commit may run on the caller's thread when no writer thread is
-    /// running (`SaveWriter::closing`), sparing the fuzz targets a thread
-    /// per input (#2233). Any other storage keeps the writer thread: a
-    /// `LogPersistence::commit` is documented to run there, outside any
-    /// async runtime.
-    pub(crate) fn closing(&mut self) {
-        #[cfg(feature = "test-support")]
-        if self.commits_inline {
-            self.saves.closing();
+    /// Hand the writer what changed since the last hand-over: the log now
+    /// holds `state` and `buffer`. Does nothing while a write is staged.
+    ///
+    /// Storage that failed, a queue past its bound and a change no
+    /// transaction can carry are each answered by an image from memory,
+    /// which replaces whatever is queued. A journal at its hard cap makes
+    /// the caller wait here until the writer's checkpoint has run through.
+    fn hand_over(&mut self, state: LogState, buffer: &LogRecordBuffer<R>, when: SyncWhen) {
+        if self.staged() {
+            return;
         }
+        let shared = Arc::clone(&self.queue);
+        let mut queue = shared.lock();
+        let refusing = queue.refusing;
+        if refusing {
+            if !self.retry_due(when) {
+                return;
+            }
+        } else if queue.resync.is_none() {
+            // The last image from memory landed.
+            self.retry_delay = None;
+            self.retry_at = None;
+        }
+        let records = self.queue_change(&mut queue, &state, buffer, refusing);
+        if let Some(records) = records {
+            self.unsynced = true;
+            self.unsynced_records = self.unsynced_records.saturating_add(records);
+        }
+        let at_hard_cap = records.is_some()
+            && queue.journal_len.saturating_add(queue.pending.octets()) > queue.hard_cap;
+        if self.unsynced && self.sync_due(when) {
+            queue.sync = true;
+            self.synced();
+        }
+        let work = queue.has_work();
+        drop(queue);
+        self.handed = Some(state);
+        if at_hard_cap {
+            // The appender waits for the checkpoint: a rare hold, bounded
+            // by one checkpoint. A failure shows at the next hook.
+            let _ = self.wait_for(Wake {
+                sync: false,
+                checkpoint: true,
+            });
+        } else if work {
+            self.saves.submit_coalescing(Wake::default());
+        }
+    }
+
+    /// Queue what takes storage to `state` and `buffer`, for a write of a
+    /// reporting setting, whose job then has the journal synchronized: a
+    /// transaction, or an image from memory where storage has failed or
+    /// no transaction can carry the change.
+    pub(super) fn queue_state(&mut self, state: LogState, buffer: &LogRecordBuffer<R>) {
+        let shared = Arc::clone(&self.queue);
+        let mut queue = shared.lock();
+        let refusing = queue.refusing;
+        if refusing && self.retry_delay.is_none() {
+            self.retry_delay = Some(FIRST_RETRY);
+        }
+        let _ = self.queue_change(&mut queue, &state, buffer, refusing);
+        drop(queue);
+        self.handed = Some(state);
+        // The job that follows synchronizes everything queued so far.
+        self.synced();
+    }
+
+    /// Queue the transaction from the state last handed over to `state`,
+    /// and return how many records it holds; or, when `image` says so,
+    /// when there is no such transaction, or when the queue is past its
+    /// bound with it, queue an image of `state` and `buffer` in place of
+    /// everything queued and return `None`. `None` too when nothing
+    /// changed.
+    fn queue_change(
+        &mut self,
+        queue: &mut Queue<R>,
+        state: &LogState,
+        buffer: &LogRecordBuffer<R>,
+        image: bool,
+    ) -> Option<u32> {
+        #[cfg(test)]
+        if let Some(trace) = &mut self.handed_trace {
+            trace.push(state.snapshot(self.oid, buffer.records().iter().cloned().collect()));
+        }
+        let delta = match (&self.handed, image) {
+            (Some(handed), false) => {
+                delta::push(handed, state, buffer, &mut queue.pending, &mut self.scratch)
+            }
+            _ => Delta::Unexpressible,
+        };
+        let over = queue.pending.transactions() > MAX_QUEUED_TRANSACTIONS
+            || queue.pending.octets() > MAX_QUEUED_OCTETS;
+        match delta {
+            Delta::Nothing => None,
+            Delta::Pushed { records } if !over => Some(records),
+            Delta::Pushed { .. } | Delta::Unexpressible => {
+                // Copied here, under the guard; the writer gives it a
+                // number above every transaction it has written.
+                queue.pending.clear();
+                queue.sync = false;
+                queue.refusing = false;
+                queue.resync =
+                    Some(state.snapshot(self.oid, buffer.records().iter().cloned().collect()));
+                // An image is synchronized whole.
+                self.synced();
+                None
+            }
+        }
+    }
+
+    /// Whether a log whose storage is refusing writes its image again at
+    /// this hook: at once after the failure, then after a wait that
+    /// doubles from a second to a minute, counted by the server's pass,
+    /// and once more at a stop or drop.
+    fn retry_due(&mut self, when: SyncWhen) -> bool {
+        let Some(delay) = self.retry_delay else {
+            self.retry_delay = Some(FIRST_RETRY);
+            self.retry_at = None;
+            return true;
+        };
+        let due = match (when, self.retry_at) {
+            (SyncWhen::Now, _) => true,
+            (SyncWhen::Counted, _) => false,
+            // A clock that moved back starts the wait again.
+            (SyncWhen::Pass(now), Some(at)) if at.saturating_sub(delay) <= now => now >= at,
+            (SyncWhen::Pass(now), _) => {
+                self.retry_at = Some(now.saturating_add(delay));
+                false
+            }
+        };
+        if due {
+            self.retry_delay = Some(delay.saturating_mul(2).min(LONGEST_RETRY));
+            self.retry_at = None;
+        }
+        due
+    }
+
+    /// Whether what was handed over and not yet synchronized is due a
+    /// sync: the cadence's count of records, its interval since the pass
+    /// that first saw them, or `when` says now.
+    fn sync_due(&mut self, when: SyncWhen) -> bool {
+        if self.cadence.records > 0 && self.unsynced_records >= self.cadence.records {
+            return true;
+        }
+        match when {
+            SyncWhen::Now => true,
+            SyncWhen::Counted => false,
+            SyncWhen::Pass(now) => match self.unsynced_since {
+                Some(since) if since <= now => {
+                    !self.cadence.interval.is_zero() && now - since >= self.cadence.interval
+                }
+                _ => {
+                    self.unsynced_since = Some(now);
+                    false
+                }
+            },
+        }
+    }
+
+    /// Everything handed over is synchronized, or about to be.
+    fn synced(&mut self) {
+        self.unsynced = false;
+        self.unsynced_records = 0;
+        self.unsynced_since = None;
+    }
+
+    /// Queue `wake` and wait for the writer's pass, here, under whatever
+    /// guard the caller holds. A checkpoint that is running gives way.
+    fn wait_for(&mut self, wake: Wake) -> Result<(), Error> {
+        self.queue.lock().waiters += 1;
+        let result = self.saves.save_now(wake);
+        let mut queue = self.queue.lock();
+        queue.waiters = queue.waiters.saturating_sub(1);
+        result
+    }
+
+    /// Keep the log as it stands at each hand-over from now on, `now`
+    /// first, for tests.
+    #[cfg(test)]
+    pub(crate) fn trace_hand_overs(&mut self, now: LogSnapshot<R>) {
+        self.handed_trace = Some(vec![now]);
+    }
+
+    /// The log at each hand-over since
+    /// [`trace_hand_overs`](Self::trace_hand_overs).
+    #[cfg(test)]
+    pub(crate) fn hand_overs(&self) -> &[LogSnapshot<R>] {
+        self.handed_trace.as_deref().unwrap_or_default()
     }
 }
 
@@ -377,12 +642,10 @@ pub(crate) fn fit_to_buffer_size<R>(snapshot: &mut LogSnapshot<R>, buffer_size: 
         return false;
     }
     let stops_when_full = snapshot.log_enable && snapshot.stop_when_full;
-    let room = if stops_when_full {
-        (buffer_size as usize).saturating_sub(1)
-    } else {
-        buffer_size as usize
-    };
-    let dropped = snapshot.records.len().saturating_sub(room);
+    let dropped = snapshot
+        .records
+        .len()
+        .saturating_sub(room(buffer_size, stops_when_full));
     log_warn!(
         log = %snapshot.object_identifier,
         saved = snapshot.buffer_size,
@@ -395,13 +658,23 @@ pub(crate) fn fit_to_buffer_size<R>(snapshot: &mut LogSnapshot<R>, buffer_size: 
     true
 }
 
+/// How many records a log resized to `buffer_size` keeps: all that fit,
+/// and one fewer for a log that stops when full.
+pub(crate) fn room(buffer_size: u32, stops_when_full: bool) -> usize {
+    if stops_when_full {
+        (buffer_size as usize).saturating_sub(1)
+    } else {
+        buffer_size as usize
+    }
+}
+
 /// The parts of a log object its storage works with. Each log implements it
-/// and gets the cadence hooks below.
+/// and gets the hooks below.
 pub(crate) trait DurableLog: BACnetObject {
     /// The log's record family.
     type Record: SnapshotRecord;
 
-    /// The state a commit would save now.
+    /// The state an image would hold now.
     fn log_state(&self) -> LogState;
 
     /// The storage, if the log has one.
@@ -438,71 +711,53 @@ pub(crate) trait DurableLog: BACnetObject {
             if let Some(store) = self.durable_parts().0 {
                 store.interruption_recorded();
             }
-            self.commit_if_counted();
+            self.journal_changes();
         }
     }
 
-    /// Commit when the records since the last commit reach the cadence's
-    /// count, unless a write is staged.
-    fn commit_if_counted(&mut self) {
-        let due = {
-            let (store, buffer) = self.durable_parts();
-            store.is_some_and(|store| {
-                !store.staged() && store.count_due(buffer.total_record_count())
-            })
-        };
-        if due {
-            let state = self.log_state();
-            if let (Some(store), buffer) = self.durable_parts() {
-                store.queue(state, buffer.records());
-            }
-        }
+    /// Hand the log's storage what changed since the last hook, as when a
+    /// record has landed; the journal is synchronized once the cadence's
+    /// count of records is reached.
+    fn journal_changes(&mut self) {
+        self.hand_over(SyncWhen::Counted);
     }
 
-    /// The server's monotonic pass at `now`: commit when the interval has
-    /// run out and the state changed.
-    fn commit_if_interval(&mut self, now: Duration) {
+    /// The server's monotonic pass at `now`: hand over what changed, and
+    /// synchronize the journal when the cadence's interval has run out.
+    fn journal_at(&mut self, now: Duration) {
         self.settle_interruption(None);
-        let due = self
-            .durable_parts()
-            .0
-            .is_some_and(|store| store.interval_due(now));
-        if due {
-            self.commit_if_changed();
-        }
+        self.hand_over(SyncWhen::Pass(now));
     }
 
-    /// Commit when the state changed since the last commit, unless a
-    /// write is staged.
-    fn commit_if_changed(&mut self) {
+    #[doc(hidden)]
+    fn hand_over(&mut self, when: SyncWhen) {
         if self.store().is_none_or(LogStore::staged) {
             return;
         }
         let state = self.log_state();
-        if let (Some(store), buffer) = self.durable_parts()
-            && store.changed(&state)
-        {
-            store.queue(state, buffer.records());
+        if let (Some(store), buffer) = self.durable_parts() {
+            store.hand_over(state, buffer, when);
         }
     }
 
-    /// The final commit, as the server stops or the log drops: drop a
-    /// staged write no request is left to take, commit what changed, and
-    /// return the wait for every queued commit, or `None` without storage.
-    fn commit_final(&mut self) -> Option<SaveWait> {
+    /// The last hand-over, as the server stops or the log drops: drop a
+    /// staged write no request is left to take, hand over what changed,
+    /// ask for the journal to be synchronized, and return the wait for
+    /// every storage call queued, or `None` without storage.
+    fn journal_final(&mut self) -> Option<SaveWait> {
         if let Some(store) = self.durable_parts().0 {
             store.drop_staged();
         }
-        self.commit_if_changed();
+        self.hand_over(SyncWhen::Now);
         self.durable_parts().0.map(|store| store.idle())
     }
 }
 
 /// Implement [`DurableWrites`](crate::durable::DurableWrites) and `Drop` for
 /// a [`DurableLog`]. A write of a reporting setting the log keeps stages
-/// its commit ([`staging`]); the server's stop drops a staged write no
-/// request is left to take, commits the log once more and waits for the
-/// commit, and so does dropping it.
+/// its transaction ([`staging`]); the server's stop drops a staged write no
+/// request is left to take, hands over what changed, has the journal
+/// synchronized and waits for that, and so does dropping it.
 macro_rules! impl_durable_log {
     ($log:ty) => {
         #[cfg(feature = "durable-writes")]
@@ -537,7 +792,7 @@ macro_rules! impl_durable_log {
             }
 
             fn settle_forgotten_writes(&mut self) -> Option<$crate::durable::SaveWait> {
-                $crate::log_persistence::store::DurableLog::commit_final(self)
+                $crate::log_persistence::store::DurableLog::journal_final(self)
             }
 
             fn expire_staged(&mut self, now: core::time::Duration) {
@@ -547,13 +802,8 @@ macro_rules! impl_durable_log {
 
         impl Drop for $log {
             fn drop(&mut self) {
-                if let Some(store) =
-                    $crate::log_persistence::store::DurableLog::durable_parts(self).0
-                {
-                    store.closing();
-                }
                 // The writer's own drop, which follows, waits for it.
-                let _ = $crate::log_persistence::store::DurableLog::commit_final(self);
+                let _ = $crate::log_persistence::store::DurableLog::journal_final(self);
             }
         }
     };

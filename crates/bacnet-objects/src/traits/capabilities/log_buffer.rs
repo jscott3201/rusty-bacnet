@@ -139,7 +139,7 @@ macro_rules! impl_log_buffer {
             fn refresh_window(&mut self) -> bool {
                 self.settle_interruption(None);
                 let recorded = self.lifecycle().refresh_window();
-                self.commit_if_counted();
+                self.journal_changes();
                 recorded
             }
         }

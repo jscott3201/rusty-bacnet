@@ -1,25 +1,29 @@
-//! What the durable logs hand their storage and allocate per record today
-//! (#2921): the ceilings a journal of appended records must come in under.
-//! A change that brings a figure down lowers its ceiling with it.
+//! What the durable logs hand their storage and allocate per record
+//! (#2921): ceilings that a change which brings a figure down lowers with
+//! it.
 //!
-//! Octets are what the log hands `CountingStorage` (in memory, each image
-//! encoded as the file backends encode it), summed over a window of new
-//! records that covers at least two checkpoint cycles of #2921's journal
-//! design ([`checkpoint_window`]), divided by the records in the window.
-//! So the figure stays comparable once the journal lands: a shorter window
-//! would see only journal appends. Each octets ceiling is today's figure
-//! plus about 1 to 2 percent. Two rows would write tens of gigabytes over
-//! their window with today's code, so they are ignored by default; run them
-//! in release with `cargo test --release -p bacnet-benchmarks --test
-//! log_persistence_octets -- --ignored` (the Audit Log's takes minutes,
-//! past nextest's time limit).
+//! Octets are what the log hands `CountingStorage`, divided by the new
+//! records they were handed for.
+//!
+//! - A Trend Log, Event Log or Trend Log Multiple appends each record to
+//!   its journal and writes its image only at a checkpoint, so its figure
+//!   is taken from the end of one checkpoint to the end of the second
+//!   after it: two whole cycles, with every journal append, both images
+//!   and both journal marks in it. Each ceiling is the measured figure
+//!   plus about 10 percent: where a checkpoint falls among the appends
+//!   moves the figure by a few percent from run to run.
+//! - An Audit Log still hands storage its whole image for every record;
+//!   its figure is summed over a window of new records
+//!   ([`checkpoint_window`]) that will cover two checkpoint cycles once it
+//!   has a journal too. Its largest row would write tens of gigabytes, so
+//!   it is ignored by default; run it in release with `cargo test
+//!   --release -p bacnet-benchmarks --test log_persistence_octets --
+//!   --ignored` (it takes minutes, past nextest's time limit).
 //!
 //! Allocations are counted on the test's own thread by this binary's
 //! allocator: what the log allocates while the caller holds it, which under
-//! the server is the database write guard. The writer thread's encoding is
-//! not in them. Their ceilings are the record type's size plus the heap
-//! blocks a record owns, with slack, per record in the log, so a field
-//! added to a record moves them with it; the calls are counted as well.
+//! the server is the database write guard. The writer thread's work is not
+//! in them.
 #![allow(clippy::print_stderr)] // each test prints today's figures
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -33,10 +37,7 @@ use bacnet_objects::event_log::EventLogObject;
 use bacnet_objects::log_persistence::LogCommitCadence;
 use bacnet_objects::traits::Timed;
 use bacnet_objects::trend::{TrendLogMultipleObject, TrendLogObject};
-use bacnet_types::constructed::{
-    BACnetAuditLogDatum, BACnetAuditLogRecordResult, BACnetEventLogRecord, BACnetLogMultipleRecord,
-    BACnetLogRecord, EventLogDatum, LogData, LogValue,
-};
+use bacnet_types::constructed::{BACnetAuditLogDatum, BACnetAuditLogRecordResult};
 
 thread_local! {
     /// Allocation calls and octets asked for, on this thread.
@@ -95,50 +96,62 @@ fn allocations<T>(f: impl FnOnce() -> T) -> (T, (u64, u64)) {
     (value, (after_calls - calls, after_octets - octets))
 }
 
-/// Octets handed to storage per new record by a full log of `size` records
-/// of kind `L` at the default cadence (one image per 100 records), over its
-/// checkpoint window. Each commit lands before the next records go in, so
-/// none is replaced by a later one while it waits for the writer.
+/// Octets handed to storage per new record by `log`, full, as `step`
+/// appends records to it (returning how many) and settles it: from the end
+/// of one checkpoint to the end of the second after it.
+fn octets_over_two_checkpoints(storage: &CountingStorage, mut step: impl FnMut() -> u64) -> u64 {
+    let images = storage.counts().images;
+    while storage.counts().images == images {
+        step();
+    }
+    let before = storage.counts();
+    let mut records = 0;
+    while storage.counts().images < before.images + 2 {
+        records += step();
+    }
+    let taken = storage.counts().since(&before);
+    assert_eq!(taken.images, 2, "a step spans at most one checkpoint");
+    assert_eq!(taken.failures, 0);
+    taken.octets / records
+}
+
+/// Octets per new record for a full log of `size` records of kind `L` at
+/// the default cadence: the journal synchronized every 100 records.
 fn octets_per_record_by_count<L: DurableLog>(size: u32) -> u64 {
     let storage = CountingStorage::memory();
     let (mut log, mut next) = filled::<L>(1, size, &storage);
-    let before = storage.counts();
-    // The fill's one commit handed over today's image.
-    let window = checkpoint_window(before.octets, size);
-    let records = u64::from(LogCommitCadence::DEFAULT_RECORDS);
-    let commits = window.div_ceil(records);
-    for commit in 1..=commits {
+    let records = LogCommitCadence::DEFAULT_RECORDS;
+    octets_over_two_checkpoints(&storage, || {
+        let syncs = storage.counts().syncs;
         for _ in 0..records {
             log.append(L::record(next));
             next += 1;
         }
-        storage.wait_for(before.syncs + commit);
-    }
-    let taken = storage.counts().since(&before);
-    assert_eq!(taken.syncs, commits);
-    taken.octets / (commits * records)
+        log.settle();
+        assert!(storage.counts().syncs > syncs, "100 records synchronize");
+        u64::from(records)
+    })
 }
 
 /// The same for a Trend Log of `size` records sampled less often than its
-/// 60-second time trigger, so every record is committed on its own.
+/// 60-second time trigger, so every record is synchronized on its own.
 fn octets_per_record_sampled_slowly(size: u32) -> u64 {
     let storage = CountingStorage::memory();
     let (mut log, mut next) = filled::<TrendLogObject>(1, size, &storage);
-    let before = storage.counts();
-    let window = checkpoint_window(before.octets, size);
     let mut clock = Duration::from_secs(1);
-    for commit in 1..=window {
-        // The first look after a commit starts the interval again.
-        log.advance_monotonic_time(clock);
+    octets_over_two_checkpoints(&storage, || {
+        let syncs = storage.counts().syncs;
+        // The pass that first sees the record starts the interval.
         log.append(TrendLogObject::record(next));
         next += 1;
+        log.advance_monotonic_time(clock);
         clock += LogCommitCadence::DEFAULT_INTERVAL;
         log.advance_monotonic_time(clock);
-        storage.wait_for(before.syncs + commit);
-    }
-    let taken = storage.counts().since(&before);
-    assert_eq!(taken.syncs, window);
-    taken.octets / window
+        clock += Duration::from_secs(1);
+        log.settle();
+        assert!(storage.counts().syncs > syncs, "the interval synchronizes");
+        1
+    })
 }
 
 /// The same for an Audit Log of `size` records taking one record at a
@@ -166,10 +179,20 @@ fn at_most(what: &str, measured: u64, ceiling: u64) {
     assert!(measured <= ceiling, "{what}: {measured}, over {ceiling}");
 }
 
+/// Sizes and ceilings, in octets per record.
+/// 0.16 wrote the whole image every 100 records: 265 and 2,650.
+const TREND: [(u32, u64); 2] = [(1_000, 70), (10_000, 97)];
+/// 0.16: 1,060 and 10,600.
+const EVENT: [(u32, u64); 2] = [(1_000, 290), (10_000, 292)];
+/// 0.16: 408 and 4,080.
+const MULTIPLE: [(u32, u64); 2] = [(1_000, 108), (10_000, 128)];
+/// 0.16 wrote the whole image for every record: 26,500 and 265,000.
+const SLOW: [(u32, u64); 2] = [(1_000, 122), (10_000, 176)];
+
 #[test]
 fn the_window_spans_two_checkpoint_cycles() {
-    // A 1,000-record Trend Log's image is under 64 KiB, so the floor sets
-    // the checkpoint; at 10,000 records the image does.
+    // A 1,000-record Audit Log's image is past 64 KiB, so the image sets
+    // the checkpoint; under it the floor does.
     assert_eq!(checkpoint_window(26_091, 1_000), 5_042);
     assert_eq!(checkpoint_window(260_091, 10_000), 20_008);
     assert_eq!(checkpoint_window(910_051, 10_000), 20_002);
@@ -177,11 +200,13 @@ fn the_window_spans_two_checkpoint_cycles() {
 
 // A REAL sample with status flags takes 26 octets of an image, an Event Log
 // alarm 104, a Trend Log Multiple record of four REALs 40 and an Audit Log
-// record 91; an image's header and checksum add 51 to 91.
+// record 91. In the journal each record is one transaction: 20 octets of
+// framing and the entry's few octets more; each synchronization that
+// covered a record is followed by a 25-octet marker.
 
 #[test]
-fn a_trend_log_hands_storage_its_whole_image_every_100_records() {
-    for (size, ceiling) in [(1_000, 265), (10_000, 2_650)] {
+fn a_trend_log_hands_storage_each_record_and_an_image_per_checkpoint() {
+    for (size, ceiling) in TREND {
         at_most(
             &format!("Trend Log of {size}, octets per record"),
             octets_per_record_by_count::<TrendLogObject>(size),
@@ -191,8 +216,8 @@ fn a_trend_log_hands_storage_its_whole_image_every_100_records() {
 }
 
 #[test]
-fn an_event_log_hands_storage_its_whole_image_every_100_records() {
-    for (size, ceiling) in [(1_000, 1_060), (10_000, 10_600)] {
+fn an_event_log_hands_storage_each_record_and_an_image_per_checkpoint() {
+    for (size, ceiling) in EVENT {
         at_most(
             &format!("Event Log of {size}, octets per record"),
             octets_per_record_by_count::<EventLogObject>(size),
@@ -202,8 +227,8 @@ fn an_event_log_hands_storage_its_whole_image_every_100_records() {
 }
 
 #[test]
-fn a_trend_log_multiple_hands_storage_its_whole_image_every_100_records() {
-    for (size, ceiling) in [(1_000, 408), (10_000, 4_080)] {
+fn a_trend_log_multiple_hands_storage_each_record_and_an_image_per_checkpoint() {
+    for (size, ceiling) in MULTIPLE {
         at_most(
             &format!("Trend Log Multiple of {size}, octets per record"),
             octets_per_record_by_count::<TrendLogMultipleObject>(size),
@@ -213,22 +238,14 @@ fn a_trend_log_multiple_hands_storage_its_whole_image_every_100_records() {
 }
 
 #[test]
-fn a_slow_trend_log_hands_storage_its_whole_image_for_every_record() {
-    at_most(
-        "Trend Log of 1000 sampled slowly, octets per record",
-        octets_per_record_sampled_slowly(1_000),
-        26_500,
-    );
-}
-
-#[test]
-#[ignore = "today's code writes 5 GB over the window: run in release with --ignored"]
-fn a_slow_10000_record_trend_log_hands_storage_its_whole_image_for_every_record() {
-    at_most(
-        "Trend Log of 10000 sampled slowly, octets per record",
-        octets_per_record_sampled_slowly(10_000),
-        265_000,
-    );
+fn a_slow_trend_log_hands_storage_each_record_with_its_marker() {
+    for (size, ceiling) in SLOW {
+        at_most(
+            &format!("Trend Log of {size} sampled slowly, octets per record"),
+            octets_per_record_sampled_slowly(size),
+            ceiling,
+        );
+    }
 }
 
 #[test]
@@ -252,8 +269,8 @@ fn a_full_audit_log_hands_storage_its_whole_image_for_every_record() {
     );
 }
 
-/// What the 100th append since the last commit allocates on the caller's
-/// thread, in a full log of `size` records of kind `L`.
+/// What the 100th append since the last synchronization allocates on the
+/// caller's thread, in a full log of `size` records of kind `L`.
 fn commit_append_allocations<L: DurableLog>(size: u32) -> (u64, u64) {
     let storage = CountingStorage::memory();
     let (mut log, next) = filled::<L>(1, size, &storage);
@@ -263,7 +280,9 @@ fn commit_append_allocations<L: DurableLog>(size: u32) -> (u64, u64) {
     let record = L::record(next + 99);
     let before = storage.counts().syncs;
     let ((), allocated) = allocations(|| log.append(record));
-    storage.wait_for(before + 1);
+    log.settle();
+    // The synchronization, and a checkpoint when one was due.
+    assert!(storage.counts().syncs > before);
     allocated
 }
 
@@ -275,47 +294,35 @@ fn copy_ceiling(size: u32, per_record: usize) -> u64 {
 }
 
 #[test]
-fn the_append_that_commits_copies_the_log_under_the_guard() {
-    // A Trend Log record owns no heap data, so the copy is one block among
-    // a few calls; an Event Log alarm owns its message text and a Trend Log
-    // Multiple record its values, one block more per record.
-    let EventLogDatum::Notification(alarm) = EventLogObject::record(0).log_datum else {
-        unreachable!("the Event Log records an alarm");
-    };
-    let text = alarm.message_text.map_or(0, |text| text.len());
-    let LogData::Values(values) = TrendLogMultipleObject::record(0).log_data else {
-        unreachable!("the Trend Log Multiple records values");
-    };
-    let values = values.len() * size_of::<LogValue>();
+fn the_append_that_synchronizes_allocates_for_its_record_alone() {
+    // The log hands its writer the one record (a copy of it, its encoded
+    // transaction and the queue's entry, whose buffer grows now and then),
+    // whatever the log's size; 0.16 copied every resident record here.
     for size in [1_000, 10_000] {
         let (calls, octets) = commit_append_allocations::<TrendLogObject>(size);
         at_most(&format!("Trend Log of {size}, allocation calls"), calls, 8);
         at_most(
             &format!("Trend Log of {size}, octets allocated"),
             octets,
-            copy_ceiling(size, size_of::<BACnetLogRecord>()),
+            2_048,
         );
         let (calls, octets) = commit_append_allocations::<EventLogObject>(size);
-        at_most(
-            &format!("Event Log of {size}, allocation calls"),
-            calls,
-            u64::from(size) + 64,
-        );
+        at_most(&format!("Event Log of {size}, allocation calls"), calls, 80);
         at_most(
             &format!("Event Log of {size}, octets allocated"),
             octets,
-            copy_ceiling(size, size_of::<BACnetEventLogRecord>() + text),
+            2_048,
         );
         let (calls, octets) = commit_append_allocations::<TrendLogMultipleObject>(size);
         at_most(
             &format!("Trend Log Multiple of {size}, allocation calls"),
             calls,
-            u64::from(size) + 64,
+            80,
         );
         at_most(
             &format!("Trend Log Multiple of {size}, octets allocated"),
             octets,
-            copy_ceiling(size, size_of::<BACnetLogMultipleRecord>() + values),
+            2_048,
         );
     }
 }

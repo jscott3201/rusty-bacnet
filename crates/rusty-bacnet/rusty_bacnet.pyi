@@ -9367,11 +9367,17 @@ class BACnetServer:
         ``total_record_count`` seeds Total_Record_Count as on
         ``add_trend_log``.
 
-        ``storage_path`` keeps the log in ``<storage_path>.slot0`` and
-        ``.slot1``. It is a ``str``; a ``pathlib.Path`` raises TypeError. The
-        log commits a snapshot every 100 records or, while it changes, once a
-        minute, and once more at ``stop()``, so a power loss costs at most
-        about a minute of records; a failed commit is retried. A log reopened
+        ``storage_path`` keeps the log in ``<storage_path>.slot0``,
+        ``.slot1``, ``.journal`` and ``.lock``. It is a ``str``; a
+        ``pathlib.Path`` raises TypeError. Each record is appended to the
+        journal as the log takes it, and the journal is synchronized every
+        100 records or, while the log changes, once a minute, and once more
+        at ``stop()``: a power loss costs at most about a minute of records,
+        and a process that dies loses only the few records not yet written.
+        Storage that fails is retried with the whole log. One process opens
+        a log at a time; back the four files up and restore them together,
+        with the server stopped. Files that 0.16 wrote are upgraded at the
+        first open, and 0.16 then refuses them. A log reopened
         from those files serves its saved records, Total_Record_Count,
         BUFFER_READY counts and Notification_Threshold, Enable,
         Stop_When_Full and every setting a peer can write, Notification_Class,
@@ -9384,8 +9390,9 @@ class BACnetServer:
         ``buffer_size`` wins over the saved Buffer_Size: a smaller one keeps
         the newest records. A durable Trend Log Multiple holds at most 15848
         records (178426 for an Event Log, 828251 for a Trend Log); a larger
-        ``buffer_size``, or a file pair that can't be read or holds another
-        object's state, raises BacnetError. To tell whether a log will
+        ``buffer_size``, or files that can't be read, that another process
+        has open or that hold another object's state, raise BacnetError. To
+        tell whether a log will
         reopen, check whether either slot file exists before the call. The
         files outlive the log: one added again on them reopens.
         """
