@@ -67,7 +67,7 @@
 //! | [`abandon_image`](LogStorage::abandon_image) | truncate the slot; synchronize it |
 //! | [`empty_journal`](LogStorage::empty_journal) | write the header and the mark at the journal's start; truncate after them; synchronize the journal |
 //! | [`keep_damaged`](LogStorage::keep_damaged) | copy the journal under the next free number, whole or not at all; remove the oldest but the first while more than eight are kept |
-//! | [`close`](LogStorage::close) | let go of every file held open, then of the lock |
+//! | [`close`](LogStorage::close) | empty the slot of an image in progress, let go of every file held open, then of the lock |
 //!
 //! No name the log writes under is made after it is opened, with two
 //! exceptions that each end in a directory sync of their own: a damaged
@@ -330,7 +330,9 @@ pub trait LogStorage: Send + Sync {
 
     /// Let go of the storage for good: give up its lock and whatever it
     /// holds open, so that another storage can open the same log at once,
-    /// whoever still holds a handle on this one. Every later call,
+    /// whoever still holds a handle on this one. An image in progress is
+    /// given up, its slot emptied as far as the medium allows, so that
+    /// the next start finds no part of an image there. Every later call,
     /// [`open`](Self::open) included, is refused. Calling it again does
     /// nothing. A log calls it when it lets go of its storage (at its
     /// server's stop, or when it is dropped), after the last call it

@@ -234,12 +234,13 @@ fn recover_with<R: codec::SnapshotRecord>(
     slots: [Option<&[u8]>; 2],
     journal: &[u8],
 ) -> Result<Recovery<R>, PersistenceError> {
+    use crate::log_persistence::store::logs::{self, Logs};
     use crate::log_persistence::store::replay::{self, Finding, SlotRead};
-    let [first, second] = slots.map(SlotRead::of);
+    let [first, second] = slots.map(|slot| SlotRead::of(slot, MAX_LEN));
     let journal = (journal.len() <= MAX_LEN).then_some(journal);
-    let recovered = replay::recover::<R>(object, [first, second], journal)?;
+    let recovered = replay::recover::<Logs<R>>(object, [first, second], journal)?;
     Ok(Recovery {
-        total_record_count: recovered.total_record_count,
+        total_record_count: logs::count(recovered.total_record_count),
         damaged: matches!(recovered.finding, Finding::Damaged(_)),
         snapshot: recovered.snapshot,
     })

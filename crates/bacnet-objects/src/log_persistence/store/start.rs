@@ -1,5 +1,7 @@
 //! A durable log's start: open its storage, read it, and put it in order
-//! before the log takes a record.
+//! before the log takes a record. One start for every image family
+//! ([`ImageFamily`]); what a family does with the state it is handed
+//! (step 3) is its own.
 //!
 //! # Order
 //!
@@ -10,10 +12,11 @@
 //!    ([`recover`]). A sound image or journal of
 //!    another object, or of a version this build does not read, refuses
 //!    the start.
-//! 3. Fit the state to the configured Buffer_Size, and hand it to the log
-//!    object, which may refuse it. Up to here nothing is written but what
-//!    opening made, so a refused start leaves the slots and the journal
-//!    as they were found ([`read`]).
+//! 3. Hand the state to the family's side, which fits it to the log as
+//!    configured (the three logs: to the configured Buffer_Size) and
+//!    hands it to the log object, which may refuse it. Up to here nothing
+//!    is written but what opening made, so a refused start leaves the
+//!    slots and the journal as they were found ([`read`]).
 //! 4. Deal with what was found, by its [`Finding`] ([`Starting::finish`]):
 //!    - a torn tail, or a failed transaction no sync is known to have
 //!      covered: cut the journal there. No copy, no warning. When a
@@ -24,10 +27,12 @@
 //!      that image's mark, which a checkpoint cut short had not;
 //!    - damage: keep a numbered copy of the journal *first*, then warn,
 //!      then write the recovered state as an image and empty the journal.
-//!      A copy that cannot be kept is a second warning and no more, for
-//!      these three logs;
+//!      A copy that cannot be kept is a second warning and no more,
+//!      unless the family's policy refuses the start for it, with the
+//!      files as they were found;
 //!    - a new log, a 0.16 image, a journal lost beside its image, a
-//!      Buffer_Size that changed, a journal the medium could not cut:
+//!      state the family's side changed as it fitted it (a Buffer_Size
+//!      that changed), a journal the medium could not cut:
 //!      write the log as it now stands in memory as an image under the
 //!      next number of the counter into the spare slot, and empty the
 //!      journal behind it.
@@ -40,37 +45,50 @@ use alloc::sync::Arc;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
+use super::family::ImageFamily;
 use super::replay::{Finding, SlotRead, recover};
 use super::writer::{Journal, Opened, read_part};
-use super::{LogState, fit_to_buffer_size};
-use crate::log_persistence::LogSnapshot;
-use crate::log_persistence::codec::{MAX_SNAPSHOT_BYTES, SnapshotRecord};
 use crate::log_persistence::storage::{LogLimits, LogPart, LogStorage};
 use crate::prelude::*;
 use crate::snapshot::journal::{self, Mark, TRANSACTIONS_OFFSET, ZERO_MARK};
 
 /// A log's storage, opened and in order.
-pub(super) struct Started<R: SnapshotRecord> {
+pub(super) struct Started<F: ImageFamily> {
     /// The writer's state.
-    pub(super) journal: Journal<R>,
-    /// The state storage holds.
-    pub(super) handed: LogState,
+    pub(super) journal: Journal<F>,
+    /// The image the start wrote, which is then the state storage holds;
+    /// `None` when it wrote none, and storage holds the state read.
+    pub(super) written: Option<F::Snapshot>,
+}
+
+/// What [`read`] found: the start to finish, and the state for the
+/// family's side to take.
+pub(super) struct Read<F: ImageFamily> {
+    pub(super) starting: Starting<F>,
+    /// The state storage held; `None` for a log that starts as
+    /// configured.
+    pub(super) snapshot: Option<F::Snapshot>,
+    /// Total_Record_Count to go on from. With a snapshot it is the
+    /// snapshot's; without one it is past every number a damaged journal
+    /// shows was given out.
+    pub(super) total_record_count: u64,
+    /// The start reports damage.
+    pub(super) damaged: bool,
 }
 
 /// A log's storage, opened and read, with nothing done yet about what
 /// was found.
-pub(super) struct Starting<R: SnapshotRecord> {
+pub(super) struct Starting<F: ImageFamily> {
     oid: ObjectIdentifier,
     storage: Arc<dyn LogStorage>,
-    journal: Journal<R>,
+    journal: Journal<F>,
     finding: Finding,
-    /// The state read, fitted to the configured Buffer_Size.
-    handed: LogState,
-    /// The fit changed the state, so it goes into an image.
-    resized: bool,
+    /// The family's side changed the state read as it fitted it, so it
+    /// goes into an image.
+    image_owed: bool,
     journal_len: usize,
     image_generation: u64,
-    image_total_record_count: u32,
+    image_total_record_count: u64,
     skipped: u64,
     /// A transaction verifies past the last one applied, so the counter
     /// stands above the number replay expects next: nothing may be
@@ -98,16 +116,18 @@ impl Drop for CloseUnlessStarted {
     }
 }
 
-/// Read one part whole, or say it is too long to read.
+/// Read one part whole, or say it is too long to read: longer than
+/// `most`.
 fn read_whole(
     storage: &dyn LogStorage,
     part: LogPart,
     length: u64,
+    most: usize,
 ) -> Result<Option<Vec<u8>>, Error> {
-    if length > MAX_SNAPSHOT_BYTES as u64 {
+    if length > most as u64 {
         return Ok(None);
     }
-    read_part(storage, part, MAX_SNAPSHOT_BYTES, &|| false)
+    read_part(storage, part, most, &|| false)
 }
 
 /// A slot as it was read: nothing, too long to read, or its octets.
@@ -120,16 +140,14 @@ fn slot_read(slot: &Option<Option<Vec<u8>>>) -> SlotRead<'_> {
     }
 }
 
-/// Steps 1 to 3 of the [module](self)'s order. `initial` is the log as
-/// configured. Returns the state for the log to take, `None` for a log
-/// that starts as configured.
-pub(super) fn read<R: SnapshotRecord>(
+/// Steps 1 and 2 of the [module](self)'s order. Returns the start to
+/// finish and the state for the family's side to take (step 3).
+pub(super) fn read<F: ImageFamily>(
     oid: ObjectIdentifier,
-    buffer_size: u32,
     storage: Arc<dyn LogStorage>,
-    initial: &LogState,
-) -> Result<(Starting<R>, Option<LogSnapshot<R>>), Error> {
-    let limits = LogLimits::new(MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_BYTES)?;
+) -> Result<Read<F>, Error> {
+    let most = F::MAX_IMAGE_OCTETS;
+    let limits = LogLimits::new(most, most)?;
     let lengths = storage.open(&journal::new_journal(oid), limits)?;
     let opened = CloseUnlessStarted(Some(Arc::clone(&storage)));
     let mut slots = [None, None];
@@ -137,12 +155,12 @@ pub(super) fn read<R: SnapshotRecord>(
         if length > 0
             && let Some(part) = LogPart::slot(index)
         {
-            *octets = Some(read_whole(&*storage, part, length)?);
+            *octets = Some(read_whole(&*storage, part, length, most)?);
         }
     }
-    let journal_octets = read_whole(&*storage, LogPart::Journal, lengths.journal)?;
+    let journal_octets = read_whole(&*storage, LogPart::Journal, lengths.journal, most)?;
     let [first, second] = &slots;
-    let recovered = recover::<R>(
+    let recovered = recover::<F>(
         oid,
         [slot_read(first), slot_read(second)],
         journal_octets.as_deref(),
@@ -173,25 +191,12 @@ pub(super) fn read<R: SnapshotRecord>(
         },
     );
     let finding = recovered.finding;
-    let reopened = recovered.snapshot.is_some() || matches!(finding, Finding::Damaged(_));
-    let mut snapshot = match recovered.snapshot {
-        Some(snapshot) => snapshot,
-        None => {
-            let mut snapshot = initial.snapshot(oid, Vec::new());
-            snapshot.total_record_count = recovered.total_record_count;
-            snapshot
-        }
-    };
-    // The configured Buffer_Size wins; a changed one goes into an image,
-    // so no replay evicts at the old size.
-    let resized = fit_to_buffer_size(&mut snapshot, buffer_size);
     let starting = Starting {
         oid,
         storage,
         journal,
         finding,
-        handed: LogState::of_snapshot(&snapshot),
-        resized,
+        image_owed: false,
         journal_len,
         image_generation,
         image_total_record_count,
@@ -200,21 +205,32 @@ pub(super) fn read<R: SnapshotRecord>(
         nothing_applied: recovered.last_number == image_generation,
         opened,
     };
-    Ok((starting, reopened.then_some(snapshot)))
+    Ok(Read {
+        starting,
+        snapshot: recovered.snapshot,
+        total_record_count: recovered.total_record_count,
+        damaged: matches!(finding, Finding::Damaged(_)),
+    })
 }
 
-impl<R: SnapshotRecord> Starting<R> {
+impl<F: ImageFamily> Starting<F> {
+    /// The family's side changed the state read as it fitted it to the
+    /// log as configured: the finish writes the log as an image, so that
+    /// no replay applies the journal to the state as it was.
+    pub(super) fn owe_image(&mut self) {
+        self.image_owed = true;
+    }
+
     /// Step 4 of the [module](self)'s order. `live` is the log as it
     /// stands once it has taken the state read, asked for only when an
     /// image is written.
-    pub(super) fn finish(self, live: impl FnOnce() -> LogSnapshot<R>) -> Result<Started<R>, Error> {
+    pub(super) fn finish(self, live: impl FnOnce() -> F::Snapshot) -> Result<Started<F>, Error> {
         let Self {
             oid,
             storage,
             mut journal,
             finding,
-            handed,
-            resized,
+            image_owed,
             journal_len,
             image_generation,
             image_total_record_count,
@@ -223,13 +239,13 @@ impl<R: SnapshotRecord> Starting<R> {
             nothing_applied,
             mut opened,
         } = self;
-        let mut write_image = resized;
+        let mut write_image = image_owed;
         // The image's mark, written again over a journal the image holds
         // all of.
-        let empty_behind_image = |journal: &mut Journal<R>| -> Result<(), Error> {
+        let empty_behind_image = |journal: &mut Journal<F>| -> Result<(), Error> {
             let mark = Mark {
                 generation: image_generation,
-                total_record_count: u64::from(image_total_record_count),
+                total_record_count: image_total_record_count,
             }
             .encode()?;
             storage.empty_journal(&mark)?;
@@ -303,7 +319,12 @@ impl<R: SnapshotRecord> Starting<R> {
             Finding::Damaged(cause) => {
                 // The copy first: if it cannot be kept, the files are
                 // still as they were found.
-                let kept = storage.keep_damaged(MAX_SNAPSHOT_BYTES);
+                let kept = match storage.keep_damaged(F::MAX_IMAGE_OCTETS) {
+                    // And they stay so: the start is refused and its
+                    // storage closed, for the family's side to try again.
+                    Err(error) if F::POLICY.copy_failure_refuses => return Err(error),
+                    kept => kept,
+                };
                 if let Err(error) = &kept {
                     log_warn!(
                         log = %oid,
@@ -330,14 +351,17 @@ impl<R: SnapshotRecord> Starting<R> {
         write_image |= numbers_ahead;
         if !write_image {
             opened.0 = None;
-            return Ok(Started { journal, handed });
+            return Ok(Started {
+                journal,
+                written: None,
+            });
         }
         let mut snapshot = live();
         journal.write_resync(&mut snapshot)?;
         opened.0 = None;
         Ok(Started {
             journal,
-            handed: LogState::of_snapshot(&snapshot),
+            written: Some(snapshot),
         })
     }
 }

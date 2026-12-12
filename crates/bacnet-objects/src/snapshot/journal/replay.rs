@@ -116,7 +116,10 @@ pub enum DamageCause {
     /// to be handed out. It and all after it are treated as refused: the
     /// outcome covers what was handed out and no more.
     Unread,
-    /// Strict replay only: the journal ends in a torn tail.
+    /// The journal ends in a torn tail. Strict replay reports it; a
+    /// lenient one ends at [`Tail::Torn`] or [`Tail::TornWrite`] with no
+    /// damage, and a store that had acknowledged the torn transaction
+    /// names this cause for it.
     TornTail,
     /// Strict replay only: a transaction the image already holds.
     Folded,

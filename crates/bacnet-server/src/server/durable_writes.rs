@@ -612,7 +612,7 @@ pub(super) const SLOW_SAVE_REPEAT: Duration = Duration::from_secs(30);
 /// releasing a dropped local write's stage would look the same, so `stop()`
 /// waits for those first ([`StageReleases`], #2495).
 ///
-/// Returns the objects whose storage does not hold everything they served
+/// Returns the objects whose storage may not hold everything they served
 /// when they let go of it ([`Unsaved`]); none when a task was left to do
 /// the work, which can only log them.
 pub(super) async fn settle_forgotten(

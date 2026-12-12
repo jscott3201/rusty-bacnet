@@ -36,13 +36,20 @@ use crate::traits::BACnetObject;
 use crate::trend::CovSettings;
 
 mod delta;
+pub(crate) mod family;
+pub(crate) mod logs;
 pub(crate) mod replay;
 pub(crate) mod staging;
 mod start;
 mod writer;
 
 use delta::Delta;
+use logs::Logs;
 use writer::{Queue, Wake};
+
+// std: the helpers these use are gated with the file backend's.
+#[cfg(all(test, feature = "std"))]
+mod policy_tests;
 
 /// The most transactions a log queues for its writer before the queue is
 /// replaced by one image from memory.
@@ -239,7 +246,7 @@ pub(crate) struct LogStore<R: SnapshotRecord> {
     /// staged step is taken only if no other came between (#1952).
     writes: u64,
     /// What the writer takes its work from, and says how it went.
-    queue: Arc<Mutex<Queue<R>>>,
+    queue: Arc<Mutex<Queue<Logs<R>>>>,
     /// The generation of the newest image storage holds.
     generation: Arc<AtomicU64>,
     cadence: LogCommitCadence,
@@ -275,7 +282,7 @@ pub(crate) struct LogStore<R: SnapshotRecord> {
 }
 
 /// Closes the writer's side when dropped.
-struct CloseStorage<R: SnapshotRecord>(Arc<writer::WriterSide<R>>);
+struct CloseStorage<R: SnapshotRecord>(Arc<writer::WriterSide<Logs<R>>>);
 
 impl<R: SnapshotRecord> Drop for CloseStorage<R> {
     fn drop(&mut self) {
@@ -287,7 +294,10 @@ impl<R: SnapshotRecord> Drop for CloseStorage<R> {
 /// held; see [`LogStore::open`].
 pub(crate) struct Opening<R: SnapshotRecord> {
     oid: ObjectIdentifier,
-    starting: start::Starting<R>,
+    starting: start::Starting<Logs<R>>,
+    /// The state read, fitted to the configured Buffer_Size: what
+    /// storage holds unless the finish writes an image.
+    handed: LogState,
     reopened: bool,
 }
 
@@ -304,7 +314,16 @@ impl<R: SnapshotRecord> Opening<R> {
         let oid = self.oid;
         let live = || state.snapshot(oid, buffer.records().iter().cloned().collect());
         let started = self.starting.finish(live)?;
-        Ok(LogStore::started(oid, started, self.reopened))
+        let handed = started
+            .written
+            .as_ref()
+            .map_or(self.handed, LogState::of_snapshot);
+        Ok(LogStore::started(
+            oid,
+            started.journal,
+            handed,
+            self.reopened,
+        ))
     }
 }
 
@@ -326,20 +345,38 @@ impl<R: SnapshotRecord> LogStore<R> {
         initial: &LogState,
     ) -> Result<(Opening<R>, Option<LogSnapshot<R>>), Error> {
         super::codec::check_buffer_size::<R>(buffer_size)?;
-        let (starting, loaded) = start::read::<R>(oid, buffer_size, storage, initial)?;
+        let read = start::read::<Logs<R>>(oid, storage)?;
+        let mut starting = read.starting;
+        let reopened = read.snapshot.is_some() || read.damaged;
+        let mut snapshot = read.snapshot.unwrap_or_else(|| {
+            let mut snapshot = initial.snapshot(oid, Vec::new());
+            snapshot.total_record_count = logs::count(read.total_record_count);
+            snapshot
+        });
+        // The configured Buffer_Size wins; a changed one goes into an image,
+        // so no replay evicts at the old size.
+        if fit_to_buffer_size(&mut snapshot, buffer_size) {
+            starting.owe_image();
+        }
         let opening = Opening {
             oid,
             starting,
-            reopened: loaded.is_some(),
+            handed: LogState::of_snapshot(&snapshot),
+            reopened,
         };
-        Ok((opening, loaded))
+        Ok((opening, reopened.then_some(snapshot)))
     }
 
-    fn started(oid: ObjectIdentifier, started: start::Started<R>, reopened: bool) -> Self {
-        let generation = Arc::new(AtomicU64::new(started.journal.image_generation()));
-        let queue = Arc::new(Mutex::new(Queue::new(&started.journal)));
+    fn started(
+        oid: ObjectIdentifier,
+        journal: writer::Journal<Logs<R>>,
+        handed: LogState,
+        reopened: bool,
+    ) -> Self {
+        let generation = Arc::new(AtomicU64::new(journal.image_generation()));
+        let queue = Arc::new(Mutex::new(Queue::new(&journal)));
         let side = Arc::new(writer::WriterSide::new(
-            started.journal,
+            journal,
             Arc::clone(&queue),
             Arc::clone(&generation),
         ));
@@ -371,7 +408,7 @@ impl<R: SnapshotRecord> LogStore<R> {
             queue,
             generation,
             cadence: LogCommitCadence::default(),
-            handed: Some(started.handed),
+            handed: Some(handed),
             unsynced_records: 0,
             unsynced: false,
             unsynced_since: None,
@@ -402,8 +439,10 @@ impl<R: SnapshotRecord> LogStore<R> {
     /// a failure left owing included), then close the storage, which
     /// frees its lock whoever else holds the storage. Its outcome is an
     /// error when storage failed and the image that answers a failure
-    /// did not land: storage then holds less than the log served. `None`
-    /// when that was done before.
+    /// did not land. Storage may then hold less than the log served; it
+    /// need not (a checkpoint or a marker that failed lost no record),
+    /// but nothing has shown that it holds it all. `None` when that was
+    /// done before.
     ///
     /// The store itself stays, with what it knows of the log (reopened
     /// or not, its cadence, the newest image's generation), so the log
@@ -427,7 +466,8 @@ impl<R: SnapshotRecord> LogStore<R> {
             side.close();
             if unsaved {
                 return Err(crate::snapshot::backend_failed(
-                    "log storage failed, and the log's last changes are not in it",
+                    "log storage failed, and the write that answers a failure did not land: \
+                     storage may not hold the log as it was last served",
                 )
                 .into());
             }
@@ -595,7 +635,7 @@ impl<R: SnapshotRecord> LogStore<R> {
     /// changed.
     fn queue_change(
         &mut self,
-        queue: &mut Queue<R>,
+        queue: &mut Queue<Logs<R>>,
         state: &LogState,
         buffer: &LogRecordBuffer<R>,
         image: bool,

@@ -64,7 +64,7 @@ pub(super) fn traced_log(storage: &Arc<Counted>) -> Option<TrendLogObject> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Op {
+pub(super) enum Op {
     Record(u8),
     Big(u8),
     /// A peer's write of Notification_Class: kept, and synchronized
@@ -78,7 +78,7 @@ enum Op {
 }
 
 impl Op {
-    fn apply(self, log: &mut TrendLogObject) {
+    pub(super) fn apply(self, log: &mut TrendLogObject) {
         let mut write = |property, value| {
             let _ = log.write_property(property, None, value, None);
         };
@@ -99,7 +99,7 @@ impl Op {
 
 /// Small records past the buffer's size, settings of both kinds, a
 /// purge, a stop and start, then big records through two checkpoints.
-fn script() -> Vec<Op> {
+pub(super) fn script() -> Vec<Op> {
     let mut ops = vec![
         Op::Record(1),
         Op::Record(2),

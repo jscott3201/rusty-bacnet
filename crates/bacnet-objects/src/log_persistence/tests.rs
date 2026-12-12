@@ -18,9 +18,11 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
+use super::codec::MAX_SNAPSHOT_BYTES;
 use super::codec::SnapshotRecord;
 use super::storage::{Faults, FaultyLogStorage};
 use super::store::DurableLog;
+use super::store::logs::Logs;
 use super::store::replay::{Recovered, SlotRead, recover};
 use super::*;
 #[cfg(feature = "std")]
@@ -221,15 +223,15 @@ impl Counted {
 pub(super) fn recovered<R: SnapshotRecord>(
     files: &MemoryLogFiles,
     object: ObjectIdentifier,
-) -> Result<Recovered<R>, bacnet_types::error::PersistenceError> {
+) -> Result<Recovered<Logs<R>>, bacnet_types::error::PersistenceError> {
     let slots = [files.slot(0), files.slot(1)];
     let journal = files.journal().unwrap_or_default();
     let [first, second] = &slots;
     recover(
         object,
         [
-            SlotRead::of(first.as_deref()),
-            SlotRead::of(second.as_deref()),
+            SlotRead::of(first.as_deref(), MAX_SNAPSHOT_BYTES),
+            SlotRead::of(second.as_deref(), MAX_SNAPSHOT_BYTES),
         ],
         Some(&journal),
     )
