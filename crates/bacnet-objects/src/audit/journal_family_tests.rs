@@ -66,7 +66,8 @@ fn start() -> AuditLogSnapshot {
         generation: 9,
         capacity: 3,
         log_enable: true,
-        total_record_count: 39,
+        // Past 32 bits: an Audit Log's numbers are 64 bits wide.
+        total_record_count: (1 << 32) + 39,
         records: Vec::new(),
         completed_receipts: Vec::new(),
         description: None,
@@ -277,8 +278,10 @@ fn a_transaction_with_an_entry_that_does_not_fit_changes_nothing() {
         sequence_number: next,
         record: &octets,
     };
-    let state = |change: fn(&mut LogState)| {
+    // A State entry `after` records more, changed.
+    let state = |after: u64, change: fn(&mut LogState)| {
         let mut state = counts(&before);
+        state.total_record_count += after;
         change(&mut state);
         Entry::State(state)
     };
@@ -290,28 +293,34 @@ fn a_transaction_with_an_entry_that_does_not_fit_changes_nothing() {
         let mut resized = counts(&before);
         resized.buffer_size = 1;
         resized.log_enable = false;
-        resized.total_record_count = next;
+        resized.total_record_count = next + 1;
         vec![
             Entry::Replace {
                 sequence_number: next - 1,
                 record: &other,
             },
+            Entry::Purge,
             Entry::Append {
                 sequence_number: next,
                 record: &other,
             },
+            Entry::Append {
+                sequence_number: next + 1,
+                record: &octets,
+            },
+            // Room for one: the first of the two goes.
             Entry::State(resized),
             Entry::Settings(&[1, b'n', b'e', b'w']),
             Entry::Receipt {
                 completed_at_unix_millis: 90_000,
                 key: &[8],
             },
-            Entry::Purge,
             last,
         ]
     };
+    // The record the resize dropped: counted, and no longer held.
     let unheld = Entry::Replace {
-        sequence_number: next - 2,
+        sequence_number: next,
         record: &other,
     };
     let cases: Vec<(&str, Vec<Entry<'_>>)> = vec![
@@ -354,16 +363,16 @@ fn a_transaction_with_an_entry_that_does_not_fit_changes_nothing() {
             "a Buffer_Size past the cap",
             vec![
                 append,
-                state(|state| state.buffer_size = MAX_AUDIT_RECORDS + 1),
+                state(1, |state| state.buffer_size = MAX_AUDIT_RECORDS + 1),
             ],
         ),
         (
             "Stop_When_Full",
-            vec![append, state(|state| state.stop_when_full = true)],
+            vec![append, state(1, |state| state.stop_when_full = true)],
         ),
         (
             "a notification threshold",
-            vec![state(|state| state.notification_threshold = 1)],
+            vec![state(0, |state| state.notification_threshold = 1)],
         ),
         ("a sync marker", vec![append, Entry::Settings(&[])]),
         ("an unknown flag", vec![append, Entry::Settings(&[2])]),
@@ -389,7 +398,16 @@ fn a_transaction_with_an_entry_that_does_not_fit_changes_nothing() {
     assert!(!damaged);
     assert_eq!((read.capacity, read.log_enable), (1, false));
     assert_eq!(read.description.as_deref(), Some("new"));
-    assert_eq!(read.records.len(), 0);
+    assert_eq!(read.records.len(), 1);
+    assert_eq!(read.records[0].sequence_number, next + 1);
     assert_eq!(read.completed_receipts.len(), 1);
-    assert_eq!(read.total_record_count, next);
+    assert_eq!(read.total_record_count, next + 1);
+    // And each State above is refused for what it names alone: the same
+    // entry within an Audit Log's bounds fits.
+    let mut stored = Stored::of(&before);
+    stored.transaction(&[
+        append,
+        state(1, |state| state.buffer_size = MAX_AUDIT_RECORDS),
+    ]);
+    assert!(!stored.read().1);
 }
