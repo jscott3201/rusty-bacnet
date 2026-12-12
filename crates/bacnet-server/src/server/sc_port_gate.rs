@@ -152,8 +152,11 @@ pub(in crate::server) struct ScPortGate {
     owner: Option<Arc<()>>,
     /// The instances of the certificate Files a write can change, of the
     /// ports held, as their declarations name them. An AtomicWriteFile
-    /// that names none of them is no business of this gate; one this
-    /// list should miss is refused, since nothing was decided for it.
+    /// that names none of them is no business of this gate. One that
+    /// names a certificate File this list misses gets no decision, so the
+    /// File handler refuses it as it refuses a write to any File that
+    /// lends no storage (SERVICES / FILE_ACCESS_DENIED); that refusal is
+    /// not logged as a BACnet/SC port change.
     files: Box<[u32]>,
     decisions: ScPortDecisions,
     refusals: WarnThrottle,
@@ -187,9 +190,11 @@ impl ScPortGate {
     /// port held: its first parameter is the File's identifier, under
     /// application tag 12 with four octets. Every AtomicWriteFile makes
     /// this test; on a server with no such port it is one comparison,
-    /// and any other File's request goes no further here. A request this
-    /// misses is written through the object, and a certificate File
-    /// lends nothing to write.
+    /// and any other File's request goes no further here. A request for a
+    /// certificate File this test misses reaches the File handler with
+    /// no decision: a certificate File lends no storage, so the handler
+    /// refuses it (SERVICES / FILE_ACCESS_DENIED), unlogged as a
+    /// BACnet/SC port change.
     #[inline]
     pub(in crate::server) fn names_certificate_file(&self, service_request: &[u8]) -> bool {
         if self.files.is_empty() {
