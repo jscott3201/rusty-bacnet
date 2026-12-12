@@ -22,10 +22,10 @@
 
 use std::ops::Range;
 
-use crate::octets::hex_upper;
 use bacnet_encoding::primitives::decode_application_value;
 use bacnet_encoding::tags::tree::{MAX_TAG_TREE_NODES, TagItem, TagReader, TagTreeFault};
 use bacnet_encoding::tags::{Tag, TagClass, decode_tag};
+use bacnet_types::hex::Hex;
 use bacnet_types::primitives::PropertyValue;
 
 use super::{APPLICATION_TAGS, Field, shift, value_text};
@@ -401,9 +401,9 @@ fn field(element: &Element<'_>, origin: Origin<'_>) -> Field {
             (octets.len() <= 4).then(|| octets.iter().fold(0u32, |n, b| (n << 8) | u32::from(*b)));
         let label = match number {
             Some(n) if !octets.is_empty() => {
-                format!("[{}] {} ({n})", tag.number, hex_upper(octets))
+                format!("[{}] {} ({n})", tag.number, Hex::upper(octets))
             }
-            _ => format!("[{}] {}", tag.number, hex_upper(octets)),
+            _ => format!("[{}] {}", tag.number, Hex::upper(octets)),
         };
         return Field::leaf(label, range);
     }

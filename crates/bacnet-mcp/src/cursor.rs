@@ -18,7 +18,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bacnet_ops::octets::hex;
+use bacnet_types::hex;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -82,7 +82,7 @@ impl Cursors {
         args: &Map<String, Value>,
         key: &[u8],
     ) -> String {
-        self.sign(tool, principal, args, None, Some(hex(key)))
+        self.sign(tool, principal, args, None, Some(hex::encode(key)))
     }
 
     fn sign(
@@ -105,7 +105,7 @@ impl Cursors {
         let mut mac = self.mac();
         mac.update(&body);
         let tag = mac.finalize().into_bytes();
-        format!("{}.{}", hex(&body), hex(&tag))
+        format!("{}.{}", hex::encode(&body), hex::encode(&tag))
     }
 
     /// The position `token` resumes at, if it is one of ours, unexpired,
@@ -183,7 +183,7 @@ fn who(principal: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"principal:");
     hash.update(principal.as_bytes());
-    hex(&hash.finalize()[..16])
+    hex::encode(&hash.finalize()[..16])
 }
 
 fn now() -> u64 {
@@ -200,7 +200,7 @@ pub(crate) fn digest(args: &Map<String, Value>) -> String {
         map.remove("cursor");
     }
     let text = sorted(canonical).to_string();
-    hex(&Sha256::digest(text.as_bytes()))
+    hex::encode(&Sha256::digest(text.as_bytes()))
 }
 
 /// `value` with every object's keys in order.
@@ -216,14 +216,11 @@ fn sorted(value: Value) -> Value {
     }
 }
 
+/// A token part's octets: two hex digits each, either case, and nothing
+/// else. `u8::from_str_radix` took a sign (`+f`) before #2926; an empty
+/// part is malformed.
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) || !text.is_ascii() {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-        .collect()
+    hex::decode_vec(text).ok()
 }
 
 #[cfg(test)]
@@ -243,7 +240,10 @@ mod tests {
         let cursors = Cursors::new();
         let call = args(json!({ "device": "1201", "types": ["ai"], "cursor": "old" }));
         let token = cursors.seal("bacnet_list_objects", "alice", &call, 200);
-        assert!(!token.contains(&hex(b"alice")), "the user's name stays out");
+        assert!(
+            !token.contains(&hex::encode(b"alice")),
+            "the user's name stays out"
+        );
         let reordered = args(json!({ "types": ["ai"], "device": "1201" }));
         assert_eq!(
             cursors.open(&token, "bacnet_list_objects", "alice", &reordered),
@@ -277,7 +277,10 @@ mod tests {
         let (body, tag) = token.split_once('.').unwrap();
         let mut sealed: Sealed = serde_json::from_slice(&unhex(body).unwrap()).unwrap();
         sealed.position = Some(1_000);
-        let forged = format!("{}.{tag}", hex(&serde_json::to_vec(&sealed).unwrap()));
+        let forged = format!(
+            "{}.{tag}",
+            hex::encode(&serde_json::to_vec(&sealed).unwrap())
+        );
         assert!(
             cursors
                 .open(&forged, "bacnet_discover", "alice", &call)
@@ -311,8 +314,42 @@ mod tests {
         let body = serde_json::to_vec(&sealed).unwrap();
         let mut mac = cursors.mac();
         mac.update(&body);
-        let token = format!("{}.{}", hex(&body), hex(&mac.finalize().into_bytes()));
+        let token = format!(
+            "{}.{}",
+            hex::encode(&body),
+            hex::encode(&mac.finalize().into_bytes())
+        );
         assert_eq!(cursors.open(&token, "t", "p", &call), Err("expired"));
+    }
+
+    /// A token's octets are two hex digits each, either case: a pair
+    /// written with a sign, which `u8::from_str_radix` read as the same
+    /// octet before #2926, is malformed though the octets it spells are
+    /// signed.
+    #[test]
+    fn a_signed_pair_is_malformed() {
+        let cursors = Cursors::new();
+        let call = args(json!({}));
+        let sealed = Sealed {
+            tool: "t".into(),
+            principal: who("p"),
+            args: digest(&call),
+            expires: now() + 60,
+            position: Some(7),
+            after: None,
+        };
+        // JSON may open with white space: a newline is the octet 0x0A.
+        let mut body = b"\n".to_vec();
+        body.extend(serde_json::to_vec(&sealed).unwrap());
+        let mut mac = cursors.mac();
+        mac.update(&body);
+        let tag = hex::encode(&mac.finalize().into_bytes());
+        let token = format!("{}.{tag}", hex::encode(&body));
+        assert_eq!(cursors.open(&token, "t", "p", &call), Ok(7));
+        let signed = format!("+a{}", &token[2..]);
+        assert_eq!(cursors.open(&signed, "t", "p", &call), Err("malformed"));
+        let upper = token.to_uppercase();
+        assert_eq!(cursors.open(&upper, "t", "p", &call), Ok(7));
     }
 
     /// A position cursor's body is what it was before row cursors (#2606):
@@ -387,8 +424,11 @@ mod tests {
         // The key edited to name an earlier row, with the old tag.
         let (body, tag) = token.split_once('.').unwrap();
         let mut sealed: Sealed = serde_json::from_slice(&unhex(body).unwrap()).unwrap();
-        sealed.after = Some(hex(&[0, 0, 0, 1, 0, 0, 1]));
-        let forged = format!("{}.{tag}", hex(&serde_json::to_vec(&sealed).unwrap()));
+        sealed.after = Some(hex::encode(&[0, 0, 0, 1, 0, 0, 1]));
+        let forged = format!(
+            "{}.{tag}",
+            hex::encode(&serde_json::to_vec(&sealed).unwrap())
+        );
         assert_eq!(
             cursors.open_after(&forged, "bacnet_discover", "alice", &call),
             Err("not signed by this server")

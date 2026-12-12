@@ -15,7 +15,9 @@ use bacnet_services::who_is::{DeviceInstanceRange, WhoIsRequest};
 use bacnet_transport::bip::DEFAULT_BACNET_PORT;
 use bacnet_transport::bvll::encode_bip_mac;
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
+use bacnet_types::data_link::DataLink;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier, UnconfirmedServiceChoice};
+use bacnet_types::mac_text::MacText;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bytes::BytesMut;
 use clap::Parser;
@@ -97,22 +99,9 @@ fn resolve_interface(args: &Args) -> Ipv4Addr {
     Ipv4Addr::UNSPECIFIED
 }
 
+/// A B/IP MAC as `ip:port`, as the stack writes one ([`MacText`]).
 fn format_bip_mac(mac: &[u8]) -> String {
-    if mac.len() == 6 {
-        format!(
-            "{}.{}.{}.{}:{}",
-            mac[0],
-            mac[1],
-            mac[2],
-            mac[3],
-            u16::from_be_bytes([mac[4], mac[5]])
-        )
-    } else {
-        mac.iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(":")
-    }
+    MacText::new(Some(DataLink::Bip), mac).to_string()
 }
 
 fn format_oid(oid: &ObjectIdentifier) -> String {

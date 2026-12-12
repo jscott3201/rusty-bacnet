@@ -12,10 +12,7 @@ mod property;
 /// `text` as octets, spaces ignored.
 pub(super) fn octets(text: &str) -> Vec<u8> {
     let digits: String = text.split_whitespace().collect();
-    (0..digits.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).unwrap())
-        .collect()
+    bacnet_types::hex::decode_vec(digits).unwrap()
 }
 
 /// An Unconfirmed-PrivateTransfer carrying `params`: a service with no

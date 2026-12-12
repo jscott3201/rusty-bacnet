@@ -106,14 +106,14 @@ fn link_cases() -> Vec<LinkCase> {
             link: DataLink::Mstp,
             local_mac: vec![1],
             groups: mstp.group_destinations(),
-            group_routers: vec![(vec![0xFF], "MS/TP station 255")],
+            group_routers: vec![(vec![0xFF], "mstp:255")],
             router: vec![9],
         },
         LinkCase {
             link: DataLink::Sc,
             local_mac: vec![0x02; 6],
             groups: sc.group_destinations(),
-            group_routers: vec![(vec![0xFF; 6], "FF:FF:FF:FF:FF:FF")],
+            group_routers: vec![(vec![0xFF; 6], "ff:ff:ff:ff:ff:ff")],
             router: vec![0x02, 0, 0, 0, 0, 9],
         },
         // The IEEE 802 rule the Ethernet transport keeps (built on Linux
@@ -123,8 +123,8 @@ fn link_cases() -> Vec<LinkCase> {
             local_mac: vec![0x02, 0, 0, 0, 0, 1],
             groups: GroupDestinations::new(|mac| mac.len() == 6 && mac[0] & 1 == 1),
             group_routers: vec![
-                (vec![0xFF; 6], "FF:FF:FF:FF:FF:FF"),
-                (vec![0x01, 0x80, 0xC2, 0, 0, 0], "01:80:C2:00:00:00"),
+                (vec![0xFF; 6], "ff:ff:ff:ff:ff:ff"),
+                (vec![0x01, 0x80, 0xC2, 0, 0, 0], "01:80:c2:00:00:00"),
             ],
             router: vec![0x02, 0, 0, 0, 0, 9],
         },

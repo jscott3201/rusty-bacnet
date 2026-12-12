@@ -18,13 +18,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bacnet_ops::limits::Account;
-use bacnet_ops::octets::hex;
 use bacnet_ops::target::AddressStyle;
 use bacnet_tool::safety::desk::STALE;
 use bacnet_tool::safety::ledger::Entry;
 use bacnet_tool::safety::{Gate, Tier, plan, text};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::ObjectType;
+use bacnet_types::hex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -150,12 +150,12 @@ fn digest(entries: &[Entry]) -> String {
                 e.seq,
                 e.label(),
                 e.address.as_ref().map(ToString::to_string),
-                hex(&e.written.bytes),
-                e.undo().map(|undo| hex(&undo.bytes)),
+                hex::encode(&e.written.bytes),
+                e.undo().map(|undo| hex::encode(&undo.bytes)),
             ])
         })
         .collect();
-    hex(&Sha256::digest(Value::Array(items).to_string().as_bytes()))
+    hex::encode(&Sha256::digest(Value::Array(items).to_string().as_bytes()))
 }
 
 /// `entries` as the desk reverts them: newest first.

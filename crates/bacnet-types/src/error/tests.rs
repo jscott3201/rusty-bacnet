@@ -519,6 +519,14 @@ fn network_reject_display_names_router_network_and_reason() {
             "Reject-Message-To-Network from router c0:a8:01:14:ba:c0: the message for network 7 \
              was refused (other, reason 0)",
         ),
+        // An Ethernet MAC is colon-separated hex, not `ip:port` (#2926).
+        (
+            bip,
+            Some(DataLink::Ethernet),
+            R::OTHER,
+            "Reject-Message-To-Network from router c0:a8:01:14:ba:c0: the message for network 7 \
+             was refused (other, reason 0)",
+        ),
         (
             Mac::from_array([5]),
             Some(DataLink::Mstp),
@@ -537,7 +545,7 @@ fn network_reject_display_names_router_network_and_reason() {
             Mac::from_array([0x00, 0x04, 0xD2]),
             Some(DataLink::Bip),
             R::from_raw(200),
-            "Reject-Message-To-Network from router 00:04:d2: the message for network 7 was \
+            "Reject-Message-To-Network from router 0x0004D2: the message for network 7 was \
              refused (reason 200)",
         ),
     ];

@@ -14,8 +14,8 @@ use bacnet_types::primitives::ObjectIdentifier;
 
 use super::*;
 use crate::device::Device;
-use crate::target::format_mac;
 use crate::write::{Priority, WritePolicy};
+use bacnet_types::mac_text::MacText;
 
 /// A device with one analog input on 127.0.0.1, at a port of its own.
 async fn lab_device(instance: u32) -> BACnetServer<BipTransport> {
@@ -38,7 +38,7 @@ async fn lab_device(instance: u32) -> BACnetServer<BipTransport> {
 #[tokio::test]
 async fn a_bip_client_connects_and_reads_over_loopback() {
     let mut server = lab_device(2560).await;
-    let address = format_mac(server.local_mac());
+    let address = MacText::new(None, server.local_mac()).to_string();
     let client: Client = Client::bip()
         .interface(Ipv4Addr::LOCALHOST)
         .port(0)

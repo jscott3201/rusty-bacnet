@@ -27,7 +27,7 @@ fn unsalted(dir: &Path) -> PathBuf {
     let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
     PathBuf::from(format!(
         r"\\.\pipe\rusty-bacnet-mcp-{}",
-        bacnet_ops::octets::hex(&digest[..16])
+        bacnet_types::hex::Hex::lower(&digest[..16])
     ))
 }
 

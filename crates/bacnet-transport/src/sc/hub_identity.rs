@@ -10,6 +10,7 @@
 use std::{fmt, str::FromStr};
 
 use bacnet_types::error::{Error, Refusal};
+use bacnet_types::hex::{self, Hex};
 
 /// Whether a node's hub dials check that the hub's certificate names the
 /// host the hub URL dials (#2855).
@@ -125,11 +126,7 @@ impl ScKeyPin {
 
 impl fmt::Display for ScKeyPin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(Self::PREFIX)?;
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
+        write!(f, "{}{}", Self::PREFIX, Hex::lower(&self.0))
     }
 }
 
@@ -155,22 +152,11 @@ impl FromStr for ScKeyPin {
     type Err = ScKeyPinParseError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let hex = text
-            .strip_prefix(Self::PREFIX)
-            .filter(|hex| hex.len() == 64)
-            .ok_or(ScKeyPinParseError)?;
-        let mut digest = [0u8; 32];
-        // 64 digits: 32 pairs, nothing left over.
-        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
-        for (byte, pair) in digest.iter_mut().zip(pairs) {
-            let pair = std::str::from_utf8(pair).map_err(|_| ScKeyPinParseError)?;
-            // `from_str_radix` takes a leading sign, which a pin never has.
-            if !pair.bytes().all(|digit| digit.is_ascii_hexdigit()) {
-                return Err(ScKeyPinParseError);
-            }
-            *byte = u8::from_str_radix(pair, 16).map_err(|_| ScKeyPinParseError)?;
-        }
-        Ok(Self(digest))
+        // Exactly 64 digits, either case: no sign, space or separator.
+        let digits = text.strip_prefix(Self::PREFIX).ok_or(ScKeyPinParseError)?;
+        hex::decode_array(digits)
+            .map(Self)
+            .map_err(|_| ScKeyPinParseError)
     }
 }
 

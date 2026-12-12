@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::{Outcome, Planned, Preview};
 use bacnet_ops::DeviceAddress;
-use bacnet_ops::octets::hex;
+use bacnet_types::hex;
 
 /// Send the preview as one WriteProperty or one WritePropertyMultiple, and
 /// give each write its outcome. A WritePropertyMultiple error names the
@@ -130,11 +130,11 @@ pub fn item_json(item: &Planned) -> Value {
             "property": bacnet_ops::label::kebab(spec.property),
             "index": spec.index,
         },
-        "params": { "value": item.value.text, "encoded": hex(&item.value.bytes) },
+        "params": { "value": item.value.text, "encoded": hex::encode(&item.value.bytes) },
         "priority": item.priority,
         "pre_image": {
             "value": item.before.as_ref().map(|b| b.text.clone()),
-            "encoded": item.before.as_ref().map(|b| hex(&b.bytes)),
+            "encoded": item.before.as_ref().map(|b| hex::encode(&b.bytes)),
             "out_of_service": item.out_of_service,
         },
     })

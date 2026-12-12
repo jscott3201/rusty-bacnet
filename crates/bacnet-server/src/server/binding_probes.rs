@@ -49,6 +49,7 @@ use super::device_bindings::{
     DeviceBindingTable, DeviceBindingTarget, DeviceResolution, same_station,
 };
 use super::*;
+use bacnet_types::mac_text::{MacText, StationText};
 use tokio::time::Instant as TokioInstant;
 
 /// The least time between two Who-Is requests for one device.
@@ -597,36 +598,27 @@ impl<T: TransportPort + 'static> DeviceLookup<'_, T> {
     }
 }
 
-/// `target` as an operator reads it: a B/IP station as its IP address and
-/// port, another link's as its MAC in hex, a routed one as its network and
-/// MAC there, with the router it came through.
+/// `target` as an operator reads it: a local station as its link writes
+/// its MAC ([`MacText`]: `10.0.0.1:47808` on B/IP, `mstp:5` on MS/TP), a
+/// routed one as its network and MAC there ([`StationText`]), with the
+/// router it came through.
 pub(super) fn station_text<T: TransportPort>(
     transport: &T,
     target: &DeviceBindingTarget,
 ) -> String {
-    let link = |mac: &[u8]| match bacnet_transport::bvll::decode_bip_mac(mac) {
-        Ok((ip, port)) if transport.as_bip().is_ok() => {
-            format!("{}:{port}", std::net::Ipv4Addr::from(ip))
-        }
-        _ => {
-            let hex: String = mac.iter().map(|octet| format!("{octet:02X}")).collect();
-            format!("0x{hex}")
-        }
-    };
+    let link = transport.data_link();
     match target {
-        DeviceBindingTarget::Local { peer_mac } => link(peer_mac),
+        DeviceBindingTarget::Local { peer_mac } => MacText::new(link, peer_mac).to_string(),
         DeviceBindingTarget::Routed {
             network,
             final_mac,
             router_mac,
             ..
-        } => {
-            let hex: String = final_mac
-                .iter()
-                .map(|octet| format!("{octet:02X}"))
-                .collect();
-            format!("{network}:0x{hex} through {}", link(router_mac))
-        }
+        } => format!(
+            "{} through {}",
+            StationText::new(*network, final_mac),
+            MacText::new(link, router_mac)
+        ),
     }
 }
 

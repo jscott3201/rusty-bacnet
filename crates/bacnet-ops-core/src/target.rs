@@ -1,7 +1,7 @@
 //! How a routed station is written as a target. The target grammar itself
 //! is `bacnet-ops`' (`bacnet_ops::target`), which re-exports this.
 
-use crate::octets::hex_upper;
+use bacnet_types::mac_text::StationText;
 
 /// A routed station for display, `NET:0xMAC` with the MAC in upper-case
 /// hex (`2:0x7F000001C335`, an MS/TP station `2:0x05`): a station is
@@ -18,5 +18,5 @@ pub fn routed_station(network: u16, mac: &[u8]) -> Option<String> {
     if mac.is_empty() {
         return None;
     }
-    Some(format!("{network}:0x{}", hex_upper(mac)))
+    Some(StationText::new(network, mac).to_string())
 }

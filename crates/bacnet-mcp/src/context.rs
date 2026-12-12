@@ -412,7 +412,7 @@ impl<T: TransportPort + 'static> Ctx<T> {
                 "device",
                 lifted_refusal(
                     &text,
-                    &format!("{dnet}:0x{}", bacnet_ops::octets::hex_upper(mac)),
+                    &bacnet_types::mac_text::StationText::new(*dnet, mac).to_string(),
                 ),
             ));
         }

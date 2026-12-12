@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use bacnet_types::hex::Hex;
+
 /// Who sent a request, as far as this node can prove it: the leaf
 /// certificate of a verified direct BACnet/SC connection.
 ///
@@ -49,19 +51,17 @@ impl ScPrincipal {
 
 impl fmt::Display for ScPrincipal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.leaf_sha256
-            .iter()
-            .try_for_each(|octet| write!(f, "{octet:02x}"))
+        fmt::Display::fmt(&Hex::lower(&self.leaf_sha256), f)
     }
 }
 
 impl fmt::Debug for ScPrincipal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ScPrincipal(sha256:")?;
-        self.leaf_sha256[..4]
-            .iter()
-            .try_for_each(|octet| write!(f, "{octet:02x}"))?;
-        write!(f, "..)")
+        write!(
+            f,
+            "ScPrincipal(sha256:{}..)",
+            Hex::lower(&self.leaf_sha256[..4])
+        )
     }
 }
 

@@ -70,6 +70,7 @@ fn vmac_text_refuses_other_text() {
         "bip6:0x0004D2F",
         "bip6:0xGG0000",
         "bip6:0x+04D2",
+        "bip6:0x00é4D",
         "BIP6:1234",
         "00:04:d2",
         "1234",

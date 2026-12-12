@@ -108,23 +108,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn hex<const N: usize>(text: &str, flag: &str) -> Result<[u8; N], String> {
-    // Same input grammar as the standalone device; do not slice arbitrary UTF-8.
-    if text.len() != N * 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!(
+    // Same input grammar as the standalone device: exactly the digits.
+    bacnet_types::hex::decode_array(text).map_err(|_| {
+        format!(
             "{flag}: expected {} hexadecimal digits without separators",
             N * 2
-        ));
-    }
-    let mut bytes = [0; N];
-    for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
-        let digit = |b: u8| {
-            if b.is_ascii_digit() {
-                b - b'0'
-            } else {
-                b.to_ascii_lowercase() - b'a' + 10
-            }
-        };
-        *byte = digit(pair[0]) * 16 + digit(pair[1]);
-    }
-    Ok(bytes)
+        )
+    })
 }

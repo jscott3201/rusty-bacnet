@@ -15,7 +15,6 @@
 //!   formatter shows it and the value grammar reads it back;
 //! - [`write`](mod@write): a command [`Priority`](write::Priority), and
 //!   what a write at one does to a commandable property;
-//! - [`octets`]: octets as hex text;
 //! - [`target`]: a routed station as a target;
 //! - [`error`](mod@error): [`ParseError`](error::ParseError) and
 //!   [`PagingFault`](error::PagingFault).
@@ -51,7 +50,6 @@ pub mod decode;
 pub mod error;
 pub mod format;
 pub mod label;
-pub mod octets;
 pub mod parse;
 pub mod quoted;
 pub mod target;

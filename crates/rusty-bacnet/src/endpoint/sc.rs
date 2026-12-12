@@ -159,7 +159,7 @@ impl PyScEndpoint {
     }
 
     fn vmac_hex(&self) -> String {
-        bacnet_ops::octets::hex_sep(&self.config.vmac, ":")
+        bacnet_ops::format::sc_port::vmac_text(&self.config.vmac)
     }
 }
 
@@ -589,7 +589,7 @@ impl PyScEndpoint {
                 dict.set_item("transport", "sc")?;
                 dict.set_item(
                     "local_address",
-                    bacnet_ops::octets::hex_sep(&config.vmac, ":"),
+                    bacnet_ops::format::sc_port::vmac_text(&config.vmac),
                 )?;
                 dict.set_item("active_leases", snapshot.1)?;
                 dict.set_item("ingress_policy", snapshot.0.ingress_policy)?;

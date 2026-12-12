@@ -6,6 +6,7 @@ use bacnet_npdu::{Mac, RejectMessageReason};
 
 use crate::data_link::DataLink;
 use crate::enums::ErrorCode;
+use crate::mac_text::{MacText, StationText};
 
 /// A router's reject (Reject-Message-To-Network) of a confirmed request: a
 /// router on the way would not pass it on toward the station's network
@@ -88,19 +89,15 @@ impl NetworkReject {
     /// The router in its link's own address form, as [`NetworkReject`]
     /// displays it and the tools' address arguments read it back.
     pub fn router(&self) -> impl fmt::Display + '_ {
-        RouterText {
-            mac: self.router.as_slice(),
-            link: self.link,
-        }
+        MacText::new(self.link, self.router.as_slice())
     }
 
     /// The router farther along that sent the reject, as `5:0x0A` (its
     /// network and MAC), when it came through [`router`](Self::router).
     pub fn refused_by(&self) -> Option<impl fmt::Display + '_> {
-        self.refused_by.as_ref().map(|(network, mac)| Station {
-            network: *network,
-            mac: mac.as_slice(),
-        })
+        self.refused_by
+            .as_ref()
+            .map(|(network, mac)| StationText::new(*network, mac.as_slice()))
     }
 
     /// What the reject says, without whether the device can have received
@@ -190,59 +187,4 @@ impl fmt::Display for What<'_> {
         }
         write!(f, "reason {})", reject.reason.to_raw())
     }
-}
-
-/// A station on a network, as the target grammar writes one: `5:0x0A`.
-struct Station<'a> {
-    network: u16,
-    mac: &'a [u8],
-}
-
-impl fmt::Display for Station<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:0x", self.network)?;
-        self.mac
-            .iter()
-            .try_for_each(|octet| write!(f, "{octet:02X}"))
-    }
-}
-
-/// A router MAC in the form the tools write an address on its link: as
-/// `bacnet_ops`' address style for the link has it, `ip:port` for six
-/// octets unless the link is BACnet/SC or B/IPv6 or MS/TP, `bip6:0x...` for
-/// a B/IPv6 VMAC, `mstp:N` for an MS/TP station, and colon-separated hex
-/// otherwise.
-struct RouterText<'a> {
-    mac: &'a [u8],
-    link: Option<DataLink>,
-}
-
-impl fmt::Display for RouterText<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match (self.link, self.mac) {
-            (Some(DataLink::Mstp), [station]) => write!(f, "mstp:{station}"),
-            (Some(DataLink::Bip6), [high, middle, low]) => {
-                write!(
-                    f,
-                    "bip6:{}",
-                    crate::bip6_vmac::VmacHex([*high, *middle, *low])
-                )
-            }
-            (Some(DataLink::Mstp | DataLink::Bip6 | DataLink::Sc), _) => hex(f, self.mac),
-            (_, [a, b, c, d, high, low]) => {
-                write!(f, "{a}.{b}.{c}.{d}:{}", u16::from_be_bytes([*high, *low]))
-            }
-            _ => hex(f, self.mac),
-        }
-    }
-}
-
-fn hex(f: &mut fmt::Formatter<'_>, mac: &[u8]) -> fmt::Result {
-    for (i, octet) in mac.iter().enumerate() {
-        if i > 0 {
-            f.write_str(":")?;
-        }
-        write!(f, "{octet:02x}")?;
-    }
-    Ok(())
 }

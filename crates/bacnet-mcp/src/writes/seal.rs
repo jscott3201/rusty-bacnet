@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use bacnet_ops::octets::hex;
+use bacnet_types::hex;
 use bacnet_types::sync::MutexExt;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -120,7 +120,7 @@ impl Sealer {
             args,
             preview,
             arm,
-            nonce: hex(state_nonce),
+            nonce: hex::encode(state_nonce),
             expires_ms: self.now_ms().saturating_add(LIFETIME.as_millis() as u64),
         };
         let body = serde_json::to_vec(&state).expect("a state serializes");
@@ -135,16 +135,16 @@ impl Sealer {
                 },
             )
             .expect("sealing never fails for a short body");
-        format!("{}.{}", hex(aead_nonce), hex(&sealed))
+        format!("{}.{}", hex::encode(aead_nonce), hex::encode(&sealed))
     }
 
     /// Open `token` for `principal` calling `tool`: once, before it
     /// expires, and only if this process sealed it for them.
     pub(crate) fn open(&self, token: &str, principal: &str, tool: &str) -> Result<State, Unsealed> {
         let (nonce, sealed) = token.split_once('.').ok_or(Unsealed::Forged)?;
-        let nonce = unhex(nonce).ok_or(Unsealed::Forged)?;
+        let nonce: [u8; 24] = hex::decode_array(nonce).map_err(|_| Unsealed::Forged)?;
         let sealed = unhex(sealed).ok_or(Unsealed::Forged)?;
-        let nonce = XNonce::try_from(nonce.as_slice()).map_err(|_| Unsealed::Forged)?;
+        let nonce = XNonce::from(nonce);
         let body = self
             .cipher
             .decrypt(
@@ -171,14 +171,11 @@ impl Sealer {
     }
 }
 
+/// A token part's octets: two hex digits each, either case, and nothing
+/// else. `u8::from_str_radix` took a sign (`+f`) before #2926; an empty
+/// part is forged.
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) || !text.is_ascii() {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-        .collect()
+    hex::decode_vec(text).ok()
 }
 
 #[cfg(test)]
@@ -229,6 +226,40 @@ mod tests {
             sealer.open(&token, "alice", "bacnet_write"),
             Err(Unsealed::Expired)
         );
+    }
+
+    /// A token's octets are two hex digits each, either case: a pair
+    /// written with a sign, which `u8::from_str_radix` read as the same
+    /// octet before #2926, is forged though the octets it spells open.
+    #[tokio::test(start_paused = true)]
+    async fn a_signed_pair_is_forged() {
+        let sealer = Sealer::new();
+        // A nonce whose first octet is 0x0A, so `+a` spells it.
+        let nonce = [0x0A; 24];
+        let state = State {
+            args: "a".into(),
+            preview: "p".into(),
+            arm: None,
+            nonce: "n".into(),
+            expires_ms: sealer.now_ms() + 1_000,
+        };
+        let body = serde_json::to_vec(&state).unwrap();
+        let payload = Payload {
+            msg: &body,
+            aad: &Sealer::aad("alice", "bacnet_write"),
+        };
+        let sealed = sealer
+            .cipher
+            .encrypt(&XNonce::from(nonce), payload)
+            .unwrap();
+        let token = format!("{}.{}", hex::encode(&nonce), hex::encode(&sealed));
+        let signed = format!("+a{}", &token[2..]);
+        assert_eq!(
+            sealer.open(&signed, "alice", "bacnet_write"),
+            Err(Unsealed::Forged)
+        );
+        let upper = token.to_uppercase();
+        assert_eq!(sealer.open(&upper, "alice", "bacnet_write"), Ok(state));
     }
 
     /// The state is sealed, not just signed: the client sees no digest.

@@ -114,7 +114,7 @@ impl RoutingTableInfo {
                     network: entry.network,
                     port_id: entry.port_id,
                     port_info: (!entry.port_info.is_empty())
-                        .then(|| bacnet_ops::octets::hex(&entry.port_info)),
+                        .then(|| bacnet_types::hex::encode(&entry.port_info)),
                 })
                 .collect(),
             truncated: table.truncated,

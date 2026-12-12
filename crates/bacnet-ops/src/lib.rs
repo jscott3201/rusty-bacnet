@@ -61,8 +61,8 @@
 //!   share it.
 //!
 //! The modules with no I/O in them ([`decode`], [`format`](mod@format),
-//! [`label`], [`parse`], [`quoted`], [`octets`], and of [`write`](mod@write)
-//! the command [`Priority`] and what a write at one does) are the
+//! [`label`], [`parse`], [`quoted`], and of [`write`](mod@write) the
+//! command [`Priority`] and what a write at one does) are the
 //! `bacnet-ops-core` crate (#2995), re-exported here at these paths: an
 //! application that can't build the client, such as one for WebAssembly,
 //! depends on that crate alone.
@@ -90,7 +90,7 @@ pub mod write;
 
 /// The I/O-free modules, which live in `bacnet-ops-core` (#2995) and are
 /// re-exported here whole, at the paths they always had.
-pub use bacnet_ops_core::{decode, format, label, octets, parse, quoted};
+pub use bacnet_ops_core::{decode, format, label, parse, quoted};
 
 #[cfg(test)]
 mod codec_text_parity_tests;

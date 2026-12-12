@@ -139,7 +139,7 @@ fn tags_formatter_reports_whole_failure_and_preserves_other_formatters() {
             format_read_value(&formatter(AI), PropertyIdentifier::TAGS, index, &bytes),
             format!(
                 "[invalid Tags] [raw {}]",
-                bacnet_ops::octets::hex_sep(&bytes, " ")
+                bacnet_types::hex::Hex::lower(&bytes).separated(' ')
             )
         );
     }

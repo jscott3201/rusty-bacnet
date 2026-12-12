@@ -6,14 +6,14 @@ use bacnet_types::primitives::{Date, PropertyValue, Time};
 
 use super::Floats;
 use crate::label::{kebab, object_label};
-use crate::octets::{hex, hex_sep};
+use bacnet_types::hex::Hex;
 
 /// Significant digits a display float keeps.
 const DISPLAY_DIGITS: usize = 6;
 
 /// Octets shown as hex, `[raw 0e 0f]`.
 pub(super) fn raw(data: &[u8]) -> String {
-    format!("[raw {}]", hex_sep(data, " "))
+    format!("[raw {}]", Hex::lower(data).separated(' '))
 }
 
 /// A float with at most six significant digits and no trailing zeros, in
@@ -69,7 +69,7 @@ pub(super) fn text(property: PropertyIdentifier, value: &PropertyValue, floats: 
         PropertyValue::Real(v) => float_text(f64::from(*v), v.to_string(), floats),
         PropertyValue::Double(v) => float_text(*v, v.to_string(), floats),
         PropertyValue::OctetString(bytes) if bytes.is_empty() => "(no octets)".into(),
-        PropertyValue::OctetString(bytes) => format!("0x{}", hex(bytes)),
+        PropertyValue::OctetString(bytes) => format!("0x{}", Hex::lower(bytes)),
         // Quoted, so an empty or padded string shows, and escaped, so it
         // reads back and can't imitate the end of its quotes (#2993).
         PropertyValue::CharacterString(s) => crate::quoted::quote(s),

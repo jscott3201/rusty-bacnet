@@ -99,6 +99,9 @@ fn a_remote_broadcast_refusal_says_which_form_and_what_to_use() {
     }
 }
 
+/// The router is named as its link writes it, the one MAC form the stack
+/// shares (#2926): before, MS/TP and B/IPv6 had words of their own here and
+/// colon hex was upper case.
 #[test]
 fn a_router_is_written_as_its_link_writes_it() {
     let cases: [(Option<DataLink>, &[u8], &str); 7] = [
@@ -112,17 +115,21 @@ fn a_router_is_written_as_its_link_writes_it() {
             &[224, 0, 0, 1, 0xBA, 0xC0],
             "224.0.0.1:47808",
         ),
-        (Some(DataLink::Mstp), &[0xFF], "MS/TP station 255"),
-        (Some(DataLink::Bip6), &[0x00, 0x04, 0xD2], "VMAC 0x0004D2"),
+        (Some(DataLink::Mstp), &[0xFF], "mstp:255"),
+        (Some(DataLink::Bip6), &[0x00, 0x04, 0xD2], "bip6:0x0004D2"),
         (
             Some(DataLink::Ethernet),
             &[0x01, 0x80, 0xC2, 0, 0, 0],
-            "01:80:C2:00:00:00",
+            "01:80:c2:00:00:00",
         ),
-        (Some(DataLink::Sc), &[0xFF; 6], "FF:FF:FF:FF:FF:FF"),
-        (None, &[0xFF], "FF"),
+        (Some(DataLink::Sc), &[0xFF; 6], "ff:ff:ff:ff:ff:ff"),
+        (None, &[0xFF], "mstp:255"),
     ];
     for (link, mac, text) in cases {
-        assert_eq!(link_text(link, mac), text);
+        let refusal = group_router_refused(link, 9, mac).to_string();
+        assert!(
+            refusal.contains(&format!("the router {text} is a broadcast")),
+            "{refusal}"
+        );
     }
 }

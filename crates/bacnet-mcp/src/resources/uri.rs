@@ -5,11 +5,11 @@
 use bacnet_client::discovery::DiscoveredDevice;
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::label::kebab;
-use bacnet_ops::octets::hex;
 use bacnet_ops::parse::{parse_object_specifier, parse_property};
 use bacnet_ops::watch::{Binding, Point, Watched};
 use bacnet_types::MacAddr;
 use bacnet_types::constructed::BACnetAddress;
+use bacnet_types::hex;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use crate::value::object_text;
@@ -88,7 +88,12 @@ impl DeviceCursor {
 
     /// `{instance}/{network}/{mac as lowercase hex}`.
     fn path(&self) -> String {
-        format!("{}/{}/{}", self.instance, self.network, hex(&self.mac))
+        format!(
+            "{}/{}/{}",
+            self.instance,
+            self.network,
+            hex::Hex::lower(&self.mac)
+        )
     }
 
     fn parse(text: &str) -> Result<Self, String> {
@@ -113,18 +118,16 @@ impl DeviceCursor {
     }
 }
 
-/// `text` as bytes, from pairs of hex digits (either case).
+/// `text` as bytes, from pairs of hex digits (either case), at most
+/// [`BACnetAddress::MAX_MAC_LEN`] of them; no digits are an empty MAC.
 fn unhex(text: &str) -> Option<MacAddr> {
-    if !text.len().is_multiple_of(2)
-        || text.len() > 2 * BACnetAddress::MAX_MAC_LEN
-        || !text.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return None;
+    if text.is_empty() {
+        return Some(MacAddr::new());
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
-        .collect()
+    let mut octets = [0; BACnetAddress::MAX_MAC_LEN];
+    hex::decode_into(text, &mut octets)
+        .ok()
+        .map(MacAddr::from_slice)
 }
 
 /// A resource the server offers.

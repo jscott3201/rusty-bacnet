@@ -3,8 +3,11 @@
 //! their B/IPv6 addresses is `bacnet_bip_core::bip6`'s.
 
 use bacnet_bip_core::bip6::random_vmac;
-use bacnet_types::bip6_vmac::{VmacHex, device_instance_vmac};
+use bacnet_types::bip6_vmac::device_instance_vmac;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::error::{Error, Refusal};
+use bacnet_types::hex;
+use bacnet_types::mac_text::MacText;
 
 use super::Bip6Vmac;
 
@@ -58,13 +61,10 @@ pub fn parse_vmac_text(text: &str) -> Result<Bip6Vmac, Error> {
         )))
     };
     let body = text.strip_prefix(VMAC_TEXT_PREFIX).ok_or_else(malformed)?;
-    if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(malformed());
-        }
-        let value = u32::from_str_radix(hex, 16).map_err(|_| malformed())?;
-        let [_, high, middle, low] = value.to_be_bytes();
-        return Ok(Bip6Vmac::new([high, middle, low]));
+    if let Some(digits) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+        return hex::decode_array(digits)
+            .map(Bip6Vmac::new)
+            .map_err(|_| malformed());
     }
     if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
         return Err(malformed());
@@ -80,9 +80,9 @@ pub fn parse_vmac_text(text: &str) -> Result<Bip6Vmac, Error> {
 }
 
 /// A B/IPv6 VMAC as text, `bip6:0x0004D2`, which [`parse_vmac_text`] reads
-/// back.
+/// back: [`MacText`]'s B/IPv6 form.
 pub fn format_vmac_text(vmac: Bip6Vmac) -> String {
-    format!("{VMAC_TEXT_PREFIX}{}", VmacHex(vmac.octets()))
+    MacText::new(Some(DataLink::Bip6), &vmac.octets()).to_string()
 }
 
 /// Generate a Random Device Instance VMAC for collision resolution (Clause H.7.2).

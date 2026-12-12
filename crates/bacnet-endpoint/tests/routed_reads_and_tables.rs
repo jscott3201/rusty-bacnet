@@ -543,7 +543,7 @@ async fn a_routed_read_through_a_group_router_is_refused_unsent() {
     );
     assert!(
         matches!(&refused, Err(Error::InvalidArgument(message))
-            if message.to_string().contains("the router 0A:00:00:FF:BA:C0 is a broadcast or group address")),
+            if message.to_string().contains("the router 10.0.0.255:47808 is a broadcast or group address")),
         "{refused:?}"
     );
     assert_eq!(session.active_leases(), 0);

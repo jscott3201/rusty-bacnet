@@ -9,7 +9,7 @@ use bacnet_types::enums::PropertyIdentifier;
 
 use super::primitive::text;
 use super::{Datum, Fields, Floats, raw_text};
-use crate::octets::hex;
+use bacnet_types::hex;
 
 /// The element kind the data names an unknown choice by.
 const UNKNOWN_CHOICE: &str = "unknown-choice";
@@ -29,7 +29,9 @@ pub(super) fn tagged(data: &[u8], floats: Floats) -> (String, Datum) {
         text: text.clone(),
         fields: Some(Fields::new(vec![(
             "data".into(),
-            Datum::Raw { raw: hex(data) },
+            Datum::Raw {
+                raw: hex::encode(data),
+            },
         )])),
     };
     (text, datum)
@@ -56,7 +58,12 @@ pub fn unknown_choice(tag: u8, constructed: bool, data: &[u8], floats: Floats) -
     let fields = Fields::new(vec![
         ("tag".into(), Datum::Unsigned(u64::from(tag))),
         ("constructed".into(), Datum::Boolean(constructed)),
-        ("data".into(), Datum::Raw { raw: hex(data) }),
+        (
+            "data".into(),
+            Datum::Raw {
+                raw: hex::encode(data),
+            },
+        ),
     ]);
     let datum = Datum::Constructed {
         element: UNKNOWN_CHOICE.into(),

@@ -1,6 +1,7 @@
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_transport::port::{ScPrincipal, TransportProvenance};
 use bacnet_types::MacAddr;
+use bacnet_types::hex::Hex;
 
 /// Logical inbound source. [`canonical_requester`] builds the two claimed
 /// forms, shared by exact duplicate detection and the replay caches;
@@ -58,12 +59,8 @@ impl CertificateKey {
 impl std::fmt::Debug for CertificateKey {
     /// The first eight hex digits, as `ScPrincipal` shows.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "CertificateKey(sha256:")?;
-        self.0
-            .iter()
-            .take(4)
-            .try_for_each(|octet| write!(f, "{octet:02x}"))?;
-        write!(f, "..)")
+        let prefix = &self.0[..self.0.len().min(4)];
+        write!(f, "CertificateKey(sha256:{}..)", Hex::lower(prefix))
     }
 }
 

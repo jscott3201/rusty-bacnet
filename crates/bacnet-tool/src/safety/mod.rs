@@ -41,7 +41,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::class::Class;
 use bacnet_ops::DeviceAddress;
-use bacnet_ops::octets::hex;
+use bacnet_types::hex;
 
 /// What a write does to Present_Value: `bacnet-ops`' analysis, which the
 /// planner builds on.
@@ -237,18 +237,18 @@ impl Stored {
 }
 
 fn to_hex<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&hex(bytes))
+    serializer.collect_str(&hex::Hex::lower(bytes))
 }
 
+/// The encoded value back from its hex: two digits an octet, either case,
+/// nothing else (`u8::from_str_radix` took a `+` before #2926). Empty is
+/// no octets.
 fn from_hex<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
     let text = String::deserialize(deserializer)?;
-    if !text.len().is_multiple_of(2) || !text.is_ascii() {
-        return Err(serde::de::Error::custom("odd or non-ASCII hex"));
+    if text.is_empty() {
+        return Ok(Vec::new());
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(serde::de::Error::custom))
-        .collect()
+    hex::decode_vec(&text).map_err(serde::de::Error::custom)
 }
 
 /// One write the user asked for, before anything is read.
@@ -543,6 +543,10 @@ impl Outcome {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "stored_tests.rs"]
+mod stored_tests;
 
 #[cfg(test)]
 mod tests {

@@ -231,15 +231,10 @@ pub(crate) fn octets(text: &str) -> Result<Vec<u8>, ToolError> {
             format!("at most {MAX_OCTETS} octets"),
         ));
     }
-    digits
-        .chunks(2)
-        .map(|pair| {
-            std::str::from_utf8(pair)
-                .ok()
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                .ok_or_else(|| ToolError::invalid("hex", "only hex digits and separators"))
-        })
-        .collect()
+    // Digits only once the separators are out: a sign is refused, where
+    // `u8::from_str_radix` took `+f` as a pair before #2926.
+    bacnet_types::hex::decode_vec(&digits)
+        .map_err(|_| ToolError::invalid("hex", "only hex digits and separators"))
 }
 
 /// Fields as JSON, at most `budget` of them in all; a field quoting a
@@ -415,7 +410,9 @@ mod tests {
     #[test]
     fn hex_is_read_with_separators_and_capped() {
         assert_eq!(octets("0x81 0a:00-04").unwrap(), [0x81, 0x0A, 0x00, 0x04]);
-        for bad in ["", "8", "zz", "81 0"] {
+        // A sign, which `u8::from_str_radix` took as part of a pair, and a
+        // character of more than one byte (#2926).
+        for bad in ["", "8", "zz", "81 0", "+f00", "81 +f", "8é", "0xé0"] {
             assert!(octets(bad).is_err(), "{bad}");
         }
         assert!(octets(&"00".repeat(MAX_OCTETS)).is_ok());

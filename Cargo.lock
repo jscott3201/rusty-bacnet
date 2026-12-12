@@ -755,6 +755,7 @@ dependencies = [
  "bacnet-npdu",
  "bitflags 2.13.2",
  "libc",
+ "proptest",
  "serde",
  "serde_json",
  "smallvec",

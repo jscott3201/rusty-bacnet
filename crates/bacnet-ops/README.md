@@ -46,8 +46,8 @@ targets, values and devices the same way and obey the same request limits.
   nothing, and folds bursts of notifications, counting what it folds.
 
 The modules with no I/O in them (`decode`, `format`, `label`, `parse`,
-`quoted`, `octets`, and of `write` the command `Priority` and what a write at
-one does) are the
+`quoted`, and of `write` the command `Priority` and what a write at one does)
+are the
 [`bacnet-ops-core`](https://crates.io/crates/bacnet-ops-core) crate,
 re-exported here at these paths; it builds without Tokio and for
 WebAssembly.

@@ -3,7 +3,7 @@
 
 use bacnet_types::primitives::PropertyValue;
 
-use crate::octets::hex_sep;
+use bacnet_types::hex::Hex;
 
 /// A `PropertyValue` as plain text, with no property context: the
 /// capture decode tree and the CLI's tag views use it; read values go
@@ -17,7 +17,7 @@ pub fn format_property_value(value: &PropertyValue) -> String {
         PropertyValue::Real(v) => format!("{v}"),
         PropertyValue::Double(v) => format!("{v}"),
         PropertyValue::OctetString(bytes) => {
-            format!("[{}]", hex_sep(bytes, " "))
+            format!("[{}]", Hex::lower(bytes).separated(' '))
         }
         PropertyValue::CharacterString(s) => crate::quoted::quote(s),
         PropertyValue::BitString { unused_bits, data } => {
@@ -84,7 +84,7 @@ pub fn format_property_value(value: &PropertyValue) -> String {
             format!("[{}]", formatted.join(", "))
         }
         PropertyValue::ApplicationData(bytes) => {
-            format!("application-data([{}])", hex_sep(bytes, " "))
+            format!("application-data([{}])", Hex::lower(bytes).separated(' '))
         }
     }
 }

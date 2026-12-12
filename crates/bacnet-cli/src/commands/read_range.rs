@@ -44,7 +44,7 @@ use serde::Serialize;
 use super::read::{format_items, formatter};
 pub use super::read_range_options::RangeOptions;
 use crate::output::{OutputFormat, screen};
-use bacnet_ops::octets::hex_sep;
+use bacnet_types::hex::Hex;
 
 /// Read a range of items from a list or log-buffer property: one read over
 /// the range `range` names, or with `--all` every page of a log.
@@ -325,7 +325,7 @@ fn log_rows(ack: &ReadRangeAck, columns: &LogColumns) -> Option<LogRows> {
                 .item_data
                 .get(error.offset..)
                 .filter(|rest| !rest.is_empty())
-                .map(|rest| hex_sep(rest, " ")),
+                .map(|rest| Hex::lower(rest).separated(' ').to_string()),
         },
     })
 }
@@ -548,7 +548,7 @@ fn recipient(recipient: &BACnetRecipient) -> String {
         BACnetRecipient::Address(address) => format!(
             "network {} mac [{}]",
             address.network_number,
-            hex_sep(&address.mac_address, " ")
+            Hex::lower(&address.mac_address).separated(' ')
         ),
     }
 }
