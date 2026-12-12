@@ -164,6 +164,12 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
         write: WriteTarget<'_>,
         value: &PropertyValue,
     ) -> Option<Result<(), Error>> {
+        // A change to a BACnet/SC port is made here, or refused (#2852).
+        if let Some(sc_port) = self.sc_port.and_then(|cell| cell.get())
+            && let Some(result) = sc_port.commit(db, write, value)
+        {
+            return Some(result);
+        }
         self.commit_mandatory_policy(db, write, value)
     }
 

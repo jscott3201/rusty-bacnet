@@ -233,6 +233,11 @@ pub(super) struct WriteAudit<'a, T: TransportPort> {
     /// Boxed: a write's audit record is large, and a read, which never
     /// has one, would otherwise carry its space in its handler (#1713).
     pending: Option<Box<PendingWrite>>,
+    /// Where the request keeps its decisions on changes to BACnet/SC
+    /// ports (#2852), which its writes pass under the guard: the cell of
+    /// a handler that writes, empty unless the request named such a
+    /// port's object. A borrow, so the audit's own drop is what it was.
+    sc_port: Option<&'a super::sc_port_gate::ScPortCell>,
 }
 
 struct PendingWrite {
@@ -266,6 +271,22 @@ impl<'a, T: TransportPort + 'static> WriteAudit<'a, T> {
             source: BACnetRecipient::Device(crate::local_device::initiating_device(&config.device)),
             invoke_id: None,
             pending: None,
+            sc_port: None,
+        }
+    }
+
+    /// Keep the request's BACnet/SC port decisions in `cell`, the
+    /// handler's.
+    pub(super) fn carry_sc_port(&mut self, cell: &'a super::sc_port_gate::ScPortCell) {
+        self.sc_port = Some(cell);
+    }
+
+    /// Have every write of the request pass `writes` under the guard.
+    /// Once per request; an audit with no cell keeps nothing, and the
+    /// port's own write then refuses the change.
+    pub(super) fn sc_port_writes(&mut self, writes: super::sc_port_gate::ScPortWrites) {
+        if let Some(cell) = self.sc_port {
+            let _ = cell.set(Box::new(writes));
         }
     }
 
@@ -310,6 +331,7 @@ impl<'a, T: TransportPort + 'static> WriteAudit<'a, T> {
             source,
             invoke_id,
             pending: None,
+            sc_port: None,
         }
     }
 

@@ -2,7 +2,8 @@
 //!
 //! [`ServerPolicy`] answers every "may this peer do this?" question the
 //! server asks of an application: the covered mutations, LifeSafetyOperation,
-//! DeviceCommunicationControl and both AuditNotification services. Each
+//! DeviceCommunicationControl, both AuditNotification services and changes
+//! to a BACnet/SC port's settings. Each
 //! method has a documented default, so a policy overrides only what it
 //! decides.
 //!
@@ -113,6 +114,7 @@ use crate::audit_notification::{
 use crate::device_communication_control::DeviceCommunicationControlAuthorizationContext;
 use crate::life_safety::LifeSafetyOperationAuthorizationContext;
 use crate::mutation::MutationAuthorizationContext;
+use crate::sc_port_change::ScPortChangeContext;
 use bacnet_encoding::npdu::NpduAddress;
 pub use bacnet_transport::port::ScPrincipal;
 use bacnet_transport::port::TransportProvenance;
@@ -349,6 +351,66 @@ pub trait ServerPolicy: Send + Sync + 'static {
         let _ = context;
         false
     }
+
+    /// Whether a peer may change a BACnet/SC port's connection settings,
+    /// run its Command, or put such a change into effect (default: deny,
+    /// whatever [`authorize_mutation`](Self::authorize_mutation) answers).
+    ///
+    /// These settings decide whom the device connects to and whom it
+    /// accepts, so they have a decision of their own (#2852). It is asked
+    /// for a WriteProperty, or a WritePropertyMultiple element, to
+    /// SC_Direct_Connect_Initiate_Enable, SC_Direct_Connect_Accept_Enable
+    /// or Command of a BACnet/SC Network Port, after `authorize_mutation`
+    /// has allowed the write where that is asked, and independently of it:
+    /// a server with no policy, one whose
+    /// [`decides_mutations`](Self::decides_mutations) is `false`, and one
+    /// that allows every mutation all refuse these changes until this
+    /// method allows them. A refusal is answered SERVICES /
+    /// SERVICE_REQUEST_DENIED and changes nothing.
+    ///
+    /// A written value waits until a ReinitializeDevice ACTIVATE_CHANGES
+    /// or WARMSTART. While a port has values waiting, that request is
+    /// asked about here too, after its password, with
+    /// [`ScPortChangeKind::Activate`](crate::sc_port_change::ScPortChangeKind::Activate),
+    /// the settings that wait and their change generation. A refusal
+    /// answers the request SERVICES / SERVICE_REQUEST_DENIED: nothing goes
+    /// into effect on any port and the device does not restart. A password
+    /// alone never activates these changes, since a hub that relays the
+    /// request sees it and can send it again.
+    ///
+    /// Allow only a requester the device's identity can be trusted to: one
+    /// whose [`principal`](ScPortChangeContext::principal) is a certificate
+    /// the application knows. A request a hub relayed carries no
+    /// principal, so allowing one trusts that hub, and every member it
+    /// could speak for, with these settings.
+    ///
+    /// Asked with no database guard held, on Tokio's blocking pool as
+    /// `authorize_mutation` is (#2032), or on the request task for a
+    /// policy that [`decides_inline`](Self::decides_inline). A panic
+    /// denies. Every decision is counted
+    /// (`BACnetServer::sc_port_decision_counters`) and logged, without the
+    /// value.
+    ///
+    /// ```
+    /// use bacnet_server::ServerPolicy;
+    /// use bacnet_server::sc_port_change::ScPortChangeContext;
+    /// use bacnet_transport::port::ScPrincipal;
+    ///
+    /// /// Only the commissioning tool's certificate changes the port.
+    /// struct Site {
+    ///     commissioning: ScPrincipal,
+    /// }
+    ///
+    /// impl ServerPolicy for Site {
+    ///     fn authorize_sc_port_change(&self, context: &ScPortChangeContext) -> bool {
+    ///         context.principal() == Some(self.commissioning)
+    ///     }
+    /// }
+    /// ```
+    fn authorize_sc_port_change(&self, context: &ScPortChangeContext) -> bool {
+        let _ = context;
+        false
+    }
 }
 
 type Decide<C> = Arc<dyn Fn(&C) -> bool + Send + Sync>;
@@ -369,6 +431,7 @@ pub struct FnPolicy {
     audit_notification: Option<Decide<AuditNotificationAuthorizationContext>>,
     unconfirmed_audit_notification:
         Option<Decide<UnconfirmedAuditNotificationAuthorizationContext>>,
+    sc_port_change: Option<Decide<ScPortChangeContext>>,
 }
 
 impl FnPolicy {
@@ -437,6 +500,17 @@ impl FnPolicy {
         self.unconfirmed_audit_notification = Some(Arc::new(decide));
         self
     }
+
+    /// Decide changes to a BACnet/SC port with `decide`; see
+    /// [`ServerPolicy::authorize_sc_port_change`]. Without it every such
+    /// change is refused.
+    pub fn sc_port_change(
+        mut self,
+        decide: impl Fn(&ScPortChangeContext) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.sc_port_change = Some(Arc::new(decide));
+        self
+    }
 }
 
 impl<P: ServerPolicy + ?Sized> ServerPolicy for Arc<P> {
@@ -472,6 +546,9 @@ impl<P: ServerPolicy + ?Sized> ServerPolicy for Arc<P> {
         context: &UnconfirmedAuditNotificationAuthorizationContext,
     ) -> bool {
         (**self).authorize_unconfirmed_audit_notification(context)
+    }
+    fn authorize_sc_port_change(&self, context: &ScPortChangeContext) -> bool {
+        (**self).authorize_sc_port_change(context)
     }
 }
 
@@ -509,6 +586,9 @@ impl<P: ServerPolicy + ?Sized> ServerPolicy for Box<P> {
     ) -> bool {
         (**self).authorize_unconfirmed_audit_notification(context)
     }
+    fn authorize_sc_port_change(&self, context: &ScPortChangeContext) -> bool {
+        (**self).authorize_sc_port_change(context)
+    }
 }
 
 impl std::fmt::Debug for FnPolicy {
@@ -529,6 +609,7 @@ impl std::fmt::Debug for FnPolicy {
                 "unconfirmed_audit_notification",
                 &self.unconfirmed_audit_notification.is_some(),
             )
+            .field("sc_port_change", &self.sc_port_change.is_some())
             .finish()
     }
 }
@@ -580,6 +661,12 @@ impl ServerPolicy for FnPolicy {
         context: &UnconfirmedAuditNotificationAuthorizationContext,
     ) -> bool {
         self.unconfirmed_audit_notification
+            .as_ref()
+            .is_some_and(|decide| decide(context))
+    }
+
+    fn authorize_sc_port_change(&self, context: &ScPortChangeContext) -> bool {
+        self.sc_port_change
             .as_ref()
             .is_some_and(|decide| decide(context))
     }
