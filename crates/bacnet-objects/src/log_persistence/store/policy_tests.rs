@@ -21,7 +21,7 @@ use super::logs::{Logs, Replaying};
 use super::replay::{Finding, Recovered, SlotRead, recover};
 use super::{LogState, start};
 use crate::log_buffer::LogRecordBuffer;
-use crate::log_persistence::codec::MAX_SNAPSHOT_BYTES;
+use crate::log_persistence::codec::{self, MAX_SNAPSHOT_BYTES};
 use crate::log_persistence::tests::{Counted, event_record};
 use crate::log_persistence::{LogSnapshot, MemoryLogFiles};
 use crate::log_reporting::BufferReadyReporting;
@@ -214,6 +214,78 @@ fn a_torn_write_is_damage_only_for_a_family_that_says_so() {
         (snapshot.records.len(), snapshot.total_record_count),
         (2, 3)
     );
+}
+
+/// The same under a mark older than the image, where a checkpoint wrote
+/// its image and not yet the mark. Whole, the journal's transactions are
+/// the image's already and the journal is emptied. With the last one
+/// torn, its number was never verified with its body, so nothing says
+/// the image holds it: the three logs still empty the journal, and a
+/// family that says a torn write is damage keeps it.
+#[test]
+fn a_torn_write_under_an_older_mark_is_damage_only_for_a_family_that_says_so() {
+    let files = journaled::<Acknowledged>(3);
+    let found = recovered::<Acknowledged>(&files).unwrap();
+    let mut image = found.snapshot.unwrap();
+    image.generation = found.last_number;
+    let spare = usize::from(files.slot(0).is_some_and(|slot| !slot.is_empty()));
+    files.set_slot(spare, Some(codec::encode(&image).unwrap()));
+    for family in [
+        recovered::<EventLogs>(&files).unwrap().finding,
+        recovered::<Acknowledged>(&files).unwrap().finding,
+    ] {
+        assert_eq!(family, Finding::FinishEmpty);
+    }
+    let files = with_failed_checksum(&files, 2);
+
+    let found = recovered::<EventLogs>(&files).unwrap();
+    assert_eq!(found.finding, Finding::FinishEmpty);
+
+    let found = recovered::<Acknowledged>(&files).unwrap();
+    assert_eq!(found.finding, Finding::Damaged(DamageCause::TornTail));
+    assert!(found.highest_number > image.generation);
+    assert_eq!(found.snapshot.unwrap().records.len(), 3);
+}
+
+/// A count read out of damage moves the log's count forward only: a
+/// mark for a later image whose count is more than half the cycle on
+/// (behind, in numbers that come round) leaves the count where the
+/// replay left it, for every family. An image under such a count would
+/// not encode, and the log could not start.
+#[test]
+fn a_count_more_than_half_the_cycle_on_is_not_taken_from_damage() {
+    use crate::snapshot::journal::{MARK_OFFSET, Mark};
+
+    let with_mark = |total_record_count: u64| {
+        let files = journaled::<Acknowledged>(3);
+        let mut journal = files.journal().unwrap();
+        let mark = Mark {
+            generation: 9,
+            total_record_count,
+        }
+        .encode()
+        .unwrap();
+        journal[MARK_OFFSET..][..mark.len()].copy_from_slice(&mark);
+        files.set_journal(Some(journal));
+        files
+    };
+    // Within reach, the mark's count is the one to go on from.
+    let found = recovered::<Acknowledged>(&with_mark(40)).unwrap();
+    assert_eq!(found.finding, Finding::Damaged(DamageCause::MarkAhead));
+    assert_eq!((found.total_record_count, found.skipped), (40, 37));
+
+    fn stays<F>(far: &MemoryLogFiles)
+    where
+        F: ImageFamily<Snapshot = LogSnapshot<BACnetEventLogRecord>>,
+    {
+        let found = recovered::<F>(far).unwrap();
+        assert_eq!(found.finding, Finding::Damaged(DamageCause::MarkAhead));
+        assert_eq!((found.total_record_count, found.skipped), (3, 0));
+        assert!(codec::encode(&found.snapshot.unwrap()).is_ok());
+    }
+    let far = with_mark(3_000_000_000);
+    stays::<Acknowledged>(&far);
+    stays::<EventLogs>(&far);
 }
 
 /// `blank_journal_is_damage`: a journal with no header beside an image

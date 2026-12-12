@@ -297,6 +297,13 @@ pub(crate) fn recover<F: ImageFamily>(
             // entries carried.
             total = replayed.torn_record_count;
         }
+        if cycle.distance(from, total) > cycle.last() / 2 {
+            // More than half the cycle on is behind, in numbers that
+            // come round: a count read out of damage that says so is no
+            // count to go on from, and an image under it would not hold
+            // together. The count stays.
+            total = from;
+        }
         skipped = cycle.distance(from, total);
         F::set_total_record_count(&mut snapshot, total);
     }
@@ -354,7 +361,14 @@ fn finding(
     });
     if replayed.mark != of_image {
         return if replayed.applied == 0 {
-            Finding::FinishEmpty
+            if policy.torn_write_is_damage && replayed.tail == Tail::TornWrite {
+                // Nothing says whether the image holds what tore: its
+                // number was never verified with its body. Such a
+                // family keeps the journal as evidence here too.
+                Finding::Damaged(DamageCause::TornTail)
+            } else {
+                Finding::FinishEmpty
+            }
         } else {
             // Transactions follow an image the mark is not for. They
             // applied; an image of the result puts the mark right.

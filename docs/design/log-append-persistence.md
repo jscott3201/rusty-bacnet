@@ -2309,6 +2309,23 @@ For this family, by its policy:
   numbered as the transaction kept in the damaged copy is. The record
   count moves past what the torn transaction's header covered, as §15.4
   has it.
+- **The same under a mark older than the image**, where a checkpoint
+  wrote its image and not yet the mark. Whole transactions there are
+  the image's already and the journal is emptied. A torn one's number
+  was never verified with its body, so nothing says the image holds it,
+  and the journal is kept as damage. The fuzz target found this case
+  read as a journal to empty; its input is the seed
+  `audit-torn-write-under-an-older-mark`. A failed append answered by
+  an image from memory, with the power lost before the mark, reads this
+  way too: a report with nothing lost.
+- **A count read out of damage moves the count forward only**, for
+  every family. A mark for a later image, or a later transaction, can
+  name a count more than half the cycle on, which is behind in numbers
+  that come round. The count then stays where the replay left it. Taken
+  as read, an Audit Log image under such a count does not encode, and
+  the log could not start; the fuzz target found that too (seed
+  `audit-count-behind-out-of-damage`). The three logs renumber, so for
+  them this only stops a jump of more than 2^31.
 - **A tail that was never a whole header** stays an ordinary cut, with
   no copy (lead decision 13); under this policy the cut is logged at
   info with the number of octets dropped.
@@ -2343,12 +2360,13 @@ image built from its setup, when the setup has 64-bit numbers and an
 image; the oracle is in the target's module documentation
 (`crates/bacnet-objects/fuzz/src/journal.rs`). Five seeds cover a sound
 journal of the family's entries and each thing only this family reads
-as damage.
+as damage, and two more are the inputs of the two faults the target
+found in this part (§18.4).
 
 ### 18.7 The three logs
 
-Nothing they write has changed: the golden files and digests of §17.3
-pass unchanged. Two runs were added and pinned by the code before this
+Nothing they write has changed, but for the bound on a count read out
+of damage (§18.4): the golden files and digests of §17.3 pass unchanged. Two runs were added and pinned by the code before this
 part: a storage call that fails and the image from memory that answers
 it, and a start on a journal whose image already holds its transactions
 (whole, and with a torn tail), for each of the three logs.
