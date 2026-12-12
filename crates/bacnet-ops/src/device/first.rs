@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
+// The discovery table's clock, which is Tokio's: a paused test clock moves it.
+use bacnet_transport::runtime_clock::now;
 use tokio::sync::OwnedMutexGuard;
 
 use super::DeviceAddress;
@@ -431,9 +433,4 @@ impl<T: TransportPort + 'static> Client<T> {
         lock(&place).settled = true;
         settled
     }
-}
-
-/// Now on the discovery table's clock, which is tokio's.
-fn now() -> Instant {
-    tokio::time::Instant::now().into_std()
 }

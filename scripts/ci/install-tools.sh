@@ -8,7 +8,8 @@
 #
 #   bash scripts/ci/install-tools.sh cargo-nextest maturin
 #
-# Tools: cargo-nextest, cargo-deny, cargo-audit, maturin, cargo-fuzz.
+# Tools: cargo-nextest, cargo-deny, cargo-audit, cargo-machete, maturin,
+# cargo-fuzz.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -59,6 +60,13 @@ for tool in "$@"; do
         "$(pin CARGO_AUDIT_SHA256)"
       tar xzf "$tmp/archive" -C "$bin" --strip-components=1 "$dir/cargo-audit"
       cargo audit --version ;;
+    cargo-machete)
+      version=$(pin CARGO_MACHETE_VERSION)
+      dir=cargo-machete-v$version-x86_64-unknown-linux-musl
+      fetch "https://github.com/bnjbvr/cargo-machete/releases/download/v$version/$dir.tar.gz" \
+        "$(pin CARGO_MACHETE_SHA256)"
+      tar xzf "$tmp/archive" -C "$bin" --strip-components=1 "$dir/cargo-machete"
+      cargo machete --version ;;
     maturin)
       version=$(pin MATURIN_VERSION)
       fetch "https://github.com/PyO3/maturin/releases/download/v$version/maturin-x86_64-unknown-linux-musl.tar.gz" \

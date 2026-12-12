@@ -18,9 +18,7 @@ const MAX_DEVICE_TABLE_ENTRIES: usize = 4096;
 /// The clock the client ages rows by: Tokio's, which reads the system's
 /// monotonic clock unless a test has paused it, so a test's virtual time
 /// ages rows too.
-pub(crate) fn now() -> Instant {
-    tokio::time::Instant::now().into_std()
-}
+pub(crate) use bacnet_transport::runtime_clock::now;
 
 /// Information about a discovered BACnet device.
 #[derive(Debug, Clone)]

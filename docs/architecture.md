@@ -81,10 +81,11 @@ Selected direct dependencies
 
 `bacnet-client`, `bacnet-server` and `bacnet-endpoint` are all workspace
 `default-members`, along with the foundational crates, endpoint-core, `bacnet-ops-core`, `bacnet-ops`, `bacnet-tool`,
-integration tests, the MS/TP bus simulator and benchmarks. The CLI
-(`bacnet-cli`), the MCP server (`bacnet-mcp`) and PyO3 binding (`rusty-bacnet`)
-are excluded from default builds: the CLI and the MCP server pull in heavier
-application dependencies, and the Python
+integration tests and the MS/TP bus simulator. The CLI
+(`bacnet-cli`), the MCP server (`bacnet-mcp`), PyO3 binding (`rusty-bacnet`)
+and benchmarks (`bacnet-benchmarks`) are excluded from default builds: the
+CLI, the MCP server and the benchmarks pull in heavier application
+dependencies, and the Python
 extension needs its native Python build context. They remain workspace
 members and can be selected explicitly. So does the unpublished firmware link
 test, `firmware/link`, which links the MS/TP stack (`bacnet-mstp-codec`,

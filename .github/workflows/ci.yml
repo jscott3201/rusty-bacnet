@@ -9,7 +9,8 @@ name: CI
 #
 #   Lean  — every PR to dev/main, push to dev/main, v* tags, weekly, manual:
 #           lint (fmt, file-size cap, no-secret scan, script regressions,
-#           changelog fragments, the pins, the fuzz crates' lockfiles),
+#           changelog fragments, the pins, the fuzz crates' lockfiles,
+#           unused dependencies),
 #           clippy and rustdoc with warnings denied (every feature, the PyO3
 #           crate, and each published crate alone with default features, for
 #           Linux, Windows and macOS; the every-feature and PyO3 rustdoc runs
@@ -187,6 +188,17 @@ jobs:
       # lock` fails here, not in a scheduled fuzz run (docs/ci.md, "Fuzzing").
       - name: Fuzz crate lockfiles
         run: bash scripts/ci/fuzz.sh lock --check
+      # A [dependencies] entry no source file of its package names, in every
+      # package under the root, the fuzz crates included (#2925). Without
+      # --with-metadata, which can rewrite lock files, it reads the manifests
+      # alone: dev- and target-only dependencies aren't checked. A crate named
+      # only for its features goes in the package's
+      # [package.metadata.cargo-machete] ignored list (docs/ci.md, "Unused
+      # dependencies").
+      - name: Install cargo-machete
+        run: bash scripts/ci/install-tools.sh cargo-machete
+      - name: Unused dependencies
+        run: cargo machete
       - name: Rustfmt
         run: cargo fmt --all --check
       - name: File-size cap (700 LOC)
@@ -202,6 +214,10 @@ jobs:
           bash scripts/ci/check-no-secrets.sh
       - name: Plan script regressions
         run: bash scripts/ci/test-plan-skip.sh
+      # The script the Prune caches jobs run, here and in native-tests.yml,
+      # against a stub gh: no network and no real waits.
+      - name: Prune-caches script regressions
+        run: bash scripts/ci/test-prune-caches.sh
       - name: MSRV script regressions
         run: python3 scripts/ci/test-check-msrv.py
       - name: Firmware size script regressions

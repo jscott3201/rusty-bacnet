@@ -94,7 +94,9 @@ mod port_ownership;
 mod port_retry;
 mod principal;
 mod rate_table;
-mod runtime_clock;
+// Shared with the workspace's other crates; not API for applications.
+#[doc(hidden)]
+pub mod runtime_clock;
 pub mod sc;
 pub mod sc_frame;
 #[cfg(feature = "sc-tls")]
