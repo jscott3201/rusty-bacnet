@@ -218,7 +218,7 @@ impl ObjectDatabase {
                     .zip(pems.by_kind())
                 {
                     self.check_certificate_slot(oid, instance, &files)?;
-                    let file = CertificateFile::new(instance, &name, kind, pem)?;
+                    let file = CertificateFile::new(instance, *oid, &name, kind, pem)?;
                     // As `add` will meet it: after the File a previous
                     // publication left there is taken out.
                     let over = (self.objects.get(&file.object_identifier()))
@@ -238,11 +238,19 @@ impl ObjectDatabase {
             }
             self.add(Box::new(file))?;
         }
+        // What the Files hold now is what is in effect.
+        let [operational, first, second, _] = pems.by_kind().map(|pem| pem.unwrap_or(&[]).to_vec());
+        let in_effect = bacnet_types::sc_port::ScPortCertificatePems {
+            operational,
+            issuers: [first, second],
+        };
         for oid in &ports {
             if let Some(port) = self.builtin_sc_port_mut(oid) {
                 port.lend_sc_status_internal(status.clone());
+                port.sc_certificates_published(in_effect.clone());
             }
         }
+        self.sc_certificate_files_follow_ports();
         if self.clocks.clock.is_some() {
             self.lend_sc_clock_internal();
         }

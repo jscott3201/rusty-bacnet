@@ -183,7 +183,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 )
             }
             s if s == ConfirmedServiceChoice::ATOMIC_WRITE_FILE => {
-                mutation.atomic_write_file::<T>(db, audit).await
+                mutation.atomic_write_file::<T>(services, audit).await
             }
             s if s == ConfirmedServiceChoice::ADD_LIST_ELEMENT
                 || s == ConfirmedServiceChoice::REMOVE_LIST_ELEMENT =>

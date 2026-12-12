@@ -35,6 +35,12 @@ struct Link {
     fixed: AtomicBool,
     /// Not zero: the link refuses an activation once it has made this many.
     activations_taken: AtomicUsize,
+    /// What it was last asked to check or to put into effect.
+    asked: std::sync::Mutex<Option<ScPortChanges>>,
+    /// Set, the link checks the certificates that wait as a real link
+    /// does: with its TLS library, over the configuration it runs on.
+    #[cfg(feature = "sc-tls")]
+    tls: std::sync::OnceLock<bacnet_transport::sc_tls::ScNodeTlsConfig>,
 }
 
 impl ScPortStatus for Link {
@@ -53,7 +59,13 @@ impl ScPortStatus for Link {
     fn can_change(&self) -> bool {
         !self.fixed.load(Ordering::SeqCst)
     }
-    fn check(&self, _: &ScPortChanges) -> Result<(), ScPortRefusal> {
+    fn check(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
+        *self.asked.lock().unwrap() = Some(changes.clone());
+        #[cfg(feature = "sc-tls")]
+        if let Some(tls) = self.tls.get() {
+            let now = tokio_rustls::rustls::pki_types::UnixTime::now();
+            return tls.check_port_changes(changes, true, now);
+        }
         match self.refuse.load(Ordering::SeqCst) {
             true => Err(ScPortRefusal::not_changeable()),
             false => Ok(()),
@@ -91,12 +103,37 @@ async fn site(policy: Option<FnPolicy>) -> Site {
 /// [`site`], with a second BACnet/SC port, 3, on the same link when
 /// `second` is set.
 async fn site_with(policy: Option<FnPolicy>, second: bool) -> Site {
+    let built = Built {
+        second,
+        ..Built::default()
+    };
+    site_built(policy, built).await
+}
+
+/// What a test's site is built with beyond [`site`]'s.
+#[derive(Default)]
+struct Built {
+    /// A second BACnet/SC port, 3, on the same link.
+    second: bool,
+    /// Port 2's declaration lends a hub.
+    hub: bool,
+    /// What the certificate Files hold when published.
+    pems: bacnet_objects::database::ScCertificatePems,
+}
+
+async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
+    let Built { second, hub, pems } = built;
     let mut reporter = reporter();
     let mut operations = AuditOperationFlags::empty();
     operations.insert(AuditOperation::WRITE);
     operations.insert(AuditOperation::GENERAL);
     reporter.set_auditable_operations(operations).unwrap();
-    let sc = NetworkPortObject::new_sc(2, "sc", 7, [2; 6], 1476).unwrap();
+    let mut profile = bacnet_objects::network_port::ScPortProfile::default();
+    if hub {
+        let lent = bacnet_objects::network_port::ScHubFunction::new(Arc::new(files::Hub));
+        profile = profile.with_hub_function(lent);
+    }
+    let sc = NetworkPortObject::new_sc_with_profile(2, "sc", 7, [2; 6], 1476, profile).unwrap();
     let mut command = CommandObject::new(1, "CMD-1").unwrap();
     let action = BACnetActionCommand {
         device_identifier: None,
@@ -144,7 +181,7 @@ async fn site_with(policy: Option<FnPolicy>, second: bool) -> Site {
         }
         db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
         let view: Arc<dyn ScPortStatus> = link.clone();
-        db.publish_sc_ports_internal(Some(view), &Default::default(), [0; 16])
+        db.publish_sc_ports_internal(Some(view), &pems, [0; 16])
             .unwrap();
     }
     f.server.own_sc_ports_for_test().await;
@@ -676,10 +713,10 @@ async fn a_failed_check_activates_nothing() {
 }
 
 /// §6.4's test on every WriteProperty: a request whose first parameter is
-/// a Network Port identifier matches, whatever the instance, and no other
-/// object type, tag or shorter request does.
+/// a Network Port or a File identifier matches, whatever the instance, and
+/// no other object type, tag or shorter request does.
 #[test]
-fn the_write_test_matches_network_port_identifiers_only() {
+fn the_write_test_matches_network_port_and_file_identifiers_only() {
     let names = |oid: ObjectIdentifier| {
         let request = WritePropertyRequest {
             object_identifier: oid,
@@ -690,26 +727,31 @@ fn the_write_test_matches_network_port_identifiers_only() {
         };
         let mut octets = BytesMut::new();
         request.encode(&mut octets).unwrap();
-        sc_port_gate::names_network_port(&octets)
+        sc_port_gate::names_sc_target(&octets)
     };
     let oid =
         |kind: u32, instance| ObjectIdentifier::new(ObjectType::from_raw(kind), instance).unwrap();
-    let port = ObjectType::NETWORK_PORT.to_raw();
-    for instance in [0, 1, 0x3F_FFFF] {
-        assert!(names(oid(port, instance)), "instance {instance}");
-        assert!(!names(oid(port - 1, instance)));
-        assert!(!names(oid(port + 1, instance)));
+    let wanted = [ObjectType::NETWORK_PORT, ObjectType::FILE].map(ObjectType::to_raw);
+    for kind in 0..1024 {
+        for instance in [0, 1, 0x3F_FFFF] {
+            assert_eq!(names(oid(kind, instance)), wanted.contains(&kind), "{kind}");
+        }
     }
-    assert!(!names(oid(0, 0)));
-    assert!(!names(oid(1023, 0x3F_FFFF)));
     // Another tag ahead of the same octets, and requests too short to
     // hold an identifier.
-    assert!(!sc_port_gate::names_network_port(&[
-        0x1C, 0x0E, 0x00, 0x00, 0x01
-    ]));
-    assert!(!sc_port_gate::names_network_port(&[0x0C, 0x0E, 0x00]));
-    assert!(!sc_port_gate::names_network_port(&[]));
+    for head in [[0x0E, 0x00], [0x02, 0x80]] {
+        assert!(sc_port_gate::names_sc_target(&[
+            0x0C, head[0], head[1], 0, 1
+        ]));
+        assert!(!sc_port_gate::names_sc_target(&[
+            0x1C, head[0], head[1], 0, 1
+        ]));
+        assert!(!sc_port_gate::names_sc_target(&[0x0C, head[0], head[1]]));
+    }
+    assert!(!sc_port_gate::names_sc_target(&[]));
 }
 
+#[path = "sc_port_file_tests.rs"]
+mod files;
 #[path = "sc_port_change_guard_tests.rs"]
 mod guard;

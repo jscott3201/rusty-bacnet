@@ -90,6 +90,7 @@ impl PendingSlot {
     pub(super) fn keep_sc_port(&mut self, writes: ScPortWrites) {
         match &mut self.0 {
             Some(held) => {
+                debug_assert!(held.sc_port.is_none(), "one set of decisions a request");
                 if held.sc_port.is_none() {
                     held.sc_port = Some(writes);
                 }

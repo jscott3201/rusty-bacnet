@@ -129,3 +129,28 @@ fn the_size_cap_is_exact() {
     let pem = block(CERTIFICATE, core::str::from_utf8(&body).unwrap());
     assert!(!is_one_pem_block(pem.as_bytes(), CERTIFICATE));
 }
+
+/// Waiting certificates count as waiting, and neither they nor the
+/// changes that carry them print a File's text.
+#[test]
+fn waiting_certificates_wait_and_print_their_lengths() {
+    use super::{ScPortCertificatePems, ScPortChanges};
+    let mut changes = ScPortChanges::default();
+    assert!(changes.is_empty());
+    let pem = block(CERTIFICATE, "c2VjcmV0");
+    changes.certificates = Some(ScPortCertificatePems {
+        operational: pem.clone().into_bytes(),
+        issuers: [pem.clone().into_bytes(), vec![]],
+    });
+    assert!(!changes.is_empty());
+    let shown = format!("{changes:?}");
+    assert!(
+        !shown.contains("BEGIN") && !shown.contains("c2VjcmV0"),
+        "{shown}"
+    );
+    let lengths = format!(
+        "operational_octets: {0}, issuer_octets: [{0}, 0]",
+        pem.len()
+    );
+    assert!(shown.contains(&lengths), "{shown}");
+}

@@ -230,3 +230,62 @@ fn the_second_ask_is_at_the_nearest_end_of_the_period_or_not_at_all() {
     let before = UnixTime::since_unix_epoch(Duration::from_secs(start.as_secs() - 1));
     assert!(candidate.verdict(true, before).is_err());
 }
+
+/// The dry run a link's `check` makes (design note §6.9): the waiting
+/// certificates get both questions and the first fault comes back as the
+/// port reports it; no certificates waiting pass; and a waiting write of
+/// the accept setting decides whether the server role is asked, before
+/// the setting in effect.
+#[test]
+fn the_dry_run_asks_both_questions_of_the_waiting_certificates() {
+    use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier as P};
+    use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges};
+
+    let (ca, leaf, tls) = site();
+    let now = UnixTime::now();
+    let waiting = |operational: String, issuer: String, accept: Option<bool>| {
+        let mut changes = ScPortChanges::default();
+        changes.direct_accept = accept;
+        changes.certificates = Some(ScPortCertificatePems {
+            operational: operational.into_bytes(),
+            issuers: [Vec::new(), issuer.into_bytes()],
+        });
+        changes
+    };
+    let verdict = |changes: &ScPortChanges, accepts: bool| {
+        (tls.check_port_changes(changes, accepts, now))
+            .map_err(|refusal| (refusal.error, refusal.property))
+    };
+    let security = |code| (ErrorClass::SECURITY, code);
+    let operational = Some(P::OPERATIONAL_CERTIFICATE_FILE);
+
+    // Nothing written to a File: nothing to ask.
+    assert_eq!(verdict(&ScPortChanges::default(), true), Ok(()));
+    // The running set, written back.
+    assert_eq!(verdict(&waiting(leaf.pem(), ca.pem(), None), true), Ok(()));
+
+    // The first question: one certificate each, for the held key.
+    let two = format!("{}{}", leaf.pem(), ca.pem());
+    assert_eq!(
+        verdict(&waiting(two, ca.pem(), None), false),
+        Err((security(ErrorCode::CERTIFICATE_MALFORMED), operational))
+    );
+    let stranger = ca.leaf(Spec::names(["node"]));
+    assert_eq!(
+        verdict(&waiting(stranger.pem(), ca.pem(), None), false),
+        Err((security(ErrorCode::UNKNOWN_CERTIFICATE_KEY), operational))
+    );
+    // The second: the library's verdict on the chain and the usages.
+    let invalid = Err((security(ErrorCode::CERTIFICATE_INVALID), operational));
+    assert_eq!(
+        verdict(&waiting(leaf.pem(), Ca::new().pem(), None), false),
+        invalid
+    );
+    let client_only = reissued(&ca, &leaf, Spec::names(["node"]).usage(Usage::ClientAuth));
+    let client_only = |accept| waiting(client_only.pem(), ca.pem(), accept);
+    assert_eq!(verdict(&client_only(None), false), Ok(()));
+    assert_eq!(verdict(&client_only(None), true), invalid);
+    // The accept setting that waits goes before the one in effect.
+    assert_eq!(verdict(&client_only(Some(false)), true), Ok(()));
+    assert_eq!(verdict(&client_only(Some(true)), false), invalid);
+}

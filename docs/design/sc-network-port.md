@@ -1171,7 +1171,8 @@ claim 23 or lower". Claims 22 and 23 are unaffected.
 - **A shorter certificate.** A stream write does not shorten a File, so
   a shorter certificate written over a longer one leaves the old tail,
   which fails validation. A writer sets File_Size to 0 first; the CLI's
-  certificate command does.
+  certificate command does. (As built, §6.14: the write itself is
+  refused, since a File takes one whole certificate at a time.)
 - **Revocation.** No revocation checking exists
   (`tls_config.rs` documents that CRLs are skipped); CERTIFICATE_REVOKED,
   optional in Y24, is never answered.
@@ -1588,10 +1589,7 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
 
 **For the later parts.**
 
-- 3b-2 takes the three asks of 3a's review: the `debug_assert!` that
-  `keep_sc_port` finds no port held, the note where `decide_attempts`
-  walks past a Command kind error, and the File kinds of
-  `ScPortChangeKind`.
+- 3b-2 took the three asks of 3a's review (§6.14).
 - 3b-3's start path builds its configuration from stored certificates
   through `verified_or_outside_validity`, and an activation through
   `verified`; the candidate type leaves no other way. Start also probes
@@ -1604,6 +1602,85 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   issuers. No real link implements `activate` before that check is in
   place: until then a change of trust could cut the device off from its
   hub with no way back over the network.
+
+### 6.14 As built (PR 3b-2)
+
+3b-2 is the writes to the certificate Files and the validation of what
+they hold. It stays closed: no real link says it can change, so no port
+takes these writes outside the tests, and claim 24 with an SC port is
+still refused.
+
+**Where the note was wrong or silent, and what was built.**
+
+- *A write carries one whole certificate, judged when it is made.* §6.7
+  left a shorter certificate over a longer one to fail at validation.
+  What a peer writes here becomes trust material, so the File applies
+  its rule at the write and never holds anything else
+  (`CertificateFile::write`): a stream write starts at the File's first
+  octet (an append only to an empty File), else SERVICES /
+  INVALID_FILE_START_POSITION; it is at most 64 KiB, judged before the
+  octets are copied, else OBJECT / FILE_FULL; it is one PEM
+  `CERTIFICATE` block and nothing else (`is_one_pem_block`) and no
+  shorter than what the File holds, else SECURITY /
+  CERTIFICATE_MALFORMED. File_Size takes 0, which empties the File, and
+  the size it has; any other is PROPERTY / VALUE_OUT_OF_RANGE. A record
+  write is the handler's INVALID_FILE_ACCESS_METHOD. So a File holds
+  nothing, or the octets of one accepted write, and a part of a
+  certificate, a second block or a key never reach one. The cost: a
+  certificate goes in one AtomicWriteFile request, segmented when it is
+  larger than an APDU, and within the server's AtomicWriteFile budget
+  (16 KiB of stream data by default, which an application raises for
+  larger certificates).
+- *What a File reads before an activation.* As §6.5 says, the File
+  holds what was written and reads it back: its data, File_Size and
+  Modification_Date are the waiting certificate's. The port keeps the
+  copy in effect and compares at each write, so Changes_Pending is what
+  tells a reader that a File is not in effect yet; the same octets
+  written back clear it. What the device presents on a connection is
+  the link's and does not move before an activation.
+- *Read_Only* reads FALSE on the operational and issuer Files of a port
+  that takes changes, a port with a lent hub included, and TRUE on every
+  other certificate File and on the signing request's always. It is set
+  at a publication and when a server takes the ports; the guarded pass
+  judges the port as it is then.
+- *The token.* `ScPortChangeKind` gains `OperationalCertificate` and
+  `IssuerCertificate(slot)`. A File remembers the port that names it,
+  and `apply_sc_certificate_write_internal` checks the token against
+  that port and the File's kind, as the port's rows are checked. The
+  File lends no storage to write and no File configuration, and its
+  `write_property` refuses every row, so `get_mut`, a handler, an
+  object writing for a peer and the bindings reach nothing.
+- *A lent hub.* The server refuses before the policy is asked, and logs
+  it (throttled, not counted as a decision); the port refuses again
+  under the guard, with a token too.
+- *The request path.* AtomicWriteFile is decided ahead of the guard on a
+  server that holds an SC port (`sc_port_files::decide_file_write`),
+  and the handler hands the stream write of such a File to the
+  request's audit (`AtomicWriteObserver::commit_stream`), which makes it
+  with the decision or refuses. A WriteProperty of File_Size goes the
+  way the port's rows go; the test every WriteProperty makes is now
+  two comparisons (Network Port or File). A request with no decisions,
+  on a server with no lease, can only be refused: the token method is
+  the one way to the octets.
+- *Validation.* While a File differs, `ScPortChanges::certificates`
+  carries all three as the Files hold them, so a link judges the set it
+  would run on. `ScNodeTlsConfig::check_port_changes` is the dry run a
+  link's `check` makes: both questions of §6.13, the candidate dropped.
+  VALIDATE_CHANGES asks under the database guard, as 3a built it, so
+  the library's verification runs there; an activation's check runs
+  with no guard.
+- *Activation* here is the object's half: the copies in effect take the
+  set the link took, in the hold that asked it. Saving it is 3b-3.
+- *Audit.* An AtomicWriteFile record names the File and the result and
+  carries no value; a File_Size record carries the two sizes.
+- *From 3b-1's review.* The file backend takes `nix` for the systems
+  the transport takes it for, and on any other Unix-like system refuses
+  every save and load. The `sc_port_restore` fuzz oracle bounds the
+  octets a decode asks for as well as its allocation calls.
+
+**For the later parts.** 3b-3 adds a GENERAL record naming the SHA-256
+of each activated File (§6.10); 3c's client command writes File_Size 0
+before a certificate.
 
 ## 7. Identity
 

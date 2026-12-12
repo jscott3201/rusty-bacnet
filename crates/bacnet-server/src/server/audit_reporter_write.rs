@@ -192,3 +192,31 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
         self.complete(db, Some(bacnet_device_core::reply::error_fields(error)));
     }
 }
+
+/// An AtomicWriteFile passes the audit under the guard: a write to a
+/// certificate File of a BACnet/SC port is made here, with the request's
+/// decision, or refused (#2852), and every outcome is recorded.
+impl<T: TransportPort + 'static> crate::handlers::AtomicWriteObserver for WriteAudit<'_, T> {
+    fn writes(&self, db: &ObjectDatabase, file: &ObjectIdentifier) -> bool {
+        self.pending.sc_port().is_some() && db.sc_certificate_file_internal(file).is_some()
+    }
+
+    fn commit_stream(
+        &mut self,
+        db: &mut ObjectDatabase,
+        file: ObjectIdentifier,
+        start: bacnet_objects::file::FileWriteStart,
+        data: &[u8],
+    ) -> Option<Result<u64, Error>> {
+        self.pending.sc_port()?.commit_file(db, file, start, data)
+    }
+
+    fn completed(
+        &mut self,
+        db: &mut ObjectDatabase,
+        target: ObjectIdentifier,
+        result: &Result<(), Error>,
+    ) {
+        self.file_completed(db, target, result);
+    }
+}

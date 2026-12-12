@@ -55,7 +55,7 @@ use std::fmt;
 use std::time::Duration;
 
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
-use bacnet_types::sc_port::{ScPortRefusal, is_one_pem_block};
+use bacnet_types::sc_port::{ScPortChanges, ScPortRefusal, is_one_pem_block};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, UnixTime};
 
@@ -408,6 +408,37 @@ impl ScNodeTlsConfig {
             Some(fault) => Err(fault),
             None => Ok(()),
         }
+    }
+
+    /// The dry run of a port's waiting values, for a link's
+    /// [`ScPortStatus::check`](bacnet_types::sc_port::ScPortStatus::check):
+    /// whether this node could run on the certificates in `changes` at
+    /// `at`, changing nothing. Both questions are asked
+    /// ([`with_port_certificates`](Self::with_port_certificates), then
+    /// the candidate's [`verdict`](ScPortCertificateCandidate::verdict))
+    /// and the first fault is returned as the port reports it
+    /// ([`ScPortCertificateFault::refusal`]). The candidate is dropped:
+    /// nothing here hands out a configuration. `direct_accept` says
+    /// whether the port accepts direct connections now; a waiting write of
+    /// that setting in `changes` goes before it. Changes with no
+    /// certificates pass.
+    pub fn check_port_changes(
+        &self,
+        changes: &ScPortChanges,
+        direct_accept: bool,
+        at: UnixTime,
+    ) -> Result<(), ScPortRefusal> {
+        let Some(written) = &changes.certificates else {
+            return Ok(());
+        };
+        let certificates = ScPortCertificates {
+            operational: &written.operational,
+            issuers: written.issuers.each_ref().map(Vec::as_slice),
+        };
+        let accepts = changes.direct_accept.unwrap_or(direct_accept);
+        self.with_port_certificates(&certificates)
+            .and_then(|candidate| candidate.verdict(accepts, at))
+            .map_err(|fault| fault.refusal())
     }
 
     /// The library's refusal in each role the port needs, the client's

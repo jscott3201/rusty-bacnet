@@ -3,22 +3,45 @@
 //! Addendum 135-2020cc has an SC port name a File for its operational
 //! certificate, two for its issuers and one for its certificate signing
 //! request (Clauses 12.56.Y24 to Y26). The server creates them when it
-//! publishes the port at claim 24 and later. Until the writable phase
-//! lands they refuse every change: a property write is WRITE_ACCESS_DENIED,
-//! and Read_Only reads TRUE, so AtomicWriteFile is FILE_ACCESS_DENIED.
-//! The database won't remove or replace one while it is served either.
+//! publishes the port at claim 24 and later. The database won't remove or
+//! replace one while it is served.
 //!
 //! A File holds public material only: one PEM block, a certificate or a
 //! signing request, never a key, and no more than 64 KiB.
+//!
+//! **Writes.** What a certificate File holds becomes the device's identity
+//! or its trust at the next activation, so nothing that holds the object
+//! can change it: its `write_property` refuses every property, and it
+//! lends no File storage to write and no File configuration, to a
+//! handler, an object writing for a peer or the application alike. The
+//! one way in is `CertificateFile::write`, which only the database's
+//! [`apply_sc_certificate_write_internal`](crate::database::ObjectDatabase::apply_sc_certificate_write_internal)
+//! reaches, with a change token (`sc_change`). The signing request's File
+//! takes no write at all.
+//!
+//! **A write carries a whole certificate.** A stream write must start at
+//! the File's first octet, be one PEM `CERTIFICATE` block and nothing
+//! else within 64 KiB, and be no shorter than what the File holds: a
+//! stream write shortens no File, and the tail of an earlier certificate
+//! behind a new one is not one block. A writer with a shorter certificate
+//! writes File_Size 0 first, the only size a write of File_Size takes. So
+//! a File holds nothing, or exactly the octets of one such write; a part
+//! of a certificate, a second block and a key never reach it.
+//!
+//! **Read_Only** reads FALSE on the operational and issuer Files of a port
+//! that takes changes (`ScPort::takes_changes`), and TRUE on any other.
+//! A File reads what was last written to it; whether that is in effect is
+//! the port's to say (Changes_Pending), which keeps the activated copy.
 
 use crate::prelude::*;
 use alloc::borrow::Cow;
-use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier};
 use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_types::sc_port::is_one_pem_block;
 
 use crate::common;
-use crate::file::{FileObject, FileRecordRead, FileStorage, FileStreamRead};
+use crate::file::{FileObject, FileRecordRead, FileStorage, FileStreamRead, FileWriteStart};
 use crate::property_metadata::{PropertyMetadata, PropertyWriteCapability};
 use crate::traits::BACnetObject;
 
@@ -64,13 +87,34 @@ impl CertificateKind {
     ];
 }
 
+/// A write to a certificate File, as a change token allows it.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum ScCertificateWrite<'a> {
+    /// An AtomicWriteFile stream write of `data` at `start`.
+    Stream {
+        /// Where the request starts the write.
+        start: FileWriteStart,
+        /// The octets written.
+        data: &'a [u8],
+    },
+    /// A write of File_Size.
+    Size(u64),
+}
+
 /// One certificate File of a BACnet/SC port: a stream-access File that
-/// refuses every change. See the module docs.
-pub(crate) struct CertificateFile(FileObject);
+/// refuses every change but a write through its port's token. See the
+/// module docs.
+pub(crate) struct CertificateFile {
+    file: FileObject,
+    /// The port that names this File.
+    port: ObjectIdentifier,
+    kind: CertificateKind,
+}
 
 impl CertificateFile {
-    /// The File `instance` of the port named `port`, holding `pem` (empty
-    /// when `None`).
+    /// The File `instance` of the port `port`, named `port_name`, holding
+    /// `pem` (empty when `None`).
     ///
     /// # Errors
     ///
@@ -78,19 +122,102 @@ impl CertificateFile {
     /// of the kind's label within [`MAX_CERTIFICATE_FILE_OCTETS`].
     pub(crate) fn new(
         instance: u32,
-        port: &str,
+        port: ObjectIdentifier,
+        port_name: &str,
         kind: CertificateKind,
         pem: Option<&[u8]>,
     ) -> Result<Self, Error> {
-        let mut file = FileObject::new(instance, kind.name(port), "application/x-pem-file")?;
+        let mut file = FileObject::new(instance, kind.name(port_name), "application/x-pem-file")?;
         file.set_max_file_size(MAX_CERTIFICATE_FILE_OCTETS as u64);
         if let Some(pem) = pem {
             check_pem(pem, kind.label())?;
             file.set_data(pem.to_vec());
         }
         file.set_read_only(true);
-        Ok(Self(file))
+        Ok(Self { file, port, kind })
     }
+
+    /// The port that names this File, and which of its certificates the
+    /// File holds.
+    pub(crate) fn named_by(&self) -> (ObjectIdentifier, CertificateKind) {
+        (self.port, self.kind)
+    }
+
+    /// What the File holds.
+    pub(crate) fn pem(&self) -> &[u8] {
+        self.file.data()
+    }
+
+    /// Say whether the File's port takes changes now, which Read_Only
+    /// follows. The signing request's File stays read-only.
+    pub(crate) fn set_port_takes_changes(&mut self, takes: bool) {
+        let writable = takes && self.kind != CertificateKind::SigningRequest;
+        self.file.set_read_only(!writable);
+    }
+
+    /// Make `write`, for the database, which has checked the change token
+    /// against this File's port: see the module docs for what is taken.
+    /// The position written at, for a stream write. A refusal changes
+    /// nothing, and so does a File_Size equal to the File's.
+    ///
+    /// # Errors
+    ///
+    /// - SERVICES / FILE_ACCESS_DENIED or PROPERTY / WRITE_ACCESS_DENIED
+    ///   for a File that reads Read_Only TRUE;
+    /// - SERVICES / INVALID_FILE_START_POSITION for a stream write that
+    ///   does not start at the File's first octet;
+    /// - OBJECT / FILE_FULL for more than [`MAX_CERTIFICATE_FILE_OCTETS`],
+    ///   judged before the octets are copied;
+    /// - SECURITY / CERTIFICATE_MALFORMED for octets that are not one PEM
+    ///   certificate block, or that are fewer than the File holds;
+    /// - PROPERTY / VALUE_OUT_OF_RANGE for a File_Size other than 0.
+    pub(crate) fn write(&mut self, write: ScCertificateWrite<'_>) -> Result<u64, Error> {
+        let held = self.file.data().len();
+        match write {
+            _ if self.file.read_only() => Err(write.denied()),
+            ScCertificateWrite::Stream { start, data } => {
+                let first = match start {
+                    FileWriteStart::At(position) => position == 0,
+                    FileWriteStart::Append => held == 0,
+                };
+                if !first {
+                    return Err(services_error(ErrorCode::INVALID_FILE_START_POSITION));
+                }
+                if data.len() > MAX_CERTIFICATE_FILE_OCTETS {
+                    return Err(Error::protocol(ErrorClass::OBJECT, ErrorCode::FILE_FULL));
+                }
+                if data.len() < held || !is_one_pem_block(data, self.kind.label()) {
+                    return Err(Error::protocol(
+                        ErrorClass::SECURITY,
+                        ErrorCode::CERTIFICATE_MALFORMED,
+                    ));
+                }
+                self.file.set_data(data.to_vec());
+                Ok(0)
+            }
+            ScCertificateWrite::Size(size) if size == held as u64 => Ok(0),
+            ScCertificateWrite::Size(0) => {
+                self.file.set_data(Vec::new());
+                Ok(0)
+            }
+            ScCertificateWrite::Size(_) => Err(common::value_out_of_range_error()),
+        }
+    }
+}
+
+impl ScCertificateWrite<'_> {
+    /// The refusal of this write where nothing allows it: FILE_ACCESS_DENIED
+    /// for a stream write, WRITE_ACCESS_DENIED for a write of File_Size.
+    pub(crate) fn denied(&self) -> Error {
+        match self {
+            Self::Stream { .. } => services_error(ErrorCode::FILE_ACCESS_DENIED),
+            Self::Size(_) => common::write_access_denied_error(),
+        }
+    }
+}
+
+fn services_error(code: ErrorCode) -> Error {
+    Error::protocol(ErrorClass::SERVICES, code)
 }
 
 /// Refuse anything but one PEM block labelled `label`, in ASCII, of at most
@@ -104,8 +231,7 @@ fn check_pem(pem: &[u8], label: &str) -> Result<(), Error> {
     if !pem.is_ascii() {
         return Err(refused("a BACnet/SC certificate File holds PEM text"));
     }
-    let one_block = bacnet_types::sc_port::is_one_pem_block(pem, label);
-    if !one_block {
+    if !is_one_pem_block(pem, label) {
         return Err(refused(
             "a BACnet/SC certificate File holds one PEM certificate or signing request \
              and nothing else",
@@ -116,24 +242,25 @@ fn check_pem(pem: &[u8], label: &str) -> Result<(), Error> {
 
 impl FileStorage for CertificateFile {
     fn read_stream(&self, start: u64, count: u64) -> Result<FileStreamRead, Error> {
-        self.0.read_stream(start, count)
+        self.file.read_stream(start, count)
     }
 
     fn read_records(&self, start: u64, count: u64) -> Result<FileRecordRead, Error> {
-        self.0.read_records(start, count)
+        self.file.read_records(start, count)
     }
-    // The writes keep the trait's refusal, FILE_ACCESS_DENIED.
+    // The writes keep the trait's refusal, FILE_ACCESS_DENIED: a write
+    // comes through `CertificateFile::write` or not at all.
 }
 
 impl BACnetObject for CertificateFile {
     crate::traits::no_event_standing!();
 
     fn object_identifier(&self) -> ObjectIdentifier {
-        self.0.object_identifier()
+        self.file.object_identifier()
     }
 
     fn object_name(&self) -> &str {
-        self.0.object_name()
+        self.file.object_name()
     }
 
     fn read_property(
@@ -141,7 +268,7 @@ impl BACnetObject for CertificateFile {
         property: PropertyIdentifier,
         array_index: Option<u32>,
     ) -> Result<PropertyValue, Error> {
-        self.0.read_property(property, array_index)
+        self.file.read_property(property, array_index)
     }
 
     fn write_property(
@@ -159,12 +286,18 @@ impl BACnetObject for CertificateFile {
     }
 
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
+        // File_Size is the one row a write changes, on a File that takes
+        // writes, and then only through the port's token.
+        let writable = !self.file.read_only();
         Cow::Owned(
-            self.0
+            self.file
                 .property_metadata()
                 .iter()
                 .map(|row| PropertyMetadata {
-                    write_capability: PropertyWriteCapability::ReadOnly,
+                    write_capability: match row.property_identifier {
+                        PropertyIdentifier::FILE_SIZE if writable => row.write_capability,
+                        _ => PropertyWriteCapability::ReadOnly,
+                    },
                     ..*row
                 })
                 .collect(),
@@ -174,12 +307,35 @@ impl BACnetObject for CertificateFile {
     fn file_storage(&self) -> Option<&dyn FileStorage> {
         Some(self)
     }
+
+    // No `file_storage_mut` and no `file_configuration_mut`: see the
+    // module docs.
+
+    fn timed(&mut self) -> Option<&mut dyn crate::traits::Timed> {
+        Some(self)
+    }
+}
+
+/// Modification_Date follows the database's clock, as any File's does.
+impl crate::traits::Timed for CertificateFile {
+    fn bind_clocks(&mut self, clocks: &crate::traits::Clocks) {
+        crate::traits::Timed::bind_clocks(&mut self.file, clocks);
+    }
 }
 
 /// Whether `object` is a certificate File of an SC port.
 pub(crate) fn is_certificate_file(object: &(dyn BACnetObject + 'static)) -> bool {
-    object.object_identifier().object_type() == ObjectType::FILE
-        && object
-            .as_stored_any(crate::traits::ObjectStorageAccess(()))
-            .is::<CertificateFile>()
+    as_certificate_file(object).is_some()
+}
+
+/// `object` as the certificate File of an SC port it is, if it is one.
+pub(crate) fn as_certificate_file<'a>(
+    object: &'a (dyn BACnetObject + 'static),
+) -> Option<&'a CertificateFile> {
+    if object.object_identifier().object_type() != ObjectType::FILE {
+        return None;
+    }
+    object
+        .as_stored_any(crate::traits::ObjectStorageAccess(()))
+        .downcast_ref()
 }
