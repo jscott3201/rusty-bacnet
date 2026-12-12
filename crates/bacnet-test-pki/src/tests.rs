@@ -390,3 +390,34 @@ fn a_ca_spec_marked_ca_panics() {
 fn a_leaf_spec_with_a_name_constraint_panics() {
     let _ = Ca::new().leaf(localhost().excluding_dns("excluded.example"));
 }
+
+/// A certificate another CA issues for a leaf's existing key verifies under
+/// that CA, not the first, and rustls ties it to the same key.
+#[test]
+fn a_certificate_for_an_existing_key_is_that_keys_under_the_new_ca() {
+    for alg in [KeyAlg::P256, KeyAlg::MlDsa65] {
+        let (old, new) = (Ca::new(), Ca::root(Spec::new().key(alg)));
+        let leaf = old.leaf(Spec::names(["node"]).key(alg));
+        let reissued = new.certify(leaf.key(), Spec::names(["node"]));
+        assert_ne!(reissued.der(), leaf.der());
+        assert!(reissued.pem().starts_with("-----BEGIN CERTIFICATE-----"));
+
+        let verdict = |ca: &Ca| {
+            WebPkiClientVerifier::builder_with_provider(roots(ca), provider())
+                .build()
+                .unwrap()
+                .verify_client_cert(&reissued.der(), &[], UnixTime::now())
+                .map(drop)
+        };
+        assert_eq!(verdict(&new), Ok(()), "{alg:?}");
+        assert_eq!(refusal(verdict(&old)), CertificateError::UnknownIssuer);
+
+        let certified = rustls::sign::CertifiedKey::from_der(
+            vec![reissued.der()],
+            leaf.key().der(),
+            &provider(),
+        )
+        .unwrap();
+        assert_eq!(certified.keys_match(), Ok(()), "{alg:?}");
+    }
+}

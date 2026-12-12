@@ -239,6 +239,10 @@ impl std::error::Error for PublishError {
     }
 }
 
+/// The count the temporary names of this process take, one for every
+/// publish, so no two writers here try one name.
+static COUNT: AtomicU64 = AtomicU64::new(0);
+
 /// Replace the file at `path` with `bytes`, atomically and durably.
 ///
 /// A temporary file beside `path` (see the [module](self) for its name) is
@@ -255,9 +259,23 @@ impl std::error::Error for PublishError {
 /// temporary name (see the [module](self)) fails with
 /// [`io::ErrorKind::Other`], an error naming the target.
 pub fn publish(path: &Path, bytes: &[u8], options: Options) -> Result<DirectorySync, PublishError> {
-    static COUNT: AtomicU64 = AtomicU64::new(0);
     let names = temporary_names(path, &COUNT).map_err(before_in_place)?;
     publish_with(path, bytes, options, names, sync_parent)
+}
+
+/// [`publish`], synchronizing the directory with `sync` in place of
+/// [`sync_parent`]. Not a stable API: public so that the test of a caller
+/// that fails its save on a lost directory sync (the BACnet/SC port's
+/// certificate storage, #2852) can lose one.
+#[doc(hidden)]
+pub fn publish_synced_by(
+    path: &Path,
+    bytes: &[u8],
+    options: Options,
+    sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
+) -> Result<DirectorySync, PublishError> {
+    let names = temporary_names(path, &COUNT).map_err(before_in_place)?;
+    publish_with(path, bytes, options, names, sync)
 }
 
 /// [`publish`], trying the temporary names `names` gives, and synchronizing

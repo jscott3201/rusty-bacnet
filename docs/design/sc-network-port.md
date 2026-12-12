@@ -1482,6 +1482,129 @@ guard, is what AtomicWriteFile's path reuses; `ScPortRefusal`
 (`#[non_exhaustive]`, owned details) carries a per-file reason; and
 `Report::ScPort` carries the activation's audit.
 
+### 6.13 As built (PR 3b-1)
+
+PR 3b is four parts: 3b-1 the certificate checks and the storage, inert;
+3b-2 the certificate File writes and validation; 3b-3 activation with
+storage, the start checks and the application's port API; 3b-4 the live
+link. 3b-1 adds nothing a peer, a server setting or a start can reach.
+
+**Where the note was wrong or silent, and what was built.**
+
+- *No new dependency for the checks.* §6.9 planned rustls-webpki's
+  end-entity check as a direct dependency. The transport already asks
+  rustls's own client and server certificate verifiers about its own chain
+  with no session (`sc_tls/acceptance.rs`, #2872), with the provider of the
+  authentication policy, so the checks use that:
+  `ScNodeTlsConfig::port_certificate_verdict`. This settles two of the
+  "not verified" items below: the dry run needs no session, and the ML-DSA
+  policy runs on it. The server role's name check is passed over as the
+  hub name relaxation passes it over.
+- *One call builds what would run.* `ScNodeTlsConfig::with_port_certificates`
+  decodes the three Files, compares the operational certificate with the
+  held key (`CertifiedKey::keys_match`; an answer of unknown is a
+  mismatch), and assembles a configuration around that key with the
+  running settings record, through the function every setter uses. The
+  result has client and server configurations of its own, so no session
+  cache is shared with the running one.
+- *No configuration without the verdict.* That call returns a
+  `ScPortCertificateCandidate`, not a configuration. The candidate gives
+  the configuration up only through `verified` (an activation: every
+  fault refuses) or `verified_or_outside_validity` (a start: a fault of
+  the date alone comes back beside the configuration, to be logged and
+  shown; every other fault refuses). `verdict` is the dry run and yields
+  nothing. The library checks a certificate's dates before its usages,
+  issuer and signature and reports only the first refusal, so on a date
+  fault the start's way asks once more at the nearest moment inside the
+  validity period, taken from the distance the library reports (both
+  ends of the period count as inside), and every role must pass there:
+  an expired certificate beside issuers that never issued it does not
+  start. A date refusal with no distance refuses. No date is read from
+  the certificate by our code. A caller therefore cannot run on written or stored
+  certificates whose chain, dates and usages were never asked about.
+- *The verdicts.* `ScPortCertificateFault` sorts the library's answers and
+  maps to §6.9's table. Not yet valid is reported as expired, since the
+  code's meaning is a date outside the validity period. With both issuer
+  slots empty the answer is CERTIFICATE_INVALID on the issuer Files. A
+  fault's text is ours and holds no octet of a certificate.
+- *One block per File.* rustls-pki-types' PEM reader skips text outside a
+  block, so by itself it would pass the tail a longer certificate leaves
+  behind a shorter one (§6.7). The framing rule the Files already had
+  (one block of the label, base64 lines, nothing else) moved to
+  `bacnet_types::sc_port::is_one_pem_block`, and both the Files and the
+  checks call it. It reads the framing only; the certificate is the
+  library's to decode. The rule takes one spelling of a File: no blank
+  line between the block's two marker lines, and padding only at the end
+  of the last base64 line. Blank lines around the block and spaces
+  around a line are still passed over.
+- *An intermediate as trust.* Tried: a trust store takes an issuing CA that
+  is not self-signed as an anchor, and a leaf then verifies with no
+  intermediate presented. Both slot layouts of §6.7 are tests.
+- *Storage.* `ScPortPersistence`, `ScPortSnapshot` and
+  `FileScPortPersistence` are in `bacnet-objects`, beside the other
+  durable configuration, with the format in `snapshot::sc_port`
+  (`RBNSCP01`, a CRC-32 at the end). The file backend creates its file
+  owner-only on Unix, reads it without following a link and only as a
+  regular file, and fails a save whose directory sync failed. A filesystem
+  that cannot synchronize a directory fails the save too: §6.6 asks that a
+  save be complete only when the rename is durable, and there it is not
+  known to be.
+- *Who can write the storage decides the trust.* The stored issuers are
+  the trust anchors after the next start, so the file and its directory
+  need the protection the private key has, on every platform. On Unix the
+  file backend creates missing directories with mode 0700, and both a
+  load and a save refuse a directory that its group or others can write
+  to, or that belongs to neither the process's effective user nor root; a
+  load also refuses a file of another user or one its group or others can
+  write to. The directory is opened first and the file through it
+  (`openat`, no link followed), and the checks are made on those two
+  handles, so what is checked is what is read. A directory that fails is
+  refused even when it holds no file: a removed file must not read as
+  "nothing saved" and bring the builder's certificates back. Directories
+  further up and access control lists are not checked. The checks need
+  the effective user and `openat`, which std does not give without
+  unsafe code; they come from `nix` (already in the workspace), Unix
+  only, behind the crate's `std` feature.
+- *Windows: every save is refused.* Decided (maintainer, 2026-12-12,
+  "Refuse everywhere, Windows included"): a save that cannot be made
+  durable is refused on every platform. std has no directory sync on
+  Windows and no rename that is written through, so a power loss shortly
+  after a save could bring the earlier file back, and with it a removed
+  issuer. One function (`durable` in `sc_persistence.rs`) holds the
+  decision; the file backend's save asks it before writing anything, and
+  the error names the cause and points at supplying an own
+  `ScPortPersistence`. #3078, a durable rename on Windows, is what lifts
+  the refusal. A load still reads a file put at the path, and nothing
+  checks the directory's access control list, which the deployment has to
+  keep to the device's account.
+- *Not signed.* Decided (maintainer, 2026-12-12, "OS checks now, signing
+  as a filed design"): the snapshot is not authenticated with the held
+  key here; its protection is the operating system's, and signing joins
+  #3061.
+- *No key file.* §6.6 keeps the key out of storage, so there is no key
+  file for this work to create; the owner-only rule is applied to the
+  stored trust state, whose integrity is what an attacker with write
+  access to it would want.
+
+**For the later parts.**
+
+- 3b-2 takes the three asks of 3a's review: the `debug_assert!` that
+  `keep_sc_port` finds no port held, the note where `decide_attempts`
+  walks past a Command kind error, and the File kinds of
+  `ScPortChangeKind`.
+- 3b-3's start path builds its configuration from stored certificates
+  through `verified_or_outside_validity`, and an activation through
+  `verified`; the candidate type leaves no other way. Start also probes
+  the storage (a save of the state it loaded, or of the builder's) and
+  reports, in the log and to the application, when SC port changes
+  cannot be activated on it: a filesystem with no directory sync, a
+  directory the Unix checks refuse, or the file backend on Windows,
+  where every save is refused until #3078.
+- 3b-4 adds the check of the configured hubs' chains against the new
+  issuers. No real link implements `activate` before that check is in
+  place: until then a change of trust could cut the device off from its
+  hub with no way back over the network.
+
 ## 7. Identity
 
 ### 7.1 One helper
@@ -1677,6 +1800,8 @@ None. The three questions of the second revision are decisions 11 to 13.
   0.103.17 in outline, not tried. Whether the ML-DSA authentication
   policy of #2872 can run on the same parsed chain without a session was
   not traced.
+  *Since 3b-1 (§6.13): tried, through rustls's own verifiers; each
+  verdict, the anchor case and the ML-DSA policy have tests.*
 - **The hub verifier on a stored chain.** Running the new hub
   configuration's verifier (with the #2855 wrapper) on a chain outside a
   handshake assumes the wrapper can be called directly with the hub's

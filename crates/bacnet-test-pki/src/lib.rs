@@ -402,6 +402,18 @@ impl Ca {
         }
     }
 
+    /// A certificate this CA issues for `key`, a key that exists already,
+    /// as `spec` describes (its key algorithm is not used): what a CA
+    /// answers a device's signing request with, when the device keeps its
+    /// key and gets a new certificate or a new issuer.
+    pub fn certify(&self, key: &Key, spec: Spec) -> Certified {
+        let cert = spec
+            .params(Role::Leaf)
+            .signed_by(&key.pair, &self.issuer())
+            .expect("a certificate for an existing key");
+        Certified { cert }
+    }
+
     /// This CA's certificate.
     pub fn der(&self) -> CertificateDer<'static> {
         self.cert.der().clone()
@@ -414,6 +426,23 @@ impl Ca {
 
     fn issuer(&self) -> Issuer<'_, &KeyPair> {
         Issuer::from_params(&self.params, &self.key.pair)
+    }
+}
+
+/// A leaf certificate issued for a key held elsewhere ([`Ca::certify`]).
+pub struct Certified {
+    cert: Certificate,
+}
+
+impl Certified {
+    /// The certificate.
+    pub fn der(&self) -> CertificateDer<'static> {
+        self.cert.der().clone()
+    }
+
+    /// The certificate as PEM.
+    pub fn pem(&self) -> String {
+        self.cert.pem()
     }
 }
 
