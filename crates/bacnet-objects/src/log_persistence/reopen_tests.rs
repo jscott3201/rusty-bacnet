@@ -1,7 +1,7 @@
-//! Reopening a log from its snapshot (#1541): the buffer, the numbering and
-//! the settings come back, one LOG_INTERRUPTED record follows, a damaged
-//! newer slot falls back to the older one, and BUFFER_READY carries on from
-//! the saved Last_Notify_Record.
+//! Reopening a log from its files (#1541, #2921): the buffer, the numbering
+//! and the settings come back, one LOG_INTERRUPTED record follows, a log
+//! whose image is lost starts empty past its count, and BUFFER_READY
+//! carries on from the saved Last_Notify_Record.
 
 use crate::event::test_clock::test_tick;
 use crate::traits::Timed;
@@ -34,26 +34,32 @@ pub(super) enum Kind {
 
 pub(super) const KINDS: [Kind; 3] = [Kind::Trend, Kind::Event, Kind::Multiple];
 
+/// The file storage at `base`. The log before it has been dropped, which
+/// let its lock go.
+pub(super) fn file_storage(base: &Path) -> Arc<FileLogStorage> {
+    Arc::new(FileLogStorage::new(base, LockPolicy::WarnIfUnsupported).unwrap())
+}
+
 /// One log of `kind` kept at `base`, and whether it reopened.
 pub(super) fn open(
     kind: Kind,
     base: &Path,
     buffer_size: u32,
 ) -> Result<(Box<dyn BACnetObject>, bool), Error> {
-    let file = || Arc::new(FileLogPersistence::new(base).unwrap());
+    let file = || file_storage(base);
     Ok(match kind {
         Kind::Trend => {
-            let log = TrendLogObject::with_persistence(1, "TL-1", buffer_size, file())?;
+            let log = TrendLogObject::with_storage(1, "TL-1", buffer_size, file())?;
             let reopened = log.reopened();
             (Box::new(log), reopened)
         }
         Kind::Event => {
-            let log = EventLogObject::with_persistence(1, "EL-1", buffer_size, file())?;
+            let log = EventLogObject::with_storage(1, "EL-1", buffer_size, file())?;
             let reopened = log.reopened();
             (Box::new(log), reopened)
         }
         Kind::Multiple => {
-            let log = TrendLogMultipleObject::with_persistence(1, "TLM-1", buffer_size, file())?;
+            let log = TrendLogMultipleObject::with_storage(1, "TLM-1", buffer_size, file())?;
             let reopened = log.reopened();
             (Box::new(log), reopened)
         }
@@ -198,7 +204,7 @@ fn a_reopened_log_serves_its_buffer_and_settings_plus_one_interruption() {
             total(log.as_ref()),
             settings(log.as_ref()),
         );
-        // Dropping the log commits its last state.
+        // Dropping the log synchronizes its journal.
         drop(log);
 
         let (mut log, reopened) = open(kind, base.path(), 4).unwrap();
@@ -253,11 +259,11 @@ fn without_a_clock_the_first_record_lends_the_interruption_its_timestamp() {
 #[test]
 fn an_interruption_the_application_records_takes_the_owed_ones_place() {
     let base = TempBase::new("app-interruption");
-    let file = || Arc::new(FileLogPersistence::new(base.path()).unwrap());
-    let mut log = TrendLogObject::with_persistence(1, "TL-1", 4, file()).unwrap();
+    let file = || file_storage(base.path());
+    let mut log = TrendLogObject::with_storage(1, "TL-1", 4, file()).unwrap();
     log.add_record(trend_record(2)).unwrap();
     drop(log);
-    let mut log = TrendLogObject::with_persistence(1, "TL-1", 4, file()).unwrap();
+    let mut log = TrendLogObject::with_storage(1, "TL-1", 4, file()).unwrap();
     log.record_interruption(DATE, at(5)).unwrap();
     log.bind_clocks(&crate::traits::Clocks {
         clock: Some(HandClock::at(6)),
@@ -267,32 +273,42 @@ fn an_interruption_the_application_records_takes_the_owed_ones_place() {
 }
 
 #[test]
-fn a_damaged_newer_slot_reopens_the_log_from_the_older_one() {
+fn a_log_whose_image_is_lost_starts_empty_past_its_count() {
     for kind in KINDS {
-        let base = TempBase::new("object-fallback");
+        let base = TempBase::new("image-lost");
         let (mut log, _) = open(kind, base.path(), 4).unwrap();
         add(log.as_mut(), 1);
-        log.settle_forgotten_writes_for_test();
-        let first = (served(log.as_ref()), total(log.as_ref()));
         add(log.as_mut(), 2);
         drop(log);
 
-        let slots = FileLogPersistence::new(base.path()).unwrap().slot_paths();
-        // Generation 2, the drop's commit, went to slot 0.
-        let mut data = std::fs::read(&slots[0]).unwrap();
+        // The first open's image is in slot 0, and the records are in the
+        // journal. With the image gone nothing can be replayed.
+        let paths = file_storage(base.path()).paths().clone();
+        let mut data = std::fs::read(&paths.slots[0]).unwrap();
         data[30] ^= 0xFF;
-        std::fs::write(&slots[0], &data).unwrap();
+        std::fs::write(&paths.slots[0], &data).unwrap();
+        let journal = std::fs::read(&paths.journal).unwrap();
         let (log, reopened) = open(kind, base.path(), 4).unwrap();
         assert!(reopened, "{kind:?}");
-        assert_eq!(
-            (served(log.as_ref()), total(log.as_ref())),
-            first,
-            "{kind:?}"
-        );
+        // No record, and no number given to a second record.
+        assert_eq!(served(log.as_ref()), vec![], "{kind:?}");
+        assert_eq!(total(log.as_ref()), 2, "{kind:?}");
         drop(log);
+        // The journal as it was found is kept beside the log.
+        let mut copy = paths.journal.clone().into_os_string();
+        copy.push(".damaged.1");
+        assert_eq!(std::fs::read(copy).unwrap(), journal, "{kind:?}");
+    }
+}
 
-        // With both slots damaged the log refuses to open.
-        for slot in &slots {
+#[test]
+fn a_0_16_log_with_no_slot_that_loads_is_refused() {
+    for kind in KINDS {
+        let base = TempBase::new("old-damage");
+        // Two slots written, neither a snapshot, and no journal: what a
+        // 0.16 log's damage looks like. Nothing is overwritten.
+        let paths = file_storage(base.path()).paths().clone();
+        for slot in &paths.slots {
             std::fs::write(slot, b"not a snapshot").unwrap();
         }
         let refused = open(kind, base.path(), 4).map(|_| ()).unwrap_err();
@@ -300,20 +316,9 @@ fn a_damaged_newer_slot_reopens_the_log_from_the_older_one() {
             matches!(&refused, Error::Persistence(damage) if damage.is_damage()),
             "{kind:?} {refused:?}"
         );
-    }
-}
-
-/// Settle the log's queued commits, as the server's stop does.
-trait SettleForTest {
-    fn settle_forgotten_writes_for_test(&mut self);
-}
-
-impl SettleForTest for Box<dyn BACnetObject> {
-    fn settle_forgotten_writes_for_test(&mut self) {
-        self.durable_writes()
-            .and_then(|writes| writes.settle_forgotten_writes())
-            .expect("a durable log saves")
-            .block();
+        for slot in &paths.slots {
+            assert_eq!(std::fs::read(slot).unwrap(), b"not a snapshot");
+        }
     }
 }
 
@@ -395,14 +400,14 @@ fn buffer_ready_resumes_from_the_saved_last_notify_record() {
 fn reopened_settings_survive_where_a_restore_would_restart_them() {
     // A Trend Log Multiple's whole reference array and TRIGGERED mode.
     let base = TempBase::new("tlm-settings");
-    let file = || Arc::new(FileLogPersistence::new(base.path()).unwrap());
-    let mut log = TrendLogMultipleObject::with_persistence(1, "TLM-1", 5, file()).unwrap();
+    let file = || file_storage(base.path());
+    let mut log = TrendLogMultipleObject::with_storage(1, "TLM-1", 5, file()).unwrap();
     for instance in 1..4 {
         log.add_property_reference(reference(instance)).unwrap();
     }
     log.set_logging_type(LoggingType::TRIGGERED).unwrap();
     drop(log);
-    let log = TrendLogMultipleObject::with_persistence(1, "TLM-1", 5, file()).unwrap();
+    let log = TrendLogMultipleObject::with_storage(1, "TLM-1", 5, file()).unwrap();
     assert!(log.reopened());
     assert_eq!(
         log.read_property(P::LOG_DEVICE_OBJECT_PROPERTY, Some(0))
@@ -417,20 +422,22 @@ fn reopened_settings_survive_where_a_restore_would_restart_them() {
 }
 
 #[test]
-fn a_reopened_log_continues_the_generation_it_loaded() {
+fn the_generation_is_the_newest_images_and_survives_a_reopen() {
     let base = TempBase::new("generation");
-    let file = || Arc::new(FileLogPersistence::new(base.path()).unwrap());
-    let mut log = EventLogObject::with_persistence(1, "EL-1", 4, file()).unwrap();
-    assert_eq!(log.storage_generation(), Some(0));
+    let file = || file_storage(base.path());
+    let mut log = EventLogObject::with_storage(1, "EL-1", 4, file()).unwrap();
+    // The first open wrote the image.
+    assert_eq!(log.storage_generation(), Some(1));
     log.add_record(event_record(1)).unwrap();
-    log.commit_final().unwrap().block();
+    log.journal_final().unwrap().block();
+    // A record goes into the journal: no new image.
     assert_eq!(log.storage_generation(), Some(1));
     drop(log);
-    let mut log = EventLogObject::with_persistence(1, "EL-1", 4, file()).unwrap();
+    let mut log = EventLogObject::with_storage(1, "EL-1", 4, file()).unwrap();
     assert_eq!(log.storage_generation(), Some(1));
     log.add_record(event_record(2)).unwrap();
-    log.commit_final().unwrap().block();
-    assert_eq!(log.storage_generation(), Some(2));
+    log.journal_final().unwrap().block();
+    assert_eq!(log.storage_generation(), Some(1));
     assert!(
         EventLogObject::new(2, "EL-2", 4)
             .unwrap()

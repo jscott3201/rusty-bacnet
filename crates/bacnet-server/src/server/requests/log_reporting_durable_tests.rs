@@ -1,6 +1,7 @@
 //! The reporting settings a peer writes to a durable Trend Log, Trend Log
 //! Multiple or Event Log save through the server (#1952): each covered
-//! WriteProperty stages one commit of the log, the write takes it, and a
+//! WriteProperty stages one synchronized transaction of the log's journal
+//! (#2921), the write takes it, and a
 //! server rebuilt on the same storage serves what was written. A write that
 //! cannot be saved is refused on the wire with the old value kept.
 //!
@@ -14,30 +15,107 @@ use super::mutation_tests::{Fixture, oid, value, wpm};
 use super::*;
 use bacnet_encoding::constructed::encode_object_property_reference;
 use bacnet_objects::event_log::EventLogObject;
-use bacnet_objects::log_persistence::{LogPersistence, LogSnapshot};
+use bacnet_objects::log_persistence::{
+    LogLengths, LogLimits, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
+};
+use bacnet_objects::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_objects::trend::{TrendLogMultipleObject, TrendLogObject};
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::wpm::WriteAccessSpecification;
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::bitstring::EventTransitionBits;
-use bacnet_types::constructed::{
-    BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord, BACnetObjectPropertyReference,
-};
+use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::NotifyType;
+use std::sync::Mutex as StdMutex;
 use std::sync::atomic::Ordering;
 
-/// Storage holding a log's last snapshot. The held snapshot is an
-/// `Option`, which has a default.
-pub(super) type LogStorage<R> = HeldStorage<Option<LogSnapshot<R>>>;
+/// A log's storage in memory whose journal synchronizations are counted
+/// as saves and can fail, or wait until the test lets each one go. A log
+/// built on it after the one before was dropped opens the same files, as a
+/// restart does.
+#[derive(Default)]
+pub(crate) struct HeldLogStorage {
+    /// The count, the failure switch and the hold.
+    pub(super) held: HeldStorage<()>,
+    files: MemoryLogFiles,
+    open: StdMutex<Option<MemoryLogStorage>>,
+}
 
-impl<R: Clone + Send + Sync + 'static> LogPersistence<R> for LogStorage<R> {
-    fn load(&self, _object: ObjectIdentifier) -> Result<Option<LogSnapshot<R>>, Error> {
-        Ok(self.load_saved().flatten())
+impl HeldLogStorage {
+    /// The journal synchronizations it has run.
+    pub(crate) fn syncs(&self) -> usize {
+        self.held.saves.load(Ordering::SeqCst)
     }
 
-    fn commit(&self, snapshot: &LogSnapshot<R>) -> Result<(), Error> {
-        self.store(&Some(snapshot.clone()))
+    fn with<T>(
+        &self,
+        call: impl FnOnce(&MemoryLogStorage) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        call(
+            self.open
+                .lock()
+                .unwrap()
+                .as_ref()
+                .expect("the storage is open"),
+        )
+    }
+}
+
+impl LogStorage for HeldLogStorage {
+    fn open(
+        &self,
+        blank_journal: &[u8; TRANSACTIONS_OFFSET],
+        limits: LogLimits,
+    ) -> Result<LogLengths, Error> {
+        let mut open = self.open.lock().unwrap();
+        // The log before has dropped; let go of what it held.
+        *open = None;
+        let storage = MemoryLogStorage::new(self.files.clone());
+        let lengths = storage.open(blank_journal, limits)?;
+        *open = Some(storage);
+        Ok(lengths)
+    }
+
+    fn read(&self, part: LogPart, offset: usize, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.with(|storage| storage.read(part, offset, buffer))
+    }
+
+    fn append(&self, transactions: &[u8]) -> Result<(), Error> {
+        self.with(|storage| storage.append(transactions))
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.held.store(&())?;
+        self.with(|storage| storage.sync())
+    }
+
+    fn cut_journal(&self, len: usize) -> Result<(), Error> {
+        self.with(|storage| storage.cut_journal(len))
+    }
+
+    fn begin_image(&self, spare: usize) -> Result<(), Error> {
+        self.with(|storage| storage.begin_image(spare))
+    }
+
+    fn write_image(&self, chunk: &[u8]) -> Result<(), Error> {
+        self.with(|storage| storage.write_image(chunk))
+    }
+
+    fn finish_image(&self) -> Result<(), Error> {
+        self.with(|storage| storage.finish_image())
+    }
+
+    fn abandon_image(&self) -> Result<(), Error> {
+        self.with(|storage| storage.abandon_image())
+    }
+
+    fn empty_journal(&self, mark: &[u8; MARK_LEN]) -> Result<(), Error> {
+        self.with(|storage| storage.empty_journal(mark))
+    }
+
+    fn keep_damaged(&self, most: usize) -> Result<(), Error> {
+        self.with(|storage| storage.keep_damaged(most))
     }
 }
 
@@ -48,24 +126,24 @@ const EL: ObjectType = ObjectType::EVENT_LOG;
 /// One storage per log type.
 #[derive(Default)]
 struct Storages {
-    trend: Arc<LogStorage<BACnetLogRecord>>,
-    multiple: Arc<LogStorage<BACnetLogMultipleRecord>>,
-    event: Arc<LogStorage<BACnetEventLogRecord>>,
+    trend: Arc<HeldLogStorage>,
+    multiple: Arc<HeldLogStorage>,
+    event: Arc<HeldLogStorage>,
 }
 
 impl Storages {
     fn saves(&self, kind: ObjectType) -> usize {
         match kind {
-            TL => self.trend.saves.load(Ordering::SeqCst),
-            TLM => self.multiple.saves.load(Ordering::SeqCst),
-            _ => self.event.saves.load(Ordering::SeqCst),
+            TL => self.trend.held.saves.load(Ordering::SeqCst),
+            TLM => self.multiple.held.saves.load(Ordering::SeqCst),
+            _ => self.event.held.saves.load(Ordering::SeqCst),
         }
     }
 
     fn fail(&self) {
-        self.trend.fail.store(true, Ordering::SeqCst);
-        self.multiple.fail.store(true, Ordering::SeqCst);
-        self.event.fail.store(true, Ordering::SeqCst);
+        self.trend.held.fail.store(true, Ordering::SeqCst);
+        self.multiple.held.fail.store(true, Ordering::SeqCst);
+        self.event.held.fail.store(true, Ordering::SeqCst);
     }
 }
 
@@ -73,12 +151,12 @@ impl Storages {
 /// does at each start: the setters give way to a saved peer write.
 async fn served_by(storages: &Storages) -> Arc<Fixture> {
     let fixture = Fixture::new(None);
-    let mut trend = TrendLogObject::with_persistence(1, "TL", 16, storages.trend.clone()).unwrap();
+    let mut trend = TrendLogObject::with_storage(1, "TL", 16, storages.trend.clone()).unwrap();
     trend.set_notification_class(3);
     trend.set_client_cov_increment(Some(1.0)).unwrap();
     let multiple =
-        TrendLogMultipleObject::with_persistence(1, "TLM", 16, storages.multiple.clone()).unwrap();
-    let mut event = EventLogObject::with_persistence(1, "EL", 16, storages.event.clone()).unwrap();
+        TrendLogMultipleObject::with_storage(1, "TLM", 16, storages.multiple.clone()).unwrap();
+    let mut event = EventLogObject::with_storage(1, "EL", 16, storages.event.clone()).unwrap();
     event.set_notification_class(3);
     let objects: [Box<dyn BACnetObject>; 3] =
         [Box::new(trend), Box::new(multiple), Box::new(event)];
@@ -335,9 +413,9 @@ async fn a_log_commit_runs_while_the_database_stays_available() {
         let request = write_property(kind, property, index, octets);
         let service = ConfirmedServiceChoice::WRITE_PROPERTY;
         let (response, available) = match kind {
-            TL => while_saving(&fixture, &storages.trend, service, request, WAIT).await,
-            TLM => while_saving(&fixture, &storages.multiple, service, request, WAIT).await,
-            _ => while_saving(&fixture, &storages.event, service, request, WAIT).await,
+            TL => while_saving(&fixture, &storages.trend.held, service, request, WAIT).await,
+            TLM => while_saving(&fixture, &storages.multiple.held, service, request, WAIT).await,
+            _ => while_saving(&fixture, &storages.event.held, service, request, WAIT).await,
         };
         assert_eq!(
             response, SIMPLE_ACK_WRITE,

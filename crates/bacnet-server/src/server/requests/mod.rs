@@ -56,7 +56,7 @@ mod list_parameters_durable_tests;
 #[cfg(test)]
 mod load_control_durable_tests;
 #[cfg(test)]
-mod log_reporting_durable_tests;
+pub(crate) mod log_reporting_durable_tests;
 #[cfg(test)]
 mod mutation_boundary_tests;
 #[cfg(test)]

@@ -1,45 +1,47 @@
 //! Writes of a log's reporting settings, saved before they're served
 //! (#1952).
 //!
-//! A log keeps the reporting settings a write sets in its snapshot (see
-//! [`crate::log_persistence`]). Unlike its records, which commit on the
-//! cadence, such a write is durable before the request is answered: the
-//! log commits a snapshot holding it first, on the same writer as its
-//! cadence commits, and refuses the write with DEVICE / OPERATIONAL_PROBLEM
-//! if that commit fails. This follows the pattern of [`crate::durable`]:
+//! A log keeps the reporting settings a write sets in its storage (see
+//! [`crate::log_persistence`]). Unlike its records, which are synchronized
+//! on the cadence, such a write is durable before the request is answered:
+//! the log journals a transaction holding it and has the journal
+//! synchronized first, on the same writer as everything else, and refuses
+//! the write with DEVICE / OPERATIONAL_PROBLEM if that fails. This follows
+//! the pattern of [`crate::durable`]:
 //!
 //! - The server stages the request's writes ([`stage_writes`](crate::durable::DurableWrites::stage_writes)). The log
-//!   works out the settings each leaves and queues one commit of its whole
-//!   state with the last of them, numbered like any other commit, then goes
-//!   on serving the old settings. The request awaits the commit off the
+//!   works out the settings each leaves and queues one transaction taking
+//!   storage to its whole state with the last of them (the records landed
+//!   since the last hand-over included), with a sync behind it, then goes
+//!   on serving the old settings. The request awaits the sync off the
 //!   database guard.
 //! - Back under the guard, each write takes its step ([`write()`]) once the
-//!   commit has landed, and is then made on the log as usual; a commit that
-//!   failed refuses it.
-//! - While a write is staged the cadence's commits hold back
-//!   ([`LogStore::staged`]): a commit of the old settings landing after the
-//!   staged one would leave storage behind a write already answered. They
-//!   resume once the request takes or releases its write.
+//!   sync has returned, and is then made on the log as usual; a transaction
+//!   or sync that failed refuses it.
+//! - While a write is staged nothing else is handed to the writer
+//!   ([`LogStore::staged`]): a transaction of the served state landing
+//!   after the staged one would put the old settings back in storage
+//!   behind a write already answered. Records that land meanwhile are
+//!   handed over once the request takes or releases its write.
 //! - A staged write its request never makes, or that outlives its request,
-//!   is dropped; its commit may have left storage ahead of the log, so the
-//!   log commits the state it serves at once. A write nobody staged commits
-//!   where it is and waits for the commit.
+//!   is dropped; its transaction may have left storage ahead of the log, so
+//!   the log hands over the state it serves at once, which journals the
+//!   settings back. A write nobody staged journals where it is and waits
+//!   for the sync.
 //!
 //! A written Description is kept with them (#2364): the log's copy in its
-//! BUFFER_READY state is what the snapshot holds, and the log serves the
-//! same text. A NULL to it changes nothing, so it is neither saved nor
-//! staged.
+//! BUFFER_READY state is what storage holds, and the log serves the same
+//! text. A NULL to it changes nothing, so it is neither saved nor staged.
 //!
 //! A step holds nothing but its write: the stage works the settings each
 //! write leaves out on one working copy ([`LogReporting`]), so a request of
 //! many writes holds them a constant number of times (#2431), as an
 //! object's kept rows are held (#2414). The write itself is made on the
-//! log's own state, so a BUFFER_READY report committed while the request
-//! waited keeps its counts and history. The steps are taken only while no
-//! other write of these settings came between (`LogStore::writes`), so the
-//! settings the write leaves are the ones committed. What an application
-//! setter changes meanwhile, the log commits at its next look, as it does
-//! any change the cadence holds back.
+//! log's own state, so a BUFFER_READY report made while the request waited
+//! keeps its counts and history. The steps are taken only while no other
+//! write of these settings came between (`LogStore::writes`), so the
+//! settings the write leaves are the ones journaled. What an application
+//! setter changes meanwhile, the log hands over at its next look.
 
 #[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use core::time::Duration;
@@ -48,12 +50,14 @@ use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier as P};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::PropertyValue;
 
-use super::{DurableLog, LogState, LogStore, SnapshotRecord};
+use super::writer::Wake;
+use super::{DurableLog, LogState, LogStore, SnapshotRecord, SyncWhen};
 use crate::common;
 #[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::durable::staged;
 #[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::durable::{PendingWrite, SaveWait, StageStep};
+use crate::log_buffer::LogRecordBuffer;
 use crate::log_persistence::LogReportingSettings;
 use crate::log_persistence::codec::MAX_TEXT_OCTETS;
 use crate::log_reporting::BufferReadyReporting;
@@ -234,19 +238,17 @@ pub(crate) fn restore<L: DurableLog>(log: &mut L, saved: &LogReportingSettings) 
     }
 }
 
-/// After a storage call that may have dropped a staged write: if its commit
-/// may have left storage ahead of the log, commit the state it serves. The
-/// commit lands after the dropped one, since commits run in order.
+/// After a storage call that may have dropped a staged write: if its
+/// transaction may have left storage ahead of the log, hand over the state
+/// the log serves and have it synchronized. That transaction lands after
+/// the dropped one, since the writer takes them in order.
 fn correct<L: DurableLog>(log: &mut L) {
     let due = log
         .durable_parts()
         .0
         .is_some_and(|store| store.saves.take_correction());
     if due {
-        let state = log.log_state();
-        if let (Some(store), buffer) = log.durable_parts() {
-            store.queue(state, buffer.records());
-        }
+        log.hand_over(SyncWhen::Now);
     }
 }
 
@@ -273,6 +275,11 @@ pub(crate) fn write<L: DurableLog>(
         array_index,
         value: value.clone(),
     };
+    if !log.stores() {
+        // A log that has let go of its storage makes the write as one
+        // it keeps, so it still wins over a setter, and stores nothing.
+        return Some(make_on(log, &write));
+    }
     Some(write_kept(log, &write))
 }
 
@@ -291,7 +298,7 @@ fn write_kept<L: DurableLog>(log: &mut L, write: &PendingWrite) -> Result<(), Er
                 if let Some(store) = log.durable_parts().0 {
                     store.drop_staged();
                 }
-                log.commit_if_changed();
+                log.hand_over(SyncWhen::Now);
             }
             correct(log);
             return made;
@@ -310,7 +317,7 @@ fn write_kept<L: DurableLog>(log: &mut L, write: &PendingWrite) -> Result<(), Er
     let (store, buffer) = log.durable_parts();
     let store = store.expect("checked by the caller");
     store
-        .commit_now(state, buffer.records())
+        .commit_now(state, buffer)
         .map_err(|_| operational_problem())?;
     make_on(log, write)
 }
@@ -326,26 +333,24 @@ fn give_way<L: DurableLog>(log: &mut L) {
 }
 
 impl<R: SnapshotRecord> LogStore<R> {
-    /// Commit `state` with `records` and wait for the commit, for a write
-    /// nobody staged or a clear; storage's error when it fails.
-    fn commit_now(
-        &mut self,
-        state: LogState,
-        records: &alloc::collections::VecDeque<R>,
-    ) -> Result<(), Error> {
-        let snapshot = state.snapshot(self.oid, records);
-        self.saves.save_now(crate::sync::Mutex::new(snapshot))?;
-        self.note_queued(state);
-        Ok(())
+    /// Journal the transaction that takes storage to `state`, have the
+    /// journal synchronized and wait for that, for a write nobody staged
+    /// or a clear; storage's error when it fails. The log does not serve
+    /// `state` yet: after a failure storage is written again from the
+    /// state it does serve.
+    fn commit_now(&mut self, state: LogState, buffer: &LogRecordBuffer<R>) -> Result<(), Error> {
+        self.queue_state(state, buffer);
+        self.wait_for(Wake::synchronized())
     }
 }
 
 /// Stage the writes a request makes to `log`
 /// ([`DurableWrites::stage_writes`](crate::durable::DurableWrites::stage_writes)):
-/// one commit of the log's state with the settings they leave together.
+/// one transaction to the log's state with the settings they leave
+/// together, and a sync behind it.
 #[cfg(feature = "durable-writes")]
 pub(crate) fn stage_writes<L: DurableLog>(log: &mut L, writes: &[PendingWrite]) -> StageStep {
-    if log.store().is_none() || !writes.iter().any(|write| kept_write(log, write)) {
+    if !log.stores() || !writes.iter().any(|write| kept_write(log, write)) {
         return StageStep::Skip;
     }
     let busy = log.durable_parts().0.and_then(|store| store.saves.busy());
@@ -375,14 +380,12 @@ pub(crate) fn stage_writes<L: DurableLog>(log: &mut L, writes: &[PendingWrite]) 
     let state = state.with_reporting(&last);
     let (store, buffer) = log.durable_parts();
     let store = store.expect("checked above");
-    let snapshot = state.snapshot(store.oid, buffer.records());
-    let step = store
+    // Queued before the job that waits for it: the writer takes what is
+    // queued when a job starts. There is a step, so the stage is taken.
+    store.queue_state(state, buffer);
+    store
         .saves
-        .stage_snapshot(steps, store.writes, crate::sync::Mutex::new(snapshot));
-    if matches!(step, StageStep::Staged(_)) {
-        store.note_queued(state);
-    }
-    step
+        .stage_snapshot(steps, store.writes, Wake::synchronized())
 }
 
 /// See [`DurableWrites::release_staged_write`](crate::durable::DurableWrites::release_staged_write).
@@ -413,7 +416,8 @@ pub(crate) fn clear<L: DurableLog>(log: &mut L) -> Result<(), Error> {
         return Ok(());
     }
     let state = log.log_state();
-    if state.reporting != LogReportingSettings::default() {
+    // A log that has let go of its storage clears what it serves alone.
+    if log.stores() && state.reporting != LogReportingSettings::default() {
         let mut cleared = LogReporting::of(log);
         cleared.unwrite();
         let state = state.with_reporting(&cleared);
@@ -421,7 +425,7 @@ pub(crate) fn clear<L: DurableLog>(log: &mut L) -> Result<(), Error> {
         give_way(log);
         let (store, buffer) = log.durable_parts();
         let store = store.expect("checked above");
-        store.commit_now(state, buffer.records())?;
+        store.commit_now(state, buffer)?;
         store.writes = store.writes.wrapping_add(1);
     }
     let (buffer_ready, cov) = log.reporting_mut();

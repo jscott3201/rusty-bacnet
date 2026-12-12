@@ -97,6 +97,7 @@ pub use replay::{
     Damage, DamageCause, Head, Image, LenientReplay, MarkState, Replayed, StrictReplay, Tail,
     Transaction,
 };
+pub use search::{TransactionsAfter, transactions_after};
 
 /// The tag every journal starts with, whatever its version.
 pub const MAGIC: [u8; 8] = *b"RBLOGJ01";

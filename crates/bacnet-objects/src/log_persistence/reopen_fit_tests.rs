@@ -14,7 +14,7 @@ use bytes::BytesMut;
 
 use super::codec::{SnapshotRecord, max_buffer_size};
 use super::reopen_tests::{KINDS, add, interrupted, open, served, total, unsigned, write};
-use super::tests::{DATE, HandClock, MemoryLog, TempBase, at};
+use super::tests::{Counted, DATE, HandClock, TempBase, at};
 use crate::event_log::EventLogObject;
 use crate::trend::{TrendLogMultipleObject, TrendLogObject};
 
@@ -232,13 +232,13 @@ fn refused_size<R: SnapshotRecord>(open: impl Fn(u32) -> Result<(), Error>) {
 #[test]
 fn a_buffer_size_a_slot_cannot_hold_is_refused() {
     refused_size::<BACnetLogRecord>(|size| {
-        TrendLogObject::with_persistence(1, "TL-1", size, MemoryLog::new()).map(drop)
+        TrendLogObject::with_storage(1, "TL-1", size, Counted::new()).map(drop)
     });
     refused_size::<BACnetEventLogRecord>(|size| {
-        EventLogObject::with_persistence(1, "EL-1", size, MemoryLog::new()).map(drop)
+        EventLogObject::with_storage(1, "EL-1", size, Counted::new()).map(drop)
     });
     refused_size::<BACnetLogMultipleRecord>(|size| {
-        TrendLogMultipleObject::with_persistence(1, "TLM-1", size, MemoryLog::new()).map(drop)
+        TrendLogMultipleObject::with_storage(1, "TLM-1", size, Counted::new()).map(drop)
     });
     // Each family's limit, as rust-api.md documents it.
     assert_eq!(max_buffer_size::<BACnetLogRecord>(), 828_251);

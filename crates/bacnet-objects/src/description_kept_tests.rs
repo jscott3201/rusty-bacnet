@@ -14,14 +14,16 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use bacnet_types::constructed::{BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord};
-use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier as P};
+use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier as P};
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 use crate::access_control::{AccessRightsObject, AccessRightsPersistence, AccessRightsSnapshot};
 use crate::durable::{DurableWrites, PendingWrite, StageStep};
 use crate::event_log::EventLogObject;
-use crate::log_persistence::{LogPersistence, LogSnapshot};
+use crate::log_persistence::codec::SnapshotRecord;
+use crate::log_persistence::tests::Counted;
+use crate::log_persistence::{LogSnapshot, MemoryLogFiles};
 use crate::notification_class::{
     NotificationClass, NotificationClassPersistence, NotificationClassSnapshot,
 };
@@ -92,15 +94,6 @@ impl AccessRightsPersistence for Memory<AccessRightsSnapshot> {
         Ok(self.saved())
     }
     fn save(&self, _: ObjectIdentifier, snapshot: &AccessRightsSnapshot) -> Result<(), Error> {
-        self.store(snapshot)
-    }
-}
-
-impl<R: Clone + Send + Sync + 'static> LogPersistence<R> for Memory<LogSnapshot<R>> {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<LogSnapshot<R>>, Error> {
-        Ok(self.saved())
-    }
-    fn commit(&self, snapshot: &LogSnapshot<R>) -> Result<(), Error> {
         self.store(snapshot)
     }
 }
@@ -326,74 +319,131 @@ fn cases(saved: Option<&str>) -> Vec<Box<dyn Kept>> {
                 tag_of(crate::snapshot::access_rights::encode(rights, saved))
             }),
         }),
-        Box::new(Case::<LogSnapshot<BACnetLogRecord>> {
-            storage: Memory::holding(saved.clone().map(|text| log_holding(text, trend_log))),
-            open: trend_log,
-            description: |saved| saved.reporting.description.as_ref(),
-            other: class.clone(),
-            tag: None,
-        }),
-        Box::new(Case::<LogSnapshot<BACnetLogMultipleRecord>> {
-            storage: Memory::holding(
-                saved
-                    .clone()
-                    .map(|text| log_holding(text, trend_log_multiple)),
-            ),
-            open: trend_log_multiple,
-            description: |saved| saved.reporting.description.as_ref(),
-            other: class.clone(),
-            tag: None,
-        }),
-        Box::new(Case::<LogSnapshot<BACnetEventLogRecord>> {
-            storage: Memory::holding(saved.clone().map(|text| log_holding(text, event_log))),
-            open: event_log,
-            description: |saved| saved.reporting.description.as_ref(),
-            other: class,
-            tag: None,
-        }),
+        log_case::<BACnetLogRecord>(
+            saved.as_deref(),
+            ObjectType::TREND_LOG,
+            trend_log,
+            class.clone(),
+        ),
+        log_case::<BACnetLogMultipleRecord>(
+            saved.as_deref(),
+            ObjectType::TREND_LOG_MULTIPLE,
+            trend_log_multiple,
+            class.clone(),
+        ),
+        log_case::<BACnetEventLogRecord>(saved.as_deref(), ObjectType::EVENT_LOG, event_log, class),
     ];
     cases.extend(tags_and_colour::cases(saved.as_deref()));
     cases.extend(audit_log::cases(saved.as_deref()));
     cases
 }
 
-/// A snapshot of a log that `fresh` builds and commits, with `saved` as its
-/// Description.
-fn log_holding<R: Clone + Send + Sync + 'static>(
-    saved: String,
-    fresh: Open<LogSnapshot<R>>,
-) -> LogSnapshot<R> {
-    let storage = Memory::holding(None);
-    let mut log = fresh(Arc::clone(&storage)).unwrap();
+/// A log on storage that counts its journal syncs: a kept write is one.
+struct LogCase<R> {
+    storage: Arc<Counted>,
+    object: ObjectIdentifier,
+    open: OpenLog,
+    other: (P, PropertyValue),
+    record: core::marker::PhantomData<fn() -> R>,
+}
+
+type OpenLog = fn(Arc<Counted>) -> Result<Box<dyn KeptObject>, Error>;
+
+impl<R: SnapshotRecord> LogCase<R> {
+    fn stored(&self) -> LogSnapshot<R> {
+        self.storage.stored(self.object)
+    }
+}
+
+impl<R: SnapshotRecord> Kept for LogCase<R> {
+    fn open(&self) -> Box<dyn KeptObject> {
+        self.try_open().unwrap()
+    }
+    fn try_open(&self) -> Result<Box<dyn KeptObject>, Error> {
+        (self.open)(Arc::clone(&self.storage))
+    }
+    fn saves(&self) -> usize {
+        self.storage.syncs() as usize
+    }
+    /// The next storage step fails, once: the write that takes it is
+    /// refused.
+    fn fail(&self, fail: bool) {
+        if fail {
+            self.storage.fail_next();
+        }
+    }
+    fn saved_description(&self) -> Option<String> {
+        self.stored().reporting.description
+    }
+    fn other(&self) -> (P, PropertyValue) {
+        self.other.clone()
+    }
+    fn has_setter(&self) -> bool {
+        true
+    }
+    fn clears(&self) -> bool {
+        false
+    }
+    fn saved_tag(&self) -> Option<[u8; 8]> {
+        None
+    }
+}
+
+/// A log case on fresh storage, or on storage whose one image holds
+/// `saved` as its Description.
+fn log_case<R: SnapshotRecord>(
+    saved: Option<&str>,
+    kind: ObjectType,
+    open: OpenLog,
+    other: (P, PropertyValue),
+) -> Box<dyn Kept> {
+    let case = |storage| LogCase::<R> {
+        storage,
+        object: oid(kind),
+        open,
+        other: other.clone(),
+        record: core::marker::PhantomData,
+    };
+    let Some(saved) = saved else {
+        return Box::new(case(Counted::new()));
+    };
+    // A log that kept a Description the codec takes, of the same length
+    // class as `saved`; a longer one is patched in below.
+    let kept = &saved[..saved.len().min(16 * 1024)];
+    let first = case(Counted::new());
+    let mut log = first.open();
     write(log.object_mut(), P::DESCRIPTION, text("x")).unwrap();
     drop(log);
-    let mut snapshot = storage.saved().unwrap();
-    snapshot.reporting.description = Some(saved);
-    snapshot
+    let mut snapshot = first.stored();
+    snapshot.reporting.description = Some(kept.into());
+    let mut image = crate::log_persistence::codec::encode(&snapshot).unwrap();
+    if saved.len() > kept.len() {
+        // Past the cap the codec refuses to encode: the image's last
+        // field is the text, behind its 32-bit length.
+        let extra = &saved.as_bytes()[kept.len()..];
+        let end = image.len() - 4;
+        let length_at = end - kept.len() - 4;
+        image[length_at..length_at + 4].copy_from_slice(&(saved.len() as u32).to_be_bytes());
+        image.splice(end..end, extra.iter().copied());
+        crate::log_persistence::codec_tests::reseal_with_length(&mut image);
+    }
+    let files = MemoryLogFiles::new();
+    files.set_slot(0, Some(image));
+    Box::new(case(Counted::on(&files)))
 }
 
-fn trend_log(
-    storage: Arc<Memory<LogSnapshot<BACnetLogRecord>>>,
-) -> Result<Box<dyn KeptObject>, Error> {
-    Ok(Box::new(TrendLogObject::with_persistence(
-        1, "TL", 8, storage,
-    )?))
+fn trend_log(storage: Arc<Counted>) -> Result<Box<dyn KeptObject>, Error> {
+    Ok(Box::new(TrendLogObject::with_storage(1, "TL", 8, storage)?))
 }
 
-fn trend_log_multiple(
-    storage: Arc<Memory<LogSnapshot<BACnetLogMultipleRecord>>>,
-) -> Result<Box<dyn KeptObject>, Error> {
-    Ok(Box::new(TrendLogMultipleObject::with_persistence(
+fn trend_log_multiple(storage: Arc<Counted>) -> Result<Box<dyn KeptObject>, Error> {
+    Ok(Box::new(TrendLogMultipleObject::with_storage(
         1, "TLM", 8, storage,
     )?))
 }
 
-fn event_log(
-    storage: Arc<Memory<LogSnapshot<BACnetEventLogRecord>>>,
-) -> Result<Box<dyn KeptObject>, Error> {
-    Ok(Box::new(EventLogObject::with_persistence(
-        1, "EL", 8, storage,
-    )?))
+fn event_log(storage: Arc<Counted>) -> Result<Box<dyn KeptObject>, Error> {
+    Ok(Box::new(EventLogObject::with_storage(1, "EL", 8, storage)?))
 }
 
 fn text(text: &str) -> PropertyValue {
@@ -596,8 +646,8 @@ fn without_storage_nothing_is_kept_or_capped() {
 /// served stays, the setter applies again, and storage keeps none.
 #[test]
 fn clear_written_reporting_drops_a_logs_description() {
-    let storage = Memory::<LogSnapshot<BACnetLogRecord>>::holding(None);
-    let mut log = TrendLogObject::with_persistence(1, "TL", 8, storage.clone()).unwrap();
+    let storage = Counted::new();
+    let mut log = TrendLogObject::with_storage(1, "TL", 8, storage.clone()).unwrap();
     write(&mut log, P::DESCRIPTION, text("lobby")).unwrap();
     assert_eq!(
         log.written_reporting().description.as_deref(),
@@ -607,7 +657,8 @@ fn clear_written_reporting_drops_a_logs_description() {
     assert_eq!(description(&log), text("lobby"));
     log.clear_written_reporting().unwrap();
     assert_eq!(description(&log), text("lobby"));
-    assert_eq!(storage.saved().unwrap().reporting.description, None);
+    let stored = storage.stored::<BACnetLogRecord>(oid(ObjectType::TREND_LOG));
+    assert_eq!(stored.reporting.description, None);
     log.set_description("configured");
     assert_eq!(description(&log), text("configured"));
 }

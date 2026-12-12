@@ -312,7 +312,7 @@ pub(super) mod file_backends {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
-    use crate::log_persistence::{FileLogPersistence, LogPersistence};
+    use crate::log_persistence::{LogStorage, MemoryLogFiles, MemoryLogStorage};
     use crate::write_config::{FileWriteConfigPersistence, WriteConfigPersistence};
 
     /// A directory of its own, removed on drop.
@@ -341,35 +341,41 @@ pub(super) mod file_backends {
         }
     }
 
-    /// `snapshot` committed through the file backend: the slot it wrote
-    /// (the generation's parity names it) is what `log::encode` returns,
-    /// `log::decode` reads it, and a slot `log::encode` wrote loads back.
+    /// A log's storage holds what the public codec returns and reads:
+    /// an image `log::encode` wrote is what `log::recover` serves, and
+    /// the image a log's first open writes is one `log::decode` reads.
     fn same_log_octets<R>(snapshot: LogSnapshot<R>)
     where
         R: log::LogRecord + PartialEq + core::fmt::Debug,
-        FileLogPersistence: LogPersistence<R>,
     {
-        let scratch = Scratch::new();
-        let store = FileLogPersistence::new(scratch.path("log")).unwrap();
-        store.commit(&snapshot).unwrap();
-        let slot = store.slot_paths()[(snapshot.generation % 2) as usize].clone();
-        let written = std::fs::read(&slot).unwrap();
-        assert_eq!(written, log::encode(&snapshot).unwrap());
         let object = snapshot.object_identifier;
-        assert_eq!(log::decode::<R>(object, &written).as_ref(), Ok(&snapshot));
-
-        let mut next = snapshot;
-        next.generation += 1;
-        let other = store.slot_paths()[(next.generation % 2) as usize].clone();
-        std::fs::write(&other, log::encode(&next).unwrap()).unwrap();
-        assert_eq!(store.load(object).unwrap(), Some(next));
+        let image = log::encode(&snapshot).unwrap();
+        let slots = [None, Some(image.as_slice())];
+        let recovery = log::recover::<R>(object, slots, &[]).unwrap();
+        assert_eq!(recovery.snapshot.as_ref(), Some(&snapshot));
+        assert_eq!(recovery.total_record_count, snapshot.total_record_count);
+        assert!(!recovery.damaged);
     }
 
     #[test]
-    fn the_log_file_backend_writes_and_reads_the_public_octets() {
+    fn a_logs_storage_holds_the_public_octets() {
         same_log_octets(trend());
         same_log_octets(event());
         same_log_octets(multiple());
+
+        let files = MemoryLogFiles::new();
+        let storage: alloc::sync::Arc<dyn LogStorage> =
+            alloc::sync::Arc::new(MemoryLogStorage::new(files.clone()));
+        let log = crate::trend::TrendLogObject::with_storage(7, "TL", 8, storage).unwrap();
+        drop(log);
+        let object = oid(ObjectType::TREND_LOG, 7);
+        let image = files.slot(0).expect("the first image, generation 1");
+        let decoded = log::decode::<BACnetLogRecord>(object, &image).unwrap();
+        assert_eq!(decoded.generation, 1);
+        let journal = files.journal().unwrap();
+        let recovery =
+            log::recover::<BACnetLogRecord>(object, [Some(&image), None], &journal).unwrap();
+        assert_eq!(recovery.snapshot, Some(decoded));
     }
 
     #[test]

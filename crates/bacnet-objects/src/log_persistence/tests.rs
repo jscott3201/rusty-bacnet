@@ -1,5 +1,5 @@
-//! The snapshot codec and the two-slot file store (#1541), and helpers the
-//! reopen and cadence tests share.
+//! The image codec and how a start chooses an image (#1541, #2921), and
+//! helpers the reopen, cadence and journal tests share.
 
 #[cfg(feature = "std")]
 use std::path::{Path, PathBuf};
@@ -18,6 +18,10 @@ use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
+use super::codec::SnapshotRecord;
+use super::storage::{Faults, FaultyLogStorage};
+use super::store::DurableLog;
+use super::store::replay::{Recovered, SlotRead, recover};
 use super::*;
 #[cfg(feature = "std")]
 use crate::clock::UNSPECIFIED_DATE_TIME;
@@ -62,43 +66,269 @@ impl Drop for TempBase {
     }
 }
 
-/// Storage in memory that counts its commits.
-pub(super) struct MemoryLog<R> {
-    pub(super) stored: Mutex<Option<LogSnapshot<R>>>,
-    pub(super) commits: AtomicU64,
-    /// Fail the next commit, once.
-    pub(super) fail_next: std::sync::atomic::AtomicBool,
+/// Storage in memory that counts what its log asks of it, fails a step on
+/// request, and can say what a power loss would leave. It can be opened
+/// again once the log before has been dropped, as a restart opens the
+/// same files; the counts run on.
+pub(crate) struct Counted {
+    /// The storage of the log now open, and its faults.
+    inner: Mutex<Option<(FaultyLogStorage, Faults)>>,
+    pub(crate) files: MemoryLogFiles,
+    appends: AtomicU64,
+    syncs: AtomicU64,
+    images: AtomicU64,
+    empties: AtomicU64,
+    /// Faults for the next storage opened: the step it stops dead before,
+    /// and the step it fails once.
+    armed: Mutex<(Option<usize>, Option<usize>)>,
+    /// Every number handed to storage, in order, whether or not the call
+    /// came back: each transaction's, and each image's generation.
+    numbers: Mutex<Vec<u64>>,
+    /// An image was begun and its first part is still to come.
+    image_begun: std::sync::atomic::AtomicBool,
+    /// Held by a test to keep the writer inside an append.
+    gate: Mutex<()>,
+    /// Whether the writer has come to an append, and the wait for it.
+    at_gate: (Mutex<bool>, std::sync::Condvar),
 }
 
-impl<R> MemoryLog<R> {
-    pub(super) fn new() -> Arc<Self> {
+impl Counted {
+    /// A storage on files that hold nothing.
+    pub(crate) fn new() -> Arc<Self> {
+        Self::on(&MemoryLogFiles::new())
+    }
+
+    /// A storage on `files`.
+    pub(crate) fn on(files: &MemoryLogFiles) -> Arc<Self> {
         Arc::new(Self {
-            stored: Mutex::new(None),
-            commits: AtomicU64::new(0),
-            fail_next: std::sync::atomic::AtomicBool::new(false),
+            inner: Mutex::new(None),
+            files: files.clone(),
+            appends: AtomicU64::new(0),
+            syncs: AtomicU64::new(0),
+            images: AtomicU64::new(0),
+            empties: AtomicU64::new(0),
+            armed: Mutex::new((None, None)),
+            numbers: Mutex::new(Vec::new()),
+            image_begun: std::sync::atomic::AtomicBool::new(false),
+            gate: Mutex::new(()),
+            at_gate: (Mutex::new(false), std::sync::Condvar::new()),
         })
     }
 
-    pub(super) fn commits(&self) -> u64 {
-        self.commits.load(Ordering::SeqCst)
+    /// The next storage opened stops dead before changing step `step`,
+    /// counted from its open.
+    pub(crate) fn arm_crash(&self, step: usize) {
+        self.armed.lock().unwrap().0 = Some(step);
+    }
+
+    /// The next storage opened fails changing step `step` once, counted
+    /// from its open.
+    pub(crate) fn arm_fail(&self, step: usize) {
+        self.armed.lock().unwrap().1 = Some(step);
+    }
+
+    /// Every number handed to storage so far, in order.
+    pub(crate) fn numbers(&self) -> Vec<u64> {
+        self.numbers.lock().unwrap().clone()
+    }
+
+    /// Keep the writer from appending while the guard lives.
+    #[cfg(feature = "std")]
+    pub(crate) fn hold_appends(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.gate.lock().unwrap()
+    }
+
+    /// Block until the writer has come to an append, which
+    /// [`hold_appends`](Self::hold_appends) then keeps it in.
+    #[cfg(feature = "std")]
+    pub(crate) fn wait_for_a_held_append(&self) {
+        let (reached, signal) = &self.at_gate;
+        let mut reached = reached.lock().unwrap();
+        while !*reached {
+            reached = signal.wait(reached).unwrap();
+        }
+    }
+
+    fn with<T>(&self, call: impl FnOnce(&FaultyLogStorage) -> T) -> T {
+        let inner = self.inner.lock().unwrap();
+        call(&inner.as_ref().expect("the storage was opened").0)
+    }
+
+    /// The faults of the storage now open.
+    pub(crate) fn faults(&self) -> Faults {
+        let inner = self.inner.lock().unwrap();
+        inner.as_ref().expect("the storage was opened").1.clone()
+    }
+
+    /// Appends that succeeded.
+    pub(crate) fn appends(&self) -> u64 {
+        self.appends.load(Ordering::SeqCst)
+    }
+
+    /// Journal syncs that succeeded.
+    pub(crate) fn syncs(&self) -> u64 {
+        self.syncs.load(Ordering::SeqCst)
+    }
+
+    /// Images finished: a new log's first open writes the first.
+    pub(crate) fn images(&self) -> u64 {
+        self.images.load(Ordering::SeqCst)
+    }
+
+    /// Times the journal was emptied.
+    pub(crate) fn empties(&self) -> u64 {
+        self.empties.load(Ordering::SeqCst)
+    }
+
+    /// Fail the next step that changes anything, once.
+    pub(crate) fn fail_next(&self) {
+        let faults = self.faults();
+        faults.fail_at(faults.steps());
+    }
+
+    /// What a start would serve from the files as they stand.
+    pub(crate) fn stored<R: SnapshotRecord>(&self, object: ObjectIdentifier) -> LogSnapshot<R> {
+        served_from(&self.files, object)
+    }
+
+    /// What a start would serve after a power loss now, in every state
+    /// the loss may leave: the fewest and the most records counted.
+    pub(crate) fn after_power_loss<R: SnapshotRecord>(
+        &self,
+        object: ObjectIdentifier,
+    ) -> (u32, u32) {
+        let totals: Vec<u32> = self
+            .faults()
+            .crash_states()
+            .iter()
+            .map(|state| served_from::<R>(&state.files, object).total_record_count)
+            .collect();
+        (
+            totals.iter().copied().min().expect("a state"),
+            totals.iter().copied().max().expect("a state"),
+        )
     }
 }
 
-impl<R: Clone + Send + Sync> LogPersistence<R> for MemoryLog<R> {
-    fn load(&self, _expected: ObjectIdentifier) -> Result<Option<LogSnapshot<R>>, Error> {
-        Ok(self.stored.lock().unwrap().clone())
+/// What a start reads from `files`.
+pub(super) fn recovered<R: SnapshotRecord>(
+    files: &MemoryLogFiles,
+    object: ObjectIdentifier,
+) -> Result<Recovered<R>, bacnet_types::error::PersistenceError> {
+    let slots = [files.slot(0), files.slot(1)];
+    let journal = files.journal().unwrap_or_default();
+    let [first, second] = &slots;
+    recover(
+        object,
+        [
+            SlotRead::of(first.as_deref()),
+            SlotRead::of(second.as_deref()),
+        ],
+        Some(&journal),
+    )
+}
+
+/// The state a start would serve from `files`; panics when it would
+/// serve none.
+pub(super) fn served_from<R: SnapshotRecord>(
+    files: &MemoryLogFiles,
+    object: ObjectIdentifier,
+) -> LogSnapshot<R> {
+    recovered(files, object)
+        .expect("storage a start takes")
+        .snapshot
+        .expect("an image")
+}
+
+impl LogStorage for Counted {
+    fn open(
+        &self,
+        blank_journal: &[u8; crate::snapshot::journal::TRANSACTIONS_OFFSET],
+        limits: LogLimits,
+    ) -> Result<LogLengths, Error> {
+        // A new storage on the same files, as a restart makes one, in
+        // place of the one a log dropped before held.
+        *self.inner.lock().unwrap() = None;
+        let faults = Faults::new(&self.files);
+        let (crash, fail) = core::mem::take(&mut *self.armed.lock().unwrap());
+        if let Some(step) = crash {
+            faults.crash_at(step);
+        }
+        if let Some(step) = fail {
+            faults.fail_at(step);
+        }
+        let storage = FaultyLogStorage::new(&faults);
+        let lengths = storage.open(blank_journal, limits);
+        *self.inner.lock().unwrap() = Some((storage, faults));
+        lengths
     }
 
-    fn commit(&self, snapshot: &LogSnapshot<R>) -> Result<(), Error> {
-        if self.fail_next.swap(false, Ordering::SeqCst) {
-            return Err(Error::from(crate::snapshot::backend_failed(
-                "injected commit failure",
-            )));
-        }
-        *self.stored.lock().unwrap() = Some(snapshot.clone());
-        self.commits.fetch_add(1, Ordering::SeqCst);
+    fn read(&self, part: LogPart, offset: usize, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.with(|storage| storage.read(part, offset, buffer))
+    }
+
+    fn append(&self, transactions: &[u8]) -> Result<(), Error> {
+        *self.at_gate.0.lock().unwrap() = true;
+        self.at_gate.1.notify_all();
+        let _gate = self.gate.lock().unwrap();
+        self.numbers.lock().unwrap().extend(
+            crate::snapshot::journal::transactions_after(transactions, 0)
+                .map(|transaction| transaction.number()),
+        );
+        self.with(|storage| storage.append(transactions))?;
+        self.appends.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.with(|storage| storage.sync())?;
+        self.syncs.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn cut_journal(&self, len: usize) -> Result<(), Error> {
+        self.with(|storage| storage.cut_journal(len))
+    }
+
+    fn begin_image(&self, spare: usize) -> Result<(), Error> {
+        self.image_begun.store(true, Ordering::SeqCst);
+        self.with(|storage| storage.begin_image(spare))
+    }
+
+    fn write_image(&self, chunk: &[u8]) -> Result<(), Error> {
+        if self.image_begun.swap(false, Ordering::SeqCst)
+            && let Some(generation) = chunk.get(14..22)
+        {
+            let generation = u64::from_be_bytes(generation.try_into().unwrap());
+            self.numbers.lock().unwrap().push(generation);
+        }
+        self.with(|storage| storage.write_image(chunk))
+    }
+
+    fn finish_image(&self) -> Result<(), Error> {
+        self.with(|storage| storage.finish_image())?;
+        self.images.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn abandon_image(&self) -> Result<(), Error> {
+        self.with(|storage| storage.abandon_image())
+    }
+
+    fn empty_journal(&self, mark: &[u8; crate::snapshot::journal::MARK_LEN]) -> Result<(), Error> {
+        self.with(|storage| storage.empty_journal(mark))?;
+        self.empties.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn keep_damaged(&self, most: usize) -> Result<(), Error> {
+        self.with(|storage| storage.keep_damaged(most))
+    }
+}
+
+/// Wait for every storage call the log has queued.
+pub(super) fn settled(log: &mut impl DurableLog) {
+    log.durable_parts().0.expect("storage").idle().block();
 }
 
 pub(super) const DATE: Date = Date {
@@ -259,71 +489,99 @@ fn multiple_snapshot(generation: u64) -> LogSnapshot<BACnetLogMultipleRecord> {
     }
 }
 
-// std: the file backend.
+/// The log the snapshots above are of.
+// std: the snapshots above.
 #[cfg(feature = "std")]
-fn round_trip<R>(snapshot: impl Fn(u64) -> LogSnapshot<R>)
-where
-    R: std::fmt::Debug + PartialEq,
-    FileLogPersistence: LogPersistence<R>,
-{
-    let base = TempBase::new("round-trip");
-    let store = FileLogPersistence::new(base.path()).unwrap();
-    let oid = snapshot(1).object_identifier;
-    assert_eq!(store.load(oid).unwrap(), None);
-    store.commit(&snapshot(1)).unwrap();
-    assert_eq!(store.load(oid).unwrap(), Some(snapshot(1)));
-    store.commit(&snapshot(2)).unwrap();
-    assert_eq!(store.load(oid).unwrap(), Some(snapshot(2)));
-    // Generations alternate between the two slots.
-    let [slot0, slot1] = store.slot_paths();
-    assert!(slot0.exists() && slot1.exists());
+fn trend_oid() -> ObjectIdentifier {
+    ObjectIdentifier::new(ObjectType::TREND_LOG, 3).unwrap()
 }
 
-// std: the file backend.
+/// Files holding `slots`' images and no journal.
+// std: the snapshots above.
 #[cfg(feature = "std")]
-#[test]
-fn each_family_round_trips_through_the_file_store() {
-    round_trip(trend_snapshot);
-    round_trip(event_snapshot);
-    round_trip(multiple_snapshot);
+fn files_holding(slots: [Option<Vec<u8>>; 2]) -> MemoryLogFiles {
+    let files = MemoryLogFiles::new();
+    let [first, second] = slots;
+    files.set_slot(0, first);
+    files.set_slot(1, second);
+    files
+}
+
+// std: the snapshots above.
+#[cfg(feature = "std")]
+fn image(snapshot: &LogSnapshot<BACnetLogRecord>) -> Vec<u8> {
+    codec::encode(snapshot).unwrap()
 }
 
 /// Flip one payload octet and fix nothing else, so the checksum fails.
-// std: the file backend.
+// std: the snapshots above.
 #[cfg(feature = "std")]
-fn damage(path: &Path) {
-    let mut data = std::fs::read(path).unwrap();
+fn damage(mut data: Vec<u8>) -> Vec<u8> {
     data[30] ^= 0x55;
-    std::fs::write(path, data).unwrap();
+    data
 }
 
-// std: the file backend.
+// std: the snapshots above.
+#[cfg(feature = "std")]
+#[test]
+fn each_family_round_trips_through_an_image() {
+    fn round_trip<R: SnapshotRecord + std::fmt::Debug + PartialEq>(snapshot: LogSnapshot<R>) {
+        let octets = codec::encode(&snapshot).unwrap();
+        assert_eq!(octets[8..10], codec::SCHEMA_VERSION.to_be_bytes());
+        assert_eq!(
+            codec::decode::<R>(&octets, snapshot.object_identifier).unwrap(),
+            snapshot
+        );
+    }
+    round_trip(trend_snapshot(1));
+    round_trip(event_snapshot(1));
+    round_trip(multiple_snapshot(2));
+}
+
+// std: the snapshots above.
 #[cfg(feature = "std")]
 #[test]
 fn a_damaged_newer_slot_falls_back_to_the_older_one() {
-    let base = TempBase::new("fallback");
-    let store = FileLogPersistence::new(base.path()).unwrap();
-    let oid = trend_snapshot(1).object_identifier;
-    store.commit(&trend_snapshot(1)).unwrap();
-    store.commit(&trend_snapshot(2)).unwrap();
-    let [slot0, slot1] = store.slot_paths();
-    // Generation 2 is in slot 0.
-    damage(&slot0);
-    assert_eq!(store.load(oid).unwrap(), Some(trend_snapshot(1)));
-    // A truncated slot is damage too.
-    std::fs::write(&slot0, b"RBLOGS01").unwrap();
-    assert_eq!(store.load(oid).unwrap(), Some(trend_snapshot(1)));
-    // With both damaged there is nothing to load.
-    damage(&slot1);
-    let error = LogPersistence::<BACnetLogRecord>::load(&store, oid).unwrap_err();
+    let older = image(&trend_snapshot(1));
+    let newer = image(&trend_snapshot(2));
+    let files = files_holding([Some(damage(newer.clone())), Some(older.clone())]);
+    let found = recovered::<BACnetLogRecord>(&files, trend_oid()).unwrap();
+    assert_eq!(found.snapshot, Some(trend_snapshot(1)));
+    assert_eq!(found.slot, Some(1));
     assert!(
-        matches!(&error, Error::Persistence(refused) if refused.is_damage()),
-        "{error:?}"
+        found.passed_over[0]
+            .as_ref()
+            .is_some_and(|error| error.is_damage())
     );
+    // A truncated slot is damage too.
+    let files = files_holding([Some(b"RBLOGS01".to_vec()), Some(older.clone())]);
+    let found = recovered::<BACnetLogRecord>(&files, trend_oid()).unwrap();
+    assert_eq!(found.snapshot, Some(trend_snapshot(1)));
+    // With both damaged, and no journal that says a first open was under
+    // way, there is nothing to load: refused, as 0.16 refuses it.
+    let files = files_holding([Some(damage(newer)), Some(damage(older))]);
+    let error = recovered::<BACnetLogRecord>(&files, trend_oid())
+        .err()
+        .unwrap();
+    assert!(error.is_damage(), "{error:?}");
+}
+
+// std: the snapshots above.
+#[cfg(feature = "std")]
+#[test]
+fn a_slot_that_decodes_but_does_not_hold_together_falls_back() {
+    // Buffer_Size, the payload's first field, cut to 1 below the three
+    // records it holds; the checksum is made to match.
+    let mut data = image(&trend_snapshot(2));
+    data[26..30].copy_from_slice(&1u32.to_be_bytes());
+    reseal(&mut data);
+    let files = files_holding([Some(data), Some(image(&trend_snapshot(1)))]);
+    let found = recovered::<BACnetLogRecord>(&files, trend_oid()).unwrap();
+    assert_eq!(found.snapshot, Some(trend_snapshot(1)));
 }
 
 /// Rewrite a slot's checksum after editing it, so only the edit is wrong.
-// std: the file backend.
+// std: the snapshots above.
 #[cfg(feature = "std")]
 fn reseal(data: &mut [u8]) {
     let at = data.len() - 4;
@@ -331,90 +589,64 @@ fn reseal(data: &mut [u8]) {
     data[at..].copy_from_slice(&checksum.to_be_bytes());
 }
 
-// std: the file backend.
-#[cfg(feature = "std")]
-#[test]
-fn a_slot_that_decodes_but_does_not_hold_together_falls_back() {
-    let base = TempBase::new("invalid");
-    let store = FileLogPersistence::new(base.path()).unwrap();
-    let oid = trend_snapshot(1).object_identifier;
-    store.commit(&trend_snapshot(1)).unwrap();
-    store.commit(&trend_snapshot(2)).unwrap();
-    let [slot0, _] = store.slot_paths();
-    // Buffer_Size, the payload's first field, cut to 1 below the three
-    // records it holds; the checksum is made to match.
-    let mut data = std::fs::read(&slot0).unwrap();
-    data[26..30].copy_from_slice(&1u32.to_be_bytes());
-    reseal(&mut data);
-    std::fs::write(&slot0, data).unwrap();
-    assert_eq!(store.load(oid).unwrap(), Some(trend_snapshot(1)));
-}
-
-// std: the file backend.
+// std: the snapshots above.
 #[cfg(feature = "std")]
 #[test]
 fn another_objects_or_an_unknown_schemas_slot_is_refused_without_falling_back() {
-    let base = TempBase::new("refused");
-    let store = FileLogPersistence::new(base.path()).unwrap();
-    let oid = trend_snapshot(1).object_identifier;
-    store.commit(&trend_snapshot(1)).unwrap();
     let mut other = trend_snapshot(2);
     other.object_identifier = ObjectIdentifier::new(ObjectType::TREND_LOG, 4).unwrap();
-    store.commit(&other).unwrap();
-    let error = LogPersistence::<BACnetLogRecord>::load(&store, oid).unwrap_err();
+    let files = files_holding([
+        Some(codec::encode(&other).unwrap()),
+        Some(image(&trend_snapshot(1))),
+    ]);
+    let error = recovered::<BACnetLogRecord>(&files, trend_oid())
+        .err()
+        .unwrap();
     assert!(
-        matches!(&error, Error::Persistence(refused)
-            if refused.kind() == bacnet_types::error::PersistenceErrorKind::OtherObject
-                && refused.to_string().contains("another object")),
+        error.kind() == bacnet_types::error::PersistenceErrorKind::OtherObject
+            && error.to_string().contains("another object"),
         "{error:?}"
     );
 
-    store.commit(&trend_snapshot(2)).unwrap();
-    let [slot0, _] = store.slot_paths();
-    let mut data = std::fs::read(&slot0).unwrap();
+    let mut data = image(&trend_snapshot(2));
     data[8..10].copy_from_slice(&9u16.to_be_bytes());
     reseal(&mut data);
-    std::fs::write(&slot0, data).unwrap();
-    let error = LogPersistence::<BACnetLogRecord>::load(&store, oid).unwrap_err();
+    let files = files_holding([Some(data), Some(image(&trend_snapshot(1)))]);
+    let error = recovered::<BACnetLogRecord>(&files, trend_oid())
+        .err()
+        .unwrap();
     assert!(
-        matches!(&error, Error::Persistence(refused)
-            if refused.kind() == bacnet_types::error::PersistenceErrorKind::UnknownVersion(9)
-                && refused.to_string().contains("schema version 9")),
+        error.kind() == bacnet_types::error::PersistenceErrorKind::UnknownVersion(9)
+            && error.to_string().contains("schema version 9"),
         "{error:?}"
     );
+    // And a log does not open on such storage.
+    let storage = Counted::on(&files);
+    assert!(crate::trend::TrendLogObject::with_storage(3, "TL", 4, storage).is_err());
 }
 
-// std: the file backend.
+// std: the snapshots above.
 #[cfg(feature = "std")]
 #[test]
 fn slots_disagreeing_at_one_generation_are_refused() {
-    let base = TempBase::new("diverge");
-    let store = FileLogPersistence::new(base.path()).unwrap();
-    let oid = trend_snapshot(1).object_identifier;
-    store.commit(&trend_snapshot(2)).unwrap();
-    let [slot0, slot1] = store.slot_paths();
     let mut twin = trend_snapshot(2);
     twin.log_enable = false;
-    let other = FileLogPersistence::new(base.path().with_extension("twin")).unwrap();
-    other.commit(&twin).unwrap();
-    std::fs::copy(&other.slot_paths()[0], &slot1).unwrap();
-    assert!(slot0.exists());
-    let error = LogPersistence::<BACnetLogRecord>::load(&store, oid).unwrap_err();
+    let files = files_holding([Some(image(&trend_snapshot(2))), Some(image(&twin))]);
+    let error = recovered::<BACnetLogRecord>(&files, trend_oid())
+        .err()
+        .unwrap();
     assert!(
-        matches!(&error, Error::Persistence(refused)
-            if refused.is_damage() && refused.to_string().contains("one generation")),
+        error.is_damage() && error.to_string().contains("one generation"),
         "{error:?}"
     );
 }
 
-// std: the file backend.
+// std: the snapshots above.
 #[cfg(feature = "std")]
 #[test]
-fn snapshots_that_do_not_hold_together_are_never_written() {
-    let base = TempBase::new("refuse-commit");
-    let store = FileLogPersistence::new(base.path()).unwrap();
+fn snapshots_that_do_not_hold_together_are_never_encoded() {
     let refused = |snapshot: &LogSnapshot<BACnetLogRecord>| {
-        assert!(store.commit(snapshot).is_err(), "{snapshot:?}");
+        assert!(codec::encode(snapshot).is_err(), "{snapshot:?}");
     };
     let mut bad = trend_snapshot(0);
     refused(&bad);
@@ -447,21 +679,10 @@ fn snapshots_that_do_not_hold_together_are_never_written() {
     // acquisition settings.
     let mut multiple = multiple_snapshot(1);
     multiple.acquisition.as_mut().unwrap().logging_type = LoggingType::COV;
-    assert!(store.commit(&multiple).is_err());
+    assert!(codec::encode(&multiple).is_err());
     let mut event = event_snapshot(1);
     event.acquisition = trend_snapshot(1).acquisition;
-    assert!(store.commit(&event).is_err());
-    assert!(store.slot_paths().iter().all(|path| !path.exists()));
-}
-
-// std: the file backend.
-#[cfg(feature = "std")]
-#[test]
-fn an_empty_base_path_is_refused() {
-    assert!(matches!(
-        FileLogPersistence::new(""),
-        Err(Error::InvalidConfig(_))
-    ));
+    assert!(codec::encode(&event).is_err());
 }
 
 #[test]
@@ -471,16 +692,12 @@ fn the_default_cadence_is_one_hundred_records_or_a_minute() {
     assert_eq!(cadence.interval, std::time::Duration::from_secs(60));
 }
 
-// std: the file backend.
+// std: the snapshots above.
 #[cfg(feature = "std")]
 #[test]
 fn a_crafted_record_count_is_refused_before_anything_is_reserved() {
-    let base = TempBase::new("crafted-count");
-    let store = FileLogPersistence::new(base.path()).unwrap();
-    let oid = event_snapshot(1).object_identifier;
-    store.commit(&event_snapshot(1)).unwrap();
-    let [_, slot1] = store.slot_paths();
-    let mut data = std::fs::read(&slot1).unwrap();
+    let snapshot = event_snapshot(1);
+    let mut data = codec::encode(&snapshot).unwrap();
     // An Event Log's payload: 37 octets of fixed fields, the acquisition
     // presence octet, an empty reference list, then the record count.
     let at = super::codec::HEADER_LEN + 37 + 1 + 4;
@@ -489,47 +706,93 @@ fn a_crafted_record_count_is_refused_before_anything_is_reserved() {
     // many length prefixes.
     data[at..at + 4].copy_from_slice(&5u32.to_be_bytes());
     reseal(&mut data);
-    std::fs::write(&slot1, data).unwrap();
-    let error = LogPersistence::<BACnetEventLogRecord>::load(&store, oid).unwrap_err();
+    let error = codec::decode::<BACnetEventLogRecord>(&data, snapshot.object_identifier)
+        .err()
+        .unwrap();
     assert!(
-        matches!(&error, Error::Persistence(refused)
-            if refused.is_damage() && refused.to_string().contains("count is too large")),
+        error.is_damage() && error.to_string().contains("count is too large"),
         "{error:?}"
     );
 }
 
-/// Storage that notes the thread each commit runs on.
-// std: the final commit runs on a writer thread.
+/// Storage that notes the thread each call after the open runs on.
+// std: the writer has a thread of its own.
 #[cfg(feature = "std")]
-struct ThreadNoting(Mutex<Vec<std::thread::ThreadId>>);
+struct ThreadNoting(MemoryLogStorage, Mutex<Vec<std::thread::ThreadId>>);
 
-// std: the final commit runs on a writer thread.
+// std: the writer has a thread of its own.
 #[cfg(feature = "std")]
-impl LogPersistence<BACnetLogRecord> for ThreadNoting {
-    fn load(
-        &self,
-        _expected: ObjectIdentifier,
-    ) -> Result<Option<LogSnapshot<BACnetLogRecord>>, Error> {
-        Ok(None)
-    }
-
-    fn commit(&self, _snapshot: &LogSnapshot<BACnetLogRecord>) -> Result<(), Error> {
-        self.0.lock().unwrap().push(std::thread::current().id());
-        Ok(())
+impl ThreadNoting {
+    fn note(&self) {
+        self.1.lock().unwrap().push(std::thread::current().id());
     }
 }
 
-/// A fresh log dropped before any save still makes its final commit on a
-/// writer thread for an application's storage: `commit` runs there, never on
-/// the dropping thread, which may be an async runtime's (#2233).
-// std: the final commit runs on a writer thread.
+// std: the writer has a thread of its own.
+#[cfg(feature = "std")]
+impl LogStorage for ThreadNoting {
+    fn open(
+        &self,
+        blank_journal: &[u8; crate::snapshot::journal::TRANSACTIONS_OFFSET],
+        limits: LogLimits,
+    ) -> Result<LogLengths, Error> {
+        self.0.open(blank_journal, limits)
+    }
+    fn read(&self, part: LogPart, offset: usize, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.0.read(part, offset, buffer)
+    }
+    fn append(&self, transactions: &[u8]) -> Result<(), Error> {
+        self.note();
+        self.0.append(transactions)
+    }
+    fn sync(&self) -> Result<(), Error> {
+        self.note();
+        self.0.sync()
+    }
+    fn cut_journal(&self, len: usize) -> Result<(), Error> {
+        self.0.cut_journal(len)
+    }
+    fn begin_image(&self, spare: usize) -> Result<(), Error> {
+        self.0.begin_image(spare)
+    }
+    fn write_image(&self, chunk: &[u8]) -> Result<(), Error> {
+        self.0.write_image(chunk)
+    }
+    fn finish_image(&self) -> Result<(), Error> {
+        self.0.finish_image()
+    }
+    fn abandon_image(&self) -> Result<(), Error> {
+        self.0.abandon_image()
+    }
+    fn empty_journal(&self, mark: &[u8; crate::snapshot::journal::MARK_LEN]) -> Result<(), Error> {
+        self.0.empty_journal(mark)
+    }
+    fn keep_damaged(&self, most: usize) -> Result<(), Error> {
+        self.0.keep_damaged(most)
+    }
+}
+
+/// A log dropped with a record no sync has covered appends and
+/// synchronizes on its writer thread: an application's storage is called
+/// there, never on the dropping thread, which may be an async runtime's
+/// (#2233).
+// std: the writer has a thread of its own.
 #[cfg(feature = "std")]
 #[test]
-fn a_dropped_logs_final_commit_runs_off_the_dropping_thread() {
-    let storage = Arc::new(ThreadNoting(Mutex::new(Vec::new())));
-    let log = crate::trend::TrendLogObject::with_persistence(1, "TL", 8, storage.clone()).unwrap();
+fn a_dropped_logs_last_sync_runs_off_the_dropping_thread() {
+    let storage = Arc::new(ThreadNoting(
+        MemoryLogStorage::new(MemoryLogFiles::new()),
+        Mutex::new(Vec::new()),
+    ));
+    let mut log = crate::trend::TrendLogObject::with_storage(1, "TL", 8, storage.clone()).unwrap();
+    log.add_record(trend_record(1)).unwrap();
     drop(log);
-    let threads = storage.0.lock().unwrap().clone();
-    assert_eq!(threads.len(), 1, "one final commit");
-    assert_ne!(threads[0], std::thread::current().id());
+    let threads = storage.1.lock().unwrap().clone();
+    // The record's append, its sync, and the marker after the sync.
+    assert_eq!(threads.len(), 3, "an append, a sync and the sync's marker");
+    assert!(
+        threads
+            .iter()
+            .all(|thread| *thread != std::thread::current().id())
+    );
 }

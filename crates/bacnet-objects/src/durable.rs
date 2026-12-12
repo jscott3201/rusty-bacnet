@@ -9,10 +9,10 @@
 //! A storage call can be slow, since the file backends write, synchronize and
 //! rename, so none of these objects makes one while its caller holds the
 //! database's write guard. They all follow the pattern this module provides.
-//! The Trend Log, Trend Log Multiple and Event Log commit to their
-//! [`LogPersistence`] through the same writer, mostly on a cadence rather
+//! The Trend Log, Trend Log Multiple and Event Log append to their
+//! [`LogStorage`] through the same writer, synchronized on a cadence rather
 //! than per request (see [`crate::log_persistence`]); only a write of a
-//! reporting setting they keep stages its commit (#1952).
+//! reporting setting they keep stages its synchronized transaction (#1952).
 //!
 //! - Under the guard, the object copies the state to keep and queues the copy
 //!   on its save writer. The writer's own thread makes the storage calls, one
@@ -140,10 +140,11 @@
 //! [`NotificationForwarderPersistence`]: crate::notification_forwarder::NotificationForwarderPersistence
 //! [`NotificationClassPersistence`]: crate::notification_class::NotificationClassPersistence
 //! [`AccessRightsPersistence`]: crate::access_control::AccessRightsPersistence
-//! [`LogPersistence`]: crate::log_persistence::LogPersistence
+//! [`LogStorage`]: crate::log_persistence::LogStorage
 //! [`WriteConfigPersistence`]: crate::write_config::WriteConfigPersistence
 //! [`LoadControlPersistence`]: crate::load_control::LoadControlPersistence
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::future::Future;
 use core::pin::Pin;
@@ -645,6 +646,28 @@ pub trait DurableWrites {
         None
     }
 
+    /// Let go of the object's storage for good, as the server's `stop()`
+    /// does once [`settle_forgotten_writes`](Self::settle_forgotten_writes)
+    /// and its wait are done. The call itself makes no storage call, so
+    /// it can run under a guard: it queues whatever the object still has
+    /// to save and returns the rest of the work as a [`StorageRelease`],
+    /// which the caller finishes off the guard. Once that is finished,
+    /// whatever kept another opener out (a log's lock file) is given up
+    /// and the same storage can be opened again.
+    ///
+    /// From this call on the object stores nothing more. It goes on
+    /// serving what it holds, and what it kept still counts as kept (a
+    /// setting a peer wrote still wins over the application's setter);
+    /// build a new object on the storage to go on keeping it. Dropping
+    /// the object lets go of its storage too.
+    ///
+    /// `None` when there is nothing to let go of: the default, for an
+    /// object whose storage shuts nobody out, and an object that has let
+    /// go already.
+    fn release_storage(&mut self) -> Option<StorageRelease> {
+        None
+    }
+
     /// The host's monotonic pass at `now`, on the monotonic clock's time
     /// base: drop a staged write whose request has neither taken nor
     /// released it within the staged-write lifetime of its save finishing,
@@ -656,6 +679,43 @@ pub trait DurableWrites {
     /// [`Timed`](crate::traits::Timed) operations, so an object that only
     /// stages writes needs no `Timed`. The default has nothing that expires.
     fn expire_staged(&mut self, _now: core::time::Duration) {}
+}
+
+/// The rest of an object's [`DurableWrites::release_storage`]: wait for
+/// the saves the object had queued, then close its storage.
+/// [`finish`](Self::finish) does it, and so does dropping this.
+///
+/// That waits on storage, for as long as storage takes. Run it where a
+/// wait is allowed: off the guard the object lives under, and off an
+/// async runtime's workers.
+pub struct StorageRelease(Option<Box<dyn FnOnce() + Send>>);
+
+impl StorageRelease {
+    /// A release that runs `finish` once.
+    pub fn new(finish: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(finish)))
+    }
+
+    /// Wait for the object's queued saves and close its storage.
+    pub fn finish(self) {
+        drop(self);
+    }
+}
+
+impl Drop for StorageRelease {
+    fn drop(&mut self) {
+        if let Some(finish) = self.0.take() {
+            finish();
+        }
+    }
+}
+
+impl core::fmt::Debug for StorageRelease {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("StorageRelease")
+            .field("finished", &self.0.is_none())
+            .finish()
+    }
 }
 
 // std: these run saves on the writer thread and sync directories.

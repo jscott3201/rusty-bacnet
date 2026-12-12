@@ -26,7 +26,7 @@
 //!
 //! | Target | Formats |
 //! | --- | --- |
-//! | `log_restore`, `log_restore_file` | the Trend Log, Trend Log Multiple and Event Log snapshots, schema versions 1 and 2 (`log_persistence/codec.rs`), and a Trend Log's schema version 3, with a written Description |
+//! | `log_restore`, `log_restore_file` | the Trend Log, Trend Log Multiple and Event Log images (`log_persistence/codec.rs`): schema version 4, which this build writes, and versions 1 to 3, which 0.16 and earlier wrote and a start writes again as version 4, a Trend Log's also with a written Description. The log starts from its two slots with no journal beside them (#2921) |
 //! | `audit_restore`, `audit_restore_file` | the Audit Log snapshot, schema versions 1 to 3, and version 4, with a written Description (#2407) |
 //! | `object_file_restore`, `object_file_restore_file` | the one-file formats: Notification Forwarder, Notification Class, Tags, the two colour objects' output, Access Rights, the Timer's and Channel's write configuration, and an Analog Input's and an Alert Enrollment's written reporting settings, each kind of the write configuration also with a written Description (kind 5), as are the Notification Forwarder's, Notification Class's and Access Rights' (their version 2), a Lighting Output's Tags (version 2), a Device's Tags with a written zone (version 3, #2395) and the two colour objects' output (version 3), and an Analog Input's written event algorithm parameters (kind 6), plain and under kind 5, a Multi-state Input's, whose Alarm_Values is the kind's list row, the same two ways, an Access Door's, with the list rows of its Alarm_Values, Fault_Values and Masked_Alarm_Values, the same two ways, an Access Zone's, whose Alarm_Values is held to a zone's states, an Event Enrollment's, whose Event_Parameters and Fault_Parameters are rows held in their BACnet encoding and read by the decoders a write runs, plain and under kind 5, and a Multi-state Input's with State_Text beside its Alarm_Values (#2414), the same two ways, and a Load Control's shed request with Enable and a written Description (#2479), also with written Shed_Levels elements (version 2, #2502) |
 //!
@@ -55,6 +55,7 @@ mod seeds;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_objects::access_control::FileAccessRightsPersistence;
@@ -62,7 +63,7 @@ use bacnet_objects::audit::FileAuditLogPersistence;
 use bacnet_objects::color::FileColorOutputPersistence;
 use bacnet_objects::durable::MemoryFiles;
 use bacnet_objects::load_control::FileLoadControlPersistence;
-use bacnet_objects::log_persistence::FileLogPersistence;
+use bacnet_objects::log_persistence::{LogStorage, MemoryLogFiles, MemoryLogStorage};
 use bacnet_objects::notification_class::FileNotificationClassPersistence;
 use bacnet_objects::notification_forwarder::FileNotificationForwarderPersistence;
 use bacnet_objects::object_profile::FileTagsPersistence;
@@ -199,23 +200,36 @@ fn files(format: &Format, rest: &[u8]) -> Vec<Option<Vec<u8>>> {
 /// for a two-slot format entry 1) holding them.
 struct Memory {
     files: MemoryFiles,
+    /// The two slots of one of the three logs, whose storage keeps them
+    /// beside a journal (#2921); `None` for every other format.
+    log: Option<MemoryLogFiles>,
     count: usize,
 }
 
 impl Memory {
-    fn new(files: Vec<Option<Vec<u8>>>) -> Self {
+    fn new(format: &Format, files: Vec<Option<Vec<u8>>>) -> Self {
         let count = files.len();
         let mut entries = files.into_iter();
+        let slots = [entries.next().flatten(), entries.next().flatten()];
+        let log = format.is_log().then(|| {
+            let log = MemoryLogFiles::new();
+            for (slot, octets) in slots.iter().enumerate() {
+                log.set_slot(slot, octets.clone());
+            }
+            log
+        });
         Self {
-            files: MemoryFiles::new([entries.next().flatten(), entries.next().flatten()]),
+            files: MemoryFiles::new(slots),
+            log,
             count,
         }
     }
 }
 
 impl Medium for Memory {
-    fn log(&self) -> FileLogPersistence {
-        FileLogPersistence::in_memory(self.files.clone())
+    fn log(&self) -> Arc<dyn LogStorage> {
+        let files = self.log.clone().expect("a log format's medium");
+        Arc::new(MemoryLogStorage::new(files))
     }
     fn audit(&self) -> FileAuditLogPersistence {
         FileAuditLogPersistence::in_memory(self.files.clone())
@@ -242,9 +256,16 @@ impl Medium for Memory {
         FileLoadControlPersistence::in_memory(self.files.clone())
     }
     fn fresh(&self) -> Self {
-        Self::new(vec![None; self.count])
+        Self {
+            files: MemoryFiles::new([None, None]),
+            log: self.log.as_ref().map(|_| MemoryLogFiles::new()),
+            count: self.count,
+        }
     }
     fn contents(&self) -> Vec<Option<Vec<u8>>> {
+        if let Some(log) = &self.log {
+            return vec![log.slot(0), log.slot(1)];
+        }
         // One copy of the octets, not two: the check takes this on every
         // input.
         self.files.files().into_iter().take(self.count).collect()
@@ -304,7 +325,7 @@ fn parse(target: Target, input: &[u8]) -> (&'static Format, Vec<Option<Vec<u8>>>
 /// kept in memory.
 pub fn check(target: Target, input: &[u8]) -> Outcome {
     let (format, files) = parse(target, input);
-    format.check(&Memory::new(files))
+    format.check(&Memory::new(format, files))
 }
 
 /// The same restore from real files, in this thread's scratch directory,
@@ -317,7 +338,7 @@ pub fn check_files(target: Target, input: &[u8]) -> Outcome {
     write_files(&format.files(&base), &files);
     let on_disk = Files::new(format, &base);
     let outcome = format.check(&on_disk);
-    let memory = Memory::new(files);
+    let memory = Memory::new(format, files);
     assert_eq!(
         outcome,
         format.check(&memory),

@@ -304,7 +304,11 @@ async fn a_settle_task_that_ends_last_drops_the_database_off_the_runtime() {
     // The application reads the database as stop() settles it, so the
     // settling waits for it in a task of its own.
     let reading = Arc::clone(&db).read_owned().await;
-    crate::server::durable_writes::settle_forgotten(&db).await;
+    crate::server::durable_writes::settle_forgotten(
+        &db,
+        crate::server::durable_writes::RELEASE_GUARD_WAIT,
+    )
+    .await;
     let weak = Arc::downgrade(&db);
     drop(db);
     let (progress, watchdog) = watchdog(go);
