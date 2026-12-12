@@ -13,13 +13,13 @@
 //! the write's result, so an Audit Reporter records it as it records any
 //! failed write.
 //!
-//! The decisions of a request ([`ScPortWrites`]) sit in a cell of its
-//! handler ([`ScPortCell`]) that its audit
-//! ([`WriteAudit`](super::audit_reporter::WriteAudit)) borrows: the audit
+//! The decisions of a request ([`ScPortWrites`]) are kept by its audit
+//! ([`WriteAudit`](super::audit_reporter::WriteAudit)), in the one heap
+//! slot it has, and drop with it at the end of the request: the audit
 //! is the one observer every write of the request passes under the guard,
 //! and its `commit_policy` judges each target again and makes or refuses
 //! the change. A write that names no Network Port, on a server with such
-//! a port or not, has an empty cell and pays one test of it.
+//! a port or not, has an empty slot and pays one test of it.
 //!
 //! The lease the tokens borrow is the one the database gave this server at
 //! start, and the database gives no second one while it is alive. Objects,
@@ -419,16 +419,6 @@ impl ScPortWrites {
         db.apply_sc_port_change_internal(token, &write.oid, write.property, value)
     }
 }
-
-/// Where a request keeps its [`ScPortWrites`]: a cell in the handler of
-/// the services that write, empty for nearly every request, which the
-/// request's audit borrows. A ReadProperty's handler has none.
-///
-/// It is the handler's and not a field the audit owns: a field with a
-/// drop of its own made the audit's drop too large to inline into every
-/// request's handler, 33 instructions on a ReadProperty (`perf-counts`,
-/// #2852). Behind a box, so the handler's future grows by two words.
-pub(in crate::server) type ScPortCell = std::sync::OnceLock<Box<ScPortWrites>>;
 
 /// An activation's refusal, with the port it is about when there is one.
 pub(in crate::server) type Refused = (Option<ObjectIdentifier>, Error);

@@ -29,7 +29,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
     ) {
         let device = crate::local_device::initiating_device(&self.config.device);
         self.before_lifecycle(db, operation, Some(device), ObjectType::DEVICE, true);
-        if let Some(pending) = &mut self.pending {
+        if let Some(pending) = self.pending.as_mut() {
             pending.notification.target_object = None;
         }
         self.lifecycle_completed(db, &Ok(()));
@@ -56,7 +56,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
             port.object_type(),
             true,
         );
-        if let Some(pending) = &mut self.pending {
+        if let Some(pending) = self.pending.as_mut() {
             let instance = port.instance_number();
             pending.notification.target_comment = Some(format!(
                 "BACnet/SC Network Port {instance}: activation of pending changes"
