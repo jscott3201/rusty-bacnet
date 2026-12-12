@@ -312,6 +312,10 @@ mod cadence_tests;
 #[cfg(test)]
 mod journal_tests;
 
+// std: it reads and writes fixture files, and uses the file-gated helpers.
+#[cfg(all(test, feature = "std"))]
+mod golden_tests;
+
 #[cfg(test)]
 mod release_tests;
 
