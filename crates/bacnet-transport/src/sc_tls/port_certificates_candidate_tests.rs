@@ -50,8 +50,8 @@ fn a_configuration_comes_only_through_the_verdict() {
             tls.with_port_certificates(&files(&operational, [issuer, ""]))
                 .expect("one certificate each, for the held key")
         };
-        let verdict = candidate().verdict(accepts, at);
-        let verified = candidate().verified(accepts, at);
+        let verdict = candidate().verdict_at(accepts, at);
+        let verified = candidate().verified_at(accepts, at);
         assert_eq!(verified.as_ref().err(), verdict.as_ref().err());
         passed += usize::from(verified.is_ok());
     }
@@ -68,7 +68,6 @@ fn a_configuration_comes_only_through_the_verdict() {
 fn a_start_takes_a_date_fault_and_no_other() {
     let (ca, leaf, tls) = site();
     let other = Ca::new().pem();
-    let now = UnixTime::now();
     let candidate = |operational: &str, issuer: &str| {
         tls.with_port_certificates(&files(operational, [issuer, ""]))
             .expect("one certificate each, for the held key")
@@ -76,7 +75,7 @@ fn a_start_takes_a_date_fault_and_no_other() {
 
     // Sound: no fault to log.
     let (_, logged) = candidate(&leaf.pem(), &ca.pem())
-        .verified_or_outside_validity(true, now)
+        .verified_or_outside_validity(true)
         .expect("a sound set starts");
     assert_eq!(logged, None);
 
@@ -88,28 +87,28 @@ fn a_start_takes_a_date_fault_and_no_other() {
     ] {
         let dated = reissued(&ca, &leaf, spec).pem();
         let (_, logged) = candidate(&dated, &ca.pem())
-            .verified_or_outside_validity(true, now)
+            .verified_or_outside_validity(true)
             .expect("the date alone does not refuse a start");
         let logged = logged.expect("the date fault is handed back");
         assert!(logged.is_outside_validity(), "{logged:?}");
         assert_eq!(
-            candidate(&dated, &ca.pem()).verified(true, now).err(),
+            candidate(&dated, &ca.pem()).verified(true).err(),
             Some(logged)
         );
     }
 
     // Any other fault refuses the start with that fault.
     let unknown = candidate(&leaf.pem(), &other)
-        .verified_or_outside_validity(false, now)
+        .verified_or_outside_validity(false)
         .expect_err("no issuer verifies it");
     assert_eq!(unknown, refused_as(Use::Client, Rejection::UnknownIssuer));
     let client_only = reissued(&ca, &leaf, Spec::names(["node"]).usage(Usage::ClientAuth)).pem();
     let usage = candidate(&client_only, &ca.pem())
-        .verified_or_outside_validity(true, now)
+        .verified_or_outside_validity(true)
         .expect_err("a port that accepts needs the server usage");
     assert_eq!(usage, refused_as(Use::Server, Rejection::WrongPurpose));
     candidate(&client_only, &ca.pem())
-        .verified_or_outside_validity(false, now)
+        .verified_or_outside_validity(false)
         .expect("a port that does not accept is not asked");
 }
 
@@ -147,7 +146,6 @@ fn debug_output_gives_lengths_not_certificates() {
 fn a_start_asks_behind_the_date() {
     let (ca, leaf, tls) = site();
     let other = Ca::new().pem();
-    let now = UnixTime::now();
     let candidate = |operational: &str, issuer: &str| {
         tls.with_port_certificates(&files(operational, [issuer, ""]))
             .expect("one certificate each, for the held key")
@@ -157,13 +155,13 @@ fn a_start_asks_behind_the_date() {
         Spec::names(["node"]).not_yet_valid(),
     ] {
         let dated = reissued(&ca, &leaf, spec.clone()).pem();
-        // At `now` the only thing reported is the date, whatever else is
+        // Now the only thing reported is the date, whatever else is
         // wrong.
-        let seen = candidate(&dated, &other).verdict(true, now).unwrap_err();
+        let seen = candidate(&dated, &other).verdict(true).unwrap_err();
         assert!(seen.is_outside_validity(), "{seen:?}");
 
         let wrong_issuer = candidate(&dated, &other)
-            .verified_or_outside_validity(false, now)
+            .verified_or_outside_validity(false)
             .expect_err("issuers that never issued it");
         assert_eq!(
             wrong_issuer,
@@ -172,11 +170,11 @@ fn a_start_asks_behind_the_date() {
 
         let client_only = reissued(&ca, &leaf, spec.usage(Usage::ClientAuth)).pem();
         let no_usage = candidate(&client_only, &ca.pem())
-            .verified_or_outside_validity(true, now)
+            .verified_or_outside_validity(true)
             .expect_err("a port that accepts needs the server usage");
         assert_eq!(no_usage, refused_as(Use::Server, Rejection::WrongPurpose));
         let (_, logged) = candidate(&client_only, &ca.pem())
-            .verified_or_outside_validity(false, now)
+            .verified_or_outside_validity(false)
             .expect("a port that does not accept is not asked");
         assert!(logged.is_some_and(|fault| fault.is_outside_validity()));
     }
@@ -219,16 +217,16 @@ fn the_second_ask_is_at_the_nearest_end_of_the_period_or_not_at_all() {
     let candidate = tls
         .with_port_certificates(&files(&short.pem(), [&ca.pem(), ""]))
         .unwrap();
-    let late = candidate.verdict(true, year(2022)).unwrap_err();
+    let late = candidate.verdict_at(true, year(2022)).unwrap_err();
     let end = inside_validity(&late, year(2022)).expect("the library gives the distance");
-    assert_eq!(candidate.verdict(true, end), Ok(()));
+    assert_eq!(candidate.verdict_at(true, end), Ok(()));
     let after = UnixTime::since_unix_epoch(Duration::from_secs(end.as_secs() + 1));
-    assert!(candidate.verdict(true, after).is_err());
-    let early = candidate.verdict(true, year(2019)).unwrap_err();
+    assert!(candidate.verdict_at(true, after).is_err());
+    let early = candidate.verdict_at(true, year(2019)).unwrap_err();
     let start = inside_validity(&early, year(2019)).expect("the library gives the distance");
-    assert_eq!(candidate.verdict(true, start), Ok(()));
+    assert_eq!(candidate.verdict_at(true, start), Ok(()));
     let before = UnixTime::since_unix_epoch(Duration::from_secs(start.as_secs() - 1));
-    assert!(candidate.verdict(true, before).is_err());
+    assert!(candidate.verdict_at(true, before).is_err());
 }
 
 /// The dry run a link's `check` makes (design note §6.9): the waiting
@@ -242,7 +240,6 @@ fn the_dry_run_asks_both_questions_of_the_waiting_certificates() {
     use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges};
 
     let (ca, leaf, tls) = site();
-    let now = UnixTime::now();
     let waiting = |operational: String, issuer: String, accept: Option<bool>| {
         let mut changes = ScPortChanges::default();
         changes.direct_accept = accept;
@@ -253,7 +250,7 @@ fn the_dry_run_asks_both_questions_of_the_waiting_certificates() {
         changes
     };
     let verdict = |changes: &ScPortChanges, accepts: bool| {
-        (tls.check_port_changes_at(changes, accepts, now))
+        (tls.check_port_changes(changes, accepts))
             .map_err(|refusal| (refusal.error, refusal.property))
     };
     let security = |code| (ErrorClass::SECURITY, code);
@@ -299,12 +296,11 @@ fn turning_accept_on_asks_the_certificate_in_effect_for_the_server_role() {
     use bacnet_types::sc_port::ScPortChanges;
 
     let (ca, leaf, tls) = site();
-    let now = UnixTime::now();
     let client_only = reissued(&ca, &leaf, Spec::names(["node"]).usage(Usage::ClientAuth));
     let running = tls
         .with_port_certificates(&files(&client_only.pem(), [&ca.pem(), ""]))
         .unwrap()
-        .verified(false, now)
+        .verified(false)
         .expect("a client's certificate, on a port that accepts nothing");
     let accept = |accept: Option<bool>| {
         let mut changes = ScPortChanges::default();
@@ -312,7 +308,7 @@ fn turning_accept_on_asks_the_certificate_in_effect_for_the_server_role() {
         changes
     };
     let verdict = |tls: &crate::sc_tls::ScNodeTlsConfig, waiting: Option<bool>| {
-        (tls.check_port_changes_at(&accept(waiting), false, now)).map_err(|refusal| refusal.error)
+        (tls.check_port_changes(&accept(waiting), false)).map_err(|refusal| refusal.error)
     };
     let invalid = Err((ErrorClass::SECURITY, ErrorCode::CERTIFICATE_INVALID));
     assert_eq!(verdict(&running, Some(true)), invalid);
@@ -322,10 +318,10 @@ fn turning_accept_on_asks_the_certificate_in_effect_for_the_server_role() {
     assert_eq!(verdict(&tls, Some(true)), Ok(()));
 }
 
-/// The dry run a link makes reads the system clock itself: a certificate
-/// valid now passes, and one that was valid only in 2020 is refused,
-/// though the same check at a time in 2020 would take it. No caller, and
-/// so no clock a peer may set, chooses the time.
+/// The dry run a link makes reads the system clock: a certificate valid
+/// now passes, and one that was valid only in 2020 is refused, though the
+/// verdict at a time in 2020 would take it. No caller, and so no clock a
+/// peer may set, chooses the time.
 #[test]
 fn the_dry_run_reads_the_system_clock() {
     use bacnet_types::enums::{ErrorClass, ErrorCode};
@@ -348,13 +344,56 @@ fn the_dry_run_reads_the_system_clock() {
         &leaf,
         Spec::names(["node"]).valid_for((2020, 1, 1), year_long),
     );
+    let in_2020 = (tls.with_port_certificates(&files(&old.pem(), [&ca.pem(), ""])))
+        .and_then(|candidate| candidate.verdict_at(true, year(2020)));
+    assert_eq!(in_2020, Ok(()));
     let old = waiting(old.pem());
-    assert_eq!(tls.check_port_changes_at(&old, true, year(2020)), Ok(()));
     let refused = tls.check_port_changes(&old, true).unwrap_err();
     assert_eq!(
         refused.error,
         (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_EXPIRED)
     );
+}
+
+/// Every public check judges the dates by the system clock, read inside
+/// it: a set valid only in 2020 passes each check at a time in 2020, and
+/// each public check, which takes no time, finds it expired. The start's
+/// way still comes up on it, with the date fault to log; on a set valid
+/// now every public check passes and the start logs nothing.
+#[test]
+fn every_public_check_reads_the_system_clock() {
+    let (ca, leaf, tls) = site();
+    let year_long = Duration::from_secs(365 * 24 * 3600);
+    let old = reissued(
+        &ca,
+        &leaf,
+        Spec::names(["node"]).valid_for((2020, 1, 1), year_long),
+    );
+    let candidate = |operational: &str| {
+        tls.with_port_certificates(&files(operational, [&ca.pem(), ""]))
+            .expect("one certificate each, for the held key")
+    };
+    let expired = |fault: Fault| fault.is_outside_validity();
+
+    let in_2020 = (candidate(&old.pem()).verified_at(true, year(2020))).expect("valid in 2020");
+    assert_eq!(
+        in_2020.port_certificate_verdict_at(true, year(2020)),
+        Ok(())
+    );
+    assert!(in_2020.port_certificate_verdict(true).is_err_and(expired));
+    assert_eq!(candidate(&old.pem()).verdict_at(true, year(2020)), Ok(()));
+    assert!(candidate(&old.pem()).verdict(true).is_err_and(expired));
+    assert!(candidate(&old.pem()).verified(true).is_err_and(expired));
+    let (_, logged) = (candidate(&old.pem()).verified_or_outside_validity(true))
+        .expect("the date alone does not refuse a start");
+    assert!(logged.is_some_and(expired), "{logged:?}");
+
+    assert_eq!(tls.port_certificate_verdict(true), Ok(()));
+    assert_eq!(candidate(&leaf.pem()).verdict(true), Ok(()));
+    assert!(candidate(&leaf.pem()).verified(true).is_ok());
+    let (_, logged) = (candidate(&leaf.pem()).verified_or_outside_validity(true))
+        .expect("a set valid now starts");
+    assert_eq!(logged, None);
 }
 
 /// What a certificate File may hold, by the TLS library: one block that

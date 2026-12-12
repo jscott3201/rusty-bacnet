@@ -1710,11 +1710,19 @@ still refused.
 - *Certificate dates are judged by the system clock.* The database
   lends the link the device's BACnet clock to date its records, and
   TimeSynchronization moves that clock: a peer allowed to set the time
-  could make an expired or not yet valid certificate pass.
-  `check_port_changes` therefore reads the system clock itself and
-  takes no time from its caller. The lent BACnet clock must never
-  judge a certificate's dates: not in validation, not in activation,
-  not at start.
+  could make an expired or not yet valid certificate pass. So every
+  public certificate check reads the system clock itself and takes no
+  time from its caller (decision of the 3b-2 re-review: misuse made
+  impossible, not documented): `check_port_changes`,
+  `port_certificate_verdict`, and the candidate's `verdict`, `verified`
+  and `verified_or_outside_validity`, which 3b-3's activation and start
+  call. The forms that take a time are private to
+  `sc_tls::port_certificates`: one for a start's second ask, at the
+  moment inside the validity period the library's refusal gives, the
+  rest `#[cfg(test)]`. The lent BACnet clock must never judge a
+  certificate's dates: not in validation, not in activation, not at
+  start. (`own_chain_acceptance`, the diagnostic `bacnet sc-check`
+  runs at the time of its inventory, still takes one.)
 - *Activation* here is the object's half: the copies in effect take the
   set the link took, in the hold that asked it. Saving it is 3b-3.
 - *Audit.* An AtomicWriteFile record names the File and the result and
@@ -1731,7 +1739,9 @@ still refused.
   guard. A validation runs on the `ScPortPending` copy ahead of the
   guard, and records its verdict under the guard only if the generation
   still matches. An activation prepares and verifies the configuration
-  ahead, and only swaps under the guard.
+  ahead, and only swaps under the guard. Every certificate date is
+  judged by the system clock, which the checks read themselves; the
+  BACnet clock the database lends a link reaches none of them.
 - *The order of an activation in 3b-3* (the 3b-2 review's): verify
   ahead; under the guard check the generation; save durably; activate
   the link; take the set as the copy in effect; reply only after all

@@ -39,6 +39,18 @@
 //! only), and the sorting of the library's answers into
 //! [`ScPortCertificateFault`].
 //!
+//! **The time is the system clock's.** Every check here that judges a
+//! certificate's dates reads the system clock itself, and none takes a
+//! time from its caller. A BACnet device also keeps a clock its peers may
+//! set (TimeSynchronization), which the database lends a link to date its
+//! records with: that clock must never judge a certificate's dates, in a
+//! validation, an activation or at start, or a peer allowed to set the
+//! time could make an expired certificate pass. The forms that take a
+//! time are private to this module: one for a start's second ask, at the
+//! moment inside the validity period the library's refusal gives
+//! ([`ScPortCertificateCandidate::verified_or_outside_validity`]), and
+//! the rest for its tests alone.
+//!
 //! **The key never moves.** The new configuration is built around the
 //! signing key the library already holds for this one. Nothing here reads a
 //! key, and a fault carries no octet of any certificate or key.
@@ -311,7 +323,6 @@ impl ScNodeTlsConfig {
     /// use bacnet_transport::sc_tls::{
     ///     ScNodeTlsConfig, ScPortCertificateFault, ScPortCertificates,
     /// };
-    /// use rustls::pki_types::UnixTime;
     /// fn checked(
     ///     running: &ScNodeTlsConfig,
     ///     written: &ScPortCertificates<'_>,
@@ -319,7 +330,7 @@ impl ScNodeTlsConfig {
     /// ) -> Result<ScNodeTlsConfig, ScPortCertificateFault> {
     ///     running
     ///         .with_port_certificates(written)?
-    ///         .verified(accepts_direct_connections, UnixTime::now())
+    ///         .verified(accepts_direct_connections)
     /// }
     /// ```
     ///
@@ -391,9 +402,10 @@ impl ScNodeTlsConfig {
     }
 
     /// Whether a peer that trusts this configuration's CAs, and runs its
-    /// authentication policy, takes its certificate at `at`: as a client's
-    /// and, with `direct_accept` (a port that accepts direct connections),
-    /// as a server's too.
+    /// authentication policy, takes its certificate now, by the system
+    /// clock (see the module docs): as a client's and, with
+    /// `direct_accept` (a port that accepts direct connections), as a
+    /// server's too.
     ///
     /// The verdicts are those of [`Self::own_chain_acceptance`] under this
     /// configuration's own policy: the TLS library's client and server
@@ -412,6 +424,17 @@ impl ScNodeTlsConfig {
     /// [`ScPortCertificateCandidate`], which is the only way to their
     /// configuration.
     pub fn port_certificate_verdict(
+        &self,
+        direct_accept: bool,
+    ) -> Result<(), ScPortCertificateFault> {
+        self.port_certificate_verdict_at(direct_accept, UnixTime::now())
+    }
+
+    /// [`port_certificate_verdict`](Self::port_certificate_verdict) at
+    /// `at`. Private to this module, as the module docs say: a start's
+    /// second ask needs a moment other than now, and the tests ask at
+    /// fixed ones. No caller outside chooses the time.
+    fn port_certificate_verdict_at(
         &self,
         direct_accept: bool,
         at: UnixTime,
@@ -441,27 +464,14 @@ impl ScNodeTlsConfig {
     /// the port accepts direct connections now; a waiting write of that
     /// setting in `changes` goes before it.
     ///
-    /// **The time is the system clock's, read here**, and not the
-    /// caller's to choose. A BACnet device also keeps a clock its peers
-    /// may set (TimeSynchronization), which the database lends a link to
-    /// date its records with: that clock must never judge a certificate's
-    /// dates, in a validation, an activation or at start, or a peer
-    /// allowed to set the time could make an expired certificate pass.
+    /// **The time is the system clock's**, read by the verdict asked, and
+    /// not the caller's to choose (see the module docs): the BACnet clock
+    /// a link is lent to date its records with must never judge a
+    /// certificate's dates.
     pub fn check_port_changes(
         &self,
         changes: &ScPortChanges,
         direct_accept: bool,
-    ) -> Result<(), ScPortRefusal> {
-        self.check_port_changes_at(changes, direct_accept, UnixTime::now())
-    }
-
-    /// [`check_port_changes`](Self::check_port_changes) at `at`, for this
-    /// crate's tests alone.
-    pub(crate) fn check_port_changes_at(
-        &self,
-        changes: &ScPortChanges,
-        direct_accept: bool,
-        at: UnixTime,
     ) -> Result<(), ScPortRefusal> {
         let accepts = changes.direct_accept.unwrap_or(direct_accept);
         let Some(written) = &changes.certificates else {
@@ -469,7 +479,7 @@ impl ScNodeTlsConfig {
             // to accept needs the certificate in effect to serve.
             return match changes.direct_accept {
                 Some(true) => {
-                    (self.port_certificate_verdict(true, at)).map_err(|fault| fault.refusal())
+                    (self.port_certificate_verdict(true)).map_err(|fault| fault.refusal())
                 }
                 _ => Ok(()),
             };
@@ -479,7 +489,7 @@ impl ScNodeTlsConfig {
             issuers: written.issuers.each_ref().map(Vec::as_slice),
         };
         self.with_port_certificates(&certificates)
-            .and_then(|candidate| candidate.verdict(accepts, at))
+            .and_then(|candidate| candidate.verdict(accepts))
             .map_err(|fault| fault.refusal())
     }
 
@@ -530,26 +540,40 @@ impl fmt::Debug for ScPortCertificateCandidate {
 impl ScPortCertificateCandidate {
     /// The verdict alone, as a dry run asks it (the port's
     /// VALIDATE_CHANGES command): whether a peer takes the operational
-    /// certificate at `at`, as a client's and, with `direct_accept`, as a
-    /// server's too. See [`ScNodeTlsConfig::port_certificate_verdict`].
-    pub fn verdict(&self, direct_accept: bool, at: UnixTime) -> Result<(), ScPortCertificateFault> {
-        self.config.port_certificate_verdict(direct_accept, at)
+    /// certificate now, by the system clock, as a client's and, with
+    /// `direct_accept`, as a server's too. See
+    /// [`ScNodeTlsConfig::port_certificate_verdict`].
+    pub fn verdict(&self, direct_accept: bool) -> Result<(), ScPortCertificateFault> {
+        self.config.port_certificate_verdict(direct_accept)
     }
 
-    /// The configuration, if the verdict at `at` passes in every role the
-    /// port needs; else the first fault, the client role's before the
-    /// server's. This is the way an activation takes.
-    pub fn verified(
+    /// [`verdict`](Self::verdict) at `at`, for this module's tests.
+    #[cfg(test)]
+    fn verdict_at(&self, direct_accept: bool, at: UnixTime) -> Result<(), ScPortCertificateFault> {
+        self.config.port_certificate_verdict_at(direct_accept, at)
+    }
+
+    /// The configuration, if the verdict now, by the system clock, passes
+    /// in every role the port needs; else the first fault, the client
+    /// role's before the server's. This is the way an activation takes.
+    pub fn verified(self, direct_accept: bool) -> Result<ScNodeTlsConfig, ScPortCertificateFault> {
+        self.verdict(direct_accept)?;
+        Ok(self.config)
+    }
+
+    /// [`verified`](Self::verified) at `at`, for this module's tests.
+    #[cfg(test)]
+    fn verified_at(
         self,
         direct_accept: bool,
         at: UnixTime,
     ) -> Result<ScNodeTlsConfig, ScPortCertificateFault> {
-        self.verdict(direct_accept, at)?;
+        self.verdict_at(direct_accept, at)?;
         Ok(self.config)
     }
 
-    /// The configuration, if the only thing the verdict at `at` holds
-    /// against the operational certificate is its date
+    /// The configuration, if the only thing the verdict now, by the system
+    /// clock, holds against the operational certificate is its date
     /// ([`ScPortCertificateFault::is_outside_validity`]); that fault comes
     /// back beside it, for the caller to log and show. Any other fault, in
     /// either role the port needs, refuses.
@@ -566,16 +590,17 @@ impl ScPortCertificateCandidate {
     /// date says nothing about the rest. When the date is the fault, the
     /// verdict is therefore asked once more at a moment inside the
     /// validity period, the nearest one: the library's refusal says how
-    /// far outside `at` is, and the period includes both its ends. Every
-    /// role the port needs must pass there, as for an activation at that
-    /// moment; whatever fault it finds refuses the start. A date refusal
-    /// from which the library gives no distance (a period that ends before
-    /// it begins) refuses too. No date is read from the certificate here.
+    /// far outside the clock's time is, and the period includes both its
+    /// ends. Every role the port needs must pass there, as for an
+    /// activation at that moment; whatever fault it finds refuses the
+    /// start. A date refusal from which the library gives no distance (a
+    /// period that ends before it begins) refuses too. No date is read
+    /// from the certificate here.
     pub fn verified_or_outside_validity(
         self,
         direct_accept: bool,
-        at: UnixTime,
     ) -> Result<(ScNodeTlsConfig, Option<ScPortCertificateFault>), ScPortCertificateFault> {
+        let at = UnixTime::now();
         let faults = self.config.port_certificate_faults(direct_accept, at)?;
         if let Some(other) = (faults.iter().flatten()).find(|fault| !fault.is_outside_validity()) {
             return Err(*other);
@@ -586,7 +611,7 @@ impl ScPortCertificateCandidate {
         // Only the date so far: everything behind it is still unasked.
         let inside = inside_validity(&dated, at).ok_or(dated)?;
         self.config
-            .port_certificate_verdict(direct_accept, inside)?;
+            .port_certificate_verdict_at(direct_accept, inside)?;
         Ok((self.config, Some(dated)))
     }
 }
