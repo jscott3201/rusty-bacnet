@@ -219,6 +219,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             req: &req,
             command_origin: command_origin.as_ref(),
         };
+        // A request's decisions on BACnet/SC port changes, if it makes any.
+        let sc_port = super::sc_port_gate::ScPortCell::new();
         let mut audit = super::audit_reporter::WriteAudit::new(
             config,
             network,
@@ -232,6 +234,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             },
         )
         .await;
+        audit.carry_sc_port(&sc_port);
         let mut read_audits = Vec::new();
         // WriteProperty, ReadPropertyMultiple and WritePropertyMultiple keep
         // their arms in this body, and every other service runs from

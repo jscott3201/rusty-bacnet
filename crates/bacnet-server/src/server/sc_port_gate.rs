@@ -13,12 +13,13 @@
 //! the write's result, so an Audit Reporter records it as it records any
 //! failed write.
 //!
-//! The decisions of a request ride on its audit
-//! ([`WriteAudit`](super::audit_reporter::WriteAudit), [`ScPortWrites`]),
-//! the one observer every write of the request passes under the guard:
-//! its `commit_policy` judges each target again and makes or refuses the
-//! change. A write that names no Network Port, on a server with such a
-//! port or not, carries no decisions and pays one test of an empty slot.
+//! The decisions of a request ([`ScPortWrites`]) sit in a cell of its
+//! handler ([`ScPortCell`]) that its audit
+//! ([`WriteAudit`](super::audit_reporter::WriteAudit)) borrows: the audit
+//! is the one observer every write of the request passes under the guard,
+//! and its `commit_policy` judges each target again and makes or refuses
+//! the change. A write that names no Network Port, on a server with such
+//! a port or not, has an empty cell and pays one test of it.
 //!
 //! The lease the tokens borrow is the one the database gave this server at
 //! start, and the database gives no second one while it is alive. Objects,
@@ -28,6 +29,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bacnet_device_core::write::{WriteTarget, gate_and_decode_write, relinquish};
 use bacnet_encoding::npdu::NpduAddress;
@@ -347,7 +349,9 @@ pub(in crate::server) fn decide_attempts<'a, T: TransportPort + 'static>(
 pub(in crate::server) struct ScPortWrites {
     gate: Arc<ScPortGate>,
     decided: Vec<Decided>,
-    taken: usize,
+    /// How many of the decisions the request's writes have used up. Only
+    /// ever touched under the database write guard.
+    taken: AtomicUsize,
 }
 
 impl ScPortWrites {
@@ -355,7 +359,7 @@ impl ScPortWrites {
         Self {
             gate: Arc::clone(gate),
             decided,
-            taken: 0,
+            taken: AtomicUsize::new(0),
         }
     }
 
@@ -372,7 +376,7 @@ impl ScPortWrites {
     /// acknowledged without a decision.
     #[inline(never)]
     pub(in crate::server) fn commit(
-        &mut self,
+        &self,
         db: &mut ObjectDatabase,
         write: WriteTarget<'_>,
         value: &PropertyValue,
@@ -394,19 +398,20 @@ impl ScPortWrites {
     /// token when the next decision made ahead is for exactly this change
     /// and allows it, and refused otherwise.
     fn change(
-        &mut self,
+        &self,
         db: &mut ObjectDatabase,
         write: WriteTarget<'_>,
         value: &PropertyValue,
         kind: ScPortChangeKind,
     ) -> Result<(), Error> {
-        let next = (self.decided.get(self.taken)).filter(|decided| {
+        let taken = self.taken.load(Ordering::Relaxed);
+        let next = (self.decided.get(taken)).filter(|decided| {
             decided.port == write.oid && decided.property == write.property && decided.kind == kind
         });
         let Some(decided) = next else {
             return Err(self.gate.refuse_undecided(write.oid, kind));
         };
-        self.taken += 1;
+        self.taken.store(taken + 1, Ordering::Relaxed);
         if !decided.allowed {
             return Err(denied());
         }
@@ -415,44 +420,15 @@ impl ScPortWrites {
     }
 }
 
-/// Where a request's audit keeps its [`ScPortWrites`]: empty for nearly
-/// every request, reads included, which all carry an audit.
+/// Where a request keeps its [`ScPortWrites`]: a cell in the handler of
+/// the services that write, empty for nearly every request, which the
+/// request's audit borrows. A ReadProperty's handler has none.
 ///
-/// Its drop is one test of the pointer, inline, with the release out of
-/// line. Left to the compiler, the drop of the decisions and the gate's
-/// reference joined the audit's own, which then stopped inlining into
-/// every request's handler: 33 instructions on a ReadProperty
-/// (`perf-counts`, #2852).
-pub(in crate::server) struct ScPortSlot(Option<Box<ScPortWrites>>);
-
-impl ScPortSlot {
-    pub(in crate::server) const EMPTY: Self = Self(None);
-
-    pub(in crate::server) fn fill(&mut self, writes: ScPortWrites) {
-        self.0 = Some(Box::new(writes));
-    }
-
-    #[inline]
-    pub(in crate::server) fn writes(&mut self) -> Option<&mut ScPortWrites> {
-        self.0.as_deref_mut()
-    }
-}
-
-impl Drop for ScPortSlot {
-    #[inline]
-    fn drop(&mut self) {
-        if let Some(writes) = self.0.take() {
-            release(writes);
-        }
-    }
-}
-
-/// Out of line, and not `#[cold]`: see the instruction-count lessons of
-/// #2820.
-#[inline(never)]
-fn release(writes: Box<ScPortWrites>) {
-    drop(writes);
-}
+/// It is the handler's and not a field the audit owns: a field with a
+/// drop of its own made the audit's drop too large to inline into every
+/// request's handler, 33 instructions on a ReadProperty (`perf-counts`,
+/// #2852). Behind a box, so the handler's future grows by two words.
+pub(in crate::server) type ScPortCell = std::sync::OnceLock<Box<ScPortWrites>>;
 
 /// An activation's refusal, with the port it is about when there is one.
 pub(in crate::server) type Refused = (Option<ObjectIdentifier>, Error);
