@@ -603,11 +603,18 @@ impl ScNodeTlsConfig {
         &self.clients
     }
 
-    /// Trust and the identity, for a test that builds a configuration from
-    /// them directly.
-    #[cfg(test)]
+    /// Trust and the identity: what the port certificate checks read
+    /// (#2852), and a test that builds a configuration from them directly.
     pub(super) fn material(&self) -> &Material {
         &self.material
+    }
+
+    /// This configuration's settings over `material`: every setting
+    /// carried, as each setter carries them, and new TLS configurations,
+    /// so nothing made under this one (a session to resume, above all) is
+    /// shared with the result (#2852).
+    pub(super) fn rebuilt_over(&self, material: Material) -> Result<Self, ScTlsConfigError> {
+        Self::assemble(material, self.settings.clone())
     }
 
     /// Every setting, for tests that compare configurations.

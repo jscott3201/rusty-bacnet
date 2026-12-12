@@ -563,6 +563,7 @@ dependencies = [
  "bytes",
  "hashbrown",
  "libm",
+ "nix 0.31.4",
  "proptest",
  "spinning_top",
  "tracing",

@@ -33,6 +33,9 @@
 //! `log_journal_restore` is apart from these: it replays a log journal
 //! from the input's octets, with no backend, and [`journal`] holds its
 //! input layout and oracle.
+//! `sc_port_restore` is apart too: it decodes a BACnet/SC port's stored
+//! certificates and settings (#2852) from the input's octets, and
+//! [`sc_port`] holds its input layout and oracle.
 //!
 //! An input is a selector octet, which picks a format of the target's
 //! (modulo their count), then the files. For a two-slot format: a flags
@@ -48,6 +51,7 @@
 pub mod restore;
 
 pub mod journal;
+pub mod sc_port;
 
 #[cfg(test)]
 mod seeds;

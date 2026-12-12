@@ -1,0 +1,552 @@
+//! The file backend of a BACnet/SC port's certificate storage (#2852,
+//! design note §6.6): what a save leaves on disk, what a load takes, and
+//! that a save the directory sync lost is a failed save.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use bacnet_types::durable::DirectorySync;
+use bacnet_types::enums::ObjectType;
+use bacnet_types::error::{Error, PersistenceErrorKind};
+use bacnet_types::primitives::ObjectIdentifier;
+
+use super::{FileScPortPersistence, ScPortPersistence, ScPortSnapshot};
+use crate::snapshot::sc_port as format;
+
+/// A directory of this test's own, removed when it drops.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "rb-2852-sc-port-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        // Whatever the process's mask leaves: the store refuses a
+        // directory its group or others can write to.
+        #[cfg(unix)]
+        set_mode(&directory, 0o700);
+        Self(directory)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    /// The names in the directory.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[cfg(unix)]
+fn refused_with(error: &Error, text: &str) -> bool {
+    matches!(error, Error::InvalidConfig(_)) && error.to_string().contains(text)
+}
+
+/// A save as the platform makes it. Where the backend refuses every save
+/// (no directory sync: Windows), the sync is stood in for, so the tests of
+/// what a save writes and a load takes still run there.
+fn save(store: &FileScPortPersistence, snapshot: &ScPortSnapshot) -> Result<(), Error> {
+    #[cfg(unix)]
+    return store.save(port(), snapshot);
+    #[cfg(not(unix))]
+    store.save_synced_by(port(), snapshot, |_| Ok(DirectorySync::Synced))
+}
+
+fn port() -> ObjectIdentifier {
+    ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap()
+}
+
+fn snapshot(operational: &[u8]) -> ScPortSnapshot {
+    ScPortSnapshot {
+        operational_certificate: operational.to_vec(),
+        issuer_certificates: [b"issuer".to_vec(), Vec::new()],
+        direct_initiate: false,
+        direct_accept: true,
+    }
+}
+
+#[test]
+fn nothing_saved_loads_as_none_and_a_save_loads_back() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    assert_eq!(store.path(), scratch.file("port"));
+    assert_eq!(store.load(port()).unwrap(), None);
+
+    save(&store, &snapshot(b"first")).unwrap();
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"first")));
+    save(&store, &snapshot(b"second")).unwrap();
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"second")));
+    // The file is the format's octets, and no temporary file is left.
+    assert_eq!(
+        fs::read(scratch.file("port")).unwrap(),
+        format::encode(port(), &snapshot(b"second")).unwrap()
+    );
+    assert_eq!(scratch.names(), ["port"]);
+}
+
+#[test]
+fn an_empty_path_and_one_that_names_no_file_are_refused() {
+    for path in ["", "/", "state/.."] {
+        let error = FileScPortPersistence::new(path).unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidConfig(_)),
+            "{path:?}: {error}"
+        );
+    }
+}
+
+/// The certificates are public, but a log line that prints a snapshot
+/// should not carry kilobytes of them: lengths and settings only.
+#[test]
+fn debug_output_gives_lengths_not_certificates() {
+    let saved = ScPortSnapshot::new(
+        b"OPERATIONAL-TEXT".to_vec(),
+        [b"ISSUER-TEXT".to_vec(), Vec::new()],
+        true,
+        false,
+    );
+    let text = format!("{saved:?} {saved:#?}");
+    assert!(!text.contains("TEXT"), "{text}");
+    // No list of octets either.
+    assert!(!text.contains("79"), "{text}");
+    assert_eq!(
+        format!("{saved:?}"),
+        "ScPortSnapshot { operational_certificate_octets: 16, \
+         issuer_certificate_octets: [11, 0], direct_initiate: true, direct_accept: false }"
+    );
+}
+
+/// The one decision about durability: only a synchronized directory is
+/// durable. A filesystem that can't synchronize one is not, and neither is
+/// a platform with no directory sync (Windows), whose refusal names the
+/// cause and the way out.
+#[test]
+fn only_a_synchronized_directory_counts_as_saved() {
+    use super::file::durable;
+    assert!(durable(DirectorySync::Synced).is_ok());
+    let error = durable(DirectorySync::NotOnThisPlatform).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    let text = error.to_string();
+    assert!(
+        text.contains("cannot be made durable on this platform")
+            && text.contains("supply your own ScPortPersistence"),
+        "{text}"
+    );
+    let error = durable(DirectorySync::Unsupported(io::Error::other("no sync"))).unwrap_err();
+    assert_eq!(error.to_string(), "no sync");
+}
+
+#[test]
+fn a_save_creates_the_directory_it_needs() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("deeper/still/port")).unwrap();
+    save(&store, &snapshot(b"first")).unwrap();
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"first")));
+    // Unix: each directory it made is its owner's alone.
+    #[cfg(unix)]
+    for made in ["deeper", "deeper/still"] {
+        assert_eq!(mode(&scratch.file(made)), 0o700, "{made}");
+    }
+}
+
+/// A lost directory sync fails the save: the rename may not survive a
+/// power loss, and losing it would bring back what the save replaced.
+#[test]
+fn a_lost_directory_sync_fails_the_save() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
+
+    let lost = |_: &Path| Err(io::Error::other("the directory sync was lost"));
+    let error = store
+        .save_synced_by(port(), &snapshot(b"new"), lost)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("the directory sync was lost"),
+        "{error}"
+    );
+
+    // The caller's roll-back, a save of what it serves, puts that back.
+    save(&store, &snapshot(b"served")).unwrap();
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"served")));
+    assert_eq!(scratch.names(), ["port"]);
+}
+
+/// A filesystem that cannot synchronize a directory can't make the save
+/// durable either, so it fails the save too.
+#[test]
+fn a_directory_that_cannot_be_synchronized_fails_the_save() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    let unsupported = |_: &Path| {
+        Ok(DirectorySync::Unsupported(io::Error::other(
+            "no directory sync here",
+        )))
+    };
+    let error = store
+        .save_synced_by(port(), &snapshot(b"new"), unsupported)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("no directory sync here"),
+        "{error}"
+    );
+}
+
+/// A platform with no directory sync std can reach (Windows) can't make
+/// the save durable either, so it fails the save too.
+#[test]
+fn a_platform_without_a_directory_sync_fails_the_save() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    let none = |_: &Path| Ok(DirectorySync::NotOnThisPlatform);
+    let error = store
+        .save_synced_by(port(), &snapshot(b"new"), none)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("supply your own ScPortPersistence"),
+        "{error}"
+    );
+}
+
+/// Windows: the backend's own save is refused, and since the answer is
+/// known beforehand, nothing is written.
+#[cfg(not(unix))]
+#[test]
+fn a_save_is_refused_before_anything_is_written() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("deeper/port")).unwrap();
+    let error = store.save(port(), &snapshot(b"new")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("supply your own ScPortPersistence"),
+        "{error}"
+    );
+    assert!(scratch.names().is_empty(), "a refused save wrote");
+    assert_eq!(store.load(port()).unwrap(), None);
+}
+
+/// A save that fails before the new file is in place leaves the old file,
+/// and no temporary file.
+#[test]
+fn a_save_that_cannot_be_written_leaves_the_old_file() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
+
+    let too_large = snapshot(&vec![
+        b'A';
+        bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS + 1
+    ]);
+    let error = save(&store, &too_large).unwrap_err();
+    assert!(
+        matches!(&error, Error::Persistence(refused)
+            if refused.kind() == PersistenceErrorKind::RefusedOnEncode),
+        "{error}"
+    );
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"served")));
+    assert_eq!(scratch.names(), ["port"]);
+}
+
+#[test]
+fn a_damaged_file_is_an_error_that_names_the_file_never_an_empty_store() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
+
+    let mut octets = fs::read(scratch.file("port")).unwrap();
+    let last = octets.len() - 1;
+    octets[last] ^= 0xFF;
+    fs::write(scratch.file("port"), &octets).unwrap();
+    let error = store.load(port()).unwrap_err();
+    assert!(
+        matches!(&error, Error::Persistence(refused)
+            if refused.kind() == PersistenceErrorKind::Damaged),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(&scratch.file("port").display().to_string()),
+        "{error}"
+    );
+
+    // An empty file, and one of another version.
+    fs::write(scratch.file("port"), b"").unwrap();
+    assert!(store.load(port()).is_err());
+    octets[..8].copy_from_slice(b"RBNSCP07");
+    fs::write(scratch.file("port"), &octets).unwrap();
+    let error = store.load(port()).unwrap_err();
+    assert!(
+        matches!(&error, Error::Persistence(refused)
+            if refused.kind() == PersistenceErrorKind::UnknownVersion(7)),
+        "{error}"
+    );
+
+    // A file past the format's size is refused without being read whole.
+    fs::write(scratch.file("port"), vec![0u8; format::MAX_LEN + 4096]).unwrap();
+    let error = store.load(port()).unwrap_err();
+    assert!(
+        matches!(&error, Error::Persistence(refused)
+            if refused.kind() == PersistenceErrorKind::TooLarge),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_directory_at_the_path_is_an_error() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.file("port")).unwrap();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    assert!(store.load(port()).is_err());
+    assert!(save(&store, &snapshot(b"new")).is_err());
+    assert!(scratch.file("port").is_dir());
+}
+
+/// Unix: the stored state is its owner's alone from its creation, whatever
+/// the process's mask allows, and stays so when it replaces a file anyone
+/// could write. Windows has no mode: the file takes its directory's
+/// inherited permissions, which is the operator's to restrict.
+#[cfg(unix)]
+#[test]
+fn the_file_is_its_owners_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    let mode = || {
+        fs::metadata(scratch.file("port"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+
+    save(&store, &snapshot(b"first")).unwrap();
+    assert_eq!(mode(), 0o600);
+
+    fs::set_permissions(scratch.file("port"), fs::Permissions::from_mode(0o666)).unwrap();
+    save(&store, &snapshot(b"second")).unwrap();
+    assert_eq!(mode(), 0o600);
+}
+
+/// Unix: a link at the path is never read through, so whoever can put a
+/// link in the directory can't make the device load another file as its
+/// trust; and a save replaces the link itself, leaving its target alone.
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_path_is_not_followed() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    // A sound file of the right port, somewhere else.
+    let elsewhere = FileScPortPersistence::new(scratch.file("elsewhere")).unwrap();
+    save(&elsewhere, &snapshot(b"theirs")).unwrap();
+    let theirs = fs::read(scratch.file("elsewhere")).unwrap();
+
+    std::os::unix::fs::symlink(scratch.file("elsewhere"), scratch.file("port")).unwrap();
+    assert!(store.load(port()).is_err(), "a link must not load");
+    // A link to nothing is not an empty store either.
+    fs::remove_file(scratch.file("port")).unwrap();
+    std::os::unix::fs::symlink(scratch.file("nothing"), scratch.file("port")).unwrap();
+    assert!(
+        store.load(port()).is_err(),
+        "a dangling link must not load as empty"
+    );
+
+    fs::remove_file(scratch.file("port")).unwrap();
+    std::os::unix::fs::symlink(scratch.file("elsewhere"), scratch.file("port")).unwrap();
+    save(&store, &snapshot(b"ours")).unwrap();
+    let saved = fs::symlink_metadata(scratch.file("port")).unwrap();
+    assert!(saved.file_type().is_file(), "the save replaced the link");
+    assert_eq!(fs::read(scratch.file("elsewhere")).unwrap(), theirs);
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"ours")));
+}
+
+/// Unix: a FIFO at the path is refused at once; opening it never waits for
+/// a writer.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_the_path_is_refused_without_waiting() {
+    let scratch = Scratch::new();
+    let path = scratch.file("port");
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.is_ok_and(|status| status.success()), "mkfifo");
+    let store = FileScPortPersistence::new(&path).unwrap();
+    assert!(store.load(port()).is_err());
+}
+
+/// Windows: a link opens as the link, which is no regular file.
+#[cfg(windows)]
+#[test]
+fn a_link_at_the_path_is_not_followed() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    let elsewhere = FileScPortPersistence::new(scratch.file("elsewhere")).unwrap();
+    save(&elsewhere, &snapshot(b"theirs")).unwrap();
+    // Making a link needs a privilege a test account may lack.
+    if std::os::windows::fs::symlink_file(scratch.file("elsewhere"), scratch.file("port")).is_err()
+    {
+        return;
+    }
+    assert!(store.load(port()).is_err(), "a link must not load");
+}
+
+/// Unix: whoever can write the file chooses the device's trust anchors, so
+/// a file its group or others can write to is refused, never loaded. A
+/// save puts a file of the owner's alone in its place. Windows has no
+/// mode: the directory's access control list is the operator's to keep.
+#[cfg(unix)]
+#[test]
+fn a_file_others_can_write_is_refused() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
+
+    for open in [0o620, 0o602, 0o666] {
+        set_mode(&scratch.file("port"), open);
+        let error = store.load(port()).unwrap_err();
+        assert!(
+            refused_with(&error, "must be writable by its owner alone"),
+            "{open:o}: {error}"
+        );
+        assert!(error.to_string().contains("port"), "{error}");
+    }
+    // Readable by others is fine: the contents are public.
+    set_mode(&scratch.file("port"), 0o644);
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"served")));
+
+    set_mode(&scratch.file("port"), 0o666);
+    save(&store, &snapshot(b"again")).unwrap();
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"again")));
+}
+
+/// Unix: whoever can write the directory can replace the file, so a
+/// directory its group or others can write to is refused by a load (also
+/// when it holds no file: an attacker's removal must not read as "nothing
+/// saved") and by a save, which then writes nothing.
+#[cfg(unix)]
+#[test]
+fn a_directory_others_can_write_is_refused() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    let text = "must be in a directory only its owner can write to";
+
+    for open in [0o770, 0o702, 0o1777] {
+        set_mode(&scratch.0, open);
+        let error = store.load(port()).unwrap_err();
+        assert!(refused_with(&error, text), "{open:o}, no file: {error}");
+        let error = save(&store, &snapshot(b"new")).unwrap_err();
+        assert!(refused_with(&error, text), "{open:o}, save: {error}");
+        assert!(scratch.names().is_empty(), "{open:o}: a refused save wrote");
+    }
+
+    set_mode(&scratch.0, 0o700);
+    save(&store, &snapshot(b"served")).unwrap();
+    set_mode(&scratch.0, 0o770);
+    let error = store.load(port()).unwrap_err();
+    assert!(refused_with(&error, text), "with a file: {error}");
+    // Readable and searchable by others is fine.
+    set_mode(&scratch.0, 0o755);
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"served")));
+    set_mode(&scratch.0, 0o700);
+}
+
+/// Unix: a directory that is not there holds nothing; that is the first
+/// start, before any save.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_is_not_there_holds_nothing() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("absent/port")).unwrap();
+    assert_eq!(store.load(port()).unwrap(), None);
+    assert!(!scratch.file("absent").exists(), "a load makes nothing");
+}
+
+/// Unix: a file of another user is refused. The test has no second user to
+/// give a file to, so it reads one of root's (`/etc/passwd`, in root's
+/// directory, which passes) and is skipped when it runs as root itself.
+#[cfg(unix)]
+#[test]
+fn a_file_of_another_user_is_refused() {
+    use std::os::unix::fs::MetadataExt as _;
+    let scratch = Scratch::new();
+    let me = fs::metadata(&scratch.0).unwrap().uid();
+    let theirs = Path::new("/etc/passwd");
+    let Ok(metadata) = fs::metadata(theirs) else {
+        return;
+    };
+    if me == 0 || metadata.uid() == me {
+        return;
+    }
+    let store = FileScPortPersistence::new(theirs).unwrap();
+    let error = store.load(port()).unwrap_err();
+    assert!(
+        refused_with(&error, "must belong to the user the device runs as"),
+        "{error}"
+    );
+}
+
+/// Unix: the two rules on their own, for the owners a test can't make.
+#[cfg(unix)]
+#[test]
+fn the_owner_and_mode_rules() {
+    use super::file::unix::{directory_fault, file_fault};
+    const ME: u32 = 501;
+    const OTHER: u32 = 502;
+
+    // A directory: its owner's alone to write, and mine or root's.
+    assert_eq!(directory_fault(0o40700, ME, ME), None);
+    assert_eq!(directory_fault(0o40755, ME, ME), None);
+    assert_eq!(directory_fault(0o40755, 0, ME), None);
+    assert_eq!(directory_fault(0o40700, 0, 0), None);
+    for open in [0o40775, 0o40757, 0o41777, 0o40720, 0o40702] {
+        assert!(directory_fault(open, ME, ME).is_some(), "{open:o}");
+        assert!(directory_fault(open, 0, ME).is_some(), "{open:o}, root's");
+    }
+    assert!(directory_fault(0o40700, OTHER, ME).is_some());
+    assert!(directory_fault(0o40700, ME, 0).is_some(), "root reads mine");
+
+    // A file: regular, mine (root's is not mine), its owner's to write.
+    assert_eq!(file_fault(true, 0o100600, ME, ME), None);
+    assert_eq!(file_fault(true, 0o100644, ME, ME), None);
+    assert_eq!(file_fault(true, 0o100400, 0, 0), None);
+    assert!(file_fault(false, 0o600, ME, ME).is_some());
+    assert!(file_fault(true, 0o100600, OTHER, ME).is_some());
+    assert!(file_fault(true, 0o100600, 0, ME).is_some());
+    assert!(file_fault(true, 0o100600, ME, 0).is_some());
+    for open in [0o100620, 0o100602, 0o100666] {
+        assert!(file_fault(true, open, ME, ME).is_some(), "{open:o}");
+    }
+}
