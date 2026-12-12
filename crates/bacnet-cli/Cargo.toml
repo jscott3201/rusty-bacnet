@@ -15,6 +15,12 @@ categories = ["command-line-utilities", "network-programming"]
 name = "bacnet"
 path = "src/main.rs"
 
+# CI's `cargo machete` (#2925). crossterm is named below only to turn on its
+# `event-stream` feature; the code reaches it as `ratatui::crossterm`, so no
+# source file names the crate itself.
+[package.metadata.cargo-machete]
+ignored = ["crossterm"]
+
 [dependencies]
 bacnet-npdu = { workspace = true }
 bacnet-bip-core = { workspace = true, optional = true }
@@ -32,8 +38,8 @@ bytes = { workspace = true, features = ["std"] }
 tracing.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "macros", "time", "signal"] }
 clap = { version = "4", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json.workspace = true
 comfy-table = "7"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -55,7 +61,7 @@ pcap = { version = "2", optional = true }
 # `termination`: `capture` stops on SIGTERM and SIGHUP as on Ctrl-C (#2783).
 ctrlc = { version = "3", optional = true, features = ["termination"] }
 # Capture's timestamps, and the TUI's non-blocking file opens.
-libc = { version = "0.2", optional = true }
+libc = { workspace = true, optional = true }
 owo-colors = "4.3.0"
 
 # Terminal UI (`bacnet tui`). ratatui without its calendar widget (which pulls
