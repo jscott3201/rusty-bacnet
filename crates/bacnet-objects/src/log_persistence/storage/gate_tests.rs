@@ -155,9 +155,7 @@ const REFUSED: [Call; 9] = [
     ("no image to finish", |storage| storage.finish_image()),
     ("an image past the limit", |storage| {
         storage.begin_image(1)?;
-        let refused = storage.write_image(&vec![1; CAP + 1]);
-        storage.abandon_image()?;
-        refused
+        storage.write_image(&vec![1; CAP + 1])
     }),
     ("an image of nothing", |storage| {
         storage.begin_image(1)?;
@@ -203,6 +201,80 @@ fn a_refused_call_touches_nothing_and_leaves_the_storage_as_it_was() {
         let recovered = judge(&open_again(storage, &files));
         assert_eq!((recovered.last, recovered.damage()), (4, None), "{name}");
     }
+}
+
+#[test]
+fn an_image_refused_a_part_is_given_up_and_cannot_be_finished() {
+    // With the gate open: the slot is empty, and no image is in progress.
+    let files = files_at(3);
+    let (storage, _) = open(&files);
+    storage.begin_image(1).unwrap();
+    storage.write_image(&image(3)[..IMAGE_CHUNK]).unwrap();
+    assert!(matches!(
+        storage.write_image(&vec![1; CAP]),
+        Err(Error::LimitReached(_))
+    ));
+    assert_eq!(files.slot(1), Some(Vec::new()));
+    assert!(is_refusal(storage.write_image(&[1]), "no image"));
+    assert!(is_refusal(storage.finish_image(), "no image"));
+    storage.append(&transaction(4)).unwrap();
+    storage.sync().unwrap();
+
+    // With the gate closed: what was written of the image opens nothing.
+    let files = files_at(3);
+    let (storage, faults) = faulty_open(&files);
+    faults.fail_at(faults.steps());
+    assert!(storage.append(&transaction(4)).is_err());
+    storage.begin_image(1).unwrap();
+    storage.write_image(&image(4)[..IMAGE_CHUNK]).unwrap();
+    assert!(matches!(
+        storage.write_image(&vec![1; CAP]),
+        Err(Error::LimitReached(_))
+    ));
+    assert!(is_refusal(storage.finish_image(), "no image"));
+    assert!(is_refusal(
+        storage.empty_journal(&mark(4)),
+        "only after an image"
+    ));
+    assert_eq!(files.slot(1), Some(Vec::new()));
+    // A whole image opens it, as after any failure.
+    write_image(&storage, 1, &image(4)).unwrap();
+    storage.empty_journal(&mark(4)).unwrap();
+    storage.append(&transaction(5)).unwrap();
+    storage.sync().unwrap();
+    assert_eq!(judge(&open_again(storage, &files)).last, 5);
+}
+
+#[test]
+fn an_image_goes_in_the_slot_the_last_one_did_not_and_only_one_after_a_failure() {
+    let files = files_at(3);
+    let (storage, faults) = faulty_open(&files);
+    // Nothing finished yet by this storage: either slot is the log's choice.
+    write_image(&storage, 1, &image(3)).unwrap();
+    let before = files.contents();
+    assert!(is_refusal(storage.begin_image(1), "in the other"));
+    assert_eq!(files.contents().parts, before.parts);
+    storage.empty_journal(&mark(3)).unwrap();
+    assert!(is_refusal(storage.begin_image(1), "in the other"));
+    // An image given up was never finished: its slot is still the spare.
+    storage.begin_image(0).unwrap();
+    storage.abandon_image().unwrap();
+    assert!(is_refusal(storage.begin_image(1), "in the other"));
+
+    // After a failure one image is owed, and once it is written the
+    // journal is emptied before any other image is begun.
+    faults.fail_at(faults.steps());
+    assert!(storage.append(&transaction(4)).is_err());
+    write_image(&storage, 0, &image(4)).unwrap();
+    let before = files.contents();
+    for spare in [0, 1] {
+        assert!(is_refusal(storage.begin_image(spare), "emptied next"));
+    }
+    assert_eq!(files.contents().parts, before.parts);
+    storage.empty_journal(&mark(4)).unwrap();
+    write_image(&storage, 1, &image(5)).unwrap();
+    storage.empty_journal(&mark(5)).unwrap();
+    assert_eq!(judge(&open_again(storage, &files)).last, 5);
 }
 
 #[test]

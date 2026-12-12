@@ -520,10 +520,8 @@ fn open_probe(path: &Path) -> io::Result<File> {
 /// Make `options` open the file at a path as itself: not through a link,
 /// without waiting on a FIFO, and never as a controlling terminal. On
 /// Windows a link then opens as the link, so the caller checks that what
-/// it got is a regular file. Not a stable API: public for the durable
-/// log's files (#2921), which are opened by the same rule.
-#[doc(hidden)]
-pub fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+/// it got is a regular file.
+fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -536,6 +534,34 @@ pub fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
         options.custom_flags(0x0020_0000);
     }
     options
+}
+
+/// The file at `path`, opened as `options` say and as itself, for reading
+/// and writing its contents: never through a link, which opens as the link
+/// (Windows) or not at all (Unix), so the caller checks that what it got
+/// is a regular file. On Windows a file can be a reparse point without
+/// being a link (deduplicated, compressed by the system, a cloud file's
+/// placeholder), and opened as itself it would be its stub: such a file is
+/// opened again the ordinary way. Between the two opens the name could be
+/// given to a link, which std has no means to rule out. `options` must not
+/// truncate. Not a stable API: public for the durable log's files (#2921).
+#[doc(hidden)]
+pub fn open_as_itself(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    let file = no_follow(options).open(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+        /// FILE_ATTRIBUTE_REPARSE_POINT.
+        const REPARSE_POINT: u32 = 0x0400;
+        let found = file.metadata()?;
+        // std calls symbolic links and junctions links; any other
+        // reparse point is a file with its data somewhere else.
+        if !found.file_type().is_symlink() && found.file_attributes() & REPARSE_POINT != 0 {
+            drop(file);
+            return options.custom_flags(0).open(path);
+        }
+    }
+    Ok(file)
 }
 
 /// Write and synchronize `bytes` to `file`, at `temporary`, and put it in

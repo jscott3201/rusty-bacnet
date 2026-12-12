@@ -9,7 +9,7 @@ use super::medium::{CopyKind, DamagedCopy, Medium};
 use super::memory::MemoryMedium;
 use super::tests::{
     CAP, Stored, blank, checkpoint, faulty_open, files_at, image, judge, limits, mark, open,
-    transaction, write_image,
+    read_all, transaction, write_image,
 };
 use super::*;
 
@@ -168,12 +168,12 @@ fn a_journal_with_no_octets_is_not_copied() {
 fn a_copy_holds_no_more_than_the_log_asks_whatever_the_journal_s_limit() {
     let files = files_at(2);
     let mut journal = files.journal().unwrap();
-    journal.resize(CAP + 900, 0xA5);
+    journal.resize(CAP, 0xA5);
     files.set_journal(Some(journal.clone()));
     let storage = MemoryLogStorage::new(files.clone());
     storage.open(&blank(), limits()).unwrap();
-    // The bound is the log's (its journal's hard cap), not the limit a
-    // part is read under: above it, below it, and nothing at all.
+    // The bound is the log's (its journal's hard cap): above the journal,
+    // below it, nothing at all, and no bound of the log's own.
     storage.keep_damaged(CAP + 100).unwrap();
     storage.keep_damaged(60).unwrap();
     storage.keep_damaged(0).unwrap();
@@ -181,11 +181,33 @@ fn a_copy_holds_no_more_than_the_log_asks_whatever_the_journal_s_limit() {
     assert_eq!(
         files.damaged(),
         [
-            (1, journal[..CAP + 100].to_vec()),
+            (1, journal.clone()),
             (2, journal[..60].to_vec()),
             (3, journal)
         ]
     );
+}
+
+#[test]
+fn a_journal_longer_than_its_limit_is_not_copied_whatever_the_log_asks() {
+    let files = files_at(2);
+    let mut journal = files.journal().unwrap();
+    journal.resize(CAP + 1, 0xA5);
+    files.set_journal(Some(journal));
+    let storage = MemoryLogStorage::new(files.clone());
+    storage.open(&blank(), limits()).unwrap();
+    // By its length alone: no octet of it is read, even for a short copy.
+    for most in [60, CAP, usize::MAX] {
+        assert!(matches!(
+            storage.keep_damaged(most),
+            Err(Error::LimitReached(_))
+        ));
+    }
+    assert_eq!(files.damaged(), []);
+    // Not a failed call: the journal is emptied behind an image as ever.
+    checkpoint(&storage, 1, 2).unwrap();
+    storage.append(&transaction(3)).unwrap();
+    storage.sync().unwrap();
 }
 
 #[test]
@@ -203,7 +225,7 @@ fn an_open_reports_the_copies_kept() {
 }
 
 #[test]
-fn a_damaged_start_keeps_the_copy_between_its_image_and_its_empty() {
+fn a_damaged_start_keeps_the_copy_before_its_image_and_its_empty() {
     // The journal is damaged in the middle: what verified is transaction
     // 2; 3 is broken and 4 follows it.
     let files = files_at(4);
@@ -215,11 +237,12 @@ fn a_damaged_start_keeps_the_copy_between_its_image_and_its_empty() {
     let recovered = judge(&stored);
     assert_eq!(recovered.last, 2);
     assert!(recovered.damage().is_some());
-    // The order of the design's §6.5 step 5: the recovered state as an
-    // image under a fresh number, the copy, then the empty.
+    // The design's §6.5 step 5, in §14.6's order: the copy, the
+    // recovered state as an image under a fresh number, then the empty.
     let fresh = recovered.replayed.highest_number + 1;
-    write_image(&storage, 1, &image(fresh)).unwrap();
     storage.keep_damaged(CAP).unwrap();
+    assert_eq!(read_all(&storage), stored);
+    write_image(&storage, 1, &image(fresh)).unwrap();
     assert_eq!(files.journal(), Some(journal.clone()));
     storage.empty_journal(&mark(fresh)).unwrap();
     assert_eq!(files.damaged(), [(1, journal)]);

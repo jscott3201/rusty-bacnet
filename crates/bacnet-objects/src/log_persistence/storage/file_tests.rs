@@ -268,6 +268,7 @@ fn an_image_is_written_into_its_slot_s_own_file() {
     write_image(&storage, 0, &long).unwrap();
     assert_eq!(read_from_start(&mut reader), long);
     // One given up part way leaves the file, empty.
+    write_image(&storage, 1, &image(2)).unwrap();
     storage.begin_image(0).unwrap();
     storage.write_image(&long[..100]).unwrap();
     assert_eq!(read_from_start(&mut reader), long[..100]);
@@ -401,16 +402,17 @@ fn a_file_far_longer_than_its_limit_is_measured_and_not_read() {
             Err(Error::LimitReached(_))
         ));
     }
-    // The start it leads to: an image, a copy no longer than the log
-    // allows, and the journal emptied where it is.
+    // Nor copied, however little the log asks for: by its length it is
+    // nothing this log wrote. The start it leads to: an image, and the
+    // journal emptied where it is.
     write_image(&storage, 1, &image(2)).unwrap();
-    storage.keep_damaged(1000).unwrap();
-    assert_eq!(
-        fs::metadata(scratch.path().join("trend-7.journal.damaged.1"))
-            .unwrap()
-            .len(),
-        1000
-    );
+    for most in [1000, usize::MAX] {
+        assert!(matches!(
+            storage.keep_damaged(most),
+            Err(Error::LimitReached(_))
+        ));
+    }
+    assert_eq!(copies(&scratch), [] as [String; 0]);
     storage.empty_journal(&mark(2)).unwrap();
     storage.append(&transaction(3)).unwrap();
     storage.sync().unwrap();

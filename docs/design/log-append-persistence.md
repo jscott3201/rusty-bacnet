@@ -607,7 +607,8 @@ pub trait LogStorage: Send + Sync {
 - **A call is refused or it fails.** Refused: an argument out of range,
   an append or an image part past its limit, a call out of order. A
   refusal touches nothing and leaves the storage as usable as before, so
-  a caller's mistake never wedges a log. Failed: a step on the medium
+  a caller's mistake never wedges a log (an image refused a part is
+  given up, its slot emptied: it could not be finished). Failed: a step on the medium
   returned an error. After a failure the backend refuses `append`,
   `sync` and `cut_journal` until an image has been begun and finished
   and the journal emptied after it, and refuses `empty_journal` until
@@ -985,8 +986,9 @@ why:
   `MAX_PART_LEN`, so `usize::MAX` is not a way to say "anything". A file
   of 50 GiB planted under a slot's or the journal's name is measured
   (`symlink_metadata`), reported by `open`, and refused by every `read`.
-  The log treats such a journal as damage: an image, a copy of its first
-  octets, and the empty, which truncates it where it is.
+  The log treats such a journal as damage: an image and the empty, which
+  truncates it where it is. No copy is kept of it: `keep_damaged` refuses
+  a journal longer than its limit by its length too.
 - **The image is written in parts** (lead decision 12 and 2026-12-11):
   `begin_image` truncates the spare slot, `write_image` writes the next
   part after the last, `finish_image` synchronizes. `abandon_image`
@@ -1000,8 +1002,13 @@ why:
   way out: an image and an empty.
 - **`keep_damaged(most)`** takes the copy's bound from the log: §12.2
   row 8 bounds a copy by the journal's hard cap, which only the store
-  knows (it moves with the image's size), not by the limit a part is
-  read under.
+  knows (it moves with the image's size). The storage holds `most` to
+  the journal's limit whatever the caller passes, and refuses a journal
+  longer than that limit by its metadata length, before any octet is
+  read (`Error::LimitReached`; not a failure). The file backend reads
+  the copy into one buffer, at most the journal's limit: the helper that
+  places it whole (`durable::publish`) takes a slice, and copying in
+  pieces would need a second helper.
 - **The mark and the blank journal are arrays**, so a wrong length does
   not compile.
 - **`empty_journal` writes the header again with the mark**, as one write
@@ -1014,8 +1021,10 @@ why:
 ### 14.2 A refusal and a failure
 
 - **Refused, nothing touched, the gate as it was:** a slot other than 0
-  and 1; an image part past the slot's limit (the image stays as far as
-  it had come, for the caller to abandon); `finish_image` on an image
+  and 1; `begin_image` on the slot of the last image this storage
+  finished (the newest; before its first, either slot is the log's
+  choice), and any `begin_image` after a failure once its image is
+  finished, until the journal is emptied; `finish_image` on an image
   with no octets; a second `begin_image`, or `empty_journal`, while an
   image is in progress; `write_image` or `finish_image` with none; an
   append past the journal's limit, or onto a journal without its header
@@ -1023,6 +1032,13 @@ why:
   `open`; and the refusals that are the failure rule itself. These are
   `Error::InvalidArgument`, `Error::LimitReached` or, for a call out of
   order, a `Persistence` refusal that says so.
+- **Refused, and the image given up:** an image part past the slot's
+  limit. The storage gives the image up as `abandon_image` does (the
+  slot truncated and synchronized), so a `finish_image` afterwards is
+  refused: an image short of its end must not be finished, least of all
+  after a failure, where finishing it would let the journal be emptied
+  beside an image that does not verify. The gate stays as it was. If
+  the truncate or its sync fails, that is a failure.
 - **Failed:** an error from a step of `append`, `sync`, `cut_journal`,
   `begin_image`, `write_image`, `finish_image`, `abandon_image` or
   `empty_journal`. From then on `append`, `sync` and `cut_journal` are
@@ -1095,6 +1111,17 @@ why:
   they renamed a new file over the name; a backend that writes in place
   could. The directories on the way to the files are not checked: they
   are the application's.
+- **Windows reparse points that are not links.** A file can be a reparse
+  point without being a link: deduplicated, compressed by the system, a
+  cloud file's placeholder. Opened as itself it would be its stub. So
+  `durable::open_as_itself` looks at what the first open got: a symbolic
+  link or a junction (what std's `FileType::is_symlink` reports) is
+  refused as above; any other file carrying the reparse attribute is
+  closed and opened again the ordinary way; the rest is used as opened.
+  Between the two opens the name could be given to a link, which std
+  alone cannot rule out; it needs write access to the log's directory
+  at that instant. `durable`'s own probe is unchanged. This compiles for
+  Windows and has not run there.
 - **A journal lost beside an image is not given a header at the open.**
   If it were, a start that died before dealing with the loss would leave
   a sound blank journal, and the next start would read a checkpoint cut
@@ -1139,8 +1166,15 @@ file system without locks is recognized by
 hidden, for this). Then the `LockPolicy` given to
 `FileLogStorage::new` decides: `Require` refuses the open with
 `Error::InvalidConfig`; `WarnIfUnsupported` logs a warning and goes on
-with the registry alone. Storage has no default; whether the Audit Log
-requires a lock is PR 5's choice.
+with the registry alone. Storage has no default. Maintainer decision
+(2026-12-11): the Audit Log refuses on a file system without locks
+unless the application opts in, so any constructor PR 5 adds that builds
+storage from a path defaults to `LockPolicy::Require`.
+
+Deleting a held lock file lets a later opener past both: it makes a new
+file under the name, which nobody has locked and the registry does not
+know. That is the usual limit of a lock file; the files are the
+application's to leave alone.
 
 ### 14.5 Damaged copies
 
@@ -1190,11 +1224,18 @@ requires a lock is PR 5's choice.
   below that limit, and the appender's wait at it, are the store's. So
   is the bound it passes to `keep_damaged`.
 - **Which slot is the spare**, the counter, the cadence, the backoff,
-  the size of an image's parts and when to abandon one.
+  the size of an image's parts and when to abandon one. The storage
+  only refuses the slot it finished last (§14.2); at a start, which
+  slot holds the newest image is known to the store alone.
 - **What the Audit Log does** on a file system without locks, and when a
-  damaged copy cannot be kept (PR 5; asked of the maintainer). Both are
-  a store-side choice here: the lock policy, and an error from
-  `keep_damaged` that is not a failure.
+  damaged copy cannot be kept (PR 5). Both are a store-side choice here:
+  the lock policy (§14.4), and an error from `keep_damaged` that is not
+  a failure. For PR 5, `keep_damaged` is called before the resync image
+  and the empty, so a copy that fails leaves the files as they were
+  found. Maintainer decision (2026-12-11): the Audit Log then leaves the
+  journal untouched, refuses new records, retries, and reports. This
+  puts the copy ahead of the image, where §6.5 step 5 lists it after:
+  the storage takes either order, and its crash tests run this one.
 
 ### 14.7 One engine, and the fault model
 
@@ -1238,7 +1279,7 @@ sync; a checkpoint with an unsynchronized append; the checkpoint after
 it, into the other slot; a checkpoint abandoned after two of its three
 parts, and the one that then runs through; a resync after a failed
 append, and after a failed sync; a torn tail's cut; the replacement of a
-lost journal; a damaged start (image, copy, empty); and the keeping of a
+lost journal; a damaged start (copy, image, empty); and the keeping of a
 ninth copy. For each state the model allows, a start picks the newest
 image that verifies, replays leniently, and must reach a state between
 what had been promised durable and what had been handed over, with no

@@ -186,14 +186,15 @@ pub(super) fn failed(step: &'static str, path: &Path, error: io::Error) -> Error
 fn not_a_file() -> io::Error {
     io::Error::new(
         ErrorKind::InvalidInput,
-        "not a regular file (a link, a directory or a device):          a log reads and writes only files of its own, never through a link",
+        "not a regular file (a link, a directory or a device): \
+         a log reads and writes only files of its own, never through a link",
     )
 }
 
 /// The file at `path`, opened as `options` say and as itself: never
 /// through a link, and only if it is a regular file.
 pub(super) fn open_regular(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-    let file = match durable::no_follow(options).open(path) {
+    let file = match durable::open_as_itself(options, path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Err(error),
         // Refused as a link (or a FIFO nobody reads, a directory): say so

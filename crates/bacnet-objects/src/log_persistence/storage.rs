@@ -288,12 +288,16 @@ pub trait LogStorage: Send + Sync {
 
     /// Start an image in slot `spare` (0 or 1), which is emptied first.
     /// The log names the slot that does not hold its newest valid image:
-    /// the other is never touched. Refused while an image is in progress.
+    /// the other is never touched. Refused while an image is in progress,
+    /// for the slot of the last image this storage finished (the newest),
+    /// and after a failed call once its image is finished, until the
+    /// journal has been emptied.
     fn begin_image(&self, spare: usize) -> Result<(), Error>;
 
     /// Write the next part of the image begun. Appends and syncs may come
     /// between the parts. A part that would take the image past the slot's
-    /// limit is refused, and the image stays as far as it had come.
+    /// limit is refused and the image is given up, as by
+    /// [`abandon_image`](Self::abandon_image): it cannot be finished.
     fn write_image(&self, chunk: &[u8]) -> Result<(), Error>;
 
     /// Make the image begun durable. Until this returns the slot holds no
@@ -313,7 +317,8 @@ pub trait LogStorage: Send + Sync {
 
     /// Keep a copy of the journal's first `most` octets as it stands,
     /// under a number no copy kept has had, for whoever looks into the
-    /// damage; a journal with no octets is not copied. A copy is kept
+    /// damage; a journal with no octets is not copied, and one longer
+    /// than the journal's limit is refused by its length. A copy is kept
     /// whole or not at all. At most [`MAX_DAMAGED_COPIES`] stay: the first
     /// ever made and the seven most recent. An error here is not a failed
     /// call: the journal and the slots are as they were, and what a log

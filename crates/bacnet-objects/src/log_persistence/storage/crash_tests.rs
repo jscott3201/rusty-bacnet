@@ -166,12 +166,12 @@ fn go_on(storage: MemoryLogStorage, recovered: &Recovered, files: &MemoryLogFile
             checkpoint(&storage, 0, 1).expect(context);
             last = 1;
         }
-        // Damage: an image of what was recovered under a fresh number,
-        // the copy, then the journal emptied.
+        // Damage: the copy, an image of what was recovered under a fresh
+        // number, then the journal emptied.
         Some(slot) if recovered.damage().is_some() || recovered.lost_journal() => {
             last = last.max(replayed.highest_number) + 1;
-            write_image(&storage, 1 - slot, &image(last)).expect(context);
             storage.keep_damaged(CAP).expect(context);
+            write_image(&storage, 1 - slot, &image(last)).expect(context);
             storage.empty_journal(&mark(last)).expect(context);
         }
         Some(_) => {
@@ -549,11 +549,13 @@ fn a_damaged_start_cut_anywhere_keeps_what_verified_and_a_whole_copy_or_none() {
                 storage.open(&blank(), limits())?;
                 let recovered = judge(&read_all(storage));
                 assert_eq!(recovered.last, 2);
-                // The design's §6.5 step 5: the recovered state as an
-                // image under a fresh number, the copy, then the empty.
+                // The design's §6.5 step 5, in §14.6's order: the copy
+                // first, so one that fails leaves the files as found,
+                // then the recovered state as an image under a fresh
+                // number, then the empty.
                 let fresh = recovered.replayed.highest_number + 1;
-                write_image(storage, 1, &image(fresh))?;
                 storage.keep_damaged(CAP)?;
+                write_image(storage, 1, &image(fresh))?;
                 storage.empty_journal(&mark(fresh))?;
                 storage.append(&transaction(fresh + 1))?;
                 storage.sync()

@@ -86,6 +86,9 @@ struct State<M> {
     /// A part was created and the names are not yet synchronized.
     names_unsynced: bool,
     image: Option<ImageWrite>,
+    /// The slot of the last image this storage finished: the newest one,
+    /// which the next image is not written over.
+    finished: Option<LogPart>,
 }
 
 /// A storage over the medium `M`.
@@ -101,6 +104,8 @@ const NO_HEADER: &str =
     "holds a journal without its header and mark, which is emptied before it takes an append";
 const IMAGE_BEGUN: &str = "has an image in progress, which is finished or abandoned first";
 const NO_IMAGE: &str = "has no image in progress";
+const NEWEST_IMAGE: &str = "finished its last image in that slot, and the next goes in the other";
+const EMPTY_FIRST: &str = "has an image written since it failed, and its journal is emptied next";
 /// What an engine's own refusals are led by.
 const WHAT: &str = "log storage";
 
@@ -122,6 +127,7 @@ impl<M: Medium> Engine<M> {
             unsynced: false,
             names_unsynced: false,
             image: None,
+            finished: None,
         }))
     }
 
@@ -317,6 +323,7 @@ impl<M: Medium> State<M> {
         self.gate = Gate::Open;
         self.unsynced = false;
         self.image = None;
+        self.finished = None;
         self.open = Some(Open {
             blank: *blank,
             limits,
@@ -419,6 +426,12 @@ impl<M: Medium> State<M> {
         if self.image.is_some() {
             return Err(refused(IMAGE_BEGUN));
         }
+        if self.gate == Gate::ImageWritten {
+            return Err(refused(EMPTY_FIRST));
+        }
+        if self.finished == Some(part) {
+            return Err(refused(NEWEST_IMAGE));
+        }
         // From here the slot is the image's: a failure empties it.
         self.image = Some(ImageWrite { part, len: 0 });
         self.medium.set_len(part, 0)?;
@@ -426,7 +439,7 @@ impl<M: Medium> State<M> {
     }
 
     fn write_image(&mut self, chunk: &[u8]) -> Result<(), Stop> {
-        let (Some(open), Some(image)) = (&self.open, &mut self.image) else {
+        let (Some(open), Some(image)) = (&self.open, self.image) else {
             return Err(refused(NO_IMAGE));
         };
         let Some(len) = image
@@ -434,15 +447,18 @@ impl<M: Medium> State<M> {
             .checked_add(chunk.len())
             .filter(|len| *len <= open.limits.slot())
         else {
+            // The image cannot be whole any more, so it is given up here:
+            // what is left of it must not be finished as one.
+            self.abandon_image()?;
             return Err(Stop::Refused(Error::limit_reached(
-                "log image would pass its slot's limit",
+                "log image would pass its slot's limit and is given up",
             )));
         };
         if chunk.is_empty() {
             return Ok(());
         }
         self.medium.write_at(image.part, image.len, chunk)?;
-        image.len = len;
+        self.image = Some(ImageWrite { len, ..image });
         Ok(())
     }
 
@@ -458,6 +474,7 @@ impl<M: Medium> State<M> {
         self.medium.sync(image.part)?;
         self.medium.close(image.part);
         self.image = None;
+        self.finished = Some(image.part);
         if self.gate == Gate::Failed {
             self.gate = Gate::ImageWritten;
         }
@@ -518,6 +535,12 @@ impl<M: Medium> State<M> {
         /// be in the way.
         const NUMBERS_TRIED: usize = 8;
         self.medium.done_reading();
+        let Some(open) = &self.open else {
+            return Err(refusal(NOT_OPENED));
+        };
+        // Never more than a journal may hold, whatever the caller allows.
+        let limit = open.limits.journal();
+        let most = most.min(limit);
         let listed = self.medium.damaged()?;
         // What a copy cut short left goes first; a number something else
         // holds is passed over.
@@ -535,8 +558,16 @@ impl<M: Medium> State<M> {
                 }
             }
         }
-        if most == 0 || self.medium.len(LogPart::Journal)?.unwrap_or(0) == 0 {
+        let len = self.medium.len(LogPart::Journal)?.unwrap_or(0);
+        if most == 0 || len == 0 {
             return Ok(());
+        }
+        // By its length alone, as a read: a journal someone put there to
+        // be copied is not.
+        if len > u64::try_from(limit).unwrap_or(u64::MAX) {
+            return Err(Error::limit_reached(
+                "damaged log journal is longer than its limit and is not copied",
+            ));
         }
         // Above the number of every copy kept, so no copy ever takes a
         // number another has or had while it was kept.

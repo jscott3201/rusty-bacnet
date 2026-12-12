@@ -92,11 +92,14 @@ fn a_part_longer_than_its_limit_is_reported_by_length_and_never_read() {
         storage.append(&transaction(3)),
         Err(Error::LimitReached(_))
     ));
-    // The start it leads to: an image over the long slot, a copy of the
-    // journal no longer than the log allows, and the empty.
+    // The start it leads to: an image over the long slot, no copy of a
+    // journal that long, and the empty.
     write_image(&storage, 1, &image(2)).unwrap();
-    storage.keep_damaged(100).unwrap();
-    assert_eq!(files.damaged()[0].1.len(), 100);
+    assert!(matches!(
+        storage.keep_damaged(100),
+        Err(Error::LimitReached(_))
+    ));
+    assert_eq!(files.damaged(), []);
     storage.empty_journal(&mark(2)).unwrap();
     storage.append(&transaction(3)).unwrap();
     storage.sync().unwrap();
@@ -121,12 +124,14 @@ fn the_journal_and_an_image_stay_within_their_limits() {
     storage.begin_image(1).unwrap();
     storage.write_image(&[1; 60]).unwrap();
     // The part that would pass the limit is refused whole, and the image
-    // is as far as it had come.
+    // with it: what there was of it is no image.
     assert!(matches!(
         storage.write_image(&[2; 41]),
         Err(Error::LimitReached(_))
     ));
-    assert_eq!(files.slot(1), Some(vec![1; 60]));
+    assert_eq!(files.slot(1), Some(Vec::new()));
+    storage.begin_image(1).unwrap();
+    storage.write_image(&[1; 60]).unwrap();
     storage.write_image(&[2; 40]).unwrap();
     storage.finish_image().unwrap();
     assert_eq!(files.slot(1).unwrap().len(), 100);
