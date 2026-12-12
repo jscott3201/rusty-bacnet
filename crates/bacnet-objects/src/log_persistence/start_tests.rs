@@ -14,7 +14,6 @@ use bacnet_types::primitives::ObjectIdentifier;
 
 use super::codec::{self, SnapshotRecord};
 use super::journal_tests::{big_record, live, oid, traced_log};
-use super::store::DurableLog;
 use super::store::replay::Finding;
 use super::tests::{Counted, recovered, settled, trend_record};
 use super::*;
@@ -504,56 +503,4 @@ fn a_second_log_on_the_same_files_is_refused() {
     assert!(matches!(open(), Err(Error::InvalidConfig(_))));
     drop(first);
     open().unwrap();
-}
-
-/// A log told to let go of its storage, as the server's stop tells it,
-/// has synchronized what it took and freed the storage when the call
-/// returns: a new log opens the same files at once, with the old one
-/// still alive, and finds every record. The old log serves on and keeps
-/// nothing more. The same when an image is still owed for a failure.
-#[test]
-fn a_log_that_lets_go_of_its_storage_leaves_it_whole_and_free() {
-    for failing in [false, true] {
-        let storage = Counted::new();
-        let files = storage.files.clone();
-        let another = || {
-            let storage = Arc::new(MemoryLogStorage::new(files.clone()));
-            TrendLogObject::with_storage(1, "TL-1", 4, storage)
-        };
-        let mut first = trend_log(&storage).unwrap();
-        first.add_record(trend_record(1)).unwrap();
-        settled(&mut first);
-        if failing {
-            // The append fails; the image that answers it is owed until
-            // the next hook, which the release is.
-            storage.fail_next();
-        }
-        first.add_record(trend_record(2)).unwrap();
-        settled(&mut first);
-        assert!(matches!(another(), Err(Error::InvalidConfig(_))));
-
-        // The log's handle on its storage is the last: the storage is
-        // let go of when the log drops it (a caller that keeps a handle
-        // of its own keeps the storage open).
-        drop(storage);
-        first.release_storage();
-        let mut second = another().expect("the storage is free");
-        let mut expected = live(&mut first);
-        let mut found = live(&mut second);
-        // The new log notes its start with a record of its own.
-        expected
-            .records
-            .retain(|record| found.records.contains(record));
-        found.records.truncate(expected.records.len());
-        assert_eq!(found.records, vec![trend_record(1), trend_record(2)]);
-        assert_eq!(expected.records, found.records, "failing: {failing}");
-
-        // The old log serves on, and takes a record it keeps nowhere.
-        first.add_record(trend_record(3)).unwrap();
-        assert!(first.store().is_none());
-        drop(first);
-        drop(second);
-        let (served, _) = started(&files);
-        assert!(!served.records.contains(&trend_record(3)));
-    }
 }

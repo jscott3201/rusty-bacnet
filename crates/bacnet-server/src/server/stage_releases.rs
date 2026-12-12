@@ -50,12 +50,13 @@ impl StageReleases {
 
     /// Wait until no release task is outstanding, or [`RELEASE_WAIT`] has
     /// passed: a task behind a guard the application holds must not hold
-    /// `stop()` up. Holds no lock.
-    pub(in crate::server) async fn wait_at_stop(&self) {
-        if tokio::time::timeout(RELEASE_WAIT, self.finished())
+    /// `stop()` up. Holds no lock. `false` when the wait ran out: the
+    /// bound `stop()` gives a held database is then spent.
+    pub(in crate::server) async fn wait_at_stop(&self) -> bool {
+        let finished = tokio::time::timeout(RELEASE_WAIT, self.finished())
             .await
-            .is_err()
-        {
+            .is_ok();
+        if !finished {
             tracing::warn!(
                 outstanding = self.outstanding.load(Ordering::Acquire),
                 waited_secs = RELEASE_WAIT.as_secs(),
@@ -64,6 +65,7 @@ impl StageReleases {
                  so staged writes settle once it is free"
             );
         }
+        finished
     }
 
     /// Return once no release task is outstanding.

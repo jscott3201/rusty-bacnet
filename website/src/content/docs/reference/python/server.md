@@ -1002,7 +1002,8 @@ reopen, check before the call whether either slot file exists and is
 not empty: a first start that was cut short can leave both empty. The
 files outlive the log: one added again on them reopens. One log has
 the files open at a time; `await server.stop()` lets go of them,
-so a server built after it can add the log again at once.
+so a server built after it can add the log again at once. A stopped
+server's logs store nothing more.
 
 ### BACnetServer.add_event_log
 

@@ -260,6 +260,12 @@ pub(crate) struct LogStore<R: SnapshotRecord> {
     retry_at: Option<Duration>,
     reopened: bool,
     interruption_pending: bool,
+    /// The log has let go of its storage ([`release`](Self::release)):
+    /// nothing more is handed over.
+    released: bool,
+    /// A released log has said once that it took a record it does not
+    /// store.
+    warned_unstored: bool,
     /// Scratch space a record is encoded in before it is queued.
     scratch: BytesMut,
     /// In tests that ask for it: the log at each hand-over, which is each
@@ -373,6 +379,8 @@ impl<R: SnapshotRecord> LogStore<R> {
             retry_at: None,
             reopened,
             interruption_pending: reopened,
+            released: false,
+            warned_unstored: false,
             scratch: BytesMut::new(),
             #[cfg(test)]
             handed_trace: None,
@@ -381,6 +389,57 @@ impl<R: SnapshotRecord> LogStore<R> {
 
     pub(crate) fn is_reopened(&self) -> bool {
         self.reopened
+    }
+
+    /// Whether the log has let go of its storage.
+    pub(crate) fn is_released(&self) -> bool {
+        self.released
+    }
+
+    /// Let go of the storage: from now on nothing is handed over. The
+    /// caller has made the last hand-over. Returns the rest, to run off
+    /// any guard: wait for the writer to finish what is queued (an image
+    /// a failure left owing included), then close the storage, which
+    /// frees its lock. `None` when that was done before.
+    ///
+    /// The store itself stays, with what it knows of the log (reopened
+    /// or not, its cadence, the newest image's generation), so the log
+    /// answers as it did. Its writer has nothing more to run and ends
+    /// when the log drops.
+    pub(crate) fn release(&mut self) -> Option<crate::durable::StorageRelease> {
+        if core::mem::replace(&mut self.released, true) {
+            return None;
+        }
+        let idle = self.saves.idle();
+        let side = Arc::clone(&self._close.0);
+        Some(crate::durable::StorageRelease::new(move || {
+            idle.block();
+            side.close();
+        }))
+    }
+
+    /// Whether a released log has said that it took a record it does not
+    /// store.
+    #[cfg(test)]
+    pub(crate) fn warned_unstored(&self) -> bool {
+        self.warned_unstored
+    }
+
+    /// A released log was asked to hand over `state`: say once that a
+    /// record it took is stored nowhere.
+    fn note_unstored(&mut self, state: &LogState) {
+        let took_a_record = self
+            .handed
+            .as_ref()
+            .is_none_or(|handed| handed.total_record_count != state.total_record_count);
+        if took_a_record && !core::mem::replace(&mut self.warned_unstored, true) {
+            log_warn!(
+                log = %self.oid,
+                "A log that has let go of its storage, as at the server's stop, took a record: \
+                 it is served and not stored, nor is anything after it; build a new log on \
+                 the storage to keep records again"
+            );
+        }
     }
 
     pub(crate) fn interruption_pending(&self) -> bool {
@@ -697,9 +756,6 @@ pub(crate) trait DurableLog: BACnetObject {
     /// The Description the log serves, for a written one it keeps (#2364).
     fn description_mut(&mut self) -> &mut String;
 
-    /// Take the storage from the log, which then has none.
-    fn take_store(&mut self) -> Option<LogStore<Self::Record>>;
-
     /// The storage, if the log has one, and the resident records, borrowed
     /// together.
     fn durable_parts(
@@ -739,12 +795,24 @@ pub(crate) trait DurableLog: BACnetObject {
         self.hand_over(SyncWhen::Pass(now));
     }
 
+    /// Whether the log has storage it still hands its changes to: none
+    /// without storage, and none once it has let go of it.
+    fn stores(&self) -> bool {
+        self.store().is_some_and(|store| !store.is_released())
+    }
+
     #[doc(hidden)]
     fn hand_over(&mut self, when: SyncWhen) {
         if self.store().is_none_or(LogStore::staged) {
             return;
         }
         let state = self.log_state();
+        if !self.stores() {
+            if let Some(store) = self.durable_parts().0 {
+                store.note_unstored(&state);
+            }
+            return;
+        }
         if let (Some(store), buffer) = self.durable_parts() {
             store.hand_over(state, buffer, when);
         }
@@ -755,6 +823,9 @@ pub(crate) trait DurableLog: BACnetObject {
     /// ask for the journal to be synchronized, and return the wait for
     /// every storage call queued, or `None` without storage.
     fn journal_final(&mut self) -> Option<SaveWait> {
+        if !self.stores() {
+            return None;
+        }
         if let Some(store) = self.durable_parts().0 {
             store.drop_staged();
         }
@@ -764,14 +835,14 @@ pub(crate) trait DurableLog: BACnetObject {
 
     /// Let go of the storage, as the server's stop does after
     /// [`journal_final`](Self::journal_final) and its wait: make that last
-    /// hand-over if it was not made, wait here for the writer to finish
-    /// what is queued (an image a failure left owing included) and to
-    /// end, and close the storage, so its lock is free when this returns.
-    /// The log has no storage from then on.
-    fn release_storage(&mut self) {
+    /// hand-over if it was not made, which queues it and calls no
+    /// storage, and stop handing over. Returns the rest
+    /// ([`LogStore::release`]) for the caller to finish off its guard;
+    /// the storage's lock is free once that is finished. `None` without
+    /// storage, and when the log let go before.
+    fn release_storage(&mut self) -> Option<crate::durable::StorageRelease> {
         let _ = self.journal_final();
-        // The store's drop ends the writer, then closes the storage.
-        drop(self.take_store());
+        self.durable_parts().0.and_then(LogStore::release)
     }
 }
 
@@ -819,8 +890,8 @@ macro_rules! impl_durable_log {
                 $crate::log_persistence::store::DurableLog::journal_final(self)
             }
 
-            fn release_storage(&mut self) {
-                $crate::log_persistence::store::DurableLog::release_storage(self);
+            fn release_storage(&mut self) -> Option<$crate::durable::StorageRelease> {
+                $crate::log_persistence::store::DurableLog::release_storage(self)
             }
 
             fn expire_staged(&mut self, now: core::time::Duration) {
@@ -830,9 +901,11 @@ macro_rules! impl_durable_log {
 
         impl Drop for $log {
             fn drop(&mut self) {
-                // The last hand-over; the store's drop then waits for the
-                // writer and closes the storage.
-                $crate::log_persistence::store::DurableLog::release_storage(self);
+                // The last hand-over, the wait for the writer and the
+                // close, here; the writer's own drop follows.
+                drop($crate::log_persistence::store::DurableLog::release_storage(
+                    self,
+                ));
             }
         }
     };

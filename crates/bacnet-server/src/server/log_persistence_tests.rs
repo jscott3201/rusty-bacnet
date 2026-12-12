@@ -7,7 +7,10 @@ use crate::server::cov_notifications_tests::recording_transport;
 use crate::server::requests::log_reporting_durable_tests::HeldLogStorage;
 use crate::server::test_transport::TestTransport;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
-use bacnet_objects::log_persistence::LogCommitCadence;
+use bacnet_objects::log_persistence::{
+    LogCommitCadence, LogLengths, LogLimits, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
+};
+use bacnet_objects::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_objects::trend::TrendLogObject;
 use bacnet_types::constructed::{BACnetLogRecord, LogDatum};
@@ -117,6 +120,229 @@ async fn the_server_synchronizes_a_durable_log_on_its_interval_and_at_stop() {
     assert_eq!(syncs(&storage), 2);
 }
 
+/// A log's storage in memory whose journal synchronization waits while
+/// the test holds the gate, and says when the writer has come to it.
+struct GatedStorage {
+    inner: MemoryLogStorage,
+    /// Whether synchronizations wait, and the wait.
+    shut: (std::sync::Mutex<bool>, std::sync::Condvar),
+    reached: (std::sync::Mutex<bool>, std::sync::Condvar),
+}
+
+impl GatedStorage {
+    fn on(files: &MemoryLogFiles) -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemoryLogStorage::new(files.clone()),
+            shut: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+            reached: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
+        })
+    }
+
+    /// Make synchronizations wait (`true`), or let them through.
+    fn shut(&self, shut: bool) {
+        *self.shut.0.lock().unwrap() = shut;
+        self.shut.1.notify_all();
+    }
+
+    /// Block until the writer has come to a synchronization.
+    fn wait_for_a_sync(&self) {
+        let (reached, signal) = &self.reached;
+        let mut reached = reached.lock().unwrap();
+        while !*reached {
+            reached = signal.wait(reached).unwrap();
+        }
+    }
+}
+
+impl LogStorage for GatedStorage {
+    fn open(
+        &self,
+        blank_journal: &[u8; TRANSACTIONS_OFFSET],
+        limits: LogLimits,
+    ) -> Result<LogLengths, Error> {
+        self.inner.open(blank_journal, limits)
+    }
+
+    fn read(&self, part: LogPart, offset: usize, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.inner.read(part, offset, buffer)
+    }
+
+    fn append(&self, transactions: &[u8]) -> Result<(), Error> {
+        self.inner.append(transactions)
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        *self.reached.0.lock().unwrap() = true;
+        self.reached.1.notify_all();
+        let mut shut = self.shut.0.lock().unwrap();
+        while *shut {
+            shut = self.shut.1.wait(shut).unwrap();
+        }
+        drop(shut);
+        self.inner.sync()
+    }
+
+    fn cut_journal(&self, len: usize) -> Result<(), Error> {
+        self.inner.cut_journal(len)
+    }
+
+    fn begin_image(&self, spare: usize) -> Result<(), Error> {
+        self.inner.begin_image(spare)
+    }
+
+    fn write_image(&self, chunk: &[u8]) -> Result<(), Error> {
+        self.inner.write_image(chunk)
+    }
+
+    fn finish_image(&self) -> Result<(), Error> {
+        self.inner.finish_image()
+    }
+
+    fn abandon_image(&self) -> Result<(), Error> {
+        self.inner.abandon_image()
+    }
+
+    fn empty_journal(&self, mark: &[u8; MARK_LEN]) -> Result<(), Error> {
+        self.inner.empty_journal(mark)
+    }
+
+    fn keep_damaged(&self, most: usize) -> Result<(), Error> {
+        self.inner.keep_damaged(most)
+    }
+}
+
+/// A server on a database holding the device and `logs`.
+async fn server_with(logs: Vec<Box<dyn BACnetObject>>) -> BACnetServer<TestTransport> {
+    let identity = bacnet_objects::DeviceIdentity::new(100, 0).unwrap();
+    let device = DeviceObject::new(DeviceConfig {
+        identity: identity.clone().with_name("Durable-log-device"),
+        ..DeviceConfig::default()
+    })
+    .unwrap();
+    let mut db = ObjectDatabase::new();
+    db.add(Box::new(device)).unwrap();
+    for log in logs {
+        db.add(log).unwrap();
+    }
+    let (transport, _sent) = recording_transport();
+    let config = ServerConfig {
+        device: identity,
+        enable_event_enrollment: false,
+        ..ServerConfig::default()
+    };
+    let server = BACnetServer::start(config, db, transport).await.unwrap();
+    settle().await;
+    server
+}
+
+/// A Trend Log on `files`, through a storage of its own.
+fn trend_log_on(files: &MemoryLogFiles) -> Result<TrendLogObject, Error> {
+    TrendLogObject::with_storage(
+        1,
+        "TL-1",
+        50,
+        Arc::new(MemoryLogStorage::new(files.clone())),
+    )
+}
+
+/// Try `open` until it is taken, off the runtime; the bound only turns a
+/// storage never let go of into a failure.
+async fn opens_soon(files: &MemoryLogFiles) -> TrendLogObject {
+    let files = files.clone();
+    tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match trend_log_on(&files) {
+                Ok(log) => return log,
+                Err(error) => assert!(
+                    std::time::Instant::now() < deadline,
+                    "the storage was never let go of: {error}"
+                ),
+            }
+            std::thread::yield_now();
+        }
+    })
+    .await
+    .unwrap()
+}
+
+/// A guard on the database held for a moment as stop settles, as a read
+/// in flight holds one, does not leave the storage taken: stop waits for
+/// it, and the storage is free when stop returns.
+#[tokio::test(start_paused = true)]
+async fn a_guard_held_for_a_moment_at_stop_still_leaves_the_storage_free() {
+    let files = MemoryLogFiles::new();
+    let mut log = trend_log_on(&files).unwrap();
+    log.add_record(record(1)).unwrap();
+    let mut server = server_with(vec![Box::new(log)]).await;
+    let reading = server.database().clone().read_owned().await;
+    let reader = async move {
+        // Well into stop, which finds the database held.
+        settle().await;
+        settle().await;
+        drop(reading);
+    };
+    let (stopped, ()) = tokio::join!(server.stop(), reader);
+    stopped.unwrap();
+    let again = trend_log_on(&files).expect("the storage is free");
+    assert_eq!(again.records().front(), Some(&record(1)));
+}
+
+/// A database the application holds for good bounds stop's wait: stop
+/// returns after it, with the storage still taken; the logs let go once
+/// the database is free.
+#[tokio::test(start_paused = true)]
+async fn a_database_held_for_good_bounds_stop_and_lets_go_when_free() {
+    let files = MemoryLogFiles::new();
+    let mut log = trend_log_on(&files).unwrap();
+    log.add_record(record(1)).unwrap();
+    let mut server = server_with(vec![Box::new(log)]).await;
+    let held = server.database().clone().write_owned().await;
+    let started = tokio::time::Instant::now();
+    server.stop().await.unwrap();
+    assert!(started.elapsed() >= super::durable_writes::RELEASE_GUARD_WAIT);
+    assert!(started.elapsed() < super::durable_writes::RELEASE_GUARD_WAIT * 4);
+    assert!(trend_log_on(&files).is_err(), "still taken");
+
+    drop(held);
+    let again = opens_soon(&files).await;
+    assert_eq!(again.records().front(), Some(&record(1)));
+}
+
+/// Storage that hangs holds stop up, with the database guard let go:
+/// while stop waits for a log's last synchronization, the database can be
+/// taken. Once storage answers, stop returns with the storage free.
+#[tokio::test(start_paused = true)]
+async fn stop_waits_for_storage_off_the_database_guard() {
+    let files = MemoryLogFiles::new();
+    let storage = GatedStorage::on(&files);
+    let mut log = TrendLogObject::with_storage(1, "TL-1", 50, storage.clone()).unwrap();
+    log.add_record(record(1)).unwrap();
+    let mut server = server_with(vec![Box::new(log)]).await;
+    let db = server.database().clone();
+    storage.shut(true);
+    let watcher = async move {
+        // The writer is in the synchronization stop asked for, and stays
+        // there; the database is not held meanwhile.
+        let waiting = storage.clone();
+        tokio::task::spawn_blocking(move || waiting.wait_for_a_sync())
+            .await
+            .unwrap();
+        for _ in 0..4 {
+            settle().await;
+            drop(
+                db.try_write()
+                    .expect("the database is free while storage hangs"),
+            );
+        }
+        storage.shut(false);
+    };
+    let (stopped, ()) = tokio::join!(server.stop(), watcher);
+    stopped.unwrap();
+    let again = trend_log_on(&files).expect("the storage is free");
+    assert_eq!(again.records().front(), Some(&record(1)));
+}
+
 /// `stop()` leaves each log's storage synchronized and let go of: a new
 /// log opens the same files at once, while the stopped server and its
 /// database are still held, and finds what the old one took. A log's
@@ -124,7 +350,6 @@ async fn the_server_synchronizes_a_durable_log_on_its_interval_and_at_stop() {
 #[tokio::test(start_paused = true)]
 async fn stop_lets_go_of_each_logs_storage() {
     use bacnet_objects::event_log::EventLogObject;
-    use bacnet_objects::log_persistence::{MemoryLogFiles, MemoryLogStorage};
     use bacnet_objects::trend::TrendLogMultipleObject;
 
     let files = [(); 3].map(|()| MemoryLogFiles::new());
@@ -164,4 +389,36 @@ async fn stop_lets_go_of_each_logs_storage() {
     TrendLogMultipleObject::with_storage(1, "TLM-1", 50, storage(1)).unwrap();
     EventLogObject::with_storage(1, "EL-1", 50, storage(2)).unwrap();
     drop(held);
+}
+
+/// The same for a guard taken after stop has settled the logs, held as
+/// their saves land and for a moment more: stop's second pass finds the
+/// database held and waits for it before the logs let go, and the
+/// storage is free when stop returns.
+#[tokio::test(start_paused = true)]
+async fn a_guard_held_as_the_saves_land_still_leaves_the_storage_free() {
+    let files = MemoryLogFiles::new();
+    let storage = GatedStorage::on(&files);
+    let mut log = TrendLogObject::with_storage(1, "TL-1", 50, storage.clone()).unwrap();
+    log.add_record(record(1)).unwrap();
+    let mut server = server_with(vec![Box::new(log)]).await;
+    let db = server.database().clone();
+    storage.shut(true);
+    let reader = async move {
+        let waiting = storage.clone();
+        tokio::task::spawn_blocking(move || waiting.wait_for_a_sync())
+            .await
+            .unwrap();
+        let reading = db.read_owned().await;
+        storage.shut(false);
+        drop(storage);
+        // The paused clock moves only once stop has nothing to run: its
+        // saves have landed and it waits for the database.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drop(reading);
+    };
+    let (stopped, ()) = tokio::join!(server.stop(), reader);
+    stopped.unwrap();
+    let again = trend_log_on(&files).expect("the storage is free");
+    assert_eq!(again.records().front(), Some(&record(1)));
 }

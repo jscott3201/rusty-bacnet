@@ -5700,7 +5700,8 @@ server.add_trend_log_multiple(
   The files outlive the log: deleting the object leaves them, and a log
   added again with the same `storage_path` reopens from them. One log has
   the files open at a time; `await server.stop()` lets go of them, so a
-  server built after it can add the log again at once.
+  server built after it can add the log again at once. A stopped server's
+  logs store nothing more.
 - Files that can't be read raise `BacnetError`. One damaged slot (cut
   short, or a bad checksum) is passed over for the other; a slot holding
   another object's state is refused rather than passed over.

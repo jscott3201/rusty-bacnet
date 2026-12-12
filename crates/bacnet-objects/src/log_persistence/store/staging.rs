@@ -275,6 +275,11 @@ pub(crate) fn write<L: DurableLog>(
         array_index,
         value: value.clone(),
     };
+    if !log.stores() {
+        // A log that has let go of its storage makes the write as one
+        // it keeps, so it still wins over a setter, and stores nothing.
+        return Some(make_on(log, &write));
+    }
     Some(write_kept(log, &write))
 }
 
@@ -345,7 +350,7 @@ impl<R: SnapshotRecord> LogStore<R> {
 /// together, and a sync behind it.
 #[cfg(feature = "durable-writes")]
 pub(crate) fn stage_writes<L: DurableLog>(log: &mut L, writes: &[PendingWrite]) -> StageStep {
-    if log.store().is_none() || !writes.iter().any(|write| kept_write(log, write)) {
+    if !log.stores() || !writes.iter().any(|write| kept_write(log, write)) {
         return StageStep::Skip;
     }
     let busy = log.durable_parts().0.and_then(|store| store.saves.busy());
@@ -411,7 +416,8 @@ pub(crate) fn clear<L: DurableLog>(log: &mut L) -> Result<(), Error> {
         return Ok(());
     }
     let state = log.log_state();
-    if state.reporting != LogReportingSettings::default() {
+    // A log that has let go of its storage clears what it serves alone.
+    if log.stores() && state.reporting != LogReportingSettings::default() {
         let mut cleared = LogReporting::of(log);
         cleared.unwrite();
         let state = state.with_reporting(&cleared);

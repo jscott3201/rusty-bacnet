@@ -58,12 +58,18 @@ impl TrendLogMultipleObject {
     }
 
     /// Set when the log synchronizes its journal. Refused with
-    /// [`Error::InvalidConfig`] on a log without storage, where the
+    /// [`Error::InvalidConfig`] on a log without storage, and on one that
+    /// has let go of its storage (as at the server's stop), where the
     /// setting would have no effect.
     pub fn set_commit_cadence(&mut self, cadence: LogCommitCadence) -> Result<(), Error> {
         let store = self.store.as_mut().ok_or(Error::invalid_config(
             "a log without storage has no commit cadence to set",
         ))?;
+        if store.is_released() {
+            return Err(Error::invalid_config(
+                "a log that has let go of its storage has no commit cadence to set",
+            ));
+        }
         store.set_cadence(cadence);
         Ok(())
     }
@@ -132,10 +138,6 @@ impl DurableLog for TrendLogMultipleObject {
 
     fn description_mut(&mut self) -> &mut String {
         &mut self.description
-    }
-
-    fn take_store(&mut self) -> Option<LogStore<BACnetLogMultipleRecord>> {
-        self.store.take()
     }
 
     fn durable_parts(

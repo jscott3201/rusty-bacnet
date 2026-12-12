@@ -313,6 +313,9 @@ mod cadence_tests;
 mod journal_tests;
 
 #[cfg(test)]
+mod release_tests;
+
+#[cfg(test)]
 mod start_tests;
 
 #[cfg(test)]

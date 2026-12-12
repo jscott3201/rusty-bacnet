@@ -1575,16 +1575,40 @@ PR 6's.
   same. These logs accept that; the Audit Log must refuse there.
 - **Release at stop.** The server's `stop()` calls
   `DurableWrites::release_storage` on every object after its saves have
-  run: a log makes its last hand-over if it was not made, waits for its
-  writer (an image a failure left owing included), ends the writer and
-  drops its handle on the storage, so the lock is free when stop returns
-  whoever still holds the server or the database. Before this the lock
-  went only when the log object dropped, which after a stop happens on
-  the blocking pool some time later; a server started at once on the
-  same files was refused about one time in ten. The Audit Log has the
-  default, which does nothing, and needs the same once it has a lock. A
-  caller that keeps its own handle on a `LogStorage` keeps it open: the
-  trait has no close.
+  run. Under the database guard a log only makes its last hand-over if
+  it was not made (queued, no storage call) and stops handing over; the
+  `StorageRelease` it returns is finished on the blocking pool with the
+  guard let go: wait for the writer (an image a failure left owing
+  included), then drop the journal's handle on the storage, so the lock
+  is free when stop returns whoever still holds the server or the
+  database. The store itself stays in the log, marked released, so the
+  log answers as before (reopened, written settings and their
+  precedence over setters, cadence, generation); it stores nothing
+  more, warns once when it then takes a record, and refuses
+  `set_commit_cadence` by that name. The writer thread stays parked
+  until the log drops. When the database holds a Trend Log, Trend Log
+  Multiple or Event Log (or cannot be read to tell), stop waits for the
+  guard up to 5 s (a read in flight lets go well inside that), then
+  warns and leaves a task to release when the database is free; a
+  database with none of them is not waited for, as before (#2617 pins
+  that a stop does not wait for an application's guard). The server
+  cannot tell a log with storage from one without until it has the
+  write guard, so a log without storage brings the wait too. The 5 s
+  are shared with stop's earlier wait for the tasks releasing dropped
+  local writes: when that one ran out, the guard is not waited for
+  again. The wait
+  for storage has no limit,
+  as stop's wait for saves has none, with a warning naming the objects
+  after 5 s and every 30 s. Before this the lock went only when the log
+  object dropped, which after a stop happens on the blocking pool some
+  time later; a server started at once on the same files was refused
+  about one time in ten. The Audit Log has the default, which does
+  nothing, and needs the same once it has a lock.
+- **`LogStorage::close` is PR 5's** (lead decision): idempotent, drops
+  the lock, and every later call is refused, so that a release does not
+  depend on who else holds a clone of the storage. Today the lock goes
+  when the last handle on the storage drops: a caller that keeps its own
+  keeps the storage open.
 - **The counter rule** of §15.3 ("After the cut") holds for any record
   type: PR 5's start must write an image, not append, whenever a
   transaction verifies past the last one applied.
