@@ -24,11 +24,8 @@ struct Link {
 }
 
 fn refusal() -> ScPortRefusal {
-    ScPortRefusal {
-        error: (ErrorClass::PROPERTY, ErrorCode::VALUE_OUT_OF_RANGE),
-        property: Some(P::SC_DIRECT_CONNECT_ACCEPT_ENABLE),
-        details: "no listener",
-    }
+    let error = (ErrorClass::PROPERTY, ErrorCode::VALUE_OUT_OF_RANGE);
+    ScPortRefusal::new(error, "no listener").with_property(P::SC_DIRECT_CONNECT_ACCEPT_ENABLE)
 }
 
 impl ScPortStatus for Link {
@@ -254,16 +251,58 @@ fn a_token_for_another_target_is_refused() {
     assert_eq!(read(&db, 2, initiate), PropertyValue::Boolean(true));
 }
 
-/// A server that takes the ports replaces the one before it: the earlier
-/// lease's tokens stop working.
+/// One owner at a time: while the server's lease is alive nothing that
+/// holds the database can take the ports and mint tokens of its own, and
+/// the server's tokens go on working. A lease made anywhere else is no
+/// port's owner.
 #[test]
-fn a_replaced_owner_can_change_nothing() {
+fn the_ports_cannot_be_taken_while_their_owner_holds_them() {
+    let link = Arc::new(Link::default());
+    let (mut db, owner) = served(&link);
+    assert!(db.own_sc_ports_internal(true).is_none());
+    assert!(db.own_sc_ports_internal(false).is_none());
+    let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
+    let forged = Arc::new(());
+    let refused = apply(&mut db, &forged, Kind::DirectInitiate, row, off());
+    assert_eq!(code(refused), DENIED);
+    assert!(db.sc_ports_pending_internal().is_empty());
+    // The refused takes changed nothing: the owner's token still works,
+    // and the ports still take changes.
+    apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
+    assert_eq!(read(&db, 2, row), off());
+}
+
+/// A new owner takes the ports once the earlier lease is dropped, and
+/// what the earlier owner left waiting needs the new owner's token.
+#[test]
+fn a_new_owner_takes_the_ports_once_the_lease_is_dropped() {
     let link = Arc::new(Link::default());
     let (mut db, first) = served(&link);
-    let _second = db.own_sc_ports_internal(true).unwrap();
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
-    let refused = apply(&mut db, &first, Kind::DirectInitiate, row, off());
+    apply(&mut db, &first, Kind::DirectInitiate, row, off()).unwrap();
+    let decided = generation(&db);
+    drop(first);
+    // With no owner alive no lease, however made, changes the ports.
+    let stray = Arc::new(());
+    assert_eq!(code(activate(&mut db, &stray, decided)), NOT_DECIDED);
+
+    let second = db.own_sc_ports_internal(true).expect("the ports are free");
+    activate(&mut db, &second, decided).unwrap();
+    assert_eq!(link.activated.load(Ordering::SeqCst), 1);
+}
+
+/// The change generation never wraps: at the top of the counter a change
+/// is refused, so a decision can't meet its own number again.
+#[test]
+fn a_change_at_the_top_of_the_generation_counter_is_refused() {
+    let link = Arc::new(Link::default());
+    let (mut db, owner) = served(&link);
+    let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
+    (db.builtin_sc_port_mut(&port(2)).unwrap()).set_sc_generation_for_tests(u64::MAX);
+    let refused = apply(&mut db, &owner, Kind::DirectInitiate, row, off());
     assert_eq!(code(refused), DENIED);
+    assert!(db.sc_ports_pending_internal().is_empty());
+    assert_eq!(db.sc_port_generation_internal(&port(2)), Some(u64::MAX));
 }
 
 /// §6.4's table: `activate_network_port_changes`, which application code

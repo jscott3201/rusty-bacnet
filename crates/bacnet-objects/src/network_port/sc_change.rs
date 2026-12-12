@@ -160,7 +160,17 @@ impl ScChangeState {
         self.initiate_off = false;
         self.accept_off = false;
         self.validation = None;
-        self.generation += 1;
+        // At the top of the counter nothing more is accepted (`moved_on`),
+        // and what waited is gone, so a decision made earlier finds
+        // nothing to put into effect.
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    /// The change generation after one more accepted change; a refusal at
+    /// the top of the counter, where a later change could no longer be
+    /// told from the one a decision was made for.
+    fn moved_on(&self) -> Result<u64, Error> {
+        self.generation.checked_add(1).ok_or_else(refused)
     }
 
     /// SC_Direct_Connect_Initiate_Enable as it reads: the value waiting,
@@ -249,8 +259,28 @@ impl NetworkPortObject {
         })
     }
 
+    /// Whether a server holds this BACnet/SC port now: the lease it was
+    /// given is still alive.
+    pub(crate) fn sc_owned(&self) -> bool {
+        (self.sc_port()).is_some_and(|sc| sc.changes.owner.strong_count() > 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sc_generation_for_tests(&mut self, generation: u64) {
+        if let Some(sc) = self.sc.as_deref_mut() {
+            sc.changes.generation = generation;
+        }
+    }
+
+    /// A BACnet/SC port's change generation now, whether or not values
+    /// wait on it.
+    pub(crate) fn sc_generation(&self) -> Option<u64> {
+        Some(self.sc_port()?.changes.generation)
+    }
+
     /// Give the port to `owner`, which says whether it answers
-    /// ReinitializeDevice. An earlier owner's tokens are refused from here.
+    /// ReinitializeDevice. The database gives a port only while no lease
+    /// for it is alive.
     pub(crate) fn own_sc_internal(&mut self, owner: &Arc<()>, activation: bool) {
         if let Some(sc) = self.sc.as_deref_mut() {
             sc.changes.owner = Arc::downgrade(owner);
@@ -279,6 +309,7 @@ impl NetworkPortObject {
             _ => Err(common::invalid_data_type_error()),
         };
         let state = &mut sc.changes;
+        let moved_on = state.moved_on()?;
         match change.kind {
             ScPortChangeKind::DirectInitiate => {
                 let enable = enable(value)?;
@@ -301,7 +332,7 @@ impl NetworkPortObject {
                         |()| (ErrorClass::OBJECT, ErrorCode::SUCCESS),
                     ),
                     property: verdict.as_ref().err().and_then(|refusal| refusal.property),
-                    details: (verdict.err()).map(|refusal| refusal.details.to_string()),
+                    details: (verdict.err()).map(|refusal| refusal.details.into_owned()),
                 });
                 // Validation changes nothing that waits.
                 return Ok(());
@@ -324,7 +355,7 @@ impl NetworkPortObject {
             // No row: an activation goes through `activate_sc_changes`.
             ScPortChangeKind::Activate => return Err(refused()),
         }
-        state.generation += 1;
+        state.generation = moved_on;
         Ok(())
     }
 
@@ -376,12 +407,13 @@ impl NetworkPortObject {
         if state.pending.is_empty() {
             return Ok(());
         }
+        let moved_on = state.moved_on()?;
         let taken = match &sc.status {
             Some(status) => status.activate(&state.pending),
             None => Err(ScPortRefusal::not_changeable()),
         };
         if let Err(refusal) = taken {
-            log_debug!(object = %oid, details = refusal.details, "BACnet/SC port activation refused");
+            log_debug!(object = %oid, details = %refusal.details, "BACnet/SC port activation refused");
             return Err(common::protocol_error(
                 ErrorClass::PROPERTY,
                 ErrorCode::INVALID_CONFIGURATION_DATA,
@@ -394,7 +426,7 @@ impl NetworkPortObject {
             state.accept_off = !enable;
         }
         state.pending = ScPortChanges::default();
-        state.generation += 1;
+        state.generation = moved_on;
         Ok(())
     }
 }

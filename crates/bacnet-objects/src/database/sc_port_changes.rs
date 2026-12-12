@@ -13,12 +13,18 @@ impl ObjectDatabase {
     /// database: the lease its change tokens borrow, or `None` when no
     /// such port is held. `activation` says whether the server answers
     /// ReinitializeDevice; without it the ports' rows stay read-only,
-    /// since a written value could never take effect. Whoever took the
-    /// ports before can change them no longer.
+    /// since a written value could never take effect.
+    ///
+    /// One owner at a time: while the lease given for any of the ports is
+    /// alive this gives `None` and changes nothing, so nothing that holds
+    /// the database (a handler, application code) can take the ports from
+    /// the server that serves them and mint tokens of its own. A new
+    /// owner takes them once the earlier lease is dropped.
     #[doc(hidden)]
     pub fn own_sc_ports_internal(&mut self, activation: bool) -> Option<Arc<()>> {
         let ports = self.sc_port_oids();
-        if ports.is_empty() {
+        let owned = |oid| (self.builtin_sc_port(oid)).is_some_and(|port| port.sc_owned());
+        if ports.is_empty() || ports.iter().any(owned) {
             return None;
         }
         let owner = Arc::new(());
@@ -65,6 +71,14 @@ impl ObjectDatabase {
             Some(port) => port.apply_sc_change(change, property, value, now),
             None => Err(crate::common::write_access_denied_error()),
         }
+    }
+
+    /// The change generation of the BACnet/SC port `oid` now, whether or
+    /// not values wait on it; `None` for anything else. An activation's
+    /// check under the guard compares it with the one decided for.
+    #[doc(hidden)]
+    pub fn sc_port_generation_internal(&self, oid: &ObjectIdentifier) -> Option<u64> {
+        self.builtin_sc_port(oid)?.sc_generation()
     }
 
     /// A copy of what waits on each BACnet/SC port, for an activation to

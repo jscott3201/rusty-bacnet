@@ -39,6 +39,7 @@
 //! for it. A port with no hub lent has no hub function rows: a hub the
 //! device runs elsewhere is not this port's.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -276,7 +277,10 @@ impl ScPortChanges {
 
 /// Why a link won't take a port's written values: what the port's
 /// Command_Validation_Result reports (Clause 12.56.Y28). The details are
-/// the link's own words, never a peer's, and never key material.
+/// the link's own words, never a peer's, and never key material: any
+/// reader of the port reads them. They may name what the link looked at
+/// (which file, which setting), so they are owned when they need to be.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScPortRefusal {
     /// The error class and code.
@@ -284,16 +288,32 @@ pub struct ScPortRefusal {
     /// The property whose value is at fault, when one is.
     pub property: Option<PropertyIdentifier>,
     /// A few words on the refusal.
-    pub details: &'static str,
+    pub details: Cow<'static, str>,
 }
 
 impl ScPortRefusal {
+    /// A refusal with `error` and a few words on it, naming no property.
+    pub fn new(error: (ErrorClass, ErrorCode), details: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            error,
+            property: None,
+            details: details.into(),
+        }
+    }
+
+    /// The same refusal, naming the property whose value is at fault.
+    #[must_use]
+    pub fn with_property(mut self, property: PropertyIdentifier) -> Self {
+        self.property = Some(property);
+        self
+    }
+
     /// The refusal of a link that takes no changes.
     pub const fn not_changeable() -> Self {
         Self {
             error: (ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED),
             property: None,
-            details: "the link takes no changes",
+            details: Cow::Borrowed("the link takes no changes"),
         }
     }
 }
