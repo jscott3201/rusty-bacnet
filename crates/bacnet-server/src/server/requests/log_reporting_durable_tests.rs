@@ -117,6 +117,12 @@ impl LogStorage for HeldLogStorage {
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {
         self.with(|storage| storage.keep_damaged(most))
     }
+
+    fn close(&self) {
+        if let Some(storage) = &*self.open.lock().unwrap() {
+            storage.close();
+        }
+    }
 }
 
 const TL: ObjectType = ObjectType::TREND_LOG;

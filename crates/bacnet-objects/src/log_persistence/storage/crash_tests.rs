@@ -111,6 +111,10 @@ impl LogStorage for Promised<'_> {
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {
         self.storage.keep_damaged(most)
     }
+
+    fn close(&self) {
+        self.storage.close();
+    }
 }
 
 type Script = fn(&dyn LogStorage) -> Result<(), Error>;

@@ -255,6 +255,10 @@ impl BACnetObject for SourceReporter {
         self.wrapped.durable_writes()
     }
 
+    fn holds_storage_lock(&self) -> bool {
+        self.wrapped.holds_storage_lock()
+    }
+
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
         self.wrapped.file_configuration()
     }

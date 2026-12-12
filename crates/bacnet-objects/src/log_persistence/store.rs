@@ -400,7 +400,10 @@ impl<R: SnapshotRecord> LogStore<R> {
     /// caller has made the last hand-over. Returns the rest, to run off
     /// any guard: wait for the writer to finish what is queued (an image
     /// a failure left owing included), then close the storage, which
-    /// frees its lock. `None` when that was done before.
+    /// frees its lock whoever else holds the storage. Its outcome is an
+    /// error when storage failed and the image that answers a failure
+    /// did not land: storage then holds less than the log served. `None`
+    /// when that was done before.
     ///
     /// The store itself stays, with what it knows of the log (reopened
     /// or not, its cadence, the newest image's generation), so the log
@@ -412,9 +415,23 @@ impl<R: SnapshotRecord> LogStore<R> {
         }
         let idle = self.saves.idle();
         let side = Arc::clone(&self._close.0);
+        let queue = Arc::clone(&self.queue);
         Some(crate::durable::StorageRelease::new(move || {
             idle.block();
+            // Whatever the writer could not put in storage is still
+            // queued, or it is refusing with no image queued to answer.
+            let unsaved = {
+                let queue = queue.lock();
+                queue.refusing || queue.has_work()
+            };
             side.close();
+            if unsaved {
+                return Err(crate::snapshot::backend_failed(
+                    "log storage failed, and the log's last changes are not in it",
+                )
+                .into());
+            }
+            Ok(())
         }))
     }
 
@@ -501,7 +518,13 @@ impl<R: SnapshotRecord> LogStore<R> {
     /// Storage that failed, a queue past its bound and a change no
     /// transaction can carry are each answered by an image from memory,
     /// which replaces whatever is queued. A journal at its hard cap makes
-    /// the caller wait here until the writer's checkpoint has run through.
+    /// the caller wait here until the writer's checkpoint has run through,
+    /// except when `when` is `SyncWhen::Now`: the last hand-over at a
+    /// stop or drop, or storage put back after a dropped write. Those run
+    /// under the database guard, the wait would hold back nothing that
+    /// follows, and the writer runs the checkpoint through before it
+    /// appends in any case; a stop or drop waits for the writer
+    /// afterwards, off the guard.
     fn hand_over(&mut self, state: LogState, buffer: &LogRecordBuffer<R>, when: SyncWhen) {
         if self.staged() {
             return;
@@ -532,7 +555,7 @@ impl<R: SnapshotRecord> LogStore<R> {
         let work = queue.has_work();
         drop(queue);
         self.handed = Some(state);
-        if at_hard_cap {
+        if at_hard_cap && when != SyncWhen::Now {
             // The appender waits for the checkpoint: a rare hold, bounded
             // by one checkpoint. A failure shows at the next hook.
             let _ = self.wait_for(Wake {
@@ -540,6 +563,8 @@ impl<R: SnapshotRecord> LogStore<R> {
                 checkpoint: true,
             });
         } else if work {
+            // At the hard cap too: the writer's append runs the checkpoint
+            // through first when the journal has no room.
             self.saves.submit_coalescing(Wake::default());
         }
     }
@@ -675,6 +700,14 @@ impl<R: SnapshotRecord> LogStore<R> {
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn wake_writer_late(&self, late: core::time::Duration) {
         self.queue.lock().late = late;
+    }
+
+    /// Have the queue say the journal's hard cap is `cap` octets until
+    /// the writer's next pass ends, for tests: a hand-over then finds the
+    /// journal at its cap.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn cap_journal_at(&self, cap: usize) {
+        self.queue.lock().hard_cap = cap;
     }
 
     /// Keep the log as it stands at each hand-over from now on, `now`

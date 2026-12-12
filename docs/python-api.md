@@ -5701,7 +5701,10 @@ server.add_trend_log_multiple(
   added again with the same `storage_path` reopens from them. One log has
   the files open at a time; `await server.stop()` lets go of them, so a
   server built after it can add the log again at once. A stopped server's
-  logs store nothing more.
+  logs store nothing more. When a log's storage failed and could not be
+  written again by the stop, `stop()` raises `BacnetError` naming the log
+  once everything is stopped and the files are free; call it again to
+  finish the shutdown.
 - Files that can't be read raise `BacnetError`. One damaged slot (cut
   short, or a bad checksum) is passed over for the other; a slot holding
   another object's state is refused rather than passed over.

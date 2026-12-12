@@ -422,6 +422,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             broadcaster,
             transport_cleanup: None,
             transport_cleanup_error: None,
+            unsaved_at_stop: None,
             sc_tls: None,
             network_number_task,
             router_task,

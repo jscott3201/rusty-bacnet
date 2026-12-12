@@ -355,6 +355,11 @@ impl BACnetObject for EventLogObject {
         self.store.is_some().then_some(self as _)
     }
 
+    #[cfg(feature = "durable-writes")]
+    fn holds_storage_lock(&self) -> bool {
+        crate::log_persistence::store::DurableLog::stores(self)
+    }
+
     crate::traits::lend_log_buffer!();
 
     crate::traits::lend_event_reporting!();

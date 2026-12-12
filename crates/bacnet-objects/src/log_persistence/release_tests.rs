@@ -47,11 +47,12 @@ fn a_log_that_lets_go_of_its_storage_leaves_it_whole_and_free() {
         settled(&mut first);
         assert!(matches!(another(&files), Err(Error::InvalidConfig(_))));
 
-        // The log's handle on its storage is the last: the storage is
-        // let go of when the log drops it (a caller that keeps a handle
-        // of its own keeps the storage open).
-        drop(storage);
-        first.release_storage().expect("a release").finish();
+        // The test keeps its own handle on the storage: the release
+        // closes the storage all the same, and says its saves landed.
+        assert_eq!(storage.closes(), 0);
+        let release = first.release_storage().expect("a release");
+        release.finish().expect("everything the log took is stored");
+        assert_eq!(storage.closes(), 1);
         assert!(first.release_storage().is_none(), "once");
         let mut second = another(&files).expect("the storage is free");
         let mut expected = live(&mut first);
@@ -103,8 +104,7 @@ fn letting_go_calls_no_storage_until_the_release_is_finished() {
     assert!(matches!(another(&files), Err(Error::InvalidConfig(_))));
 
     drop(held);
-    drop(storage);
-    release.finish();
+    release.finish().unwrap();
     let reopened = another(&files).expect("the storage is free");
     assert!(reopened.records().contains(&trend_record(1)));
     assert!(reopened.records().contains(&trend_record(2)));
@@ -137,7 +137,7 @@ fn a_log_that_let_go_answers_as_it_did() {
     let cadence = log.commit_cadence();
     let generation = log.storage_generation();
 
-    log.release_storage().expect("a release").finish();
+    log.release_storage().expect("a release").finish().unwrap();
     assert!(log.reopened());
     assert_eq!(log.written_reporting(), written);
     assert_eq!(log.commit_cadence(), cadence);
@@ -178,4 +178,100 @@ fn a_log_that_let_go_answers_as_it_did() {
     drop(log);
     let after = another(&files).unwrap();
     assert_eq!(after.written_reporting().notification_class, Some(7));
+}
+
+/// A log whose storage failed, and whose image from memory then failed
+/// too, says so when it lets go: the release's outcome is an error, since
+/// storage holds less than the log served. The storage is closed and free
+/// all the same.
+#[test]
+fn a_release_says_when_the_last_save_failed() {
+    let storage = Counted::new();
+    let files = storage.files.clone();
+    let mut log = log_on(storage.clone()).unwrap();
+    log.add_record(trend_record(1)).unwrap();
+    settled(&mut log);
+    // The append of the second record fails; the image that answers it
+    // is owed until the next hook, which is the release, and fails too.
+    storage.fail_next();
+    log.add_record(trend_record(2)).unwrap();
+    settled(&mut log);
+    storage.fail_next();
+
+    let release = log.release_storage().expect("a release");
+    let Err(Error::Persistence(failed)) = release.finish() else {
+        panic!("a failed last save is the release's outcome");
+    };
+    assert!(
+        failed.to_string().contains("last changes are not in it"),
+        "{failed}"
+    );
+    assert_eq!(storage.closes(), 1);
+    let reopened = another(&files).expect("the storage is free");
+    assert!(reopened.records().contains(&trend_record(1)));
+}
+
+/// A failure the log got over before it let go is no failure of the
+/// release: the image from memory that answers it lands as the release
+/// is finished, and storage holds everything.
+#[test]
+fn a_release_after_a_failure_that_an_image_answered_is_sound() {
+    let storage = Counted::new();
+    let files = storage.files.clone();
+    let mut log = log_on(storage.clone()).unwrap();
+    log.add_record(trend_record(1)).unwrap();
+    settled(&mut log);
+    storage.fail_next();
+    log.add_record(trend_record(2)).unwrap();
+    settled(&mut log);
+
+    let release = log.release_storage().expect("a release");
+    release.finish().expect("the image landed");
+    let reopened = another(&files).expect("the storage is free");
+    assert!(reopened.records().contains(&trend_record(2)));
+}
+
+/// The last hand-over is made under the caller's guard, as at the
+/// server's stop, so it never waits for the writer there: not even when
+/// it finds the journal at its hard cap, where an appender waits for the
+/// checkpoint. Here the writer is held inside an append the whole time.
+#[cfg(feature = "std")]
+#[test]
+fn the_last_hand_over_does_not_wait_for_the_writer_at_the_hard_cap() {
+    let storage = Counted::new();
+    let files = storage.files.clone();
+    let mut log = log_on(storage.clone()).unwrap();
+    let held = storage.hold_appends();
+    log.add_record(trend_record(1)).unwrap();
+    storage.wait_for_a_held_append();
+    // A change no hook has handed over yet, and a journal at its cap
+    // for as long as the writer stays in its pass.
+    log.set_notification_threshold(3);
+    log.durable_parts().0.unwrap().cap_journal_at(0);
+
+    let (done, returned) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let log = &mut log;
+        scope.spawn(move || done.send(log.release_storage()));
+        // The bound only turns a call that waits into a failure.
+        let release = returned.recv_timeout(std::time::Duration::from_secs(10));
+        // Either way the writer goes on, so the scope can end.
+        drop(held);
+        let release = release
+            .expect("the last hand-over waited for the writer under its caller's guard")
+            .expect("a release");
+        release.finish().unwrap();
+    });
+    let mut reopened = another(&files).expect("the storage is free");
+    let mut expected = live(&mut log);
+    let mut found = live(&mut reopened);
+    // The new log notes its start with a record of its own.
+    found.records.truncate(expected.records.len());
+    expected.records.truncate(found.records.len());
+    assert_eq!(found.records, vec![trend_record(1)]);
+    assert_eq!(found.notification_threshold, 3);
+    assert_eq!(
+        found.notification_threshold,
+        expected.notification_threshold
+    );
 }
