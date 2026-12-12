@@ -38,6 +38,7 @@ mod multicast;
 mod pending;
 mod registration;
 mod sc;
+mod sc_change;
 mod sc_profile;
 mod sc_records;
 mod sc_rows;
@@ -51,6 +52,7 @@ use ip_config::IpConfig;
 pub(crate) use ip_config::{PortAddress, PortBind};
 pub(crate) use registration::Reserved;
 pub use sc::SC_PROPRIETARY_NETWORK_TYPE;
+pub use sc_change::{ScPortChange, ScPortChangeKind, ScPortPending};
 pub use sc_profile::{ScCertificateFiles, ScHubFunction, ScPortProfile};
 
 /// Where a port's Network_Type comes from.
@@ -258,7 +260,9 @@ impl BACnetObject for NetworkPortObject {
             P::APDU_LENGTH => Ok(PropertyValue::Unsigned(self.apdu_length.into())),
             // Zero says the rate is unknown (Clause 12.56); no NIC speed is measured.
             P::LINK_SPEED => Ok(PropertyValue::Real(0.0)),
-            P::CHANGES_PENDING => Ok(PropertyValue::Boolean(self.changes_pending())),
+            P::CHANGES_PENDING => Ok(PropertyValue::Boolean(
+                self.changes_pending() || self.sc_changes_pending(),
+            )),
             _ if self.sc.is_some() => self
                 .sc_port()
                 .filter(|_| self.claimed >= ProtocolRevision::R24)
@@ -313,7 +317,9 @@ impl BACnetObject for NetworkPortObject {
             return result;
         }
         // Other configuration writes would need an activation owner (12.56)
-        // this snapshot doesn't have.
+        // this snapshot doesn't have. A BACnet/SC port's writable rows end
+        // here too, whoever writes: they change only through a token
+        // (`sc_change`).
         if self
             .property_metadata()
             .iter()

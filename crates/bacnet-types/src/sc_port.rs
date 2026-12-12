@@ -48,7 +48,7 @@ use crate::constructed::{
     BACnetSCDirectConnection, BACnetSCFailedConnectionRequest, BACnetSCHubConnection,
     BACnetSCHubFunctionConnection,
 };
-use crate::enums::ScHubConnectorState;
+use crate::enums::{ErrorClass, ErrorCode, PropertyIdentifier, ScHubConnectorState};
 use crate::primitives::{Date, Time};
 
 /// The longest URI a BACnet/SC port's row shows, in octets.
@@ -224,6 +224,77 @@ pub trait ScPortStatus: Send + Sync {
     /// default is a link that keeps no records and drops the clock.
     fn lend_clock(&self, clock: ScPortClock) {
         drop(clock);
+    }
+
+    /// Whether the link can put written settings into effect, so its port
+    /// takes writes to them: `true` only for a link that implements
+    /// [`check`](Self::check) and [`activate`](Self::activate). The
+    /// default, `false`, keeps the port's rows read-only.
+    fn can_change(&self) -> bool {
+        false
+    }
+
+    /// Check the written values waiting on the port, changing nothing:
+    /// `Ok` when [`activate`](Self::activate) would take them. Called with
+    /// no database guard held before an activation, and under it for the
+    /// port's VALIDATE_CHANGES command (Clause 12.56.14), so it answers at
+    /// once. The default refuses.
+    fn check(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
+        let _ = changes;
+        Err(ScPortRefusal::not_changeable())
+    }
+
+    /// Put `changes` into effect, all of them or none and a refusal, as an
+    /// allowed ReinitializeDevice ACTIVATE_CHANGES or WARMSTART asks
+    /// (Clause 12.56.13). Called under the database guard, so it answers
+    /// at once: work on the connection waits for the reply to go out. The
+    /// default refuses.
+    fn activate(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
+        let _ = changes;
+        Err(ScPortRefusal::not_changeable())
+    }
+}
+
+/// The values written to a BACnet/SC port that wait for activation
+/// (Addendum 135-2020cc, Clause 12.56.Y18 and Y19): `None` for a setting
+/// nothing was written to. A field added later keeps that rule.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScPortChanges {
+    /// Whether the link is to initiate direct connections.
+    pub direct_initiate: Option<bool>,
+    /// Whether the link is to accept direct connections.
+    pub direct_accept: Option<bool>,
+}
+
+impl ScPortChanges {
+    /// Whether nothing waits.
+    pub fn is_empty(&self) -> bool {
+        self.direct_initiate.is_none() && self.direct_accept.is_none()
+    }
+}
+
+/// Why a link won't take a port's written values: what the port's
+/// Command_Validation_Result reports (Clause 12.56.Y28). The details are
+/// the link's own words, never a peer's, and never key material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScPortRefusal {
+    /// The error class and code.
+    pub error: (ErrorClass, ErrorCode),
+    /// The property whose value is at fault, when one is.
+    pub property: Option<PropertyIdentifier>,
+    /// A few words on the refusal.
+    pub details: &'static str,
+}
+
+impl ScPortRefusal {
+    /// The refusal of a link that takes no changes.
+    pub const fn not_changeable() -> Self {
+        Self {
+            error: (ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED),
+            property: None,
+            details: "the link takes no changes",
+        }
     }
 }
 
