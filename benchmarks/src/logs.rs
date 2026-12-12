@@ -94,6 +94,39 @@ impl Counts {
     }
 }
 
+/// What a log with a journal has handed a [`CountingStorage`], by kind:
+/// the parts of [`Counts::octets`], which a test can gate one by one.
+/// How many records one transaction carries depends on how the writer
+/// thread is scheduled against the caller; these figures let a test take
+/// that out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JournalCounts {
+    /// Journal appends that succeeded: one per transaction, a sync
+    /// marker included.
+    pub transactions: u64,
+    /// Their octets.
+    pub transaction_octets: u64,
+    /// Journal syncs that succeeded; the log follows each with a marker.
+    pub journal_syncs: u64,
+    /// Octets of image parts written.
+    pub image_octets: u64,
+    /// Times the journal was emptied, each with a mark.
+    pub empties: u64,
+}
+
+impl JournalCounts {
+    /// What was taken between `earlier` and this.
+    pub fn since(&self, earlier: &JournalCounts) -> JournalCounts {
+        JournalCounts {
+            transactions: self.transactions - earlier.transactions,
+            transaction_octets: self.transaction_octets - earlier.transaction_octets,
+            journal_syncs: self.journal_syncs - earlier.journal_syncs,
+            image_octets: self.image_octets - earlier.image_octets,
+            empties: self.empties - earlier.empties,
+        }
+    }
+}
+
 /// The stack's Audit Log file backend at a base path.
 struct Files {
     audit: FileAuditLogPersistence,
@@ -111,6 +144,7 @@ pub struct CountingStorage {
     /// memory or in files at the base path.
     log: Box<dyn LogStorage>,
     counts: Mutex<Counts>,
+    journal: Mutex<JournalCounts>,
     landed: Condvar,
 }
 
@@ -143,6 +177,7 @@ impl CountingStorage {
             files,
             log,
             counts: Mutex::new(Counts::default()),
+            journal: Mutex::new(JournalCounts::default()),
             landed: Condvar::new(),
         })
     }
@@ -157,6 +192,11 @@ impl CountingStorage {
     /// What it has taken so far.
     pub fn counts(&self) -> Counts {
         *self.counts.locked()
+    }
+
+    /// What a log with a journal has handed it so far, by kind.
+    pub fn journal_counts(&self) -> JournalCounts {
+        *self.journal.locked()
     }
 
     /// Start [`Counts::longest_commit`] again from zero.
@@ -289,6 +329,11 @@ impl LogStorage for CountingStorage {
             },
             |log| log.append(transactions),
         )
+        .inspect(|()| {
+            let mut journal = self.journal.locked();
+            journal.transactions += 1;
+            journal.transaction_octets += octets as u64;
+        })
     }
 
     fn sync(&self) -> Result<(), Error> {
@@ -299,6 +344,7 @@ impl LogStorage for CountingStorage {
             },
             |log| log.sync(),
         )
+        .inspect(|()| self.journal.locked().journal_syncs += 1)
     }
 
     fn cut_journal(&self, len: usize) -> Result<(), Error> {
@@ -324,6 +370,7 @@ impl LogStorage for CountingStorage {
             },
             |log| log.write_image(chunk),
         )
+        .inspect(|()| self.journal.locked().image_octets += octets as u64)
     }
 
     fn finish_image(&self) -> Result<(), Error> {
@@ -346,6 +393,7 @@ impl LogStorage for CountingStorage {
             ..Step::default()
         };
         self.step(step, |log| log.empty_journal(mark))
+            .inspect(|()| self.journal.locked().empties += 1)
     }
 
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {

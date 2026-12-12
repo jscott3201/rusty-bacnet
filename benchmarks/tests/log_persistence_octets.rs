@@ -6,12 +6,20 @@
 //! records they were handed for.
 //!
 //! - A Trend Log, Event Log or Trend Log Multiple appends each record to
-//!   its journal and writes its image only at a checkpoint, so its figure
-//!   is taken from the end of one checkpoint to the end of the second
+//!   its journal and writes its image only at a checkpoint, so it is
+//!   measured from the end of one checkpoint to the end of the second
 //!   after it: two whole cycles, with every journal append, both images
-//!   and both journal marks in it. Each ceiling is the measured figure
-//!   plus about 10 percent: where a checkpoint falls among the appends
-//!   moves the figure by a few percent from run to run.
+//!   and both journal marks in it.
+//!
+//!   The total over that window is not one number. The writer thread
+//!   puts whatever the log has queued into one transaction, so how many
+//!   records share a transaction's 20 octets of framing depends on how
+//!   the two threads are scheduled: from every record alone to a hundred
+//!   together. Fewer octets per record in the journal also put more
+//!   records between two checkpoints. So the parts that do not depend on
+//!   scheduling are pinned one by one ([`Parts`]), and the total is held
+//!   under the worst case those parts give ([`Parts::ceiling`]): every
+//!   record in a transaction of its own.
 //! - An Audit Log still hands storage its whole image for every record;
 //!   its figure is summed over a window of new records
 //!   ([`checkpoint_window`]) that will cover two checkpoint cycles once it
@@ -31,7 +39,8 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use bacnet_benchmarks::logs::{
-    CountingStorage, DurableLog, audit_filled, audit_record, checkpoint_window, filled,
+    CountingStorage, Counts, DurableLog, JournalCounts, audit_filled, audit_record,
+    checkpoint_window, filled,
 };
 use bacnet_objects::event_log::EventLogObject;
 use bacnet_objects::log_persistence::LogCommitCadence;
@@ -96,51 +105,181 @@ fn allocations<T>(f: impl FnOnce() -> T) -> (T, (u64, u64)) {
     (value, (after_calls - calls, after_octets - octets))
 }
 
-/// Octets handed to storage per new record by `log`, full, as `step`
-/// appends records to it (returning how many) and settles it: from the end
-/// of one checkpoint to the end of the second after it.
-fn octets_over_two_checkpoints(storage: &CountingStorage, mut step: impl FnMut() -> u64) -> u64 {
+/// A transaction's framing in the journal: its 16-octet header and its
+/// 4-octet checksum.
+const FRAMING: u64 = 20;
+/// A sync marker: a transaction of one empty 5-octet entry.
+const MARKER: u64 = FRAMING + 5;
+/// The mark written when the journal is emptied.
+const MARK: u64 = 24;
+/// A journal's header and mark, before its first transaction.
+const JOURNAL_HEAD: u64 = 42;
+/// A checkpoint is due once the journal is as long as the image, and
+/// never under this.
+const MIN_CHECKPOINT: u64 = 64 * 1024;
+/// Records in one step of a measurement by count.
+const STEP: u64 = LogCommitCadence::DEFAULT_RECORDS as u64;
+
+/// What a log handed storage over two checkpoint cycles.
+#[derive(Debug)]
+struct Taken {
+    records: u64,
+    counts: Counts,
+    journal: JournalCounts,
+}
+
+/// The parts of a log's cost that do not depend on how its writer thread
+/// is scheduled, as pinned for one family and size.
+#[derive(Clone, Copy, Debug)]
+struct Parts {
+    /// Octets of one record's entry in a transaction.
+    entry: u64,
+    /// Octets of the full log's image.
+    image: u64,
+    /// Records per journal sync, each sync followed by a marker.
+    per_sync: u64,
+    /// Records a measurement appends between two looks at the image
+    /// count.
+    step: u64,
+}
+
+impl Parts {
+    /// Journal octets `records` records cost at most: each in a
+    /// transaction of its own, and a marker per sync.
+    fn journal_at_most(&self, records: u64) -> u64 {
+        records * (self.entry + FRAMING) + records.div_ceil(self.per_sync) * MARKER
+    }
+
+    /// Journal octets between two checkpoints, at least.
+    fn cycle(&self) -> u64 {
+        self.image.max(MIN_CHECKPOINT) - JOURNAL_HEAD
+    }
+
+    /// The fewest records a window of two checkpoint cycles holds: those
+    /// whose worst-case journal octets fill two cycles, less the records
+    /// of the step the first checkpoint fell in.
+    fn fewest_records(&self) -> u64 {
+        let per_sync = self.journal_at_most(self.per_sync);
+        2 * (self.cycle() * self.per_sync).div_ceil(per_sync) - (self.step - 1)
+    }
+
+    /// The most octets per record the window can cost:
+    ///
+    /// ```text
+    /// (journal_at_most(n) + 2 * (image + MARK)) / n,  n = fewest_records()
+    /// ```
+    ///
+    /// The journal's share per record is the same at any `n` and the
+    /// images' share falls as `n` grows, so the fewest records give the
+    /// most.
+    fn ceiling(&self) -> u64 {
+        let records = self.fewest_records();
+        (self.journal_at_most(records) + 2 * (self.image + MARK)).div_ceil(records)
+    }
+
+    /// Check what was `taken` over two checkpoint cycles part by part,
+    /// and its total against [`ceiling`](Self::ceiling); returns the
+    /// total per record.
+    fn check(&self, what: &str, taken: &Taken) -> u64 {
+        let Taken {
+            records,
+            counts,
+            journal,
+        } = taken;
+        // Two checkpoints and nothing else: no failure, no image written
+        // from memory.
+        assert_eq!(
+            (counts.images, counts.failures, journal.empties),
+            (2, 0, 2),
+            "{what}: {taken:?}"
+        );
+        // One journal sync per `per_sync` records, each with its marker.
+        // A checkpoint that runs between a record's append and the sync
+        // asked for it leaves that sync nothing to do (emptying the
+        // journal synchronized it), so each of the two checkpoints may
+        // take one away; which, is the writer thread's scheduling.
+        let markers = journal.journal_syncs;
+        let most = records.div_ceil(self.per_sync);
+        assert!(
+            markers <= most && markers + 2 >= most,
+            "{what}: {markers} journal syncs, {taken:?}"
+        );
+        // No transaction without a record but the markers.
+        assert!(
+            journal.transactions > markers && journal.transactions <= records + markers,
+            "{what}: {taken:?}"
+        );
+        // Each record's entry, whatever transaction it went in.
+        let entries = journal.transaction_octets
+            - FRAMING * journal.transactions
+            - (MARKER - FRAMING) * markers;
+        assert_eq!(
+            entries,
+            self.entry * records,
+            "{what}: entry octets, {taken:?}"
+        );
+        // Each checkpoint's image.
+        assert_eq!(journal.image_octets, 2 * self.image, "{what}: {taken:?}");
+        // No checkpoint before the journal was as long as it may get.
+        assert!(
+            journal.transaction_octets + self.journal_at_most(self.step) >= 2 * self.cycle(),
+            "{what}: a checkpoint came early, {taken:?}"
+        );
+        assert!(*records >= self.fewest_records(), "{what}: {taken:?}");
+        assert_eq!(
+            counts.octets,
+            journal.transaction_octets + journal.image_octets + 2 * MARK,
+            "{what}: {taken:?}"
+        );
+        let measured = counts.octets / records;
+        at_most(what, measured, self.ceiling());
+        measured
+    }
+}
+
+/// What `storage` is handed as `step` appends records to a full log
+/// (returning how many) and settles it: from the end of one checkpoint to
+/// the end of the second after it.
+fn over_two_checkpoints(storage: &CountingStorage, mut step: impl FnMut() -> u64) -> Taken {
     let images = storage.counts().images;
     while storage.counts().images == images {
         step();
     }
     let before = storage.counts();
+    let journal = storage.journal_counts();
     let mut records = 0;
     while storage.counts().images < before.images + 2 {
         records += step();
     }
-    let taken = storage.counts().since(&before);
-    assert_eq!(taken.images, 2, "a step spans at most one checkpoint");
-    assert_eq!(taken.failures, 0);
-    taken.octets / records
+    Taken {
+        records,
+        counts: storage.counts().since(&before),
+        journal: storage.journal_counts().since(&journal),
+    }
 }
 
-/// Octets per new record for a full log of `size` records of kind `L` at
-/// the default cadence: the journal synchronized every 100 records.
-fn octets_per_record_by_count<L: DurableLog>(size: u32) -> u64 {
+/// A full log of `size` records of kind `L` at the default cadence: the
+/// journal synchronized every 100 records.
+fn taken_by_count<L: DurableLog>(size: u32) -> Taken {
     let storage = CountingStorage::memory();
     let (mut log, mut next) = filled::<L>(1, size, &storage);
-    let records = LogCommitCadence::DEFAULT_RECORDS;
-    octets_over_two_checkpoints(&storage, || {
-        let syncs = storage.counts().syncs;
-        for _ in 0..records {
+    over_two_checkpoints(&storage, || {
+        for _ in 0..STEP {
             log.append(L::record(next));
             next += 1;
         }
         log.settle();
-        assert!(storage.counts().syncs > syncs, "100 records synchronize");
-        u64::from(records)
+        STEP
     })
 }
 
-/// The same for a Trend Log of `size` records sampled less often than its
-/// 60-second time trigger, so every record is synchronized on its own.
-fn octets_per_record_sampled_slowly(size: u32) -> u64 {
+/// A Trend Log of `size` records sampled less often than its 60-second
+/// time trigger, so every record is synchronized on its own.
+fn taken_sampled_slowly(size: u32) -> Taken {
     let storage = CountingStorage::memory();
     let (mut log, mut next) = filled::<TrendLogObject>(1, size, &storage);
     let mut clock = Duration::from_secs(1);
-    octets_over_two_checkpoints(&storage, || {
-        let syncs = storage.counts().syncs;
+    over_two_checkpoints(&storage, || {
         // The pass that first sees the record starts the interval.
         log.append(TrendLogObject::record(next));
         next += 1;
@@ -149,7 +288,6 @@ fn octets_per_record_sampled_slowly(size: u32) -> u64 {
         log.advance_monotonic_time(clock);
         clock += Duration::from_secs(1);
         log.settle();
-        assert!(storage.counts().syncs > syncs, "the interval synchronizes");
         1
     })
 }
@@ -179,15 +317,55 @@ fn at_most(what: &str, measured: u64, ceiling: u64) {
     assert!(measured <= ceiling, "{what}: {measured}, over {ceiling}");
 }
 
-/// Sizes and ceilings, in octets per record.
-/// 0.16 wrote the whole image every 100 records: 265 and 2,650.
-const TREND: [(u32, u64); 2] = [(1_000, 70), (10_000, 97)];
-/// 0.16: 1,060 and 10,600.
-const EVENT: [(u32, u64); 2] = [(1_000, 290), (10_000, 292)];
-/// 0.16: 408 and 4,080.
-const MULTIPLE: [(u32, u64); 2] = [(1_000, 108), (10_000, 128)];
-/// 0.16 wrote the whole image for every record: 26,500 and 265,000.
-const SLOW: [(u32, u64); 2] = [(1_000, 122), (10_000, 176)];
+/// A record's entry and the full log's image at 1,000 and 10,000 records,
+/// in octets. The ceilings on octets per record that follow from them
+/// ([`Parts::ceiling`]) are in each constant's comment, and printed.
+struct Family {
+    entry: u64,
+    sizes: [(u32, u64); 2],
+}
+
+/// A REAL sample with status flags: 26 octets of an image, 35 of a
+/// transaction. Ceilings: 79 and 112 octets per record. 0.16 wrote the
+/// whole image every 100 records: 265 and 2,650.
+const TREND: Family = Family {
+    entry: 35,
+    sizes: [(1_000, 26_092), (10_000, 260_092)],
+};
+/// An alarm: 104 and 113. Ceilings: 276 and 268. 0.16: 1,060 and 10,600.
+const EVENT: Family = Family {
+    entry: 113,
+    sizes: [(1_000, 104_079), (10_000, 1_040_079)],
+};
+/// Four REALs: 40 and 49. Ceilings: 114 and 140. 0.16: 408 and 4,080.
+const MULTIPLE: Family = Family {
+    entry: 49,
+    sizes: [(1_000, 40_092), (10_000, 400_092)],
+};
+/// The Trend Log's sample, each with its own sync and marker. Ceilings:
+/// 112 and 161. 0.16 wrote the whole image for every record: 26,500 and
+/// 265,000.
+const SLOW: Family = Family {
+    entry: 35,
+    sizes: [(1_000, 26_092), (10_000, 260_092)],
+};
+
+/// Check `family` at each size, `per_sync` records to a sync, as `taken`
+/// measures it.
+fn check_family(what: &str, family: &Family, per_sync: u64, taken: impl Fn(u32) -> Taken) {
+    for (size, image) in family.sizes {
+        let parts = Parts {
+            entry: family.entry,
+            image,
+            per_sync,
+            step: per_sync,
+        };
+        parts.check(
+            &format!("{what} of {size}, octets per record"),
+            &taken(size),
+        );
+    }
+}
 
 #[test]
 fn the_window_spans_two_checkpoint_cycles() {
@@ -198,54 +376,50 @@ fn the_window_spans_two_checkpoint_cycles() {
     assert_eq!(checkpoint_window(910_051, 10_000), 20_002);
 }
 
-// A REAL sample with status flags takes 26 octets of an image, an Event Log
-// alarm 104, a Trend Log Multiple record of four REALs 40 and an Audit Log
-// record 91. In the journal each record is one transaction: 20 octets of
-// framing and the entry's few octets more; each synchronization that
-// covered a record is followed by a 25-octet marker.
+// An Audit Log record takes 91 octets of an image.
+
+#[test]
+fn the_ceiling_is_every_record_in_a_transaction_of_its_own() {
+    // A log whose checkpoint is due at 64 KiB, 100 records to a sync:
+    // 100 records cost 100 * (35 + 20) + 25 = 5,525 octets of journal at
+    // most, so a cycle of 65,536 - 42 octets holds at least 1,186 records
+    // and two cycles, less a step's 99, 2,273. Those cost at most
+    // 2,273 * 55 + 23 * 25 journal octets and two images with their
+    // marks: (125,590 + 52,232) / 2,273 = 78.3.
+    let parts = Parts {
+        entry: 35,
+        image: 26_092,
+        per_sync: 100,
+        step: 100,
+    };
+    assert_eq!(parts.journal_at_most(100), 5_525);
+    assert_eq!(parts.fewest_records(), 2_273);
+    assert_eq!(parts.ceiling(), 79);
+}
 
 #[test]
 fn a_trend_log_hands_storage_each_record_and_an_image_per_checkpoint() {
-    for (size, ceiling) in TREND {
-        at_most(
-            &format!("Trend Log of {size}, octets per record"),
-            octets_per_record_by_count::<TrendLogObject>(size),
-            ceiling,
-        );
-    }
+    check_family("Trend Log", &TREND, STEP, taken_by_count::<TrendLogObject>);
 }
 
 #[test]
 fn an_event_log_hands_storage_each_record_and_an_image_per_checkpoint() {
-    for (size, ceiling) in EVENT {
-        at_most(
-            &format!("Event Log of {size}, octets per record"),
-            octets_per_record_by_count::<EventLogObject>(size),
-            ceiling,
-        );
-    }
+    check_family("Event Log", &EVENT, STEP, taken_by_count::<EventLogObject>);
 }
 
 #[test]
 fn a_trend_log_multiple_hands_storage_each_record_and_an_image_per_checkpoint() {
-    for (size, ceiling) in MULTIPLE {
-        at_most(
-            &format!("Trend Log Multiple of {size}, octets per record"),
-            octets_per_record_by_count::<TrendLogMultipleObject>(size),
-            ceiling,
-        );
-    }
+    check_family(
+        "Trend Log Multiple",
+        &MULTIPLE,
+        STEP,
+        taken_by_count::<TrendLogMultipleObject>,
+    );
 }
 
 #[test]
 fn a_slow_trend_log_hands_storage_each_record_with_its_marker() {
-    for (size, ceiling) in SLOW {
-        at_most(
-            &format!("Trend Log of {size} sampled slowly, octets per record"),
-            octets_per_record_sampled_slowly(size),
-            ceiling,
-        );
-    }
+    check_family("Trend Log sampled slowly", &SLOW, 1, taken_sampled_slowly);
 }
 
 #[test]

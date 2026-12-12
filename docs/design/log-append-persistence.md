@@ -1515,19 +1515,27 @@ status records was the option not taken.
 
 Octets handed to storage per new record, full log, default cadence, over
 two checkpoint cycles (`benchmarks/tests/log_persistence_octets.rs`,
-memory storage; the figure moves a few percent with where a checkpoint
-falls):
+memory storage). The figure depends on scheduling: the writer thread
+puts what is queued into one transaction, so between 1 and 100 records
+share a transaction's 20 octets of framing, and a journal that fills
+more slowly puts more records between two checkpoints. "Seen" is what
+runs on one machine gave; "At most" is every record in a transaction of
+its own, which the test derives from the parts it pins exactly (a
+record's entry octets, the image's octets, one marker per sync, no
+early checkpoint):
+`(n * (entry + 20) + ceil(n / records per sync) * 25 + 2 * (image + 24)) / n`
+at the fewest records `n` two cycles can hold.
 
-| Log | Records | 0.16 | Now |
-|---|---|---|---|
-| Trend Log | 1,000 | 265 | 61 to 63 |
-| Trend Log | 10,000 | 2,650 | 83 to 88 |
-| Event Log | 1,000 | 1,060 | 262 |
-| Event Log | 10,000 | 10,600 | 265 |
-| Trend Log Multiple | 1,000 | 408 | 95 to 98 |
-| Trend Log Multiple | 10,000 | 4,080 | 114 to 116 |
-| Trend Log, each record synchronized | 1,000 | 26,500 | 111 |
-| Trend Log, each record synchronized | 10,000 | 265,000 | 160 |
+| Log | Records | 0.16 | Seen | At most |
+|---|---|---|---|---|
+| Trend Log | 1,000 | 265 | 61 to 67 | 79 |
+| Trend Log | 10,000 | 2,650 | 83 to 100 | 112 |
+| Event Log | 1,000 | 1,060 | 262 | 276 |
+| Event Log | 10,000 | 10,600 | 265 | 268 |
+| Trend Log Multiple | 1,000 | 408 | 95 to 109 | 114 |
+| Trend Log Multiple | 10,000 | 4,080 | 114 to 121 | 140 |
+| Trend Log, each record synchronized | 1,000 | 26,500 | 111 | 112 |
+| Trend Log, each record synchronized | 10,000 | 265,000 | 160 | 161 |
 
 Above 64 KiB of image a record is written about twice plus its framing
 (the journal grows to the image's size before each checkpoint), which is
