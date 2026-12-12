@@ -9,9 +9,10 @@
 //!
 //! The files of the small runs are fixtures in `fixtures/golden/`. The
 //! long runs, whose files are large, are pinned by the length and CRC-32
-//! of everything storage held after each step. A change that is meant to
-//! move the octets regenerates both: run this module with
-//! `RB_WRITE_GOLDEN=1` and copy the digests it prints.
+//! of everything storage held after each step (the `.digest` fixtures).
+//! A change that is meant to move the octets regenerates both: run this
+//! module with `RB_WRITE_GOLDEN=1`, the test of the three logs' files
+//! first, since the starts are run on its fixtures.
 
 use std::sync::Arc;
 
@@ -99,6 +100,12 @@ fn sized<L: Golden>(storage: &Arc<Counted>, buffer_size: u32) -> L {
         clock: Some(HandClock::at(10)),
         ..Clocks::default()
     });
+    // A log that was restarted owes an interruption record. It goes in
+    // now, and the writer takes it before anything else is queued: left
+    // to the first record, the two hand-overs would be one transaction
+    // or two by how the writer's thread was scheduled.
+    log.settle_interruption(None);
+    settled(&mut log);
     log
 }
 
@@ -237,14 +244,21 @@ fn fold(all: &mut Vec<u8>, files: &MemoryLogFiles) {
     }
 }
 
-/// Hold what was folded to its pinned length and CRC-32, or print them.
-fn check_digest(what: &str, all: &[u8], pinned: (usize, u32)) {
-    let digest = (all.len(), crc32(all));
+/// Hold what was folded to its pinned digest (its length and CRC-32, as
+/// the fixture `<what>.digest` holds them), or write that fixture.
+fn check_digest(what: &str, all: &[u8], pinned: &str) {
+    let digest = format!("{} {:08x}\n", all.len(), crc32(all));
     if writing() {
-        println!("GOLDEN {what}: ({}, {:#010x})", digest.0, digest.1);
+        std::fs::write(golden_dir().join(format!("{what}.digest")), digest).unwrap();
         return;
     }
-    assert_eq!(digest, pinned, "{what}: (octets, CRC-32) of every state");
+    assert_eq!(digest, pinned, "{what}: octets and CRC-32 of every state");
+}
+
+macro_rules! digest {
+    ($what:literal) => {
+        include_str!(concat!("fixtures/golden/", $what, ".digest"))
+    };
 }
 
 /// The long run of the power-loss tests, through appends, markers, a
@@ -264,7 +278,7 @@ fn a_run_through_checkpoints_writes_the_octets_it_wrote_before_the_image_family(
     assert!(storage.images() >= 3, "the run crosses two checkpoints");
     drop(log);
     fold(&mut all, &storage.files);
-    check_digest("checkpoints", &all, (1_497_135, 0xbd48_4e5c));
+    check_digest("checkpoints", &all, digest!("checkpoints"));
 }
 
 fn files_of(fixtures: [&[u8]; 3]) -> MemoryLogFiles {
@@ -341,7 +355,7 @@ fn a_start_writes_the_octets_it_wrote_before_the_image_family() {
         files.set_slot(1, Some(old.to_vec()));
         start_on(&files, &mut all);
     }
-    check_digest("starts", &all, (16_194, 0x11dc_5fb8));
+    check_digest("starts", &all, digest!("starts"));
 }
 
 /// The other two families' 0.16 images, upgraded.
@@ -363,7 +377,7 @@ fn the_other_logs_upgrade_to_the_octets_they_did_before_the_image_family() {
         include_bytes!("fixtures/trend_log_multiple.0_16.slot"),
         &mut all,
     );
-    check_digest("upgrades", &all, (1_083, 0x4ce5_a18b));
+    check_digest("upgrades", &all, digest!("upgrades"));
 }
 
 /// The record families the golden files hold, named so a reader of the
