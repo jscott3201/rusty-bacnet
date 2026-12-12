@@ -422,7 +422,8 @@ fn a_blank_journal_beside_an_image_is_damage_only_for_a_family_that_says_so() {
 }
 
 /// The count a blank journal moves is a number of the family's cycle:
-/// near the end of 32 bits it comes round past 1, and never to 0.
+/// near the end of 32 bits it comes round past 1, and never to 0. From
+/// exactly that far before the end it ends on the last number.
 #[test]
 fn a_count_moved_for_a_blank_journal_comes_round_the_cycle() {
     let files = journaled::<Acknowledged>(0);
@@ -438,6 +439,52 @@ fn a_count_moved_for_a_blank_journal_comes_round_the_cycle() {
     let found = recovered::<Acknowledged>(&files).unwrap();
     assert_eq!(found.finding, Finding::Damaged(DamageCause::Blank));
     assert_eq!((found.total_record_count, found.skipped), (most - 5, most));
+
+    image.generation = 10;
+    image.total_record_count = u32::MAX - u32::try_from(most).unwrap();
+    files.set_slot(spare, Some(codec::encode(&image).unwrap()));
+    let found = recovered::<Acknowledged>(&files).unwrap();
+    assert_eq!(found.finding, Finding::Damaged(DamageCause::Blank));
+    assert_eq!(
+        (found.total_record_count, found.skipped),
+        (u64::from(u32::MAX), most)
+    );
+}
+
+/// The bound follows the longest slot, sound or not: the newest image
+/// sets the journal's hard cap, and it may be the slot that fails to
+/// load. A slot too long to read counts as the longest a slot may be.
+#[test]
+fn a_blank_journal_s_bound_follows_the_longest_slot_sound_or_not() {
+    let files = journaled::<Acknowledged>(0);
+    let found = recovered::<Acknowledged>(&files).unwrap();
+    let mut image = found.snapshot.unwrap();
+    image.generation = 9;
+    let spare = usize::from(files.slot(0).is_some_and(|slot| !slot.is_empty()));
+    let sound = files.slot(1 - spare).unwrap();
+    files.set_journal(None);
+    let bound = |hard_cap: usize| (hard_cap - TRANSACTIONS_OFFSET) as u64 / 13;
+
+    // A newer image of 1 MiB that fails to load: its journal's hard cap
+    // was twice that.
+    let mut newer = codec::encode(&image).unwrap();
+    newer.resize(1024 * 1024, 0);
+    files.set_slot(spare, Some(newer));
+    let found = recovered::<Acknowledged>(&files).unwrap();
+    assert!(found.passed_over[spare].is_some(), "the newer image fails");
+    assert_eq!(found.slot, Some(1 - spare));
+    assert_eq!(found.finding, Finding::Damaged(DamageCause::Blank));
+    let most = bound(2 * 1024 * 1024);
+    assert_eq!((found.total_record_count, found.skipped), (most, most));
+
+    // One too long to read: the longest a slot may be.
+    let mut slots = [SlotRead::TooLong, SlotRead::TooLong];
+    slots[1 - spare] = SlotRead::of(Some(&sound), MAX_SNAPSHOT_BYTES);
+    let found = recover::<Acknowledged>(oid(), slots, Some(&[])).unwrap();
+    assert_eq!(found.slot, Some(1 - spare));
+    assert_eq!(found.finding, Finding::Damaged(DamageCause::Blank));
+    let most = bound(MAX_SNAPSHOT_BYTES);
+    assert_eq!((found.total_record_count, found.skipped), (most, most));
 }
 
 /// `over_cap_journal_refuses`: a journal too long to read is damage to

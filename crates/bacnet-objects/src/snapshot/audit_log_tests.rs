@@ -140,9 +140,15 @@ fn a_snapshot_that_does_not_hold_together_never_encodes() {
     let mut ahead = snapshot(3);
     ahead.total_record_count = 6;
     for refused in [zero, falling, ahead] {
-        let error = audit_log::encode(&refused).unwrap_err();
-        assert_eq!(error.kind(), PersistenceErrorKind::RefusedOnEncode);
-        assert!(!error.is_damage());
+        // As version 5 too, whose numbers may skip but hold to the rest.
+        for octets in [
+            audit_log::encode(&refused),
+            audit_log::encode_journaled(&refused),
+        ] {
+            let error = octets.unwrap_err();
+            assert_eq!(error.kind(), PersistenceErrorKind::RefusedOnEncode);
+            assert!(!error.is_damage());
+        }
     }
 }
 
