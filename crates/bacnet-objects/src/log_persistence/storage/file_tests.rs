@@ -137,7 +137,9 @@ fn every_name_exists_once_the_open_returns() {
     assert_eq!(fs::read(&paths.slots[0]).unwrap(), b"");
     assert_eq!(fs::read(&paths.slots[1]).unwrap(), b"");
     assert_eq!(fs::read(&paths.journal).unwrap(), blank());
-    assert_eq!(fs::read(&paths.lock).unwrap(), b"");
+    // By its length: Windows refuses a read of a file locked by another
+    // handle, and the storage holds this one locked.
+    assert_eq!(fs::metadata(&paths.lock).unwrap().len(), 0);
 
     // And nothing a log does afterwards adds or removes one.
     checkpoint(&storage, 0, 1).unwrap();
