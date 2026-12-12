@@ -372,7 +372,7 @@ pub(crate) const SC: &[Binding] = &[
             (KeyCode::Tab, Action::Sc(ScKey::Cycle { back: false })),
             (KeyCode::BackTab, Action::Sc(ScKey::Cycle { back: true })),
         ],
-        "Next or previous view: hub connection, doctor, my credentials; from 160 columns the credentials view shows the hub's chain on its left",
+        "Next or previous view: hub connection, doctor, port rows, my credentials; from 160 columns the credentials view shows the hub's chain on its left",
     ),
     keys(&[(KeyCode::Char('x'), Action::Disconnect)], "Disconnect"),
     keys(

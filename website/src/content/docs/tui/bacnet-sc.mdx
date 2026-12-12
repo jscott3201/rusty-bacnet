@@ -43,10 +43,10 @@ An expired or not-yet-valid operational certificate, or a key that doesn't match
 
 - **Hub connector**, top left: the state and the hub in use (primary or failover), the hub's URL, the latest reconnect attempt and its backoff, and how long ago the hub was last heard, with the latest heartbeat round trip.
 - **VMAC and UUID**, top right: this node's VMAC, the profile's device UUID, the hub's VMAC, and any duplicate-VMAC refusals.
-- **The middle panel**, which Tab and Shift-Tab switch between three views, below.
+- **The middle panel**, which Tab and Shift-Tab switch between four views, below.
 - **Events**, at the bottom: connects, losses, reconnect attempts, failover and the primary's return, starting with the first connect. They also go to the log pane, and the status bar names the hub in use.
 
-Each pane takes the height its content needs, and Events gets what is left. A pane that still runs out of room ends with a `+N more` line. At 80 columns long values such as the device UUID wrap rather than being cut. From 160 columns, My credentials sits beside the hub connection or the doctor, and Tab still steps through all three.
+Each pane takes the height its content needs, and Events gets what is left. A pane that still runs out of room ends with a `+N more` line. At 80 columns long values such as the device UUID wrap rather than being cut. From 160 columns, My credentials sits beside the hub connection, the doctor or the port rows, and Tab still steps through all four.
 
 ### Hub connection
 
@@ -69,6 +69,10 @@ For a hub certificate for another host, the hint says every other check passed a
 ![The connection doctor after a failed dial: TLS failed because the hub's CA is not trusted.](../../../assets/tui/sc-doctor-failure.webp)
 
 In this example the profile's CA file is from another site, so the hub's certificate is from an untrusted CA. The fix is to point the profile at this site's CA, or to have the hub serve a certificate from it.
+
+### Port rows
+
+This node's record of its connection to each hub, primary and failover, as its Network Port serves SC_Primary_Hub_Connection_Status and SC_Failover_Hub_Connection_Status, and as `bacnet read` shows them: the connection's state (`not-connected`, `connected`, `disconnected-with-errors` or `failed-to-connect`), when it connected and disconnected, and the BACnet error and its details for one that ended badly. The details are quoted, with any control character shown as its code. The screen lends the link a UTC clock to date the records, so the times are in UTC.
 
 ### My credentials
 

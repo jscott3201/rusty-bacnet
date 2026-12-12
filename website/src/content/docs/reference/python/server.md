@@ -2337,6 +2337,8 @@ def add_sc_network_port(
     operational_certificate_file: int | None = None,
     issuer_certificate_files: tuple[int, int] | None = None,
     certificate_signing_request_file: int | None = None,
+    hub: ScHub | None = None,
+    hub_accept_uris: list[str] | None = None,
 ) -> None
 ```
 
@@ -2356,6 +2358,26 @@ without a 6-byte `sc_vmac` and for a repeated or unaddressable
 File instance; BacnetProtocolError
 for a `network_number` of 65535 or an `apdu_length` under 50;
 RuntimeError once the server has started.
+
+`hub`, a running `ScHub` this device hosts, is lent to the port
+as its hub function: the port serves the hub's connections
+(`ScHubFunctionConnection`) and the requests it refused
+(`ScFailedConnectionRequest`), and `hub_accept_uris`, the URIs
+nodes reach the hub by (informational; at most 16 printable ASCII
+URIs of 256 octets, none with user information). The port gets a
+read-only view of the hub's records, never a way to change the hub.
+The view keeps that run's records: after the hub stops it serves
+them as ended, and a hub started again is not followed. The records
+are dated by the server's clock; a hub lent to two servers is dated
+by the clock of the server that lent it last. Every
+reader of the port learns the address, VMAC and device UUID of
+each node the hub accepted and of each peer it refused; a site that
+must not show them does not lend the hub. The rows are served at
+protocol revision 24, which BACnet/SC still refuses. Raises
+BacnetStateError (a RuntimeError) for a hub not running, and
+ValueError for `hub_accept_uris` without a hub or one the row
+can't show. A lend never waits for the hub, so a `status()` call
+in flight doesn't hold it up.
 
 ### BACnetServer.start
 

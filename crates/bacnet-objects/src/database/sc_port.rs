@@ -338,10 +338,12 @@ impl ObjectDatabase {
 
     /// Claim `revision` past the BACnet/SC ports' refusal of 24, as only the
     /// tests of what a port and its Files are at 24 do until the port takes
-    /// that claim (design note §4.3). Every other object is told the claim
-    /// as usual.
-    #[cfg(test)]
-    pub(crate) fn claim_past_sc_refusal_for_tests(&mut self, revision: ProtocolRevision) {
+    /// that claim (design note §4.3): this crate's, and the server's PICS
+    /// tests through the `test-support` feature. Every other object is told
+    /// the claim as usual. Not an API: a device never claims 24 on SC yet.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn claim_past_sc_refusal_for_tests(&mut self, revision: ProtocolRevision) {
         let token = crate::traits::ClaimToken::new();
         self.objects.for_each_mut(|_, object| {
             match object

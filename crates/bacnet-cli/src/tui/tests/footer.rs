@@ -492,7 +492,10 @@ fn empty_sc_and_mstp_screens_list_only_working_keys() {
     );
     press(&mut app, KeyCode::Char('5'));
     let (_, sc) = chrome(&mut app, 120, 40);
-    assert!(sc.contains("Tab connection/doctor/credentials"), "{sc}");
+    assert!(
+        sc.contains("Tab connection/doctor/rows/credentials"),
+        "{sc}"
+    );
     out.push_str(&format!("SC session\n{sc}\n"));
     assert_snapshot!("footer_empty_screens", out);
 }

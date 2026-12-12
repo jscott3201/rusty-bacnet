@@ -366,7 +366,11 @@ impl super::ScHub {
     /// accepted (as the node claimed them) and of the peers it refused, so
     /// a site that must not show them does not lend the hub. The view
     /// stays readable after [`stop`](Self::stop), and keeps no connection
-    /// and no task alive.
+    /// and no task alive. A stopped hub serves only ended records: the
+    /// stop ends each connection's record (NOT_CONNECTED, dated then) and
+    /// the enable row reads false. A hub started in its place keeps its
+    /// own records in a view of its own, which a port lent this one
+    /// doesn't see.
     ///
     /// The records are bounded by the hub's configuration: at most its
     /// `max_clients` and 16 more, with a record for each client connected

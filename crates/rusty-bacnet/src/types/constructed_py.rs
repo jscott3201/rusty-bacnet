@@ -11,11 +11,12 @@ use bacnet_types::constructed::{
     BACnetAuthenticationFactor, BACnetAuthenticationFactorFormat, BACnetAuthenticationPolicy,
     BACnetBDTEntry, BACnetCOVSubscription, BACnetCalendarEntry, BACnetDateRange, BACnetDestination,
     BACnetDeviceObjectPropertyReference, BACnetDeviceObjectReference, BACnetEventParameter,
-    BACnetFDTEntry, BACnetHostAddress, BACnetHostNPort, BACnetNameValue,
+    BACnetFDTEntry, BACnetHealth, BACnetHostAddress, BACnetHostNPort, BACnetNameValue,
     BACnetObjectPropertyReference, BACnetPortPermission, BACnetPrescale,
-    BACnetPropertyAccessResult, BACnetRecipient, BACnetScale, BACnetShedLevel, BACnetSpecialEvent,
-    BACnetStageLimitValue, BACnetTimeValue, BACnetValueSource, ReadAccessSpecification,
-    SpecialEventPeriod,
+    BACnetPropertyAccessResult, BACnetRecipient, BACnetSCDirectConnection,
+    BACnetSCFailedConnectionRequest, BACnetSCHubConnection, BACnetSCHubFunctionConnection,
+    BACnetScale, BACnetShedLevel, BACnetSpecialEvent, BACnetStageLimitValue, BACnetTimeValue,
+    BACnetValueSource, ReadAccessSpecification, SpecialEventPeriod,
 };
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::{BACnetTimeStamp, PropertyValue};
@@ -28,6 +29,7 @@ use super::audit_projection::recipient_to_py;
 use super::date::date_value;
 use super::read_value::decode_read_value;
 use super::rpm_wpm::read_access_result_to_py;
+use super::sc_port_py;
 use super::timestamp::time_value;
 use super::{
     IntEnumValue, PyBACnetTimeStamp, PyObjectIdentifier, PyPropertyIdentifier, PyPropertyValue,
@@ -69,6 +71,12 @@ pub(super) enum Decoded {
     /// A Network Port's FD_BBMD_Address or BACnet_IP_Global_Address
     /// (#2710).
     HostNPort(BACnetHostNPort),
+    /// A BACnet/SC Network Port's status rows and a port's health (#2852).
+    ScHubConnection(BACnetSCHubConnection),
+    ScHubFunctionConnection(BACnetSCHubFunctionConnection),
+    ScDirectConnection(BACnetSCDirectConnection),
+    ScFailedConnectionRequest(BACnetSCFailedConnectionRequest),
+    Health(BACnetHealth),
 }
 
 impl Decoded {
@@ -190,6 +198,21 @@ impl Decoded {
             Self::BdtEntry(entry) => bdt_entry_to_py(py, &entry)?.into_any().unbind(),
             Self::FdtEntry(entry) => fdt_entry_to_py(py, &entry)?.into_any().unbind(),
             Self::HostNPort(address) => any(py, host_n_port_text(&address))?,
+            Self::ScHubConnection(value) => sc_port_py::hub_connection_to_py(py, &value)?
+                .into_any()
+                .unbind(),
+            Self::ScHubFunctionConnection(value) => {
+                sc_port_py::hub_function_connection_to_py(py, &value)?
+                    .into_any()
+                    .unbind()
+            }
+            Self::ScDirectConnection(value) => sc_port_py::direct_connection_to_py(py, &value)?
+                .into_any()
+                .unbind(),
+            Self::ScFailedConnectionRequest(value) => sc_port_py::failed_request_to_py(py, &value)?
+                .into_any()
+                .unbind(),
+            Self::Health(value) => sc_port_py::health_to_py(py, &value)?.into_any().unbind(),
         })
     }
 }
@@ -214,7 +237,7 @@ fn bdt_entry_to_py<'py>(py: Python<'py>, entry: &BACnetBDTEntry) -> PyResult<Bou
 /// FD_BBMD_Address and BACnet_IP_Global_Address read (#2710): `"ip:port"`,
 /// `"[v6]:port"` or `"name:port"`; `None` for the choice that names no
 /// host, whose port the value's octets keep.
-fn host_n_port_text(address: &BACnetHostNPort) -> Option<String> {
+pub(super) fn host_n_port_text(address: &BACnetHostNPort) -> Option<String> {
     match &address.host {
         BACnetHostAddress::Ip(ip) => Some(SocketAddr::new(*ip, address.port).to_string()),
         BACnetHostAddress::Name(name) => Some(format!("{name}:{}", address.port)),

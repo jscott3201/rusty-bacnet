@@ -371,3 +371,7 @@ fn tags_text(format: &ValueFormat<'_>, index: Option<u32>, data: &[u8]) -> Strin
 #[cfg(test)]
 #[path = "read_tags_tests.rs"]
 mod tags_tests;
+
+#[cfg(test)]
+#[path = "read_sc_port_tests.rs"]
+mod sc_port_tests;
