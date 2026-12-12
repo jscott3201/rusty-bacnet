@@ -311,14 +311,16 @@ impl FileMedium {
         if fs::symlink_metadata(&path).is_ok() {
             return Ok(false);
         }
-        let mut file = match open_regular(OpenOptions::new().write(true).create_new(true), &partial)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
-            Err(error) => return Err(failed("creating", &partial, error)),
+        // The handle closes with this block, before the rename below.
+        let written = {
+            let mut file =
+                match open_regular(OpenOptions::new().write(true).create_new(true), &partial) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
+                    Err(error) => return Err(failed("creating", &partial, error)),
+                };
+            file.write_all(octets).and_then(|()| file.sync_all())
         };
-        let written = file.write_all(octets).and_then(|()| file.sync_all());
-        drop(file);
         if self.hooks.stop_copy {
             return Err(failed("writing", &partial, io::Error::other("stopped")));
         }
