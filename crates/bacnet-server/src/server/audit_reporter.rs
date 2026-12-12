@@ -24,6 +24,10 @@ mod device;
 mod write;
 use write::WriteSelection;
 
+#[path = "audit_reporter_pending.rs"]
+mod pending;
+use pending::PendingSlot;
+
 #[path = "audit_policy_precommit.rs"]
 mod policy_precommit;
 
@@ -232,7 +236,9 @@ pub(super) struct WriteAudit<'a, T: TransportPort> {
     invoke_id: Option<u8>,
     /// Boxed: a write's audit record is large, and a read, which never
     /// has one, would otherwise carry its space in its handler (#1713).
-    pending: Option<Box<PendingWrite>>,
+    /// The same box holds the request's decisions on changes to BACnet/SC
+    /// ports (#2852), which its writes pass under the guard.
+    pending: PendingSlot,
 }
 
 struct PendingWrite {
@@ -265,8 +271,15 @@ impl<'a, T: TransportPort + 'static> WriteAudit<'a, T> {
             transactions,
             source: BACnetRecipient::Device(crate::local_device::initiating_device(&config.device)),
             invoke_id: None,
-            pending: None,
+            pending: PendingSlot::empty(),
         }
+    }
+
+    /// Have every write of the request pass `writes` under the guard,
+    /// until this audit drops with its request. Once per request: a
+    /// second call changes nothing.
+    pub(super) fn sc_port_writes(&mut self, writes: super::sc_port_gate::ScPortWrites) {
+        self.pending.keep_sc_port(writes);
     }
 
     pub(super) async fn new(
@@ -309,7 +322,7 @@ impl<'a, T: TransportPort + 'static> WriteAudit<'a, T> {
             transactions,
             source,
             invoke_id,
-            pending: None,
+            pending: PendingSlot::empty(),
         }
     }
 
@@ -394,7 +407,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         target: ObjectIdentifier,
         result: &Result<(), Error>,
     ) {
-        self.pending = None;
+        self.pending.clear();
         let Some((selected_reporter, mandatory)) = self.select_write(db, target) else {
             return;
         };
@@ -422,7 +435,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         if !selected {
             return;
         }
-        self.pending = Some(Box::new(PendingWrite {
+        self.pending.set(PendingWrite {
             delay: (!mandatory)
                 .then_some(reporter.maximum_send_delay)
                 .flatten(),
@@ -451,7 +464,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
                 current_value: None,
                 result: None,
             },
-        }));
+        });
         match result {
             Ok(()) => self.committed(db),
             Err(error) => self.failed(db, error),
@@ -467,7 +480,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         request: &bacnet_services::list_manipulation::ListElementRequest,
         current: Option<&PropertyValue>,
     ) {
-        self.pending = None;
+        self.pending.clear();
         let Some((selected_reporter, mandatory)) = self.select_write(db, request.object_identifier)
         else {
             return;
@@ -500,7 +513,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         if !selected {
             return;
         }
-        self.pending = Some(Box::new(PendingWrite {
+        self.pending.set(PendingWrite {
             delay: (!mandatory)
                 .then_some(reporter.maximum_send_delay)
                 .flatten(),
@@ -541,7 +554,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
                 }),
                 result: None,
             },
-        }));
+        });
     }
 
     /// Called under the execution database guard: after CREATE's final/candidate
@@ -554,7 +567,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         kind: ObjectType,
         use_object_policy: bool,
     ) {
-        self.pending = None;
+        self.pending.clear();
         let Some(selected_reporter) = self.select(target, kind) else {
             return;
         };
@@ -582,7 +595,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         if !selected || !policy.reports(operation, None, None) {
             return;
         }
-        self.pending = Some(Box::new(PendingWrite {
+        self.pending.set(PendingWrite {
             delay: reporter.maximum_send_delay,
             selection: None,
             failure: self.failure_ticket(&status, reporter.confirmed, device, route.clone()),
@@ -609,7 +622,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
                 current_value: None,
                 result: None,
             },
-        }));
+        });
     }
 
     pub(super) fn lifecycle_completed(
@@ -642,7 +655,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         pending.notification.result = result;
         pending.notification.target_timestamp =
             Some(bacnet_device_core::event::sample_event_timestamp(db).timestamp);
-        self.admit(*pending);
+        self.admit(pending);
     }
 
     fn admit(&self, pending: PendingWrite) {

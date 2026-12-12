@@ -65,6 +65,9 @@ pub trait WriteCommitObserver: Send {
     fn before(&mut self, db: &ObjectDatabase, write: WriteTarget<'_>);
     /// Handle an eligible sealed policy assignment through atomic Audit admission.
     /// None keeps the ordinary object writer; Some owns the complete result.
+    /// A host also makes here a write that only it may make: the server's
+    /// change to a BACnet/SC port's settings, which the object's own write
+    /// refuses (#2852).
     fn commit_policy(
         &mut self,
         _db: &mut ObjectDatabase,
