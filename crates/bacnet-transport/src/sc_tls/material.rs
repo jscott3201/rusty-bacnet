@@ -157,6 +157,45 @@ impl Material {
 }
 
 impl Material {
+    /// This identity's key under other certificates (#2852): `issuers` as
+    /// the only trust, and `leaf`, alone, as the chain. The key is the one
+    /// already parsed and held; it is not read again, copied or exported.
+    ///
+    /// Every check is the TLS library's: each issuer is taken as a trust
+    /// anchor by its own store, the leaf is parsed by its own parser, and
+    /// the leaf's public key is compared with the held key's by
+    /// [`CertifiedKey::keys_match`] (rustls 0.23.47, `crypto/signer.rs`).
+    /// Unlike [`CertifiedKey::from_der`], a key that cannot name its
+    /// public half counts as a mismatch: a certificate nobody could tie to
+    /// the device's key is not installed.
+    pub(crate) fn recertified(
+        &self,
+        issuers: Vec<CertificateDer<'static>>,
+        leaf: CertificateDer<'static>,
+    ) -> Result<Self, ScTlsConfigError> {
+        let mut trusted = Trust::empty();
+        for (index, cert) in issuers.into_iter().enumerate() {
+            trusted.add(index, cert)?;
+        }
+        let trusted = nonempty(trusted)?;
+        let unusable = |source| ScTlsConfigError::UnusableCertificate {
+            input: ScTlsInput::CertificateChain,
+            index: 0,
+            source,
+        };
+        rustls::server::ParsedCertificate::try_from(&leaf).map_err(unusable)?;
+        let certified = CertifiedKey::new(vec![leaf], Arc::clone(&self.certified.key));
+        certified.keys_match().map_err(|source| match source {
+            rustls::Error::InconsistentKeys(_) => ScTlsConfigError::KeyMismatch,
+            source => unusable(source),
+        })?;
+        Ok(Self {
+            roots: Arc::new(trusted.roots),
+            anchor_keys: trusted.keys.into(),
+            certified: Arc::new(certified),
+        })
+    }
+
     /// The identity as rustls's own single-certificate resolver, which is
     /// what its `with_single_cert` and `with_client_auth_cert` wrap the key
     /// in; built here from the key already parsed, so no DER is needed.

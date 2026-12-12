@@ -1,0 +1,385 @@
+//! Checking the certificates written to a BACnet/SC port, and building the
+//! configuration that would run on them (#2852, design note §6.5 and §6.9).
+//!
+//! From revision 24 a port's operational certificate and its two issuer
+//! certificates are the data of File objects a peer can write (Addendum
+//! 135-2020cc, Clauses 12.56.Y24 and Y25). Before such certificates go into
+//! effect, at the port's VALIDATE_CHANGES command, at an activation and
+//! when stored ones are loaded at start, this module answers two
+//! questions about them, changing nothing:
+//!
+//! 1. [`ScNodeTlsConfig::with_port_certificates`]: are they certificates
+//!    this node could run on? Each File holds exactly one certificate that
+//!    decodes, the operational certificate is for the key the node already
+//!    holds, and trust and identity fit the authentication policy. The
+//!    answer is the configuration that would run: the same key and every
+//!    setting of this one, with TLS configurations of its own.
+//! 2. [`ScNodeTlsConfig::port_certificate_verdict`]: would a peer that
+//!    trusts the same issuers take the operational certificate, now? As a
+//!    client's, which is what a hub and a peer this node dials check; and,
+//!    for a port that accepts direct connections, as a server's too.
+//!
+//! **Every verdict is the TLS library's.** The PEM is decoded by
+//! rustls-pki-types, each certificate parsed by rustls, the key compared by
+//! `CertifiedKey::keys_match`, and the chain, the dates and the extended
+//! key usages judged by rustls's own client and server certificate
+//! verifiers, the ones the configurations install (see
+//! [`acceptance`]). What is added here is the rule that
+//! a File holds one PEM block and nothing else
+//! ([`bacnet_types::sc_port::is_one_pem_block`], which reads the framing
+//! only), and the sorting of the library's answers into
+//! [`ScPortCertificateFault`].
+//!
+//! **The key never moves.** The new configuration is built around the
+//! signing key the library already holds for this one. Nothing here reads a
+//! key, and a fault carries no octet of any certificate or key.
+//!
+//! On a rustls upgrade (last checked: rustls 0.23.47, rustls-pki-types
+//! 1.16.0, rustls-webpki 0.103.17), recheck that `keys_match` still
+//! compares the leaf's SubjectPublicKeyInfo with the key's, that a trust
+//! store still takes a CA that is not self-signed as an anchor (the test
+//! `an_issuing_ca_alone_is_trust_enough`), and that the verifiers still ask
+//! for the role's usage only of a leaf that lists usages.
+
+use std::borrow::Cow;
+use std::fmt;
+
+use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
+use bacnet_types::sc_port::{ScPortRefusal, is_one_pem_block};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, UnixTime};
+
+use super::acceptance::{self, ScChainRefusal};
+use super::config_error::{ScTlsConfigError, ScTlsInput};
+use super::tls_config::ScNodeTlsConfig;
+use crate::sc::{ScAuthenticationPolicy, ScCertificateRejection};
+
+/// The label of the one PEM block a certificate File holds.
+const CERTIFICATE: &str = "CERTIFICATE";
+
+/// A BACnet/SC port's three certificates, as its File objects hold them:
+/// PEM text, one certificate each.
+#[derive(Clone, Copy, Debug)]
+pub struct ScPortCertificates<'a> {
+    /// The operational certificate: this node's own, for the key it holds.
+    pub operational: &'a [u8],
+    /// The two issuer certificates, the only CAs the node then trusts. A
+    /// slot with no certificate is empty (no octets at all); at least one
+    /// must hold one.
+    pub issuers: [&'a [u8]; 2],
+}
+
+/// One of a BACnet/SC port's certificate Files.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScPortCertificateFile {
+    /// The operational certificate File.
+    Operational,
+    /// An issuer certificate File: slot 1 or 2.
+    Issuer(u8),
+}
+
+impl fmt::Display for ScPortCertificateFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Operational => f.write_str("operational certificate"),
+            Self::Issuer(slot) => write!(f, "issuer certificate {slot}"),
+        }
+    }
+}
+
+/// The role a peer checks the operational certificate in.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScPortCertificateUse {
+    /// As a TLS client's: what a hub, and a peer this node dials, checks.
+    Client,
+    /// As a TLS server's: what a peer that dials this node's direct
+    /// listener checks.
+    Server,
+}
+
+/// Why a BACnet/SC port's certificates cannot go into effect. It carries
+/// no octet of a certificate or key, in `Debug` or `Display`.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScPortCertificateFault {
+    /// A File does not hold exactly one PEM certificate and nothing else,
+    /// or the certificate does not decode.
+    #[non_exhaustive]
+    Malformed {
+        /// The File at fault.
+        file: ScPortCertificateFile,
+    },
+    /// The operational certificate is not for the private key this node
+    /// holds.
+    KeyMismatch,
+    /// Both issuer slots are empty: the node would trust nothing.
+    NoIssuer,
+    /// A certificate, or the node's key, is outside the authentication
+    /// policy the node runs (#2872).
+    #[non_exhaustive]
+    Policy {
+        /// The policy.
+        policy: ScAuthenticationPolicy,
+        /// The File at fault; `None` for the node's key.
+        file: Option<ScPortCertificateFile>,
+    },
+    /// The TLS library's certificate verifier, over the issuers, refuses
+    /// the operational certificate in a role the port needs.
+    #[non_exhaustive]
+    Refused {
+        /// The role it was checked in.
+        role: ScPortCertificateUse,
+        /// The library's refusal.
+        refusal: ScChainRefusal,
+    },
+    /// The TLS library refused to build a configuration or a verifier from
+    /// certificates that passed every check above. None is expected.
+    Configuration,
+}
+
+impl ScPortCertificateFault {
+    /// Whether the only fault is the date: the operational certificate is
+    /// past its validity period, or not yet in it. A certificate expires
+    /// on its own, so a start that loads stored certificates logs this and
+    /// goes on, where it refuses every other fault.
+    pub fn is_outside_validity(&self) -> bool {
+        matches!(
+            self,
+            Self::Refused {
+                refusal: ScChainRefusal::Certificate(
+                    ScCertificateRejection::Expired { .. }
+                        | ScCertificateRejection::NotYetValid { .. }
+                ),
+                ..
+            }
+        )
+    }
+
+    /// The fault as a port's Command_Validation_Result reports it (Clause
+    /// 12.56.Y28), with the error codes Addendum 135-2020cc adds to Clause
+    /// 18.5 for a certificate File. The details are this stack's own
+    /// words, within [`bacnet_types::sc_port::MAX_ERROR_DETAILS`].
+    pub fn refusal(&self) -> ScPortRefusal {
+        let property = |file: &ScPortCertificateFile| match file {
+            ScPortCertificateFile::Operational => PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE,
+            ScPortCertificateFile::Issuer(_) => PropertyIdentifier::ISSUER_CERTIFICATE_FILES,
+        };
+        let operational = PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE;
+        let (code, at, details): (_, _, Cow<'static, str>) = match self {
+            Self::Malformed { file } => (
+                ErrorCode::CERTIFICATE_MALFORMED,
+                Some(property(file)),
+                format!("{file}: not one PEM certificate").into(),
+            ),
+            Self::KeyMismatch => (
+                ErrorCode::UNKNOWN_CERTIFICATE_KEY,
+                Some(operational),
+                "the certificate is not for this device's key".into(),
+            ),
+            Self::NoIssuer => (
+                ErrorCode::CERTIFICATE_INVALID,
+                Some(PropertyIdentifier::ISSUER_CERTIFICATE_FILES),
+                "no issuer certificate".into(),
+            ),
+            Self::Policy { policy, file } => (
+                ErrorCode::CERTIFICATE_INVALID,
+                file.as_ref().map(property),
+                format!("outside the {policy} authentication policy").into(),
+            ),
+            Self::Refused { .. } if self.is_outside_validity() => (
+                ErrorCode::CERTIFICATE_EXPIRED,
+                Some(operational),
+                "the certificate is outside its validity period".into(),
+            ),
+            Self::Refused { role, refusal } => (
+                ErrorCode::CERTIFICATE_INVALID,
+                Some(operational),
+                refused_in_words(*role, *refusal).into(),
+            ),
+            Self::Configuration => (
+                ErrorCode::CERTIFICATE_INVALID,
+                None,
+                "the TLS library refused the configuration".into(),
+            ),
+        };
+        let refusal = ScPortRefusal::new((ErrorClass::SECURITY, code), details);
+        match at {
+            Some(property) => refusal.with_property(property),
+            None => refusal,
+        }
+    }
+}
+
+/// A few words on the library's refusal of the operational certificate.
+fn refused_in_words(role: ScPortCertificateUse, refusal: ScChainRefusal) -> &'static str {
+    use ScCertificateRejection as R;
+    match (refusal, role) {
+        (ScChainRefusal::Certificate(R::UnknownIssuer | R::BadSignature), _) => {
+            "no issuer certificate verifies the certificate"
+        }
+        (ScChainRefusal::Certificate(R::WrongPurpose), ScPortCertificateUse::Client) => {
+            "the certificate lacks the client authentication usage"
+        }
+        (ScChainRefusal::Certificate(R::WrongPurpose), ScPortCertificateUse::Server) => {
+            "the certificate lacks the server authentication usage"
+        }
+        (ScChainRefusal::Certificate(R::UnsupportedSignatureAlgorithm), _) => {
+            "signed with an algorithm the policy does not take"
+        }
+        (ScChainRefusal::NoSignatureScheme, _) => "the key signs with no scheme the policy takes",
+        _ => "the TLS library refuses the certificate",
+    }
+}
+
+impl fmt::Display for ScPortCertificateFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.refusal().details)
+    }
+}
+
+impl std::error::Error for ScPortCertificateFault {}
+
+/// The one certificate `pem` holds: one PEM block and nothing else, by the
+/// framing rule, then decoded by the library's PEM reader.
+fn one_certificate(pem: &[u8]) -> Option<CertificateDer<'static>> {
+    if !is_one_pem_block(pem, CERTIFICATE) {
+        return None;
+    }
+    CertificateDer::from_pem_slice(pem).ok()
+}
+
+impl ScNodeTlsConfig {
+    /// The configuration this node would run on `certificates`: the key it
+    /// already holds, the operational certificate alone as its identity,
+    /// the issuers as its only trust, and every other setting of this
+    /// configuration (the key-exchange and authentication policies, the
+    /// peer chain limit, the hub name check and key pins). This
+    /// configuration is not changed.
+    ///
+    /// The result has TLS configurations of its own, so it shares no
+    /// session cache with this one: a session made before a change of
+    /// trust is never resumed after it.
+    ///
+    /// It checks that each File holds exactly one certificate that
+    /// decodes, that the operational certificate is for the held key, and
+    /// that trust and identity fit the authentication policy; each check
+    /// is the TLS library's. It does not ask
+    /// whether the issuers verify the operational certificate, or look at
+    /// its dates and usages: [`Self::port_certificate_verdict`] on the
+    /// result does.
+    ///
+    /// ```
+    /// use bacnet_transport::sc_tls::{
+    ///     ScNodeTlsConfig, ScPortCertificateFault, ScPortCertificates,
+    /// };
+    /// use rustls::pki_types::UnixTime;
+    /// fn checked(
+    ///     running: &ScNodeTlsConfig,
+    ///     written: &ScPortCertificates<'_>,
+    ///     accepts_direct_connections: bool,
+    /// ) -> Result<ScNodeTlsConfig, ScPortCertificateFault> {
+    ///     let next = running.with_port_certificates(written)?;
+    ///     next.port_certificate_verdict(accepts_direct_connections, UnixTime::now())?;
+    ///     Ok(next)
+    /// }
+    /// ```
+    pub fn with_port_certificates(
+        &self,
+        certificates: &ScPortCertificates<'_>,
+    ) -> Result<Self, ScPortCertificateFault> {
+        use ScPortCertificateFault as Fault;
+        use ScPortCertificateFile as File;
+        let malformed = |file| Fault::Malformed { file };
+        let operational =
+            one_certificate(certificates.operational).ok_or(malformed(File::Operational))?;
+        // The slot of each issuer handed on, in the order the trust store
+        // takes them.
+        let mut slots = Vec::new();
+        let mut issuers = Vec::new();
+        for (slot, pem) in (1u8..).zip(certificates.issuers) {
+            if pem.is_empty() {
+                continue;
+            }
+            issuers.push(one_certificate(pem).ok_or(malformed(File::Issuer(slot)))?);
+            slots.push(slot);
+        }
+        let file = |input, index: usize| match input {
+            ScTlsInput::CaBundle => slots.get(index).copied().map(File::Issuer),
+            ScTlsInput::CertificateChain => Some(File::Operational),
+            _ => None,
+        };
+        let fault = |error| match error {
+            ScTlsConfigError::NoCertificate {
+                input: ScTlsInput::CaBundle,
+            } => Fault::NoIssuer,
+            ScTlsConfigError::UnusableCertificate { input, index, .. } => {
+                match file(input, index) {
+                    Some(file) => malformed(file),
+                    None => Fault::Configuration,
+                }
+            }
+            ScTlsConfigError::KeyMismatch => Fault::KeyMismatch,
+            ScTlsConfigError::AuthenticationPolicy {
+                policy,
+                input,
+                index,
+                ..
+            } => Fault::Policy {
+                policy,
+                file: file(input, index),
+            },
+            _ => Fault::Configuration,
+        };
+        let material = (self.material())
+            .recertified(issuers, operational)
+            .map_err(fault)?;
+        self.rebuilt_over(material).map_err(fault)
+    }
+
+    /// Whether a peer that trusts this configuration's CAs, and runs its
+    /// authentication policy, takes its certificate at `at`: as a client's
+    /// and, with `direct_accept` (a port that accepts direct connections),
+    /// as a server's too.
+    ///
+    /// The verdicts are those of [`Self::own_chain_acceptance`] under this
+    /// configuration's own policy: the TLS library's client and server
+    /// certificate verifiers, built over the trusted CAs, verify every
+    /// signature up to one of them, the validity dates and the role's
+    /// extended key usage. A certificate that lists usages without client
+    /// authentication therefore fails here, before an activation, not at
+    /// the hub afterwards. No host name is assessed, nor revocation.
+    ///
+    /// The first refusal is the one reported, the client's before the
+    /// server's. [`ScPortCertificateFault::is_outside_validity`] says
+    /// whether it is the date alone.
+    pub fn port_certificate_verdict(
+        &self,
+        direct_accept: bool,
+        at: UnixTime,
+    ) -> Result<(), ScPortCertificateFault> {
+        use ScPortCertificateFault as Fault;
+        let verdicts = acceptance::of(
+            self.material(),
+            self.key_exchange_policy(),
+            self.authentication_policy(),
+            at,
+        )
+        .map_err(|_| Fault::Configuration)?;
+        let refused = |role| move |refusal| Fault::Refused { role, refusal };
+        verdicts
+            .as_client
+            .map_err(refused(ScPortCertificateUse::Client))?;
+        if direct_accept {
+            verdicts
+                .as_server
+                .map_err(refused(ScPortCertificateUse::Server))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "port_certificates_tests.rs"]
+mod tests;

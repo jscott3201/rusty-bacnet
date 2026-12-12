@@ -90,6 +90,46 @@ pub fn uri_fits_row(uri: &str) -> bool {
     uri.len() <= MAX_URI_OCTETS && uri.bytes().all(|b| b.is_ascii_graphic() && b != b'@')
 }
 
+/// The most octets of PEM one certificate of a BACnet/SC port takes, in a
+/// File object or in storage: room for one ML-DSA-87 certificate (about
+/// 11 kB of PEM) several times over.
+pub const MAX_CERTIFICATE_PEM_OCTETS: usize = 64 * 1024;
+
+/// Whether `pem` is one PEM block labelled `label` and nothing else: ASCII
+/// text of at most [`MAX_CERTIFICATE_PEM_OCTETS`] whose first line that is
+/// not blank is the block's `BEGIN` line and whose last is its `END` line,
+/// with only base64 lines between them.
+///
+/// It reads the framing alone, never what the block holds, which is the TLS
+/// library's to decode. A second block, a private key beside a
+/// certificate, stray text and the tail a longer file leaves behind a
+/// shorter one written over it all fail, so none of them can reach a File
+/// peers read or a trust store.
+pub fn is_one_pem_block(pem: &[u8], label: &str) -> bool {
+    if pem.len() > MAX_CERTIFICATE_PEM_OCTETS || !pem.is_ascii() {
+        return false;
+    }
+    let Ok(text) = core::str::from_utf8(pem) else {
+        return false;
+    };
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let marks = |line: &str, edge: &str| {
+        line.strip_prefix("-----")
+            .and_then(|rest| rest.strip_suffix("-----"))
+            .and_then(|rest| rest.strip_prefix(edge))
+            .and_then(|rest| rest.strip_prefix(' '))
+            == Some(label)
+    };
+    let base64 = |line: &str| {
+        line.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    };
+    let (Some(first), Some(last)) = (lines.next(), lines.next_back()) else {
+        return false;
+    };
+    marks(first, "BEGIN") && marks(last, "END") && lines.clone().count() > 0 && lines.all(base64)
+}
+
 /// Which of the two configured hubs a hub connection is to (Annex AB.5.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScActiveHub {
@@ -347,3 +387,7 @@ pub trait ScHubFunctionStatus: Send + Sync {
         drop(clock);
     }
 }
+
+#[cfg(test)]
+#[path = "sc_port_tests.rs"]
+mod tests;

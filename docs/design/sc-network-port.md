@@ -1482,6 +1482,61 @@ guard, is what AtomicWriteFile's path reuses; `ScPortRefusal`
 (`#[non_exhaustive]`, owned details) carries a per-file reason; and
 `Report::ScPort` carries the activation's audit.
 
+### 6.13 As built (PR 3b-1)
+
+PR 3b is four parts: 3b-1 the certificate checks and the storage, inert;
+3b-2 the certificate File writes and validation; 3b-3 activation with
+storage, the start checks and the application's port API; 3b-4 the live
+link. 3b-1 adds nothing a peer, a server setting or a start can reach.
+
+**Where the note was wrong or silent, and what was built.**
+
+- *No new dependency for the checks.* §6.9 planned rustls-webpki's
+  end-entity check as a direct dependency. The transport already asks
+  rustls's own client and server certificate verifiers about its own chain
+  with no session (`sc_tls/acceptance.rs`, #2872), with the provider of the
+  authentication policy, so the checks use that:
+  `ScNodeTlsConfig::port_certificate_verdict`. This settles two of the
+  "not verified" items below: the dry run needs no session, and the ML-DSA
+  policy runs on it. The server role's name check is passed over as the
+  hub name relaxation passes it over.
+- *One call builds what would run.* `ScNodeTlsConfig::with_port_certificates`
+  decodes the three Files, compares the operational certificate with the
+  held key (`CertifiedKey::keys_match`; an answer of unknown is a
+  mismatch), and assembles a configuration around that key with the
+  running settings record, through the function every setter uses. The
+  result has client and server configurations of its own, so no session
+  cache is shared with the running one.
+- *The verdicts.* `ScPortCertificateFault` sorts the library's answers and
+  maps to §6.9's table. Not yet valid is reported as expired, since the
+  code's meaning is a date outside the validity period. With both issuer
+  slots empty the answer is CERTIFICATE_INVALID on the issuer Files. A
+  fault's text is ours and holds no octet of a certificate.
+- *One block per File.* rustls-pki-types' PEM reader skips text outside a
+  block, so by itself it would pass the tail a longer certificate leaves
+  behind a shorter one (§6.7). The framing rule the Files already had
+  (one block of the label, base64 lines, nothing else) moved to
+  `bacnet_types::sc_port::is_one_pem_block`, and both the Files and the
+  checks call it. It reads the framing only; the certificate is the
+  library's to decode.
+- *An intermediate as trust.* Tried: a trust store takes an issuing CA that
+  is not self-signed as an anchor, and a leaf then verifies with no
+  intermediate presented. Both slot layouts of §6.7 are tests.
+- *Storage.* `ScPortPersistence`, `ScPortSnapshot` and
+  `FileScPortPersistence` are in `bacnet-objects`, beside the other
+  durable configuration, with the format in `snapshot::sc_port`
+  (`RBNSCP01`, a CRC-32 at the end). The file backend creates its file
+  owner-only on Unix, reads it without following a link and only as a
+  regular file, and fails a save whose directory sync failed. A filesystem
+  that cannot synchronize a directory fails the save too: §6.6 asks that a
+  save be complete only when the rename is durable, and there it is not
+  known to be. Windows has no directory sync std can reach, so the save
+  stands there, and the file takes its directory's permissions.
+- *No key file.* §6.6 keeps the key out of storage, so there is no key
+  file for this work to create; the owner-only rule is applied to the
+  stored trust state, whose integrity is what an attacker with write
+  access to it would want.
+
 ## 7. Identity
 
 ### 7.1 One helper
@@ -1677,6 +1732,8 @@ None. The three questions of the second revision are decisions 11 to 13.
   0.103.17 in outline, not tried. Whether the ML-DSA authentication
   policy of #2872 can run on the same parsed chain without a session was
   not traced.
+  *Since 3b-1 (§6.13): tried, through rustls's own verifiers; each
+  verdict, the anchor case and the ML-DSA policy have tests.*
 - **The hub verifier on a stored chain.** Running the new hub
   configuration's verifier (with the #2855 wrapper) on a chain outside a
   handshake assumes the wrapper can be called directly with the hub's

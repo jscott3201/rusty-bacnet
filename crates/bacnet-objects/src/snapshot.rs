@@ -35,6 +35,7 @@
 //! | [`color`] | [`ColorOutputSnapshot`] | `RBNCLR02` | 1 (`RBNCLR01`), 2, 3 (2, 3) | `FileColorOutputPersistence` |
 //! | [`access_rights`] | [`AccessRightsSnapshot`] | `RBNACR01` | 1, 2 (1, 2) | `FileAccessRightsPersistence` |
 //! | [`load_control`] | [`LoadControlSnapshot`] | `RBNLCT02` | 1 (`RBNLCT01`), 2 (1, 2) | `FileLoadControlPersistence` |
+//! | [`sc_port`] | [`ScPortSnapshot`] | `RBNSCP01` | 1 (1) | `FileScPortPersistence` |
 //!
 //! A written Description (#2364) takes the newest version (or kind) in each
 //! row it changed: log schema version 3, the Audit Log's schema version 4
@@ -138,6 +139,7 @@
 //! [`ColorOutputSnapshot`]: crate::color::ColorOutputSnapshot
 //! [`AccessRightsSnapshot`]: crate::access_control::AccessRightsSnapshot
 //! [`LoadControlSnapshot`]: crate::load_control::LoadControlSnapshot
+//! [`ScPortSnapshot`]: crate::network_port::ScPortSnapshot
 
 pub mod access_rights;
 pub mod audit_log;
@@ -148,6 +150,7 @@ pub mod load_control;
 pub mod log;
 pub mod notification_class;
 pub mod notification_forwarder;
+pub mod sc_port;
 pub mod tags;
 pub mod write_config;
 

@@ -22,9 +22,8 @@ use crate::file::{FileObject, FileRecordRead, FileStorage, FileStreamRead};
 use crate::property_metadata::{PropertyMetadata, PropertyWriteCapability};
 use crate::traits::BACnetObject;
 
-/// The most a certificate File holds, in octets: room for one ML-DSA-87
-/// certificate in PEM (about 11 kB) several times over (design note §7.4).
-pub const MAX_CERTIFICATE_FILE_OCTETS: usize = 64 * 1024;
+/// The most a certificate File holds, in octets (design note §7.4).
+pub const MAX_CERTIFICATE_FILE_OCTETS: usize = bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS;
 
 /// Which certificate a File holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,27 +101,10 @@ fn check_pem(pem: &[u8], label: &str) -> Result<(), Error> {
     if pem.len() > MAX_CERTIFICATE_FILE_OCTETS {
         return Err(refused("a BACnet/SC certificate File holds at most 64 KiB"));
     }
-    let text = core::str::from_utf8(pem)
-        .ok()
-        .filter(|text| text.is_ascii())
-        .ok_or_else(|| refused("a BACnet/SC certificate File holds PEM text"))?;
-    let begin = format!("-----BEGIN {label}-----");
-    let end = format!("-----END {label}-----");
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let base64 = |line: &&str| {
-        line.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-    };
-    let one_block = match lines.as_slice() {
-        [first, body @ .., last] => {
-            *first == begin && *last == end && !body.is_empty() && body.iter().all(base64)
-        }
-        _ => false,
-    };
+    if !pem.is_ascii() {
+        return Err(refused("a BACnet/SC certificate File holds PEM text"));
+    }
+    let one_block = bacnet_types::sc_port::is_one_pem_block(pem, label);
     if !one_block {
         return Err(refused(
             "a BACnet/SC certificate File holds one PEM certificate or signing request \
