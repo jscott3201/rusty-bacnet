@@ -57,8 +57,10 @@ members = [
 # bacnet-cli has heavy deps (clap, ratatui) — excluded from default builds, as is
 # bacnet-mcp, which brings the MCP SDK (rmcp) and only the CLI's `mcp` feature uses.
 # Use `cargo nextest run -p rusty-bacnet`. The samples, the firmware link test
-# and the no_std harness are left out too: `--workspace` runs build them, and
-# `-p` picks one.
+# and the no_std harness are left out too, and so are the benchmarks, which
+# add 80 to 100 packages (criterion, sysinfo, clap and more) to a plain test
+# run or build (#2925): `--workspace` runs build them, and `-p` picks one, as
+# in `cargo bench -p bacnet-benchmarks`.
 default-members = [
     "crates/bacnet-time",
     "crates/bacnet-npdu",
@@ -86,7 +88,6 @@ default-members = [
     "crates/bacnet-integration-tests",
     "crates/bacnet-test-pki",
     "crates/bacnet-test-support",
-    "benchmarks",
 ]
 
 [workspace.package]
