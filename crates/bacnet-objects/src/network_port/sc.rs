@@ -20,9 +20,10 @@
 //! ([`ScHubFunction`](super::ScHubFunction)) also serves the hub function
 //! rows, read live from that hub.
 //!
-//! Revision 24 also has the port take writes to those Files and to its
-//! direct-connect settings, waiting for activation, which it does not yet
-//! take. Until it does, the port refuses claims from 24 on itself
+//! Revision 24 also has the port take writes to its direct-connect
+//! settings and its Command, which it takes only through a change token
+//! (`sc_change`), and to those Files, which it does not yet take. Until it
+//! does, the port refuses claims from 24 on itself
 //! ([`check_claim`](crate::traits::BACnetObject::check_claim)), with the
 //! error [`ProtocolRevision::check_data_link`] gives a BACnet/SC link, so
 //! any database that holds one refuses them, on a device whose link is not
@@ -68,6 +69,8 @@ pub(super) struct ScPort {
     pub(super) settings: ScPortSettings,
     /// The link's live view, lent when the port was last published.
     pub(super) status: Option<Arc<dyn ScPortStatus>>,
+    /// What the port holds for its writable settings (`sc_change`).
+    pub(super) changes: super::sc_change::ScChangeState,
 }
 
 impl NetworkPortObject {
@@ -138,6 +141,7 @@ impl NetworkPortObject {
             profile,
             settings: ScPortSettings::default(),
             status: None,
+            changes: Default::default(),
         }));
         Ok(port)
     }
@@ -222,6 +226,10 @@ impl NetworkPortObject {
         }
         sc.settings = settings;
         sc.status = status;
+        // A link that starts again runs with its own settings: what was
+        // written and not activated is gone (Clause 12.56.13 leaves that
+        // to the device).
+        sc.changes.published();
     }
 
     /// The claim refusal of an SC port: what a BACnet/SC link refuses.
