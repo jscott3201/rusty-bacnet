@@ -14,8 +14,10 @@
 //!
 //! **A save is complete only once it is durable.** A removed issuer must
 //! stay removed, so the file backend (`FileScPortPersistence`, with std)
-//! fails a save whose rename it could not make durable, where the other
-//! file backends log and carry on.
+//! refuses a save whose rename it could not make durable, on every
+//! platform, where the other file backends log and carry on. On Windows
+//! that is every save, until the rename can be made durable there (#3078):
+//! a device on Windows supplies its own [`ScPortPersistence`].
 //!
 //! **Whoever can write the stored state decides whom the device trusts**,
 //! on every platform: the issuer certificates in it are the device's trust
@@ -153,16 +155,16 @@ mod file {
     ///   and on the file opened through it, so what is checked is what is
     ///   read. Directories further up the path are not checked, and
     ///   neither are access control lists: keep both as tight.
-    /// - **Windows: what is not checked and not guaranteed.** The file and
-    ///   a created directory take their parent's inherited permissions, and
-    ///   nothing here reads an access control list: the deployment must
-    ///   keep the file in a directory only the device's account can write
-    ///   to. A save there is **not known to be durable**: std gives no way
-    ///   to synchronize a directory or to ask for a rename that is written
-    ///   through, so after a power loss shortly after a save the file may
-    ///   be the one from before it, and a removed issuer trusted again.
-    ///   The save still succeeds; `durable` in this module is the one
-    ///   place that decides so.
+    /// - **Windows: every save is refused.** std gives no way to
+    ///   synchronize a directory there or to ask for a rename that is
+    ///   written through, so after a power loss shortly after a save the
+    ///   file could be the one from before it, and a removed issuer
+    ///   trusted again. A save is therefore refused before anything is
+    ///   written, with an error that says so (#3078 is the work that lifts
+    ///   this): supply your own [`ScPortPersistence`] there. A load still
+    ///   reads a file put at the path; nothing reads an access control
+    ///   list, so the deployment must keep the file in a directory only
+    ///   the device's account can write to.
     ///
     /// The file holds what [`snapshot::sc_port::encode`] returns; that
     /// module documents the format. It does not coordinate between
@@ -177,15 +179,19 @@ mod file {
     /// Whether a save whose new file is in place counts as durable, given
     /// how the directory sync went: the one place that decides.
     ///
-    /// A filesystem that cannot synchronize a directory does not count. A
-    /// platform with no directory sync at all (Windows) does, for now: its
-    /// rename is not known to survive a power loss, which the type's
-    /// documentation says. To refuse there instead, return
-    /// `Err(io::ErrorKind::Unsupported.into())` from that arm.
+    /// Only a synchronized directory counts (maintainer decision,
+    /// 2026-12-12: refuse everywhere). A filesystem that cannot
+    /// synchronize a directory does not, and neither does a platform with
+    /// no directory sync at all (Windows, until #3078): its rename is not
+    /// known to survive a power loss.
     pub(super) fn durable(sync: DirectorySync) -> io::Result<()> {
         match sync {
             DirectorySync::Synced => Ok(()),
-            DirectorySync::NotOnThisPlatform => Ok(()),
+            DirectorySync::NotOnThisPlatform => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a BACnet/SC port's stored state cannot be made durable on this platform \
+                 (no directory sync): supply your own ScPortPersistence",
+            )),
             DirectorySync::Unsupported(error) => Err(error),
         }
     }
@@ -231,6 +237,11 @@ mod file {
         }
 
         /// Save, synchronizing the directory with `sync`.
+        ///
+        /// The directory check here is advisory: it stops a save into a
+        /// directory the next load would refuse, but the publish that
+        /// follows goes by path. The check that guards trust is the
+        /// load's, made on the handles it reads through.
         pub(super) fn save_synced_by(
             &self,
             port: ObjectIdentifier,
@@ -380,6 +391,10 @@ mod file {
         }
 
         fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error> {
+            // Where no directory can be synchronized, the answer is known
+            // before anything is written: a refused save writes nothing.
+            #[cfg(not(unix))]
+            durable(DirectorySync::NotOnThisPlatform)?;
             self.save_synced_by(port, snapshot, durable::sync_parent)
         }
     }

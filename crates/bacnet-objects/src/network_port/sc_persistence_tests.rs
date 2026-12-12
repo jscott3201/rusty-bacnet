@@ -73,6 +73,16 @@ fn refused_with(error: &Error, text: &str) -> bool {
     matches!(error, Error::InvalidConfig(_)) && error.to_string().contains(text)
 }
 
+/// A save as the platform makes it. Where the backend refuses every save
+/// (no directory sync: Windows), the sync is stood in for, so the tests of
+/// what a save writes and a load takes still run there.
+fn save(store: &FileScPortPersistence, snapshot: &ScPortSnapshot) -> Result<(), Error> {
+    #[cfg(unix)]
+    return store.save(port(), snapshot);
+    #[cfg(not(unix))]
+    store.save_synced_by(port(), snapshot, |_| Ok(DirectorySync::Synced))
+}
+
 fn port() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap()
 }
@@ -93,9 +103,9 @@ fn nothing_saved_loads_as_none_and_a_save_loads_back() {
     assert_eq!(store.path(), scratch.file("port"));
     assert_eq!(store.load(port()).unwrap(), None);
 
-    store.save(port(), &snapshot(b"first")).unwrap();
+    save(&store, &snapshot(b"first")).unwrap();
     assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"first")));
-    store.save(port(), &snapshot(b"second")).unwrap();
+    save(&store, &snapshot(b"second")).unwrap();
     assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"second")));
     // The file is the format's octets, and no temporary file is left.
     assert_eq!(
@@ -137,15 +147,22 @@ fn debug_output_gives_lengths_not_certificates() {
     );
 }
 
-/// The one decision about durability: a synchronized directory is durable,
-/// a filesystem that can't synchronize one is not, and a platform with no
-/// directory sync is let through (the type's documentation says what that
-/// leaves open on Windows).
+/// The one decision about durability: only a synchronized directory is
+/// durable. A filesystem that can't synchronize one is not, and neither is
+/// a platform with no directory sync (Windows), whose refusal names the
+/// cause and the way out.
 #[test]
-fn only_a_synchronized_directory_or_a_platform_without_the_step_counts_as_saved() {
+fn only_a_synchronized_directory_counts_as_saved() {
     use super::file::durable;
     assert!(durable(DirectorySync::Synced).is_ok());
-    assert!(durable(DirectorySync::NotOnThisPlatform).is_ok());
+    let error = durable(DirectorySync::NotOnThisPlatform).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    let text = error.to_string();
+    assert!(
+        text.contains("cannot be made durable on this platform")
+            && text.contains("supply your own ScPortPersistence"),
+        "{text}"
+    );
     let error = durable(DirectorySync::Unsupported(io::Error::other("no sync"))).unwrap_err();
     assert_eq!(error.to_string(), "no sync");
 }
@@ -154,7 +171,7 @@ fn only_a_synchronized_directory_or_a_platform_without_the_step_counts_as_saved(
 fn a_save_creates_the_directory_it_needs() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("deeper/still/port")).unwrap();
-    store.save(port(), &snapshot(b"first")).unwrap();
+    save(&store, &snapshot(b"first")).unwrap();
     assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"first")));
     // Unix: each directory it made is its owner's alone.
     #[cfg(unix)]
@@ -169,7 +186,7 @@ fn a_save_creates_the_directory_it_needs() {
 fn a_lost_directory_sync_fails_the_save() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
-    store.save(port(), &snapshot(b"served")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
 
     let lost = |_: &Path| Err(io::Error::other("the directory sync was lost"));
     let error = store
@@ -181,7 +198,7 @@ fn a_lost_directory_sync_fails_the_save() {
     );
 
     // The caller's roll-back, a save of what it serves, puts that back.
-    store.save(port(), &snapshot(b"served")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
     assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"served")));
     assert_eq!(scratch.names(), ["port"]);
 }
@@ -206,16 +223,40 @@ fn a_directory_that_cannot_be_synchronized_fails_the_save() {
     );
 }
 
-/// Windows has no directory sync std can reach: the save stands there.
+/// A platform with no directory sync std can reach (Windows) can't make
+/// the save durable either, so it fails the save too.
 #[test]
-fn a_platform_without_a_directory_sync_saves() {
+fn a_platform_without_a_directory_sync_fails_the_save() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
     let none = |_: &Path| Ok(DirectorySync::NotOnThisPlatform);
-    store
+    let error = store
         .save_synced_by(port(), &snapshot(b"new"), none)
-        .unwrap();
-    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"new")));
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("supply your own ScPortPersistence"),
+        "{error}"
+    );
+}
+
+/// Windows: the backend's own save is refused, and since the answer is
+/// known beforehand, nothing is written.
+#[cfg(not(unix))]
+#[test]
+fn a_save_is_refused_before_anything_is_written() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("deeper/port")).unwrap();
+    let error = store.save(port(), &snapshot(b"new")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("supply your own ScPortPersistence"),
+        "{error}"
+    );
+    assert!(scratch.names().is_empty(), "a refused save wrote");
+    assert_eq!(store.load(port()).unwrap(), None);
 }
 
 /// A save that fails before the new file is in place leaves the old file,
@@ -224,13 +265,13 @@ fn a_platform_without_a_directory_sync_saves() {
 fn a_save_that_cannot_be_written_leaves_the_old_file() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
-    store.save(port(), &snapshot(b"served")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
 
     let too_large = snapshot(&vec![
         b'A';
         bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS + 1
     ]);
-    let error = store.save(port(), &too_large).unwrap_err();
+    let error = save(&store, &too_large).unwrap_err();
     assert!(
         matches!(&error, Error::Persistence(refused)
             if refused.kind() == PersistenceErrorKind::RefusedOnEncode),
@@ -244,7 +285,7 @@ fn a_save_that_cannot_be_written_leaves_the_old_file() {
 fn a_damaged_file_is_an_error_that_names_the_file_never_an_empty_store() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
-    store.save(port(), &snapshot(b"served")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
 
     let mut octets = fs::read(scratch.file("port")).unwrap();
     let last = octets.len() - 1;
@@ -291,7 +332,7 @@ fn a_directory_at_the_path_is_an_error() {
     fs::create_dir(scratch.file("port")).unwrap();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
     assert!(store.load(port()).is_err());
-    assert!(store.save(port(), &snapshot(b"new")).is_err());
+    assert!(save(&store, &snapshot(b"new")).is_err());
     assert!(scratch.file("port").is_dir());
 }
 
@@ -313,11 +354,11 @@ fn the_file_is_its_owners_alone() {
             & 0o777
     };
 
-    store.save(port(), &snapshot(b"first")).unwrap();
+    save(&store, &snapshot(b"first")).unwrap();
     assert_eq!(mode(), 0o600);
 
     fs::set_permissions(scratch.file("port"), fs::Permissions::from_mode(0o666)).unwrap();
-    store.save(port(), &snapshot(b"second")).unwrap();
+    save(&store, &snapshot(b"second")).unwrap();
     assert_eq!(mode(), 0o600);
 }
 
@@ -331,7 +372,7 @@ fn a_link_at_the_path_is_not_followed() {
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
     // A sound file of the right port, somewhere else.
     let elsewhere = FileScPortPersistence::new(scratch.file("elsewhere")).unwrap();
-    elsewhere.save(port(), &snapshot(b"theirs")).unwrap();
+    save(&elsewhere, &snapshot(b"theirs")).unwrap();
     let theirs = fs::read(scratch.file("elsewhere")).unwrap();
 
     std::os::unix::fs::symlink(scratch.file("elsewhere"), scratch.file("port")).unwrap();
@@ -346,7 +387,7 @@ fn a_link_at_the_path_is_not_followed() {
 
     fs::remove_file(scratch.file("port")).unwrap();
     std::os::unix::fs::symlink(scratch.file("elsewhere"), scratch.file("port")).unwrap();
-    store.save(port(), &snapshot(b"ours")).unwrap();
+    save(&store, &snapshot(b"ours")).unwrap();
     let saved = fs::symlink_metadata(scratch.file("port")).unwrap();
     assert!(saved.file_type().is_file(), "the save replaced the link");
     assert_eq!(fs::read(scratch.file("elsewhere")).unwrap(), theirs);
@@ -373,7 +414,7 @@ fn a_link_at_the_path_is_not_followed() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
     let elsewhere = FileScPortPersistence::new(scratch.file("elsewhere")).unwrap();
-    elsewhere.save(port(), &snapshot(b"theirs")).unwrap();
+    save(&elsewhere, &snapshot(b"theirs")).unwrap();
     // Making a link needs a privilege a test account may lack.
     if std::os::windows::fs::symlink_file(scratch.file("elsewhere"), scratch.file("port")).is_err()
     {
@@ -391,7 +432,7 @@ fn a_link_at_the_path_is_not_followed() {
 fn a_file_others_can_write_is_refused() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
-    store.save(port(), &snapshot(b"served")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
 
     for open in [0o620, 0o602, 0o666] {
         set_mode(&scratch.file("port"), open);
@@ -407,7 +448,7 @@ fn a_file_others_can_write_is_refused() {
     assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"served")));
 
     set_mode(&scratch.file("port"), 0o666);
-    store.save(port(), &snapshot(b"again")).unwrap();
+    save(&store, &snapshot(b"again")).unwrap();
     assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"again")));
 }
 
@@ -426,13 +467,13 @@ fn a_directory_others_can_write_is_refused() {
         set_mode(&scratch.0, open);
         let error = store.load(port()).unwrap_err();
         assert!(refused_with(&error, text), "{open:o}, no file: {error}");
-        let error = store.save(port(), &snapshot(b"new")).unwrap_err();
+        let error = save(&store, &snapshot(b"new")).unwrap_err();
         assert!(refused_with(&error, text), "{open:o}, save: {error}");
         assert!(scratch.names().is_empty(), "{open:o}: a refused save wrote");
     }
 
     set_mode(&scratch.0, 0o700);
-    store.save(port(), &snapshot(b"served")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
     set_mode(&scratch.0, 0o770);
     let error = store.load(port()).unwrap_err();
     assert!(refused_with(&error, text), "with a file: {error}");

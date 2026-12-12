@@ -18,9 +18,10 @@
 //!   read from: the format has one spelling of each snapshot, so no two
 //!   files decode to the same trust and nothing in a file goes unread;
 //! - a file that decodes is refused for any other object;
-//! - a decode that succeeds allocates only the three certificates (the
-//!   crate's allocator counts, [`crate::allocations`]), so a forged length
-//!   reserves nothing;
+//! - a decode that succeeds allocates only the three certificates, and one
+//!   that refuses at most those and its error (the crate's allocator
+//!   counts, [`crate::allocations`]), so a forged length reserves nothing
+//!   on either path;
 //! - a snapshot that encodes decodes back equal.
 
 use bacnet_objects::network_port::ScPortSnapshot;
@@ -67,6 +68,8 @@ pub fn check(input: &[u8]) -> Option<ScPortSnapshot> {
     let before = crate::allocations();
     let decoded = decode(object(), &file);
     let allocated = crate::allocations() - before;
+    // Refused: at most the certificates read so far and the error's text.
+    assert!(allocated <= 6, "a decode allocated {allocated} times");
     let snapshot = decoded.ok()?;
 
     assert!(allocated <= 3, "a decode allocated {allocated} times");

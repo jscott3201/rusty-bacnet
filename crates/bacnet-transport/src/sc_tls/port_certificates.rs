@@ -52,6 +52,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::time::Duration;
 
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
 use bacnet_types::sc_port::{ScPortRefusal, is_one_pem_block};
@@ -486,10 +487,17 @@ impl ScPortCertificateCandidate {
     /// where an activation takes no certificate outside its validity
     /// period ([`Self::verified`]).
     ///
-    /// The library reports one refusal per role, so a certificate outside
-    /// its validity period is not asked about anything the library checks
-    /// after the date. Stored certificates passed [`Self::verified`] when
-    /// they were activated; the storage has to keep them as they were.
+    /// **The date is excused, nothing else is.** The library's verifier
+    /// checks a certificate's dates before its usages, its issuer and its
+    /// signature, and reports the first refusal only, so a refusal for the
+    /// date says nothing about the rest. When the date is the fault, the
+    /// verdict is therefore asked once more at a moment inside the
+    /// validity period, the nearest one: the library's refusal says how
+    /// far outside `at` is, and the period includes both its ends. Every
+    /// role the port needs must pass there, as for an activation at that
+    /// moment; whatever fault it finds refuses the start. A date refusal
+    /// from which the library gives no distance (a period that ends before
+    /// it begins) refuses too. No date is read from the certificate here.
     pub fn verified_or_outside_validity(
         self,
         direct_accept: bool,
@@ -499,10 +507,48 @@ impl ScPortCertificateCandidate {
         if let Some(other) = (faults.iter().flatten()).find(|fault| !fault.is_outside_validity()) {
             return Err(*other);
         }
-        Ok((self.config, faults.into_iter().flatten().next()))
+        let Some(dated) = faults.into_iter().flatten().next() else {
+            return Ok((self.config, None));
+        };
+        // Only the date so far: everything behind it is still unasked.
+        let inside = inside_validity(&dated, at).ok_or(dated)?;
+        self.config
+            .port_certificate_verdict(direct_accept, inside)?;
+        Ok((self.config, Some(dated)))
     }
+}
+
+/// The moment nearest `at` inside the validity period that `fault`, a
+/// refusal at `at` for the date, is outside of: the period's last second
+/// for an expired certificate, its first for one not yet valid. `None`
+/// when the fault is not for the date, or the library gave no distance.
+///
+/// rustls-webpki takes a time equal to either end of the period
+/// (`check_validity` in its `verify_cert.rs` refuses only a time before
+/// `notBefore` or after `notAfter`), and rustls hands both ends on in its
+/// `ExpiredContext` and `NotValidYetContext`, which
+/// [`ScCertificateRejection`] keeps as the distance.
+fn inside_validity(fault: &ScPortCertificateFault, at: UnixTime) -> Option<UnixTime> {
+    let ScPortCertificateFault::Refused {
+        refusal: ScChainRefusal::Certificate(rejection),
+        ..
+    } = fault
+    else {
+        return None;
+    };
+    let at = at.as_secs();
+    let inside = match rejection {
+        ScCertificateRejection::Expired { by: Some(by) } => at.checked_sub(by.as_secs())?,
+        ScCertificateRejection::NotYetValid { by: Some(by) } => at.checked_add(by.as_secs())?,
+        _ => return None,
+    };
+    Some(UnixTime::since_unix_epoch(Duration::from_secs(inside)))
 }
 
 #[cfg(test)]
 #[path = "port_certificates_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "port_certificates_candidate_tests.rs"]
+mod candidate_tests;

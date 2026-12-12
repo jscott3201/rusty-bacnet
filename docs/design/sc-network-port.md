@@ -1513,7 +1513,14 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   fault refuses) or `verified_or_outside_validity` (a start: a fault of
   the date alone comes back beside the configuration, to be logged and
   shown; every other fault refuses). `verdict` is the dry run and yields
-  nothing. A caller therefore cannot run on written or stored
+  nothing. The library checks a certificate's dates before its usages,
+  issuer and signature and reports only the first refusal, so on a date
+  fault the start's way asks once more at the nearest moment inside the
+  validity period, taken from the distance the library reports (both
+  ends of the period count as inside), and every role must pass there:
+  an expired certificate beside issuers that never issued it does not
+  start. A date refusal with no distance refuses. No date is read from
+  the certificate by our code. A caller therefore cannot run on written or stored
   certificates whose chain, dates and usages were never asked about.
 - *The verdicts.* `ScPortCertificateFault` sorts the library's answers and
   maps to §6.9's table. Not yet valid is reported as expired, since the
@@ -1558,18 +1565,22 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   the effective user and `openat`, which std does not give without
   unsafe code; they come from `nix` (already in the workspace), Unix
   only, behind the crate's `std` feature.
-- *Windows.* Nothing is checked there: the file takes its directory's
-  inherited permissions, and the deployment has to keep the directory's
-  access control list to the device's account. A save there is **not
-  known to be durable**: std has no directory sync and no rename that is
-  written through, so a power loss shortly after a save may bring the
-  earlier file back, and with it a removed issuer. The save still
-  succeeds; one function (`durable` in `sc_persistence.rs`) holds that
-  decision, and one line there turns it into a refusal. Whether Windows
-  refuses instead is the maintainer's to decide.
-- *Not signed.* The snapshot is not authenticated with the held key; the
-  file's protection is the operating system's. Whether to sign it is with
-  the maintainer.
+- *Windows: every save is refused.* Decided (maintainer, 2026-12-12,
+  "Refuse everywhere, Windows included"): a save that cannot be made
+  durable is refused on every platform. std has no directory sync on
+  Windows and no rename that is written through, so a power loss shortly
+  after a save could bring the earlier file back, and with it a removed
+  issuer. One function (`durable` in `sc_persistence.rs`) holds the
+  decision; the file backend's save asks it before writing anything, and
+  the error names the cause and points at supplying an own
+  `ScPortPersistence`. #3078, a durable rename on Windows, is what lifts
+  the refusal. A load still reads a file put at the path, and nothing
+  checks the directory's access control list, which the deployment has to
+  keep to the device's account.
+- *Not signed.* Decided (maintainer, 2026-12-12, "OS checks now, signing
+  as a filed design"): the snapshot is not authenticated with the held
+  key here; its protection is the operating system's, and signing joins
+  #3061.
 - *No key file.* §6.6 keeps the key out of storage, so there is no key
   file for this work to create; the owner-only rule is applied to the
   stored trust state, whose integrity is what an attacker with write
@@ -1587,8 +1598,8 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   the storage (a save of the state it loaded, or of the builder's) and
   reports, in the log and to the application, when SC port changes
   cannot be activated on it: a filesystem with no directory sync, a
-  directory the Unix checks refuse, or a platform whose saves are not
-  known to be durable.
+  directory the Unix checks refuse, or the file backend on Windows,
+  where every save is refused until #3078.
 - 3b-4 adds the check of the configured hubs' chains against the new
   issuers. No real link implements `activate` before that check is in
   place: until then a change of trust could cut the device off from its
