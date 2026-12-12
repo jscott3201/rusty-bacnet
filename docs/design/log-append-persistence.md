@@ -1403,12 +1403,36 @@ which lies before them in the file. So an ordinary power loss never
 leaves a damage report, and a number out of order, an entry that does
 not fit or a bad mark stay damage whatever follows.
 
-**The trade-off.** A marker is durable only with the next sync. Media
-damage to the transactions of the very last sync, together with a power
-loss before the next one, is cut silently where it would have been
-reported: two faults at once, bounded to one cadence of records, which
-the unsynchronized tail may cost anyway. Without a format change no
-rule decides that case from the file alone. The cost is 25 octets per
+**The trade-off.** Damage is reported only while a marker still
+verifies after it. Media damage that takes a failed transaction and
+every marker after it is cut silently, whether or not a sync had covered
+it. Two cases: the transactions of the very last sync, when a power loss
+kept that sync's marker from becoming durable; and, with no power loss
+at all, damage to the journal's last sector, which holds the newest
+marker together with the transactions before it. Each costs at most
+about one cadence of synchronized records, lost with no copy and no
+warning. That is acceptable for these three logs, whose unsynchronized
+tail may cost as much anyway, and never for the Audit Log (§15.7).
+Without a format change no rule decides these cases from the file alone.
+
+**After the cut.** When a whole transaction lies after the failed one
+(the hole proper: T1 applied, T2 lost, T3 kept), T3's number is spent
+and the counter stands above the last number applied. Replay takes a
+transaction only when it follows the one before by one, so nothing
+appended after a cut at T2 could be numbered both above T3 and next
+after T1. The start therefore does not cut: it writes the log as an
+image under the next number of the counter, into the spare slot, and
+empties the journal behind it, the resync path of §15.1. Until that
+image is whole the files are as they were found, and a start cut short
+does the same again; once it is whole it is newer than everything in
+the journal, and a start that finds the old journal beside it finishes
+the empty. No number is reused in any of those states, because nothing
+is appended before the image and its mark are durable. The rule is
+general: a start leaves a journal open for appends only with the
+counter at the last number applied, and writes an image otherwise. A
+plain cut (torn tail, torn write, or a failure with nothing whole after
+it) meets it; every other finding already writes an image or finishes
+an empty at the image's own number. The cost is 25 octets per
 sync: at the default cadence a quarter of an octet per record, and for
 a log sampled slower than its interval 25 octets on each record (see
 the figures below). Octets a peer chooses cannot hide damage: content
@@ -1422,12 +1446,17 @@ shows was given out. A trend or event record's number is not stored: it
 is its position counted back from Total_Record_Count. So when the count
 moves on by k, the records kept are numbered k higher than before; they
 are not left with a gap, which the buffer and ReadRange by sequence
-number cannot express. No new record takes a number a lost one had, and
-a reader that resumes by sequence number above what it has read misses
-nothing; one that resumes below sees kept records again under higher
-numbers, before the LOG_INTERRUPTED record. This is the nearest the
-three logs come to "skipped, never given to other records" (§6.5,
-§12.2 row 7); the Audit Log stores each number and is not affected.
+number cannot express. No new record takes a number the journal shows
+a lost one had. What holds for a reader: one that resumes at or below
+the recovered count sees kept records again under higher numbers,
+before the LOG_INTERRUPTED record, and misses none. Records that were
+served from memory and never synchronized leave no trace in the
+journal, so their numbers are given out again after any restart, as in
+0.16; a reader already past the recovered count can miss the records
+that reuse them. This is the nearest the three logs come to "skipped,
+never given to other records" (§6.5, §12.2 row 7); the Audit Log stores
+each number and is not affected. Whether to keep this rule or fill the
+gap with status records is with the maintainer.
 
 ### 15.5 Smaller decisions
 
@@ -1524,6 +1553,13 @@ PR 6's.
   refuse records and retry.
 - **The in-place wait that abandons a checkpoint** is here: a checkpoint
   gives way between parts to a waiter under the guard.
+- **A journal longer than its cap** is not read at a start: it is
+  damage with nothing known past the image, so the count does not move,
+  and when the copy also fails the unread journal is emptied all the
+  same. These logs accept that; the Audit Log must refuse there.
+- **The counter rule** of §15.3 ("After the cut") holds for any record
+  type: PR 5's start must write an image, not append, whenever a
+  transaction verifies past the last one applied.
 
 ### Not verified
 

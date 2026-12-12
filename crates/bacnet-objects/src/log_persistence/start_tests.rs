@@ -59,9 +59,56 @@ fn starts_the_same_however_often_it_is_cut_short(
                 again, served,
                 "{what}: stopped before step {step}, state {index}"
             );
+            goes_on(
+                &state.files,
+                false,
+                &format!("{what}: stopped before step {step}, state {index}"),
+            );
         }
     }
+    goes_on(files, true, what);
     (served, first)
+}
+
+/// A log started on a copy of `files` goes on: what it takes and
+/// synchronizes is all there at the next start, which finds the journal
+/// sound and keeps no new copy; and again after a second start, with a
+/// checkpoint in it when `checkpoint`. A start that left the counter
+/// anywhere but where replay expects the next transaction fails here.
+fn goes_on(files: &MemoryLogFiles, checkpoint: bool, what: &str) {
+    let files = files.detached();
+    let storage = Counted::on(&files);
+    let mut hour = 10;
+    let mut copies = None;
+    for restart in 0..2 {
+        let mut log = traced_log(&storage).expect("the log starts");
+        let copies = copies.get_or_insert_with(|| files.damaged().len());
+        for _ in 0..2 {
+            hour += 1;
+            log.add_record(trend_record(hour)).unwrap();
+            settled(&mut log);
+        }
+        if checkpoint && restart == 1 {
+            let images = storage.images();
+            while storage.images() == images {
+                log.add_record(big_record(hour)).unwrap();
+                settled(&mut log);
+            }
+            log.add_record(trend_record(hour)).unwrap();
+            settled(&mut log);
+        }
+        let expected = live(&mut log);
+        drop(log);
+        let found = recovered::<BACnetLogRecord>(&files, oid()).unwrap();
+        assert_eq!(found.finding, Finding::Sound, "{what}, restart {restart}");
+        let snapshot = found.snapshot.expect("an image");
+        assert_eq!(
+            (snapshot.records, snapshot.total_record_count),
+            (expected.records, expected.total_record_count),
+            "{what}, restart {restart}"
+        );
+        assert_eq!(files.damaged().len(), *copies, "{what}, restart {restart}");
+    }
 }
 
 /// Files a log left after `records` small records, each synchronized.
@@ -255,11 +302,19 @@ fn files_never_synchronized() -> MemoryLogFiles {
 
 /// The hole a file system that allocates late can leave (§14.7): an
 /// unsynchronized transaction lost as zeros, a later one kept. No sync
-/// marker follows, so nothing here was ever promised: the start cuts the
-/// journal there, as it cuts a torn tail, with no copy and no move of the
-/// count. The same for a transaction that fails its checksum.
+/// marker follows, so nothing here was ever promised: the start drops
+/// the journal from there, as it cuts a torn tail, with no copy and no
+/// move of the count. The same for a transaction that fails its checksum.
+///
+/// The transaction kept after the hole has spent its number, and replay
+/// takes a transaction only when it follows the one before by one: so the
+/// start does not cut and append, which would leave a gap for the next
+/// start to read as damage. It writes the log as an image numbered above
+/// every transaction seen and empties the journal behind it, and what the
+/// log then takes is all there after the next start and the one after
+/// (`goes_on`, from every state a power loss during this start leaves).
 #[test]
-fn a_hole_or_a_failed_transaction_no_sync_covered_is_cut_off_without_a_copy() {
+fn a_hole_or_a_failed_transaction_no_sync_covered_is_dropped_without_a_copy() {
     let files = files_never_synchronized();
     let journal = files.journal().unwrap();
     let found = transactions(&journal);
@@ -278,7 +333,16 @@ fn a_hole_or_a_failed_transaction_no_sync_covered_is_cut_off_without_a_copy() {
         assert_eq!(served.records, vec![trend_record(1)], "{what}");
         assert_eq!(served.total_record_count, 1, "{what}");
         assert_eq!(after.damaged(), vec![], "{what}");
-        assert_eq!(after.journal().unwrap().len(), offset, "{what}");
+        assert_eq!(
+            after.journal().unwrap().len(),
+            TRANSACTIONS_OFFSET,
+            "{what}"
+        );
+        // Three transactions were numbered 2 to 4 after the first image.
+        let again = recovered::<BACnetLogRecord>(&after, oid()).unwrap();
+        assert_eq!(again.finding, Finding::Sound, "{what}");
+        assert_eq!(again.image.map(|image| image.0), Some(5), "{what}");
+        assert_eq!((again.last_number, again.highest_number), (5, 5), "{what}");
     }
 }
 
@@ -372,6 +436,11 @@ fn an_image_ahead_of_its_journal_has_the_empty_finished() {
     assert_eq!(started, served);
     assert_eq!(after.journal().unwrap().len(), TRANSACTIONS_OFFSET);
     assert_eq!(after.damaged(), vec![]);
+    // The image found is the newest still: the start wrote none, and the
+    // counter stands at its number, where the next transaction follows.
+    let again = recovered::<BACnetLogRecord>(&after, oid()).unwrap();
+    assert_eq!(again.image.map(|image| image.0), Some(last));
+    assert_eq!((again.last_number, again.highest_number), (last, last));
 }
 
 /// A journal with nothing in it beside an image that had one: the

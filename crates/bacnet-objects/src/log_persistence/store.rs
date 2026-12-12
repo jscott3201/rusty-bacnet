@@ -350,8 +350,9 @@ impl<R: SnapshotRecord> LogStore<R> {
                     log_warn!(
                         log = %oid,
                         %error,
-                        "A log's storage failed; it is written again whole from memory, \
-                         now and then on a backoff"
+                        "A log could not journal a change, because its storage failed or the \
+                         change is longer than the journal may be; it is written again whole \
+                         from memory, now and then on a backoff"
                     );
                 }
             },

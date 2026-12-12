@@ -5695,7 +5695,8 @@ server.add_trend_log_multiple(
   records (Trend Log), 178,426 (Event Log) or 15,848 (Trend Log Multiple); a
   larger `buffer_size` raises `BacnetError`.
 - The `add_*` methods return nothing, so to tell whether a log will reopen,
-  check whether `<storage_path>.slot0` or `.slot1` exists before the call.
+  check before the call whether `<storage_path>.slot0` or `.slot1` exists and
+  is not empty (a first start that was cut short can leave both empty).
   The files outlive the log: deleting the object leaves them, and a log
   added again with the same `storage_path` reopens from them.
 - Files that can't be read raise `BacnetError`. One damaged slot (cut

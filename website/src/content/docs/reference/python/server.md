@@ -998,7 +998,8 @@ records (178426 for an Event Log, 828251 for a Trend Log); a larger
 `buffer_size`, or files that can't be read, that another process
 has open or that hold another object's state, raise BacnetError. To
 tell whether a log will
-reopen, check whether either slot file exists before the call. The
+reopen, check before the call whether either slot file exists and is
+not empty: a first start that was cut short can leave both empty. The
 files outlive the log: one added again on them reopens.
 
 ### BACnetServer.add_event_log

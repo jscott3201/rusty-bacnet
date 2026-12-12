@@ -179,16 +179,43 @@ fn run(crash: Option<usize>, fail: Option<usize>) -> Run {
     }
 }
 
+/// A log started on a copy of `files` takes a record and synchronizes it,
+/// and the start after that finds the journal sound with the record in
+/// it: the first start left its counter where replay expects the next
+/// transaction.
+pub(super) fn goes_on_after_a_restart(files: &MemoryLogFiles, what: &str) {
+    let files = files.detached();
+    let storage = Counted::on(&files);
+    let mut log = traced_log(&storage).unwrap_or_else(|| panic!("{what}: the log starts"));
+    log.add_record(trend_record(23)).unwrap();
+    settled(&mut log);
+    let expected = live(&mut log);
+    drop(log);
+    let found = recovered::<BACnetLogRecord>(&files, oid()).unwrap();
+    assert_eq!(found.finding, Finding::Sound, "{what}: after a restart");
+    let snapshot = found.snapshot.expect("an image");
+    assert_eq!(
+        (snapshot.records, snapshot.total_record_count),
+        (expected.records, expected.total_record_count),
+        "{what}: after a restart"
+    );
+}
+
 /// Every state a power loss may leave after `run` holds a log the run
 /// handed over, no older than the last one synchronized, and reads as no
-/// damage. Returns how many of the states held a hole.
-fn check(run: &Run, what: &str) -> usize {
+/// damage; a log started on it goes on, and restarts sound (from every
+/// state with `restart`, else from those with a hole). Returns how many
+/// of the states held a hole.
+fn check(run: &Run, restart: bool, what: &str) -> usize {
     let mut holes = 0;
     for (index, state) in run.storage.faults().crash_states().iter().enumerate() {
         let what = format!("{what}, state {index}");
         let found = recovered::<BACnetLogRecord>(&state.files, oid())
             .unwrap_or_else(|error| panic!("{what}: a start refuses the files: {error:?}"));
         holes += usize::from(state.hole);
+        if restart || state.hole {
+            goes_on_after_a_restart(&state.files, &what);
+        }
         if state.torn_start {
             // A mark written in part, which one sector never is, reads as
             // damage; what verifies is still served.
@@ -257,7 +284,7 @@ fn the_script_runs_clean_through_two_checkpoints() {
     last.generation = stored.generation;
     assert_eq!(stored, last);
     assert_eq!(clean.synchronized, clean.handed.len());
-    check(&clean, "no fault");
+    check(&clean, true, "no fault");
 }
 
 /// §6.8 rows 1 to 6: a power loss before each step storage takes.
@@ -268,7 +295,7 @@ fn a_power_loss_at_any_step_leaves_a_log_that_was_handed_over() {
     let mut holes = 0;
     for step in 0..=steps {
         let crashed = run(Some(step), None);
-        holes += check(&crashed, &format!("stopped before step {step}"));
+        holes += check(&crashed, true, &format!("stopped before step {step}"));
     }
     // The model's late-allocation states were among them.
     assert!(holes > 0);
@@ -281,7 +308,7 @@ fn a_power_loss_after_a_failed_step_leaves_a_log_that_was_handed_over() {
     let steps = run(None, None).steps;
     for fail in 0..steps {
         let failed = run(None, Some(fail));
-        check(&failed, &format!("step {fail} failed"));
+        check(&failed, true, &format!("step {fail} failed"));
         // The log caught up: storage holds what it last handed over.
         if let Some(last) = failed.handed.last() {
             let mut stored = failed.storage.stored::<BACnetLogRecord>(oid());
@@ -292,6 +319,7 @@ fn a_power_loss_after_a_failed_step_leaves_a_log_that_was_handed_over() {
             let crashed = run(Some(crash), Some(fail));
             check(
                 &crashed,
+                false,
                 &format!("step {fail} failed, stopped before step {crash}"),
             );
         }

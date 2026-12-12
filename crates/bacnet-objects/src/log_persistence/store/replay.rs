@@ -24,14 +24,25 @@
 //! warning. With a marker after it, a sync covered the failed octets, and
 //! it is damage.
 //!
-//! The marker itself is durable only with the next sync, so the
-//! transactions of the last sync before a power loss have no marker
-//! behind them yet. Media damage to exactly those, together with that
-//! power loss, is cut silently where it would have been reported: two
-//! faults at once, costing at most the records of one cadence, which the
-//! log's unsynchronized tail may cost anyway. Octets a peer chose (a
+//! What this gives up: damage is reported only while a marker still
+//! verifies after it. Media damage that takes a failed transaction and
+//! every marker after it is cut silently, synchronized or not. That is
+//! damage to the transactions of the last sync when a power loss kept its
+//! marker from becoming durable, and also, with no power loss at all,
+//! damage to the journal's last sector, which holds the newest marker
+//! with the transactions before it. Either way it costs at most about one
+//! cadence of synchronized records, which go without a damaged copy or a
+//! warning. These three logs accept that, since their unsynchronized tail
+//! may cost as much anyway; the Audit Log, whose records are acknowledged
+//! once synchronized, must not use this rule. Octets a peer chose (a
 //! record's contents) that spell a marker can only turn a hole into a
 //! damage report.
+//!
+//! A cut that leaves a whole transaction behind it (the one kept after a
+//! hole) cannot be followed by an append: that transaction's number is
+//! spent, and replay takes a transaction only when it follows the last
+//! one applied by one. The start writes an image instead
+//! ([`super::start`]).
 
 use alloc::collections::VecDeque;
 

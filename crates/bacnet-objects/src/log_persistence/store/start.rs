@@ -16,7 +16,10 @@
 //!    as they were found ([`read`]).
 //! 4. Deal with what was found, by its [`Finding`] ([`Starting::finish`]):
 //!    - a torn tail, or a failed transaction no sync is known to have
-//!      covered: cut the journal there. No copy, no warning;
+//!      covered: cut the journal there. No copy, no warning. When a
+//!      transaction verifies after the failed one (a hole), its number is
+//!      spent and nothing appended here could follow on, so the log is
+//!      written as an image instead, as below;
 //!    - an image with every transaction in it: empty the journal with
 //!      that image's mark, which a checkpoint cut short had not;
 //!    - damage: keep a numbered copy of the journal *first*, then warn,
@@ -69,6 +72,10 @@ pub(super) struct Starting<R: SnapshotRecord> {
     image_generation: u64,
     image_total_record_count: u32,
     skipped: u64,
+    /// A transaction verifies past the last one applied, so the counter
+    /// stands above the number replay expects next: nothing may be
+    /// appended to this journal, only an image written.
+    numbers_ahead: bool,
 }
 
 /// Read one part whole, or say it is too long to read.
@@ -168,6 +175,7 @@ pub(super) fn read<R: SnapshotRecord>(
         image_generation,
         image_total_record_count,
         skipped: recovered.skipped,
+        numbers_ahead: recovered.highest_number > recovered.last_number,
     };
     Ok((starting, reopened.then_some(snapshot)))
 }
@@ -188,6 +196,7 @@ impl<R: SnapshotRecord> Starting<R> {
             image_generation,
             image_total_record_count,
             skipped,
+            numbers_ahead,
         } = self;
         let mut write_image = resized;
         match finding {
@@ -210,10 +219,21 @@ impl<R: SnapshotRecord> Starting<R> {
                     dropped = journal_len.saturating_sub(at),
                     "Cutting off the end of a log journal that was never synchronized whole"
                 );
-                match storage.cut_journal(at) {
-                    Ok(()) => journal.journal_len = at,
-                    // A medium that cannot shorten its journal.
-                    Err(_) => write_image = true,
+                if numbers_ahead {
+                    // A hole: a transaction verifies after the cut, and
+                    // its number is spent. The next transaction must
+                    // follow the last one applied by one, so it cannot
+                    // go into this journal: an image under the next
+                    // number takes its place, and the journal is emptied
+                    // behind it. The journal is not cut first, so the
+                    // files stay as found until that image is whole.
+                    write_image = true;
+                } else {
+                    match storage.cut_journal(at) {
+                        Ok(()) => journal.journal_len = at,
+                        // A medium that cannot shorten its journal.
+                        Err(_) => write_image = true,
+                    }
                 }
             }
             Finding::FinishEmpty => {
@@ -258,6 +278,11 @@ impl<R: SnapshotRecord> Starting<R> {
                 write_image = true;
             }
         }
+        // The rule every arm above keeps: a journal that will take
+        // appends has its counter at the last number applied, since replay
+        // takes a transaction only when it follows on by one. Anything
+        // else gets an image, whose number is above every one seen.
+        write_image |= numbers_ahead;
         if !write_image {
             return Ok(Started { journal, handed });
         }

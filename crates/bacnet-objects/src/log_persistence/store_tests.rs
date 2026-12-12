@@ -68,6 +68,10 @@ fn a_checkpoint_synchronizes_its_image_before_it_empties_the_journal() {
     assert!(longest + 7000 > MIN_CHECKPOINT_OCTETS, "{longest}");
     assert_eq!(journal_len(&storage), TRANSACTIONS_OFFSET);
     assert_eq!(storage.empties(), emptied + 1);
+    // One image since the first, and no fault was armed: the image is
+    // the checkpoint's, not one a failed step had the log write from
+    // memory (that one would take a number of its own, checked below).
+    assert_eq!(storage.images(), 2);
 
     let trace = storage.faults().trace();
     let last = |line: &str| {
