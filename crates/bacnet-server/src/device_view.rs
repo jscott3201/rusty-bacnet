@@ -378,6 +378,9 @@ impl BACnetObject for DeviceReadView<'_> {
     fn audit_log(&self) -> Option<&dyn AuditLog> {
         self.object.audit_log()
     }
+    fn holds_storage_lock(&self) -> bool {
+        self.object.holds_storage_lock()
+    }
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
         self.object.file_configuration()
     }

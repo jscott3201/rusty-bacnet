@@ -481,34 +481,37 @@ fn copy_ceiling(size: u32, per_record: usize) -> u64 {
 fn the_append_that_synchronizes_allocates_for_its_record_alone() {
     // The log hands its writer the one record (a copy of it, its encoded
     // entry and the queue's entry), whatever the log's size; 0.16 copied
-    // every resident record here. Measured: 6 calls and 302 octets for a
-    // Trend Log, 61 and 1,418 for an Event Log's alarm, 7 and 380 for a
-    // Trend Log Multiple.
+    // every resident record here. The queue's buffers go back and forth
+    // between the log and its writer, which keeps their room, so the
+    // append does not grow them again (three calls fewer than when the
+    // writer took them away). Measured: 3 calls and 56 octets for a Trend
+    // Log, 58 and 1,094 for an Event Log's alarm, 4 and 120 for a Trend
+    // Log Multiple.
     for size in [1_000, 10_000] {
         let (calls, octets) = commit_append_allocations::<TrendLogObject>(size);
-        at_most(&format!("Trend Log of {size}, allocation calls"), calls, 8);
+        at_most(&format!("Trend Log of {size}, allocation calls"), calls, 4);
         at_most(
             &format!("Trend Log of {size}, octets allocated"),
             octets,
-            512,
+            128,
         );
         let (calls, octets) = commit_append_allocations::<EventLogObject>(size);
-        at_most(&format!("Event Log of {size}, allocation calls"), calls, 64);
+        at_most(&format!("Event Log of {size}, allocation calls"), calls, 59);
         at_most(
             &format!("Event Log of {size}, octets allocated"),
             octets,
-            1_536,
+            1_280,
         );
         let (calls, octets) = commit_append_allocations::<TrendLogMultipleObject>(size);
         at_most(
             &format!("Trend Log Multiple of {size}, allocation calls"),
             calls,
-            8,
+            5,
         );
         at_most(
             &format!("Trend Log Multiple of {size}, octets allocated"),
             octets,
-            512,
+            192,
         );
     }
 }

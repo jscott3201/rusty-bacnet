@@ -158,6 +158,10 @@ macro_rules! engine_storage {
             fn keep_damaged(&self, most: usize) -> Result<(), bacnet_types::error::Error> {
                 self.0.keep_damaged(most)
             }
+
+            fn close(&self) {
+                self.0.close();
+            }
         }
     };
 }

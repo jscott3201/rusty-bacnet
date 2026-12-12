@@ -399,6 +399,10 @@ impl LogStorage for CountingStorage {
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {
         self.log.keep_damaged(most)
     }
+
+    fn close(&self) {
+        self.log.close();
+    }
 }
 
 impl AuditLogPersistence for CountingStorage {

@@ -61,9 +61,21 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// that stalls holds stop up, and a warning naming the objects still
     /// saving is logged after 5 s and every 30 s after that.
     ///
+    /// A log whose storage failed and could not be written again by then
+    /// holds less in storage than it served. Stop still does everything
+    /// else, the log's storage is closed and free, and stop then returns
+    /// [`Error::Persistence`] naming each such object, once: a second
+    /// stop returns `Ok`. A failure of the transport's cleanup is
+    /// returned first, and the stop that then succeeds returns this one.
+    /// Each such object is logged as a warning with its error too, which
+    /// is all there is when stop leaves the release to a task (below).
+    ///
     /// An application holding the database is not waited for, beyond the
     /// bounded wait for release tasks described below and one more case:
-    /// when the database has one of those three kinds of log in it, stop
+    /// when an object in the database holds storage through a lock
+    /// ([`BACnetObject::holds_storage_lock`](bacnet_objects::traits::BACnetObject::holds_storage_lock):
+    /// one of those logs, built on storage), or the database cannot be
+    /// read to tell, stop
     /// waits for the guard for what is left of those same 5 s (5 s in
     /// all, not 5 more), so that a read in flight does not
     /// leave a log's storage taken; past that it warns, naming the logs,
@@ -105,6 +117,17 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// but the link's part: the node's other roles answer through the shared
     /// layer, and the node stops it (#2617).
     pub async fn stop(&mut self) -> Result<(), Error> {
+        self.stop_all().await?;
+        // Everything is stopped and every storage closed. What is left
+        // to say is that some object's storage holds less than it served.
+        self.unsaved_at_stop
+            .take()
+            .map_or(Ok(()), |error| Err(*error))
+    }
+
+    /// [`stop`](Self::stop), but for the report of objects whose last
+    /// saves failed.
+    async fn stop_all(&mut self) -> Result<(), Error> {
         if let Some(network) = self.network.as_ref().filter(|_| self.owns_link()) {
             network.seal_responses();
         }
@@ -209,7 +232,13 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // database gets what the wait above left of its bound.
         let guard_wait =
             super::durable_writes::RELEASE_GUARD_WAIT.saturating_sub(waiting.elapsed());
-        super::durable_writes::settle_forgotten(&self.db, guard_wait).await;
+        let unsaved = super::durable_writes::settle_forgotten(&self.db, guard_wait).await;
+        if let Some(error) = unsaved.into_error() {
+            // Returned once the rest of stop is done, by the stop that
+            // gets there: a stop cancelled after this keeps it for the
+            // next one.
+            self.unsaved_at_stop = Some(Box::new(error));
+        }
         // Nothing can own a Command or Channel run any more. End the runs let
         // go of while the database was busy where they stood, then any run no
         // task took up, so none is left in progress (#1252). An application
@@ -228,7 +257,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // claim may change again (#2846).
         self.serving = None;
         if let Some(error) = &self.transport_cleanup_error {
-            return Err(cleanup_failed(error.clone()));
+            return Err(cleanup_failed(error.to_string()));
         }
         if !self.owns_link() {
             // The node's layer, which the node stops: let go of it (#2617).
@@ -262,7 +291,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             }
             Err(error) => {
                 let message = format!("transport cleanup task failed: {error}");
-                self.transport_cleanup_error = Some(message.clone());
+                self.transport_cleanup_error = Some(message.as_str().into());
                 Err(cleanup_failed(message))
             }
         }

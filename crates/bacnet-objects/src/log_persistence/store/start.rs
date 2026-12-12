@@ -76,6 +76,26 @@ pub(super) struct Starting<R: SnapshotRecord> {
     /// stands above the number replay expects next: nothing may be
     /// appended to this journal, only an image written.
     numbers_ahead: bool,
+    /// No transaction of the journal follows on from the image: whatever
+    /// it holds after its mark, the image holds already.
+    nothing_applied: bool,
+    /// Closes the storage unless the start comes through.
+    opened: CloseUnlessStarted,
+}
+
+/// A storage that was opened for a start. Dropped before the start has
+/// come through (the image or journal is refused, the log object refuses
+/// the state, a storage call fails), it closes the storage: the lock the
+/// open took is given up, whoever else holds the storage, and the files
+/// can be opened again through a new one.
+struct CloseUnlessStarted(Option<Arc<dyn LogStorage>>);
+
+impl Drop for CloseUnlessStarted {
+    fn drop(&mut self) {
+        if let Some(storage) = self.0.take() {
+            storage.close();
+        }
+    }
 }
 
 /// Read one part whole, or say it is too long to read.
@@ -111,6 +131,7 @@ pub(super) fn read<R: SnapshotRecord>(
 ) -> Result<(Starting<R>, Option<LogSnapshot<R>>), Error> {
     let limits = LogLimits::new(MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_BYTES)?;
     let lengths = storage.open(&journal::new_journal(oid), limits)?;
+    let opened = CloseUnlessStarted(Some(Arc::clone(&storage)));
     let mut slots = [None, None];
     for (index, (octets, length)) in slots.iter_mut().zip(lengths.slots).enumerate() {
         if length > 0
@@ -176,6 +197,8 @@ pub(super) fn read<R: SnapshotRecord>(
         image_total_record_count,
         skipped: recovered.skipped,
         numbers_ahead: recovered.highest_number > recovered.last_number,
+        nothing_applied: recovered.last_number == image_generation,
+        opened,
     };
     Ok((starting, reopened.then_some(snapshot)))
 }
@@ -197,9 +220,33 @@ impl<R: SnapshotRecord> Starting<R> {
             image_total_record_count,
             skipped,
             numbers_ahead,
+            nothing_applied,
+            mut opened,
         } = self;
         let mut write_image = resized;
+        // The image's mark, written again over a journal the image holds
+        // all of.
+        let empty_behind_image = |journal: &mut Journal<R>| -> Result<(), Error> {
+            let mark = Mark {
+                generation: image_generation,
+                total_record_count: u64::from(image_total_record_count),
+            }
+            .encode()?;
+            storage.empty_journal(&mark)?;
+            journal.journal_len = TRANSACTIONS_OFFSET;
+            Ok(())
+        };
         match finding {
+            // The mark is the image's and transactions lie after it that
+            // the image holds: a checkpoint's mark reached storage and its
+            // truncate did not. They would count against the journal's
+            // room until the next image, and a journal full of them would
+            // refuse the first change that came, so they go now.
+            Finding::Sound if nothing_applied && journal_len > TRANSACTIONS_OFFSET => {
+                if !write_image && !numbers_ahead {
+                    empty_behind_image(&mut journal)?;
+                }
+            }
             Finding::Sound => {}
             Finding::FirstOpen => write_image = true,
             Finding::Upgrade => {
@@ -228,6 +275,10 @@ impl<R: SnapshotRecord> Starting<R> {
                     // behind it. The journal is not cut first, so the
                     // files stay as found until that image is whole.
                     write_image = true;
+                } else if nothing_applied && !write_image && at > TRANSACTIONS_OFFSET {
+                    // Everything before the cut is in the image: the
+                    // journal is emptied, as for a sound one above.
+                    empty_behind_image(&mut journal)?;
                 } else {
                     match storage.cut_journal(at) {
                         Ok(()) => journal.journal_len = at,
@@ -238,13 +289,7 @@ impl<R: SnapshotRecord> Starting<R> {
             }
             Finding::FinishEmpty => {
                 if !write_image {
-                    let mark = Mark {
-                        generation: image_generation,
-                        total_record_count: u64::from(image_total_record_count),
-                    }
-                    .encode()?;
-                    storage.empty_journal(&mark)?;
-                    journal.journal_len = TRANSACTIONS_OFFSET;
+                    empty_behind_image(&mut journal)?;
                 }
             }
             Finding::LostJournal => {
@@ -284,10 +329,12 @@ impl<R: SnapshotRecord> Starting<R> {
         // else gets an image, whose number is above every one seen.
         write_image |= numbers_ahead;
         if !write_image {
+            opened.0 = None;
             return Ok(Started { journal, handed });
         }
         let mut snapshot = live();
         journal.write_resync(&mut snapshot)?;
+        opened.0 = None;
         Ok(Started {
             journal,
             handed: LogState::of_snapshot(&snapshot),

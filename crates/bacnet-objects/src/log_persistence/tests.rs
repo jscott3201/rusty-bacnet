@@ -78,6 +78,7 @@ pub(crate) struct Counted {
     syncs: AtomicU64,
     images: AtomicU64,
     empties: AtomicU64,
+    closes: AtomicU64,
     /// Faults for the next storage opened: the step it stops dead before,
     /// and the step it fails once.
     armed: Mutex<(Option<usize>, Option<usize>)>,
@@ -107,6 +108,7 @@ impl Counted {
             syncs: AtomicU64::new(0),
             images: AtomicU64::new(0),
             empties: AtomicU64::new(0),
+            closes: AtomicU64::new(0),
             armed: Mutex::new((None, None)),
             numbers: Mutex::new(Vec::new()),
             image_begun: std::sync::atomic::AtomicBool::new(false),
@@ -178,6 +180,11 @@ impl Counted {
     /// Times the journal was emptied.
     pub(crate) fn empties(&self) -> u64 {
         self.empties.load(Ordering::SeqCst)
+    }
+
+    /// Times the log closed the storage.
+    pub(crate) fn closes(&self) -> u64 {
+        self.closes.load(Ordering::SeqCst)
     }
 
     /// Fail the next step that changes anything, once.
@@ -323,6 +330,15 @@ impl LogStorage for Counted {
 
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {
         self.with(|storage| storage.keep_damaged(most))
+    }
+
+    fn close(&self) {
+        // The storage stays, closed, for its counts and faults; the next
+        // open makes a new one on the same files.
+        if let Some((storage, _)) = &*self.inner.lock().unwrap() {
+            storage.close();
+        }
+        self.closes.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -769,6 +785,9 @@ impl LogStorage for ThreadNoting {
     }
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {
         self.0.keep_damaged(most)
+    }
+    fn close(&self) {
+        self.0.close();
     }
 }
 

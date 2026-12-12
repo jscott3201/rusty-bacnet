@@ -757,6 +757,16 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
         None
     }
 
+    /// Whether the object holds storage that shuts every other opener out
+    /// (a log's lock file) until it lets go of it, through
+    /// [`DurableWrites::release_storage`] or by being dropped. A host that
+    /// stops looks here, without the write guard, to tell whether it has
+    /// storage to free before the same files can be opened again. The
+    /// default holds none.
+    fn holds_storage_lock(&self) -> bool {
+        false
+    }
+
     /// Borrow this object's trusted local File configuration, which bindings
     /// use to set the pending payload, access method and growth limits
     /// without downcasting the object. Not public API yet (#2179).

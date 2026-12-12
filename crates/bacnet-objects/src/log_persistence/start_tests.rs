@@ -504,3 +504,136 @@ fn a_second_log_on_the_same_files_is_refused() {
     drop(first);
     open().unwrap();
 }
+
+/// A start that is refused after the storage was opened (here the files
+/// are another object's) closes it: the lock is free at once, though the
+/// caller still holds the storage, and that storage opens nothing more.
+#[test]
+fn a_start_refused_after_the_open_closes_the_storage() {
+    let files = files_after(2);
+    let storage = Arc::new(MemoryLogStorage::new(files.clone()));
+    assert!(TrendLogObject::with_storage(2, "TL-2", 4, storage.clone()).is_err());
+    assert!(!files.is_locked(), "the refused start let go of the files");
+    assert!(
+        TrendLogObject::with_storage(1, "TL-1", 4, storage.clone()).is_err(),
+        "a closed storage is not opened again"
+    );
+    let again =
+        TrendLogObject::with_storage(1, "TL-1", 4, Arc::new(MemoryLogStorage::new(files.clone())))
+            .expect("a new storage opens them");
+    assert_eq!(again.records().len(), 2);
+    drop(storage);
+}
+
+/// Files whose journal carries the newest image's mark and, after it,
+/// the transactions that image holds: an emptying whose first octets
+/// reached storage and whose truncation did not. Returns them with the
+/// log they hold.
+fn files_with_a_journal_the_image_holds() -> (MemoryLogFiles, LogSnapshot<BACnetLogRecord>) {
+    let storage = Counted::new();
+    let mut log = traced_log(&storage).unwrap();
+    let mut hour = 0;
+    let mut before = Vec::new();
+    while storage.images() < 2 {
+        before = storage.files.journal().unwrap();
+        hour += 1;
+        log.add_record(big_record(hour)).unwrap();
+        settled(&mut log);
+    }
+    let served = live(&mut log);
+    drop(log);
+    let files = storage.files.detached();
+    let mut journal = files.journal().unwrap();
+    assert_eq!(journal.len(), TRANSACTIONS_OFFSET, "emptied by the image");
+    journal.extend_from_slice(&before[TRANSACTIONS_OFFSET..]);
+    files.set_journal(Some(journal));
+    (files, served)
+}
+
+/// Such a journal reads as sound, with nothing to apply, and the start
+/// empties it.
+#[test]
+fn a_journal_the_image_already_holds_is_emptied() {
+    let (files, served) = files_with_a_journal_the_image_holds();
+    let found = recovered::<BACnetLogRecord>(&files, oid()).unwrap();
+    assert_eq!(found.finding, Finding::Sound);
+    assert_eq!(
+        found.last_number,
+        found.image.as_ref().map(|image| image.0).unwrap()
+    );
+
+    let (started, after) = starts_the_same_however_often_it_is_cut_short(&files, "held");
+    assert_eq!(started, served);
+    assert_eq!(after.journal().unwrap().len(), TRANSACTIONS_OFFSET);
+    assert_eq!(after.damaged(), vec![]);
+}
+
+/// Left there, those transactions would take up the journal's room: a
+/// journal full of them would refuse the first change that came, since a
+/// checkpoint has nothing to fold while no transaction follows the
+/// image. Here the journal found has room for eight octets more. The
+/// first record after the start goes in as a transaction all the same,
+/// and no image has to answer a refusal.
+#[test]
+fn the_first_change_after_a_full_journal_the_image_holds_is_not_refused() {
+    use crate::snapshot::journal::{Entry, TransactionBuilder};
+
+    let (files, _) = files_with_a_journal_the_image_holds();
+    // The journal's hard cap while the image is under 64 KiB.
+    let hard_cap = 2 * 64 * 1024;
+    assert!(files.slot(0).unwrap().len() < 64 * 1024);
+    assert!(files.slot(1).unwrap().len() < 64 * 1024);
+    // Filled up with one more transaction the image holds: it carries
+    // the number of the first one there.
+    let mut journal = files.journal().unwrap();
+    let number = journal::transactions_after(&journal, TRANSACTIONS_OFFSET)
+        .next()
+        .unwrap()
+        .number();
+    let filler = |payload: usize| {
+        let mut builder = TransactionBuilder::new(number);
+        builder.push(&Entry::Settings(&vec![0; payload])).unwrap();
+        builder.finish().unwrap()
+    };
+    let room = hard_cap - 8 - journal.len();
+    journal.extend_from_slice(&filler(room - filler(0).len()));
+    assert_eq!(journal.len() + 8, hard_cap);
+    files.set_journal(Some(journal));
+    let found = recovered::<BACnetLogRecord>(&files, oid()).unwrap();
+    assert_eq!(found.finding, Finding::Sound);
+
+    let storage = Counted::on(&files);
+    let mut log = trend_log(&storage).unwrap();
+    assert_eq!(files.journal().unwrap().len(), TRANSACTIONS_OFFSET);
+    log.add_record(trend_record(23)).unwrap();
+    settled(&mut log);
+    assert!(storage.appends() > 0, "the record went in as a transaction");
+    assert_eq!(storage.images(), 0, "and no image had to answer a refusal");
+    drop(log);
+    let stored = recovered::<BACnetLogRecord>(&files, oid()).unwrap();
+    assert_eq!(stored.finding, Finding::Sound);
+    assert_eq!(
+        stored.snapshot.unwrap().records.last(),
+        Some(&trend_record(23))
+    );
+}
+
+/// The same journal with a torn tail: nothing before the cut follows the
+/// image either, so it is emptied, not cut.
+#[test]
+fn a_torn_journal_the_image_already_holds_is_emptied() {
+    let (files, served) = files_with_a_journal_the_image_holds();
+    let mut journal = files.journal().unwrap();
+    journal.truncate(journal.len() - 3);
+    files.set_journal(Some(journal));
+    let found = recovered::<BACnetLogRecord>(&files, oid()).unwrap();
+    assert!(
+        matches!(found.finding, Finding::Cut(_)),
+        "{:?}",
+        found.finding
+    );
+    let (started, after) = starts_the_same_however_often_it_is_cut_short(&files, "held, torn");
+    assert_eq!(started, served);
+    assert_eq!(after.journal().unwrap().len(), TRANSACTIONS_OFFSET);
+    assert_eq!(after.damaged(), vec![]);
+}

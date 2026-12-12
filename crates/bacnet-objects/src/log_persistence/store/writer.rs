@@ -162,7 +162,8 @@ impl Wake {
 
 /// What the save writer's thread runs.
 pub(super) struct WriterSide<R: SnapshotRecord> {
-    /// `None` once the log is gone; see [`close`](Self::close).
+    /// `None` once the log has let go of its storage; see
+    /// [`close`](Self::close).
     journal: Mutex<Option<Journal<R>>>,
     queue: Arc<Mutex<Queue<R>>>,
     generation: Arc<AtomicU64>,
@@ -194,14 +195,15 @@ impl<R: SnapshotRecord> WriterSide<R> {
                 std::thread::sleep(late);
             }
         }
-        let (resync, pending, sync) = {
+        // The queue's buffers are swapped for the pair this pass emptied
+        // last, not taken: the log's side then queues its next records
+        // into space it has used before, and allocates nothing for them.
+        let (resync, sync) = {
             let mut queue = self.queue.lock();
-            (
-                queue.resync.take(),
-                core::mem::take(&mut queue.pending),
-                core::mem::take(&mut queue.sync),
-            )
+            core::mem::swap(&mut queue.pending, &mut journal.taken);
+            (queue.resync.take(), core::mem::take(&mut queue.sync))
         };
+        let pending = core::mem::take(&mut journal.taken);
         let presses = || self.queue.lock().presses();
         let result = journal.pass(
             resync,
@@ -210,6 +212,8 @@ impl<R: SnapshotRecord> WriterSide<R> {
             wake.checkpoint,
             &presses,
         );
+        journal.taken = pending;
+        journal.taken.recycle();
         if result.is_err() {
             journal.refusing = true;
         }
@@ -226,12 +230,16 @@ impl<R: SnapshotRecord> WriterSide<R> {
 }
 
 impl<R: SnapshotRecord> WriterSide<R> {
-    /// Let go of the storage. The log's store calls this once its writer
-    /// has ended, so the storage's lock is free when the log's drop
-    /// returns, not whenever the writer's thread has finished exiting: a
-    /// log dropped and built again on the same files finds them unlocked.
+    /// Let go of the storage, and close it. The log's store calls this
+    /// once its writer has nothing left to run, so the storage's lock is
+    /// free when the log's release or drop returns: not whenever the
+    /// writer's thread has finished exiting, and not whenever the last
+    /// handle on the storage goes, which may be the application's. A log
+    /// dropped and built again on the same files finds them unlocked.
     pub(super) fn close(&self) {
-        *self.journal.lock() = None;
+        if let Some(journal) = self.journal.lock().take() {
+            journal.storage.close();
+        }
     }
 }
 
@@ -268,6 +276,9 @@ pub(super) struct Journal<R: SnapshotRecord> {
     unsynced: bool,
     /// A call failed: nothing is taken until an image from memory lands.
     refusing: bool,
+    /// The queue's buffers as the last pass left them, emptied: the next
+    /// pass gives them back to the queue for the ones it takes.
+    taken: Pending,
     family: PhantomData<fn() -> R>,
 }
 
@@ -305,6 +316,7 @@ impl<R: SnapshotRecord> Journal<R> {
             journal_len: at.journal_len,
             unsynced: false,
             refusing: false,
+            taken: Pending::default(),
             family: PhantomData,
         }
     }

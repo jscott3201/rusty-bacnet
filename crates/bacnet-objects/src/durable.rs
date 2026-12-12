@@ -683,29 +683,40 @@ pub trait DurableWrites {
 
 /// The rest of an object's [`DurableWrites::release_storage`]: wait for
 /// the saves the object had queued, then close its storage.
-/// [`finish`](Self::finish) does it, and so does dropping this.
+/// [`finish`](Self::finish) does it and says how the saves went; dropping
+/// this does it too, with nobody told.
 ///
 /// That waits on storage, for as long as storage takes. Run it where a
 /// wait is allowed: off the guard the object lives under, and off an
 /// async runtime's workers.
-pub struct StorageRelease(Option<Box<dyn FnOnce() + Send>>);
+pub struct StorageRelease(Option<ReleaseSteps>);
+
+/// What a [`StorageRelease`] runs.
+type ReleaseSteps = Box<dyn FnOnce() -> Result<(), Error> + Send>;
 
 impl StorageRelease {
-    /// A release that runs `finish` once.
-    pub fn new(finish: impl FnOnce() + Send + 'static) -> Self {
+    /// A release that runs `finish` once. Its result is
+    /// [`finish`](Self::finish)'s: an error when the object's storage
+    /// does not hold everything the object served. The storage is closed
+    /// either way.
+    pub fn new(finish: impl FnOnce() -> Result<(), Error> + Send + 'static) -> Self {
         Self(Some(Box::new(finish)))
     }
 
-    /// Wait for the object's queued saves and close its storage.
-    pub fn finish(self) {
-        drop(self);
+    /// Wait for the object's queued saves and close its storage. An
+    /// error says the last of those saves failed, so storage holds less
+    /// than the object served (the object has logged which call failed);
+    /// the storage is closed all the same, and can be opened again.
+    pub fn finish(mut self) -> Result<(), Error> {
+        self.0.take().map_or(Ok(()), |finish| finish())
     }
 }
 
 impl Drop for StorageRelease {
     fn drop(&mut self) {
         if let Some(finish) = self.0.take() {
-            finish();
+            // Nobody is left to tell; the object logged the failure.
+            let _ = finish();
         }
     }
 }

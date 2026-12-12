@@ -48,6 +48,11 @@ pub(crate) struct Pending {
     octets: usize,
 }
 
+/// The most octets of space an emptied queue keeps for its next use.
+const KEPT_OCTETS: usize = 16 * 1024;
+/// The most entries, and transactions, it keeps space for.
+const KEPT_ENTRIES: usize = 256;
+
 /// A transaction's header and trailer.
 const FRAMING: usize = journal::TRANSACTION_HEADER_LEN + journal::TRANSACTION_TRAILER_LEN;
 
@@ -74,6 +79,17 @@ impl Pending {
         self.entries.clear();
         self.ends.clear();
         self.octets = 0;
+    }
+
+    /// Empty the buffers for their next use, keeping their space: what a
+    /// log queues from one pass of its writer to the next is about the
+    /// same each time. Space a writer that ran behind left, more than
+    /// [`KEPT_OCTETS`] or [`KEPT_ENTRIES`], is given back.
+    pub(crate) fn recycle(&mut self) {
+        self.clear();
+        self.arena.shrink_to(KEPT_OCTETS);
+        self.entries.shrink_to(KEPT_ENTRIES);
+        self.ends.shrink_to(KEPT_ENTRIES);
     }
 
     fn open_entries(&self) -> usize {
