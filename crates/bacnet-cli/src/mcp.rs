@@ -304,7 +304,7 @@ async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliRes
 #[cfg(feature = "serial")]
 async fn serve_mstp(cli: &Cli, args: &TransportArgs, policy: Policy) -> crate::CliResult {
     let thread = crate::mstp_thread::from_cli(cli);
-    let (client, _diagnostics) = crate::mstp::build_client(args, &thread).await?;
+    let (client, _diagnostics) = crate::mstp::serial::build_client(args, &thread).await?;
     serve_on(client, policy).await
 }
 

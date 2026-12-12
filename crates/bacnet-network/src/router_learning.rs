@@ -53,6 +53,8 @@ use std::time::{Duration, Instant};
 
 use bacnet_npdu::{NetworkMessageType, NetworkPriority};
 use bacnet_transport::port::TransportPort;
+// The learners' clock: Tokio's, so a paused test steps it.
+use bacnet_transport::runtime_clock::now;
 use bacnet_types::MacAddr;
 use bacnet_types::error::Error;
 use bacnet_types::sync::MutexExt;
@@ -82,12 +84,6 @@ const CHECKS_PER_WAKE: usize = 4;
 /// How many router reports wait for a slow learner before it misses some
 /// (and takes that query's answers as possibly lost).
 const REPORT_CAPACITY: usize = 64;
-
-/// The learners' clock: Tokio's, which reads the system's monotonic clock
-/// unless a test has paused it.
-fn now() -> Instant {
-    tokio::time::Instant::now().into_std()
-}
 
 /// The router announcements (I-Am-Router-To-Network) a link received,
 /// shared out to the learners on it, with a count of the controls its queue

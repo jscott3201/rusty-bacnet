@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 use bacnet_client::client::DeviceEventKind;
 use bacnet_services::who_is::DeviceInstanceRange;
 use bacnet_transport::port::TransportPort;
+// The discovery table's clock, which is Tokio's: a paused test clock moves it.
+use bacnet_transport::runtime_clock::now;
 use bacnet_types::error::Error;
 use tokio::sync::broadcast::error::TryRecvError;
 
@@ -956,10 +958,4 @@ pub(super) fn announced_before(own: Option<Instant>, other: Option<Instant>) -> 
         (Some(own), Some(other)) => other.checked_duration_since(own) >= Some(QUIET),
         _ => false,
     }
-}
-
-/// Now on the discovery table's clock, which is tokio's: a paused test
-/// clock moves it.
-fn now() -> Instant {
-    tokio::time::Instant::now().into_std()
 }

@@ -7,7 +7,7 @@
 //! Both are Linux only, and refused as they are parsed elsewhere. A setting
 //! the kernel won't apply fails the join with the reason.
 
-use bacnet_transport::mstp::{MAX_CPUS, MstpExecutionMode, MstpThreadConfig};
+use bacnet_transport::mstp::{MAX_CPUS, MstpThreadConfig};
 
 /// The flags' clap ids.
 pub(crate) const FLAGS: [&str; 2] = ["mstp_rt_priority", "mstp_cpus"];
@@ -51,75 +51,86 @@ fn linux_only(flag: &str) -> Result<(), String> {
     }
 }
 
-/// The flags' settings.
-#[cfg_attr(not(any(feature = "serial", feature = "tui")), allow(dead_code))]
-pub(crate) fn from_cli(cli: &crate::args::Cli) -> MstpThreadConfig {
-    let mut config = MstpThreadConfig::new().with_cpu_affinity(cli.mstp_cpus.iter().copied());
-    if let Some(priority) = cli.mstp_rt_priority {
-        config = config.with_realtime_priority(priority);
-    }
-    config
-}
+#[cfg(feature = "tui")]
+pub(crate) use session::{describe, given, status, warn_unused};
+#[cfg(any(feature = "serial", feature = "tui"))]
+pub(crate) use station::{from_cli, mode};
 
-/// Whether either flag was given.
-#[cfg_attr(not(feature = "tui"), allow(dead_code))]
-pub(crate) fn given(cli: &crate::args::Cli) -> bool {
-    cli.mstp_rt_priority.is_some() || !cli.mstp_cpus.is_empty()
-}
+/// The thread of a station this process joins as: over `--mstp` (the
+/// `serial` feature), or from the terminal UI.
+#[cfg(any(feature = "serial", feature = "tui"))]
+mod station {
+    use bacnet_transport::mstp::{MstpExecutionMode, MstpThreadConfig};
 
-/// Log, once per process, that the flags were given to a session whose
-/// transport (`transport`) has no MS/TP station to schedule.
-#[cfg_attr(not(feature = "tui"), allow(dead_code))]
-pub(crate) fn warn_unused(transport: &str) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        tracing::warn!(
-            "--mstp-rt-priority and --mstp-cpus apply only to an MS/TP station; \
-             this session's transport is {transport}"
-        );
-    });
-}
-
-/// How a started transport's loop runs, for the MS/TP screen: as
-/// [`describe`] for a thread of its own, from what the transport read back.
-#[cfg_attr(not(feature = "tui"), allow(dead_code))]
-pub(crate) fn status(status: Option<&bacnet_transport::mstp::MstpExecutionStatus>) -> String {
-    match status {
-        Some(status) if status.dedicated_thread => {
-            describe(status.realtime_priority, &status.cpu_affinity)
+    /// The flags' settings.
+    pub(crate) fn from_cli(cli: &crate::args::Cli) -> MstpThreadConfig {
+        let mut config = MstpThreadConfig::new().with_cpu_affinity(cli.mstp_cpus.iter().copied());
+        if let Some(priority) = cli.mstp_rt_priority {
+            config = config.with_realtime_priority(priority);
         }
-        Some(_) => "the application's runtime".into(),
-        None => "not reported".into(),
+        config
+    }
+
+    /// The CLI runs a station's loop on a thread of its own, so a busy
+    /// application runtime doesn't delay token handling; `thread` says how
+    /// that thread is scheduled.
+    pub(crate) fn mode(thread: &MstpThreadConfig) -> MstpExecutionMode {
+        MstpExecutionMode::DedicatedThread(thread.clone())
     }
 }
 
-/// How a station's thread runs, for the MS/TP screen, the join
-/// confirmation and the join's audit record: `FIFO 40, CPUs 3` or
-/// `normal`.
-#[cfg_attr(not(feature = "tui"), allow(dead_code))]
-pub(crate) fn describe(realtime_priority: Option<u8>, cpus: &[usize]) -> String {
-    let mut parts = Vec::new();
-    if let Some(priority) = realtime_priority {
-        parts.push(format!("FIFO {priority}"));
+/// What the terminal UI's sessions, and a one-shot write from its profile,
+/// say about the thread.
+#[cfg(feature = "tui")]
+mod session {
+    /// Whether either flag was given.
+    pub(crate) fn given(cli: &crate::args::Cli) -> bool {
+        cli.mstp_rt_priority.is_some() || !cli.mstp_cpus.is_empty()
     }
-    if !cpus.is_empty() {
-        let list: Vec<String> = cpus.iter().map(usize::to_string).collect();
-        let noun = if cpus.len() == 1 { "CPU" } else { "CPUs" };
-        parts.push(format!("{noun} {}", list.join(",")));
-    }
-    if parts.is_empty() {
-        "normal".into()
-    } else {
-        parts.join(", ")
-    }
-}
 
-/// The CLI runs a station's loop on a thread of its own, so a busy
-/// application runtime doesn't delay token handling; `thread` says how
-/// that thread is scheduled.
-#[cfg_attr(not(any(feature = "serial", feature = "tui")), allow(dead_code))]
-pub(crate) fn mode(thread: &MstpThreadConfig) -> MstpExecutionMode {
-    MstpExecutionMode::DedicatedThread(thread.clone())
+    /// Log, once per process, that the flags were given to a session whose
+    /// transport (`transport`) has no MS/TP station to schedule.
+    pub(crate) fn warn_unused(transport: &str) {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            tracing::warn!(
+                "--mstp-rt-priority and --mstp-cpus apply only to an MS/TP station; \
+                 this session's transport is {transport}"
+            );
+        });
+    }
+
+    /// How a started transport's loop runs, for the MS/TP screen: as
+    /// [`describe`] for a thread of its own, from what the transport read back.
+    pub(crate) fn status(status: Option<&bacnet_transport::mstp::MstpExecutionStatus>) -> String {
+        match status {
+            Some(status) if status.dedicated_thread => {
+                describe(status.realtime_priority, &status.cpu_affinity)
+            }
+            Some(_) => "the application's runtime".into(),
+            None => "not reported".into(),
+        }
+    }
+
+    /// How a station's thread runs, for the MS/TP screen, the join
+    /// confirmation and the join's audit record: `FIFO 40, CPUs 3` or
+    /// `normal`.
+    pub(crate) fn describe(realtime_priority: Option<u8>, cpus: &[usize]) -> String {
+        let mut parts = Vec::new();
+        if let Some(priority) = realtime_priority {
+            parts.push(format!("FIFO {priority}"));
+        }
+        if !cpus.is_empty() {
+            let list: Vec<String> = cpus.iter().map(usize::to_string).collect();
+            let noun = if cpus.len() == 1 { "CPU" } else { "CPUs" };
+            parts.push(format!("{noun} {}", list.join(",")));
+        }
+        if parts.is_empty() {
+            "normal".into()
+        } else {
+            parts.join(", ")
+        }
+    }
 }
 
 #[cfg(test)]
@@ -136,80 +147,97 @@ mod tests {
         })
     }
 
+    /// Command lines that take the scheduling flags: the terminal UI alone,
+    /// for a station it joins later, and a one-shot command with `--mstp`.
+    #[cfg(target_os = "linux")]
+    const SCHEDULED: [&[&str]; 3] = [
+        &[
+            "bacnet",
+            "tui",
+            "--mstp-rt-priority",
+            "50",
+            "--mstp-cpus",
+            "1,0",
+        ],
+        &["bacnet", "--mstp-rt-priority", "50", "--mstp-cpus", "1,0"],
+        &[
+            "bacnet",
+            "--mstp",
+            "/dev/ttyUSB0",
+            "--mstp-mac",
+            "3",
+            "discover",
+            "--mstp-rt-priority",
+            "50",
+            "--mstp-cpus",
+            "1,0",
+        ],
+    ];
+
+    /// A one-shot `write` beside `--profile`, whose station the flags
+    /// schedule (#2979).
+    #[cfg(target_os = "linux")]
+    const ON_PROFILE: &[&str] = &[
+        "bacnet",
+        "write",
+        "10.0.0.1",
+        "av:1",
+        "pv",
+        "1",
+        "--profile",
+        "lab",
+        "--mstp-cpus",
+        "0",
+    ];
+
     /// A one-shot command takes the flags only with `--mstp`, or for a
-    /// `write` beside `--profile`; the terminal UI takes them alone, for a
-    /// station it joins later.
+    /// `write` beside `--profile`; the terminal UI takes them alone. Every
+    /// build parses them, with or without a station to schedule.
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_flags_need_a_station_to_schedule() {
-        let error = parse(vec!["bacnet", "discover", "--mstp-cpus", "0"]).unwrap_err();
-        let error = error.to_string();
-        assert!(
-            error.contains("--mstp-cpus requires --mstp PORT"),
-            "{error}"
-        );
+    fn the_flags_need_a_station() {
         for args in [
+            vec!["bacnet", "discover", "--mstp-cpus", "0"],
             vec![
                 "bacnet",
-                "tui",
-                "--mstp-rt-priority",
-                "50",
+                "write",
+                "10.0.0.1",
+                "av:1",
+                "pv",
+                "1",
                 "--mstp-cpus",
-                "1,0",
-            ],
-            vec!["bacnet", "--mstp-rt-priority", "50", "--mstp-cpus", "1,0"],
-            vec![
-                "bacnet",
-                "--mstp",
-                "/dev/ttyUSB0",
-                "--mstp-mac",
-                "3",
-                "discover",
-                "--mstp-rt-priority",
-                "50",
-                "--mstp-cpus",
-                "1,0",
+                "0",
             ],
         ] {
-            let cli = parse(args.clone()).unwrap();
-            let thread = from_cli(&cli);
+            let error = parse(args.clone()).unwrap_err().to_string();
+            assert!(
+                error.contains("--mstp-cpus requires --mstp PORT"),
+                "{args:?}: {error}"
+            );
+        }
+        for args in SCHEDULED.into_iter().chain([ON_PROFILE]) {
+            if let Err(error) = parse(args.to_vec()) {
+                panic!("{args:?}: {error}");
+            }
+        }
+    }
+
+    /// The flags schedule the station's thread, in the builds that join a
+    /// station (the one-shot commands' `serial`, or the terminal UI).
+    #[cfg(all(target_os = "linux", any(feature = "serial", feature = "tui")))]
+    #[test]
+    fn the_flags_schedule_the_station() {
+        use bacnet_transport::mstp::MstpExecutionMode;
+        for args in SCHEDULED {
+            let thread = from_cli(&parse(args.to_vec()).unwrap());
             assert_eq!(thread.realtime_priority, Some(50), "{args:?}");
             assert_eq!(thread.cpu_affinity, [1, 0], "{args:?}");
             assert_eq!(mode(&thread), MstpExecutionMode::DedicatedThread(thread));
         }
         let cli = parse(vec!["bacnet", "tui"]).unwrap();
         assert_eq!(from_cli(&cli), MstpThreadConfig::new());
-        // A one-shot write takes them beside its profile, whose station
-        // they schedule (#2979), and not without one.
-        let on_profile = vec![
-            "bacnet",
-            "write",
-            "10.0.0.1",
-            "av:1",
-            "pv",
-            "1",
-            "--profile",
-            "lab",
-            "--mstp-cpus",
-            "0",
-        ];
-        let cli = parse(on_profile).unwrap();
+        let cli = parse(ON_PROFILE.to_vec()).unwrap();
         assert_eq!(from_cli(&cli).cpu_affinity, [0]);
-        let alone = vec![
-            "bacnet",
-            "write",
-            "10.0.0.1",
-            "av:1",
-            "pv",
-            "1",
-            "--mstp-cpus",
-            "0",
-        ];
-        let error = parse(alone).unwrap_err().to_string();
-        assert!(
-            error.contains("--mstp-cpus requires --mstp PORT"),
-            "{error}"
-        );
     }
 
     /// Elsewhere the flags fail as they are parsed, with the reason.
@@ -238,6 +266,7 @@ mod tests {
         assert!(parse_cpu("two").is_err());
     }
 
+    #[cfg(feature = "tui")]
     #[test]
     fn the_thread_is_described_in_a_few_words() {
         assert_eq!(describe(None, &[]), "normal");

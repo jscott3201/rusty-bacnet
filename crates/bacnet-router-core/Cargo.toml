@@ -28,14 +28,12 @@ bacnet-time = { workspace = true }
 bacnet-bip-core = { workspace = true, optional = true }
 bacnet-mstp-core = { workspace = true, optional = true }
 
-# bacnet-encoding's decoder is the reference the NPDU view is held equal to,
-# and bacnet-types holds the constants the message codes must match; the
-# MS/TP glue tests decode the frames the master core sends. Tests only: the
-# crate itself never links any of them.
+# bacnet-encoding's decoder is the reference the NPDU view is held equal to;
+# the MS/TP glue tests decode the frames the master core sends. Tests only:
+# the crate itself never links any of them.
 [dev-dependencies]
 bacnet-encoding = { workspace = true, features = ["std"] }
 bacnet-mstp-codec = { workspace = true }
-bacnet-types = { workspace = true, features = ["std"] }
 bytes = { workspace = true }
 proptest.workspace = true
 

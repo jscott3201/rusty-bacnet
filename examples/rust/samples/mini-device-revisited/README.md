@@ -83,4 +83,4 @@ One-shot unicast + Who-Is probe for sanity checks.
 
 ## Dependencies
 
-`bacnet-server`, `bacnet-objects`, `bacnet-client`, `bacnet-transport`, `bacnet-services`, `bacnet-types`, `bacnet-encoding`, from this repository by path.
+`bacnet-server`, `bacnet-objects`, `bacnet-client`, `bacnet-transport`, `bacnet-types`, `bacnet-encoding`, from this repository by path.
