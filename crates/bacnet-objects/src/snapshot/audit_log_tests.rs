@@ -103,11 +103,11 @@ fn a_slot_refuses_with_the_kind_it_names() {
         (PersistenceErrorKind::Damaged, true)
     );
     let mut newer = octets.clone();
-    newer[8..10].copy_from_slice(&5u16.to_be_bytes());
+    newer[8..10].copy_from_slice(&6u16.to_be_bytes());
     reseal(&mut newer);
     assert_eq!(
         kind(&newer, object()),
-        (PersistenceErrorKind::UnknownVersion(5), false)
+        (PersistenceErrorKind::UnknownVersion(6), false)
     );
     let other = oid(ObjectType::AUDIT_LOG, 3);
     assert_eq!(
@@ -134,9 +134,12 @@ fn a_slot_refuses_with_the_kind_it_names() {
 fn a_snapshot_that_does_not_hold_together_never_encodes() {
     let mut zero = snapshot(3);
     zero.generation = 0;
-    let mut gap = snapshot(3);
-    gap.records[0].sequence_number = 4;
-    for refused in [zero, gap] {
+    // Record numbers rise, and never pass Total_Record_Count.
+    let mut falling = snapshot(3);
+    falling.records[0].sequence_number = 7;
+    let mut ahead = snapshot(3);
+    ahead.total_record_count = 6;
+    for refused in [zero, falling, ahead] {
         let error = audit_log::encode(&refused).unwrap_err();
         assert_eq!(error.kind(), PersistenceErrorKind::RefusedOnEncode);
         assert!(!error.is_damage());
@@ -167,7 +170,7 @@ fn the_newer_slot_wins_and_damage_is_passed_over() {
     }
     // A sound slot this build must not take stops the choice.
     let mut newer = slot(5);
-    newer[8..10].copy_from_slice(&5u16.to_be_bytes());
+    newer[8..10].copy_from_slice(&6u16.to_be_bytes());
     reseal(&mut newer);
     assert!(newest([Some(&three), Some(&newer)]).is_err());
 }
@@ -251,4 +254,52 @@ fn the_file_backend_writes_and_reads_the_public_octets() {
     let [slot0, _] = store.slot_paths();
     std::fs::write(&slot0, slot(4)).unwrap();
     assert_eq!(store.load(object()).unwrap(), Some(snapshot(4)));
+}
+
+/// Version 5 (#2921) is the image of a log with a journal: it holds the
+/// written Description or says there is none, and a build that reads
+/// only up to version 4 refuses it by its version.
+#[test]
+fn version_5_round_trips_with_and_without_a_description() {
+    for description in [None, Some("north plant"), Some("")] {
+        let mut held = snapshot(3);
+        held.description = description.map(String::from);
+        let octets = audit_log::encode_journaled(&held).unwrap();
+        assert_eq!(octets[8..10], audit_log::VERSION_JOURNALED.to_be_bytes());
+        assert_eq!(audit_log::decode(object(), &octets), Ok(held));
+    }
+    // The flag is one octet, 0 or 1.
+    let octets = audit_log::encode_journaled(&snapshot(3)).unwrap();
+    let mut other = octets.clone();
+    let flag = other.len() - 5;
+    assert_eq!(other[flag], 0);
+    other[flag] = 2;
+    reseal(&mut other);
+    let error = audit_log::decode(object(), &other).unwrap_err();
+    assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
+}
+
+/// A log that skipped record numbers (its journal was damaged, or its
+/// storage failed under a record) holds records whose numbers rise by
+/// more than one, and counts past its newest record.
+#[test]
+fn record_numbers_may_skip_but_never_fall() {
+    let mut skipped = snapshot(3);
+    skipped.records[0].sequence_number = 2;
+    skipped.total_record_count = 40;
+    for octets in [
+        audit_log::encode(&skipped).unwrap(),
+        audit_log::encode_journaled(&skipped).unwrap(),
+    ] {
+        assert_eq!(audit_log::decode(object(), &octets), Ok(skipped.clone()));
+    }
+    // Round the end of the cycle, where 1 follows 2^64 - 1.
+    let mut wrapped = snapshot(3);
+    wrapped.records[0].sequence_number = u64::MAX - 1;
+    wrapped.records[1].sequence_number = 2;
+    wrapped.total_record_count = 2;
+    assert!(audit_log::encode_journaled(&wrapped).is_ok());
+    let mut repeated = snapshot(3);
+    repeated.records[0].sequence_number = 7;
+    assert!(audit_log::encode_journaled(&repeated).is_err());
 }

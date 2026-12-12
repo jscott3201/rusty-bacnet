@@ -40,6 +40,9 @@ impl<R: SnapshotRecord> ImageFamily for Logs<R> {
     const SCHEMA_VERSION: u16 = codec::SCHEMA_VERSION;
     const MAX_IMAGE_OCTETS: usize = codec::MAX_SNAPSHOT_BYTES;
     const CYCLE: SequenceCycle = SequenceCycle::Unsigned32;
+    // No floor of its own: a change too long for the journal goes into an
+    // image from memory.
+    const MIN_HARD_CAP: usize = 0;
     const POLICY: Policy = Policy::AT_CADENCE;
 
     fn encode(snapshot: &LogSnapshot<R>) -> Result<Vec<u8>, PersistenceError> {

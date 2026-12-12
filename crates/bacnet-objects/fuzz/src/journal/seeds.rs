@@ -243,7 +243,109 @@ fn generated() -> Vec<(&'static str, Vec<u8>)> {
         let journal = journal(Some((2, cycle.last() - 2)), &round_the_end(cycle));
         seeds.push((name, with(setup(flags, 2, 2, 8, 2), &journal)));
     }
+    // An Audit Log's journal, its records ones the log's applier takes:
+    // sound, then with each thing only that log reads as damage.
+    let audit = journal(Some((4, 10)), &audit_batches());
+    let audit_setup = || setup(WIDE, 4, 10, 4, 3);
+    seeds.push(("audit-sound", with(audit_setup(), &audit)));
+    let mut torn_write = audit.clone();
+    let last = torn_write.len() - 1;
+    torn_write[last] ^= 1;
+    seeds.push(("audit-torn-write", with(audit_setup(), &torn_write)));
+    let mut failed = audit.clone();
+    failed[TRANSACTIONS_OFFSET + 30] ^= 1;
+    seeds.push(("audit-failed-checksum", with(audit_setup(), &failed)));
+    let mut unheld = audit_batches();
+    unheld.push(transaction(
+        8,
+        &[Entry::Replace {
+            sequence_number: 2,
+            record: &audit_record_octets(2),
+        }],
+    ));
+    seeds.push((
+        "audit-replace-unheld",
+        with(audit_setup(), &journal(Some((4, 10)), &unheld)),
+    ));
+    seeds.push(("audit-blank", with(audit_setup(), &[])));
     seeds
+}
+
+/// The Clause 21 octets of the record the target's Audit Log image holds
+/// under `sequence_number`, read out of an image of that one record: the
+/// header, the counts, then the record's number, length and octets.
+fn audit_record_octets(sequence_number: u64) -> Vec<u8> {
+    use bacnet_objects::audit::AuditLogSnapshot;
+    use bacnet_objects::snapshot::audit_log::encode_journaled;
+
+    let slot = encode_journaled(&AuditLogSnapshot {
+        object_identifier: object(),
+        generation: 1,
+        capacity: 1,
+        log_enable: true,
+        total_record_count: sequence_number,
+        records: vec![super::audit_record(sequence_number)],
+        completed_receipts: Vec::new(),
+        description: None,
+    })
+    .unwrap();
+    let length_at = 26 + (4 + 1 + 8 + 4) + 8;
+    let length = u32::from_be_bytes(slot[length_at..length_at + 4].try_into().unwrap());
+    slot[length_at + 4..][..length as usize].to_vec()
+}
+
+/// Three transactions an Audit Log writes after image 4 (count 10, three
+/// of four records held): a confirmed batch with a merge and its receipt,
+/// a Description, and a resize with logging off, its record and a purge.
+fn audit_batches() -> Vec<Vec<u8>> {
+    let state = |buffer_size, log_enable, total_record_count| {
+        Entry::State(LogState {
+            buffer_size,
+            log_enable,
+            total_record_count,
+            ..LogState::default()
+        })
+    };
+    vec![
+        transaction(
+            5,
+            &[
+                Entry::Append {
+                    sequence_number: 11,
+                    record: &audit_record_octets(11),
+                },
+                Entry::Append {
+                    sequence_number: 12,
+                    record: &audit_record_octets(12),
+                },
+                Entry::Replace {
+                    sequence_number: 10,
+                    record: &audit_record_octets(77),
+                },
+                Entry::Receipt {
+                    completed_at_unix_millis: 1_700_000_000_000,
+                    key: b"request",
+                },
+            ],
+        ),
+        transaction(6, &[Entry::Settings(b"\x01plant room")]),
+        transaction(
+            7,
+            &[
+                state(4, false, 12),
+                Entry::Append {
+                    sequence_number: 13,
+                    record: &audit_record_octets(13),
+                },
+                state(2, false, 13),
+                Entry::Purge,
+                Entry::Append {
+                    sequence_number: 14,
+                    record: &audit_record_octets(14),
+                },
+            ],
+        ),
+    ]
 }
 
 /// The saved files hold exactly the generated seeds (with `SEEDS_WRITE`
@@ -363,4 +465,45 @@ fn the_allocation_count_counts() {
     assert_eq!(crate::allocations() - before, 1);
     octets.extend_from_slice(&[0; 4096]);
     assert_eq!(crate::allocations() - before, 2, "growing counts too");
+}
+
+/// The Audit Log seeds, read as that log's start reads them: the sound
+/// one applies whole, and each of the others is damage to this log.
+#[test]
+fn the_audit_seeds_are_what_they_are_named() {
+    use bacnet_objects::snapshot::audit_log::{Recovery, encode_journaled, recover};
+
+    let read = |name: &str| -> Recovery {
+        let (_, octets) = generated()
+            .into_iter()
+            .find(|(seed, _)| *seed == name)
+            .unwrap();
+        let setup = super::parse(&octets);
+        let image = super::audit_image(setup.image.unwrap()).unwrap();
+        let slot = encode_journaled(&image).unwrap();
+        recover(object(), [Some(&slot), None], &setup.journal).unwrap()
+    };
+    let sound = read("audit-sound");
+    assert!(!sound.damaged);
+    let served = sound.snapshot.unwrap();
+    assert_eq!(
+        (
+            served.total_record_count,
+            served.capacity,
+            served.log_enable
+        ),
+        (14, 2, false)
+    );
+    assert_eq!(served.records.len(), 1);
+    assert_eq!(served.description.as_deref(), Some("plant room"));
+    assert_eq!(served.completed_receipts.len(), 1);
+    // Only its last transaction is lost to each of these.
+    for (name, count) in [("audit-torn-write", 14), ("audit-replace-unheld", 14)] {
+        let read = read(name);
+        assert!(read.damaged, "{name}");
+        assert_eq!(read.total_record_count, count, "{name}");
+    }
+    for name in ["audit-failed-checksum", "audit-blank"] {
+        assert!(read(name).damaged, "{name}");
+    }
 }

@@ -41,12 +41,8 @@ impl ImageFamily for Acknowledged {
     const SCHEMA_VERSION: u16 = EventLogs::SCHEMA_VERSION;
     const MAX_IMAGE_OCTETS: usize = EventLogs::MAX_IMAGE_OCTETS;
     const CYCLE: SequenceCycle = EventLogs::CYCLE;
-    const POLICY: Policy = Policy {
-        no_sync_markers: true,
-        torn_write_is_damage: true,
-        copy_failure_refuses: true,
-        over_cap_journal_refuses: true,
-    };
+    const MIN_HARD_CAP: usize = 0;
+    const POLICY: Policy = Policy::ACKNOWLEDGED;
 
     fn encode(snapshot: &Self::Snapshot) -> Result<Vec<u8>, PersistenceError> {
         EventLogs::encode(snapshot)
@@ -203,14 +199,50 @@ fn a_torn_write_is_damage_only_for_a_family_that_says_so() {
     let found = recovered::<EventLogs>(&files).unwrap();
     assert_eq!(found.finding, Finding::Cut(at));
     assert_eq!((found.total_record_count, found.skipped), (2, 0));
+    // The torn transaction's number is free: it is cut off and written
+    // again.
+    assert_eq!((found.last_number, found.highest_number), (3, 3));
 
     let found = recovered::<Acknowledged>(&files).unwrap();
     assert_eq!(found.finding, Finding::Damaged(DamageCause::TornTail));
     assert_eq!((found.total_record_count, found.skipped), (3, 1));
+    // It stays in the damaged copy under its number, so the image the
+    // start writes is numbered past it.
+    assert_eq!((found.last_number, found.highest_number), (3, 4));
     let snapshot = found.snapshot.unwrap();
     assert_eq!(
         (snapshot.records.len(), snapshot.total_record_count),
         (2, 3)
+    );
+}
+
+/// `blank_journal_is_damage`: a journal with no header beside an image
+/// is a lost journal the three logs replace with a warning (what was
+/// lost was at most a cadence's worth), and damage to a family that
+/// says so, whose every transaction was acknowledged.
+#[test]
+fn a_blank_journal_beside_an_image_is_damage_only_for_a_family_that_says_so() {
+    for blank in [None, Some(Vec::new())] {
+        let files = journaled::<Acknowledged>(3);
+        files.set_journal(blank);
+
+        let found = recovered::<EventLogs>(&files).unwrap();
+        assert_eq!(found.finding, Finding::LostJournal);
+
+        let found = recovered::<Acknowledged>(&files).unwrap();
+        assert_eq!(found.finding, Finding::Damaged(DamageCause::Blank));
+        // Nothing to read a later number from: the count stays.
+        assert_eq!((found.total_record_count, found.skipped), (0, 0));
+    }
+    // No image either is a first open for both.
+    let files = MemoryLogFiles::new();
+    assert_eq!(
+        recovered::<EventLogs>(&files).unwrap().finding,
+        Finding::FirstOpen
+    );
+    assert_eq!(
+        recovered::<Acknowledged>(&files).unwrap().finding,
+        Finding::FirstOpen
     );
 }
 

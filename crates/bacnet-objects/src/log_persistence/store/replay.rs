@@ -72,7 +72,8 @@ pub(crate) enum Finding {
     /// mark.
     FinishEmpty,
     /// The image loaded and its journal is blank: on a file, records were
-    /// lost with it. Warn, write an image and empty the journal.
+    /// lost with it. Warn, write an image and empty the journal. A family
+    /// may read it as damage ([`Policy`]).
     LostJournal,
     /// Damage. Keep a copy of the journal, warn, write the recovered
     /// state as an image and empty the journal.
@@ -277,6 +278,13 @@ pub(crate) fn recover<F: ImageFamily>(
     let finding = finding(journal, &replayed, &of_image, upgrade, F::POLICY);
     let mut snapshot = replaying.into_snapshot();
     let mut skipped = 0;
+    let mut highest_number = replayed.highest_number.max(generation);
+    if finding == Finding::Damaged(DamageCause::TornTail) {
+        // The torn transaction was the next one: its number is spent,
+        // and the kept copy holds its header. The image this start writes
+        // goes above it.
+        highest_number = highest_number.max(replayed.last_number.saturating_add(1));
+    }
     if matches!(finding, Finding::Damaged(_)) {
         // The lost numbers are skipped, never given to other records.
         let from = replayed.replayed_record_count;
@@ -300,7 +308,7 @@ pub(crate) fn recover<F: ImageFamily>(
         passed_over,
         finding,
         last_number: replayed.last_number,
-        highest_number: replayed.highest_number.max(generation),
+        highest_number,
         skipped,
     })
 }
@@ -334,7 +342,11 @@ fn finding(
         return Finding::Upgrade;
     }
     if replayed.head == Head::Blank {
-        return Finding::LostJournal;
+        return if policy.blank_journal_is_damage {
+            Finding::Damaged(DamageCause::Blank)
+        } else {
+            Finding::LostJournal
+        };
     }
     let of_image = MarkState::At(Mark {
         generation: image.generation,

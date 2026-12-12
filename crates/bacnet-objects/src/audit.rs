@@ -52,6 +52,8 @@ pub use receipt::{
     CompletedAuditReceipt, ConfirmedAuditNotificationOutcome, MAX_AUDIT_RECEIPT_KEY_BYTES,
     MAX_COMPLETED_AUDIT_RECEIPTS,
 };
+// For the journal's applier, which takes a receipt as the log does.
+pub(crate) use receipt::insert as insert_receipt;
 // For the crate's table of range refusal texts (#1833).
 #[cfg(test)]
 pub(crate) use receipt::validate_receipts;
@@ -842,3 +844,8 @@ mod staging_tests;
 #[cfg(test)]
 #[path = "audit/buffer_tests.rs"]
 mod buffer_tests;
+
+// std: read through the test-support encoder of a journaled image.
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/journal_family_tests.rs"]
+mod journal_family_tests;

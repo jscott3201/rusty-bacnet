@@ -52,6 +52,25 @@
 //!   before that transaction is asked for comes to the same outcome under
 //!   its own cause.
 //!
+//! With the Audit Log's numbers and an image (bits 0 and 1), the journal
+//! is also read as the start of an Audit Log that keeps a journal reads
+//! it (`snapshot::audit_log::recover`, [`check_audit`]), beside a version
+//! 5 image made from the setup: the image's last `held` numbers under
+//! clock-change records. That reading has rules of its own, stricter than
+//! the walk's, and its own applier:
+//!
+//! - it is refused exactly when the walk is;
+//! - it reads the same octets to the same outcome twice;
+//! - what it recovers is a state an image holds: it encodes as version 5
+//!   and decodes to itself, and its count is the one to go on from;
+//! - with no damage reported, every transaction the walk handed out was
+//!   applied: the count is the walk's;
+//! - damage the walk found is reported, wherever it lies: there is no
+//!   marker and no hole for this log. So is a last transaction torn as
+//!   it was written, and a journal with no header;
+//! - the count never moves back, and forward by no more than the
+//!   journal's octets could hold records, or to the mark's.
+//!
 //! What the strict comparison is worth: the two replays are one walk in
 //! the codec, with a flag for the places where they part (a transaction
 //! the image holds, a torn tail, the mark, a missing header). So the
@@ -62,14 +81,19 @@
 //! each transaction builds again to the octets it was read from, and the
 //! rebuilt journal replays the same.
 
+use bacnet_objects::audit::AuditLogSnapshot;
+use bacnet_objects::snapshot::audit_log;
 use bacnet_objects::snapshot::journal::{
     Damage, DamageCause, Entry, HEADER_LEN, Head, Image, LenientReplay, MARK_LEN, MARK_OFFSET,
     Mark, MarkState, Replayed, SequenceCycle, StrictReplay, TRANSACTION_HEADER_LEN,
     TRANSACTIONS_OFFSET, Tail, TransactionBuilder, header,
 };
+use bacnet_types::constructed::{
+    BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditLogRecordResult,
+};
 use bacnet_types::enums::ObjectType;
 use bacnet_types::error::PersistenceErrorKind;
-use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
 use crate::crc32;
 
@@ -351,6 +375,7 @@ pub fn check(input: &[u8]) {
     };
     check_outcome(journal, &setup, &handed, &replayed);
     check_allocations(journal, &setup);
+    check_audit(journal, &setup, &replayed);
 
     // What was handed out, as a journal of its own.
     let mut rebuilt = header(object()).to_vec();
@@ -446,6 +471,94 @@ pub fn check(input: &[u8]) {
             ..unread
         });
         assert_eq!(same, refused, "ending early is refusing the next");
+    }
+}
+
+/// The record an Audit Log image of the setup holds under
+/// `sequence_number`: a clock change of that many seconds.
+pub fn audit_record(sequence_number: u64) -> BACnetAuditLogRecordResult {
+    BACnetAuditLogRecordResult {
+        sequence_number,
+        record: BACnetAuditLogRecord {
+            timestamp: (
+                Date {
+                    year: 126,
+                    month: 12,
+                    day: 12,
+                    day_of_week: 6,
+                },
+                Time {
+                    hour: 12,
+                    minute: 0,
+                    second: 0,
+                    hundredths: 0,
+                },
+            ),
+            datum: BACnetAuditLogDatum::TimeChange(sequence_number as u8 as f32),
+        },
+    }
+}
+
+/// The Audit Log image `image` stands for, or `None` when no image holds
+/// those counts: its last `held` numbers, each under [`audit_record`].
+fn audit_image(image: Image) -> Option<AuditLogSnapshot> {
+    let held = u64::from(image.held.min(image.buffer_size));
+    if image.generation == 0 || image.total_record_count < held {
+        return None;
+    }
+    let first = image.total_record_count - held;
+    Some(AuditLogSnapshot {
+        object_identifier: object(),
+        generation: image.generation,
+        capacity: image.buffer_size,
+        log_enable: true,
+        total_record_count: image.total_record_count,
+        records: (1..=held).map(|back| audit_record(first + back)).collect(),
+        completed_receipts: Vec::new(),
+        description: None,
+    })
+}
+
+/// Read `journal` as an Audit Log's start does, beside the image the
+/// setup stands for, and hold the reading to the module's oracle.
+/// `replayed` is the walk's outcome for the same journal and image.
+fn check_audit(journal: &[u8], setup: &Setup, replayed: &Replayed) {
+    let cycle = SequenceCycle::Unsigned64;
+    if setup.cycle != cycle {
+        return;
+    }
+    let Some(image) = setup.image.and_then(audit_image) else {
+        return;
+    };
+    let slot = audit_log::encode_journaled(&image).expect("an image of the setup");
+    let read = |journal: &[u8]| audit_log::recover(object(), [Some(&slot), None], journal);
+    let recovery = read(journal).expect("a journal the walk took");
+    assert_eq!(read(journal).as_ref(), Ok(&recovery), "read twice");
+    let snapshot = recovery.snapshot.as_ref().expect("the image loads");
+    assert_eq!(recovery.total_record_count, snapshot.total_record_count);
+    assert_eq!(snapshot.generation, image.generation);
+    let again = audit_log::encode_journaled(snapshot).expect("a state an image holds");
+    assert_eq!(audit_log::decode(object(), &again).as_ref(), Ok(snapshot));
+
+    let from = image.total_record_count;
+    if recovery.damaged {
+        // Forward only, within reach or to the mark's count.
+        let moved = cycle.distance(from, recovery.total_record_count);
+        let reach = (journal.len() / 13) as u64;
+        let to_mark = matches!(replayed.mark, MarkState::At(mark)
+            if cycle.distance(mark.total_record_count, recovery.total_record_count) <= reach);
+        assert!(
+            recovery.total_record_count == from || moved <= reach || to_mark,
+            "{recovery:?} after {replayed:?}"
+        );
+    } else {
+        assert_eq!(replayed.damage, None, "damage went unreported");
+        assert_ne!(replayed.tail, Tail::TornWrite, "a torn write is damage");
+        assert_ne!(replayed.head, Head::Blank, "a blank journal is damage");
+        assert_eq!(
+            recovery.total_record_count, replayed.replayed_record_count,
+            "every transaction handed out was applied"
+        );
     }
 }
 

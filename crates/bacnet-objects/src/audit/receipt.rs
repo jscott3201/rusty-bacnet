@@ -122,7 +122,7 @@ pub(super) fn contains(
     }))
 }
 
-pub(super) fn insert(
+pub(crate) fn insert(
     receipts: &mut Vec<CompletedAuditReceipt>,
     receipt: CompletedAuditReceipt,
 ) -> Result<ConfirmedAuditNotificationOutcome, Error> {

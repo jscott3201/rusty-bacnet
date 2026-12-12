@@ -335,10 +335,13 @@ impl<F: ImageFamily> Journal<F> {
         self.image_len.max(MIN_CHECKPOINT_OCTETS)
     }
 
-    /// The most the journal ever holds: twice that, and never more than a
-    /// slot may.
+    /// The most the journal ever holds: twice that, or the family's
+    /// floor if that is more, and never more than a slot may.
     pub(super) fn hard_cap(&self) -> usize {
-        self.due().saturating_mul(2).min(F::MAX_IMAGE_OCTETS)
+        self.due()
+            .saturating_mul(2)
+            .max(F::MIN_HARD_CAP)
+            .min(F::MAX_IMAGE_OCTETS)
     }
 
     /// The next number of the counter, spent as it is taken. A counter at
@@ -351,7 +354,8 @@ impl<F: ImageFamily> Journal<F> {
         Ok(self.counter)
     }
 
-    fn pass(
+    /// One pass over what the queue held; see the [module](self).
+    pub(super) fn pass(
         &mut self,
         resync: Option<F::Snapshot>,
         pending: &Pending,
