@@ -123,11 +123,8 @@ impl Routed {
         }
         let core = client.low_level();
         if self.one_station && bacnet_npdu::RemoteBroadcast::of(&self.station, false).is_some() {
-            let shown = format!(
-                "{}:0x{}",
-                self.network,
-                bacnet_ops::octets::hex_upper(&self.station)
-            );
+            let shown =
+                bacnet_types::mac_text::StationText::new(self.network, &self.station).to_string();
             return match core.get_device_at(self.network, &self.station).await {
                 Some(row) => Ok(
                     Station::routed(&row.mac_address, self.network, &self.station).one_station(),

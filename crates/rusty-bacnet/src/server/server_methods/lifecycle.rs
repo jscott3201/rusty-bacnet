@@ -479,7 +479,7 @@ impl BACnetServer {
                 }
                 _ => {
                     // SC, Ethernet, or other: hex-encode
-                    Ok(bacnet_ops::octets::hex_sep(mac, ":"))
+                    Ok(crate::frames::hex_address(mac))
                 }
             }
         })

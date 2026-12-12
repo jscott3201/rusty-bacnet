@@ -11,6 +11,7 @@ use alloc::sync::Arc;
 use bacnet_types::constructed::BACnetNameValue;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::enums::PropertyIdentifier as P;
+use bacnet_types::hex;
 use std::path::Path;
 
 /// The reporting file and the Tags file of Binary Input, Output and Value
@@ -123,10 +124,6 @@ fn object(kind: ObjectType, reporting: &Path, tags: &Path) -> Box<dyn BACnetObje
     }
 }
 
-fn hex(octets: &[u8]) -> String {
-    octets.iter().map(|octet| format!("{octet:02x}")).collect()
-}
-
 #[test]
 fn binary_objects_save_the_octets_of_the_build_before() {
     let directory =
@@ -155,8 +152,8 @@ fn binary_objects_save_the_octets_of_the_build_before() {
             .unwrap();
         // A write nobody staged saves before it returns.
         drop(object);
-        let reporting = hex(&std::fs::read(&reporting).unwrap());
-        let tags = hex(&std::fs::read(&tags).unwrap());
+        let reporting = hex::encode(&std::fs::read(&reporting).unwrap());
+        let tags = hex::encode(&std::fs::read(&tags).unwrap());
         assert_eq!(
             (reporting.as_str(), tags.as_str()),
             (reporting_golden, tags_golden),

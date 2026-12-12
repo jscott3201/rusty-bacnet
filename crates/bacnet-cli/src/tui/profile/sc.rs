@@ -6,7 +6,7 @@ use crate::transport::{
     DEFAULT_SC_CONNECT_TIMEOUT_MS, check_sc_connect_timeout, parse_sc_device_uuid_arg,
     parse_sc_vmac_arg, same_hub_url,
 };
-use bacnet_ops::octets::{hex, hex_sep};
+use bacnet_ops::format::sc_port::{uuid_text, vmac_text};
 use bacnet_transport::sc::{
     ScAuthenticationPolicy, ScHubKeyPins, ScHubNameCheck, ScKeyExchangePolicy, ScKeyPin,
     ScPeerChainLimit, ScReconnectConfig,
@@ -580,22 +580,13 @@ impl DeviceUuid {
 
 impl fmt::Display for Vmac {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hex_sep(&self.0, ":"))
+        f.write_str(&vmac_text(&self.0))
     }
 }
 
 impl fmt::Display for DeviceUuid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let b = &self.0;
-        write!(
-            f,
-            "{}-{}-{}-{}-{}",
-            hex(&b[..4]),
-            hex(&b[4..6]),
-            hex(&b[6..8]),
-            hex(&b[8..10]),
-            hex(&b[10..])
-        )
+        f.write_str(&uuid_text(&self.0))
     }
 }
 

@@ -12,8 +12,8 @@ use bacnet_transport::bip6::{
 use bacnet_transport::port::TransportPort;
 use bacnet_types::data_link::DataLink;
 use bacnet_types::error::Error;
-
-use crate::octets::{hex_sep, hex_upper};
+use bacnet_types::hex::{self, Hex};
+use bacnet_types::mac_text::MacText;
 
 /// A parsed target for a BACnet command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +90,7 @@ pub fn lifted_by_one_station(mac: &[u8]) -> bool {
 /// octets `0x0000` and `0xFFFF`, three of `0xFF`, six beginning with four).
 pub fn check_one_station(mac: &[u8]) -> Result<(), String> {
     use bacnet_client::client::RemoteBroadcast;
-    let hex = hex_upper(mac);
+    let hex = Hex::upper(mac);
     match RemoteBroadcast::of(mac, false) {
         Some(form) if form.lifted_by_one_station() => Ok(()),
         Some(form) => Err(format!(
@@ -110,18 +110,27 @@ pub fn check_one_station(mac: &[u8]) -> Result<(), String> {
 pub const MSTP_TEXT_PREFIX: &str = "mstp:";
 
 /// An MS/TP station's MAC from the text after `mstp:`: 0 to 254, in decimal
-/// or as `0x` and hex. 255 is the broadcast address, not a station.
+/// or as `0x` and one or two hex digits. 255 is the broadcast address, not
+/// a station.
 fn parse_mstp_station(text: &str) -> Result<u8, String> {
-    // Digits only: the integer parsers would also take a leading `+`.
     let value = match text.strip_prefix("0x").or(text.strip_prefix("0X")) {
-        Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => u8::from_str_radix(hex, 16).ok(),
+        // One or two digits, a single one taking a leading zero; the codec
+        // reads the pair, so a sign or any other byte is refused (#2926).
+        Some(hex) => match *hex.as_bytes() {
+            [low] => Some([b'0', low]),
+            [high, low] => Some([high, low]),
+            _ => None,
+        }
+        .and_then(|pair| bacnet_types::hex::decode_array::<1>(pair).ok())
+        .map(|[station]| station),
+        // Digits only: the integer parser would also take a leading `+`.
         None if text.bytes().all(|b| b.is_ascii_digit()) => text.parse::<u8>().ok(),
-        _ => None,
+        None => None,
     };
     match value {
         Some(station) if station != bacnet_transport::mstp::codec::BROADCAST_MAC => Ok(station),
         _ => Err(format!(
-            "invalid MS/TP station '{MSTP_TEXT_PREFIX}{text}': expected 0 to 254, in decimal or 0xHH"
+            "invalid MS/TP station '{MSTP_TEXT_PREFIX}{text}': expected 0 to 254, in decimal or as 0x and one or two hex digits"
         )),
     }
 }
@@ -147,7 +156,7 @@ fn parse_mstp_station(text: &str) -> Result<u8, String> {
 ///   [`format_vmac_text`](bacnet_transport::bip6::format_vmac_text) prints them
 /// - `[ipv6]` or `[ipv6]:port`: a B/IPv6 address (port 47808 when absent),
 ///   whose VMAC [`bip6_vmac`] finds
-/// - `mstp:station` or `mstp:0xHH`: an MS/TP station's 1-octet MAC, 0 to 254
+/// - `mstp:station`, `mstp:0xH` or `mstp:0xHH`: an MS/TP station's 1-octet MAC, 0 to 254
 /// - `instance`: a device instance number (e.g., `1234`)
 pub fn parse_target(s: &str) -> Result<Target, String> {
     if let Some(station) = s.strip_prefix(MSTP_TEXT_PREFIX) {
@@ -240,33 +249,25 @@ pub fn parse_target(s: &str) -> Result<Target, String> {
     Err(format!("invalid target '{s}': expected {TARGET_FORMS}"))
 }
 
-/// Six hex octets: twelve digits, or six pairs split by `:` or `-`. Twelve
-/// characters can't be an IPv4 address or a device instance, so the forms
-/// never collide.
+/// Six hex octets: twelve digits, or six pairs split by `:` or `-`, either
+/// case and nothing else (no sign: `u8::from_str_radix` took `+f` as a
+/// pair before #2926). Twelve characters can't be an IPv4 address or a
+/// device instance, so the forms never collide.
 fn parse_six_octets(s: &str) -> Option<Vec<u8>> {
-    if s.len() == 12 {
-        return parse_hex(s);
-    }
-    let separator = if s.contains(':') { ':' } else { '-' };
-    let parts: Vec<&str> = s.split(separator).collect();
-    if parts.len() != 6 || parts.iter().any(|part| part.len() != 2) {
-        return None;
-    }
-    parts
-        .iter()
-        .map(|part| u8::from_str_radix(part, 16).ok())
-        .collect()
+    let octets: [u8; 6] = if s.len() == 12 {
+        hex::decode_array(s).ok()?
+    } else {
+        let separator = if s.contains(':') { ':' } else { '-' };
+        hex::decode_separated_array(s, separator).ok()?
+    };
+    Some(octets.to_vec())
 }
 
-/// An even, nonzero number of hex digits as octets.
+/// An even, nonzero number of hex digits as octets. The length is the
+/// client's to judge: it names the bound on a routed MAC when it refuses
+/// one.
 fn parse_hex(s: &str) -> Option<Vec<u8>> {
-    if s.is_empty() || !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&s[at..at + 2], 16).ok())
-        .collect()
+    hex::decode_vec(s).ok()
 }
 
 /// `[ipv6]` or `[ipv6]:port`, port 47808 when absent. A link-local address
@@ -449,7 +450,7 @@ pub enum AddressStyle {
     Bip,
     /// 3-byte B/IPv6 VMAC, as `bip6:0x0004D2` (Clause U.1.3).
     Bip6,
-    /// Hex octets (BACnet/SC VMACs and anything else).
+    /// Colon-separated hex octets (BACnet/SC VMACs and Ethernet MACs).
     Hex,
     /// A 1-byte MS/TP station, as `mstp:5`.
     Mstp,
@@ -462,23 +463,32 @@ impl AddressStyle {
     }
 
     /// The style of the addresses on `link`: six octets are `ip:port`
-    /// except on BACnet/SC, where they are a VMAC.
+    /// except on BACnet/SC and Ethernet, where they are a VMAC or an
+    /// Ethernet MAC.
     pub fn of_link(link: DataLink) -> Self {
         match link {
             DataLink::Bip6 => Self::Bip6,
             DataLink::Mstp => Self::Mstp,
-            DataLink::Sc => Self::Hex,
+            DataLink::Sc | DataLink::Ethernet => Self::Hex,
             _ => Self::Bip,
         }
     }
 
-    /// Format a MAC for display, in a form [`parse_target`] reads back.
-    pub fn format(self, mac: &[u8]) -> String {
-        match (self, mac) {
-            (Self::Mstp, [station]) => format!("{MSTP_TEXT_PREFIX}{station}"),
-            (Self::Bip, [_, _, _, _, _, _]) | (Self::Bip6, [_, _, _]) => format_mac(mac),
-            _ => hex_sep(mac, ":"),
+    /// The data link whose MAC form this style writes.
+    const fn link(self) -> DataLink {
+        match self {
+            Self::Bip => DataLink::Bip,
+            Self::Bip6 => DataLink::Bip6,
+            Self::Hex => DataLink::Sc,
+            Self::Mstp => DataLink::Mstp,
         }
+    }
+
+    /// Format a MAC for display, as [`MacText`] writes it on this style's
+    /// link: a form [`parse_target`] reads back, or for a MAC of another
+    /// length, `0x` and hex, which it refuses.
+    pub fn format(self, mac: &[u8]) -> String {
+        MacText::new(Some(self.link()), mac).to_string()
     }
 
     /// Where a device or a reply is, as the TUI's tables show it. For one
@@ -507,34 +517,6 @@ pub fn routed_target(network: u16, mac: &[u8], one_station: bool) -> Option<Stri
     } else {
         station
     })
-}
-
-/// Format a MAC address as a target the CLI reads back: a BIP MAC (6 bytes:
-/// 4 IP + 2 port) as `ip:port`, and a B/IPv6 VMAC (3 bytes, the only
-/// 3-byte MAC the CLI's transports use) as `bip6:0x0004D2`. Falls back to
-/// colon-separated hex for other MACs. A routed station is written with its
-/// network by [`routed_station`] instead. [`format_sc_mac`] is the same for a
-/// BACnet/SC peer, where six octets are a VMAC.
-pub fn format_mac(mac: &[u8]) -> String {
-    mac_text(mac, true)
-}
-
-/// Like [`format_mac`], for a BACnet/SC peer: six octets are a VMAC, not an
-/// IPv4 address and port, so they stay colon-separated hex.
-pub fn format_sc_mac(mac: &[u8]) -> String {
-    mac_text(mac, false)
-}
-
-fn mac_text(mac: &[u8], six_is_ip_port: bool) -> String {
-    if let (true, [a, b, c, d, hi, lo]) = (six_is_ip_port, mac) {
-        let ip = Ipv4Addr::new(*a, *b, *c, *d);
-        let port = u16::from_be_bytes([*hi, *lo]);
-        format!("{ip}:{port}")
-    } else if let Ok(vmac) = <[u8; 3]>::try_from(mac) {
-        bacnet_transport::bip6::format_vmac_text(bacnet_transport::bip6::Bip6Vmac::new(vmac))
-    } else {
-        hex_sep(mac, ":")
-    }
 }
 
 #[cfg(test)]

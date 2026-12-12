@@ -33,6 +33,7 @@ use bacnet_types::enums::{
     EngineeringUnits, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier,
 };
 use bacnet_types::error::Error;
+use bacnet_types::hex::Hex;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use clap::Parser;
 use tokio::sync::RwLock;
@@ -264,13 +265,15 @@ fn verify_server_mac(device_ip: Ipv4Addr, port: u16, mac: &[u8]) {
     let expected = encode_bip_mac(device_ip.octets(), port);
     if mac == expected.as_slice() {
         info!(
-            "Device MAC matches NIC — {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+            "Device MAC matches NIC — {}",
+            Hex::lower(mac).separated(':')
         );
     } else {
         warn!(
-            "Device MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} != expected {}:{} — check routing/default interface",
-            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], device_ip, port
+            "Device MAC {} != expected {}:{} — check routing/default interface",
+            Hex::lower(mac).separated(':'),
+            device_ip,
+            port
         );
     }
 }
@@ -543,8 +546,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .expect("BACnet/IP local MAC must be 6 bytes");
     verify_server_mac(net.device_ip, args.port, &mac);
     info!(
-        "BACnet/IP server up — MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} (Who-Is/I-Am enabled, vendor {VENDOR_ID})",
-        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+        "BACnet/IP server up — MAC {} (Who-Is/I-Am enabled, vendor {VENDOR_ID})",
+        Hex::lower(&mac).separated(':')
     );
     info!("Points: AI:1 read-only, BI:1 read-only, AV:2 commandable, BV:2 commandable");
     info!(

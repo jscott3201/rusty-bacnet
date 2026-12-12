@@ -27,6 +27,9 @@ pub mod datatype;
 pub mod durable;
 pub mod enums;
 pub mod error;
+// Octets as hex text and back, and a MAC in its link's form (#2926).
+pub mod hex;
+pub mod mac_text;
 pub mod map_hash;
 pub mod network_number;
 // Owned strings and a list, like `constructed`.

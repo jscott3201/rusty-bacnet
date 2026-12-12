@@ -5,6 +5,7 @@
 //! before the typed calls moved onto one service description, and every way
 //! of naming the station must still meet them.
 
+use bacnet_types::hex;
 use std::fmt::Debug;
 use std::future::Future;
 
@@ -105,13 +106,9 @@ pub(super) fn octets(encode: impl FnOnce(&mut BytesMut)) -> Vec<u8> {
     buf.to_vec()
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// A sent frame as a pin writes it: the link MAC, then the NPDU.
 fn frame_text(frame: &SentFrame) -> String {
-    format!("{} {}", hex(&frame.mac), hex(&frame.npdu))
+    format!("{} {}", hex::encode(&frame.mac), hex::encode(&frame.npdu))
 }
 
 impl Wire {

@@ -26,7 +26,7 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use bacnet_ops::octets::hex;
+use bacnet_types::hex;
 use bacnet_types::sync::MutexExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -64,7 +64,7 @@ pub(crate) fn key(plan: &PlanGrant) -> String {
         plan.max_writes,
         plan.expires_unix,
     ]);
-    hex(&Sha256::digest(terms.to_string().as_bytes()))
+    hex::encode(&Sha256::digest(terms.to_string().as_bytes()))
 }
 
 /// The writes counted for `plan` in `workspace`, or why there is no count

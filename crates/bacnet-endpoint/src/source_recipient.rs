@@ -9,6 +9,7 @@ use bacnet_objects::device::{AuditRecipientChangeSink, AuditWriteSource};
 use bacnet_transport::port::GroupDestinations;
 use bacnet_types::enums::{ConfirmedServiceChoice, ErrorClass, ErrorCode};
 use bacnet_types::error::RemoteError;
+use bacnet_types::mac_text::StationText;
 use std::collections::HashMap;
 use std::net::SocketAddrV4;
 
@@ -132,7 +133,6 @@ impl SourceRoutes {
                 one_station: *one_station,
             };
             if let Some(form) = route.broadcast_form() {
-                let hex: String = mac.iter().map(|octet| format!("{octet:02X}")).collect();
                 let way = if *one_station {
                     ", even marked one station"
                 } else if form.lifted_by_one_station() {
@@ -142,7 +142,7 @@ impl SourceRoutes {
                 };
                 tracing::warn!(
                     device = device.instance_number(),
-                    address = %format_args!("{network}:0x{hex}, {form}{way}"),
+                    address = %format_args!("{}, {form}{way}", StationText::new(*network, mac)),
                     "Source Audit Device is bound at a broadcast or group address on its \
                      network: a reporter sending confirmed records has no route to it"
                 );

@@ -839,7 +839,8 @@ Nothing that needs traffic is offered.
   rate-limited) and `unknown-device` sent nothing; `bacnet` (the device's
   Error, Reject or Abort, kebab-case names with their numbers),
   `network-reject` (a router on the way refused the request: `router` in
-  the link's own form, `refused_by` for a farther router that sent it,
+  the link's own form, or `0x` and hex where the transport doesn't name
+  its link, #2926, `refused_by` for a farther router that sent it,
   `network`, `reason` in kebab case, `reason_number`, and `reached_device`,
   `no` when the request sent one frame and `unknown` once a retry or a
   segment went first, #2724), `timeout` (with `router_busy`, the router and

@@ -12,7 +12,7 @@ use super::fields::{FieldList, encoded_value, named, property_state_value};
 use super::tagged::fields_text;
 use super::{Datum, Fields, ValueFormat};
 use crate::label::kebab;
-use crate::octets::hex;
+use bacnet_types::hex;
 
 /// The choice tag `decode_event_parameter` gives the forms that aren't the
 /// wire CHOICE (an application octet string, and a legacy wrapper); those
@@ -262,7 +262,9 @@ pub(super) fn render(
         EP::Opaque { data, .. } => fields.field(
             "data",
             fields_text(data, format.floats),
-            Datum::Raw { raw: hex(data) },
+            Datum::Raw {
+                raw: hex::encode(data),
+            },
         ),
     }
     let (details, fields) = fields.finish();

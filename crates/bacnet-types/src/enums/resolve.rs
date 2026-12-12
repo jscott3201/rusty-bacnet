@@ -392,13 +392,7 @@ impl core::fmt::Display for ResolvedBits {
             Self::LimitEnable(v) => core::fmt::Display::fmt(v, f),
             Self::ServicesSupported(v) => core::fmt::Display::fmt(v, f),
             Self::ObjectTypesSupported(v) => core::fmt::Display::fmt(v, f),
-            Self::Unknown { data, .. } => {
-                f.write_str("0x")?;
-                for byte in data {
-                    write!(f, "{byte:02X}")?;
-                }
-                Ok(())
-            }
+            Self::Unknown { data, .. } => write!(f, "0x{}", crate::hex::Hex::upper(data)),
         }
     }
 }

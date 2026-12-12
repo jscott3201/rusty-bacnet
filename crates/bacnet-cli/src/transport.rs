@@ -159,6 +159,8 @@ impl TransportArgs {
     }
 }
 
+/// `N` octets as hex digits, with any of `separators` anywhere between
+/// them and white space around them.
 fn parse_fixed_hex_array<const N: usize>(
     value: &str,
     label: &str,
@@ -169,21 +171,11 @@ fn parse_fixed_hex_array<const N: usize>(
         .chars()
         .filter(|ch| !separators.contains(ch))
         .collect();
-    let expected_len = N * 2;
-    if compact.len() != expected_len {
+    if compact.len() != N * 2 {
         return Err(format!("{label} must contain exactly {N} hex bytes"));
     }
-    if !compact.as_bytes().iter().all(u8::is_ascii_hexdigit) {
-        return Err(format!("{label} contains non-hex characters"));
-    }
-
-    let mut bytes = [0u8; N];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        let start = index * 2;
-        *byte = u8::from_str_radix(&compact[start..start + 2], 16)
-            .map_err(|e| format!("failed to parse {label}: {e}"))?;
-    }
-    Ok(bytes)
+    bacnet_types::hex::decode_array(&compact)
+        .map_err(|_| format!("{label} contains non-hex characters"))
 }
 
 /// Parse a BACnet/SC VMAC CLI argument.

@@ -20,7 +20,7 @@ use bacnet_types::primitives::PropertyValue;
 use bytes::Bytes;
 
 use crate::format::{Floats, float_text};
-use crate::octets::hex_upper;
+use bacnet_types::hex::Hex;
 
 use crate::decode::frame::{Framing, Link, MstpExtent, Npdu, kebab, link_details};
 use bacnet_bip_codec::BvlcFunction;
@@ -406,7 +406,7 @@ fn npdu(npdu: &[u8], base: usize) -> Vec<Field> {
             kids.push(Field::leaf(format!("{name}LEN: {len}"), next(1)));
             if len > 0 {
                 kids.push(Field::leaf(
-                    format!("{name}ADR: {}", hex_upper(address.mac)),
+                    format!("{name}ADR: {}", Hex::upper(address.mac)),
                     next(len),
                 ));
             }

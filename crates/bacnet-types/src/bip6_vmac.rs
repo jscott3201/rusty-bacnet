@@ -2,8 +2,7 @@
 //! takes it as its own address, and the server and endpoint check a
 //! registered port's against the Device they serve (#2057), so it lives
 //! here, outside the transport's `ipv6` feature. It allocates nothing.
-
-use core::fmt;
+//! [`MacText`](crate::mac_text::MacText) writes one as text.
 
 /// Highest Device instance, whose 22 bits make a VMAC.
 pub const MAX_DEVICE_INSTANCE: u32 = 0x3F_FFFF;
@@ -24,21 +23,4 @@ pub const fn device_instance_vmac(instance: u32) -> Option<[u8; 3]> {
     }
     let [_, high, middle, low] = instance.to_be_bytes();
     Some([high, middle, low])
-}
-
-/// A B/IPv6 VMAC written as `0x` and six uppercase hex digits.
-///
-/// ```
-/// use bacnet_types::bip6_vmac::VmacHex;
-///
-/// assert_eq!(VmacHex([0x00, 0x04, 0xD2]).to_string(), "0x0004D2");
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VmacHex(pub [u8; 3]);
-
-impl fmt::Display for VmacHex {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [high, middle, low] = self.0;
-        write!(f, "0x{high:02X}{middle:02X}{low:02X}")
-    }
 }

@@ -18,11 +18,10 @@ pub async fn show_accepted(
         tls.connection_id(),
         tls.handshake_kind()
     );
-    print!("leaf SHA-256: ");
-    for byte in tls.leaf_sha256() {
-        print!("{byte:02x}");
-    }
-    println!();
+    println!(
+        "leaf SHA-256: {}",
+        bacnet_types::hex::Hex::lower(tls.leaf_sha256())
+    );
     for certificate in tls.certificates() {
         if let Some(metadata) = certificate.metadata() {
             println!(

@@ -316,6 +316,34 @@ and `breaks_line(ch)` flags a control or line/paragraph separator that a
 one-line rendering shows as a space. It is a `const` table and `char`
 predicates, so it builds without `std` or `alloc`.
 
+### Hex and MAC text (`bacnet_types::hex`, `bacnet_types::mac_text`)
+
+`bacnet_types::hex` (#2926) is the one hex codec. `Hex::lower(octets)` and
+`Hex::upper(octets)` write through `Display` without allocating, and
+`.separated(':')` puts a separator between octets. `decode_into(text, &mut
+buf)` and `decode_array::<N>(text)` read exactly two digits per octet, either
+case, into the caller's buffer; `decode_separated_into` and
+`decode_separated_array` take one separator between each pair and nowhere
+else. No sign, white space or `0x` is read: a surface that takes a prefix
+strips it first. Each refusal is one `HexError` (empty, too long for the
+buffer, a bad digit or separator with its offset, an odd count, or too few
+octets for an array), and no input panics. With `alloc`, `encode`,
+`encode_upper`, `decode_vec` and `decode_separated_vec` give owned forms.
+
+`MacText::new(link, mac)` writes a MAC as the target grammar reads it: on
+B/IP `10.0.0.1:47808`, on B/IPv6 `bip6:0x0004D2`, on MS/TP `mstp:5`, on
+BACnet/SC and Ethernet colon-separated lower hex, and a MAC of a length its
+link doesn't use as `0x` and upper hex, which no target form takes. With no
+link (`None`, as a router's application port reports) or `Loopback` it
+guesses nothing and writes `0x` and hex: every MAC length BACnet uses
+belongs to more than one link, and six octets taken as `ip:port` would
+write an SC VMAC as another host's address. `MacText::guessed(mac)` asks
+for the guess by name (six octets `ip:port`, three a B/IPv6 VMAC, one an
+MS/TP station), for a MAC that came from the target grammar.
+`StationText::new(network, mac)` writes a routed station as `5:0x0A`. Error
+messages, logs, the CLI and the bindings all use these, so one station
+reads the same everywhere.
+
 ### Error
 
 ```rust
@@ -14143,8 +14171,8 @@ terminal UI and its MCP server share: no terminal or MCP dependency, just a
 `BACnetClient` and plain data.
 
 `bacnet-ops-core` (#2995) holds the modules of `bacnet-ops` that do no I/O:
-`decode`, `format`, `label`, `parse`, `quoted`, `octets`, and of `write` the
-command `Priority` and the analysis of what a write does. `bacnet-ops`
+`decode`, `format`, `label`, `parse`, `quoted`, and of `write` the command
+`Priority` and the analysis of what a write does. `bacnet-ops`
 re-exports them at the same paths. `bacnet-ops-core` has no client,
 transport or Tokio in its graph, reads no clock, and builds for
 `wasm32-unknown-unknown`, so a browser or an edge worker can decode frames

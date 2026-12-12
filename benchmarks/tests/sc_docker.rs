@@ -17,17 +17,7 @@ async fn docker_pair_read_property() {
     let ca = required("SC_SMOKE_CA");
     let cert = required("SC_SMOKE_CERT");
     let key = required("SC_SMOKE_KEY");
-    let hex = |name| {
-        let text = required(name);
-        assert!(text.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert_eq!(text.len() % 2, 0);
-        text.as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect::<Vec<_>>()
-    };
+    let hex = |name| bacnet_types::hex::decode_vec(required(name)).unwrap();
     let hub_vmac = hex("SC_SMOKE_HUB_VMAC").try_into().unwrap();
     let hub_uuid = hex("SC_SMOKE_HUB_UUID").try_into().unwrap();
     let tls = ScNodeTlsConfig::from_der(

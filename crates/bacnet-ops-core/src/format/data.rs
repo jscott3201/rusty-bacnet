@@ -16,7 +16,7 @@ use super::{
     ValueFormat, constructed, decode_all, enumeration_of, event_parameter, sc_port, tagged,
 };
 use crate::label::kebab;
-use crate::octets::hex;
+use bacnet_types::hex;
 
 /// A property value as typed data. Serialized untagged, so each form is
 /// told apart by its JSON type and keys.
@@ -275,7 +275,9 @@ impl ValueFormat<'_> {
             return tagged::tagged(data, self.floats).1;
         }
         let Some(values) = values else {
-            return Datum::Raw { raw: hex(data) };
+            return Datum::Raw {
+                raw: hex::encode(data),
+            };
         };
         match values.as_slice() {
             [one] => self.element_data(property, one),
@@ -299,7 +301,9 @@ impl ValueFormat<'_> {
             PropertyValue::Real(v) => non_finite(f64::from(*v)),
             PropertyValue::Double(v) => non_finite(*v),
             PropertyValue::CharacterString(text) => Datum::Text(text.clone()),
-            PropertyValue::OctetString(bytes) => Datum::Octets { octets: hex(bytes) },
+            PropertyValue::OctetString(bytes) => Datum::Octets {
+                octets: hex::encode(bytes),
+            },
             PropertyValue::Enumerated(raw) => Datum::Enumerated {
                 value: *raw,
                 name: self.enum_name(property, *raw),
@@ -336,7 +340,9 @@ impl ValueFormat<'_> {
                         time: time_text(&time),
                     },
                 ]),
-                None => Datum::Raw { raw: hex(bytes) },
+                None => Datum::Raw {
+                    raw: hex::encode(bytes),
+                },
             },
         }
     }

@@ -355,16 +355,14 @@ fn recipient(path: &str, value: &Value) -> Result<BACnetRecipient, String> {
 }
 
 /// Octets as hex digits, `0a000064bac0`; colons or spaces between them
-/// are allowed.
+/// are allowed, and no digits are no octets (a broadcast address).
 fn hex(path: &str, text: &str) -> Result<Vec<u8>, String> {
     let digits: String = text.chars().filter(|c| !matches!(c, ':' | ' ')).collect();
-    if !digits.len().is_multiple_of(2) || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("{path}: expected hex octets, got '{text}'"));
+    if digits.is_empty() {
+        return Ok(Vec::new());
     }
-    (0..digits.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).map_err(|e| format!("{path}: {e}")))
-        .collect()
+    bacnet_types::hex::decode_vec(&digits)
+        .map_err(|_| format!("{path}: expected hex octets, got '{text}'"))
 }
 
 /// Named flags from a list of names, or the bits as a number.

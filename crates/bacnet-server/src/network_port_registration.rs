@@ -3,8 +3,9 @@
 //! so both owners refuse the same addresses and publish the same fields.
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_transport::port::{Bip6Port, BipPort};
-use bacnet_types::bip6_vmac::{VmacHex, device_instance_vmac};
+use bacnet_types::bip6_vmac::device_instance_vmac;
 use bacnet_types::error::{Error, Refusal};
+use bacnet_types::hex::Hex;
 use bacnet_types::primitives::ObjectIdentifier;
 use std::net::{SocketAddrV4, SocketAddrV6};
 
@@ -67,10 +68,10 @@ fn check_vmac(port: &Bip6Port, served_device: Option<u32>) -> Result<(), Error> 
     match port.vmac {
         Some(vmac) if vmac == expected => Ok(()),
         Some(vmac) => Err(Error::InvalidConfig(Refusal::text(format!(
-            "registered B/IPv6 refused: the transport's VMAC {} is not Device {instance}'s \
-             VMAC {}; build the transport with the served Device instance",
-            VmacHex(vmac),
-            VmacHex(expected),
+            "registered B/IPv6 refused: the transport's VMAC 0x{} is not Device {instance}'s \
+             VMAC 0x{}; build the transport with the served Device instance",
+            Hex::upper(&vmac),
+            Hex::upper(&expected),
         )))),
         // Before start a transport reports a VMAC only when a valid Device
         // instance gave it one.

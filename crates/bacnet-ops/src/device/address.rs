@@ -9,12 +9,15 @@ use bacnet_client::discovery::DiscoveredDevice;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
 use bacnet_types::constructed::BACnetAddress;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::error::Error;
+use bacnet_types::hex::Hex;
+use bacnet_types::mac_text::MacText;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::target::{
-    AddressStyle, MSTP_TEXT_PREFIX, ONE_STATION_SUFFIX, Target, check_one_station, format_mac,
-    format_sc_mac, lifted_by_one_station, parse_target, routed_target,
+    AddressStyle, ONE_STATION_SUFFIX, Target, check_one_station, lifted_by_one_station,
+    parse_target, routed_target,
 };
 
 /// Where a device answers: its network (0 for the local one) and its MAC
@@ -99,7 +102,7 @@ impl DeviceAddress {
             };
             return Err(format!(
                 "MAC 0x{} is {form}, not a station{marked}",
-                crate::octets::hex_upper(mac)
+                Hex::upper(mac)
             ));
         }
         Ok(Self {
@@ -252,7 +255,9 @@ impl DeviceAddress {
     /// back.
     pub fn styled(&self, style: AddressStyle) -> String {
         match (style, self.network, self.mac.as_slice()) {
-            (AddressStyle::Hex, 0, mac @ [_, _, _, _, _, _]) => format_sc_mac(mac),
+            (AddressStyle::Hex, 0, mac @ [_, _, _, _, _, _]) => {
+                MacText::new(Some(DataLink::Sc), mac).to_string()
+            }
             _ => self.to_string(),
         }
     }
@@ -261,9 +266,9 @@ impl DeviceAddress {
 impl fmt::Display for DeviceAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (self.network, self.mac.as_slice()) {
-            (0, [station]) => write!(f, "{MSTP_TEXT_PREFIX}{station}"),
-            // Three or six octets: `new` takes no other local length.
-            (0, mac) => f.write_str(&format_mac(mac)),
+            // One, three or six octets, `new` taking no other local length:
+            // the guess writes each back the way the target grammar read it.
+            (0, mac) => write!(f, "{}", MacText::guessed(mac)),
             // Never `None`: the MAC isn't empty. The suffix is written
             // exactly where the MAC is one the mark lifts.
             (network, mac) => {

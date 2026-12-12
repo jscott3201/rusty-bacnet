@@ -14,6 +14,7 @@ use bacnet_services::file::{AtomicReadFileAck, FileAccessMethod, FileReadAckMeth
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::error::Error;
+use bacnet_types::hex::Hex;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use crate::args::FileReadAccess;
@@ -548,7 +549,7 @@ pub async fn file_read_cmd<T: TransportPort + 'static>(
             format,
         ),
         (FileReadAccess::Stream, None) => {
-            let hex = bacnet_ops::octets::hex_sep(&summary.display_data, " ");
+            let hex = Hex::lower(&summary.display_data).separated(' ');
             output::print_success(&format!("Read {} bytes: {hex}", summary.octets), format);
         }
         (FileReadAccess::Record, Some(path)) => output::print_success(

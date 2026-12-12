@@ -14,6 +14,7 @@ use bacnet_objects::database::ObjectDatabase;
 use bacnet_types::MacAddr;
 use bacnet_types::constructed::BACnetRecipient;
 use bacnet_types::enums::ObjectType;
+use bacnet_types::hex;
 use bacnet_types::primitives::ObjectIdentifier;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -46,24 +47,12 @@ impl AuditLink {
         match self {
             Self::Bip(_) => address.parse().ok().map(Binding::Bip),
             Self::Sc(_) => {
-                let digits: String = match address.len() {
-                    12 => address.into(),
-                    // A colon between every pair of digits, and nowhere else.
-                    17 if address
-                        .bytes()
-                        .enumerate()
-                        .all(|(index, byte)| (byte == b':') == (index % 3 == 2)) =>
-                    {
-                        address.split(':').collect()
-                    }
-                    _ => return None,
+                // Twelve digits, or a colon between every pair of them and
+                // nowhere else.
+                let octets: [u8; 6] = match address.len() {
+                    12 => hex::decode_array(address).ok()?,
+                    _ => hex::decode_separated_array(address, ':').ok()?,
                 };
-                if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    return None;
-                }
-                let octets: Vec<u8> = (0..6)
-                    .map(|i| u8::from_str_radix(&digits[2 * i..2 * i + 2], 16).ok())
-                    .collect::<Option<_>>()?;
                 Some(Binding::Mac(MacAddr::from_slice(&octets)))
             }
             // Digits only: `u8::from_str` would also take a sign.
@@ -156,20 +145,11 @@ fn routed(address: &str) -> Option<Option<Binding>> {
         Some((mac, mark)) => (mac, Some(mark)),
         None => (rest, None),
     };
-    let hex = mac.strip_prefix("0x").or(mac.strip_prefix("0X"))?;
+    let digits = mac.strip_prefix("0x").or(mac.strip_prefix("0X"))?;
     if network.is_empty() || !network.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let octets = (!hex.is_empty()
-        && hex.len().is_multiple_of(2)
-        && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then(|| {
-        (0..hex.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).ok())
-            .collect::<Option<Vec<u8>>>()
-    })
-    .flatten();
+    let octets = hex::decode_vec(digits).ok();
     let one_station = mark.is_some();
     let marked_ok = match (mark, &octets) {
         (None, _) => true,

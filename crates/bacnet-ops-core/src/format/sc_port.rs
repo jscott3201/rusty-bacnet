@@ -62,8 +62,10 @@ use super::fields::{FieldList, named};
 use super::primitive::date_time;
 use super::{Datum, Fields, ValueFormat};
 use crate::label::kebab;
-use crate::octets::{hex, hex_sep};
 use crate::quoted::quote;
+use bacnet_types::data_link::DataLink;
+use bacnet_types::hex::{self, Hex};
+use bacnet_types::mac_text::MacText;
 
 /// The most characters of a string a peer wrote (a URI, a host name, an
 /// error's details) that are shown. A longer one is cut there and ends in
@@ -190,9 +192,10 @@ pub fn peer_address_text(address: &BACnetHostNPort) -> String {
     }
 }
 
-/// A VMAC as six colon-separated hex octets: `02:00:00:00:00:1a`.
+/// A VMAC as six colon-separated hex octets: `02:00:00:00:00:1a`, as
+/// [`MacText`] writes a BACnet/SC MAC.
 pub fn vmac_text(vmac: &[u8; 6]) -> String {
-    hex_sep(vmac, ":")
+    MacText::new(Some(DataLink::Sc), vmac).to_string()
 }
 
 /// A device UUID in its 8-4-4-4-12 hex form.
@@ -217,11 +220,11 @@ pub fn uuid_text(uuid: &[u8; 16]) -> String {
     ] = *uuid;
     format!(
         "{}-{}-{}-{}-{}",
-        hex(&[a0, a1, a2, a3]),
-        hex(&[b0, b1]),
-        hex(&[c0, c1]),
-        hex(&[d0, d1]),
-        hex(&[e0, e1, e2, e3, e4, e5])
+        Hex::lower(&[a0, a1, a2, a3]),
+        Hex::lower(&[b0, b1]),
+        Hex::lower(&[c0, c1]),
+        Hex::lower(&[d0, d1]),
+        Hex::lower(&[e0, e1, e2, e3, e4, e5])
     )
 }
 
@@ -299,13 +302,17 @@ impl<'a> Record<'a> {
     }
 
     fn vmac(&mut self, vmac: &[u8; 6]) {
-        let datum = Datum::Octets { octets: hex(vmac) };
+        let datum = Datum::Octets {
+            octets: hex::encode(vmac),
+        };
         self.0
             .labelled("peer_vmac", "vmac", (vmac_text(vmac), datum));
     }
 
     fn uuid(&mut self, uuid: &[u8; 16]) {
-        let datum = Datum::Octets { octets: hex(uuid) };
+        let datum = Datum::Octets {
+            octets: hex::encode(uuid),
+        };
         self.0
             .labelled("peer_uuid", "uuid", (uuid_text(uuid), datum));
     }

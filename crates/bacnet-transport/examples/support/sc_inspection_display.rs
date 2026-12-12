@@ -1,6 +1,7 @@
 //! Package-local example helper, exercised by the public-boundary integration test.
 
 use bacnet_transport::sc_tls::inspection::{ScPemInspection, inspect_sc_pem_files};
+use bacnet_types::hex::Hex;
 use std::{io::Write, path::Path};
 
 pub fn inspect_and_write(
@@ -14,17 +15,12 @@ pub fn inspect_and_write(
     writeln!(out, "inspected at: {}", report.inspected_at_unix)?;
     writeln!(out, "key consistency: {}", report.key_consistency.as_str())?;
     for cert in &report.certificates {
-        let fingerprint = cert
-            .sha256
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
         writeln!(
             out,
             "{} {} {} {} {}",
             cert.role.as_str(),
             cert.index,
-            fingerprint,
+            Hex::lower(&cert.sha256),
             cert.validity.as_str(),
             cert.expiry.as_str()
         )?;

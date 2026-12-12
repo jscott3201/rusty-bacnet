@@ -541,9 +541,11 @@ async fn a_routed_read_through_a_group_router_is_refused_unsent() {
         stray.len(),
         stray[0].mac
     );
+    // The test transport names no link, so the router is hex, not a guess
+    // at a B/IP host (#2926).
     assert!(
         matches!(&refused, Err(Error::InvalidArgument(message))
-            if message.to_string().contains("the router 0A:00:00:FF:BA:C0 is a broadcast or group address")),
+            if message.to_string().contains("the router 0x0A0000FFBAC0 is a broadcast or group address")),
         "{refused:?}"
     );
     assert_eq!(session.active_leases(), 0);

@@ -9,7 +9,7 @@
 use std::net::{SocketAddr, SocketAddrV6};
 use std::ops::Range;
 
-use crate::octets::hex_sep;
+use crate::format::sc_port::vmac_text as vmac_text_sc;
 use crate::target::routed_station;
 use bacnet_bip_codec::ipv6::{Bip6Vmac, Bvll6, Bvll6Error};
 use bacnet_bip_codec::{
@@ -22,8 +22,9 @@ use bacnet_sc_codec::{
     ScBvlcResult, ScFunction, decode_sc_bvlc_result, decode_sc_message, is_broadcast_vmac,
 };
 use bacnet_types::MacAddr;
-use bacnet_types::bip6_vmac::VmacHex;
+use bacnet_types::data_link::DataLink;
 use bacnet_types::enums::ErrorCode;
+use bacnet_types::mac_text::MacText;
 use bytes::Bytes;
 
 use super::decode_npdu_layer;
@@ -299,7 +300,7 @@ fn bvll6_refusal(error: Bvll6Error) -> String {
 /// A B/IPv6 VMAC as the target grammar writes it, `bip6:0x0004D2`, and as
 /// the transport prints one.
 fn vmac_text(vmac: Bip6Vmac) -> String {
-    format!("bip6:{}", VmacHex(vmac.octets()))
+    MacText::new(Some(DataLink::Bip6), &vmac.octets()).to_string()
 }
 
 fn bip(frame: &[u8], link: &mut Link) -> Result<(), String> {
@@ -371,9 +372,9 @@ fn sc(frame: &[u8], link: &mut Link) -> Result<(), String> {
         return Err(format!("unknown BVLC-SC function {function:#04X}"));
     }
     link.name = kebab(format!("{:?}", message.function));
-    link.source = message.originating_vmac.map(|v| hex_sep(&v, ":"));
+    link.source = message.originating_vmac.map(|v| vmac_text_sc(&v));
     link.source_mac = message.originating_vmac.map(|v| MacAddr::from_slice(&v));
-    link.destination = message.destination_vmac.map(|v| hex_sep(&v, ":"));
+    link.destination = message.destination_vmac.map(|v| vmac_text_sc(&v));
     link.broadcast = message
         .destination_vmac
         .is_some_and(|vmac| is_broadcast_vmac(&vmac));

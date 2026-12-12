@@ -300,10 +300,7 @@ fn network_port_tables_show_their_entries() {
 }
 
 fn hex_octets(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
-        .collect()
+    bacnet_types::hex::decode_vec(text).unwrap()
 }
 
 /// #2098: a DateTime Value's Priority_Array is sixteen elements, a set slot

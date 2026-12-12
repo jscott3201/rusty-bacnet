@@ -51,15 +51,9 @@ pub fn parse_address(address: &str) -> PyResult<Vec<u8>> {
 
     // Hex colon notation: two or more colon-separated hex pairs.
     if address.contains(':')
-        && address
-            .split(':')
-            .all(|s| s.len() == 2 && s.chars().all(|c| c.is_ascii_hexdigit()))
+        && let Ok(mac) = bacnet_types::hex::decode_separated_vec(address, ':')
     {
-        let bytes: Result<Vec<u8>, _> = address
-            .split(':')
-            .map(|s| u8::from_str_radix(s, 16))
-            .collect();
-        return bytes.map_err(|e| PyValueError::new_err(format!("invalid hex address: {e}")));
+        return Ok(mac);
     }
 
     // IPv4: ip:port

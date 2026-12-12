@@ -241,7 +241,7 @@ Commands that take a `<target>` argument accept several formats:
 | IPv6 bracket | `[2001:db8::10]` | B/IPv6 address (port 47808), resolved to the VMAC of the node there |
 | IPv6:port | `[fe80::1%3]:47809` | The same with a port; a link-local address takes a numeric zone |
 | 6-octet MAC or SC VMAC | `02:00:00:00:00:01`, `020000000001` | A MAC as six hex octets, such as a BACnet/SC VMAC; not on B/IPv6 or MS/TP |
-| MS/TP station | `mstp:5`, `mstp:0x05` | A station on the trunk, 0 to 254, with `--mstp`; device tables print MS/TP addresses this way |
+| MS/TP station | `mstp:5`, `mstp:0x5`, `mstp:0x05` | A station on the trunk, 0 to 254 in decimal or as `0x` and one or two hex digits, with `--mstp`; device tables print MS/TP addresses this way |
 | Device instance | `1234` | Looks up address from discovered device cache |
 | DNET:instance | `2:1234` | Routed device (network:instance) |
 | DNET:0xMAC | `2:0x05` | Routed station by its MAC on that network (MS/TP station 5 here) |
@@ -3204,7 +3204,8 @@ The JSON from a read is the same on every transport:
 }
 ```
 
-A station is addressed as `mstp:N` (or `mstp:0xNN`). A station behind a
+A station is addressed as `mstp:N` (or `mstp:0xN` and `mstp:0xNN`, one or two
+hex digits). A station behind a
 router is still `DNET:0xMAC`, as on any other transport. `mstp-ports` opens no
 port and needs no `--mstp`. It puts the likely choice first. On Linux it lists
 the stable names under `/dev/serial/by-id/`, then USB adapters (`ttyUSB*`,

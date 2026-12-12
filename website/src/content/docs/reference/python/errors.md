@@ -79,7 +79,8 @@ Attributes:
 busy\_router: When a router on the way said it was busy for the
 device's network (its Reject-Message-To-Network gave reason 2)
 before the request timed out (#2724): that router's address in
-the link's own form. `None` otherwise.
+the link's own form, as `BacnetNetworkRejectError.router`
+writes it. `None` otherwise.
 busy\_network: The network that router was busy for, or `None`.
 
 Attributes:
@@ -116,7 +117,9 @@ to the wire value, #1816).
 busy\_router: For a `TSM_TIMEOUT` after a router on the way said
 it was busy for the device's network (its
 Reject-Message-To-Network gave reason 2, #2724): that router's
-address in the link's own form. `None` otherwise.
+address in the link's own form, as
+`BacnetNetworkRejectError.router` writes it. `None`
+otherwise.
 busy\_network: The network that router was busy for, or `None`.
 
 Attributes:
@@ -217,7 +220,10 @@ reason: The reject reason octet the router sent.
 network: The network the router named.
 router: The router's address in the link's own form, such as
 `"10.0.0.1:47808"` or `"mstp:5"`, which a `RoutedTarget`'s
-`router` takes; `None` for `routing_table()`.
+`router` takes; `"0x"` and hex, which no target takes, when
+the transport doesn't name its link or the MAC has another
+length than the link's (#2926); `None` for
+`routing_table()`.
 reached\_device: `False` when the request had sent one frame, so
 the device never received it; `None` once a retry or a
 segment went first: an earlier attempt may have reached the

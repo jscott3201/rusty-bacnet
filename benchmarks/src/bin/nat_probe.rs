@@ -107,12 +107,6 @@ async fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
 
 /// A 6-octet B/IP MAC as `ip:port`, anything else as hex.
 fn mac_text(mac: &[u8]) -> String {
-    match mac {
-        [a, b, c, d, high, low] => SocketAddrV4::new(
-            Ipv4Addr::new(*a, *b, *c, *d),
-            u16::from_be_bytes([*high, *low]),
-        )
-        .to_string(),
-        other => format!("{other:02x?}"),
-    }
+    bacnet_types::mac_text::MacText::new(Some(bacnet_types::data_link::DataLink::Bip), mac)
+        .to_string()
 }

@@ -23,7 +23,7 @@ use bacnet_types::error::Error;
 use super::constructed::{object_reference, on_device, reference};
 use super::{StateTexts, ValueFormat};
 use crate::label::{kebab, object_label};
-use crate::octets::hex;
+use bacnet_types::hex::Hex;
 
 /// The renderer signature of the element table (see `constructed`).
 type Rendered = Result<(String, usize), Error>;
@@ -294,7 +294,7 @@ pub(super) fn factor_text(factor: &BACnetAuthenticationFactor) -> String {
         "{} class {} value 0x{}",
         kebab(factor.format_type),
         factor.format_class,
-        hex(&factor.value)
+        Hex::lower(&factor.value)
     )
 }
 

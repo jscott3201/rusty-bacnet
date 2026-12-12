@@ -17,10 +17,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bacnet_ops::octets::hex;
 use bacnet_tool::safety::desk::{Caller, Waiting};
 use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier, tiers};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+use bacnet_types::hex;
 use bacnet_types::sync::MutexExt;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -408,8 +408,8 @@ pub(crate) fn preview_digest(preview: &Preview) -> String {
         .map(|item| {
             json!([
                 item.label(),
-                hex(&item.value.bytes),
-                item.before.as_ref().map(|b| hex(&b.bytes)),
+                hex::encode(&item.value.bytes),
+                item.before.as_ref().map(|b| hex::encode(&b.bytes)),
                 format!("{:?}", item.occupancy),
                 item.commandable,
                 item.gate.name(),
@@ -423,7 +423,7 @@ pub(crate) fn preview_digest(preview: &Preview) -> String {
         preview.gate.name(),
         items
     ]);
-    hex(&Sha256::digest(canonical.to_string().as_bytes()))
+    hex::encode(&Sha256::digest(canonical.to_string().as_bytes()))
 }
 
 /// The MCP front end as the desk's caller: its level, the fields its

@@ -259,10 +259,7 @@ async fn non_sc_bip_starts_without_credentials_and_panic_reaps_child() {
         let mut process = Process::start(&mut cmd, &files);
         let line = process.ready("BIP device ").await;
         let mac = line.split_whitespace().nth(2).unwrap();
-        let bytes: Vec<u8> = mac
-            .split(':')
-            .map(|v| u8::from_str_radix(v, 16).unwrap())
-            .collect();
+        let bytes: [u8; 6] = bacnet_types::hex::decode_separated_array(mac, ':').unwrap();
         let port = u16::from_be_bytes([bytes[4], bytes[5]]);
         assert!(std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_err());
         let result = AssertUnwindSafe(async move {

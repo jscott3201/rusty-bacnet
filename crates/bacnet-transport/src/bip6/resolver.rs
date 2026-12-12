@@ -213,7 +213,7 @@ fn failed(kind: io::ErrorKind, message: String) -> Error {
 
 /// A VMAC as six hex digits, as in `0x0004D2`.
 pub(super) fn vmac_text(vmac: Bip6Vmac) -> String {
-    bacnet_types::bip6_vmac::VmacHex(vmac.octets()).to_string()
+    format!("0x{}", bacnet_types::hex::Hex::upper(&vmac.octets()))
 }
 
 /// The VMAC a network-layer MAC names: exactly three octets (U.1.3).
