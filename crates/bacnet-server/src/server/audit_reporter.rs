@@ -236,7 +236,7 @@ pub(super) struct WriteAudit<'a, T: TransportPort> {
     /// The request's decisions on changes to BACnet/SC ports (#2852),
     /// which its writes pass under the guard; none, the usual case, for a
     /// request that named no such port's object.
-    sc_port: Option<Box<super::sc_port_gate::ScPortWrites>>,
+    sc_port: super::sc_port_gate::ScPortSlot,
 }
 
 struct PendingWrite {
@@ -270,13 +270,13 @@ impl<'a, T: TransportPort + 'static> WriteAudit<'a, T> {
             source: BACnetRecipient::Device(crate::local_device::initiating_device(&config.device)),
             invoke_id: None,
             pending: None,
-            sc_port: None,
+            sc_port: super::sc_port_gate::ScPortSlot::EMPTY,
         }
     }
 
     /// Have every write of the request pass `writes` under the guard.
     pub(super) fn sc_port_writes(&mut self, writes: super::sc_port_gate::ScPortWrites) {
-        self.sc_port = Some(Box::new(writes));
+        self.sc_port.fill(writes);
     }
 
     pub(super) async fn new(
@@ -320,7 +320,7 @@ impl<'a, T: TransportPort + 'static> WriteAudit<'a, T> {
             source,
             invoke_id,
             pending: None,
-            sc_port: None,
+            sc_port: super::sc_port_gate::ScPortSlot::EMPTY,
         }
     }
 

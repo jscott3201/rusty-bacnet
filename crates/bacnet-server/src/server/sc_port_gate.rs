@@ -415,6 +415,45 @@ impl ScPortWrites {
     }
 }
 
+/// Where a request's audit keeps its [`ScPortWrites`]: empty for nearly
+/// every request, reads included, which all carry an audit.
+///
+/// Its drop is one test of the pointer, inline, with the release out of
+/// line. Left to the compiler, the drop of the decisions and the gate's
+/// reference joined the audit's own, which then stopped inlining into
+/// every request's handler: 33 instructions on a ReadProperty
+/// (`perf-counts`, #2852).
+pub(in crate::server) struct ScPortSlot(Option<Box<ScPortWrites>>);
+
+impl ScPortSlot {
+    pub(in crate::server) const EMPTY: Self = Self(None);
+
+    pub(in crate::server) fn fill(&mut self, writes: ScPortWrites) {
+        self.0 = Some(Box::new(writes));
+    }
+
+    #[inline]
+    pub(in crate::server) fn writes(&mut self) -> Option<&mut ScPortWrites> {
+        self.0.as_deref_mut()
+    }
+}
+
+impl Drop for ScPortSlot {
+    #[inline]
+    fn drop(&mut self) {
+        if let Some(writes) = self.0.take() {
+            release(writes);
+        }
+    }
+}
+
+/// Out of line, and not `#[cold]`: see the instruction-count lessons of
+/// #2820.
+#[inline(never)]
+fn release(writes: Box<ScPortWrites>) {
+    drop(writes);
+}
+
 /// An activation's refusal, with the port it is about when there is one.
 pub(in crate::server) type Refused = (Option<ObjectIdentifier>, Error);
 
