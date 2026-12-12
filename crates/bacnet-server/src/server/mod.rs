@@ -314,6 +314,8 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     /// Lifetime totals of undelivered event notifications (#1142).
     event_suppressions: Arc<event_suppression::EventSuppressions>,
     mutation_decisions: Arc<crate::mutation::MutationDecisions>,
+    /// The gate on changes to the BACnet/SC ports this server holds (#2852).
+    sc_ports: Arc<sc_port_gate::ScPortGate>,
     dispatch_task: Option<JoinHandle<()>>,
     request_tasks: Arc<request_tasks::RequestTasks>,
     cov_purge_task: Option<JoinHandle<()>>,
@@ -457,6 +459,7 @@ pub use notification_transactions::{
 mod requests;
 #[cfg(feature = "sc-tls")]
 mod sc_builder;
+mod sc_port_gate;
 #[cfg(test)]
 pub(crate) use requests::{EXECUTED_CONFIRMED, EXECUTED_UNCONFIRMED};
 #[cfg(test)]

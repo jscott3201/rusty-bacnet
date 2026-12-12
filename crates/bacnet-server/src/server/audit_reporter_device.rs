@@ -34,4 +34,34 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         }
         self.lifecycle_completed(db, &Ok(()));
     }
+
+    /// Report an activation of the values written to the BACnet/SC port
+    /// `port`, carried out or refused (#2852). Table 19-5 has no operation
+    /// for it, so the record is a GENERAL one, the table's entry for what
+    /// no other operation covers, on the port, with a comment that says
+    /// what was asked and a Result when it was refused. It goes through
+    /// the Reporter that monitors the port, under the port's audit policy.
+    ///
+    /// Called under the database guard.
+    pub(in crate::server) fn sc_port_activation(
+        &mut self,
+        db: &mut ObjectDatabase,
+        port: ObjectIdentifier,
+        result: &Result<(), Error>,
+    ) {
+        self.before_lifecycle(
+            db,
+            AuditOperation::GENERAL,
+            Some(port),
+            port.object_type(),
+            true,
+        );
+        if let Some(pending) = &mut self.pending {
+            let instance = port.instance_number();
+            pending.notification.target_comment = Some(format!(
+                "BACnet/SC Network Port {instance}: activation of pending changes"
+            ));
+        }
+        self.lifecycle_completed(db, result);
+    }
 }

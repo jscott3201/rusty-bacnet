@@ -167,6 +167,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             confirmed_event_repeats: _,
             received_event_log: _,
             mutation_decisions,
+            sc_ports: _,
             warnings: _,
             config,
             execution: _,

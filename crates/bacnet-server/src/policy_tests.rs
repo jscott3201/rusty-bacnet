@@ -131,7 +131,7 @@ fn each_closure_decides_only_its_own_service() {
         format!("{one:?}"),
         "FnPolicy { inline: false, mutation: false, life_safety_operation: false, \
          device_communication_control: false, audit_notification: true, \
-         unconfirmed_audit_notification: false }"
+         unconfirmed_audit_notification: false, sc_port_change: false }"
     );
 }
 

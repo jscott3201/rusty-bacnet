@@ -24,6 +24,8 @@ pub(super) struct RequestServices<T: TransportPort + 'static> {
     pub(super) confirmed_event_repeats: Arc<super::event_forwarding_repeats::ConfirmedEventRepeats>,
     pub(super) received_event_log: Arc<super::received_event_log::ReceivedEventLog>,
     pub(super) mutation_decisions: Arc<crate::mutation::MutationDecisions>,
+    /// The gate on changes to the server's BACnet/SC ports (#2852).
+    pub(super) sc_ports: Arc<super::sc_port_gate::ScPortGate>,
     /// The server's throttles on warnings a peer can set off.
     pub(super) warnings: Arc<InboundWarnings>,
     pub(super) config: Arc<ServerConfig>,
@@ -68,6 +70,7 @@ impl<T: TransportPort + 'static> Clone for RequestServices<T> {
             confirmed_event_repeats: Arc::clone(&self.confirmed_event_repeats),
             received_event_log: Arc::clone(&self.received_event_log),
             mutation_decisions: Arc::clone(&self.mutation_decisions),
+            sc_ports: Arc::clone(&self.sc_ports),
             warnings: Arc::clone(&self.warnings),
             config: Arc::clone(&self.config),
             execution: self.execution,
@@ -236,6 +239,7 @@ impl<T: TransportPort + 'static> RequestServices<T> {
             confirmed_event_repeats: Arc::default(),
             received_event_log: Arc::default(),
             mutation_decisions: Arc::new(crate::mutation::MutationDecisions::default()),
+            sc_ports: Arc::default(),
             warnings: Arc::default(),
             execution: crate::device_view::DeviceExecution::server(false, &config.time_sync_policy),
             client_copies: None,
@@ -306,6 +310,14 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         Arc::make_mut(&mut self.config)
     }
 
+    /// Take the database's BACnet/SC ports for this server again, as one
+    /// that answers ReinitializeDevice: for a test that sets the ports up
+    /// once the server runs.
+    pub(super) async fn own_sc_ports_for_test(&mut self) {
+        let owner = self.db.write().await.own_sc_ports_internal(true);
+        self.sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(owner));
+    }
+
     /// The retained server's own confirmed-request handles.
     pub(super) fn test_services(&self) -> RequestServices<T> {
         RequestServices {
@@ -327,6 +339,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             confirmed_event_repeats: Arc::default(),
             received_event_log: Arc::default(),
             mutation_decisions: Arc::clone(&self.mutation_decisions),
+            sc_ports: Arc::clone(&self.sc_ports),
             warnings: Arc::default(),
             config: Arc::clone(&self.config),
             execution: self.execution,

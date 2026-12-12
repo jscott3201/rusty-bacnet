@@ -1,0 +1,164 @@
+//! Server policy types for changes to a BACnet/SC port (#2852): what
+//! [`ServerPolicy::authorize_sc_port_change`](crate::ServerPolicy::authorize_sc_port_change)
+//! is asked about, and the count of its decisions.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use bacnet_encoding::npdu::NpduAddress;
+pub use bacnet_objects::network_port::ScPortChangeKind;
+use bacnet_transport::port::TransportProvenance;
+use bacnet_types::MacAddr;
+
+use crate::mutation::MutationTrust;
+
+/// Who asks to change a BACnet/SC port's settings, or to put such a change
+/// into effect, and which change it is, as supplied to
+/// [`ServerPolicy::authorize_sc_port_change`](crate::ServerPolicy::authorize_sc_port_change).
+///
+/// The addresses are claims. Only the certificate accessors are verified,
+/// and only for a request that came over a direct BACnet/SC connection
+/// from the peer that originated it; a request a hub relayed, or a router
+/// forwarded, carries no principal (see [`crate::policy`]). The context
+/// never carries the value written.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScPortChangeContext {
+    /// Immediate data-link peer (or router) address.
+    pub source_mac: MacAddr,
+    /// Originating NPDU source when the request was routed.
+    pub source_network: Option<NpduAddress>,
+    /// Immutable ingress snapshot, retained after the admitting connection closes.
+    pub provenance: TransportProvenance,
+    /// Reassembled ingress scope; not peer or leaf identity.
+    pub trust: MutationTrust,
+    /// Confirmed-request invoke identifier.
+    pub invoke_id: u8,
+    /// Which Network Port would change: its instance number.
+    pub port: u32,
+    /// What would change.
+    pub kind: ScPortChangeKind,
+    /// For [`ScPortChangeKind::Activate`], which settings wait to go into
+    /// effect; empty for any other kind.
+    pub pending: Vec<ScPortChangeKind>,
+    /// For [`ScPortChangeKind::Activate`], the port's change generation
+    /// the decision is for: the activation goes in only while what waits
+    /// is what waited when this was asked. `None` for any other kind.
+    pub generation: Option<u64>,
+}
+
+impl ScPortChangeContext {
+    /// The principal of the peer that originated the request: the verified
+    /// leaf certificate of a direct BACnet/SC connection, when the request
+    /// carries no routed source. `None` for other ingress, hub-relayed and
+    /// routed requests included (see [`crate::policy`]).
+    pub fn principal(&self) -> Option<bacnet_transport::port::ScPrincipal> {
+        crate::policy::originating_principal(&self.provenance, self.source_network.as_ref())
+    }
+
+    /// The principal of the direct BACnet/SC peer that handed this request
+    /// over, a router included when the request was routed; `None` off a
+    /// verified direct SC connection. Trusting it trusts everything that
+    /// peer forwards.
+    pub fn forwarding_peer_principal(&self) -> Option<bacnet_transport::port::ScPrincipal> {
+        self.provenance.principal()
+    }
+
+    crate::policy::certificate_accessors!();
+
+    /// The immediate direct-SC hop's verified leaf and connection incarnation:
+    /// for a routed request, the router that forwarded it. Absent off a
+    /// verified direct SC connection. Separate from claimed addresses.
+    pub fn direct_sc_identity(&self) -> Option<bacnet_transport::port::DirectScIdentity> {
+        self.provenance.direct_sc_identity()
+    }
+}
+
+impl std::fmt::Debug for ScPortChangeContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScPortChangeContext")
+            .field("source_mac_len", &self.source_mac.len())
+            .field(
+                "source_network",
+                &self
+                    .source_network
+                    .as_ref()
+                    .map(|source| (source.network, source.mac_address.len())),
+            )
+            .field("provenance", &self.provenance)
+            .field("principal", &self.principal().is_some())
+            .field("trust", &self.trust)
+            .field("invoke_id", &self.invoke_id)
+            .field("port", &self.port)
+            .field("kind", &self.kind)
+            .field("pending", &self.pending)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Saturating lifetime totals of the decisions on one kind of change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScPortKindCounters {
+    /// Allowed by the installed policy.
+    pub allow_total: u64,
+    /// Refused: by the policy, by its panic, because no policy is
+    /// installed, under
+    /// [`MutationPolicy::DenyAll`](crate::mutation::MutationPolicy::DenyAll),
+    /// or because the change was reached with no decision made for it.
+    pub deny_total: u64,
+}
+
+/// The decisions the server made on changes to its BACnet/SC ports, by
+/// kind: local telemetry, as
+/// [`MutationDecisionCounters`](crate::mutation::MutationDecisionCounters)
+/// is. A decision is counted when it is made, whether or not the change
+/// then goes in. Each field is sampled on its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScPortDecisionCounters {
+    /// Writes of SC_Direct_Connect_Initiate_Enable.
+    pub direct_initiate: ScPortKindCounters,
+    /// Writes of SC_Direct_Connect_Accept_Enable.
+    pub direct_accept: ScPortKindCounters,
+    /// Writes of Command, whatever the value.
+    pub command: ScPortKindCounters,
+    /// Activations of what waits.
+    pub activate: ScPortKindCounters,
+}
+
+#[derive(Default)]
+pub(crate) struct ScPortDecisions([[AtomicU64; 2]; 4]);
+
+impl ScPortDecisions {
+    pub(crate) fn record(&self, kind: ScPortChangeKind, allowed: bool) {
+        let row = match kind {
+            ScPortChangeKind::DirectInitiate => 0,
+            ScPortChangeKind::DirectAccept => 1,
+            ScPortChangeKind::Command(_) => 2,
+            ScPortChangeKind::Activate => 3,
+            // A kind added later is counted once it has a row here.
+            _ => return,
+        };
+        let _ = self.0[row][usize::from(!allowed)].try_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |n| Some(n.saturating_add(1)),
+        );
+    }
+
+    pub(crate) fn snapshot(&self) -> ScPortDecisionCounters {
+        let [direct_initiate, direct_accept, command, activate] = self.0.each_ref().map(|row| {
+            let [allow_total, deny_total] = row.each_ref().map(|n| n.load(Ordering::Relaxed));
+            ScPortKindCounters {
+                allow_total,
+                deny_total,
+            }
+        });
+        ScPortDecisionCounters {
+            direct_initiate,
+            direct_accept,
+            command,
+            activate,
+        }
+    }
+}

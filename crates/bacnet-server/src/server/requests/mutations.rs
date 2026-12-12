@@ -7,6 +7,7 @@ use crate::mutation::{
 };
 use crate::server::event_notifications::{commit_written_transition, committing};
 use crate::server::event_send::Settle;
+use crate::server::sc_port_gate;
 use bacnet_device_core::cov::life_safety::LifeSafetyCovChange;
 use bacnet_device_core::write::{self, WpmOutcome};
 use bacnet_objects::staging::StagingWritePlan;
@@ -226,6 +227,17 @@ impl Request<'_> {
         bacnet_device_core::reply::error_apdu(self.req.invoke_id, self.req.service_choice, error)
     }
 
+    /// This requester, for a decision on a BACnet/SC port change.
+    fn sc_asker(&self) -> sc_port_gate::Asker<'_> {
+        sc_port_gate::Asker {
+            config: self.config,
+            source_mac: self.source_mac,
+            source_network: self.source_network,
+            provenance: &self.provenance,
+            invoke_id: self.req.invoke_id,
+        }
+    }
+
     fn simple_ack(&self) -> Apdu {
         Apdu::SimpleAck(SimpleAck {
             invoke_id: self.req.invoke_id,
@@ -269,6 +281,13 @@ impl Request<'_> {
         {
             return self.error(&error);
         }
+        // A BACnet/SC port's settings have a decision of their own (#2852).
+        // One comparison for every write; the rest is out of line.
+        let sc_decided = if sc_port_gate::names_network_port(&self.req.service_request) {
+            sc_port_gate::decide_write(services, self.sc_asker(), &self.req.service_request).await
+        } else {
+            None
+        };
         // A write the object saves first saves here, without the guard.
         let staged = durable_writes::stage(
             db,
@@ -283,13 +302,26 @@ impl Request<'_> {
                 &self.req.service_request,
             );
             let source = audit.write_source();
-            let result = bacnet_device_core::write::write_property(
-                &mut db,
-                &self.req.service_request,
-                Some(audit),
-                Some(&source),
-                self.command_origin,
-            );
+            let result = {
+                // A decided change to a BACnet/SC port is made here, with
+                // the gate's token.
+                let mut sc_writes;
+                let observer: &mut dyn write::WriteCommitObserver = match &sc_decided {
+                    Some(decided) => {
+                        sc_writes =
+                            sc_port_gate::ScPortWrites::new(audit, &services.sc_ports, decided);
+                        &mut sc_writes
+                    }
+                    None => audit,
+                };
+                bacnet_device_core::write::write_property(
+                    &mut db,
+                    &self.req.service_request,
+                    Some(observer),
+                    Some(&source),
+                    self.command_origin,
+                )
+            };
             staged.release(&mut db);
             // Post-write work follows a change. A NULL the property left as
             // it was (`bacnet_device_core::write::relinquish`) is acknowledged with none.
@@ -378,6 +410,15 @@ impl Request<'_> {
         // staged here too, without the guard, once decided (#1321).
         let mut ahead = wpm_ahead::DecidedAhead::default();
         let targets = ahead.targets(self, db).await;
+        // The attempts that would change a BACnet/SC port are decided too,
+        // each on its own, on a server that holds one (#2852).
+        let sc_decided = if services.sc_ports.holds_ports() {
+            let limit = ahead.allowed_ahead(self);
+            let request = &self.req.service_request;
+            Some(sc_port_gate::decide_attempts(services, self.sc_asker(), request, limit).await)
+        } else {
+            None
+        };
         let staged = durable_writes::stage(db, targets).await;
         let database = db;
         let (outcome, exact_changes, plans, schedule_cov) = {
@@ -399,14 +440,26 @@ impl Request<'_> {
             let (outcome, changes, queued) = {
                 let source = audit.write_source();
                 let mut observer = capture.for_write(Some(audit));
-                let outcome = write::write_property_multiple(
-                    &mut db,
-                    &self.req.service_request,
-                    Some(&authorize),
-                    Some(&mut observer),
-                    Some(&source),
-                    self.command_origin,
-                );
+                let outcome = {
+                    let mut sc_writes;
+                    let observer: &mut dyn write::WriteCommitObserver = match &sc_decided {
+                        Some(decided) => {
+                            let gate = &services.sc_ports;
+                            sc_writes =
+                                sc_port_gate::ScPortWrites::new(&mut observer, gate, decided);
+                            &mut sc_writes
+                        }
+                        None => &mut observer,
+                    };
+                    write::write_property_multiple(
+                        &mut db,
+                        &self.req.service_request,
+                        Some(&authorize),
+                        Some(observer),
+                        Some(&source),
+                        self.command_origin,
+                    )
+                };
                 staged.release(&mut db);
                 let changes = observer.life_safety_changes(&db, committed(&outcome));
                 timed_revisits.extend_from_slice(observer.life_safety_queued());

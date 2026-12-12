@@ -226,6 +226,11 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // Served from here: no refusal is left that hands the database
         // back (#2846).
         let serving = Some(outputs.db().serve_internal());
+        // This server alone may change the BACnet/SC ports it serves, and
+        // puts a written value into effect only when it answers
+        // ReinitializeDevice (#2852).
+        let sc_owner = (outputs.db()).own_sc_ports_internal(config.on_reinitialize.is_some());
+        let sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(sc_owner));
         let db = outputs.share();
         let cov_counters = Arc::new(crate::cov::AtomicCovCounters::default());
         let cov_table = Arc::new(RwLock::new(
@@ -297,6 +302,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 confirmed_event_repeats: Arc::default(),
                 received_event_log: Arc::default(),
                 mutation_decisions: Arc::clone(&mutation_decisions),
+                sc_ports: Arc::clone(&sc_ports),
                 warnings: Arc::default(),
                 config: Arc::clone(&config_dispatch),
                 execution,
@@ -436,6 +442,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             dcc_outcomes,
             event_suppressions,
             mutation_decisions,
+            sc_ports,
             dispatch_task: Some(dispatch_task),
             request_tasks,
             cov_purge_task: Some(cov_purge_task),

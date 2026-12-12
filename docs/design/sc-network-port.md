@@ -1323,6 +1323,105 @@ the rustdoc tells an application to grant it only to a verified direct
 principal it trusts with the device's identity. A grant for hub-relayed
 requests trusts the hub with that identity.
 
+### 6.12 As built (PR 3a)
+
+PR 3a is the policy, the token, the two enable rows, Command and the
+`Activate` decision with the generation rule. It persists nothing, leaves
+the certificate Files refusing every write, and leaves claim 24 refused
+for a database that holds an SC port (§4.3), so on a released build none
+of it is reachable by a peer yet: the code runs in tests that claim 24
+through the test-only bypass.
+
+**Where the note was wrong or silent, and what was built.**
+
+- *The lease.* §6.4 has the token borrow "the `Arc` the server got when
+  it reserved the port". An SC port is not reserved: publication lends it
+  the link's view and returns nothing. So the database gives the server
+  that serves it a lease of its own at start
+  (`ObjectDatabase::own_sc_ports_internal`, called in the server's
+  assembly for a standalone server and for a seat alike). The port keeps a
+  weak reference and compares with `Arc::ptr_eq`. The lease is separate
+  from the port's binding, so Out_Of_Service and the status rows behave as
+  before. Taking the ports again replaces the earlier owner, whose tokens
+  are refused from then on.
+- *What the token is.* `ScPortChange<'a>` holds a borrow of that lease, the
+  port and the kind. It is not a secret and has no octets: there is
+  nothing to compare in constant time and nothing a peer could send. It
+  cannot be forged without the lease, which only the server's gate holds
+  (objects, handlers and application code hold the database, not the
+  lease). It cannot be replayed: it is not `Clone`, the database method
+  consumes it, and the borrow ends with the guard. One made for another
+  port, row or Command value is refused at the port.
+- *No transport effect in 3a.* Turning the listener and discovery back on
+  is 3b's transport work (§6.5's last paragraph), and a setting with no
+  effect must be refused, not ignored. So the link's half sits behind
+  three `ScPortStatus` methods that refuse by default: `can_change`,
+  `check` and `activate`. No link implements them in 3a. A port **takes
+  changes** only when it serves its SC rows (claim 24), its owner answers
+  ReinitializeDevice, and its link says it can change; only then are the
+  enable rows writable and Command and Command_Validation_Result present.
+  On every real link today the rows stay read-only and answer
+  WRITE_ACCESS_DENIED before any policy is asked, as before this PR. The
+  tests use a link that implements the three methods.
+- *Refusals toward the peer.* A change the policy does not allow, with no
+  policy, under `MutationPolicy::DenyAll`, or reached under the guard with
+  no decision, answers SERVICES / SERVICE_REQUEST_DENIED, as a refused
+  mutation does. The policy is asked before the value is judged: an
+  unsupported Command value and a Boolean of the wrong type draw their own
+  errors only for a requester the policy allowed. One exception is the
+  same for everyone: a Command value that is no enumeration is
+  PROPERTY / INVALID_DATA_TYPE. A write that carries no token (an object's,
+  a handler's, the local API's) gets the object's WRITE_ACCESS_DENIED.
+- *Refused writes are recorded.* §6.10 asks for a record of a refused
+  write. Mutation refusals today leave none (the handler never runs). An
+  SC refusal is made at the target, as the write's result, so the Audit
+  Reporter records it as it records any failed write, and one code path
+  serves WriteProperty and WritePropertyMultiple.
+- *The request path.* WriteProperty compares the first three octets of
+  the request with the Network Port type, after `authorize_mutation`; a
+  match goes to an out-of-line, boxed function. WritePropertyMultiple
+  walks its attempts for SC changes only on a server that holds an SC
+  port, up to the first attempt `authorize_mutation` did not allow.
+  AtomicWriteFile gets its test in 3b, with the File kinds; the Files
+  refuse every write until then.
+- *Pending values.* A written enable waits when it differs from the value
+  in effect; writing that value back clears it. The generation moves on
+  every accepted enable write, on publication (which drops what waited: a
+  link that starts again runs with its own settings) and on activation.
+  VALIDATE_CHANGES does not move it.
+- *Activation.* The order is §6.5's without the staged save. The check
+  under the guard compares, for each port with values waiting, the
+  generation it has now with the one decided for; the database compares it
+  again when it activates. A refusal ahead of the handler changes nothing
+  on any port. The link's refusal at the swap, after the B/IP activation,
+  is the same late race the B/IP activation has, answered the same way.
+- *Audit.* The GENERAL record names the port as its target, with a
+  comment; a refused activation gets the same record with its Result.
+  File hashes join the comment in 3b.
+- *Command.* It reads IDLE always, since validation ends under the guard;
+  the OBJECT / BUSY row of §6.9 cannot occur. Command_Validation_Result
+  reads OBJECT / SUCCESS with no time before the first validation, and
+  takes the database clock's time, or none without a clock.
+
+**Left for later, and why.**
+
+- The Python keyword for the decision, and the stubs' first line (§6.3):
+  3c, with the claim-24 conditions. A keyword that can never be asked
+  would be a setting with no effect.
+- The SC port API for the application (stage, validate, activate): 3b,
+  with the storage it stages into.
+- `add` over and `remove` of a certificate File, `file_configuration_mut`:
+  3b, with the File kinds. The Files already refuse every write.
+- DISCARD_CHANGES: decision 14.
+
+**What 3b and 3c build on.** `ScPortChangeKind` is `#[non_exhaustive]` and
+takes the certificate kinds; `ScPortChanges` takes the PEMs;
+`ScPortStatus::{can_change, check, activate}` are what the SC transport
+implements; `ScPortPending::check` is where §6.5 step 3's checks run and
+`decide_activation` where the staged save goes; the gate's
+`ScPortWrites` observer is what AtomicWriteFile's path reuses; and
+`Report::ScPort` carries the activation's audit.
+
 ## 7. Identity
 
 ### 7.1 One helper

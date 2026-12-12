@@ -13,6 +13,7 @@ it decides:
 | `authorize_device_communication_control` | DeviceCommunicationControl, once the static DCC checks pass | allow |
 | `authorize_audit_notification` | storing a ConfirmedAuditNotification in the configured sink | deny |
 | `authorize_unconfirmed_audit_notification` | storing an UnconfirmedAuditNotification there | deny |
+| `authorize_sc_port_change` | a write to a BACnet/SC Network Port's direct-connect enables or Command, and the activation of what waits (#2852) | deny |
 
 With no policy installed (`ServerConfig::policy` is `None`) the server decides as
 those defaults do, except that it allows a covered mutation without decoding it
@@ -331,6 +332,27 @@ I/O. Reads and trusted local `write_property_local` calls remain available under
 `"deny_all"`. It also denies each Channel write of an inbound WriteGroup to a Channel
 added with `add_channel`. The option does not configure DCC, ReinitializeDevice, LifeSafety,
 Audit or endpoint authorization.
+
+## BACnet/SC port changes
+
+A BACnet/SC port's connection settings decide whom the device connects to and
+whom it accepts, so `authorize_sc_port_change` is asked about them on top of
+`authorize_mutation`, and independently of it: with no policy, with one that
+allows every mutation, and under `MutationPolicy::DenyAll`, these changes are
+refused with SERVICES / SERVICE_REQUEST_DENIED until that method allows them.
+The context names the port and the kind of change (`ScPortChangeKind`), never
+the value. A written value waits for a ReinitializeDevice ACTIVATE_CHANGES or
+WARMSTART, which is asked about too, with kind `Activate`, after its password:
+the password alone activates nothing, and while such values wait a requester
+the policy refuses cannot warm-start the device either. Allow only a requester
+whose `principal()` is a certificate you trust with the device's identity; a
+request a hub relayed carries none. Objects that write for a peer (Command,
+Channel, Schedule, Timer) and the local write API cannot change these rows.
+`BACnetServer::sc_port_decision_counters()` counts the decisions by kind.
+
+The rows take writes only at Protocol_Revision 24, which a device with a
+BACnet/SC port cannot claim yet (#2852), so no peer reaches this decision in
+this release.
 
 ## Decision counters (Rust)
 

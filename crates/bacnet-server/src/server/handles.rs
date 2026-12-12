@@ -274,6 +274,13 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         self.mutation_decisions.snapshot()
     }
 
+    /// Sample the decisions made on changes to this server's BACnet/SC
+    /// ports, by kind, including after `stop()`; see
+    /// [`ScPortDecisionCounters`](crate::sc_port_change::ScPortDecisionCounters).
+    pub fn sc_port_decision_counters(&self) -> crate::sc_port_change::ScPortDecisionCounters {
+        self.sc_ports.counters()
+    }
+
     /// Remove COV subscriptions using this current immediate MAC and routed source.
     /// Cleanup of an obsolete router leaves subscriptions renewed onto another route.
     /// Only removed entries release their contribution to the shared quota group.
