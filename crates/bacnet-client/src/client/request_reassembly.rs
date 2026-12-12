@@ -40,6 +40,8 @@
 use std::sync::Weak;
 
 use bacnet_endpoint_core::segmented_request::{Opening, Receipt, Segment, SegmentedRequests};
+// Tokio's clock, so a paused test steps the timers.
+use bacnet_transport::runtime_clock::now;
 use bacnet_types::enums::AbortReason;
 use tokio::sync::mpsc::error::TrySendError;
 
@@ -135,11 +137,6 @@ struct Outlets {
     policy: ConfirmedCOVNotificationAckPolicy,
     decode_warning: WarnThrottle,
     response_warning: WarnThrottle,
-}
-
-/// Now, on tokio's clock, so a paused test steps the timers.
-fn now() -> std::time::Instant {
-    tokio::time::Instant::now().into_std()
 }
 
 impl<T: TransportPort + 'static> BACnetClient<T> {

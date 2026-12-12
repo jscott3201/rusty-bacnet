@@ -94,7 +94,7 @@ mod port_ownership;
 mod port_retry;
 mod principal;
 mod rate_table;
-mod runtime_clock;
+pub mod runtime_clock;
 pub mod sc;
 pub mod sc_frame;
 #[cfg(feature = "sc-tls")]

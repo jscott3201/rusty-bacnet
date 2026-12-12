@@ -1,16 +1,32 @@
-//! The clock the hosted MS/TP and B/IP nodes run their cores on.
+//! Tokio's clock, as the stack's crates read it (#2925): [`now`] for the
+//! windows they keep in std instants, and [`tokio_clock`] for the portable
+//! cores' timeline, which the hosted MS/TP and B/IP nodes and
+//! bacnet-network's router run on.
+//!
+//! Both read `tokio::time::Instant`. Only tokio's `test-util` feature can
+//! pause that clock, so a build without it reads the system's monotonic
+//! clock, with or without a runtime; under
+//! `#[tokio::test(start_paused = true)]` they read the paused clock, and a
+//! test steps every window and deadline with `tokio::time::advance`.
 
 use bacnet_time::HostClock;
 
+/// Now, on Tokio's clock, as a std instant.
+///
+/// A window that stores or compares instants takes every one of them from
+/// here, never from `std::time::Instant::now()`: under a paused clock the
+/// two differ, and a window measured between them would be wrong.
+#[inline]
+pub fn now() -> std::time::Instant {
+    tokio::time::Instant::now().into_std()
+}
+
 /// Tokio's time on the cores' timeline, from now: its zero is this call.
 ///
-/// The clock reads `tokio::time::Instant`, as a std instant, so paused-time
-/// tests drive the cores' deadlines with `tokio::time::advance`, and a timer
-/// set at the host instant of a deadline fires on the same clock.
-///
-/// bacnet-network's router has the same constructor (`router/engine.rs`).
-pub(crate) fn tokio_clock() -> HostClock {
-    let now = || tokio::time::Instant::now().into_std();
+/// It reads [`now`], so paused-time tests drive the cores' deadlines with
+/// `tokio::time::advance`, and a timer set at the host instant of a
+/// deadline fires on the same clock.
+pub fn tokio_clock() -> HostClock {
     HostClock::new(now()).reading(now)
 }
 
@@ -22,7 +38,6 @@ pub(crate) fn tokio_clock() -> HostClock {
 /// that starts at zero now has no room for.
 #[cfg(feature = "ipv6")]
 pub(crate) fn tokio_clock_centred() -> HostClock {
-    let now = || tokio::time::Instant::now().into_std();
     HostClock::centred(now()).reading(now)
 }
 
