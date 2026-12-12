@@ -1395,32 +1395,32 @@ through the test-only bypass.
 - *The request path.* WriteProperty compares the request's first four
   octets, as one word, with a context-tag-0 identifier of the Network
   Port type, after `authorize_mutation`. A match goes to an out-of-line,
-  boxed function that decides the change and leaves the decisions in a
-  cell of the request's handler, which the request's audit borrows. The
-  write keeps its one call with the audit as its one observer; the
-  audit's `commit_policy` tests the cell and, when it holds decisions,
-  judges the target again and makes or refuses the change. A write that
-  reaches the guard with a cell and no matching decision is refused as
-  undecided; one with no cell at all (a service this PR gives none) is
-  refused by the port's own write.
-  `perf-counts` on this shape (three runs after the review): a
-  WriteProperty is inside its floor (+2.2 and +3.5 against 7.9 and 7.5)
-  and ReadPropertyMultiple is below the baseline, but a ReadProperty
-  costs 14 to 15 instructions more (floor 7.5): 7 in its handler and 6 in
-  the audit's constructor, with no call count moved. The audit is built
-  for every request and moved by value out of its constructor's future,
-  and the borrow makes it one pointer larger. Two earlier places for the
-  decisions were counted: a slot the audit owns (a WriteProperty +11 to
-  +13, a ReadProperty +33: the audit's drop stopped inlining into the
-  handlers, with or without an inline test in front of the release), and
-  a local of the WriteProperty handler with a second write call for the
-  SC case (reads untouched, a WriteProperty +27 to +31). Carrying out the
-  whole SC write in its own boxed future cost a WriteProperty +12, but
-  with that future in the binary the whole-program build stopped
-  inlining the B/IP datagram split into the unicast send, 44
-  instructions on every row. Open: a place for the cell's address that
-  does not grow the audit (it has spare octets beside its invoke ID, not
-  a spare word), or the maintainer's `allow` for the ReadProperty rows.
+  boxed function that decides the change and hands the decisions to the
+  request's audit, which keeps them in the one heap slot it already had
+  for the write in progress and drops them with the request. The write
+  keeps its one call with the audit as its one observer; the audit's
+  `commit_policy` tests the slot and, when it holds decisions, judges
+  the target again and makes or refuses the change. A write that reaches
+  the guard with decisions kept and none matching is refused as
+  undecided; one whose request kept none (a service this PR gives none)
+  is refused by the port's own write.
+  `perf-counts` on this shape (run 48970226957, `1634144ba`) passes all
+  six rows: a ReadProperty -0.5 and -1.8, a ReadPropertyMultiple +3.6
+  and -11.5, a WriteProperty +6.9 and +7.3 against floors of 8.0 and
+  13.1. A read's audit is the size it is on dev, and what its handler
+  inlines for the slot's drop is one test, the release being out of
+  line. Places for the decisions that were counted and dropped: a cell
+  in the confirmed dispatcher that the audit borrowed (a WriteProperty
+  +2 to +4, but a ReadProperty +14 to +15: the audit, built and moved
+  for every request, was one word larger); a second field the audit
+  owned (a ReadProperty +33: the audit's drop stopped inlining into the
+  handlers, with or without an inline test in front of the release); a
+  local of the WriteProperty handler with a second write call for the
+  SC case (reads untouched, a WriteProperty +27 to +31); and the whole
+  SC write in its own boxed future (a WriteProperty +12, but with that
+  future in the binary the whole-program build stopped inlining the
+  B/IP datagram split into the unicast send, 44 instructions on every
+  row).
   WritePropertyMultiple
   walks its attempts for SC changes only on a server that holds an SC
   port, up to the first attempt `authorize_mutation` did not allow.
