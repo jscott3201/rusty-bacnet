@@ -49,15 +49,18 @@ fn denied() -> Error {
 }
 
 /// Whether a WriteProperty request names a Network Port object: its first
-/// parameter is the object identifier, context tag 0, whose leading ten
-/// bits are the type. Every WriteProperty makes this one comparison; only
-/// a match goes on, out of line, to [`decide_write`]. A request this misses
-/// is written through the object, which refuses a BACnet/SC port's rows.
+/// parameter is the object identifier, context tag 0 with four octets,
+/// whose leading ten bits are the type. Every WriteProperty makes this one
+/// comparison, of the request's first four octets as one word; only a
+/// match goes on, out of line, to [`decide_write`]. A request this misses,
+/// a malformed one included, is written through the object, which refuses
+/// a BACnet/SC port's rows.
 #[inline]
 pub(in crate::server) fn names_network_port(service_request: &[u8]) -> bool {
-    const TYPE: u16 = (ObjectType::NETWORK_PORT.to_raw() as u16) << 6;
-    matches!(service_request, [0x0C, high, low, ..]
-        if u16::from_be_bytes([*high, *low]) & 0xFFC0 == TYPE)
+    const WANTED: u32 = 0x0C00_0000 | (ObjectType::NETWORK_PORT.to_raw() << 14);
+    service_request
+        .first_chunk::<4>()
+        .is_some_and(|head| u32::from_be_bytes(*head) & 0xFFFF_C000 == WANTED)
 }
 
 /// Who asks for a change.

@@ -1377,15 +1377,27 @@ through the test-only bypass.
   SC refusal is made at the target, as the write's result, so the Audit
   Reporter records it as it records any failed write, and one code path
   serves WriteProperty and WritePropertyMultiple.
-- *The request path.* WriteProperty compares the first three octets of
-  the request with the Network Port type, after `authorize_mutation`; a
-  match goes to an out-of-line, boxed function, which carries out the
-  whole write when it is an SC change (decision, guard, token, the
-  transition and COV that follow a change) and hands any other write
-  back. A first version kept the decision in the request's own future and
-  chose the observer at the write; `perf-counts` showed +27 instructions
-  on every WriteProperty, all self time with no call moved, so the SC
-  write left that future altogether. WritePropertyMultiple
+- *The request path.* WriteProperty compares the request's first four
+  octets, as one word, with a context-tag-0 identifier of the Network
+  Port type, after `authorize_mutation`. A match goes to an out-of-line,
+  boxed function that decides the change; the handler keeps the decisions
+  behind one pointer and, when it has them, makes its write through a
+  second out-of-line function that wraps the request's audit. Every other
+  write keeps the call it had, with the audit as its one observer.
+  `perf-counts` on this shape: no read row moves; a WriteProperty costs
+  about 27 instructions more (floor 5 to 8), all in the handler's own
+  future with no call count moved: about 10 for the comparison and the
+  rest for holding the decisions across the write (the branch at the
+  write, the guard's release, the drop). Two other shapes were counted.
+  Choosing the observer at the one write call cost a little more (+32
+  with a three-octet comparison). Carrying out the whole SC write in its
+  own boxed future cost a WriteProperty only the comparison (+12 over a
+  read), but with that future in the binary the whole-program build
+  stopped inlining the B/IP datagram split into the unicast send, which
+  put 44 instructions on every row, reads included; neither moving the
+  test ahead of `authorize_mutation` nor forcing that inlining cured it.
+  The comparison alone is above the floor, so the row needs the
+  maintainer's `allow` or a cheaper place for the test. WritePropertyMultiple
   walks its attempts for SC changes only on a server that holds an SC
   port, up to the first attempt `authorize_mutation` did not allow.
   AtomicWriteFile gets its test in 3b, with the File kinds; the Files

@@ -275,12 +275,17 @@ impl Request<'_> {
             return self.error(&error);
         }
         // A BACnet/SC port's settings have a decision of their own (#2852).
-        // One comparison for every write; such a change is made out of line.
-        if sc_port_gate::names_network_port(&self.req.service_request)
-            && let Some(reply) = self.write_sc_port(services, effects, audit).await
-        {
-            return reply;
-        }
+        // One comparison for every write; such a change is decided, and
+        // then made, out of line.
+        let sc_decided = if sc_port_gate::names_network_port(&self.req.service_request) {
+            match self.decide_sc_port(services).await {
+                Some(Ok(decided)) => Some(Box::new(decided)),
+                Some(Err(error)) => return self.error(&error),
+                None => None,
+            }
+        } else {
+            None
+        };
         let MutationEffects {
             settle,
             coarse_cov_oids,
@@ -303,13 +308,18 @@ impl Request<'_> {
                 &self.req.service_request,
             );
             let source = audit.write_source();
-            let result = bacnet_device_core::write::write_property(
-                &mut db,
-                &self.req.service_request,
-                Some(audit),
-                Some(&source),
-                self.command_origin,
-            );
+            let result = match &sc_decided {
+                None => bacnet_device_core::write::write_property(
+                    &mut db,
+                    &self.req.service_request,
+                    Some(audit),
+                    Some(&source),
+                    self.command_origin,
+                ),
+                Some(decided) => {
+                    self.write_sc_port(&mut db, &services.sc_ports, decided, audit, &source)
+                }
+            };
             staged.release(&mut db);
             // Post-write work follows a change. A NULL the property left as
             // it was (`bacnet_device_core::write::relinquish`) is acknowledged with none.
