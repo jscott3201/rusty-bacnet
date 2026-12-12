@@ -334,9 +334,15 @@ octets for an array), and no input panics. With `alloc`, `encode`,
 B/IP `10.0.0.1:47808`, on B/IPv6 `bip6:0x0004D2`, on MS/TP `mstp:5`, on
 BACnet/SC and Ethernet colon-separated lower hex, and a MAC of a length its
 link doesn't use as `0x` and upper hex, which no target form takes. With no
-link (or `Loopback`) the length picks the form. `StationText::new(network,
-mac)` writes a routed station as `5:0x0A`. Error messages, logs, the CLI and
-the bindings all use these two, so one station reads the same everywhere.
+link (`None`, as a router's application port reports) or `Loopback` it
+guesses nothing and writes `0x` and hex: every MAC length BACnet uses
+belongs to more than one link, and six octets taken as `ip:port` would
+write an SC VMAC as another host's address. `MacText::guessed(mac)` asks
+for the guess by name (six octets `ip:port`, three a B/IPv6 VMAC, one an
+MS/TP station), for a MAC that came from the target grammar.
+`StationText::new(network, mac)` writes a routed station as `5:0x0A`. Error
+messages, logs, the CLI and the bindings all use these, so one station
+reads the same everywhere.
 
 ### Error
 

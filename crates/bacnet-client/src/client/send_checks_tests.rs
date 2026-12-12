@@ -101,10 +101,11 @@ fn a_remote_broadcast_refusal_says_which_form_and_what_to_use() {
 
 /// The router is named as its link writes it, the one MAC form the stack
 /// shares (#2926): before, MS/TP and B/IPv6 had words of their own here and
-/// colon hex was upper case.
+/// colon hex was upper case. A link the transport doesn't name gets hex,
+/// never a guess: six octets there may be an SC VMAC, not a B/IP host.
 #[test]
 fn a_router_is_written_as_its_link_writes_it() {
-    let cases: [(Option<DataLink>, &[u8], &str); 7] = [
+    let cases: [(Option<DataLink>, &[u8], &str); 9] = [
         (
             Some(DataLink::Bip),
             &[255, 255, 255, 255, 0xBA, 0xC0],
@@ -123,7 +124,9 @@ fn a_router_is_written_as_its_link_writes_it() {
             "01:80:c2:00:00:00",
         ),
         (Some(DataLink::Sc), &[0xFF; 6], "ff:ff:ff:ff:ff:ff"),
-        (None, &[0xFF], "mstp:255"),
+        (None, &[0xFF], "0xFF"),
+        (None, &[0x0A, 0, 0, 1, 0xBA, 0xC0], "0x0A000001BAC0"),
+        (Some(DataLink::Loopback), &[0xFF; 6], "0xFFFFFFFFFFFF"),
     ];
     for (link, mac, text) in cases {
         let refusal = group_router_refused(link, 9, mac).to_string();

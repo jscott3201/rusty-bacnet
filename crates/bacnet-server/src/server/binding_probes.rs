@@ -599,9 +599,10 @@ impl<T: TransportPort + 'static> DeviceLookup<'_, T> {
 }
 
 /// `target` as an operator reads it: a local station as its link writes
-/// its MAC ([`MacText`]: `10.0.0.1:47808` on B/IP, `mstp:5` on MS/TP), a
-/// routed one as its network and MAC there ([`StationText`]), with the
-/// router it came through.
+/// its MAC ([`MacText`]: `10.0.0.1:47808` on B/IP, `mstp:5` on MS/TP, `0x`
+/// and hex when the transport doesn't name its link), a routed one as its
+/// network and MAC there ([`StationText`]), with the router it came
+/// through.
 pub(super) fn station_text<T: TransportPort>(
     transport: &T,
     target: &DeviceBindingTarget,

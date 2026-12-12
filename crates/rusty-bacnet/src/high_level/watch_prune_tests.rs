@@ -18,7 +18,6 @@ use bacnet_ops::target::AddressStyle;
 use bacnet_server::server::BACnetServer;
 use bacnet_transport::bip::BipTransport;
 use bacnet_types::enums::EngineeringUnits;
-use bacnet_types::mac_text::MacText;
 use pyo3::prelude::*;
 
 use super::{Pruned, WatchShared};
@@ -57,7 +56,7 @@ async fn lab() -> (
         .await
         .unwrap();
     let client = bacnet_ops::Client::over(low);
-    let address = MacText::new(None, server.local_mac()).to_string();
+    let address = AddressStyle::Bip.format(server.local_mac());
     let device = client.device(address.as_str()).await.unwrap();
     let points = [device.point("ai:1").unwrap(), device.point("ai:2").unwrap()];
     let watch = client.watch(points.clone()).unwrap();

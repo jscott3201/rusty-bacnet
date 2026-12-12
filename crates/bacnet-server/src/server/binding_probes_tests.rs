@@ -158,7 +158,8 @@ fn a_remote_scope_on_this_network_by_number_is_local() {
 }
 
 /// A probe's log names a station as the link writes its MAC, as targets
-/// are typed (#2926): `0x` and hex on every link but B/IP before.
+/// are typed (#2926): `0x` and hex on every link but B/IP before, and
+/// still on a link the transport doesn't name.
 #[test]
 fn a_probed_station_is_named_in_its_links_form() {
     use crate::server::test_transport::TestTransport;
@@ -190,5 +191,24 @@ fn a_probed_station_is_named_in_its_links_form() {
     assert_eq!(
         station_text(&on(DataLink::Mstp), &routed),
         "7:0x0A through mstp:51"
+    );
+
+    // A transport that names no link (a router's application port, or one
+    // keeping the trait's default) gets no guess: an SC VMAC there is
+    // hex, as before, never a B/IP host's address.
+    let unnamed = TestTransport::builder().build();
+    assert_eq!(unnamed.data_link(), None);
+    let sc_vmac = [0x0A, 0x00, 0x00, 0x01, 0xBA, 0xC0];
+    assert_eq!(station_text(&unnamed, &local(&sc_vmac)), "0x0A000001BAC0");
+    assert_eq!(station_text(&unnamed, &local(&[5])), "0x05");
+    let through_vmac = DeviceBindingTarget::Routed {
+        network: 7,
+        final_mac: MacAddr::from_slice(&[0x0A]),
+        router_mac: MacAddr::from_slice(&sc_vmac),
+        one_station: false,
+    };
+    assert_eq!(
+        station_text(&unnamed, &through_vmac),
+        "7:0x0A through 0x0A000001BAC0"
     );
 }

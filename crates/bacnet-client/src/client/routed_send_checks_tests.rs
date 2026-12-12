@@ -197,6 +197,43 @@ async fn a_routed_request_through_a_group_router_is_refused_on_every_link() {
     }
 }
 
+/// On a transport that doesn't name its link (a router's application port,
+/// or one keeping the trait's default), the refusal names the router as
+/// hex: six octets there may be an SC VMAC, which isn't some B/IP host's
+/// address (#2926).
+#[tokio::test(start_paused = true)]
+async fn a_group_router_on_an_unnamed_link_is_named_in_hex() {
+    const SC_VMAC: [u8; 6] = [0x0A, 0x00, 0x00, 0x01, 0xBA, 0xC0];
+    let (_inbound_tx, inbound_rx) = mpsc::channel(8);
+    let transport = TestTransport::builder()
+        .local_mac(&[0x02; 6])
+        .inbound(inbound_rx)
+        .on_is_group_destination(|mac| mac == [0xFF; 6].as_slice() || mac == SC_VMAC.as_slice())
+        .build();
+    assert_eq!(transport.data_link(), None);
+    let sent = transport.sent();
+    let client = BACnetClient::start_with_options(
+        super::ClientConfig::default(),
+        transport,
+        ClientOptions::default(),
+    )
+    .await
+    .unwrap();
+    for (router, text) in [([0xFF; 6], "0xFFFFFFFFFFFF"), (SC_VMAC, "0x0A000001BAC0")] {
+        let to = Station::routed(&router, NETWORK, STATION);
+        let refused = client.confirmed_request(&to, READ, &[0x0C]).await;
+        assert!(
+            refused_with(
+                &refused,
+                &format!("the router {text} is a broadcast or group address on this link:")
+            ),
+            "{refused:?}"
+        );
+    }
+    assert!(sent.is_empty());
+    client.stop().await.unwrap();
+}
+
 /// A B/IPv6 MAC is a 3-octet VMAC, which never names a group: any router's
 /// VMAC takes a routed request, so there is nothing for the check to refuse.
 #[cfg(feature = "ipv6")]

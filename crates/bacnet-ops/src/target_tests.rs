@@ -45,12 +45,13 @@ fn ambiguous_device_candidates_read_back() {
     assert_eq!(parsed, candidates, "{text}");
 }
 
-/// Each MAC prints as a target the CLI reads back: a B/IPv6 VMAC as
-/// `bip6:0x……`, not as hex, which no target form takes, and one octet as
-/// an MS/TP station, not as `07`, which reads as device 7 (#2926).
+/// Each MAC the guess writes prints as a target the CLI reads back: a
+/// B/IPv6 VMAC as `bip6:0x……`, not as hex, which no target form takes, and
+/// one octet as an MS/TP station, not as `07`, which reads as device 7
+/// (#2926).
 #[test]
 fn macs_print_as_targets() {
-    let text = |mac: &[u8]| MacText::new(None, mac).to_string();
+    let text = |mac: &[u8]| MacText::guessed(mac).to_string();
     assert_eq!(text(&[10, 0, 0, 1, 0xBA, 0xC0]), "10.0.0.1:47808");
     assert_eq!(text(&[0x00, 0x04, 0xD2]), "bip6:0x0004D2");
     assert_eq!(text(&[7]), "mstp:7");
@@ -86,11 +87,13 @@ fn every_mac_text_reads_back_or_is_refused() {
             // could take, and others.
             for first in [0x00u8, 0x05, 0x12, 0x40, 0xFF] {
                 let mac: Vec<u8> = (0..length).map(|i| first.wrapping_add(i)).collect();
-                let text = MacText::new(link, &mac).to_string();
-                match parse_target(&text) {
-                    Ok(Target::Mac(parsed)) => assert_eq!(parsed, mac, "{link:?} {text}"),
-                    Ok(other) => panic!("{link:?} {mac:02X?} as {text} reads as {other:?}"),
-                    Err(_) => {}
+                for text in [MacText::new(link, &mac), MacText::guessed(&mac)] {
+                    let text = text.to_string();
+                    match parse_target(&text) {
+                        Ok(Target::Mac(parsed)) => assert_eq!(parsed, mac, "{link:?} {text}"),
+                        Ok(other) => panic!("{link:?} {mac:02X?} as {text} reads as {other:?}"),
+                        Err(_) => {}
+                    }
                 }
             }
         }
@@ -428,8 +431,9 @@ async fn a_bip6_vmac_needs_the_bip6_transport() {
     assert_eq!(AddressStyle::of(&bip6), AddressStyle::Bip6);
 }
 
-/// An MS/TP station is `mstp:N`, decimal or `0x` hex, 0 to 254; 255 is the
-/// broadcast address. What the CLI prints for one, it reads back.
+/// An MS/TP station is `mstp:N`, decimal or `0x` and two hex digits, 0 to
+/// 254; 255 is the broadcast address. What the CLI prints for one, it
+/// reads back.
 #[test]
 fn mstp_targets_name_a_station() {
     assert_eq!(mac(parse_target("mstp:5")), [5]);
@@ -437,6 +441,7 @@ fn mstp_targets_name_a_station() {
     assert_eq!(mac(parse_target("mstp:254")), [254]);
     assert_eq!(mac(parse_target("mstp:0x7F")), [0x7F]);
     assert_eq!(mac(parse_target("mstp:0Xfe")), [0xFE]);
+    assert_eq!(mac(parse_target("mstp:0x05")), [5]);
     for bad in [
         "mstp:+5",
         "mstp:0x+5",
@@ -448,6 +453,13 @@ fn mstp_targets_name_a_station() {
         "mstp:-1",
         "mstp:0x",
         "mstp:x",
+        // Two digits after `0x`, no more and no fewer (#2926): the integer
+        // parser took any run of digits with leading zeros.
+        "mstp:0x005",
+        "mstp:0x0000FE",
+        "mstp:0x5",
+        "mstp:0x 05",
+        "mstp:0xé5",
     ] {
         let error = parse_target(bad).unwrap_err();
         assert!(error.contains("expected 0 to 254"), "{bad}: {error}");

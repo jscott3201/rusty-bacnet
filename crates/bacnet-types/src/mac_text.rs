@@ -12,12 +12,19 @@
 //! | MS/TP | 1-octet station | `mstp:5` |
 //! | BACnet/SC, Ethernet | 6 octets | `02:00:00:00:00:0b` |
 //! | any | another length | `0x0A0001` |
+//! | not known, or loopback | any | `0x0A000001BAC0` |
 //! | any | empty | nothing |
 //!
-//! A link that isn't known (`None`, or the in-process loopback) takes the
-//! form its MAC's length names: six octets are `ip:port`, three a B/IPv6
-//! VMAC, one an MS/TP station. Every form either reads back as the same
-//! octets or, for a length the link doesn't have, is one the grammar
+//! A link that isn't known (`None`, or the in-process loopback, whose MACs
+//! are whatever its user picks) gets no link's form, because no MAC length
+//! names its link: in Table 6-2 one octet is MS/TP or ARCNET, three a
+//! B/IPv6 or ZigBee VMAC, and six B/IP, BACnet/SC or Ethernet. Taking six
+//! octets as `ip:port` there would write an SC VMAC as some other host's
+//! address. A caller whose MAC is one of this stack's transports' by
+//! construction, such as an address from the target grammar, asks for
+//! that guess by name with [`MacText::guessed`].
+//!
+//! Every form either reads back as the same octets or is one the grammar
 //! refuses (`0x` and hex), so a message never names a different station
 //! than it means. A station on another network is [`StationText`],
 //! `5:0x0A`. Hex after `0x` is upper case and colon-separated hex lower
@@ -39,9 +46,14 @@ use crate::hex::Hex;
 /// assert_eq!(MacText::new(Some(DataLink::Bip), &bip).to_string(), "10.0.0.1:47808");
 /// assert_eq!(MacText::new(Some(DataLink::Sc), &bip).to_string(), "0a:00:00:01:ba:c0");
 /// assert_eq!(MacText::new(Some(DataLink::Mstp), &[5]).to_string(), "mstp:5");
-/// assert_eq!(MacText::new(None, &[0x00, 0x04, 0xD2]).to_string(), "bip6:0x0004D2");
 /// // A length the link doesn't have.
 /// assert_eq!(MacText::new(Some(DataLink::Sc), &[5]).to_string(), "0x05");
+/// // A link that isn't known: no guess.
+/// assert_eq!(MacText::new(None, &bip).to_string(), "0x0A000001BAC0");
+/// assert_eq!(MacText::new(None, &[5]).to_string(), "0x05");
+/// // The guess, asked for by name.
+/// assert_eq!(MacText::guessed(&bip).to_string(), "10.0.0.1:47808");
+/// assert_eq!(MacText::guessed(&[0x00, 0x04, 0xD2]).to_string(), "bip6:0x0004D2");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MacText<'a> {
@@ -50,33 +62,52 @@ pub struct MacText<'a> {
 }
 
 impl<'a> MacText<'a> {
-    /// `mac` on `link`; `None` when the link isn't known, so the MAC's
-    /// length names its form.
+    /// `mac` on `link`, in that link's form. With `None` (the transport
+    /// doesn't say) or the loopback, no form is guessed: `0x` and hex.
     #[must_use]
     pub const fn new(link: Option<DataLink>, mac: &'a [u8]) -> Self {
+        Self { link, mac }
+    }
+
+    /// `mac` in the form its length names among this stack's own
+    /// transports: six octets as `ip:port`, three as a B/IPv6 VMAC, one
+    /// as an MS/TP station, any other length as `0x` and hex.
+    ///
+    /// A guess, for a MAC known to be on one of those links but not which:
+    /// an address the target grammar read, which writes back the way it
+    /// was typed. An SC VMAC or an Ethernet MAC comes out as `ip:port`,
+    /// which reads back as the same six octets but looks like a host, so a
+    /// MAC from a transport goes through [`new`](Self::new) with the
+    /// transport's link instead.
+    #[must_use]
+    pub const fn guessed(mac: &'a [u8]) -> Self {
+        let link = match mac.len() {
+            6 => Some(DataLink::Bip),
+            3 => Some(DataLink::Bip6),
+            1 => Some(DataLink::Mstp),
+            _ => None,
+        };
         Self { link, mac }
     }
 }
 
 impl fmt::Display for MacText<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // A link that isn't known takes the form the length names.
-        let by_length = matches!(self.link, None | Some(DataLink::Loopback));
-        let on = |link: DataLink| by_length || self.link == Some(link);
-        match self.mac {
-            &[a, b, c, d, high, low] if on(DataLink::Bip) => {
+        match (self.link, self.mac) {
+            (Some(DataLink::Bip), &[a, b, c, d, high, low]) => {
                 let ip = core::net::Ipv4Addr::new(a, b, c, d);
                 write!(f, "{ip}:{}", u16::from_be_bytes([high, low]))
             }
-            vmac @ [_, _, _] if on(DataLink::Bip6) => write!(f, "bip6:0x{}", Hex::upper(vmac)),
-            &[station] if on(DataLink::Mstp) => write!(f, "mstp:{station}"),
-            mac @ [_, _, _, _, _, _]
-                if matches!(self.link, Some(DataLink::Sc | DataLink::Ethernet)) =>
-            {
+            (Some(DataLink::Bip6), vmac @ [_, _, _]) => {
+                write!(f, "bip6:0x{}", Hex::upper(vmac))
+            }
+            (Some(DataLink::Mstp), &[station]) => write!(f, "mstp:{station}"),
+            (Some(DataLink::Sc | DataLink::Ethernet), mac @ [_, _, _, _, _, _]) => {
                 fmt::Display::fmt(&Hex::lower(mac).separated(':'), f)
             }
-            [] => Ok(()),
-            mac => write!(f, "0x{}", Hex::upper(mac)),
+            (_, []) => Ok(()),
+            // Another length, a link that isn't known, or the loopback.
+            (_, mac) => write!(f, "0x{}", Hex::upper(mac)),
         }
     }
 }

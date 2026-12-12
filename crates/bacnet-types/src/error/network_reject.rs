@@ -22,7 +22,9 @@ use crate::mac_text::{MacText, StationText};
 ///
 /// It displays the router in its link's own address form (`10.0.0.1:47808`
 /// on BACnet/IP, `mstp:5`, `bip6:0x0004D2`, colon-separated hex on
-/// BACnet/SC), the router farther along that sent it when it came through
+/// BACnet/SC; `0x` and hex on a link the transport doesn't name, since no
+/// MAC length says which host it is), the router farther along that sent
+/// it when it came through
 /// this one, the network, the reason by name in lower case with hyphens
 /// beside its number, and whether the device can have received the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +89,9 @@ impl NetworkReject {
     }
 
     /// The router in its link's own address form, as [`NetworkReject`]
-    /// displays it and the tools' address arguments read it back.
+    /// displays it and the tools' address arguments read it back; `0x` and
+    /// hex when [`link`](Self::link) is `None` or the loopback
+    /// ([`MacText::new`]).
     pub fn router(&self) -> impl fmt::Display + '_ {
         MacText::new(self.link, self.router.as_slice())
     }

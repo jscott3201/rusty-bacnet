@@ -206,6 +206,77 @@ fn errors_display_their_kind() {
     }
 }
 
+/// Separated text by its definition, without the decoder's walk: split at
+/// the separator, every part exactly two hex digits.
+fn separated_reference(text: &str, separator: char) -> Option<Vec<u8>> {
+    if text.is_empty() {
+        return None;
+    }
+    text.split(separator)
+        .map(|pair| {
+            let digits: Option<Vec<u32>> = pair.chars().map(|c| c.to_digit(16)).collect();
+            match digits.as_deref() {
+                Some(&[high, low]) => u8::try_from(high * 16 + low).ok(),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Every text of up to four characters from hex digits, the separator, a
+/// sign, a character of two bytes and a space decodes as the definition
+/// says, and between them the texts reach every outcome of the separated
+/// decoders.
+#[test]
+fn short_separated_texts_match_the_definition() {
+    let alphabet = ['0', 'f', 'A', ':', '-', '+', 'é', ' '];
+    let mut texts = vec![String::new()];
+    let mut layer = vec![String::new()];
+    for _ in 0..4 {
+        layer = layer
+            .iter()
+            .flat_map(|text| alphabet.map(|c| format!("{text}{c}")))
+            .collect();
+        texts.extend(layer.iter().cloned());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for separator in [':', 'é'] {
+        for text in &texts {
+            let expected = separated_reference(text, separator);
+            let mut buffer = [0u8; 8];
+            let decoded = decode_separated_into(text, separator, &mut buffer);
+            assert_eq!(
+                decoded.ok().map(<[u8]>::to_vec),
+                expected,
+                "{text:?} with {separator:?}"
+            );
+            seen.insert(match decoded {
+                Ok(_) => "decoded",
+                Err(HexError::Empty) => "empty",
+                Err(HexError::InvalidDigit { .. }) => "invalid digit",
+                Err(HexError::Separator { .. }) => "separator",
+                Err(HexError::OddLength) => "odd length",
+                Err(other) => panic!("{other:?} for {text:?} with {separator:?}"),
+            });
+            if let Some(octets) = &expected
+                && let [one] = octets.as_slice()
+            {
+                assert_eq!(decode_separated_array::<1>(text, separator), Ok([*one]));
+            }
+            #[cfg(feature = "alloc")]
+            assert_eq!(decode_separated_vec(text, separator).ok(), expected);
+        }
+    }
+    let every = [
+        "decoded",
+        "empty",
+        "invalid digit",
+        "odd length",
+        "separator",
+    ];
+    assert_eq!(seen, every.into());
+}
+
 /// A separator for the property tests: the ones callers use, and one of
 /// more than one byte.
 fn separator() -> impl Strategy<Value = char> {
@@ -284,5 +355,27 @@ proptest! {
         if let (Ok([octet]), Ok(text)) = (decoded, core::str::from_utf8(&pair)) {
             prop_assert_eq!(Ok(octet), u8::from_str_radix(text, 16));
         }
+    }
+
+    /// Longer texts built from pairs, lone digits, a signed pair, the
+    /// separators, a space and a character of two bytes decode as the
+    /// definition says.
+    #[test]
+    fn separated_text_matches_the_definition(
+        tokens in prop::collection::vec(
+            prop::sample::select(vec!["0a", "Ff", "5", "+f", ":", "-", " ", "é"]),
+            0..16,
+        ),
+        separator in prop::sample::select(vec![':', '-', ' ', 'é']),
+    ) {
+        let text = tokens.concat();
+        let expected = separated_reference(&text, separator);
+        let mut buffer = [0u8; 16];
+        prop_assert_eq!(
+            decode_separated_into(&text, separator, &mut buffer).ok().map(<[u8]>::to_vec),
+            expected.clone()
+        );
+        #[cfg(feature = "alloc")]
+        prop_assert_eq!(decode_separated_vec(&text, separator).ok(), expected);
     }
 }

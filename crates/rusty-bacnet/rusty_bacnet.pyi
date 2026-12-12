@@ -4861,7 +4861,8 @@ class BacnetTimeoutError(BacnetError):
         busy_router: When a router on the way said it was busy for the
             device's network (its Reject-Message-To-Network gave reason 2)
             before the request timed out (#2724): that router's address in
-            the link's own form. ``None`` otherwise.
+            the link's own form, as ``BacnetNetworkRejectError.router``
+            writes it. ``None`` otherwise.
         busy_network: The network that router was busy for, or ``None``.
     """
     busy_router: str | None
@@ -4888,7 +4889,9 @@ class BacnetAbortError(BacnetError):
         busy_router: For a ``TSM_TIMEOUT`` after a router on the way said
             it was busy for the device's network (its
             Reject-Message-To-Network gave reason 2, #2724): that router's
-            address in the link's own form. ``None`` otherwise.
+            address in the link's own form, as
+            ``BacnetNetworkRejectError.router`` writes it. ``None``
+            otherwise.
         busy_network: The network that router was busy for, or ``None``.
     """
     reason: AbortReason
@@ -4964,7 +4967,10 @@ class BacnetNetworkRejectError(BacnetError):
         network: The network the router named.
         router: The router's address in the link's own form, such as
             ``"10.0.0.1:47808"`` or ``"mstp:5"``, which a ``RoutedTarget``'s
-            ``router`` takes; ``None`` for ``routing_table()``.
+            ``router`` takes; ``"0x"`` and hex, which no target takes, when
+            the transport doesn't name its link or the MAC has another
+            length than the link's (#2926); ``None`` for
+            ``routing_table()``.
         reached_device: ``False`` when the request had sent one frame, so
             the device never received it; ``None`` once a retry or a
             segment went first: an earlier attempt may have reached the
@@ -6301,7 +6307,8 @@ class IAmArrival:
     ``link_sender`` is who put the frame on this node's link, in
     ``Frame.peer``'s form; ``link_source`` is the source MAC the stack takes,
     in the address form the calls take on that link (``"ip:port"``,
-    ``"bip6:0x0004D2"``, an SC VMAC in colon hex, ``"mstp:5"``). See "I-Am
+    ``"bip6:0x0004D2"``, an SC VMAC in colon hex, ``"mstp:5"``; a MAC of
+    another length than the link's as ``"0x"`` and hex, #2926). See "I-Am
     arrivals" in docs/python-api.md for who is who on each link. The
     parameters are kept as sent, odd ones included. A record compares,
     hashes, copies and pickles by its fields.

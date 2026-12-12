@@ -83,7 +83,7 @@ async fn a_read_property_over_bip_shows_the_tapped_request_and_response() {
         directions,
         [Direction::Out, Direction::In, Direction::Out, Direction::In]
     );
-    let server_address = bacnet_types::mac_text::MacText::new(None, &target).to_string();
+    let server_address = AddressStyle::Bip.format(&target);
     assert_eq!(frames[0].destination, server_address);
     assert_eq!(frames[1].source, server_address);
     let pdus: Vec<_> = frames

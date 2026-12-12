@@ -412,8 +412,17 @@ mod tests {
         assert_eq!(octets("0x81 0a:00-04").unwrap(), [0x81, 0x0A, 0x00, 0x04]);
         // A sign, which `u8::from_str_radix` took as part of a pair, and a
         // character of more than one byte (#2926).
-        for bad in ["", "8", "zz", "81 0", "+f00", "81 +f", "8é", "0xé0"] {
+        for bad in ["", "8", "zz", "81 0", "+f00", "81 +f", "8é", "0xé0", "0é"] {
             assert!(octets(bad).is_err(), "{bad}");
+        }
+        // An even number of bytes, so the codec refuses them, not the
+        // odd-length check, and without a panic inside a character.
+        for bad in ["éé", "0é0", "+f", "é0é0", "0x00é"] {
+            assert_eq!(
+                octets(bad),
+                Err(ToolError::invalid("hex", "only hex digits and separators")),
+                "{bad}"
+            );
         }
         assert!(octets(&"00".repeat(MAX_OCTETS)).is_ok());
         assert!(octets(&"00".repeat(MAX_OCTETS + 1)).is_err());

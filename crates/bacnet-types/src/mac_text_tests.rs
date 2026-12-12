@@ -22,10 +22,10 @@ fn each_link_writes_its_own_form() {
         (Some(DataLink::Sc), &[5], "0x05"),
         (Some(DataLink::Sc), &VMAC, "0x0004D2"),
         (Some(DataLink::Ethernet), &[5], "0x05"),
-        // No link: the length names the form.
-        (None, &SIX, "10.0.0.1:47808"),
-        (None, &VMAC, "bip6:0x0004D2"),
-        (None, &[255], "mstp:255"),
+        // No link: no length names one, so no form is guessed.
+        (None, &SIX, "0x0A000001BAC0"),
+        (None, &VMAC, "0x0004D2"),
+        (None, &[255], "0xFF"),
     ];
     for (link, mac, text) in cases {
         assert_eq!(MacText::new(link, mac).to_string(), text, "{link:?}");
@@ -46,6 +46,29 @@ fn each_link_writes_its_own_form() {
         MacText::new(Some(DataLink::Sc), &long).to_string(),
         format!("0x{}", "AB".repeat(18))
     );
+}
+
+/// An SC VMAC from a transport that doesn't name its link is never written
+/// as a B/IP host; only the guess asked for by name does that.
+#[test]
+fn an_unknown_link_is_never_guessed() {
+    let sc_vmac = [0x0A, 0x00, 0x00, 0x01, 0xBA, 0xC0];
+    assert_eq!(MacText::new(None, &sc_vmac).to_string(), "0x0A000001BAC0");
+    assert_eq!(
+        MacText::new(Some(DataLink::Sc), &sc_vmac).to_string(),
+        "0a:00:00:01:ba:c0"
+    );
+    let guesses: [(&[u8], &str); 6] = [
+        (&SIX, "10.0.0.1:47808"),
+        (&VMAC, "bip6:0x0004D2"),
+        (&[5], "mstp:5"),
+        (&[1, 2], "0x0102"),
+        (&[0xAB; 7], "0xABABABABABABAB"),
+        (&[], ""),
+    ];
+    for (mac, text) in guesses {
+        assert_eq!(MacText::guessed(mac).to_string(), text);
+    }
 }
 
 #[test]

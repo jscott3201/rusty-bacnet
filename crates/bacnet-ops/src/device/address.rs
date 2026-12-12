@@ -266,9 +266,9 @@ impl DeviceAddress {
 impl fmt::Display for DeviceAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (self.network, self.mac.as_slice()) {
-            // One, three or six octets, which name their link: `new` takes
-            // no other local length.
-            (0, mac) => write!(f, "{}", MacText::new(None, mac)),
+            // One, three or six octets, `new` taking no other local length:
+            // the guess writes each back the way the target grammar read it.
+            (0, mac) => write!(f, "{}", MacText::guessed(mac)),
             // Never `None`: the MAC isn't empty. The suffix is written
             // exactly where the MAC is one the mark lifts.
             (network, mac) => {

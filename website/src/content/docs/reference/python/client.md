@@ -2401,7 +2401,8 @@ two devices claiming one instance at different addresses, included.
 `link_sender` is who put the frame on this node's link, in
 `Frame.peer`'s form; `link_source` is the source MAC the stack takes,
 in the address form the calls take on that link (`"ip:port"`,
-`"bip6:0x0004D2"`, an SC VMAC in colon hex, `"mstp:5"`). See "I-Am
+`"bip6:0x0004D2"`, an SC VMAC in colon hex, `"mstp:5"`; a MAC of
+another length than the link's as `"0x"` and hex, #2926). See "I-Am
 arrivals" in docs/python-api.md for who is who on each link. The
 parameters are kept as sent, odd ones included. A record compares,
 hashes, copies and pickles by its fields.

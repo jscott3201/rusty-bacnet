@@ -108,7 +108,8 @@ fn protocol_error_display() {
 /// An ambiguous instance names every claimant: a routed one as its station
 /// on its network, and a local one by its MAC's length, in the CLI's target
 /// grammar for 1, 3 or 6 octets, which bacnet-ops reads back, and as bare
-/// hex for any other length, which the grammar refuses (#2560).
+/// hex for any other length, which the grammar refuses (#2560). An empty
+/// local MAC still shows, as a bare `0x` (#2926).
 #[cfg(feature = "std")]
 #[test]
 fn ambiguous_device_names_every_candidate() {
@@ -124,13 +125,14 @@ fn ambiguous_device_names_every_candidate() {
             at(0, &[10, 0, 0, 1, 0xBA, 0xC0]),
             at(0, &[1, 2]),
             at(2, &[0x05]),
+            at(0, &[]),
         ]
         .into(),
     };
     assert_eq!(
         error.to_string(),
-        "device 1001 is claimed by 5 addresses: mstp:5, bip6:0x0004D2, \
-         10.0.0.1:47808, 0x0102, 2:0x05; name one by its address"
+        "device 1001 is claimed by 6 addresses: mstp:5, bip6:0x0004D2, \
+         10.0.0.1:47808, 0x0102, 2:0x05, 0x; name one by its address"
     );
 }
 
@@ -504,13 +506,28 @@ fn network_reject_display_names_router_network_and_reason() {
             "Reject-Message-To-Network from router 192.168.1.20:47808: no route to network 7 \
              (not-directly-connected, reason 1)",
         ),
-        // A loopback or unnamed link writes six octets as B/IP does.
+        // A link the transport doesn't name gets no guess: an SC VMAC
+        // there isn't written as some B/IP host's address (#2926).
         (
             bip,
             None,
             R::ADDRESSING_ERROR,
-            "Reject-Message-To-Network from router 192.168.1.20:47808: an address length it \
+            "Reject-Message-To-Network from router 0xC0A80114BAC0: an address length it \
              found invalid, for network 7 (addressing-error, reason 6)",
+        ),
+        (
+            Mac::from_array([0x0A, 0x00, 0x00, 0x01, 0xBA, 0xC0]),
+            None,
+            R::ROUTER_BUSY,
+            "Reject-Message-To-Network from router 0x0A000001BAC0: busy for network 7 \
+             (router-busy, reason 2)",
+        ),
+        (
+            Mac::from_array([5]),
+            Some(DataLink::Loopback),
+            R::OTHER,
+            "Reject-Message-To-Network from router 0x05: the message for network 7 was \
+             refused (other, reason 0)",
         ),
         (
             bip,

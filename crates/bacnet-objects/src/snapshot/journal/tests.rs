@@ -110,16 +110,14 @@ pub(super) fn strict(
         .map(|()| applied)
 }
 
+/// The octets of `text`'s hex digits, the white space between them left
+/// out.
 fn hex(text: &str) -> Vec<u8> {
     let digits: Vec<u8> = text
         .bytes()
         .filter(|octet| !octet.is_ascii_whitespace())
-        .map(|digit| (digit as char).to_digit(16).unwrap() as u8)
         .collect();
-    digits
-        .chunks(2)
-        .map(|pair| pair[0] << 4 | pair[1])
-        .collect()
+    bacnet_types::hex::decode_vec(digits).unwrap()
 }
 
 /// The CRC-32 of the octets were computed outside this crate (zlib's).

@@ -110,13 +110,17 @@ pub fn check_one_station(mac: &[u8]) -> Result<(), String> {
 pub const MSTP_TEXT_PREFIX: &str = "mstp:";
 
 /// An MS/TP station's MAC from the text after `mstp:`: 0 to 254, in decimal
-/// or as `0x` and hex. 255 is the broadcast address, not a station.
+/// or as `0x` and two hex digits. 255 is the broadcast address, not a
+/// station.
 fn parse_mstp_station(text: &str) -> Result<u8, String> {
-    // Digits only: the integer parsers would also take a leading `+`.
     let value = match text.strip_prefix("0x").or(text.strip_prefix("0X")) {
-        Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => u8::from_str_radix(hex, 16).ok(),
+        // One octet, as the codec reads it: two digits, no sign (#2926).
+        Some(hex) => bacnet_types::hex::decode_array::<1>(hex)
+            .ok()
+            .map(|[station]| station),
+        // Digits only: the integer parser would also take a leading `+`.
         None if text.bytes().all(|b| b.is_ascii_digit()) => text.parse::<u8>().ok(),
-        _ => None,
+        None => None,
     };
     match value {
         Some(station) if station != bacnet_transport::mstp::codec::BROADCAST_MAC => Ok(station),
