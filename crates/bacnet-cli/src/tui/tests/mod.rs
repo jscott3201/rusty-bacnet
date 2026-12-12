@@ -143,6 +143,7 @@ mod sc_profile_tls;
 mod sc_profiles;
 #[cfg(feature = "sc-tls")]
 mod sc_reconnect;
+mod sc_records;
 mod sc_screen;
 /// Loopback datagrams judged by their sender (#2718), shared with the CLI's
 /// integration tests.

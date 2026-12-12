@@ -21,7 +21,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use bacnet_encoding::apdu::{Apdu, ComplexAck, ConfirmedRequest, UnconfirmedRequest, encode_apdu};
-use bacnet_encoding::constructed::encode_event_notification;
+use bacnet_encoding::constructed::{
+    encode_event_notification, encode_health, encode_sc_direct_connection,
+    encode_sc_failed_connection_request, encode_sc_hub_connection,
+    encode_sc_hub_function_connection,
+};
 use bacnet_encoding::tags::tree::MAX_TAG_TREE_NODES;
 use bacnet_mstp_codec::FrameType;
 use bacnet_ops_core::decode::testing;
@@ -38,11 +42,15 @@ use bacnet_services::rpm::{
 };
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::bitstring::EventTransitionBits;
-use bacnet_types::constructed::{BACnetPropertyValue, PropertyReference, ReadAccessSpecification};
+use bacnet_types::constructed::{
+    BACnetHealth, BACnetHostAddress, BACnetHostNPort, BACnetPropertyValue,
+    BACnetSCDirectConnection, BACnetSCFailedConnectionRequest, BACnetSCHubConnection,
+    BACnetSCHubFunctionConnection, PropertyReference, ReadAccessSpecification,
+};
 use bacnet_types::enums::{
     ConfirmedServiceChoice as Confirmed, EnableDisable, ErrorClass, ErrorCode, EventState,
     EventType, NotifyType, ObjectType, PropertyIdentifier as P, ReinitializedState,
-    UnconfirmedServiceChoice as Unconfirmed,
+    ScConnectionState, UnconfirmedServiceChoice as Unconfirmed,
 };
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, StatusFlags};
 use bytes::{Bytes, BytesMut};
@@ -178,6 +186,115 @@ fn rpm_ack() -> Apdu {
                     Some((ErrorClass::PROPERTY, ErrorCode::UNKNOWN_PROPERTY)),
                 ),
             ],
+        }],
+    }
+    .encode(&mut params)
+    .expect("an ACK the encoder takes");
+    ack(Confirmed::READ_PROPERTY_MULTIPLE, params)
+}
+
+/// A BACnet/SC Network Port's status rows and health (#2852), each written
+/// by the encoder the port serves with: a hub connection, a hub function's
+/// connection, a dialled and an accepted direct connection (the URI and
+/// the details holding a terminal escape), a refused request, and health.
+fn sc_port_ack() -> Apdu {
+    fn octets<T>(
+        values: &[T],
+        encode: fn(&mut BytesMut, &T) -> Result<(), bacnet_types::error::Error>,
+    ) -> Vec<u8> {
+        let mut out = BytesMut::new();
+        for value in values {
+            encode(&mut out, value).expect("a record the encoder takes");
+        }
+        out.to_vec()
+    }
+    let peer = BACnetHostNPort {
+        host: BACnetHostAddress::Ip([192, 0, 2, 7].into()),
+        port: 47808,
+    };
+    let hub = BACnetSCHubConnection {
+        connection_state: ScConnectionState::DISCONNECTED_WITH_ERRORS,
+        error: Some((ErrorClass::COMMUNICATION, ErrorCode::TIMEOUT)),
+        error_details: Some("no ack".into()),
+        ..BACnetSCHubConnection::NEVER
+    };
+    let accepted = BACnetSCHubFunctionConnection {
+        connection_state: ScConnectionState::CONNECTED,
+        connect_timestamp: BACnetSCHubConnection::NEVER.connect_timestamp,
+        disconnect_timestamp: BACnetSCHubConnection::NEVER.disconnect_timestamp,
+        peer_address: peer.clone(),
+        peer_vmac: [2, 0, 0, 0, 0, 0x1a],
+        peer_uuid: [0x11; 16],
+        error: None,
+        error_details: None,
+    };
+    let dialled = BACnetSCDirectConnection {
+        uri: "wss://peer\u{1b}[2J.example".into(),
+        connection_state: ScConnectionState::FAILED_TO_CONNECT,
+        connect_timestamp: BACnetSCHubConnection::NEVER.connect_timestamp,
+        disconnect_timestamp: BACnetSCHubConnection::NEVER.disconnect_timestamp,
+        peer_address: None,
+        peer_vmac: None,
+        peer_uuid: None,
+        error: Some((ErrorClass::COMMUNICATION, ErrorCode::TLS_ERROR)),
+        error_details: Some("bad\ncert".into()),
+    };
+    let answered = BACnetSCDirectConnection {
+        uri: String::new(),
+        connection_state: ScConnectionState::CONNECTED,
+        peer_address: Some(peer.clone()),
+        peer_vmac: Some([2, 0, 0, 0, 0, 0x1b]),
+        peer_uuid: Some([0x22; 16]),
+        error: None,
+        error_details: None,
+        ..dialled.clone()
+    };
+    let refused = BACnetSCFailedConnectionRequest {
+        timestamp: BACnetSCHubConnection::NEVER.connect_timestamp,
+        peer_address: peer,
+        peer_vmac: None,
+        peer_uuid: None,
+        error: (ErrorClass::COMMUNICATION, ErrorCode::NODE_DUPLICATE_VMAC),
+        error_details: None,
+    };
+    let health = BACnetHealth {
+        timestamp: BACnetSCHubConnection::NEVER.connect_timestamp,
+        result: (ErrorClass::PROPERTY, ErrorCode::VALUE_OUT_OF_RANGE),
+        property: Some(P::SC_PRIMARY_HUB_URI),
+        details: Some("no such host".into()),
+    };
+    let values = [
+        (
+            P::SC_PRIMARY_HUB_CONNECTION_STATUS,
+            octets(&[hub], encode_sc_hub_connection),
+        ),
+        (
+            P::SC_HUB_FUNCTION_CONNECTION_STATUS,
+            octets(&[accepted], encode_sc_hub_function_connection),
+        ),
+        (
+            P::SC_DIRECT_CONNECT_CONNECTION_STATUS,
+            octets(&[dialled, answered], encode_sc_direct_connection),
+        ),
+        (
+            P::SC_FAILED_CONNECTION_REQUESTS,
+            octets(&[refused], encode_sc_failed_connection_request),
+        ),
+        (P::CURRENT_HEALTH, octets(&[health], encode_health)),
+    ];
+    let mut params = BytesMut::new();
+    ReadPropertyMultipleACK {
+        list_of_read_access_results: vec![ReadAccessResult {
+            object_identifier: oid(ObjectType::NETWORK_PORT, 1),
+            list_of_results: values
+                .into_iter()
+                .map(|(property, value)| ReadResultElement {
+                    property_identifier: property,
+                    property_array_index: None,
+                    property_value: Some(Bytes::from(value)),
+                    error: None,
+                })
+                .collect(),
         }],
     }
     .encode(&mut params)
@@ -334,6 +451,7 @@ fn named() -> Vec<(&'static str, Apdu)> {
         ("rp-ack", testing::rp_ack(1)),
         ("rpm-request", rpm_request()),
         ("rpm-ack", rpm_ack()),
+        ("rpm-ack-sc-port", sc_port_ack()),
         ("write-property", write_property()),
         (
             "cov-confirmed",
@@ -559,6 +677,36 @@ fn generated_seeds_decode_as_built() {
         let tree = decode_apdu_tree(&encoded(&apdu));
         assert!(!tree.label.contains("malformed"), "{name}: {}", tree.label);
     }
+}
+
+/// The BACnet/SC status seed reaches the value formatter's renderers for
+/// those rows (#2852): each value's label is its decoded record, marked as
+/// device text, and the peer's escapes are shown by their codes.
+#[test]
+fn the_sc_port_seed_reaches_the_status_renderers() {
+    fn labels(field: &Field, out: &mut Vec<(String, bool)>) {
+        out.push((field.label.clone(), field.device_text));
+        for child in &field.children {
+            labels(child, out);
+        }
+    }
+    let mut seen = Vec::new();
+    labels(&decode_apdu_tree(&encoded(&sc_port_ack())), &mut seen);
+    for wanted in [
+        "disconnected-with-errors: connect unspecified",
+        "connected: connect unspecified, disconnect unspecified, peer 192.0.2.7:47808",
+        "failed-to-connect: uri \"wss://peer\\u{1b}[2J.example\"",
+        "connected: accepted",
+        "error communication:node-duplicate-vmac",
+        "result property:value-out-of-range, property sc-primary-hub-uri",
+    ] {
+        assert!(
+            seen.iter()
+                .any(|(label, device_text)| *device_text && label.contains(wanted)),
+            "{wanted}: {seen:#?}"
+        );
+    }
+    assert!(!seen.iter().any(|(label, _)| label.contains('\u{1b}')));
 }
 
 /// One selector in eight takes the repeat: those with all three of its

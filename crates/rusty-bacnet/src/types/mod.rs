@@ -53,6 +53,7 @@ mod read_context;
 mod read_value;
 mod routed_target;
 mod rpm_wpm;
+mod sc_port_py;
 mod schedule;
 mod shed_level;
 mod tag_tree;

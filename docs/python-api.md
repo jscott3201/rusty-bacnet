@@ -1714,6 +1714,11 @@ collection's elements back to back), for comparing with a capture or for
 | Network Port | BBMD_Broadcast_Distribution_Table | `"bdt_entry"` | a `BdtEntry`: `{"address", "broadcast_mask"}`, `address` the BBMD (`"ip:port"` as `read_bdt()` gives IPv4, `"[v6]:port"` or `"name:port"`; `None` for an entry that names no host), `broadcast_mask` dotted text or `None` | `PropertyValue.bdt(rows)` (#2710) |
 | Network Port | BBMD_Foreign_Device_Table | `"fdt_entry"` | an `FdtEntry`, as `read_fdt()` gives it: `{"address", "ttl", "seconds_remaining"}`, `address` `"ip:port"` or `"[v6]:port"` | none: the property is read-only, filled by registrations |
 | Network Port | FD_BBMD_Address, BACnet_IP_Global_Address (one value) | `"host_n_port"` | the address text a `BdtEntry` gives: `"ip:port"`, `"[v6]:port"` or `"name:port"`; `None` for no host, the port then in `.octets` only | existing property writes of the read value |
+| Network Port | SC_Primary_Hub_Connection_Status, SC_Failover_Hub_Connection_Status (one value) | `"sc_hub_connection"` | an `ScHubConnection` (#2852): `{"connection_state", "connect_timestamp", "disconnect_timestamp", "error", "error_details"}`, the state by name (`"connected"`, `"failed_to_connect"`, ...) or its number when unnamed, each time a `BACnetDateTime` (255s when unspecified), `error` an `(ErrorClass, ErrorCode)` pair or `None` | none: read-only |
+| Network Port | SC_Hub_Function_Connection_Status | `"sc_hub_function_connection"` | an `ScHubFunctionConnection`: the same keys, and `peer_address` (`"ip:port"`, `"[v6]:port"` or `"name:port"`), `peer_vmac` and `peer_uuid` as `bytes` | none: read-only |
+| Network Port | SC_Direct_Connect_Connection_Status | `"sc_direct_connection"` | an `ScDirectConnection`: `uri` (empty for a connection the port accepted), then the keys of `ScHubFunctionConnection`, the peer's `None` where the record leaves them out | none: read-only |
+| Network Port | SC_Failed_Connection_Requests | `"sc_failed_connection_request"` | an `ScFailedConnectionRequest`: `{"timestamp", "peer_address", "peer_vmac", "peer_uuid", "error", "error_details"}` | none: read-only |
+| Network Port | Current_Health, Command_Validation_Result (one value) | `"health"` | a `Health`: `{"timestamp", "result", "property", "details"}`, `result` an `(ErrorClass, ErrorCode)` pair and `property` a `PropertyIdentifier` or `None` | none: read-only |
 | Global Group | Present_Value | `"property_access_result"` | the member's `DeviceObjectPropertyReference` keys, then `"value"` (shaped as a read of the member) and `"error"` (`(ErrorClass, ErrorCode)`), one of them `None` | none |
 | Device | Audit_Notification_Recipient (one value) | `"recipient"` | an `AuditRecipientInput` mapping | `configure_audit_recipient(...)` |
 | Device | Active_COV_Subscriptions | `"cov_subscription"` | `{"recipient", "process_identifier", "object_identifier", "property_identifier", "property_array_index", "issue_confirmed_notifications", "time_remaining", "cov_increment"}`; `recipient` an `AuditRecipientInput` mapping, `cov_increment` a `float` or `None` | none |
@@ -7218,6 +7223,19 @@ BACnet/SC device can't claim yet. Another transport, a missing `sc_vmac`, or a
 repeated or unaddressable File instance raises `ValueError`. `ScEndpoint` takes the same
 three File keywords for its port. An SC server's Device reports `sc_device_uuid`
 as Device_UUID.
+
+A device that hosts an `ScHub` lends it to the port with `hub=` (and, if it
+likes, `hub_accept_uris=`, the URIs nodes reach the hub by, which the port
+shows to every reader): the port then serves the hub's connections and the
+requests it refused, read-only. The hub must be running when it is lent; the
+port keeps that run's records, all ended once the hub stops, and does not
+follow a later start. The records are dated by the server's clock: a hub lent
+to two servers is dated by the clock of the server that lent it last. Lending
+shows every reader of the port the address, VMAC and device UUID of each node
+the hub accepted and of each peer it refused, so a site that must not show them
+doesn't lend the hub. The rows come with protocol
+revision 24, which BACnet/SC still refuses, so for now the port serves none of
+them; a read of another device's rows gives the typed values above.
 
 ### Registered B/IP Network Port
 

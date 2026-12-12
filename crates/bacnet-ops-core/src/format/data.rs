@@ -12,7 +12,9 @@ use bacnet_types::primitives::PropertyValue;
 use serde::Serialize;
 
 use super::primitive::{date_text, plain_bits, time_text};
-use super::{ValueFormat, constructed, decode_all, enumeration_of, event_parameter, tagged};
+use super::{
+    ValueFormat, constructed, decode_all, enumeration_of, event_parameter, sc_port, tagged,
+};
 use crate::label::kebab;
 use crate::octets::hex;
 
@@ -169,6 +171,7 @@ pub const PLAIN_ELEMENTS: &[&str] = &[
     "prescale",
     "address-binding",
     "shed-level",
+    "omitted",
 ];
 
 impl Datum {
@@ -239,7 +242,20 @@ impl ValueFormat<'_> {
                 _ => Datum::List(items),
             };
         }
-        if let Some((element, shape, texts)) = self.elements_at(property, index, data) {
+        if let Some((element, shape, _)) = self.element_at(property, index)
+            && let Some((mut items, count)) = sc_port::data(self, element, data)
+        {
+            return match shape {
+                ElementShape::Single if items.len() == 1 && count == 1 => items.remove(0),
+                _ => {
+                    if let Some(more) = count.checked_sub(items.len()).filter(|more| *more > 0) {
+                        items.push(omitted(more));
+                    }
+                    Datum::List(items)
+                }
+            };
+        }
+        if let Some((element, shape, texts, _)) = self.elements_at(property, index, data) {
             let kind = constructed::element_name(element);
             let mut items: Vec<Datum> = texts
                 .into_iter()
@@ -332,6 +348,20 @@ impl ValueFormat<'_> {
     fn enum_name(&self, property: PropertyIdentifier, raw: u32) -> Option<String> {
         let name = enumeration_of(self.object_type, property)?.value_name(raw)?;
         Some(kebab(name))
+    }
+}
+
+/// The item that ends a list cut short: `{"element": "omitted", "text":
+/// "+5 more", "fields": {"count": 5}}`, the records decoded but not
+/// written out.
+fn omitted(more: usize) -> Datum {
+    Datum::Constructed {
+        element: "omitted".into(),
+        text: format!("+{more} more"),
+        fields: Some(Fields::new(vec![(
+            "count".into(),
+            Datum::Unsigned(u64::try_from(more).unwrap_or(u64::MAX)),
+        )])),
     }
 }
 

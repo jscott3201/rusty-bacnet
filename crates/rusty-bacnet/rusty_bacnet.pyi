@@ -2715,7 +2715,9 @@ class PropertyValue:
         'special_event', 'calendar_entry', 'date_range', 'timestamp',
         'cov_subscription', 'value_source', 'scale', 'prescale',
         'address_binding', 'shed_level', 'authentication_factor',
-        'event_parameter', 'bdt_entry', 'fdt_entry', 'host_n_port'."""
+        'event_parameter', 'bdt_entry', 'fdt_entry', 'host_n_port',
+        'sc_hub_connection', 'sc_hub_function_connection',
+        'sc_direct_connection', 'sc_failed_connection_request', 'health'."""
         ...
 
     @property
@@ -2726,7 +2728,10 @@ class PropertyValue:
         ``tagged`` a list of ``TagNode``, ``bdt`` a list of ``BdtEntry``,
         ``fdt`` a list of ``FdtEntry``, ``host_n_port`` the address text
         (``"ip:port"``, ``"[v6]:port"`` or ``"name:port"``, ``None`` for no
-        host), and a typed constructed element the
+        host), a BACnet/SC port's status rows and health an
+        ``ScHubConnection``, ``ScHubFunctionConnection``,
+        ``ScDirectConnection``, ``ScFailedConnectionRequest`` or ``Health``
+        (a list of them for a whole list), and a typed constructed element the
         form its typed write takes, or the form docs/python-api.md gives it. A date is ``(year, month, day,
         day_of_week)`` with the full year, or 255 for an unspecified year,
         as in every other date the binding reads. A bit string is a
@@ -5490,6 +5495,76 @@ class FdtEntry(TypedDict):
     address: str
     ttl: int
     seconds_remaining: int
+
+class ScHubConnection(TypedDict):
+    """A BACnet/SC Network Port's record of its connection to one hub, as a
+    read of SC_Primary_Hub_Connection_Status or
+    SC_Failover_Hub_Connection_Status gives it (#2852).
+    ``connection_state`` is ``"not_connected"``, ``"connected"``,
+    ``"disconnected_with_errors"`` or ``"failed_to_connect"``, or the
+    number of a state those don't name. Each timestamp is a
+    ``BACnetDateTime``, 255 in every field when unspecified. ``error`` is
+    ``(ErrorClass, ErrorCode)``, ``None`` without one; ``error_details``
+    is the device's text, as sent."""
+    connection_state: str | int
+    connect_timestamp: BACnetDateTime
+    disconnect_timestamp: BACnetDateTime
+    error: tuple[ErrorClass, ErrorCode] | None
+    error_details: str | None
+
+class ScHubFunctionConnection(TypedDict):
+    """One connection a BACnet/SC port's hub function accepted, as a read
+    of SC_Hub_Function_Connection_Status gives each element (#2852): the
+    fields of ``ScHubConnection``, and the peer. ``peer_address`` is
+    ``"ip:port"``, ``"[v6]:port"`` or ``"name:port"`` (``None`` when it
+    names no host); ``peer_vmac`` the six octets and ``peer_uuid`` the
+    sixteen of the device UUID the peer claimed."""
+    connection_state: str | int
+    connect_timestamp: BACnetDateTime
+    disconnect_timestamp: BACnetDateTime
+    peer_address: str | None
+    peer_vmac: bytes
+    peer_uuid: bytes
+    error: tuple[ErrorClass, ErrorCode] | None
+    error_details: str | None
+
+class ScDirectConnection(TypedDict):
+    """One direct connection of a BACnet/SC port, as a read of
+    SC_Direct_Connect_Connection_Status gives each element (#2852): the
+    ``uri`` the port dialled, empty for one it accepted, then the fields
+    of ``ScHubFunctionConnection``, the peer's ``None`` where the record
+    leaves them out."""
+    uri: str
+    connection_state: str | int
+    connect_timestamp: BACnetDateTime
+    disconnect_timestamp: BACnetDateTime
+    peer_address: str | None
+    peer_vmac: bytes | None
+    peer_uuid: bytes | None
+    error: tuple[ErrorClass, ErrorCode] | None
+    error_details: str | None
+
+class ScFailedConnectionRequest(TypedDict):
+    """One connection request a BACnet/SC port or its hub function refused,
+    as a read of SC_Failed_Connection_Requests gives each element (#2852):
+    when, from whom (the VMAC and UUID ``None`` where the record leaves
+    them out), the error and its details."""
+    timestamp: BACnetDateTime
+    peer_address: str | None
+    peer_vmac: bytes | None
+    peer_uuid: bytes | None
+    error: tuple[ErrorClass, ErrorCode]
+    error_details: str | None
+
+class Health(TypedDict):
+    """A ``BACnetHealth`` value, as a read of a Network Port's
+    Current_Health or Command_Validation_Result gives it (#2852): when,
+    the result as ``(ErrorClass, ErrorCode)``, the property it is about
+    (``None`` for none) and the device's details."""
+    timestamp: BACnetDateTime
+    result: tuple[ErrorClass, ErrorCode]
+    property: PropertyIdentifier | None
+    details: str | None
 
 
 # ---------------------------------------------------------------------------
@@ -10399,7 +10474,7 @@ class BACnetServer:
         """
         ...
 
-    def add_sc_network_port(self, instance: int, name: str, *, network_number: int = 0, apdu_length: int = 1476, operational_certificate_file: int | None = None, issuer_certificate_files: tuple[int, int] | None = None, certificate_signing_request_file: int | None = None) -> None:
+    def add_sc_network_port(self, instance: int, name: str, *, network_number: int = 0, apdu_length: int = 1476, operational_certificate_file: int | None = None, issuer_certificate_files: tuple[int, int] | None = None, certificate_signing_request_file: int | None = None, hub: ScHub | None = None, hub_accept_uris: list[str] | None = None) -> None:
         """Add the server's BACnet/SC Network Port (#2852).
 
         Only for ``transport="sc"``: the port's VMAC is ``sc_vmac``. At
@@ -10416,6 +10491,26 @@ class BACnetServer:
         File instance; BacnetProtocolError
         for a ``network_number`` of 65535 or an ``apdu_length`` under 50;
         RuntimeError once the server has started.
+
+        ``hub``, a running ``ScHub`` this device hosts, is lent to the port
+        as its hub function: the port serves the hub's connections
+        (``ScHubFunctionConnection``) and the requests it refused
+        (``ScFailedConnectionRequest``), and ``hub_accept_uris``, the URIs
+        nodes reach the hub by (informational; at most 16 printable ASCII
+        URIs of 256 octets, none with user information). The port gets a
+        read-only view of the hub's records, never a way to change the hub.
+        The view keeps that run's records: after the hub stops it serves
+        them as ended, and a hub started again is not followed. The records
+        are dated by the server's clock; a hub lent to two servers is dated
+        by the clock of the server that lent it last. Every
+        reader of the port learns the address, VMAC and device UUID of
+        each node the hub accepted and of each peer it refused; a site that
+        must not show them does not lend the hub. The rows are served at
+        protocol revision 24, which BACnet/SC still refuses. Raises
+        BacnetStateError (a RuntimeError) for a hub not running, and
+        ValueError for ``hub_accept_uris`` without a hub or one the row
+        can't show. A lend never waits for the hub, so a ``status()`` call
+        in flight doesn't hold it up.
         """
         ...
 

@@ -23,7 +23,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 
 use super::primitive::{date_range, date_text, date_time, month_text, time_text, weekday};
-use super::{ValueFormat, commands, event_parameter, recipients};
+use super::{ValueFormat, commands, event_parameter, recipients, sc_port};
 use crate::label::{kebab, object_label};
 use crate::quoted::quote;
 
@@ -31,29 +31,37 @@ use crate::quoted::quote;
 /// 4194303 for an object that isn't there.
 const UNSET_INSTANCE: u32 = 4_194_303;
 
-/// The text of each element of `data`, or `None` when the element has no
-/// renderer, `data` is empty, or an element doesn't decode. `first` is the
-/// place in the array (from 0) of the first element: 0 for a whole read,
-/// the index less one for an indexed read.
+/// The text of each element of `data`, and how many elements it holds, or
+/// `None` when the element has no renderer, `data` is empty, or an element
+/// doesn't decode. `first` is the place in the array (from 0) of the first
+/// element: 0 for a whole read, the index less one for an indexed read.
+///
+/// A BACnet/SC status list writes out its first
+/// [`MAX_RECORDS_SHOWN`](super::sc_port::MAX_RECORDS_SHOWN) records; the
+/// rest are decoded and counted, so the count can be more than the texts.
 pub(super) fn elements(
     format: &ValueFormat<'_>,
     element: ConstructedElement,
     data: &[u8],
     first: usize,
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, usize)> {
     if data.is_empty() {
         return None;
     }
     let render = renderer(element)?;
+    let shown = sc_port::records_shown(element);
     let mut texts = Vec::new();
     let ends = split_elements(data, |octets, offset| {
+        if texts.len() >= shown {
+            return sc_port::record_end(element, octets, offset);
+        }
         render(format, first.saturating_add(texts.len()), octets, offset).map(|(text, end)| {
             texts.push(text);
             end
         })
     })?;
-    debug_assert_eq!(ends.len(), texts.len());
-    Some(texts)
+    debug_assert!(texts.len() <= ends.len());
+    Some((texts, ends.len()))
 }
 
 /// Decodes the element at an offset, the `index`th (from 0) of the value,
@@ -132,6 +140,19 @@ pub(super) fn renderer(element: ConstructedElement) -> Option<Render> {
         E::BdtEntry => bdt_entry,
         E::FdtEntry => fdt_entry,
         E::HostNPort => host_n_port,
+        E::ScHubConnection => {
+            |format, _, octets, offset| sc_port::text(E::ScHubConnection, format, octets, offset)
+        }
+        E::ScHubFunctionConnection => |format, _, octets, offset| {
+            sc_port::text(E::ScHubFunctionConnection, format, octets, offset)
+        },
+        E::ScDirectConnection => {
+            |format, _, octets, offset| sc_port::text(E::ScDirectConnection, format, octets, offset)
+        }
+        E::ScFailedConnectionRequest => |format, _, octets, offset| {
+            sc_port::text(E::ScFailedConnectionRequest, format, octets, offset)
+        },
+        E::Health => |format, _, octets, offset| sc_port::text(E::Health, format, octets, offset),
         _ => return None,
     })
 }
@@ -174,7 +195,7 @@ pub(super) fn element_name(element: ConstructedElement) -> &'static str {
         E::BdtEntry => "bdt-entry",
         E::FdtEntry => "fdt-entry",
         E::HostNPort => "host-n-port",
-        _ => "element",
+        element => sc_port::element_name(element).unwrap_or("element"),
     }
 }
 
@@ -192,7 +213,12 @@ pub(super) fn separator(element: ConstructedElement) -> &'static str {
         | E::PropertyAccessResult
         | E::StageLimitValue
         | E::AuthenticationPolicy
-        | E::AccessRule => "; ",
+        | E::AccessRule
+        | E::ScHubConnection
+        | E::ScHubFunctionConnection
+        | E::ScDirectConnection
+        | E::ScFailedConnectionRequest
+        | E::Health => "; ",
         _ => ", ",
     }
 }
