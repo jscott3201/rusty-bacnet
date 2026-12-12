@@ -7,6 +7,7 @@ use crate::mutation::{
 };
 use crate::server::event_notifications::{commit_written_transition, committing};
 use crate::server::event_send::Settle;
+use crate::server::sc_port_gate;
 use bacnet_device_core::cov::life_safety::LifeSafetyCovChange;
 use bacnet_device_core::write::{self, WpmOutcome};
 use bacnet_objects::staging::StagingWritePlan;
@@ -17,6 +18,7 @@ use bacnet_services::list_manipulation::ListElementRequest;
 use bacnet_services::write_property::WritePropertyRequest;
 
 mod object_lifecycle;
+mod sc_port_write;
 
 /// The pass of each Schedule among `written`, objects a request's write
 /// committed to under `db`, its guard ([`crate::schedule::reevaluate_written`]):
@@ -226,6 +228,17 @@ impl Request<'_> {
         bacnet_device_core::reply::error_apdu(self.req.invoke_id, self.req.service_choice, error)
     }
 
+    /// This requester, for a decision on a BACnet/SC port change.
+    fn sc_asker(&self) -> sc_port_gate::Asker<'_> {
+        sc_port_gate::Asker {
+            config: self.config,
+            source_mac: self.source_mac,
+            source_network: self.source_network,
+            provenance: &self.provenance,
+            invoke_id: self.req.invoke_id,
+        }
+    }
+
     fn simple_ack(&self) -> Apdu {
         Apdu::SimpleAck(SimpleAck {
             invoke_id: self.req.invoke_id,
@@ -252,14 +265,6 @@ impl Request<'_> {
         audit: &mut audit_reporter::WriteAudit<'_, T>,
     ) -> Apdu {
         let (db, cov_table) = (&services.db, &services.cov_table);
-        let MutationEffects {
-            settle,
-            coarse_cov_oids,
-            life_safety_cov_changes,
-            staging_plans,
-            command_runs,
-            ..
-        } = effects;
         if let Err(error) = self
             .authorize(|| {
                 WritePropertyRequest::decode(&self.req.service_request)
@@ -269,6 +274,20 @@ impl Request<'_> {
         {
             return self.error(&error);
         }
+        // A BACnet/SC port's settings have a decision of their own (#2852).
+        // One comparison for every write; such a change is decided out of
+        // line, and the request's audit makes it under the guard.
+        if sc_port_gate::names_network_port(&self.req.service_request) {
+            self.decide_sc_port(services, audit).await;
+        }
+        let MutationEffects {
+            settle,
+            coarse_cov_oids,
+            life_safety_cov_changes,
+            staging_plans,
+            command_runs,
+            ..
+        } = effects;
         // A write the object saves first saves here, without the guard.
         let staged = durable_writes::stage(
             db,
@@ -378,6 +397,15 @@ impl Request<'_> {
         // staged here too, without the guard, once decided (#1321).
         let mut ahead = wpm_ahead::DecidedAhead::default();
         let targets = ahead.targets(self, db).await;
+        // The attempts that would change a BACnet/SC port are decided too,
+        // each on its own, on a server that holds one (#2852); the audit
+        // makes or refuses each under the guard.
+        if services.sc_ports.holds_ports() {
+            let limit = ahead.allowed_ahead(self);
+            let request = &self.req.service_request;
+            let decide = sc_port_gate::decide_attempts(services, self.sc_asker(), request, limit);
+            audit.sc_port_writes(decide.await);
+        }
         let staged = durable_writes::stage(db, targets).await;
         let database = db;
         let (outcome, exact_changes, plans, schedule_cov) = {

@@ -113,6 +113,18 @@ impl DecidedAhead {
         })
     }
 
+    /// How many of the request's leading attempts the handler can get past
+    /// its mutation gate: none under `DenyAll`, those the policy allowed
+    /// when it was asked ahead, and `None`, no limit, when the mode allows
+    /// every attempt.
+    pub(super) fn allowed_ahead(&self, request: &Request<'_>) -> Option<usize> {
+        if request.config.mutation_policy == MutationPolicy::DenyAll {
+            return Some(0);
+        }
+        let allowed = |(_, decision): &&(_, MutationDecision)| *decision == MutationDecision::Allow;
+        (self.asked).then(|| self.decided.iter().take_while(allowed).count())
+    }
+
     /// The decision for `attempt`, which the handler has reached. The handler
     /// reaches attempts in wire order and stops at the first that fails, so
     /// the decisions are taken in the order they were made. `None` when

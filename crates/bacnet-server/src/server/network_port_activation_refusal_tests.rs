@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::network_port_mode_tests::port_oid;
 use super::*;
-use crate::server::reinitialize::{AfterReply, Requester, response};
+use crate::server::reinitialize::{AfterReply, Report, Requester, ScPorts, response};
 use bacnet_services::device_mgmt::ReinitializeDeviceRequest;
 use bacnet_transport::port::TransportProvenance;
 use bacnet_types::bip_port::{BbmdChanges, BbmdTables, BipPortMode};
@@ -119,7 +119,11 @@ async fn reinitialize(
         |_, _| Ok(()),
         Some(handler),
         requester,
-        |_, _| accepted = true,
+        ScPorts {
+            gate: &Default::default(),
+            config: &ServerConfig::default(),
+        },
+        |report, _| accepted |= matches!(report, Report::Accepted(_)),
     )
     .await;
     // The Audit record and the DCC transition follow acceptance, which a
