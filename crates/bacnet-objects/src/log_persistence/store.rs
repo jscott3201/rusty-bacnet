@@ -697,6 +697,9 @@ pub(crate) trait DurableLog: BACnetObject {
     /// The Description the log serves, for a written one it keeps (#2364).
     fn description_mut(&mut self) -> &mut String;
 
+    /// Take the storage from the log, which then has none.
+    fn take_store(&mut self) -> Option<LogStore<Self::Record>>;
+
     /// The storage, if the log has one, and the resident records, borrowed
     /// together.
     fn durable_parts(
@@ -758,13 +761,27 @@ pub(crate) trait DurableLog: BACnetObject {
         self.hand_over(SyncWhen::Now);
         self.durable_parts().0.map(|store| store.idle())
     }
+
+    /// Let go of the storage, as the server's stop does after
+    /// [`journal_final`](Self::journal_final) and its wait: make that last
+    /// hand-over if it was not made, wait here for the writer to finish
+    /// what is queued (an image a failure left owing included) and to
+    /// end, and close the storage, so its lock is free when this returns.
+    /// The log has no storage from then on.
+    fn release_storage(&mut self) {
+        let _ = self.journal_final();
+        // The store's drop ends the writer, then closes the storage.
+        drop(self.take_store());
+    }
 }
 
 /// Implement [`DurableWrites`](crate::durable::DurableWrites) and `Drop` for
 /// a [`DurableLog`]. A write of a reporting setting the log keeps stages
 /// its transaction ([`staging`]); the server's stop drops a staged write no
 /// request is left to take, hands over what changed, has the journal
-/// synchronized and waits for that, and so does dropping it.
+/// synchronized and waits for that, and so does dropping it. The stop
+/// then has the log let go of its storage, as a drop does, so that the
+/// storage's lock is free when the stop returns.
 macro_rules! impl_durable_log {
     ($log:ty) => {
         #[cfg(feature = "durable-writes")]
@@ -802,6 +819,10 @@ macro_rules! impl_durable_log {
                 $crate::log_persistence::store::DurableLog::journal_final(self)
             }
 
+            fn release_storage(&mut self) {
+                $crate::log_persistence::store::DurableLog::release_storage(self);
+            }
+
             fn expire_staged(&mut self, now: core::time::Duration) {
                 $crate::log_persistence::store::staging::expire(self, now);
             }
@@ -809,8 +830,9 @@ macro_rules! impl_durable_log {
 
         impl Drop for $log {
             fn drop(&mut self) {
-                // The writer's own drop, which follows, waits for it.
-                let _ = $crate::log_persistence::store::DurableLog::journal_final(self);
+                // The last hand-over; the store's drop then waits for the
+                // writer and closes the storage.
+                $crate::log_persistence::store::DurableLog::release_storage(self);
             }
         }
     };

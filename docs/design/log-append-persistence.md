@@ -1573,6 +1573,18 @@ PR 6's.
   damage with nothing known past the image, so the count does not move,
   and when the copy also fails the unread journal is emptied all the
   same. These logs accept that; the Audit Log must refuse there.
+- **Release at stop.** The server's `stop()` calls
+  `DurableWrites::release_storage` on every object after its saves have
+  run: a log makes its last hand-over if it was not made, waits for its
+  writer (an image a failure left owing included), ends the writer and
+  drops its handle on the storage, so the lock is free when stop returns
+  whoever still holds the server or the database. Before this the lock
+  went only when the log object dropped, which after a stop happens on
+  the blocking pool some time later; a server started at once on the
+  same files was refused about one time in ten. The Audit Log has the
+  default, which does nothing, and needs the same once it has a lock. A
+  caller that keeps its own handle on a `LogStorage` keeps it open: the
+  trait has no close.
 - **The counter rule** of §15.3 ("After the cut") holds for any record
   type: PR 5's start must write an image, not append, whenever a
   transaction verifies past the last one applied.

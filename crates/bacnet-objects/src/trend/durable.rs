@@ -163,6 +163,10 @@ impl DurableLog for TrendLogObject {
         &mut self.description
     }
 
+    fn take_store(&mut self) -> Option<LogStore<BACnetLogRecord>> {
+        self.store.take()
+    }
+
     fn durable_parts(
         &mut self,
     ) -> (

@@ -645,6 +645,19 @@ pub trait DurableWrites {
         None
     }
 
+    /// Let go of the object's storage for good, as the server's `stop()`
+    /// does once [`settle_forgotten_writes`](Self::settle_forgotten_writes)
+    /// and its wait are done: whatever the object still has to save is
+    /// saved first, here, and then whatever keeps another opener out (a
+    /// log's lock file) is given up, so the same storage can be opened
+    /// again as soon as this returns. The object goes on serving what it
+    /// holds and keeps nothing more; build a new object on the storage to
+    /// go on keeping it. Dropping the object does the same.
+    ///
+    /// The default does nothing: an object whose storage shuts nobody out
+    /// has nothing to let go of.
+    fn release_storage(&mut self) {}
+
     /// The host's monotonic pass at `now`, on the monotonic clock's time
     /// base: drop a staged write whose request has neither taken nor
     /// released it within the staged-write lifetime of its save finishing,

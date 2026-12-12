@@ -50,7 +50,12 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// [`DurableWrites::settle_forgotten_writes`]. A Trend Log, Trend Log
     /// Multiple or Event Log kept in storage commits once more there, if it
     /// changed since its last commit, and stop waits for that commit too
-    /// (#1541). That wait has no limit:
+    /// (#1541). Each of those logs then lets go of its storage
+    /// ([`DurableWrites::release_storage`](bacnet_objects::durable::DurableWrites::release_storage)),
+    /// so its lock file is free when stop returns and the same files can be
+    /// opened again at once, while this server and its database are still
+    /// held (#2921); the stopped log serves on and keeps nothing more.
+    /// That wait has no limit:
     /// storage that stalls holds stop up, and a warning naming the objects
     /// still saving is logged after 5 s and every 30 s after that. Stop does
     /// not wait while the application holds the database, but for the

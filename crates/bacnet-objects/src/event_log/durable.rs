@@ -124,6 +124,10 @@ impl DurableLog for EventLogObject {
         &mut self.description
     }
 
+    fn take_store(&mut self) -> Option<LogStore<BACnetEventLogRecord>> {
+        self.store.take()
+    }
+
     fn durable_parts(
         &mut self,
     ) -> (

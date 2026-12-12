@@ -614,10 +614,33 @@ pub(super) async fn settle_forgotten(db: &Arc<RwLock<ObjectDatabase>>) {
             }
         };
         if waits.is_empty() {
-            return;
+            break;
         }
         wait_for_saves(db, &waits).await;
     }
+    release_storage(db);
+}
+
+/// Have every object let go of its storage, once its saves have run: a
+/// log's lock file is then free when `stop()` returns, so the same files
+/// can be opened again at once, by this process too, whoever still holds
+/// the server or its database (#2921). The saves were waited for, so an
+/// object has nothing left to write here and its writer ends at once.
+///
+/// An application holding the database keeps this from running; the
+/// objects then let go of their storage when they are dropped.
+fn release_storage(db: &Arc<RwLock<ObjectDatabase>>) {
+    let Ok(mut db) = db.try_write() else {
+        tracing::info!(
+            "The database is held at stop(); its objects let go of their storage when dropped"
+        );
+        return;
+    };
+    db.for_each_object_mut(|_, object| {
+        if let Some(writes) = object.durable_writes() {
+            writes.release_storage();
+        }
+    });
 }
 
 /// Settle `db`'s objects from a task once the application lets go of it.
