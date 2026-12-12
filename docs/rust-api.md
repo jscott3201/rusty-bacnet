@@ -12838,10 +12838,11 @@ holds it (#1457).
 A log that keeps its records in storage (`with_storage`) then lets go of it:
 its last changes are synchronized and the storage is closed, so the same files
 can be opened again as soon as `stop()` returns, whoever still holds the
-server, the database or the storage object (#2921). `stop()` gives a held
-database guard up to 5 s for that only when an object in the database holds
-storage through a lock. When a log's storage failed and could not be written
-again by then, storage holds less than the log served: `stop()` still does
+server, the database or the storage object (#2921). `stop()` waits for a held
+database guard for that only when an object in the database holds storage
+through a lock, and then for what its wait for release tasks left of the one
+5 s bound, not 5 s more. When a log's storage failed and could not be written
+again by then, storage may hold less than the log served: `stop()` still does
 everything else and closes that storage, then returns `Error::Persistence`
 naming each such object, once (a second `stop()` returns `Ok`). A failure of
 the transport's cleanup is returned first, and the `stop()` that then succeeds

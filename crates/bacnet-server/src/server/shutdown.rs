@@ -62,7 +62,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// saving is logged after 5 s and every 30 s after that.
     ///
     /// A log whose storage failed and could not be written again by then
-    /// holds less in storage than it served. Stop still does everything
+    /// may hold less in storage than it served. Stop still does everything
     /// else, the log's storage is closed and free, and stop then returns
     /// [`Error::Persistence`] naming each such object, once: a second
     /// stop returns `Ok`. A failure of the transport's cleanup is
@@ -75,11 +75,11 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// when an object in the database holds storage through a lock
     /// ([`BACnetObject::holds_storage_lock`](bacnet_objects::traits::BACnetObject::holds_storage_lock):
     /// one of those logs, built on storage), or the database cannot be
-    /// read to tell, stop
-    /// waits for the guard for what is left of those same 5 s (5 s in
-    /// all, not 5 more), so that a read in flight does not
-    /// leave a log's storage taken; past that it warns, naming the logs,
-    /// and returns. Either way the objects then settle, and the logs let
+    /// read to tell, stop waits for the guard too, so that a read in
+    /// flight does not leave a log's storage taken. One bound of 5 s
+    /// covers that wait and the one for release tasks before it: the
+    /// guard gets what the tasks left of it, never 5 s more. Past it stop
+    /// warns, naming the logs, and returns. Either way the objects then settle, and the logs let
     /// go of their storage, from a task once the application lets go, and
     /// put storage back when they are dropped.
     /// That task lets go of its handle through
@@ -119,7 +119,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     pub async fn stop(&mut self) -> Result<(), Error> {
         self.stop_all().await?;
         // Everything is stopped and every storage closed. What is left
-        // to say is that some object's storage holds less than it served.
+        // to say is that some object's storage may hold less than it served.
         self.unsaved_at_stop
             .take()
             .map_or(Ok(()), |error| Err(*error))

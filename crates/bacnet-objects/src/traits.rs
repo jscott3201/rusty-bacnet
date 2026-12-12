@@ -763,6 +763,11 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// stops looks here, without the write guard, to tell whether it has
     /// storage to free before the same files can be opened again. The
     /// default holds none.
+    ///
+    /// Only with the `durable-writes` feature, as the objects that hold
+    /// such storage are: a build without it (firmware) has no host that
+    /// would ask, and each object type's table is one entry shorter.
+    #[cfg(feature = "durable-writes")]
     fn holds_storage_lock(&self) -> bool {
         false
     }

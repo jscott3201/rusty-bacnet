@@ -445,7 +445,7 @@ async fn a_guard_held_as_the_saves_land_still_leaves_the_storage_free() {
 }
 
 /// A log whose storage fails, and cannot be written again by the time
-/// the server stops, holds less in storage than it served. Stop does all
+/// the server stops, may hold less in storage than it served. Stop does all
 /// it does, the storage is closed and free (though the test still holds
 /// it), and stop then returns an error naming the log, once.
 #[tokio::test(start_paused = true)]
@@ -477,7 +477,7 @@ async fn stop_reports_a_log_whose_last_save_failed() {
         .unwrap();
 
     let Err(Error::Persistence(failed)) = server.stop().await else {
-        panic!("stop says that storage holds less than the log served");
+        panic!("stop says that storage may hold less than the log served");
     };
     let text = failed.to_string();
     assert!(text.contains(&oid.to_string()), "{text}");

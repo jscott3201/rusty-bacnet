@@ -1088,7 +1088,7 @@ why:
 | `abandon_image` | truncate to 0; `sync_all`; close |
 | `empty_journal` | (create the journal, if the open found it missing beside an image;) write header and mark at 0; truncate to 42; `sync_all`; (synchronize the directory, if created;) close |
 | `keep_damaged` | list the copies; remove what a copy cut short left; read the journal's first `most` octets; put the copy in place under a free number, creating only; remove the oldest but the first while more than eight are kept |
-| `close` | close the part being read, the slots and the journal; give an image in progress up where it stands; let the lock go. No sync: a log synchronizes before it closes (§16.1) |
+| `close` | truncate the slot of an image in progress to 0 and `sync_all` it, best effort; close the part being read, the slots and the journal; let the lock go. No sync of the journal: a log synchronizes before it closes (§16.1) |
 
 - **Names.** After the open no call makes a name, with two exceptions
   that each end in their own directory sync: a damaged copy, and a
@@ -1601,9 +1601,10 @@ hand-over, and §16.7 corrects the first point.
   guard (a read in flight lets go well inside the wait), then warns and
   leaves a task to release when the database is free; a database with
   none of them is not waited for, as before (#2617 pins that a stop
-  does not wait for an application's guard). The server cannot tell a
-  log with storage from one without until it has the write guard, so a
-  log without storage brings the wait too. One bound of 5 s covers
+  does not wait for an application's guard). As PR 4 built it the
+  server could not tell a log with storage from one without until it
+  had the write guard, so a log without storage brought the wait too;
+  §16.4 changed that. One bound of 5 s covers
   stop's earlier wait for the tasks releasing dropped local writes and
   every wait for the guard after it: each takes what the ones before
   left. Only the guard is timed, never storage. The wait
@@ -1642,7 +1643,7 @@ hand-over, and §16.7 corrects the first point.
 
 ## 16. As built (PR 5, first part): closing a storage, stop, and the writer
 
-PR 5 was split in two, with the storage's close and the stop changes
+PR 5 was split, with the storage's close and the stop changes
 first, once the Audit Log's part proved larger than §10 and §15.7 took
 it to be (§16.7). This part is
 what §15.7 and PR 4's reviews asked of the code the three logs already
@@ -1656,9 +1657,9 @@ its lock, and the trait is new in this release, so nothing outside the
 tree implements it yet.
 
 - **What it does.** One engine implements it for every backend
-  (`storage/engine.rs`): mark the storage closed, close the part being
-  read and all three parts, forget an image in progress, release the
-  lock. It returns nothing and cannot fail. A second close does nothing,
+  (`storage/engine.rs`): mark the storage closed, empty the slot of an
+  image in progress, close the part being read and all three parts,
+  release the lock. It returns nothing and cannot fail. A second close does nothing,
   and in particular does not touch a lock a later storage has taken on
   the same files.
 - **Afterwards every call is refused**, `open` included, as a refusal
@@ -1669,8 +1670,12 @@ tree implements it yet.
 - **It does not synchronize.** A log makes its last hand-over, which
   asks for a sync, and waits for its writer before it closes; an append
   no sync covered at a close was promised nothing, as with a drop
-  (§14.3). An image begun and not finished stays as far as it got, which
-  no start reads as an image.
+  (§14.3). An image begun and not finished is given up as a failure
+  gives one up (§14.2): its slot, which is the spare one, is truncated
+  and synchronized, best effort. As first built the close left the part
+  where it stood. No start read that as an image, but the next one
+  passed the slot over as damaged and warned of it; an empty slot reads
+  as no image (§17.5).
 - **A storage closed before it was opened** is never opened.
 - **Who calls it.** The writer's side of a log, when the log lets go of
   its storage or is dropped (`store/writer.rs`, `WriterSide::close`):
@@ -1694,10 +1699,14 @@ to be idle, then looks at the queue it shares with the writer: an error
 when the writer is refusing (a storage call failed and the image that
 answers a failure has not landed) or when anything is still queued. Then
 it closes the storage, in either case. The error is
-`Error::Persistence` (`BackendFailed`) and says that the log's last
-changes are not in storage; the call that failed was logged by the
-writer when it failed, and `Error` is not `Clone`, so the release does
-not carry it.
+`Error::Persistence` (`BackendFailed`) and says that storage failed,
+that the write which answers a failure did not land, and that storage
+may not hold the log as it was last served. "May": a failed checkpoint
+or marker loses no record, and if the image that should have answered
+it then fails too, every change is still in the journal; the release
+cannot tell that case from one that lost records, so it claims neither
+(§17.5). The call that failed was logged by the writer when it failed,
+and `Error` is not `Clone`, so the release does not carry it.
 
 ### 16.3 What stop reports
 
@@ -1734,10 +1743,10 @@ state on it is one the log handed over earlier (§8).
 
 ### 16.4 Which databases stop waits for
 
-`BACnetObject::holds_storage_lock` (default `false`; the logs'
-answers are behind `durable-writes`, as their `durable_writes` is, and
-the endpoint's and the server's wrapping objects pass it on) says
-whether the object
+`BACnetObject::holds_storage_lock` (default `false`; the method and
+the logs' answers are behind `durable-writes`, §17.5, and the
+endpoint's and the server's wrapping objects, which always build with
+that feature, pass it on) says whether the object
 holds storage that shuts other openers out. The three logs answer with
 `DurableLog::stores`: built on storage, and not yet let go of it.
 `logs_at_stop` asks every object through a read guard instead of
@@ -1793,8 +1802,10 @@ is unchanged: it is the back-pressure of §6.6.
 
 ### 16.7 The Audit Log: what the second part has to build
 
-Nothing below is built. It is here so that the second part starts from
-what the first found.
+Of what follows, the image family is built (§17) and nothing of the
+Audit Log is. It is here so that the Audit Log's part starts from what
+the parts before it found, and so that its open choices can be taken
+before it is built.
 
 **A premise of §15.7 does not hold.** Its first point reads the store,
 the writer and the replay as generic over the record type, with the
@@ -1807,7 +1818,7 @@ by `SequenceCycle::Unsigned32`, and `LogState` is the three logs'
 settings. The Audit Log's image is `AuditLogSnapshot`, with its own
 codec, a 64-bit count, receipts, the parent and member state, and a
 bound of 10,000 records; its record numbers are stored in the records.
-So the second part first needs the image family abstracted out of the
+So the Audit Log first needed the image family abstracted out of the
 writer, the start and the replay (what an image is, how it encodes, what
 a transaction's entries do to it, what the mark's count is), and then
 the Audit Log as a second family. About 45 files name
@@ -1829,32 +1840,208 @@ damage; §15.3's cut is never applied; the first copy and the seven most
 recent are kept; a journal over its cap is refused; the appender waits
 at the hard cap.
 
-**In the shared code**, for that policy: `replay::finding` takes a
-policy (no marker cut, `Tail::TornWrite` is damage);
-`Starting::finish` returns `keep_damaged`'s error where it now warns;
-a journal longer than its cap refuses the start; the counter rule of
-§15.3 holds as it stands.
+**In the shared code**, for that policy: built in the part before the
+Audit Log's (§17). `replay::finding` reads the family's policy (no
+marker cut; a torn write is damage), `Starting::finish` returns
+`keep_damaged`'s error where the three logs warn, a journal longer than
+its cap refuses the start, and the counter rule of §15.3 holds as it
+stands for every family.
 
-**Still to settle and write down there:**
+#### The plan for the Audit Log (PR 5c)
 
-- how "synchronized before acknowledged" is met on the request path
-  with no storage call under the database guard and no runtime worker
-  blocked: who waits and where, what a peer and a local caller (Python
-  included) see, what batching there is (records that arrive while a
-  sync runs are the next batch), and what becomes of a record whose
-  sync fails, which must not be served as stored;
-- what "refuses new records" is for each source: the server's own audit
-  reporter, audit notifications from peers, and local and Python calls;
-  the error each gets, and that nothing is dropped without one;
-- the Reliability value, and the property a reader sees, while a copy
-  is owed or storage has failed;
-- the migration from today's image and from 0.16's;
-- what the Audit Log does in a build without std storage;
-- `holds_storage_lock` for the Audit Log (§16.4), and its release's
-  result at stop (§16.2, §16.3);
-- the tests of §11 for it, the fuzz target `log_journal_restore` under
-  its policy, and the figures: octets and syncs per record at 1,000 and
-  10,000 records against 0.16, and allocation calls per record.
+Nothing here is built. Each point gives the approach intended and what
+it costs; "Choice" marks what the decisions above leave open, with the
+option recommended first. The plan starts from one fact found in the
+code: the Audit Log already stages every change. A batch, a write of
+Enable, Buffer_Size or Description, and a purge each build the next
+state, queue its commit on the log's writer thread, are awaited by the
+request with the database guard let go, and are taken by the log only
+once the commit is durable (`audit/staging.rs`). Only what a commit *is*
+changes: one journal transaction and a sync, in place of a whole image.
+
+1. **The family.** `AuditLogs: ImageFamily` beside `Logs<R>`, in
+   `store/audit.rs`: snapshot `AuditLogSnapshot`; codec
+   `audit::persistence::codec` at a new schema version; 64 MiB a slot,
+   as now; `SequenceCycle::Unsigned64`; every switch of `Policy` set.
+   Its applier takes Append (the record with its number), Replace (a
+   record still held, rewritten in place), Receipt (a completed
+   confirmed request), State (Enable and Buffer_Size, which a peer may
+   write on this log, so unlike the three logs' applier it resizes),
+   Settings (the written Description) and Purge. `Pending` gains
+   Replace and Receipt and carries 64-bit numbers. Cost: about 350
+   lines of applier and queue, and the crash tests of §11 run again for
+   this family. The writer, the start and the replay are not touched.
+2. **Synchronized before acknowledged.** The staged commit stays, with
+   its three steps unchanged: stage under the guard (no storage call),
+   wait for the writer without it, take the state under the guard
+   again. The writer's job for a stage is "append this transaction,
+   then synchronize" (`Wake::synchronized`), and the stage's wait ends
+   when the sync has returned. The request's task waits, never a
+   runtime worker: the server awaits the wait as it does today. An
+   application's own `add_record`, a purge or a setter called on the
+   object waits in place on the calling thread, as today; the PR
+   checks that no binding makes such a call on its event loop. A record is
+   in neither Record_Count, a ReadRange nor an AuditLogQuery until its
+   stage is taken, so nothing unsynchronized is served. Cost per
+   batch: one append and one `sync_data` of the journal, against today's
+   whole image written and synchronized; §16.7's figures are measured
+   in that PR.
+3. **Batching.** One stage at a time, as now: a request that finds one
+   staged gets `Busy` and waits without the guard, so records arriving
+   while a sync runs form the next batch, one batch per request. The
+   server's own reporter already groups its records before it hands
+   them over (`audit_batch_queue.rs`).
+   *Choice:* (a) keep one stage at a time (recommended: no new code on
+   the path every acknowledgement depends on; throughput is one request
+   per sync); (b) group commit, where every request staged while a sync
+   runs shares the next transaction and sync. (b) is about 300 more
+   lines in `staging.rs` and a second crash matrix, and is worth it only
+   if a site sees many peers logging to one device at once.
+4. **How long a request waits.** As today there is no limit of the
+   log's own: the wait ends when the sync returns or fails, and
+   `stop()` ends the request. A peer whose APDU timeout passes first
+   sends again, and the receipt stored with the first batch answers the
+   repeat without storing twice.
+   *Choice:* (a) no limit (recommended: a limit turns slow storage into
+   refused records, and the peer's own timeout already bounds what it
+   sees); (b) a bound, after which the request is refused though its
+   batch may still land, which the receipt then has to reconcile.
+5. **A sync that fails.** The request is refused and the log keeps
+   serving the state before the batch, as today. The writer refuses
+   from then on, and the next stage first writes an image of the served
+   state from memory (the shared resync), which empties the journal;
+   until that lands every new record is refused (point 6). A failed
+   append may still have written its transaction whole. If power is
+   lost before the image lands, the next start replays it, and the
+   record the sender was refused is then served; its receipt is in the
+   same transaction, so the sender's repeat is answered and not stored
+   twice. That is `durable`'s existing rule that storage may lead the
+   served state.
+   *Choice, numbers after a failed sync:* (a) the number of a record
+   whose append was tried and failed is not given to another record:
+   the next record skips it, and a reader sees the gap (recommended; it
+   is the damage rule applied to the one case where storage may hold a
+   record nobody was told of; at most one batch's numbers per failure,
+   since later stages are refused before they are numbered); (b) reuse
+   the number, as today's whole-image commit does, accepting that a
+   `.damaged` copy or a start after a power loss may show another
+   record under it.
+6. **"Refuses new records"**, for a log that owes a damaged copy or
+   whose storage failed and has not been written again. Nothing is
+   dropped without a report:
+   - *a peer's ConfirmedAuditNotification:* an Error PDU, class DEVICE,
+     code OPERATIONAL_PROBLEM: what a failed commit answers today
+     (#1366), so a peer that retries keeps the records. *Choice:* (a)
+     that error (recommended); (b) class RESOURCES with a no-space
+     code, which says more than is known; (c) no answer, leaving the
+     peer to time out, which hides the state;
+   - *a peer's UnconfirmedAuditNotification:* there is no answer to
+     give. The records are not stored; the log counts them and warns
+     once per refusing period with the count. This is the one source
+     that loses records, and the standard's service leaves the sender
+     no way to learn it. *Flag for the maintainer:* accept, or have the
+     device stop accepting the unconfirmed service for a log in this
+     state;
+   - *the server's own reporter:* its delivery to the local log gets
+     the error and takes the path of a failed delivery: the records
+     stay in its failure queue, are tried again, and its Reliability
+     shows it (`audit_reporter_failure.rs`). That queue is bounded;
+     what it does when full is today's behaviour
+     (`audit_historical_loss_tests.rs`) and is not changed, and the PR
+     checks that it reports what it drops;
+   - *local and Python calls* (`add_record`, the purge, the setters,
+     writes of Enable, Buffer_Size and Description): `Err` with
+     `Error::Persistence(BackendFailed)` and a text naming which of the
+     two states the log is in; Python raises `BacnetError`.
+   Reads, ReadRange and AuditLogQuery serve what was loaded.
+7. **What a reader sees.** Reliability is served on every Audit Log
+   with storage (today only one that forwards serves it), and
+   Status_Flags' FAULT follows it.
+   *Choice of value while a copy is owed or storage has failed:* (a)
+   UNRELIABLE_OTHER (recommended: none of the standard's values names
+   storage, and this one claims nothing false); (b) PROCESS_ERROR; (c)
+   COMMUNICATION_FAILURE, which a forwarding log already uses for its
+   parent and would then mean two things. With (a), a forwarding fault
+   and a storage fault at once show the storage fault. A warning is
+   logged when the state is entered and when it clears.
+8. **The copy that cannot be kept.** 5b's `Starting::finish` refuses
+   and closes the storage, which gives up the lock. The decision wants
+   the journal untouched and the copy tried again on a timer, so 5c
+   changes that one return: a refused finish hands the `Starting` back,
+   storage still open and locked, and the log keeps it. The log serves
+   what `read` loaded, refuses records (point 6), and calls `finish`
+   again from the server's pass, after 1 s doubling to 60 s (the three
+   logs' resync backoff), and at each start by construction. Nothing is
+   read again: the files cannot have changed under the lock. When the
+   copy lands, the finish goes on as for any damage and the log takes
+   records. Cost: `finish` takes `&mut self` or returns the start in
+   its error; about 40 lines and the test of §11.
+9. **No lock support.** `LogLimits` gains `require_lock`; the engine's
+   open refuses, as a refusal, when the medium cannot lock and it is
+   set. `AuditLogObject::with_storage` sets it unless the application
+   called `allow_unlocked_storage(true)` on the builder (Python:
+   `add_audit_log(..., allow_unlocked_storage=False)`). The three logs
+   pass `false` and keep the warning.
+10. **Schema and migration.** The image stays `RBALOG01`; the version
+    goes to 5, written always. Versions 1 to 4 load as now. The files
+    keep their names: 0.16's `<base>.slot0` and `.slot1` are the two
+    slots `FileLogStorage` opens for the same base path, and it adds
+    `.journal` and `.lock`. The first open finds an old image and no
+    journal, which is `Finding::Upgrade`: it writes the image again as
+    version 5, one generation on, in the other slot, and the journal
+    behind it. 0.16 and earlier read versions up to 4 and refuse a
+    sound slot of an unknown version without falling back to the older
+    slot, which is the "old builds refuse" asked for; a test holds the
+    0.16 reader's rule to the new slot, as `start_tests.rs` does for
+    the three logs. 0.16 chose the slot to write by the generation's
+    parity; the shared writer writes the spare one; both load the
+    higher generation, so the two agree on every pair of slots.
+    Breaking: `AuditLogPersistence` and `FileAuditLogPersistence` go
+    (about 48 files name them), and `AuditLogObject::new` takes an
+    `Arc<dyn LogStorage>`. Python's `add_audit_log(storage_path=...)`
+    keeps its signature and gains the opt-in of point 9.
+11. **Without std.** There is no file backend and no writer thread. The
+    application gives the log a `LogStorage` of its own; the writer's
+    pass runs on the calling thread, as the three logs' does there, so a
+    stage's wait is over when the stage call returns and "synchronized
+    before acknowledged" holds trivially. Whether the medium locks is
+    the backend's affair (point 9 applies to it unchanged). The
+    firmware images do not link the Audit Log today; the flash delta is
+    measured in that PR.
+12. **Stop.** `holds_storage_lock` answers as the three logs' does, and
+    the log's `release_storage` returns a `StorageRelease` whose result
+    is the failed last save (§16.2, §16.3). Both come with the store.
+13. **A torn tail.** *Choice, and the one place where the lead decision
+    leaves room:* the journal's codec tells two torn shapes apart.
+    `Tail::TornWrite` (a last transaction whose header verifies and
+    whose body does not, or a failed header followed only by fill) is
+    damage under the policy as built. `Tail::Torn` (fewer octets than a
+    header, a header naming more octets than follow, or a remainder of
+    zeros) is still cut without a copy. With every batch synchronized
+    before it is acknowledged, either shape can be an append that power
+    cut off before its sync, which nobody was told of. (a) Keep the
+    split (recommended: a short tail is by far the common power-loss
+    shape and holds nothing a sync covered, so a copy and a warning at
+    every such restart would train operators to ignore them); (b) treat
+    both as damage, so that every restart after a power loss mid-append
+    keeps a copy, warns and skips numbers.
+14. **Size.** The applier, the queue's two entries, codec version 5 and
+    the store are about 900 lines; moving the object, the server, the
+    endpoint, the CLI and the bindings off `AuditLogPersistence` is
+    mostly mechanical but wide. If non-test insertions pass 1,500, the
+    seam is: first the family, the codec version and a public
+    `snapshot::audit_log::recover` with the fuzz target extended to it
+    (nothing reaches storage through it yet); then the object, the
+    server and the bindings.
+15. **Tests and figures**, as §11 lists them: a
+    power cut at every step of append, sync, checkpoint and cut, with
+    every acknowledged record present afterwards and no number reused;
+    torn tail; damage in the middle; the copy that cannot be kept, and
+    its recovery; no lock support; a journal over its cap; the 0.16
+    reader's refusal; stop's report; a reopen right after stop, in Rust
+    and Python; `log_journal_restore` under this family's policy; and
+    octets and syncs per record at 1,000 and 10,000 records against
+    0.16, with allocation calls per record.
 
 ### 16.8 Not verified
 
@@ -1867,3 +2054,140 @@ a journal longer than its cap refuses the start; the counter rule of
   storage failure, there being no hook for one in the wheel.
 - **A stop that returns a transport cleanup error and is then retried**
   with a failed log is reasoned from the code, not tested.
+
+## 17. As built (PR 5b): the image family
+
+The second part of PR 5 was split again (§16.7): this part draws the
+image family out of the writer, the start and the replay, with the three
+logs as the one family, and changes nothing they do. The Audit Log is
+the next part. Paths are in
+`crates/bacnet-objects/src/log_persistence/store/` unless a crate is
+named.
+
+### 17.1 One writer, and a trait for the image
+
+There is one writer (`writer.rs`), one start (`start.rs`) and one
+reading of stored octets (`replay.rs`), each generic over an
+`ImageFamily` (`family.rs`). The counter, the spare slot, the
+checkpoint, the image from memory, the retry gate and the rule that a
+journal takes appends only at the number replay expects next exist once.
+A family is a type with no value; it gives:
+
+| Part | In the trait | The three logs (`logs.rs`, `Logs<R>`) |
+| --- | --- | --- |
+| The image | `Snapshot`, `encode`, `decode`, `WHAT`, `SCHEMA_VERSION`, `MAX_IMAGE_OCTETS`, `written_version`, `generation`, `set_generation` | `LogSnapshot<R>` through `log_persistence::codec`; version 4; 256 MiB |
+| The applier | `Replaying: Apply` (`image`, `apply`, `into_snapshot`), made by `replaying` | `Replaying<R>`, moved from `replay.rs` unchanged: Append, Purge, State, Settings; Replace and Receipt refused |
+| The count | `CYCLE`, `total_record_count`, `set_total_record_count` | `Unsigned32`; the 64-bit count narrowed with saturation, as before |
+| The policy | `POLICY` | `Policy::AT_CADENCE`: no switch set |
+
+The shared code carries every count in 64 bits, which is what the
+journal's codec and the mark already held; the family narrows it. The
+queue the writer takes (`delta.rs`, `Pending`) is the journal's entries
+with their octets and is the same type for every family; the Audit Log
+adds its two entry kinds to it.
+
+What stays with the family, outside the trait: its side of the store.
+For the three logs that is `LogStore<R>`, `LogState`, the delta
+(`delta::push`), the cadence, the staged writes and the hooks, all as
+they were. Two steps of the start moved there with them, since they
+are the three logs' and not every family's: making the configured
+state when storage held none, and fitting the state to the configured
+Buffer_Size. `start::read` now returns the state as read; `LogStore::open`
+fits it and tells the start when the fit changed it
+(`Starting::owe_image`); `Starting::finish` returns the image it
+wrote, if any, and the store works out the state storage then holds.
+
+### 17.2 The policy
+
+`Policy` is four switches, each naming what the stricter family does
+and each read in one place:
+
+| Switch | Read in | Unset (the three logs) | Set |
+| --- | --- | --- | --- |
+| `no_sync_markers` | `Journal::sync`; `replay::finding` | a marker after each sync; a failed checksum with no marker after it is a hole, cut (§15.3) | no marker; every failed checksum is damage |
+| `torn_write_is_damage` | `replay::finding`, `replay::recover` | `Tail::TornWrite` is cut | it is damage (`DamageCause::TornTail`), and the count also moves past what the torn octets show (`Replayed::torn_record_count`) |
+| `copy_failure_refuses` | `Starting::finish` | warn and go on to the image | the start is refused with `keep_damaged`'s error, files as found |
+| `over_cap_journal_refuses` | `replay::recover` | damage: copy, warning, image | the start is refused |
+
+Against the sketch this started from:
+
+- `cut_holes` and `markers` are one switch. The cut is safe only where
+  the writer appends a marker after each sync, and a marker serves
+  nothing but the cut, so no family could set one without the other.
+- `oversize_change` is not in the policy. The writer refuses an append
+  the journal cannot hold for every family (`Journal::append`), and
+  refuses from then on until an image lands. Answering that with an
+  image from memory is the three logs' side (`LogStore::queue_change`),
+  not the writer's, so there was no shared code for a switch to turn.
+  The Audit Log's side will refuse the batch (§16.7, point 5).
+- The count width is the cycle: one constant, not two.
+
+No production code sets a switch in this part. A family made in
+`policy_tests.rs` (the Event Log's image with every switch set) holds
+each switch from both sides: the same octets, or the same failing
+storage, read under each policy.
+
+### 17.3 Nothing the three logs do has changed
+
+`golden_tests.rs` pins the octets, written by the code before this part
+(the commits that add the fixtures come before the one that adds the
+trait, and the fixtures are not touched after them):
+
+- the files each of the three logs leaves after a run of records,
+  settings of both kinds, a purge, a stop and start by a peer, a
+  restart and records past Buffer_Size (slot 0 and the journal, as
+  fixtures), and after one more restart at a smaller Buffer_Size (both
+  slots and the journal);
+- every state of storage through the long run of `journal_tests.rs`
+  (two checkpoints), as one length and CRC-32 over all of them;
+- what each kind of start writes: a sound journal, a torn tail, a hole,
+  damage with its copy, a journal lost beside its image, and a first
+  open on each of the five images 0.16 wrote.
+
+Every run settles the writer after each step, and has a restarted log
+record its owed interruption before its first record, so the octets do
+not depend on how the writer's thread is scheduled (the two hand-overs
+of a restart's first record are one transaction or two by that). No public item changed: the
+family, the policy and the applier are `pub(crate)`, and
+`snapshot::log::recover` returns what it did.
+
+### 17.4 What the fuzz target covers
+
+`log_journal_restore` reaches `replay::recover` through
+`snapshot::log::recover`, now under `Logs<R>`'s policy. The Audit Log's
+policy parses nothing differently (the switches act on what the same
+walk found), so the target needs no second mode until that family has
+its own applier.
+
+### 17.5 Three things from the review of the first part
+
+- **The release's error** claimed that the log's last changes were not
+  in storage. After a checkpoint or a marker that failed, followed by
+  an image that failed too, they are. It now says what is known: storage
+  failed, the write that answers a failure did not land, and storage may
+  not hold the log as last served. Stop's error, its warning and the
+  documents say "may" with it (§16.2).
+- **`close` empties an image in progress** (§16.1), so the next start
+  finds an empty spare slot and passes over nothing.
+  `release_tests.rs` begins an image beside a log, drops the log and
+  holds the next start to no slot passed over.
+- **`holds_storage_lock` is behind `durable-writes`** in the trait
+  itself. The two wrapping objects are in crates that always enable the
+  feature, and the forwarding table's check reads the trait's source, so
+  both still cover it. A build without the feature has one entry fewer
+  in each object type's table: the twelve object-heavy firmware
+  images are 24 to 56 octets of flash smaller than after the first
+  part, and the others are unchanged.
+
+Stop's wait for a held database was described as what was left of
+"those same 5 s" before the 5 s had been introduced; `shutdown.rs` and
+`docs/rust-api.md` now say that one bound of 5 s covers the wait for
+release tasks and the wait for the guard after it.
+
+### 17.6 Not verified
+
+- **Windows and Linux** were not run by the author; cross-target clippy
+  only. The golden tests read fixtures and memory, and no file a
+  storage holds.
+- **The set side of each switch** is held by the test family only. No
+  log runs under it until the Audit Log does.

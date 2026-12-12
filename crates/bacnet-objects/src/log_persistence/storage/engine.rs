@@ -248,14 +248,20 @@ impl<M: Medium> LogStorage for Engine<M> {
         if core::mem::replace(&mut state.closed, true) {
             return;
         }
-        // Whatever is open goes first, the lock last: nobody else is let
-        // in while this storage still holds a file. An image in progress
-        // stays as far as it got, which no start reads as an image.
+        // An image in progress is given up as a failure gives one up: its
+        // slot, the spare one, is emptied, best effort. Part of an image
+        // is no image to any start, but it reads as a damaged slot and
+        // costs a warning; an empty slot reads as none.
+        if let Some(image) = state.image.take() {
+            let _ = state.medium.set_len(image.part, 0);
+            let _ = state.medium.sync(image.part);
+        }
+        // Whatever is open goes next, the lock last: nobody else is let
+        // in while this storage still holds a file.
         state.medium.done_reading();
         for part in LogPart::ALL {
             state.medium.close(part);
         }
-        state.image = None;
         state.medium.release_lock();
     }
 }

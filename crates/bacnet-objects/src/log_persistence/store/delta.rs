@@ -187,11 +187,11 @@ impl Pending {
 
     /// Total_Record_Count after the last record queued in transactions
     /// `run`, if they hold one.
-    pub(crate) fn last_sequence_number(&self, run: Range<usize>) -> Option<u32> {
+    pub(crate) fn last_sequence_number(&self, run: Range<usize>) -> Option<u64> {
         self.queued(run).iter().rev().find_map(|entry| match entry {
             Queued::Append {
                 sequence_number, ..
-            } => Some(*sequence_number),
+            } => Some(u64::from(*sequence_number)),
             _ => None,
         })
     }

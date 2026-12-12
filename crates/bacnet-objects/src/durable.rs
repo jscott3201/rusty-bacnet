@@ -697,14 +697,14 @@ type ReleaseSteps = Box<dyn FnOnce() -> Result<(), Error> + Send>;
 impl StorageRelease {
     /// A release that runs `finish` once. Its result is
     /// [`finish`](Self::finish)'s: an error when the object's storage
-    /// does not hold everything the object served. The storage is closed
+    /// may not hold everything the object served. The storage is closed
     /// either way.
     pub fn new(finish: impl FnOnce() -> Result<(), Error> + Send + 'static) -> Self {
         Self(Some(Box::new(finish)))
     }
 
     /// Wait for the object's queued saves and close its storage. An
-    /// error says the last of those saves failed, so storage holds less
+    /// error says the last of those saves failed, so storage may hold less
     /// than the object served (the object has logged which call failed);
     /// the storage is closed all the same, and can be opened again.
     pub fn finish(mut self) -> Result<(), Error> {

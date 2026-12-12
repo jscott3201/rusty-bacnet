@@ -79,7 +79,7 @@ pub(super) async fn release_storage(
 }
 
 /// The objects whose last saves failed as they let go of their storage at
-/// `stop()`: their storage holds less than they served. Each was logged
+/// `stop()`: their storage may hold less than they served. Each was logged
 /// with its error as it was found.
 #[derive(Debug, Default)]
 pub(in crate::server) struct Unsaved(Vec<ObjectIdentifier>);
@@ -94,7 +94,7 @@ impl Unsaved {
         let objects: Vec<String> = self.0.iter().map(ToString::to_string).collect();
         let failed = PersistenceError::new(
             PersistenceErrorKind::BackendFailed,
-            "the server stopped, but storage does not hold everything these objects served: \
+            "the server stopped, but storage may not hold everything these objects served: \
              their last saves failed",
         );
         Some(Error::Persistence(failed).with_context(&objects.join(", ")))
@@ -183,7 +183,7 @@ pub(super) async fn finish_releases(
                     object = %oid,
                     %error,
                     "An object let go of its storage at stop() with its last save failed: \
-                     storage holds less than the object served"
+                     storage may hold less than the object served"
                 );
                 unsaved.push(oid);
             }
