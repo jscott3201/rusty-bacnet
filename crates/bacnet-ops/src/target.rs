@@ -110,14 +110,19 @@ pub fn check_one_station(mac: &[u8]) -> Result<(), String> {
 pub const MSTP_TEXT_PREFIX: &str = "mstp:";
 
 /// An MS/TP station's MAC from the text after `mstp:`: 0 to 254, in decimal
-/// or as `0x` and two hex digits. 255 is the broadcast address, not a
-/// station.
+/// or as `0x` and one or two hex digits. 255 is the broadcast address, not
+/// a station.
 fn parse_mstp_station(text: &str) -> Result<u8, String> {
     let value = match text.strip_prefix("0x").or(text.strip_prefix("0X")) {
-        // One octet, as the codec reads it: two digits, no sign (#2926).
-        Some(hex) => bacnet_types::hex::decode_array::<1>(hex)
-            .ok()
-            .map(|[station]| station),
+        // One or two digits, a single one taking a leading zero; the codec
+        // reads the pair, so a sign or any other byte is refused (#2926).
+        Some(hex) => match *hex.as_bytes() {
+            [low] => Some([b'0', low]),
+            [high, low] => Some([high, low]),
+            _ => None,
+        }
+        .and_then(|pair| bacnet_types::hex::decode_array::<1>(pair).ok())
+        .map(|[station]| station),
         // Digits only: the integer parser would also take a leading `+`.
         None if text.bytes().all(|b| b.is_ascii_digit()) => text.parse::<u8>().ok(),
         None => None,
@@ -125,7 +130,7 @@ fn parse_mstp_station(text: &str) -> Result<u8, String> {
     match value {
         Some(station) if station != bacnet_transport::mstp::codec::BROADCAST_MAC => Ok(station),
         _ => Err(format!(
-            "invalid MS/TP station '{MSTP_TEXT_PREFIX}{text}': expected 0 to 254, in decimal or 0xHH"
+            "invalid MS/TP station '{MSTP_TEXT_PREFIX}{text}': expected 0 to 254, in decimal or as 0x and one or two hex digits"
         )),
     }
 }
@@ -151,7 +156,7 @@ fn parse_mstp_station(text: &str) -> Result<u8, String> {
 ///   [`format_vmac_text`](bacnet_transport::bip6::format_vmac_text) prints them
 /// - `[ipv6]` or `[ipv6]:port`: a B/IPv6 address (port 47808 when absent),
 ///   whose VMAC [`bip6_vmac`] finds
-/// - `mstp:station` or `mstp:0xHH`: an MS/TP station's 1-octet MAC, 0 to 254
+/// - `mstp:station`, `mstp:0xH` or `mstp:0xHH`: an MS/TP station's 1-octet MAC, 0 to 254
 /// - `instance`: a device instance number (e.g., `1234`)
 pub fn parse_target(s: &str) -> Result<Target, String> {
     if let Some(station) = s.strip_prefix(MSTP_TEXT_PREFIX) {

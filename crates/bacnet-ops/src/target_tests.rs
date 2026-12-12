@@ -431,9 +431,9 @@ async fn a_bip6_vmac_needs_the_bip6_transport() {
     assert_eq!(AddressStyle::of(&bip6), AddressStyle::Bip6);
 }
 
-/// An MS/TP station is `mstp:N`, decimal or `0x` and two hex digits, 0 to
-/// 254; 255 is the broadcast address. What the CLI prints for one, it
-/// reads back.
+/// An MS/TP station is `mstp:N`, decimal or `0x` and one or two hex
+/// digits, 0 to 254; 255 is the broadcast address. What the CLI prints for
+/// one, it reads back.
 #[test]
 fn mstp_targets_name_a_station() {
     assert_eq!(mac(parse_target("mstp:5")), [5]);
@@ -442,6 +442,8 @@ fn mstp_targets_name_a_station() {
     assert_eq!(mac(parse_target("mstp:0x7F")), [0x7F]);
     assert_eq!(mac(parse_target("mstp:0Xfe")), [0xFE]);
     assert_eq!(mac(parse_target("mstp:0x05")), [5]);
+    assert_eq!(mac(parse_target("mstp:0x5")), [5]);
+    assert_eq!(mac(parse_target("mstp:0xa")), [0x0A]);
     for bad in [
         "mstp:+5",
         "mstp:0x+5",
@@ -453,12 +455,16 @@ fn mstp_targets_name_a_station() {
         "mstp:-1",
         "mstp:0x",
         "mstp:x",
-        // Two digits after `0x`, no more and no fewer (#2926): the integer
-        // parser took any run of digits with leading zeros.
+        "mstp:0xff",
+        // At most two digits after `0x` (#2926): the integer parser took
+        // any run of digits with leading zeros.
         "mstp:0x005",
         "mstp:0x0000FE",
-        "mstp:0x5",
+        "mstp:0xg",
+        "mstp:0x+",
+        "mstp:0x 5",
         "mstp:0x 05",
+        "mstp:0xé",
         "mstp:0xé5",
     ] {
         let error = parse_target(bad).unwrap_err();
