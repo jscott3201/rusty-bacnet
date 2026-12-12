@@ -1342,14 +1342,22 @@ through the test-only bypass.
   assembly for a standalone server and for a seat alike). The port keeps a
   weak reference and compares with `Arc::ptr_eq`. The lease is separate
   from the port's binding, so Out_Of_Service and the status rows behave as
-  before. Taking the ports again replaces the earlier owner, whose tokens
-  are refused from then on.
+  before. One lease at a time: while it is alive, taking the ports again
+  gives nothing and changes nothing; a new owner takes them only once the
+  earlier lease is dropped.
 - *What the token is.* `ScPortChange<'a>` holds a borrow of that lease, the
   port and the kind. It is not a secret and has no octets: there is
   nothing to compare in constant time and nothing a peer could send. It
-  cannot be forged without the lease, which only the server's gate holds
-  (objects, handlers and application code hold the database, not the
-  lease). It cannot be replayed: it is not `Clone`, the database method
+  cannot be made without the port's lease. The constructor and
+  `own_sc_ports_internal` are public (hidden) functions, since the server
+  is another crate, so the type system is not what keeps a token from
+  code that holds the database: the one-lease rule is. A handler or
+  application code that asks for the ports of a served database gets
+  none, and a lease it makes itself is no port's owner, so only the
+  serving server's gate can mint a token a port takes. On a database no
+  server has taken yet, whoever holds it can take the ports first; that
+  is the application setting up its own device, and a server started on
+  it afterwards gets no lease and changes nothing. It cannot be replayed: it is not `Clone`, the database method
   consumes it, and the borrow ends with the guard. One made for another
   port, row or Command value is refused at the port.
 - *No transport effect in 3a.* Turning the listener and discovery back on
@@ -1370,7 +1378,14 @@ through the test-only bypass.
   unsupported Command value and a Boolean of the wrong type draw their own
   errors only for a requester the policy allowed. One exception is the
   same for everyone: a Command value that is no enumeration is
-  PROPERTY / INVALID_DATA_TYPE. A write that carries no token (an object's,
+  PROPERTY / INVALID_DATA_TYPE, answered under the guard after the audit
+  has seen the attempt, in WriteProperty and WritePropertyMultiple alike.
+  A NULL is the exception to that: as a datatype error it would be
+  acknowledged as a write that leaves the property as it was, so a NULL
+  written to Command is refused as a change nobody decided on. (A NULL
+  written to an enable row by a requester the policy allowed is
+  acknowledged and changes nothing, the rule for a NULL to any property
+  that is not commandable.) A write that carries no token (an object's,
   a handler's, the local API's) gets the object's WRITE_ACCESS_DENIED.
 - *Refused writes are recorded.* §6.10 asks for a record of a refused
   write. Mutation refusals today leave none (the handler never runs). An
@@ -1407,15 +1422,31 @@ through the test-only bypass.
   every accepted enable write, on publication (which drops what waited: a
   link that starts again runs with its own settings) and on activation.
   VALIDATE_CHANGES does not move it.
-- *Activation.* The order is §6.5's without the staged save. The check
-  under the guard compares, for each port with values waiting, the
-  generation it has now with the one decided for; the database compares it
-  again when it activates. A refusal ahead of the handler changes nothing
-  on any port. The link's refusal at the swap, after the B/IP activation,
-  is the same late race the B/IP activation has, answered the same way.
+- *Activation.* The order is §6.5's without the staged save. The request
+  runs in two passes. The first (password, the `Activate` decisions, the
+  link's check) holds nothing: no database guard and not the
+  DeviceCommunicationControl timer slot, which the server takes between
+  the passes, so a policy that takes its time holds up neither that
+  service nor a DISABLE timer's expiry. The check under the guard
+  compares every decision's generation with the one its port has now,
+  whether or not values still wait there, and asks that every port with
+  values waiting has a decision; the database compares the generation
+  again when it activates. So a generation that moved after the decision
+  (a write, the value in effect written back, a publication) refuses the
+  request ahead of the handler, and such a refusal changes nothing on any
+  port. What can still fail after the handler is the link's refusal at
+  the swap, the same late race the B/IP activation has, answered the same
+  way; with several SC ports the ones already activated stay activated,
+  and each has its record.
+- *The generation* is a `u64` that never wraps: at its top a change is
+  refused.
 - *Audit.* The GENERAL record names the port as its target, with a
-  comment; a refused activation gets the same record with its Result.
-  File hashes join the comment in 3b.
+  comment; a refused activation gets the same record with its Result, and
+  a port activated ahead of another port's refusal gets its own.
+  File hashes join the comment in 3b. For 3b: a write's Audit record
+  carries the written value when it is short (32 octets or fewer today),
+  so the AtomicWriteFile path must give the Reporter no octets of a
+  certificate File, key material above all, whatever their length.
 - *Command.* It reads IDLE always, since validation ends under the guard;
   the OBJECT / BUSY row of §6.9 cannot occur. Command_Validation_Result
   reads OBJECT / SUCCESS with no time before the first validation, and
@@ -1436,8 +1467,10 @@ through the test-only bypass.
 takes the certificate kinds; `ScPortChanges` takes the PEMs;
 `ScPortStatus::{can_change, check, activate}` are what the SC transport
 implements; `ScPortPending::check` is where §6.5 step 3's checks run and
-`decide_activation` where the staged save goes; the gate's
-`ScPortWrites` observer is what AtomicWriteFile's path reuses; and
+`decide_activation` where the staged save goes; the request's
+`ScPortWrites`, which its audit passes every write through under the
+guard, is what AtomicWriteFile's path reuses; `ScPortRefusal`
+(`#[non_exhaustive]`, owned details) carries a per-file reason; and
 `Report::ScPort` carries the activation's audit.
 
 ## 7. Identity

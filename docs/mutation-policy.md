@@ -341,7 +341,9 @@ whom it accepts, so `authorize_sc_port_change` is asked about them on top of
 allows every mutation, and under `MutationPolicy::DenyAll`, these changes are
 refused with SERVICES / SERVICE_REQUEST_DENIED until that method allows them.
 The context names the port and the kind of change (`ScPortChangeKind`), never
-the value. A written value waits for a ReinitializeDevice ACTIVATE_CHANGES or
+a setting's value (the value written to Command, which names the operation
+asked for, is part of the kind). The policy is asked with nothing of the
+server's locked, so one that takes its time holds up that request alone. A written value waits for a ReinitializeDevice ACTIVATE_CHANGES or
 WARMSTART, which is asked about too, with kind `Activate`, after its password:
 the password alone activates nothing, and while such values wait a requester
 the policy refuses cannot warm-start the device either. Allow only a requester

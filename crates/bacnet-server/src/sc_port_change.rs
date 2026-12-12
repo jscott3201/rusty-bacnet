@@ -19,7 +19,9 @@ use crate::mutation::MutationTrust;
 /// and only for a request that came over a direct BACnet/SC connection
 /// from the peer that originated it; a request a hub relayed, or a router
 /// forwarded, carries no principal (see [`crate::policy`]). The context
-/// never carries the value written.
+/// never carries the value written to a setting. The value written to
+/// Command is no setting: it names the operation asked for, and is in
+/// [`kind`](Self::kind).
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ScPortChangeContext {
