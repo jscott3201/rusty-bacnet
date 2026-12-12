@@ -44,7 +44,7 @@ test-support = []
 bacnet-test-pki.workspace = true
 bacnet-test-support.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
-tokio ={ workspace = true, features = ["net", "rt-multi-thread", "sync", "macros", "time", "test-util"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "macros", "time", "test-util"] }
 
 [lints]
 workspace = true

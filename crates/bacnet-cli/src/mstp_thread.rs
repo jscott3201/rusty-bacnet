@@ -147,81 +147,97 @@ mod tests {
         })
     }
 
+    /// Command lines that take the scheduling flags: the terminal UI alone,
+    /// for a station it joins later, and a one-shot command with `--mstp`.
+    #[cfg(target_os = "linux")]
+    const SCHEDULED: [&[&str]; 3] = [
+        &[
+            "bacnet",
+            "tui",
+            "--mstp-rt-priority",
+            "50",
+            "--mstp-cpus",
+            "1,0",
+        ],
+        &["bacnet", "--mstp-rt-priority", "50", "--mstp-cpus", "1,0"],
+        &[
+            "bacnet",
+            "--mstp",
+            "/dev/ttyUSB0",
+            "--mstp-mac",
+            "3",
+            "discover",
+            "--mstp-rt-priority",
+            "50",
+            "--mstp-cpus",
+            "1,0",
+        ],
+    ];
+
+    /// A one-shot `write` beside `--profile`, whose station the flags
+    /// schedule (#2979).
+    #[cfg(target_os = "linux")]
+    const ON_PROFILE: &[&str] = &[
+        "bacnet",
+        "write",
+        "10.0.0.1",
+        "av:1",
+        "pv",
+        "1",
+        "--profile",
+        "lab",
+        "--mstp-cpus",
+        "0",
+    ];
+
     /// A one-shot command takes the flags only with `--mstp`, or for a
-    /// `write` beside `--profile`; the terminal UI takes them alone, for a
-    /// station it joins later.
-    #[cfg(all(target_os = "linux", any(feature = "serial", feature = "tui")))]
+    /// `write` beside `--profile`; the terminal UI takes them alone. Every
+    /// build parses them, with or without a station to schedule.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn the_flags_need_a_station_to_schedule() {
-        use bacnet_transport::mstp::MstpExecutionMode;
-        let error = parse(vec!["bacnet", "discover", "--mstp-cpus", "0"]).unwrap_err();
-        let error = error.to_string();
-        assert!(
-            error.contains("--mstp-cpus requires --mstp PORT"),
-            "{error}"
-        );
+    fn the_flags_need_a_station() {
         for args in [
+            vec!["bacnet", "discover", "--mstp-cpus", "0"],
             vec![
                 "bacnet",
-                "tui",
-                "--mstp-rt-priority",
-                "50",
+                "write",
+                "10.0.0.1",
+                "av:1",
+                "pv",
+                "1",
                 "--mstp-cpus",
-                "1,0",
-            ],
-            vec!["bacnet", "--mstp-rt-priority", "50", "--mstp-cpus", "1,0"],
-            vec![
-                "bacnet",
-                "--mstp",
-                "/dev/ttyUSB0",
-                "--mstp-mac",
-                "3",
-                "discover",
-                "--mstp-rt-priority",
-                "50",
-                "--mstp-cpus",
-                "1,0",
+                "0",
             ],
         ] {
-            let cli = parse(args.clone()).unwrap();
-            let thread = from_cli(&cli);
+            let error = parse(args.clone()).unwrap_err().to_string();
+            assert!(
+                error.contains("--mstp-cpus requires --mstp PORT"),
+                "{args:?}: {error}"
+            );
+        }
+        for args in SCHEDULED.into_iter().chain([ON_PROFILE]) {
+            if let Err(error) = parse(args.to_vec()) {
+                panic!("{args:?}: {error}");
+            }
+        }
+    }
+
+    /// The flags schedule the station's thread, in the builds that join a
+    /// station (the one-shot commands' `serial`, or the terminal UI).
+    #[cfg(all(target_os = "linux", any(feature = "serial", feature = "tui")))]
+    #[test]
+    fn the_flags_schedule_the_station() {
+        use bacnet_transport::mstp::MstpExecutionMode;
+        for args in SCHEDULED {
+            let thread = from_cli(&parse(args.to_vec()).unwrap());
             assert_eq!(thread.realtime_priority, Some(50), "{args:?}");
             assert_eq!(thread.cpu_affinity, [1, 0], "{args:?}");
             assert_eq!(mode(&thread), MstpExecutionMode::DedicatedThread(thread));
         }
         let cli = parse(vec!["bacnet", "tui"]).unwrap();
         assert_eq!(from_cli(&cli), MstpThreadConfig::new());
-        // A one-shot write takes them beside its profile, whose station
-        // they schedule (#2979), and not without one.
-        let on_profile = vec![
-            "bacnet",
-            "write",
-            "10.0.0.1",
-            "av:1",
-            "pv",
-            "1",
-            "--profile",
-            "lab",
-            "--mstp-cpus",
-            "0",
-        ];
-        let cli = parse(on_profile).unwrap();
+        let cli = parse(ON_PROFILE.to_vec()).unwrap();
         assert_eq!(from_cli(&cli).cpu_affinity, [0]);
-        let alone = vec![
-            "bacnet",
-            "write",
-            "10.0.0.1",
-            "av:1",
-            "pv",
-            "1",
-            "--mstp-cpus",
-            "0",
-        ];
-        let error = parse(alone).unwrap_err().to_string();
-        assert!(
-            error.contains("--mstp-cpus requires --mstp PORT"),
-            "{error}"
-        );
     }
 
     /// Elsewhere the flags fail as they are parsed, with the reason.

@@ -8,6 +8,9 @@
 //! clock, with or without a runtime; under
 //! `#[tokio::test(start_paused = true)]` they read the paused clock, and a
 //! test steps every window and deadline with `tokio::time::advance`.
+//!
+//! The module is for the workspace's own crates: hidden from the docs, and
+//! not a stable API, so it may change in any release.
 
 use bacnet_time::HostClock;
 

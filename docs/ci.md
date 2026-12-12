@@ -221,9 +221,10 @@ ignored = ["crossterm"]
 ```
 
 A `[dependencies]` entry whose library name differs from its package name
-(such as `rustls-webpki`, used as `webpki`) would be reported while in use.
-Give it a `[package.metadata.cargo-machete.renamed]` entry rather than an
-ignore, so the check still fails once the code stops using it.
+would be reported while in use: for example `rustls-webpki`, whose library
+is `webpki` (here only a dev-dependency, which the check skips). List such
+a crate under `[package.metadata.cargo-machete.renamed]` rather than
+ignoring it, so the check still fails once the code stops using it.
 
 The members take a dependency that `[workspace.dependencies]` lists from
 there (`workspace = true`), adding features on the edge. A member can't turn
@@ -1212,7 +1213,9 @@ any entry unused for seven days. On 4 October 2026 the caches had reached
   as `v0-rust-test-Linux-x64`) and every other entry on `dev`, such as
   setup-node's, and deletes the rest: older Rust entries, and every entry on
   another ref. It logs each deletion with its key, ref, size and reason, and
-  the total before and after.
+  the total before and after. The Lint job runs its regressions,
+  [`scripts/ci/test-prune-caches.sh`](../scripts/ci/test-prune-caches.sh),
+  against a stub `gh`, with no network and no real waits.
 - **Out-of-order runs.** Runs on `dev` don't always finish in merge order,
   so the newest entry of a family can come from an older merge. Only the run
   for `dev`'s current head prunes (an older one logs that and stops), and
