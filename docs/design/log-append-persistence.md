@@ -2231,9 +2231,24 @@ back whole and is damage. What each entry does:
 | Receipt | inserted as the live path inserts it (retention, then the oldest of 256); one the log already holds does not fit |
 
 `audit/journal_family_tests.rs` holds each row to the function the log
-itself makes that change with. The applier does not hold the image to
-the slot's 64 MiB; the writer's checkpoint does, and the object's side
-has to keep its buffer within it as it does today.
+itself makes that change with.
+
+A transaction that leaves a state no slot holds (an image past 64 MiB)
+does not fit either. Without that a replay could build a state that no
+checkpoint can write: the checkpoint fails into the writer's refusal,
+the image from memory fails the same way, and the journal fills behind
+it. The journal and the image are each bounded by the slot, so the two
+together reach twice that; the log that wrote a journal never served
+such a state, but checksums alone do not say who wrote one. The applier
+measures the image once, by encoding it before the first transaction
+it applies, and keeps the figure exact through each step (a step pays
+for encoding the records it drops). A start with an empty journal pays
+nothing. The three logs' applier has no such bound; their image is
+written from memory after a refusal, which their side bounds.
+
+The undo of a Receipt keeps what taking it took out of the list (those
+past their retention, the oldest of a full list) with the index each
+was at, and not a copy of the list.
 
 ### 18.2 Version 5, and numbers that skip
 
@@ -2248,12 +2263,14 @@ image by its version, with its checksum sound: that is the downgrade
 refusal, and `an_image_of_0_16_is_written_again_as_version_5_which_0_16_refuses`
 holds it by the pre-5 reader's rule.
 
-The image's check on record numbers is looser, for every version: they
-must rise (forward by less than half the cycle), and the newest is at
-or before Total_Record_Count. Before, they had to be consecutive and
-end at the count. A log that skipped numbers (damage, §18.4; a failed
-append, lead decision 5) holds such records, and nothing an older image
-holds is refused by the looser rule.
+The check on record numbers is looser for version 5 only: they must
+rise (forward by less than half the cycle), and the newest is at or
+before Total_Record_Count. A log that skipped numbers (damage, §18.4; a
+failed append, lead decision 5) holds such records. Below version 5
+the numbers are consecutive and end at the count, on encode and on
+decode, as before: no build that reads those versions takes anything
+else, so nothing it would refuse is written under an older version's
+number.
 
 For the same reason the journal codec no longer decides whether a
 Replace names a held record by counting back from the total
@@ -2273,12 +2290,33 @@ wider number (their golden files and digests are unchanged, §18.7).
 
 The three logs fill the queue through `delta::push` as before. The
 Audit Log's side fills it through `Pending::transaction()`, which takes
-one entry at a time and ends in `end()`. A transaction longer than the
-journal's limit of 4 MiB is refused there, before it is queued, with
-nothing left in the queue; so is an empty one. This answers the review's
-point about an oversize batch: for this family it never reaches
-`Journal::append`, so it cannot set the writer refusing or force an
-image from memory.
+one entry at a time and ends in `end()`. Three things are refused
+there, before anything is queued and with nothing left in the queue: a
+transaction longer than the journal's limit of 4 MiB, an empty one, and
+one with an entry the codec would refuse (a record or settings past
+1 MiB, a record numbered 0, a receipt key that is empty or past its
+cap). Each entry is held to the codec's own check as it is pushed, so
+what `end()` queues, the writer's codec builds. This answers the
+review's point about an oversize batch: for this family it never
+reaches `Journal::append`, so it cannot set the writer refusing or
+force an image from memory.
+
+The writer, for its part, never joins queued transactions into one
+longer than that limit, for any family (`Journal::append`). The first
+cut of this part did not hold that: the room for a run was the
+journal's alone, so two queued transactions of 3 MiB in a log whose
+hard cap is 6 MiB or more were joined into one the codec refused, after
+its number was spent, and both failed. The three logs never came near
+it only because their queue is bounded at 1 MiB.
+
+For the acknowledged family the writer joins nothing at all
+(`Policy::one_transaction_a_change`): one request's change is one
+transaction. A transaction applies whole or not at all, so joined, one
+request's entry that does not fit at a replay would take another
+request's change with it, and damage to the one would lose both. With
+one stage at a time (lead decision 3) more than one is seldom queued,
+so joining would save little. The three logs' writer still joins a run
+it fell behind on.
 
 That limit is new for the Audit Log. Today a batch is bounded only by
 the image; from the second part on, the changes of one request have to
@@ -2370,7 +2408,9 @@ of damage (§18.4): the golden files and digests of §17.3 pass unchanged. Two r
 part: a storage call that fails and the image from memory that answers
 it, and a start on a journal whose image already holds its transactions
 (whole, and with a torn tail), for each of the three logs.
-`policy_tests.rs` holds the two new switches from both sides.
+`policy_tests.rs` holds the new switches from both sides. The warning a
+damaged start logs says that the count stayed, when nothing was
+skipped.
 
 ### 18.8 Tests of the family
 
@@ -2406,16 +2446,27 @@ issue:
   entries and the migration note.
 - The measurements (octets and syncs a record, allocation calls).
 
-Two things this part found that the second has to take up:
+Conditions on the second part, from this part and its review:
 
-- When a pass's sync succeeds and the checkpoint after it fails, the
-  pass reports the failure. The transaction is in storage. The object's
-  side must not then treat its records as unstored and skip their
-  numbers twice.
-- ReadRange and AuditLogQuery over a buffer whose numbers skip have not
-  been read against the gap. The image and the journal hold such a
-  buffer; the services' positions by sequence number have to be checked
-  with one.
+- **Acknowledge on the sync, not at the end of the pass.** When a
+  pass's sync returns and the checkpoint after it fails, the pass
+  reports the failure today, though the transaction is in storage. The
+  change must not then be reported as unstored: a notification sent
+  again would be stored twice, and its numbers skipped twice. The pass
+  has to say which stage failed.
+- **No reply held behind a checkpoint.** The request is answered after
+  the sync; the checkpoint follows.
+- **A copy that can never succeed** (the damaged copies' numbers spent)
+  sets Reliability, and is not only a warning.
+- **The upgrade from `FileAuditLogPersistence`'s file layout and lock**
+  is tested through the object.
+- **ReadRange by sequence number over a buffer whose numbers skip** has
+  to be read against the gap and tested with one. AuditLogQuery copes
+  already.
+
+Open with the maintainer: whether a blank journal beside an image moves
+the count (§18.4). The rule is in one place, `finding` and the count's
+bound in `store/replay.rs`, so either answer is a few lines.
 
 ### 18.10 Not verified
 

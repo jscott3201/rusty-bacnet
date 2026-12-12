@@ -59,7 +59,7 @@ fn timestamp() -> (Date, Time) {
 
 /// A notification record that says `id`, its comment `padding` octets
 /// longer.
-fn record(id: u32, padding: usize) -> BACnetAuditLogRecord {
+pub(super) fn record(id: u32, padding: usize) -> BACnetAuditLogRecord {
     let device = ObjectIdentifier::new(ObjectType::DEVICE, 7).unwrap();
     BACnetAuditLogRecord {
         timestamp: timestamp(),
@@ -92,14 +92,14 @@ fn status(status: LogStatus) -> BACnetAuditLogRecord {
     }
 }
 
-fn encoded(record: &BACnetAuditLogRecord) -> Vec<u8> {
+pub(super) fn encoded(record: &BACnetAuditLogRecord) -> Vec<u8> {
     let mut octets = BytesMut::new();
     codec::record_len(record, &mut octets).unwrap();
     octets.to_vec()
 }
 
 /// A new log as configured: four records, logging on.
-fn configured() -> AuditLogSnapshot {
+pub(super) fn configured() -> AuditLogSnapshot {
     AuditLogSnapshot {
         object_identifier: oid(),
         generation: 1,
@@ -114,7 +114,7 @@ fn configured() -> AuditLogSnapshot {
 
 /// One change to an Audit Log.
 #[derive(Clone, Debug)]
-enum Op {
+pub(super) enum Op {
     /// A record saying this, its comment this much longer.
     Add(u32, usize),
     /// The record this far back from the newest, written again.
@@ -136,7 +136,11 @@ fn counts(state: &AuditLogSnapshot) -> LogState {
 }
 
 /// Add `record` to `state` as the log does, and queue its Append.
-fn add(state: &mut AuditLogSnapshot, record: BACnetAuditLogRecord, building: &mut Building<'_>) {
+pub(super) fn add(
+    state: &mut AuditLogSnapshot,
+    record: BACnetAuditLogRecord,
+    building: &mut Building<'_>,
+) {
     let sequence_number = SequenceCycle::Unsigned64
         .next(state.total_record_count)
         .unwrap();
@@ -154,7 +158,7 @@ fn add(state: &mut AuditLogSnapshot, record: BACnetAuditLogRecord, building: &mu
 }
 
 /// Make `op` to `state` as the log does, and queue its entries.
-fn make(state: &mut AuditLogSnapshot, op: &Op, building: &mut Building<'_>) {
+pub(super) fn make(state: &mut AuditLogSnapshot, op: &Op, building: &mut Building<'_>) {
     match *op {
         Op::Add(id, padding) => add(state, record(id, padding), building),
         Op::Merge(back) => {
@@ -280,7 +284,7 @@ fn is_at_or_past(got: &AuditLogSnapshot, want: &AuditLogSnapshot) -> bool {
 /// The changes of the crash and failure runs: each entry kind, a record
 /// pushed out, a size that shrinks and grows, and enough octets to make a
 /// checkpoint due, then more after it.
-fn script() -> Vec<Op> {
+pub(super) fn script() -> Vec<Op> {
     let mut ops = vec![
         Op::Add(1, 0),
         Op::Add(2, 0),
@@ -692,6 +696,40 @@ fn the_longest_record_fits_a_new_logs_journal_and_a_longer_change_is_not_queued(
     assert!(pending.is_empty());
     assert_eq!(pending.octets(), 0);
     assert_eq!(pending.transaction().end(), Err(NotQueued::Empty));
+}
+
+/// Two requests' changes queued before one pass are two transactions,
+/// each synchronized state the log answers for: the second of two long
+/// ones is not joined to the first (together they pass a transaction's
+/// limit, though the journal of a log this size has room for both), and
+/// both are there after a restart.
+#[test]
+fn two_long_changes_queued_before_one_pass_are_two_transactions_and_both_stored() {
+    let storage = Counted::new();
+    let mut log = Log::open(&storage).unwrap();
+    let long = journal::MAX_RECORD_LEN - 4096;
+    // An image of four long records: a hard cap of twice that.
+    for id in 1..=4 {
+        log.change(&Op::Add(id, long)).unwrap();
+    }
+    log.resync().unwrap();
+    assert!(log.journal.hard_cap() > 2 * 3 * long);
+    let appends = storage.appends();
+    let mut next = log.served.clone();
+    for request in 0..2 {
+        let mut building = log.pending.transaction();
+        for id in 0..3 {
+            make(&mut next, &Op::Add(10 * request + id, long), &mut building);
+        }
+        assert!(building.end().unwrap() > 3 * long);
+    }
+    log.journal
+        .pass(None, &log.pending, true, false, &|| true)
+        .unwrap();
+    assert_eq!(storage.appends() - appends, 2);
+    let stored = Log::open(&Counted::on(&storage.files.detached())).unwrap();
+    assert!(!stored.damaged);
+    assert_eq!(state(&stored.served), state(&next));
 }
 
 /// What 0.16 and earlier do with a slot: they read versions 1 to 4 and

@@ -393,18 +393,35 @@ impl<F: ImageFamily> Journal<F> {
     /// run as long as fits, with a checkpoint before each run the journal
     /// has no room for. Only one change of the log longer than a whole
     /// journal is refused.
+    ///
+    /// A run is never longer than one transaction may be
+    /// ([`journal::MAX_TRANSACTION_LEN`]), however much room the journal
+    /// has: two queued transactions that each fit one would otherwise be
+    /// joined into one the codec refuses, after its number was spent. And
+    /// a family whose policy says so gets a transaction for each one
+    /// queued.
     pub(super) fn append(&mut self, pending: &Pending) -> Result<(), Error> {
         let queued = pending.transactions();
         let mut from = 0;
         while from < queued {
+            // The most a run may end at: the next one alone, or the rest.
+            let most = if F::POLICY.one_transaction_a_change {
+                from + 1
+            } else {
+                queued
+            };
             let mut room = self.hard_cap().saturating_sub(self.journal_len);
-            if pending.run_octets(from..queued) > room && self.last_number != self.image_generation
-            {
+            let wanted = pending
+                .run_octets(from..most)
+                .min(journal::MAX_TRANSACTION_LEN);
+            if wanted > room && self.last_number != self.image_generation {
                 // At the hard cap the checkpoint runs through first.
                 self.checkpoint(&|| false)?;
                 room = self.hard_cap().saturating_sub(self.journal_len);
             }
-            let to = pending.fitting(from, room);
+            let to = pending
+                .fitting(from, room.min(journal::MAX_TRANSACTION_LEN))
+                .min(most);
             if to == from {
                 return Err(Error::limit_reached(
                     "log journal transaction is longer than the journal may be",

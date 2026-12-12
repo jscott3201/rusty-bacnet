@@ -35,17 +35,16 @@
 //! which does not fit (a Replace of a record not held, a repeated
 //! receipt) takes the ones before it back.
 //!
-//! # What the applier does not check
+//! # The slot's limit
 //!
-//! That the state still fits a slot. The log's side refuses a change
-//! that would take its image past the slot's limit before it queues it,
-//! so a journal this build wrote never leads there, and adding up every
-//! record's octets for each transaction would cost a replay more than
-//! the journal's own checksums do. A journal that does lead there (its
-//! checksums made to pass by other means) fails when the image is
-//! encoded: the start that must write one is refused, and a checkpoint
-//! fails into the writer's refusal, which the log's side answers from
-//! memory.
+//! A transaction that leaves a state no slot holds does not fit, like
+//! any other: no checkpoint could ever write that state, so the journal
+//! would fill behind it and the log could store nothing more. The log
+//! that wrote a journal never served such a state; a journal that leads
+//! there had its checksums made to pass by other means. The state's
+//! octets as an image are measured once, by encoding it before the
+//! first transaction applied, and kept exact by each step after, which
+//! costs a step the encoding of the records it drops.
 
 use alloc::collections::VecDeque;
 
@@ -59,7 +58,7 @@ use super::family::{Apply, ImageFamily, Policy};
 use crate::audit::persistence::codec;
 use crate::audit::{
     AuditLogSnapshot, CompletedAuditReceipt, ConfirmedAuditNotificationOutcome, MAX_AUDIT_RECORDS,
-    insert_receipt,
+    insert_removing,
 };
 use crate::prelude::*;
 use crate::snapshot::journal::{self, Entries, Entry, Image, SequenceCycle};
@@ -140,10 +139,14 @@ fn decode_settings(octets: &[u8]) -> Result<Option<String>, &'static str> {
 /// One entry, decoded and checked on its own, waiting for the rest of
 /// its transaction.
 enum Step {
-    Append(u64, BACnetAuditLogRecord),
-    Replace(u64, BACnetAuditLogRecord),
+    /// A record, and the octets its encoding takes.
+    Append(u64, BACnetAuditLogRecord, usize),
+    Replace(u64, BACnetAuditLogRecord, usize),
     Purge,
-    State { capacity: u32, log_enable: bool },
+    State {
+        capacity: u32,
+        log_enable: bool,
+    },
     Settings(Option<String>),
     Receipt(CompletedAuditReceipt),
 }
@@ -163,7 +166,12 @@ enum Undo {
         dropped: Vec<BACnetAuditLogRecordResult>,
     },
     Settings(Option<String>),
-    Receipts(Vec<CompletedAuditReceipt>),
+    /// What taking a receipt took out of the list, each beside the index
+    /// it was at, and whether the receipt was stored.
+    Receipt {
+        stored: bool,
+        removed: Vec<(usize, CompletedAuditReceipt)>,
+    },
 }
 
 /// An Audit Log's state with a journal's transactions being applied to
@@ -179,6 +187,27 @@ pub(crate) struct Replaying {
     undo: Vec<Undo>,
     /// Space to encode a record in.
     scratch: BytesMut,
+    /// The octets the state takes as an image, once a transaction has
+    /// asked: measured by encoding it before the first one, and kept by
+    /// each step after. `None` before that, and for a state that did not
+    /// encode.
+    image_octets: Option<usize>,
+}
+
+/// The octets a record takes in an image beside its encoding: its number
+/// and its length.
+const RECORD_FRAMING: usize = 8 + 4;
+
+/// The octets a receipt takes in an image: its time, its key's length
+/// and its key.
+fn receipt_octets(receipt: &CompletedAuditReceipt) -> usize {
+    8 + 4 + receipt.key().len()
+}
+
+/// The octets a written Description takes in an image after its flag:
+/// its length and its text.
+fn description_octets(description: Option<&str>) -> usize {
+    description.map_or(0, |text| 4 + text.len())
 }
 
 impl Replaying {
@@ -191,16 +220,46 @@ impl Replaying {
             steps: Vec::new(),
             undo: Vec::new(),
             scratch: BytesMut::new(),
+            image_octets: None,
         }
+    }
+
+    /// The octets the state takes as an image, by encoding it.
+    fn measure(&mut self) -> Option<usize> {
+        self.head.records = core::mem::take(&mut self.records).into();
+        let octets = AuditLogs::encode(&self.head).ok().map(|image| image.len());
+        self.records = core::mem::take(&mut self.head.records).into();
+        octets
+    }
+
+    /// The octets `record` takes in an image. Every record held encoded
+    /// when it was taken.
+    fn record_octets(&mut self, record: &BACnetAuditLogRecord) -> usize {
+        RECORD_FRAMING + codec::record_len(record, &mut self.scratch).unwrap_or(0)
+    }
+
+    fn grow(&mut self, octets: usize) {
+        self.image_octets = self.image_octets.map(|image| image.saturating_add(octets));
+    }
+
+    fn shrink(&mut self, octets: usize) {
+        self.image_octets = self.image_octets.map(|image| image.saturating_sub(octets));
+    }
+
+    /// The octets the state takes as an image, if a transaction has been
+    /// applied since the image.
+    #[cfg(test)]
+    pub(super) fn image_octets(&self) -> Option<usize> {
+        self.image_octets
     }
 
     /// A record an entry carries: one that decodes, to its last octet,
     /// and encodes again, as every record of an image does.
-    fn record(&mut self, octets: &[u8]) -> Result<BACnetAuditLogRecord, &'static str> {
+    fn record(&mut self, octets: &[u8]) -> Result<(BACnetAuditLogRecord, usize), &'static str> {
         let record = decode_audit_log_record(octets).map_err(|_| "record does not decode")?;
-        codec::record_len(&record, &mut self.scratch)
+        let encoded = codec::record_len(&record, &mut self.scratch)
             .map_err(|_| "record does not encode again")?;
-        Ok(record)
+        Ok((record, encoded))
     }
 
     /// Decode `entries` into steps, changing nothing.
@@ -211,11 +270,17 @@ impl Replaying {
                 Entry::Append {
                     sequence_number,
                     record,
-                } => Step::Append(sequence_number, self.record(record)?),
+                } => {
+                    let (record, octets) = self.record(record)?;
+                    Step::Append(sequence_number, record, octets)
+                }
                 Entry::Replace {
                     sequence_number,
                     record,
-                } => Step::Replace(sequence_number, self.record(record)?),
+                } => {
+                    let (record, octets) = self.record(record)?;
+                    Step::Replace(sequence_number, record, octets)
+                }
                 Entry::Purge => Step::Purge,
                 Entry::State(state) => {
                     if state.buffer_size > MAX_AUDIT_RECORDS {
@@ -250,17 +315,22 @@ impl Replaying {
     /// Make one step's change, keeping what it replaced.
     fn step(&mut self, step: Step) -> Result<(), &'static str> {
         match step {
-            Step::Append(sequence_number, record) => {
+            Step::Append(sequence_number, record, octets) => {
                 let capacity = self.head.capacity as usize;
                 let mut dropped = None;
                 if capacity != 0 {
                     if self.records.len() >= capacity {
                         dropped = self.records.pop_front();
                     }
+                    if let Some(dropped) = &dropped {
+                        let gone = self.record_octets(&dropped.record);
+                        self.shrink(gone);
+                    }
                     self.records.push_back(BACnetAuditLogRecordResult {
                         sequence_number,
                         record,
                     });
+                    self.grow(RECORD_FRAMING + octets);
                 }
                 self.undo.push(Undo::Append {
                     total_record_count: self.head.total_record_count,
@@ -269,7 +339,7 @@ impl Replaying {
                 });
                 self.head.total_record_count = sequence_number;
             }
-            Step::Replace(sequence_number, record) => {
+            Step::Replace(sequence_number, record, octets) => {
                 // The newest records are the ones merged into.
                 let index = self
                     .records
@@ -281,35 +351,57 @@ impl Replaying {
                     .get_mut(index)
                     .ok_or("Replace entry names a record the log does not hold")?;
                 let before = core::mem::replace(&mut held.record, record);
+                let gone = self.record_octets(&before);
+                self.shrink(gone);
+                self.grow(RECORD_FRAMING + octets);
                 self.undo.push(Undo::Replace(index, before));
             }
             Step::Purge => {
-                self.undo
-                    .push(Undo::Purge(core::mem::take(&mut self.records)));
+                let purged = core::mem::take(&mut self.records);
+                for held in &purged {
+                    let gone = self.record_octets(&held.record);
+                    self.shrink(gone);
+                }
+                self.undo.push(Undo::Purge(purged));
             }
             Step::State {
                 capacity,
                 log_enable,
             } => {
                 let over = self.records.len().saturating_sub(capacity as usize);
+                let dropped: Vec<_> = self.records.drain(..over).collect();
+                for held in &dropped {
+                    let gone = self.record_octets(&held.record);
+                    self.shrink(gone);
+                }
                 self.undo.push(Undo::State {
                     capacity: self.head.capacity,
                     log_enable: self.head.log_enable,
-                    dropped: self.records.drain(..over).collect(),
+                    dropped,
                 });
                 self.head.capacity = capacity;
                 self.head.log_enable = log_enable;
             }
             Step::Settings(description) => {
                 let before = core::mem::replace(&mut self.head.description, description);
+                self.shrink(description_octets(before.as_deref()));
+                self.grow(description_octets(self.head.description.as_deref()));
                 self.undo.push(Undo::Settings(before));
             }
             Step::Receipt(receipt) => {
-                // The whole list: taking one also drops those past
-                // their retention.
-                self.undo
-                    .push(Undo::Receipts(self.head.completed_receipts.clone()));
-                match insert_receipt(&mut self.head.completed_receipts, receipt) {
+                // Taking one also drops those past their retention, and
+                // the oldest of a full list: only those are kept.
+                let mut removed = Vec::new();
+                let octets = receipt_octets(&receipt);
+                let outcome =
+                    insert_removing(&mut self.head.completed_receipts, receipt, &mut removed);
+                let stored = matches!(outcome, Ok(ConfirmedAuditNotificationOutcome::Stored));
+                self.shrink(removed.iter().map(|(_, gone)| receipt_octets(gone)).sum());
+                if stored {
+                    self.grow(octets);
+                }
+                self.undo.push(Undo::Receipt { stored, removed });
+                match outcome {
                     Ok(ConfirmedAuditNotificationOutcome::Stored) => {}
                     Ok(ConfirmedAuditNotificationOutcome::Duplicate) => {
                         return Err("Receipt entry repeats a receipt the log holds");
@@ -356,7 +448,15 @@ impl Replaying {
                     self.head.log_enable = log_enable;
                 }
                 Undo::Settings(description) => self.head.description = description,
-                Undo::Receipts(receipts) => self.head.completed_receipts = receipts,
+                Undo::Receipt { stored, removed } => {
+                    let receipts = &mut self.head.completed_receipts;
+                    if stored {
+                        receipts.pop();
+                    }
+                    for (index, receipt) in removed.into_iter().rev() {
+                        receipts.insert(index.min(receipts.len()), receipt);
+                    }
+                }
             }
         }
     }
@@ -381,6 +481,10 @@ impl Apply for Replaying {
     fn apply(&mut self, entries: Entries<'_>) -> Result<(), &'static str> {
         self.decode(entries)?;
         self.undo.clear();
+        if self.image_octets.is_none() {
+            self.image_octets = self.measure();
+        }
+        let before = self.image_octets;
         let mut steps = core::mem::take(&mut self.steps);
         let mut result = Ok(());
         for step in steps.drain(..) {
@@ -391,8 +495,20 @@ impl Apply for Replaying {
         }
         steps.clear();
         self.steps = steps;
+        if result.is_ok()
+            && self
+                .image_octets
+                .is_some_and(|image| image > AuditLogs::MAX_IMAGE_OCTETS)
+        {
+            // No slot holds the state this transaction leaves: no
+            // checkpoint could ever write it, and the journal would fill
+            // behind it. The log that wrote the journal never served
+            // such a state.
+            result = Err("transaction leaves an image longer than a slot holds");
+        }
         if result.is_err() {
             self.take_back();
+            self.image_octets = before;
         }
         self.undo.clear();
         result

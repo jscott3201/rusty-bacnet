@@ -154,6 +154,14 @@ pub(crate) struct Policy {
     /// on, which is the same loss without the copy and without the
     /// report a damaged start makes.
     pub(crate) blank_journal_is_damage: bool,
+    /// The writer never joins two queued transactions into one. Each is
+    /// one request's change, which the log answers for by itself: joined,
+    /// one request's entry that does not fit at a replay would take the
+    /// other request's with it, since a transaction applies whole or not
+    /// at all, and damage to the one would lose both. The three logs'
+    /// queued transactions are cadence's worth of records each, and a
+    /// writer that ran behind appends a run of them as one.
+    pub(crate) one_transaction_a_change: bool,
 }
 
 impl Policy {
@@ -164,6 +172,7 @@ impl Policy {
         copy_failure_refuses: false,
         over_cap_journal_refuses: false,
         blank_journal_is_damage: false,
+        one_transaction_a_change: false,
     };
 
     /// The policy of a log that synchronizes every transaction before it
@@ -174,5 +183,6 @@ impl Policy {
         copy_failure_refuses: true,
         over_cap_journal_refuses: true,
         blank_journal_is_damage: true,
+        one_transaction_a_change: true,
     };
 }

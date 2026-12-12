@@ -398,15 +398,29 @@ impl<F: ImageFamily> Starting<F> {
                         "A damaged log journal could not be copied aside"
                     );
                 }
-                log_warn!(
-                    log = %oid,
-                    cause = cause.detail(),
-                    copied = kept.is_ok(),
-                    skipped_record_numbers = skipped,
-                    "A log's journal is damaged: the log starts from what verified before the \
-                     damage, and Total_Record_Count moves past every record number the journal \
-                     shows was given out"
-                );
+                if skipped == 0 {
+                    // Nothing after the damage named a later number, or
+                    // what did was no count to go on from (more than half
+                    // the cycle on).
+                    log_warn!(
+                        log = %oid,
+                        cause = cause.detail(),
+                        copied = kept.is_ok(),
+                        "A log's journal is damaged: the log starts from what verified before \
+                         the damage. Total_Record_Count stays where it was: the journal showed \
+                         no later record number that could be taken"
+                    );
+                } else {
+                    log_warn!(
+                        log = %oid,
+                        cause = cause.detail(),
+                        copied = kept.is_ok(),
+                        skipped_record_numbers = skipped,
+                        "A log's journal is damaged: the log starts from what verified before \
+                         the damage, and Total_Record_Count moves past every record number the \
+                         journal shows was given out"
+                    );
+                }
                 write_image = true;
             }
         }

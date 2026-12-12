@@ -234,6 +234,7 @@ impl Pending {
             pending: self,
             arena,
             octets,
+            unfit: false,
         }
     }
 }
@@ -248,6 +249,8 @@ pub(crate) struct Building<'a> {
     /// The queue's arena and octets before this transaction.
     arena: usize,
     octets: usize,
+    /// An entry was pushed that the journal cannot keep.
+    unfit: bool,
 }
 
 /// A transaction longer than the journal takes in one
@@ -259,63 +262,86 @@ pub(crate) enum NotQueued {
     Empty,
     /// Its octets pass the transaction cap.
     TooLong,
+    /// One of its entries is one the journal cannot keep: a record or
+    /// settings past their cap, a record numbered 0, a receipt key that
+    /// is empty or past its cap.
+    Entry,
 }
 
 #[allow(dead_code)]
 impl Building<'_> {
+    /// Queue `entry`, or mark the transaction as one the journal cannot
+    /// keep: each entry is held to its own caps here, as the codec holds
+    /// it when the writer builds the transaction.
+    fn entry(&mut self, entry: Queued, checked: &Entry<'_>) {
+        match checked.checked_len() {
+            Ok(length) => self.pending.push(entry, length),
+            Err(_) => self.unfit = true,
+        }
+    }
+
     /// A record added under `sequence_number`; `record` is its encoding.
     pub(crate) fn append(&mut self, sequence_number: u64, record: &[u8]) {
+        let checked = Entry::Append {
+            sequence_number,
+            record,
+        };
         let record = self.pending.keep(record);
-        let length = 1 + 8 + 4 + record.len();
-        self.pending.push(
+        self.entry(
             Queued::Append {
                 sequence_number,
                 record,
             },
-            length,
+            &checked,
         );
     }
 
     /// The record held under `sequence_number` replaced by `record`.
     pub(crate) fn replace(&mut self, sequence_number: u64, record: &[u8]) {
+        let checked = Entry::Replace {
+            sequence_number,
+            record,
+        };
         let record = self.pending.keep(record);
-        let length = 1 + 8 + 4 + record.len();
-        self.pending.push(
+        self.entry(
             Queued::Replace {
                 sequence_number,
                 record,
             },
-            length,
+            &checked,
         );
     }
 
     /// Every held record dropped.
     pub(crate) fn purge(&mut self) {
-        self.pending.push(Queued::Purge, 1);
+        self.entry(Queued::Purge, &Entry::Purge);
     }
 
     /// The counts and switches after a change to any of them.
     pub(crate) fn state(&mut self, state: journal::LogState) {
-        self.pending.push(Queued::State(state), STATE_ENTRY_LEN);
+        self.entry(Queued::State(state), &Entry::State(state));
     }
 
     /// The family's settings, encoded as its applier reads them.
     pub(crate) fn settings(&mut self, settings: &[u8]) {
+        let checked = Entry::Settings(settings);
         let settings = self.pending.keep(settings);
-        let length = 1 + 4 + settings.len();
-        self.pending.push(Queued::Settings(settings), length);
+        self.entry(Queued::Settings(settings), &checked);
     }
 
     /// A completed confirmed receipt.
     pub(crate) fn receipt(&mut self, completed_at_unix_millis: u64, key: &[u8]) {
+        let checked = Entry::Receipt {
+            completed_at_unix_millis,
+            key,
+        };
         let key = self.pending.keep(key);
-        let length = 1 + 8 + 4 + key.len();
-        self.pending.push(
+        self.entry(
             Queued::Receipt {
                 completed_at_unix_millis,
                 key,
             },
-            length,
+            &checked,
         );
     }
 
@@ -325,10 +351,15 @@ impl Building<'_> {
     }
 
     /// Queue the transaction, and return the octets it takes in the
-    /// journal; or queue nothing, when it holds no entry or is longer
+    /// journal; or queue nothing, when one of its entries is one the
+    /// journal cannot keep, when it holds no entry, or when it is longer
     /// than one transaction may be. A family that refuses such a change
-    /// refuses it here, before its writer sees it.
+    /// refuses it here, before its writer sees it: what this queues, the
+    /// codec builds.
     pub(crate) fn end(self) -> Result<usize, NotQueued> {
+        if self.unfit {
+            return Err(NotQueued::Entry);
+        }
         if self.pending.open_entries() == 0 {
             return Err(NotQueued::Empty);
         }
@@ -347,6 +378,7 @@ impl Building<'_> {
 
 impl Drop for Building<'_> {
     fn drop(&mut self) {
+        // An entry that was not queued may have left its octets.
         if self.pending.octets != self.octets || self.pending.arena.len() != self.arena {
             self.pending.give_up(self.arena, self.octets);
         }

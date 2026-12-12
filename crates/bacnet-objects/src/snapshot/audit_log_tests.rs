@@ -287,12 +287,29 @@ fn record_numbers_may_skip_but_never_fall() {
     let mut skipped = snapshot(3);
     skipped.records[0].sequence_number = 2;
     skipped.total_record_count = 40;
-    for octets in [
-        audit_log::encode(&skipped).unwrap(),
-        audit_log::encode_journaled(&skipped).unwrap(),
-    ] {
-        assert_eq!(audit_log::decode(object(), &octets), Ok(skipped.clone()));
-    }
+    let octets = audit_log::encode_journaled(&skipped).unwrap();
+    assert_eq!(audit_log::decode(object(), &octets), Ok(skipped.clone()));
+    // Only as version 5: below it the numbers are consecutive and end at
+    // the count, as every build that reads those versions requires, so
+    // `encode` writes no such image and `decode` reads none.
+    assert_eq!(
+        audit_log::encode(&skipped).unwrap_err().kind(),
+        PersistenceErrorKind::RefusedOnEncode
+    );
+    let mut older = octets;
+    older[8..10].copy_from_slice(&3u16.to_be_bytes());
+    older.truncate(older.len() - 5);
+    older.extend_from_slice(&[0; 4]);
+    let payload = (older.len() - 26 - 4) as u32;
+    older[22..26].copy_from_slice(&payload.to_be_bytes());
+    reseal(&mut older);
+    assert_eq!(
+        audit_log::decode(object(), &older).unwrap_err().kind(),
+        PersistenceErrorKind::Damaged
+    );
+    // The same octets with consecutive numbers are a version 3 image.
+    let whole = audit_log::encode(&snapshot(3)).unwrap();
+    assert_eq!(audit_log::decode(object(), &whole), Ok(snapshot(3)));
     // Round the end of the cycle, where 1 follows 2^64 - 1.
     let mut wrapped = snapshot(3);
     wrapped.records[0].sequence_number = u64::MAX - 1;

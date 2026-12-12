@@ -50,6 +50,8 @@ use writer::{Queue, Wake};
 
 // std: the helpers these use are gated with the file backend's.
 #[cfg(all(test, feature = "std"))]
+mod audit_applier_tests;
+#[cfg(all(test, feature = "std"))]
 mod audit_tests;
 #[cfg(all(test, feature = "std"))]
 mod policy_tests;

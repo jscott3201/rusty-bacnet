@@ -83,7 +83,7 @@ pub struct LogState {
 impl Entry<'_> {
     /// The octets this entry takes in a body, or why the format can't keep
     /// it.
-    pub(super) fn checked_len(&self) -> Result<usize, PersistenceError> {
+    pub(crate) fn checked_len(&self) -> Result<usize, PersistenceError> {
         let payload = match self {
             Self::Append {
                 sequence_number,

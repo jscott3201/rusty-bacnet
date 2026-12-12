@@ -18,10 +18,12 @@
 //! as an unknown version, which is the point: such a build would load the
 //! image and never read the journal. Every integer is big-endian.
 //!
-//! Record numbers rise from each record to the next and never pass
-//! Total_Record_Count, but need not be consecutive: a log that found its
-//! journal damaged, or whose storage failed under a record, skips the
-//! numbers it cannot account for, and a reader sees the gap.
+//! In version 5 record numbers rise from each record to the next and
+//! never pass Total_Record_Count, but need not be consecutive: a log that
+//! found its journal damaged, or whose storage failed under a record,
+//! skips the numbers it cannot account for, and a reader sees the gap.
+//! Below version 5 they are consecutive and end at the count, as every
+//! build that reads those versions requires.
 
 use crate::prelude::*;
 use bacnet_encoding::constructed::{
@@ -91,8 +93,19 @@ pub(crate) fn encode_for_version(
     })
 }
 
+/// The check of an image of `version`: numbers that skip are version 5's
+/// alone, so nothing an older build refuses is written, or read, under an
+/// older version's number.
+fn check_as(snapshot: &AuditLogSnapshot, version: u16) -> Result<(), PersistenceError> {
+    if version == SCHEMA_VERSION_JOURNALED {
+        check_journaled(snapshot)
+    } else {
+        check(snapshot)
+    }
+}
+
 fn encode_slot(snapshot: &AuditLogSnapshot, version: u16) -> Result<Vec<u8>, PersistenceError> {
-    check(snapshot)?;
+    check_as(snapshot, version)?;
     if version == SCHEMA_VERSION_V1 && !snapshot.completed_receipts.is_empty() {
         return Err(crate::snapshot::refused_on_encode(
             "in schema version 1 cannot hold completed receipts",
@@ -339,10 +352,10 @@ fn decode_payload(
     // older build saved nested deeper than an AuditLogQuery-ACK carries
     // (#2483): every field of it is sound, so it is dropped and the rest
     // restores. Only a snapshot that fails its check pays for the search.
-    if check(&snapshot).is_err() {
+    if check_as(&snapshot, version).is_err() {
         drop_too_deep(&mut snapshot);
     }
-    check(&snapshot)
+    check_as(&snapshot, version)
         .map_err(|error| error.with_kind(crate::snapshot::PersistenceErrorKind::Damaged))?;
     Ok(snapshot)
 }
@@ -413,7 +426,40 @@ fn restore_pre_v3_log_status(record: &mut BACnetAuditLogRecord) {
 /// is [`OutOfRange`](PersistenceErrorKind::RefusedOnEncode) and an inconsistency
 /// [`Damaged`](PersistenceErrorKind::Damaged), as the log has always reported
 /// them; the codec relabels both for its direction.
+///
+/// This is the rule of every version below 5, which no build that reads
+/// only those versions takes otherwise: [`check_journaled`] with the
+/// record numbers consecutive and ending at Total_Record_Count.
 pub(crate) fn check(snapshot: &AuditLogSnapshot) -> Result<(), PersistenceError> {
+    check_journaled(snapshot)?;
+    if snapshot
+        .records
+        .last()
+        .is_some_and(|last| last.sequence_number != snapshot.total_record_count)
+    {
+        return Err(crate::snapshot::damaged(
+            "record identities do not match Total_Record_Count",
+        ));
+    }
+    for pair in snapshot.records.windows(2) {
+        let expected = if pair[0].sequence_number == u64::MAX {
+            1
+        } else {
+            pair[0].sequence_number + 1
+        };
+        if pair[1].sequence_number != expected {
+            return Err(crate::snapshot::damaged(
+                "sequence identities are not contiguous",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// [`check`] for the image of a log with a journal (version 5), whose
+/// record numbers rise and never pass Total_Record_Count but may skip
+/// (see the module).
+pub(crate) fn check_journaled(snapshot: &AuditLogSnapshot) -> Result<(), PersistenceError> {
     let too_long = || crate::snapshot::refused_on_encode("length exceeds the slot cap");
     if snapshot.generation == 0 {
         return Err(crate::snapshot::refused_on_encode(

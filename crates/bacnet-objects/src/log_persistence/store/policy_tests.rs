@@ -30,42 +30,69 @@ use crate::snapshot::journal::{DamageCause, SequenceCycle, transactions_after};
 
 type EventLogs = Logs<BACnetEventLogRecord>;
 
-/// The Event Log's image under the other side of every switch.
-struct Acknowledged;
+/// A family of the Event Log's image under another policy, with a floor
+/// under its journal's hard cap.
+macro_rules! family {
+    ($(#[$doc:meta])* $name:ident, $floor:expr, $policy:expr) => {
+        $(#[$doc])*
+        struct $name;
 
-impl ImageFamily for Acknowledged {
-    type Snapshot = LogSnapshot<BACnetEventLogRecord>;
-    type Replaying = Replaying<BACnetEventLogRecord>;
+        impl ImageFamily for $name {
+            type Snapshot = LogSnapshot<BACnetEventLogRecord>;
+            type Replaying = Replaying<BACnetEventLogRecord>;
 
-    const WHAT: &'static str = EventLogs::WHAT;
-    const SCHEMA_VERSION: u16 = EventLogs::SCHEMA_VERSION;
-    const MAX_IMAGE_OCTETS: usize = EventLogs::MAX_IMAGE_OCTETS;
-    const CYCLE: SequenceCycle = EventLogs::CYCLE;
-    const MIN_HARD_CAP: usize = 0;
-    const POLICY: Policy = Policy::ACKNOWLEDGED;
+            const WHAT: &'static str = EventLogs::WHAT;
+            const SCHEMA_VERSION: u16 = EventLogs::SCHEMA_VERSION;
+            const MAX_IMAGE_OCTETS: usize = EventLogs::MAX_IMAGE_OCTETS;
+            const CYCLE: SequenceCycle = EventLogs::CYCLE;
+            const MIN_HARD_CAP: usize = $floor;
+            const POLICY: Policy = $policy;
 
-    fn encode(snapshot: &Self::Snapshot) -> Result<Vec<u8>, PersistenceError> {
-        EventLogs::encode(snapshot)
-    }
-    fn decode(octets: &[u8], object: ObjectIdentifier) -> Result<Self::Snapshot, PersistenceError> {
-        EventLogs::decode(octets, object)
-    }
-    fn generation(snapshot: &Self::Snapshot) -> u64 {
-        EventLogs::generation(snapshot)
-    }
-    fn set_generation(snapshot: &mut Self::Snapshot, generation: u64) {
-        EventLogs::set_generation(snapshot, generation);
-    }
-    fn total_record_count(snapshot: &Self::Snapshot) -> u64 {
-        EventLogs::total_record_count(snapshot)
-    }
-    fn set_total_record_count(snapshot: &mut Self::Snapshot, count: u64) {
-        EventLogs::set_total_record_count(snapshot, count);
-    }
-    fn replaying(image: Self::Snapshot) -> Self::Replaying {
-        EventLogs::replaying(image)
-    }
+            fn encode(snapshot: &Self::Snapshot) -> Result<Vec<u8>, PersistenceError> {
+                EventLogs::encode(snapshot)
+            }
+            fn decode(
+                octets: &[u8],
+                object: ObjectIdentifier,
+            ) -> Result<Self::Snapshot, PersistenceError> {
+                EventLogs::decode(octets, object)
+            }
+            fn generation(snapshot: &Self::Snapshot) -> u64 {
+                EventLogs::generation(snapshot)
+            }
+            fn set_generation(snapshot: &mut Self::Snapshot, generation: u64) {
+                EventLogs::set_generation(snapshot, generation);
+            }
+            fn total_record_count(snapshot: &Self::Snapshot) -> u64 {
+                EventLogs::total_record_count(snapshot)
+            }
+            fn set_total_record_count(snapshot: &mut Self::Snapshot, count: u64) {
+                EventLogs::set_total_record_count(snapshot, count);
+            }
+            fn replaying(image: Self::Snapshot) -> Self::Replaying {
+                EventLogs::replaying(image)
+            }
+        }
+    };
 }
+
+family!(
+    /// The Event Log's image under the other side of every switch.
+    Acknowledged,
+    0,
+    Policy::ACKNOWLEDGED
+);
+
+family!(
+    /// The same, but for a writer that joins queued transactions, and
+    /// with room in its journal for several of the longest.
+    Joining,
+    16 * 1024 * 1024,
+    Policy {
+        one_transaction_a_change: false,
+        ..Policy::ACKNOWLEDGED
+    }
+);
 
 fn oid() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::EVENT_LOG, 1).unwrap()
@@ -286,6 +313,74 @@ fn a_count_more_than_half_the_cycle_on_is_not_taken_from_damage() {
     let far = with_mark(3_000_000_000);
     stays::<Acknowledged>(&far);
     stays::<EventLogs>(&far);
+}
+
+/// The transactions a new log of family `F` stores for queued
+/// transactions of about `sizes` octets each, appended and synchronized
+/// in one pass. The records are octets no applier reads here.
+fn stored_in_one_pass<F>(sizes: &[usize]) -> Vec<usize>
+where
+    F: ImageFamily<Snapshot = LogSnapshot<BACnetEventLogRecord>>,
+{
+    let storage = Counted::new();
+    let read = start::read::<F>(oid(), storage.clone()).unwrap();
+    let handed = state(&LogRecordBuffer::new(8));
+    let started = read
+        .starting
+        .finish(|| handed.snapshot(oid(), Vec::new()))
+        .unwrap();
+    let mut journal = started.journal;
+    let mut pending = Pending::default();
+    let mut number = 0;
+    for size in sizes {
+        let mut building = pending.transaction();
+        let mut left = *size;
+        while left > 0 {
+            let record = vec![0x0e; left.min(1024 * 1024)];
+            number += 1;
+            building.append(number, &record);
+            left -= record.len();
+        }
+        building.end().unwrap();
+    }
+    // No checkpoint: the pass is pressed.
+    journal.pass(None, &pending, true, false, &|| true).unwrap();
+    let journal = storage.files.journal().unwrap();
+    transactions(&journal)
+        .into_iter()
+        .map(|(_, length)| length)
+        .collect()
+}
+
+/// A run of queued transactions is never joined into one longer than a
+/// transaction may be, whatever room the journal has: two of 3 MiB are
+/// two transactions, where joined they would be one of 6 MiB that the
+/// codec refuses after its number was spent.
+#[test]
+fn queued_transactions_are_never_joined_past_one_transaction_s_limit() {
+    use crate::snapshot::journal::MAX_TRANSACTION_LEN;
+
+    const LONG: usize = 3 * 1024 * 1024;
+    let stored = stored_in_one_pass::<Joining>(&[LONG, LONG]);
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert!(stored.iter().all(|length| *length <= MAX_TRANSACTION_LEN));
+    // Three that fit one are still joined, and a fourth starts the next.
+    const SHORT: usize = 1024 * 1024;
+    let stored = stored_in_one_pass::<Joining>(&[SHORT, SHORT, SHORT, LONG]);
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    assert!(stored[0] > 3 * SHORT && stored[0] <= MAX_TRANSACTION_LEN);
+}
+
+/// `one_transaction_a_change`: a writer that ran behind joins what is
+/// queued into one transaction, but not for a family whose every queued
+/// transaction is one request's change.
+#[test]
+fn queued_transactions_are_joined_only_for_a_family_that_does_not_say_otherwise() {
+    assert_eq!(stored_in_one_pass::<Joining>(&[1024, 1024, 1024]).len(), 1);
+    assert_eq!(
+        stored_in_one_pass::<Acknowledged>(&[1024, 1024, 1024]).len(),
+        3
+    );
 }
 
 /// `blank_journal_is_damage`: a journal with no header beside an image
