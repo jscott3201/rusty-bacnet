@@ -1392,7 +1392,8 @@ format version 1, and the strict replay accepts it. At a start, a header
 or body that fails its checksum is damage only if a marker transaction,
 numbered above the last one applied, verifies somewhere after it;
 otherwise the journal is cut at the failure exactly as a torn tail is,
-with no copy, no warning and no number skipped.
+with no copy, no warning and no record number skipped (transaction
+numbers can be: see "After the cut").
 
 **Why it is sound.** A marker is written only after a sync returned, so
 a marker found whole after a failed transaction proves a sync covered
@@ -1455,8 +1456,9 @@ journal, so their numbers are given out again after any restart, as in
 0.16; a reader already past the recovered count can miss the records
 that reuse them. This is the nearest the three logs come to "skipped,
 never given to other records" (§6.5, §12.2 row 7); the Audit Log stores
-each number and is not affected. Whether to keep this rule or fill the
-gap with status records is with the maintainer.
+each number and is not affected. Decision (maintainer, 2026-12-11): the
+count moves on and the kept records renumber; filling the gap with
+status records was the option not taken.
 
 ### 15.5 Smaller decisions
 
