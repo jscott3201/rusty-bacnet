@@ -1332,7 +1332,13 @@ the counts and flags, Settings for the kept settings. Nothing in the
 buffer tracks changes. A difference no entry expresses (a
 `restore_log_buffer`, a purge, records that do not follow on) queues an
 image from memory instead. The writer turns what is queued into one
-transaction under the next number and appends it.
+transaction under the next number and appends it. When the writer ran
+behind and more is queued than the journal may hold at once (the queue
+may hold 1 MiB, a small log's journal 128 KiB), it appends a run of the
+queued changes at a time, each run as long as fits, with a checkpoint
+before each run there is no room for. Each queued change ends at a state
+the log served, so each run does. Only a single change longer than a
+whole journal is refused and answered by an image from memory.
 
 **Sync.** The log's side asks for one when `records` records have been
 queued since the last request, when `interval` has run since the pass

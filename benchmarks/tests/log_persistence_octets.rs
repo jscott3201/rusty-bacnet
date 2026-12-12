@@ -443,20 +443,30 @@ fn a_full_audit_log_hands_storage_its_whole_image_for_every_record() {
     );
 }
 
-/// What the 100th append since the last synchronization allocates on the
+/// What an append that asks for a synchronization allocates on the
 /// caller's thread, in a full log of `size` records of kind `L`.
+///
+/// The log synchronizes at every record here and its writer is idle
+/// before the append, so the queue the record goes into is empty. With
+/// records still queued (99 of them, at the default cadence, if the
+/// writer has not run) the same append may also grow the queue's
+/// buffers, by an amount that follows the writer thread's scheduling.
 fn commit_append_allocations<L: DurableLog>(size: u32) -> (u64, u64) {
     let storage = CountingStorage::memory();
     let (mut log, next) = filled::<L>(1, size, &storage);
-    for index in next..next + 99 {
-        log.append(L::record(index));
-    }
-    let record = L::record(next + 99);
-    let before = storage.counts().syncs;
+    log.cadence(LogCommitCadence {
+        records: 1,
+        ..LogCommitCadence::default()
+    });
+    log.append(L::record(next));
+    log.settle();
+    let record = L::record(next + 1);
+    let before = storage.journal_counts();
     let ((), allocated) = allocations(|| log.append(record));
     log.settle();
-    // The synchronization, and a checkpoint when one was due.
-    assert!(storage.counts().syncs > before);
+    let taken = storage.journal_counts().since(&before);
+    // The record's transaction, its synchronization and the marker.
+    assert_eq!((taken.journal_syncs, taken.transactions), (1, 2));
     allocated
 }
 
@@ -470,33 +480,35 @@ fn copy_ceiling(size: u32, per_record: usize) -> u64 {
 #[test]
 fn the_append_that_synchronizes_allocates_for_its_record_alone() {
     // The log hands its writer the one record (a copy of it, its encoded
-    // transaction and the queue's entry, whose buffer grows now and then),
-    // whatever the log's size; 0.16 copied every resident record here.
+    // entry and the queue's entry), whatever the log's size; 0.16 copied
+    // every resident record here. Measured: 6 calls and 302 octets for a
+    // Trend Log, 61 and 1,418 for an Event Log's alarm, 7 and 380 for a
+    // Trend Log Multiple.
     for size in [1_000, 10_000] {
         let (calls, octets) = commit_append_allocations::<TrendLogObject>(size);
         at_most(&format!("Trend Log of {size}, allocation calls"), calls, 8);
         at_most(
             &format!("Trend Log of {size}, octets allocated"),
             octets,
-            2_048,
+            512,
         );
         let (calls, octets) = commit_append_allocations::<EventLogObject>(size);
-        at_most(&format!("Event Log of {size}, allocation calls"), calls, 80);
+        at_most(&format!("Event Log of {size}, allocation calls"), calls, 64);
         at_most(
             &format!("Event Log of {size}, octets allocated"),
             octets,
-            2_048,
+            1_536,
         );
         let (calls, octets) = commit_append_allocations::<TrendLogMultipleObject>(size);
         at_most(
             &format!("Trend Log Multiple of {size}, allocation calls"),
             calls,
-            80,
+            8,
         );
         at_most(
             &format!("Trend Log Multiple of {size}, octets allocated"),
             octets,
-            2_048,
+            512,
         );
     }
 }

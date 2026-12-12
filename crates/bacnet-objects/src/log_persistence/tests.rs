@@ -88,6 +88,8 @@ pub(crate) struct Counted {
     image_begun: std::sync::atomic::AtomicBool,
     /// Held by a test to keep the writer inside an append.
     gate: Mutex<()>,
+    /// Whether the writer has come to an append, and the wait for it.
+    at_gate: (Mutex<bool>, std::sync::Condvar),
 }
 
 impl Counted {
@@ -109,6 +111,7 @@ impl Counted {
             numbers: Mutex::new(Vec::new()),
             image_begun: std::sync::atomic::AtomicBool::new(false),
             gate: Mutex::new(()),
+            at_gate: (Mutex::new(false), std::sync::Condvar::new()),
         })
     }
 
@@ -133,6 +136,17 @@ impl Counted {
     #[cfg(feature = "std")]
     pub(crate) fn hold_appends(&self) -> std::sync::MutexGuard<'_, ()> {
         self.gate.lock().unwrap()
+    }
+
+    /// Block until the writer has come to an append, which
+    /// [`hold_appends`](Self::hold_appends) then keeps it in.
+    #[cfg(feature = "std")]
+    pub(crate) fn wait_for_a_held_append(&self) {
+        let (reached, signal) = &self.at_gate;
+        let mut reached = reached.lock().unwrap();
+        while !*reached {
+            reached = signal.wait(reached).unwrap();
+        }
     }
 
     fn with<T>(&self, call: impl FnOnce(&FaultyLogStorage) -> T) -> T {
@@ -254,6 +268,8 @@ impl LogStorage for Counted {
     }
 
     fn append(&self, transactions: &[u8]) -> Result<(), Error> {
+        *self.at_gate.0.lock().unwrap() = true;
+        self.at_gate.1.notify_all();
         let _gate = self.gate.lock().unwrap();
         self.numbers.lock().unwrap().extend(
             crate::snapshot::journal::transactions_after(transactions, 0)

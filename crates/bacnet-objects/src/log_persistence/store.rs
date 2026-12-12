@@ -612,6 +612,12 @@ impl<R: SnapshotRecord> LogStore<R> {
         result
     }
 
+    /// Wake the writer `late` before each pass from now on, for tests.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn wake_writer_late(&self, late: core::time::Duration) {
+        self.queue.lock().late = late;
+    }
+
     /// Keep the log as it stands at each hand-over from now on, `now`
     /// first, for tests.
     #[cfg(test)]

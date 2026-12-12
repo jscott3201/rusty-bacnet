@@ -13,7 +13,11 @@
 //!    only after this.
 //! 2. **Append**: the queued entries become one transaction under the
 //!    next number, written at the journal's end. A journal that would
-//!    pass its hard cap is checkpointed first, to the end.
+//!    pass its hard cap is checkpointed first, to the end. A writer that
+//!    ran behind its log can find more queued than a whole journal may
+//!    hold: that goes in as several transactions, each a run of what the
+//!    log's side queued as long as fits, with a checkpoint before each
+//!    run there is no room for. It is not a failure.
 //! 3. **Sync**, when the log's side asked for one and something was
 //!    appended since the last: synchronize the journal, then append a
 //!    sync marker (below).
@@ -55,6 +59,7 @@
 
 use alloc::sync::Arc;
 use core::marker::PhantomData;
+use core::ops::Range;
 use core::sync::atomic::Ordering;
 
 use bacnet_types::error::Error;
@@ -95,6 +100,10 @@ pub(super) struct Queue<R> {
     pub(super) hard_cap: usize,
     /// The writer takes nothing until an image from memory has landed.
     pub(super) refusing: bool,
+    /// For tests: how long the writer waits before it takes the queue,
+    /// as a thread woken late does. The log runs ahead of it meanwhile.
+    #[cfg(all(test, feature = "std"))]
+    pub(super) late: core::time::Duration,
 }
 
 impl<R: SnapshotRecord> Queue<R> {
@@ -107,6 +116,8 @@ impl<R: SnapshotRecord> Queue<R> {
             journal_len: journal.journal_len,
             hard_cap: journal.hard_cap(),
             refusing: false,
+            #[cfg(all(test, feature = "std"))]
+            late: core::time::Duration::ZERO,
         }
     }
 
@@ -176,6 +187,13 @@ impl<R: SnapshotRecord> WriterSide<R> {
         let Some(journal) = journal.as_mut() else {
             return Err(Error::invalid_config("log storage is closed"));
         };
+        #[cfg(all(test, feature = "std"))]
+        {
+            let late = self.queue.lock().late;
+            if !late.is_zero() {
+                std::thread::sleep(late);
+            }
+        }
         let (resync, pending, sync) = {
             let mut queue = self.queue.lock();
             (
@@ -348,20 +366,45 @@ impl<R: SnapshotRecord> Journal<R> {
         Ok(())
     }
 
-    /// Append the queued entries as one transaction.
+    /// Append what is queued: as one transaction when the journal has
+    /// room for it, which it nearly always has. A writer that ran behind
+    /// its log can find more queued than the journal may hold at once;
+    /// that is appended a run of the queued transactions at a time, each
+    /// run as long as fits, with a checkpoint before each run the journal
+    /// has no room for. Only one change of the log longer than a whole
+    /// journal is refused.
     pub(super) fn append(&mut self, pending: &Pending) -> Result<(), Error> {
+        let queued = pending.transactions();
+        let mut from = 0;
+        while from < queued {
+            let mut room = self.hard_cap().saturating_sub(self.journal_len);
+            if pending.run_octets(from..queued) > room && self.last_number != self.image_generation
+            {
+                // At the hard cap the checkpoint runs through first.
+                self.checkpoint(&|| false)?;
+                room = self.hard_cap().saturating_sub(self.journal_len);
+            }
+            let to = pending.fitting(from, room);
+            if to == from {
+                return Err(Error::limit_reached(
+                    "log journal transaction is longer than the journal may be",
+                ));
+            }
+            self.append_run(pending, from..to)?;
+            from = to;
+        }
+        Ok(())
+    }
+
+    /// Append queued transactions `run` as one transaction, which the
+    /// journal has room for.
+    fn append_run(&mut self, pending: &Pending, run: Range<usize>) -> Result<(), Error> {
         let number = self.next_number()?;
         let mut transaction = TransactionBuilder::new(number);
-        for entry in pending.entries() {
+        for entry in pending.entries(run.clone()) {
             transaction.push(&entry)?;
         }
         let octets = transaction.finish()?;
-        if self.journal_len.saturating_add(octets.len()) > self.hard_cap()
-            && self.last_number != self.image_generation
-        {
-            // At the hard cap the checkpoint runs through first.
-            self.checkpoint(&|| false)?;
-        }
         if self.journal_len.saturating_add(octets.len()) > self.hard_cap() {
             return Err(Error::limit_reached(
                 "log journal transaction is longer than the journal may be",
@@ -372,7 +415,7 @@ impl<R: SnapshotRecord> Journal<R> {
         self.storage.append(&octets)?;
         self.journal_len += octets.len();
         self.last_number = number;
-        if let Some(count) = pending.last_sequence_number() {
+        if let Some(count) = pending.last_sequence_number(run) {
             self.total_record_count = count;
         }
         self.unsynced = true;

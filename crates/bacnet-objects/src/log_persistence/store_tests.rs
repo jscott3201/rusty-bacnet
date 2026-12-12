@@ -12,6 +12,8 @@ use bacnet_types::error::Error;
 use super::codec;
 use super::journal_tests::{big_record, live, oid, traced_log};
 #[cfg(feature = "std")]
+use super::store::DurableLog;
+#[cfg(feature = "std")]
 use super::store::MAX_QUEUED_TRANSACTIONS;
 use super::store::MIN_CHECKPOINT_OCTETS;
 use super::tests::{Counted, settled, trend_record};
@@ -131,6 +133,59 @@ fn the_journal_never_passes_its_hard_cap() {
     assert_eq!(stored(&storage), live(&mut log));
 }
 
+/// The same with the writer behind its log, as a thread woken late or a
+/// slow disk puts it: the log then hands over more between two of the
+/// writer's passes than the journal may hold at once. That is no failure
+/// of storage. The writer appends it a run at a time, with a checkpoint
+/// before each run the journal has no room for, and everything handed
+/// over is in storage once the writer is idle: no image from memory, no
+/// number spent on a refused transaction, nothing left for a retry.
+///
+/// (Refused, such a batch made the log write itself from memory; a
+/// second one before that image was seen to land left the log waiting
+/// out its retry delay with its newest records not in storage.)
+#[cfg(feature = "std")]
+#[test]
+fn a_writer_behind_its_log_splits_what_the_journal_cannot_hold_at_once() {
+    for delay in [1, 3, 10] {
+        let storage = Counted::new();
+        let mut log = traced_log(&storage).unwrap();
+        log.set_commit_cadence(NEVER).unwrap();
+        let store = log.durable_parts().0.unwrap();
+        store.wake_writer_late(Duration::from_millis(delay));
+        let mut longest = 0;
+        for hour in 1..=80 {
+            log.add_record(big_record(hour)).unwrap();
+            longest = longest.max(journal_len(&storage));
+        }
+        settled(&mut log);
+        assert!(longest <= 2 * MIN_CHECKPOINT_OCTETS, "{longest}");
+        assert_eq!(
+            stored(&storage),
+            live(&mut log),
+            "the writer {delay} ms late"
+        );
+        // Every image was a checkpoint's: its number is the last
+        // transaction's, where an image from memory takes a new one.
+        let numbers = storage.numbers();
+        assert!(
+            numbers.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{numbers:?}"
+        );
+        let checkpoints = numbers.windows(2).filter(|pair| pair[0] == pair[1]);
+        assert_eq!(
+            checkpoints.count() as u64,
+            storage.images() - 1,
+            "the writer {delay} ms late: {numbers:?}"
+        );
+        // And no number was spent on a transaction that was refused.
+        assert!(
+            numbers.windows(2).all(|pair| pair[1] - pair[0] <= 1),
+            "the writer {delay} ms late: {numbers:?}"
+        );
+    }
+}
+
 /// A checkpoint replays strictly from the slot the store knows valid: if
 /// that slot no longer holds its image, no image is written from it. The
 /// log writes itself from memory instead, and loses nothing.
@@ -201,18 +256,23 @@ fn a_queue_past_its_bound_is_replaced_by_one_image() {
     let mut log = TrendLogObject::with_storage(1, "TL-1", 1000, storage.clone()).unwrap();
     log.set_commit_cadence(NEVER).unwrap();
     let held = storage.hold_appends();
-    let records = MAX_QUEUED_TRANSACTIONS + 40;
+    // The writer takes the first record and is held in its append. Only
+    // then does the queue fill: however late the writer first looks, it
+    // has taken nothing of what follows.
+    log.add_record(trend_record(0)).unwrap();
+    storage.wait_for_a_held_append();
+    let records = MAX_QUEUED_TRANSACTIONS + 1;
     for index in 0..records {
         log.add_record(trend_record((index % 24) as u8)).unwrap();
     }
     drop(held);
     settled(&mut log);
-    // The writer took what was queued when it first looked, was held in
-    // that append, and found an image waiting after it.
+    // The writer found an image waiting after the append it was held
+    // in, in place of the 257 transactions.
     assert_eq!(storage.images(), 2);
-    assert!(storage.appends() <= 2, "{} appends", storage.appends());
+    assert_eq!(storage.appends(), 1);
     let stored = stored(&storage);
-    assert_eq!(stored.total_record_count as usize, records);
+    assert_eq!(stored.total_record_count as usize, records + 1);
     assert_eq!(stored, live(&mut log));
 }
 

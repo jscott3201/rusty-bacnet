@@ -41,11 +41,15 @@ enum Queued {
 pub(crate) struct Pending {
     arena: Vec<u8>,
     entries: Vec<Queued>,
-    /// For each transaction, the index one past its last entry.
-    ends: Vec<usize>,
+    /// For each transaction, the index one past its last entry, and the
+    /// octets of every transaction up to and with it.
+    ends: Vec<(usize, usize)>,
     /// The octets the transactions take in a journal, each framed alone.
     octets: usize,
 }
+
+/// A transaction's header and trailer.
+const FRAMING: usize = journal::TRANSACTION_HEADER_LEN + journal::TRANSACTION_TRAILER_LEN;
 
 /// The octets of a State entry: its kind and payload.
 const STATE_ENTRY_LEN: usize = 1 + 4 + 1 + 8 + 8 + 8 + 4;
@@ -73,7 +77,7 @@ impl Pending {
     }
 
     fn open_entries(&self) -> usize {
-        self.entries.len() - self.ends.last().copied().unwrap_or(0)
+        self.entries.len() - self.first_entry(self.ends.len())
     }
 
     fn keep(&mut self, octets: &[u8]) -> Range<usize> {
@@ -89,23 +93,60 @@ impl Pending {
 
     /// End the transaction the entries pushed since the last one make.
     fn end_transaction(&mut self) {
-        self.octets += journal::TRANSACTION_HEADER_LEN + journal::TRANSACTION_TRAILER_LEN;
-        self.ends.push(self.entries.len());
+        self.octets += FRAMING;
+        self.ends.push((self.entries.len(), self.octets));
     }
 
     /// Drop the entries pushed since the last transaction ended.
     fn give_up(&mut self, arena: usize, octets: usize) {
-        self.entries
-            .truncate(self.ends.last().copied().unwrap_or(0));
+        self.entries.truncate(self.first_entry(self.ends.len()));
         self.arena.truncate(arena);
         self.octets = octets;
     }
 
-    /// Every queued entry, in order, as the journal's codec takes it. The
-    /// writer puts them all in one transaction: each queued transaction
-    /// ends at a state the log served, so their run does too.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
-        self.entries.iter().map(|entry| match entry {
+    /// The index of queued transaction `transaction`'s first entry, or
+    /// of the entry after the last transaction's.
+    fn first_entry(&self, transaction: usize) -> usize {
+        transaction
+            .checked_sub(1)
+            .and_then(|before| self.ends.get(before))
+            .map_or(0, |end| end.0)
+    }
+
+    /// The octets queued before transaction `transaction`.
+    fn octets_before(&self, transaction: usize) -> usize {
+        transaction
+            .checked_sub(1)
+            .and_then(|before| self.ends.get(before))
+            .map_or(0, |end| end.1)
+    }
+
+    /// The octets queued transactions `run` take in the journal as one
+    /// transaction: their entries under one framing.
+    pub(crate) fn run_octets(&self, run: Range<usize>) -> usize {
+        let alone = self
+            .octets_before(run.end)
+            .saturating_sub(self.octets_before(run.start));
+        alone.saturating_sub(FRAMING * run.len().saturating_sub(1))
+    }
+
+    /// The longest run of queued transactions from `from` that takes at
+    /// most `room` octets as one transaction: where it ends, which is
+    /// `from` when not even the first fits.
+    pub(crate) fn fitting(&self, from: usize, room: usize) -> usize {
+        let mut to = from;
+        while to < self.ends.len() && self.run_octets(from..to + 1) <= room {
+            to += 1;
+        }
+        to
+    }
+
+    /// The entries of queued transactions `run`, in order, as the
+    /// journal's codec takes them. The writer puts a run in one
+    /// transaction: each queued transaction ends at a state the log
+    /// served, so a run of them does too.
+    pub(crate) fn entries(&self, run: Range<usize>) -> impl Iterator<Item = Entry<'_>> {
+        self.queued(run).iter().map(|entry| match entry {
             Queued::Append {
                 sequence_number,
                 record,
@@ -121,9 +162,17 @@ impl Pending {
         })
     }
 
-    /// Total_Record_Count after the last queued record, if any is queued.
-    pub(crate) fn last_sequence_number(&self) -> Option<u32> {
-        self.entries.iter().rev().find_map(|entry| match entry {
+    /// What is queued for transactions `run`.
+    fn queued(&self, run: Range<usize>) -> &[Queued] {
+        self.entries
+            .get(self.first_entry(run.start)..self.first_entry(run.end))
+            .unwrap_or_default()
+    }
+
+    /// Total_Record_Count after the last record queued in transactions
+    /// `run`, if they hold one.
+    pub(crate) fn last_sequence_number(&self, run: Range<usize>) -> Option<u32> {
+        self.queued(run).iter().rev().find_map(|entry| match entry {
             Queued::Append {
                 sequence_number, ..
             } => Some(*sequence_number),
