@@ -69,7 +69,10 @@
 //!   marker and no hole for this log. So is a last transaction torn as
 //!   it was written, and a journal with no header;
 //! - the count never moves back, and forward by no more than the
-//!   journal's octets could hold records, or to the mark's.
+//!   journal's octets could hold records, or to the mark's;
+//! - but for a journal with no header, which leaves nothing to read a
+//!   number from: the count then moves by exactly the most records a
+//!   journal beside that image could have held ([`blank_journal_bound`]).
 //!
 //! What the strict comparison is worth: the two replays are one walk in
 //! the codec, with a flag for the places where they part (a transaction
@@ -85,8 +88,8 @@ use bacnet_objects::audit::AuditLogSnapshot;
 use bacnet_objects::snapshot::audit_log;
 use bacnet_objects::snapshot::journal::{
     Damage, DamageCause, Entry, HEADER_LEN, Head, Image, LenientReplay, MARK_LEN, MARK_OFFSET,
-    Mark, MarkState, Replayed, SequenceCycle, StrictReplay, TRANSACTION_HEADER_LEN,
-    TRANSACTIONS_OFFSET, Tail, TransactionBuilder, header,
+    MAX_TRANSACTION_LEN, Mark, MarkState, Replayed, SequenceCycle, StrictReplay,
+    TRANSACTION_HEADER_LEN, TRANSACTIONS_OFFSET, Tail, TransactionBuilder, header,
 };
 use bacnet_types::constructed::{
     BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditLogRecordResult,
@@ -519,6 +522,20 @@ fn audit_image(image: Image) -> Option<AuditLogSnapshot> {
     })
 }
 
+/// The most records an Audit Log's journal holds beside an image of
+/// `image_len` octets, stated here from the design and not from the
+/// store's code: the journal is never longer than twice the image, or
+/// twice 64 KiB, or its header and one transaction of the longest kind,
+/// whichever is most, nor than a slot may be; and no record's entry is
+/// shorter than its kind, its number and its length (13 octets).
+pub fn blank_journal_bound(image_len: usize) -> u64 {
+    let hard_cap = (2 * image_len.max(64 * 1024)).clamp(
+        TRANSACTIONS_OFFSET + MAX_TRANSACTION_LEN,
+        audit_log::MAX_LEN,
+    );
+    ((hard_cap - TRANSACTIONS_OFFSET) / 13) as u64
+}
+
 /// Read `journal` as an Audit Log's start does, beside the image the
 /// setup stands for, and hold the reading to the module's oracle.
 /// `replayed` is the walk's outcome for the same journal and image.
@@ -541,7 +558,13 @@ fn check_audit(journal: &[u8], setup: &Setup, replayed: &Replayed) {
     assert_eq!(audit_log::decode(object(), &again).as_ref(), Ok(snapshot));
 
     let from = image.total_record_count;
-    if recovery.damaged {
+    if recovery.damaged && replayed.head == Head::Blank && replayed.damage.is_none() {
+        assert_eq!(
+            cycle.distance(from, recovery.total_record_count),
+            blank_journal_bound(slot.len()),
+            "{recovery:?}"
+        );
+    } else if recovery.damaged {
         // Forward only, within reach or to the mark's count.
         let moved = cycle.distance(from, recovery.total_record_count);
         let reach = (journal.len() / 13) as u64;

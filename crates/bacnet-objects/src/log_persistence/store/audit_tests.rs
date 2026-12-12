@@ -563,13 +563,44 @@ fn a_tail_that_was_never_a_whole_transaction_is_cut_without_a_copy() {
     }
 }
 
-/// `blank_journal_is_damage`: this log writes its journal's header
-/// before its first image, so an image of this build beside a journal
-/// with none has lost its journal. The start says so, and keeps what is
-/// there.
+/// `blank_journal_is_damage`: a journal with no header beside an image
+/// is damage, with nothing to copy and nothing to read a number from.
+/// Every record it held was numbered after the image, and it held no
+/// more than its hard cap has room for, so the count moves past them
+/// all: here the journal was filled to its cap with the shortest records
+/// a log writes, and the start's count is at or past the last number
+/// given out. The start after it finds a journal again and moves
+/// nothing.
 #[test]
-fn a_blank_journal_beside_an_image_is_damage() {
-    let (files, served) = files_after(&four_records());
+fn a_blank_journal_beside_an_image_moves_the_count_past_all_it_could_have_held() {
+    let storage = Counted::new();
+    let mut log = Log::open(&storage).unwrap();
+    let image = log.served.clone();
+    let cap = log.journal.hard_cap();
+    // Status records, a few thousand to a transaction, with no
+    // checkpoint (the pass is pressed) until the next would not fit.
+    let mut next = log.served.clone();
+    loop {
+        let mut building = log.pending.transaction();
+        for _ in 0..4_000 {
+            add(&mut next, status(LogStatus::LOG_DISABLED), &mut building);
+        }
+        let octets = building.end().unwrap();
+        if storage.files.journal().unwrap().len() + octets > cap {
+            break;
+        }
+        log.journal
+            .pass(None, &log.pending, true, false, &|| true)
+            .unwrap();
+        log.pending.clear();
+        log.served = next.clone();
+    }
+    assert_eq!(storage.images(), 1, "no checkpoint: all of it is journal");
+    let given_out = log.served.total_record_count;
+    assert!(given_out > 100_000, "{given_out}");
+    let files = storage.files.detached();
+    drop(log);
+
     for blank in [None, Some(Vec::new()), Some(vec![0xff; 64])] {
         let files = files.detached();
         files.set_journal(blank.clone());
@@ -578,13 +609,27 @@ fn a_blank_journal_beside_an_image_is_damage() {
         let restarted = Counted::on(&files);
         let log = Log::open(&restarted).unwrap();
         assert!(log.damaged);
-        // The image is the first one: the four records were in the
-        // journal.
+        // The image is the first one: every record was in the journal.
         assert_eq!(log.served.records, []);
-        assert_eq!(state(&log.served), state(&configured()));
-        assert_ne!(served.records.len(), 0);
+        let count = log.served.total_record_count;
+        assert!(count >= given_out, "{count} after {given_out}: {blank:?}");
+        let most = (cap - TRANSACTIONS_OFFSET) as u64 / 13;
+        assert_eq!(count, image.total_record_count + most);
+        assert_eq!(found.skipped, most);
+        let mut level = state(&log.served);
+        level.total_record_count = image.total_record_count;
+        assert_eq!(level, state(&image));
         let journal = restarted.files.journal().unwrap();
         assert_eq!(journal.len(), TRANSACTIONS_OFFSET, "{blank:?}");
+        // Octets that are no journal (erased flash) are kept all the
+        // same; no octets are nothing to keep.
+        let octets = blank.as_ref().is_some_and(|blank| !blank.is_empty());
+        assert_eq!(restarted.files.damaged().len(), usize::from(octets));
+        // The next start finds the journal the first one wrote.
+        drop(log);
+        let again = Log::open(&Counted::on(&restarted.files.detached())).unwrap();
+        assert!(!again.damaged);
+        assert_eq!(again.served.total_record_count, count);
     }
 }
 

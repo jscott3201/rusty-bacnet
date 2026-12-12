@@ -248,7 +248,7 @@ impl Replaying {
 
     /// The octets the state takes as an image, if a transaction has been
     /// applied since the image.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "std"))]
     pub(super) fn image_octets(&self) -> Option<usize> {
         self.image_octets
     }

@@ -150,9 +150,12 @@ pub(crate) struct Policy {
     pub(crate) over_cap_journal_refuses: bool,
     /// A journal with no header beside an image of this build is damage:
     /// the log wrote that journal before its first image, and every
-    /// record since the image was in it. The three logs warn and carry
-    /// on, which is the same loss without the copy and without the
-    /// report a damaged start makes.
+    /// record since the image was in it. There is nothing to read a
+    /// number from, so Total_Record_Count moves on by the most records a
+    /// journal under the log's hard cap can hold: no lost record's
+    /// number is given out again, and a reader sees the gap. The three
+    /// logs warn and carry on, the count where the image left it, which
+    /// is the same loss without the report a damaged start makes.
     pub(crate) blank_journal_is_damage: bool,
     /// The writer never joins two queued transactions into one. Each is
     /// one request's change, which the log answers for by itself: joined,

@@ -46,9 +46,10 @@ use bacnet_types::error::PersistenceError;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::family::{Apply, ImageFamily, Policy};
+use super::writer::hard_cap_beside;
 use crate::snapshot::journal::{
-    self, DamageCause, Entry, Head, Image, LenientReplay, Mark, MarkState, Replayed, Tail,
-    transactions_after,
+    self, DamageCause, Entry, Head, Image, LenientReplay, Mark, MarkState, Replayed, SequenceCycle,
+    Tail, transactions_after,
 };
 
 /// What a start must do to storage for what [`recover`] read.
@@ -169,12 +170,21 @@ pub(crate) fn recover<F: ImageFamily>(
     let too_long = || crate::snapshot::damaged("is longer than a slot may be").in_format(F::WHAT);
     let mut newest: Option<Chosen<F>> = None;
     let mut passed_over = [None, None];
+    // The longest slot, sound or not: the journal's hard cap follows the
+    // newest image's length, and a slot that failed to load may be it.
+    let mut longest_slot = 0;
     for (slot, read) in slots.into_iter().enumerate() {
         let decoded = match read {
             SlotRead::Empty => continue,
-            SlotRead::TooLong => Err(too_long()),
-            SlotRead::Held(octets) => F::decode(octets, object)
-                .map(|snapshot| (snapshot, F::written_version(octets), octets.len())),
+            SlotRead::TooLong => {
+                longest_slot = F::MAX_IMAGE_OCTETS;
+                Err(too_long())
+            }
+            SlotRead::Held(octets) => {
+                longest_slot = longest_slot.max(octets.len());
+                F::decode(octets, object)
+                    .map(|snapshot| (snapshot, F::written_version(octets), octets.len()))
+            }
         };
         match decoded {
             Err(error) if !error.is_damage() => return Err(error),
@@ -297,6 +307,13 @@ pub(crate) fn recover<F: ImageFamily>(
             // entries carried.
             total = replayed.torn_record_count;
         }
+        if finding == Finding::Damaged(DamageCause::Blank) {
+            // Nothing is left to read a number from. Every record the
+            // lost journal held was numbered after the image, and a
+            // journal holds no more of them than its hard cap has room
+            // for: the count goes past them all.
+            total = advanced(cycle, from, most_records_in_a_journal::<F>(longest_slot));
+        }
         if cycle.distance(from, total) > cycle.last() / 2 {
             // More than half the cycle on is behind, in numbers that
             // come round: a count read out of damage that says so is no
@@ -318,6 +335,36 @@ pub(crate) fn recover<F: ImageFamily>(
         highest_number,
         skipped,
     })
+}
+
+/// The octets the shortest Append entry takes in a journal: its kind,
+/// its number, its record's length, and a record of no octets. No record
+/// is that short, so no journal holds more records than its octets
+/// divided by this.
+const SHORTEST_APPEND_OCTETS: usize = 1 + 8 + 4;
+
+/// The most records a journal of family `F` can have held beside slots
+/// of which the longest is `longest_slot` octets: what its hard cap has
+/// room for after the header, in the shortest entries, as if no
+/// transaction took any framing.
+fn most_records_in_a_journal<F: ImageFamily>(longest_slot: usize) -> u64 {
+    let room = hard_cap_beside::<F>(longest_slot).saturating_sub(journal::TRANSACTIONS_OFFSET);
+    u64::try_from(room / SHORTEST_APPEND_OCTETS).unwrap_or(u64::MAX)
+}
+
+/// The count `by` records after `from`, round the cycle (1 follows the
+/// last number). A `by` of the whole cycle or more comes round to
+/// `from`: nothing is skipped by a figure that says nothing.
+fn advanced(cycle: SequenceCycle, from: u64, by: u64) -> u64 {
+    let last = cycle.last();
+    if by >= last || from > last {
+        return from;
+    }
+    match last.checked_sub(from) {
+        Some(left) if by <= left => from.saturating_add(by),
+        Some(left) => by.saturating_sub(left),
+        None => from,
+    }
 }
 
 /// What a replay onto an image that loaded leaves a start to do, under

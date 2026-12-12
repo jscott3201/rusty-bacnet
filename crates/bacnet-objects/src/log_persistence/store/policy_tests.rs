@@ -26,7 +26,9 @@ use crate::log_persistence::tests::{Counted, event_record};
 use crate::log_persistence::{LogSnapshot, MemoryLogFiles};
 use crate::log_reporting::BufferReadyReporting;
 use crate::log_window::LogWindow;
-use crate::snapshot::journal::{DamageCause, SequenceCycle, transactions_after};
+use crate::snapshot::journal::{
+    DamageCause, SequenceCycle, TRANSACTIONS_OFFSET, transactions_after,
+};
 
 type EventLogs = Logs<BACnetEventLogRecord>;
 
@@ -396,10 +398,16 @@ fn a_blank_journal_beside_an_image_is_damage_only_for_a_family_that_says_so() {
         let found = recovered::<EventLogs>(&files).unwrap();
         assert_eq!(found.finding, Finding::LostJournal);
 
+        // The three logs' count stays where the image left it.
+        assert_eq!((found.total_record_count, found.skipped), (0, 0));
+
         let found = recovered::<Acknowledged>(&files).unwrap();
         assert_eq!(found.finding, Finding::Damaged(DamageCause::Blank));
-        // Nothing to read a later number from: the count stays.
-        assert_eq!((found.total_record_count, found.skipped), (0, 0));
+        // Nothing to read a later number from: the count moves by what
+        // a journal under this family's hard cap (128 KiB beside so
+        // short an image) has room for after its header.
+        let most = (128 * 1024 - TRANSACTIONS_OFFSET as u64) / 13;
+        assert_eq!((found.total_record_count, found.skipped), (most, most));
     }
     // No image either is a first open for both.
     let files = MemoryLogFiles::new();
@@ -411,6 +419,25 @@ fn a_blank_journal_beside_an_image_is_damage_only_for_a_family_that_says_so() {
         recovered::<Acknowledged>(&files).unwrap().finding,
         Finding::FirstOpen
     );
+}
+
+/// The count a blank journal moves is a number of the family's cycle:
+/// near the end of 32 bits it comes round past 1, and never to 0.
+#[test]
+fn a_count_moved_for_a_blank_journal_comes_round_the_cycle() {
+    let files = journaled::<Acknowledged>(0);
+    let found = recovered::<Acknowledged>(&files).unwrap();
+    let mut image = found.snapshot.unwrap();
+    image.generation = 9;
+    image.total_record_count = u32::MAX - 5;
+    let spare = usize::from(files.slot(0).is_some_and(|slot| !slot.is_empty()));
+    files.set_slot(spare, Some(codec::encode(&image).unwrap()));
+    files.set_journal(None);
+    let most = (128 * 1024 - TRANSACTIONS_OFFSET as u64) / 13;
+
+    let found = recovered::<Acknowledged>(&files).unwrap();
+    assert_eq!(found.finding, Finding::Damaged(DamageCause::Blank));
+    assert_eq!((found.total_record_count, found.skipped), (most - 5, most));
 }
 
 /// `over_cap_journal_refuses`: a journal too long to read is damage to

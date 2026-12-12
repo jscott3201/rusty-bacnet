@@ -247,6 +247,18 @@ impl<F: ImageFamily> WriterSide<F> {
     }
 }
 
+/// The most a family's journal ever holds beside an image of
+/// `image_len` octets: twice the length a checkpoint is due at (the
+/// image's size, and never under 64 KiB), or the family's floor if that
+/// is more, and never more than a slot may.
+pub(super) fn hard_cap_beside<F: ImageFamily>(image_len: usize) -> usize {
+    image_len
+        .max(MIN_CHECKPOINT_OCTETS)
+        .saturating_mul(2)
+        .max(F::MIN_HARD_CAP)
+        .min(F::MAX_IMAGE_OCTETS)
+}
+
 /// What a checkpoint came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Checkpoint {
@@ -335,13 +347,9 @@ impl<F: ImageFamily> Journal<F> {
         self.image_len.max(MIN_CHECKPOINT_OCTETS)
     }
 
-    /// The most the journal ever holds: twice that, or the family's
-    /// floor if that is more, and never more than a slot may.
+    /// The most the journal ever holds; see [`hard_cap_beside`].
     pub(super) fn hard_cap(&self) -> usize {
-        self.due()
-            .saturating_mul(2)
-            .max(F::MIN_HARD_CAP)
-            .min(F::MAX_IMAGE_OCTETS)
+        hard_cap_beside::<F>(self.image_len)
     }
 
     /// The next number of the counter, spent as it is taken. A counter at

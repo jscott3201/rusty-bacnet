@@ -2338,9 +2338,20 @@ For this family, by its policy:
   The three logs replace a lost journal with a warning. Here every
   transaction in it was acknowledged, so it is `DamageCause::Blank`:
   reported, and answered by an image. There is nothing to read a later
-  number from, so the count cannot be moved past what was lost, and
-  with no octets there is no copy to keep. A reader can see this case
-  only in the warning and the Reliability value (second part).
+  number from, so the count moves by the journal's bound (maintainer,
+  2026-12-12: "Move the count by the journal's bound"): the most
+  records a journal under this log's hard cap can have held, which is
+  the hard cap less the header, divided by the 13 octets of the
+  shortest Append entry (its kind, number and length, with a record of
+  no octets, and no transaction framing counted). The hard cap is taken
+  beside the longest slot found, sound or not, since the newest image
+  sets it and may be the one that failed to load. For a new log that
+  is 4 MiB over 13, about 322,000 numbers. No lost record's number is
+  given out again and a reader sees the gap. The image and the journal
+  header the start writes end it: the next start finds a journal and
+  moves nothing. With no octets there is no copy; octets that are no
+  journal (erased flash) are kept as one. The three logs' count stays
+  where the image left it.
 - **A last transaction torn as it was written.** Its header verified,
   so it carries its number. That number is no longer free: the counter
   goes past it (`replay.rs`), so the image the start writes is not
@@ -2464,9 +2475,8 @@ Conditions on the second part, from this part and its review:
   to be read against the gap and tested with one. AuditLogQuery copes
   already.
 
-Open with the maintainer: whether a blank journal beside an image moves
-the count (§18.4). The rule is in one place, `finding` and the count's
-bound in `store/replay.rs`, so either answer is a few lines.
+The blank journal's count (§18.4) is in one place, `recover` in
+`store/replay.rs`, beside the other counts read out of damage.
 
 ### 18.10 Not verified
 

@@ -398,7 +398,18 @@ impl<F: ImageFamily> Starting<F> {
                         "A damaged log journal could not be copied aside"
                     );
                 }
-                if skipped == 0 {
+                if cause == crate::snapshot::journal::DamageCause::Blank {
+                    // Nothing to copy, and nothing to read a number
+                    // from.
+                    log_warn!(
+                        log = %oid,
+                        skipped_record_numbers = skipped,
+                        "A log's journal is gone from beside its image: every record since \
+                         that image is lost. The log starts from the image, and \
+                         Total_Record_Count moves past every record number a journal of this \
+                         log could have given out"
+                    );
+                } else if skipped == 0 {
                     // Nothing after the damage named a later number, or
                     // what did was no count to go on from (more than half
                     // the cycle on).

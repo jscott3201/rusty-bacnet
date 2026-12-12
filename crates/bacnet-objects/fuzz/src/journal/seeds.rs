@@ -503,7 +503,9 @@ fn the_audit_seeds_are_what_they_are_named() {
         assert!(read.damaged, "{name}");
         assert_eq!(read.total_record_count, count, "{name}");
     }
-    for name in ["audit-failed-checksum", "audit-blank"] {
-        assert!(read(name).damaged, "{name}");
-    }
+    assert!(read("audit-failed-checksum").damaged);
+    // Nothing to read a number from: past all a journal could hold.
+    let blank = read("audit-blank");
+    assert!(blank.damaged);
+    assert!(blank.total_record_count > 10 + 300_000);
 }

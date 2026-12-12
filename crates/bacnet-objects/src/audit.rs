@@ -53,7 +53,7 @@ pub use receipt::{
     MAX_COMPLETED_AUDIT_RECEIPTS,
 };
 // For the journal's applier, which takes a receipt as the log does.
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 pub(crate) use receipt::insert as insert_receipt;
 pub(crate) use receipt::insert_removing;
 // For the crate's table of range refusal texts (#1833).
