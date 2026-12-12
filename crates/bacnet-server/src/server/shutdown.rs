@@ -64,8 +64,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// An application holding the database is not waited for, beyond the
     /// bounded wait for release tasks described below and one more case:
     /// when the database has one of those three kinds of log in it, stop
-    /// waits up to 5 s for the guard (the same 5 s as that bounded wait,
-    /// not 5 more), so that a read in flight does not
+    /// waits for the guard for what is left of those same 5 s (5 s in
+    /// all, not 5 more), so that a read in flight does not
     /// leave a log's storage taken; past that it warns, naming the logs,
     /// and returns. Either way the objects then settle, and the logs let
     /// go of their storage, from a task once the application lets go, and
@@ -201,16 +201,14 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // stage from a task of its own (#2493). Let those finish, so none
         // holds the guard as the objects settle (#2495), but for a bounded
         // time: one behind an application's guard must not hold stop up.
-        let released = self.request_tasks.stage_releases().wait_at_stop().await;
+        let waiting = tokio::time::Instant::now();
+        self.request_tasks.stage_releases().wait_at_stop().await;
         // No request is left to take or release a staged save, and the
         // operation task that would drop one is gone: put storage back to
-        // what each object serves before stop returns (#1363). A database
-        // already waited for above is not waited for again.
-        let guard_wait = if released {
-            super::durable_writes::RELEASE_GUARD_WAIT
-        } else {
-            std::time::Duration::ZERO
-        };
+        // what each object serves before stop returns (#1363). A held
+        // database gets what the wait above left of its bound.
+        let guard_wait =
+            super::durable_writes::RELEASE_GUARD_WAIT.saturating_sub(waiting.elapsed());
         super::durable_writes::settle_forgotten(&self.db, guard_wait).await;
         // Nothing can own a Command or Channel run any more. End the runs let
         // go of while the database was busy where they stood, then any run no

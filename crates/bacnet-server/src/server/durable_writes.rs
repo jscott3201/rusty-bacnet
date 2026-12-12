@@ -605,37 +605,51 @@ pub(super) const SLOW_SAVE_REPEAT: Duration = Duration::from_secs(30);
 /// one exception is a database with a Trend Log, Trend Log Multiple or
 /// Event Log in it: `stop()` then gives the guard [`RELEASE_GUARD_WAIT`],
 /// so that a read in flight does not leave a log's storage taken (#2921).
-/// `guard_wait` is that bound, or nothing when the wait for release tasks
-/// has spent it already: the two share one bound. A task
+/// `guard_wait` is what the wait for release tasks left of that bound:
+/// the two, and every wait for the guard here, share it
+/// ([`guard_at_stop`]). A task
 /// releasing a dropped local write's stage would look the same, so `stop()`
 /// waits for those first ([`StageReleases`], #2495).
-pub(super) async fn settle_forgotten(db: &Arc<RwLock<ObjectDatabase>>, guard_wait: Duration) {
+pub(super) async fn settle_forgotten(db: &Arc<RwLock<ObjectDatabase>>, mut guard_wait: Duration) {
     for _ in 0..2 {
-        let waits = match db.try_write() {
-            Ok(mut db) => settle_all(&mut db),
-            Err(_) => {
-                // Asked before the task queues for the guard, which would
-                // shut this read out.
-                let logs = logs_at_stop(db);
-                let settling = settle_when_free(db);
-                // A guard held for a moment, as a read in flight is, lets
-                // go well inside this wait; one the application keeps
-                // does not, and stop goes on without it. With no log to
-                // let go of there is nothing to wait for (#2617).
-                if let Some(logs) = logs
-                    && tokio::time::timeout(guard_wait, settling).await.is_err()
-                {
-                    warn_still_held(&logs);
-                }
-                return;
-            }
+        let Some(mut guard) = guard_at_stop(db, &mut guard_wait).await else {
+            settle_when_free(db);
+            return;
         };
+        let waits = settle_all(&mut guard);
+        drop(guard);
         if waits.is_empty() {
             break;
         }
         wait_for_saves(db, &waits).await;
     }
     release_storage(db, guard_wait).await;
+}
+
+/// The database's write guard for `stop()`: at once when it is free.
+/// When it is held and the database has logs to let go of
+/// ([`logs_at_stop`]), the guard is waited for, for what is left of
+/// `guard_wait`, which the wait is taken off: a guard held for a moment,
+/// as a read in flight is, lets go well inside it; one the application
+/// keeps does not, and a warning then names the logs. Only the guard is
+/// timed, never storage. `None` when `stop()` goes on without the guard.
+async fn guard_at_stop(
+    db: &Arc<RwLock<ObjectDatabase>>,
+    guard_wait: &mut Duration,
+) -> Option<tokio::sync::OwnedRwLockWriteGuard<ObjectDatabase>> {
+    if let Ok(guard) = Arc::clone(db).try_write_owned() {
+        return Some(guard);
+    }
+    // Asked before this queues for the guard, which would shut the read
+    // out. With no log to let go of there is nothing to wait for (#2617).
+    let logs = logs_at_stop(db)?;
+    let started = tokio::time::Instant::now();
+    let waited = tokio::time::timeout(*guard_wait, Arc::clone(db).write_owned()).await;
+    *guard_wait = guard_wait.saturating_sub(started.elapsed());
+    if waited.is_err() {
+        warn_still_held(&logs);
+    }
+    waited.ok()
 }
 
 /// How long `stop()` waits for the database guard before its objects let
@@ -648,10 +662,8 @@ pub(super) const RELEASE_GUARD_WAIT: Duration = Duration::from_secs(5);
 /// can be opened again at once, by this process too, whoever still holds
 /// the server or its database (#2921).
 ///
-/// The guard is waited for, since a read in flight holds it for a moment;
-/// for at most [`RELEASE_GUARD_WAIT`], since an application may hold it
-/// for good. Past that a warning names the logs, and a task lets go of
-/// their storage once the guard is free.
+/// The guard is taken as [`guard_at_stop`] says; without it a task lets
+/// go of the storage once the database is free.
 ///
 /// Under the guard each object only queues what it still has to save
 /// and stops storing
@@ -661,27 +673,10 @@ pub(super) const RELEASE_GUARD_WAIT: Duration = Duration::from_secs(5);
 /// close run on the blocking pool with the guard let go. That wait has no
 /// limit, as the wait for the saves has none: storage that hangs holds
 /// `stop()` up, with the same warnings.
-async fn release_storage(db: &Arc<RwLock<ObjectDatabase>>, guard_wait: Duration) {
-    let mut guard = match Arc::clone(db).try_write_owned() {
-        Ok(guard) => guard,
-        Err(_) => {
-            let logs = logs_at_stop(db);
-            let waiting = tokio::time::timeout(guard_wait, Arc::clone(db).write_owned());
-            match logs {
-                Some(logs) => match waiting.await {
-                    Ok(guard) => guard,
-                    Err(_) => {
-                        warn_still_held(&logs);
-                        release_when_free(db);
-                        return;
-                    }
-                },
-                None => {
-                    release_when_free(db);
-                    return;
-                }
-            }
-        }
+async fn release_storage(db: &Arc<RwLock<ObjectDatabase>>, mut guard_wait: Duration) {
+    let Some(mut guard) = guard_at_stop(db, &mut guard_wait).await else {
+        release_when_free(db);
+        return;
     };
     let releases = take_releases(&mut guard);
     drop(guard);
@@ -720,10 +715,17 @@ fn warn_still_held(logs: &str) {
 }
 
 /// Let go of the objects' storage from a task, once the database is free.
+/// A runtime that shuts down first drops the task, which is logged; the
+/// objects then let go as they drop.
 fn release_when_free(db: &Arc<RwLock<ObjectDatabase>>) {
     let db = Arc::clone(db);
     tokio::spawn(async move {
+        let mut waiting = crate::command_lists::Waiting(Some(
+            "runtime dropped the task letting go of the objects' storage after stop(); \
+             each object lets go of its storage when it is dropped",
+        ));
         let releases = take_releases(&mut *db.write().await);
+        waiting.0 = None;
         finish_releases(&db, releases).await;
         drop(super::drop_database_off_runtime(db));
     });
@@ -786,8 +788,8 @@ async fn finish_releases(
 /// its storage; a runtime that shuts down first drops the task, which is
 /// logged, and the objects then put storage back as they drop. The task
 /// may outlive every other handle on the database, so it lets go of its
-/// own off the runtime (#1513). The handle ends when the task has.
-fn settle_when_free(db: &Arc<RwLock<ObjectDatabase>>) -> tokio::task::JoinHandle<()> {
+/// own off the runtime (#1513).
+fn settle_when_free(db: &Arc<RwLock<ObjectDatabase>>) {
     tracing::info!("The database is held at stop(); staged writes settle once it is free");
     let db = Arc::clone(db);
     tokio::spawn(async move {
@@ -803,7 +805,7 @@ fn settle_when_free(db: &Arc<RwLock<ObjectDatabase>>) -> tokio::task::JoinHandle
         waiting.0 = None;
         finish_releases(&db, releases).await;
         drop(super::drop_database_off_runtime(db));
-    })
+    });
 }
 
 /// Settle every object's forgotten staged writes: each object that keeps

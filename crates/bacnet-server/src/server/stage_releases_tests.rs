@@ -66,7 +66,8 @@ fn waits_for_nothing(releases: &StageReleases) -> bool {
         .unwrap();
     paused.block_on(async {
         let started = tokio::time::Instant::now();
-        releases.wait_at_stop().await && started.elapsed().is_zero()
+        releases.wait_at_stop().await;
+        started.elapsed().is_zero()
     })
 }
 
@@ -128,7 +129,7 @@ fn a_release_task_gives_up_its_place_only_once_the_guard_is_free() {
         let _ = free.send(checked.try_write().is_ok());
     });
     drop(guard);
-    assert!(staging.block_on(releases.wait_at_stop()));
+    staging.block_on(releases.wait_at_stop());
     assert_eq!(
         was_free.try_recv(),
         Ok(true),

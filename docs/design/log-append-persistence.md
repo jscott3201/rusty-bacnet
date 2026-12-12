@@ -1588,15 +1588,15 @@ PR 6's.
   `set_commit_cadence` by that name. The writer thread stays parked
   until the log drops. When the database holds a Trend Log, Trend Log
   Multiple or Event Log (or cannot be read to tell), stop waits for the
-  guard up to 5 s (a read in flight lets go well inside that), then
-  warns and leaves a task to release when the database is free; a
-  database with none of them is not waited for, as before (#2617 pins
-  that a stop does not wait for an application's guard). The server
-  cannot tell a log with storage from one without until it has the
-  write guard, so a log without storage brings the wait too. The 5 s
-  are shared with stop's earlier wait for the tasks releasing dropped
-  local writes: when that one ran out, the guard is not waited for
-  again. The wait
+  guard (a read in flight lets go well inside the wait), then warns and
+  leaves a task to release when the database is free; a database with
+  none of them is not waited for, as before (#2617 pins that a stop
+  does not wait for an application's guard). The server cannot tell a
+  log with storage from one without until it has the write guard, so a
+  log without storage brings the wait too. One bound of 5 s covers
+  stop's earlier wait for the tasks releasing dropped local writes and
+  every wait for the guard after it: each takes what the ones before
+  left. Only the guard is timed, never storage. The wait
   for storage has no limit,
   as stop's wait for saves has none, with a warning naming the objects
   after 5 s and every 30 s. Before this the lock went only when the log
@@ -1609,6 +1609,13 @@ PR 6's.
   depend on who else holds a clone of the storage. Today the lock goes
   when the last handle on the storage drops: a caller that keeps its own
   keeps the storage open.
+- **Stop, for PR 5.** The server's `logs_at_stop` matches the three log
+  types and must include the Audit Log once it holds a lock (or key on
+  "holds a lock" instead of the type). `StorageRelease::finish` should
+  return a `Result`, so that a failed final Audit Log save shows at
+  stop. And `journal_final` at the hard cap still blocks under the
+  database guard, through `wait_for`: the last hand-over waits for the
+  checkpoint there.
 - **The counter rule** of §15.3 ("After the cut") holds for any record
   type: PR 5's start must write an image, not append, whenever a
   transaction verifies past the last one applied.
