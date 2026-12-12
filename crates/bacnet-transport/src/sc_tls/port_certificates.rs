@@ -12,12 +12,21 @@
 //!    this node could run on? Each File holds exactly one certificate that
 //!    decodes, the operational certificate is for the key the node already
 //!    holds, and trust and identity fit the authentication policy. The
-//!    answer is the configuration that would run: the same key and every
-//!    setting of this one, with TLS configurations of its own.
-//! 2. [`ScNodeTlsConfig::port_certificate_verdict`]: would a peer that
-//!    trusts the same issuers take the operational certificate, now? As a
-//!    client's, which is what a hub and a peer this node dials check; and,
-//!    for a port that accepts direct connections, as a server's too.
+//!    answer is a [`ScPortCertificateCandidate`]: the configuration that
+//!    would run (the same key and every setting of this one, with TLS
+//!    configurations of its own), held back until the second question is
+//!    answered.
+//! 2. The candidate's verdict: would a peer that trusts the same issuers
+//!    take the operational certificate, now? As a client's, which is what
+//!    a hub and a peer this node dials check; and, for a port that accepts
+//!    direct connections, as a server's too.
+//!
+//! **No configuration without the verdict.** A candidate gives up its
+//! configuration only through [`ScPortCertificateCandidate::verified`] or,
+//! for a start that loads stored certificates,
+//! [`ScPortCertificateCandidate::verified_or_outside_validity`], so no
+//! caller can run on written certificates whose chain, dates and usages
+//! were never asked about.
 //!
 //! **Every verdict is the TLS library's.** The PEM is decoded by
 //! rustls-pki-types, each certificate parsed by rustls, the key compared by
@@ -59,7 +68,9 @@ const CERTIFICATE: &str = "CERTIFICATE";
 
 /// A BACnet/SC port's three certificates, as its File objects hold them:
 /// PEM text, one certificate each.
-#[derive(Clone, Copy, Debug)]
+///
+/// Its `Debug` output gives each one's length, not its text.
+#[derive(Clone, Copy)]
 pub struct ScPortCertificates<'a> {
     /// The operational certificate: this node's own, for the key it holds.
     pub operational: &'a [u8],
@@ -67,6 +78,15 @@ pub struct ScPortCertificates<'a> {
     /// slot with no certificate is empty (no octets at all); at least one
     /// must hold one.
     pub issuers: [&'a [u8]; 2],
+}
+
+impl fmt::Debug for ScPortCertificates<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScPortCertificates")
+            .field("operational_octets", &self.operational.len())
+            .field("issuer_octets", &self.issuers.map(<[u8]>::len))
+            .finish()
+    }
 }
 
 /// One of a BACnet/SC port's certificate Files.
@@ -255,20 +275,21 @@ impl ScNodeTlsConfig {
     /// already holds, the operational certificate alone as its identity,
     /// the issuers as its only trust, and every other setting of this
     /// configuration (the key-exchange and authentication policies, the
-    /// peer chain limit, the hub name check and key pins). This
-    /// configuration is not changed.
+    /// peer chain limit, the hub name check and key pins), as a candidate
+    /// that gives it up only through a verdict. This configuration is not
+    /// changed.
     ///
-    /// The result has TLS configurations of its own, so it shares no
-    /// session cache with this one: a session made before a change of
-    /// trust is never resumed after it.
+    /// The candidate's configuration has TLS configurations of its own, so
+    /// it shares no session cache with this one: a session made before a
+    /// change of trust is never resumed after it.
     ///
     /// It checks that each File holds exactly one certificate that
     /// decodes, that the operational certificate is for the held key, and
     /// that trust and identity fit the authentication policy; each check
     /// is the TLS library's. It does not ask
     /// whether the issuers verify the operational certificate, or look at
-    /// its dates and usages: [`Self::port_certificate_verdict`] on the
-    /// result does.
+    /// its dates and usages: the candidate's verdict does, and there is no
+    /// way to the configuration around it.
     ///
     /// ```
     /// use bacnet_transport::sc_tls::{
@@ -280,15 +301,29 @@ impl ScNodeTlsConfig {
     ///     written: &ScPortCertificates<'_>,
     ///     accepts_direct_connections: bool,
     /// ) -> Result<ScNodeTlsConfig, ScPortCertificateFault> {
-    ///     let next = running.with_port_certificates(written)?;
-    ///     next.port_certificate_verdict(accepts_direct_connections, UnixTime::now())?;
-    ///     Ok(next)
+    ///     running
+    ///         .with_port_certificates(written)?
+    ///         .verified(accepts_direct_connections, UnixTime::now())
+    /// }
+    /// ```
+    ///
+    /// A candidate is not a configuration:
+    ///
+    /// ```compile_fail,E0308
+    /// use bacnet_transport::sc_tls::{
+    ///     ScNodeTlsConfig, ScPortCertificateFault, ScPortCertificates,
+    /// };
+    /// fn unchecked(
+    ///     running: &ScNodeTlsConfig,
+    ///     written: &ScPortCertificates<'_>,
+    /// ) -> Result<ScNodeTlsConfig, ScPortCertificateFault> {
+    ///     running.with_port_certificates(written)
     /// }
     /// ```
     pub fn with_port_certificates(
         &self,
         certificates: &ScPortCertificates<'_>,
-    ) -> Result<Self, ScPortCertificateFault> {
+    ) -> Result<ScPortCertificateCandidate, ScPortCertificateFault> {
         use ScPortCertificateFault as Fault;
         use ScPortCertificateFile as File;
         let malformed = |file| Fault::Malformed { file };
@@ -335,7 +370,8 @@ impl ScNodeTlsConfig {
         let material = (self.material())
             .recertified(issuers, operational)
             .map_err(fault)?;
-        self.rebuilt_over(material).map_err(fault)
+        let config = self.rebuilt_over(material).map_err(fault)?;
+        Ok(ScPortCertificateCandidate { config })
     }
 
     /// Whether a peer that trusts this configuration's CAs, and runs its
@@ -354,11 +390,32 @@ impl ScNodeTlsConfig {
     /// The first refusal is the one reported, the client's before the
     /// server's. [`ScPortCertificateFault::is_outside_validity`] says
     /// whether it is the date alone.
+    ///
+    /// This is the verdict on a configuration that already runs or was
+    /// already verified. Written certificates are asked through their
+    /// [`ScPortCertificateCandidate`], which is the only way to their
+    /// configuration.
     pub fn port_certificate_verdict(
         &self,
         direct_accept: bool,
         at: UnixTime,
     ) -> Result<(), ScPortCertificateFault> {
+        match (self.port_certificate_faults(direct_accept, at)?.into_iter())
+            .flatten()
+            .next()
+        {
+            Some(fault) => Err(fault),
+            None => Ok(()),
+        }
+    }
+
+    /// The library's refusal in each role the port needs, the client's
+    /// first; or the fault that kept it from being asked.
+    fn port_certificate_faults(
+        &self,
+        direct_accept: bool,
+        at: UnixTime,
+    ) -> Result<[Option<ScPortCertificateFault>; 2], ScPortCertificateFault> {
         use ScPortCertificateFault as Fault;
         let verdicts = acceptance::of(
             self.material(),
@@ -368,15 +425,81 @@ impl ScNodeTlsConfig {
         )
         .map_err(|_| Fault::Configuration)?;
         let refused = |role| move |refusal| Fault::Refused { role, refusal };
-        verdicts
-            .as_client
-            .map_err(refused(ScPortCertificateUse::Client))?;
-        if direct_accept {
-            verdicts
-                .as_server
-                .map_err(refused(ScPortCertificateUse::Server))?;
+        let client = (verdicts.as_client.err()).map(refused(ScPortCertificateUse::Client));
+        let server = (verdicts.as_server.err())
+            .filter(|_| direct_accept)
+            .map(refused(ScPortCertificateUse::Server));
+        Ok([client, server])
+    }
+}
+
+/// The configuration a node would run on written certificates
+/// ([`ScNodeTlsConfig::with_port_certificates`]), before anyone has asked
+/// whether a peer would take them.
+///
+/// It holds the configuration and gives it up only through a verdict of
+/// the TLS library's certificate verifiers
+/// ([`ScNodeTlsConfig::port_certificate_verdict`]): [`Self::verified`], or
+/// [`Self::verified_or_outside_validity`] for a start. It has no other
+/// accessor, is not `Clone`, and its `Debug` output names nothing it holds.
+pub struct ScPortCertificateCandidate {
+    config: ScNodeTlsConfig,
+}
+
+impl fmt::Debug for ScPortCertificateCandidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScPortCertificateCandidate")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScPortCertificateCandidate {
+    /// The verdict alone, as a dry run asks it (the port's
+    /// VALIDATE_CHANGES command): whether a peer takes the operational
+    /// certificate at `at`, as a client's and, with `direct_accept`, as a
+    /// server's too. See [`ScNodeTlsConfig::port_certificate_verdict`].
+    pub fn verdict(&self, direct_accept: bool, at: UnixTime) -> Result<(), ScPortCertificateFault> {
+        self.config.port_certificate_verdict(direct_accept, at)
+    }
+
+    /// The configuration, if the verdict at `at` passes in every role the
+    /// port needs; else the first fault, the client role's before the
+    /// server's. This is the way an activation takes.
+    pub fn verified(
+        self,
+        direct_accept: bool,
+        at: UnixTime,
+    ) -> Result<ScNodeTlsConfig, ScPortCertificateFault> {
+        self.verdict(direct_accept, at)?;
+        Ok(self.config)
+    }
+
+    /// The configuration, if the only thing the verdict at `at` holds
+    /// against the operational certificate is its date
+    /// ([`ScPortCertificateFault::is_outside_validity`]); that fault comes
+    /// back beside it, for the caller to log and show. Any other fault, in
+    /// either role the port needs, refuses.
+    ///
+    /// This is for a start that loads stored certificates, and for nothing
+    /// else: a certificate expires on its own, so a device that restarts
+    /// with the certificates it was activated on comes up and says so,
+    /// where an activation takes no certificate outside its validity
+    /// period ([`Self::verified`]).
+    ///
+    /// The library reports one refusal per role, so a certificate outside
+    /// its validity period is not asked about anything the library checks
+    /// after the date. Stored certificates passed [`Self::verified`] when
+    /// they were activated; the storage has to keep them as they were.
+    pub fn verified_or_outside_validity(
+        self,
+        direct_accept: bool,
+        at: UnixTime,
+    ) -> Result<(ScNodeTlsConfig, Option<ScPortCertificateFault>), ScPortCertificateFault> {
+        let faults = self.config.port_certificate_faults(direct_accept, at)?;
+        if let Some(other) = (faults.iter().flatten()).find(|fault| !fault.is_outside_validity()) {
+            return Err(*other);
         }
-        Ok(())
+        Ok((self.config, faults.into_iter().flatten().next()))
     }
 }
 

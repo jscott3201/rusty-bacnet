@@ -50,6 +50,15 @@ test = false
 doc = false
 bench = false
 
+# A BACnet/SC port's stored certificates and settings (#2852), on octets
+# alone: no backend.
+[[bin]]
+name = "sc_port_restore"
+path = "fuzz_targets/sc_port_restore.rs"
+test = false
+doc = false
+bench = false
+
 [[bin]]
 name = "log_restore_file"
 path = "fuzz_targets/log_restore_file.rs"

@@ -1507,6 +1507,14 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   running settings record, through the function every setter uses. The
   result has client and server configurations of its own, so no session
   cache is shared with the running one.
+- *No configuration without the verdict.* That call returns a
+  `ScPortCertificateCandidate`, not a configuration. The candidate gives
+  the configuration up only through `verified` (an activation: every
+  fault refuses) or `verified_or_outside_validity` (a start: a fault of
+  the date alone comes back beside the configuration, to be logged and
+  shown; every other fault refuses). `verdict` is the dry run and yields
+  nothing. A caller therefore cannot run on written or stored
+  certificates whose chain, dates and usages were never asked about.
 - *The verdicts.* `ScPortCertificateFault` sorts the library's answers and
   maps to §6.9's table. Not yet valid is reported as expired, since the
   code's meaning is a date outside the validity period. With both issuer
@@ -1518,7 +1526,10 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   (one block of the label, base64 lines, nothing else) moved to
   `bacnet_types::sc_port::is_one_pem_block`, and both the Files and the
   checks call it. It reads the framing only; the certificate is the
-  library's to decode.
+  library's to decode. The rule takes one spelling of a File: no blank
+  line between the block's two marker lines, and padding only at the end
+  of the last base64 line. Blank lines around the block and spaces
+  around a line are still passed over.
 - *An intermediate as trust.* Tried: a trust store takes an issuing CA that
   is not self-signed as an anchor, and a leaf then verifies with no
   intermediate presented. Both slot layouts of §6.7 are tests.
@@ -1530,12 +1541,58 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   regular file, and fails a save whose directory sync failed. A filesystem
   that cannot synchronize a directory fails the save too: §6.6 asks that a
   save be complete only when the rename is durable, and there it is not
-  known to be. Windows has no directory sync std can reach, so the save
-  stands there, and the file takes its directory's permissions.
+  known to be.
+- *Who can write the storage decides the trust.* The stored issuers are
+  the trust anchors after the next start, so the file and its directory
+  need the protection the private key has, on every platform. On Unix the
+  file backend creates missing directories with mode 0700, and both a
+  load and a save refuse a directory that its group or others can write
+  to, or that belongs to neither the process's effective user nor root; a
+  load also refuses a file of another user or one its group or others can
+  write to. The directory is opened first and the file through it
+  (`openat`, no link followed), and the checks are made on those two
+  handles, so what is checked is what is read. A directory that fails is
+  refused even when it holds no file: a removed file must not read as
+  "nothing saved" and bring the builder's certificates back. Directories
+  further up and access control lists are not checked. The checks need
+  the effective user and `openat`, which std does not give without
+  unsafe code; they come from `nix` (already in the workspace), Unix
+  only, behind the crate's `std` feature.
+- *Windows.* Nothing is checked there: the file takes its directory's
+  inherited permissions, and the deployment has to keep the directory's
+  access control list to the device's account. A save there is **not
+  known to be durable**: std has no directory sync and no rename that is
+  written through, so a power loss shortly after a save may bring the
+  earlier file back, and with it a removed issuer. The save still
+  succeeds; one function (`durable` in `sc_persistence.rs`) holds that
+  decision, and one line there turns it into a refusal. Whether Windows
+  refuses instead is the maintainer's to decide.
+- *Not signed.* The snapshot is not authenticated with the held key; the
+  file's protection is the operating system's. Whether to sign it is with
+  the maintainer.
 - *No key file.* §6.6 keeps the key out of storage, so there is no key
   file for this work to create; the owner-only rule is applied to the
   stored trust state, whose integrity is what an attacker with write
   access to it would want.
+
+**For the later parts.**
+
+- 3b-2 takes the three asks of 3a's review: the `debug_assert!` that
+  `keep_sc_port` finds no port held, the note where `decide_attempts`
+  walks past a Command kind error, and the File kinds of
+  `ScPortChangeKind`.
+- 3b-3's start path builds its configuration from stored certificates
+  through `verified_or_outside_validity`, and an activation through
+  `verified`; the candidate type leaves no other way. Start also probes
+  the storage (a save of the state it loaded, or of the builder's) and
+  reports, in the log and to the application, when SC port changes
+  cannot be activated on it: a filesystem with no directory sync, a
+  directory the Unix checks refuse, or a platform whose saves are not
+  known to be durable.
+- 3b-4 adds the check of the configured hubs' chains against the new
+  issuers. No real link implements `activate` before that check is in
+  place: until then a change of trust could cut the device off from its
+  hub with no way back over the network.
 
 ## 7. Identity
 

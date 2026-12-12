@@ -28,6 +28,10 @@ impl Scratch {
         ));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
+        // Whatever the process's mask leaves: the store refuses a
+        // directory its group or others can write to.
+        #[cfg(unix)]
+        set_mode(&directory, 0o700);
         Self(directory)
     }
 
@@ -50,6 +54,23 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[cfg(unix)]
+fn refused_with(error: &Error, text: &str) -> bool {
+    matches!(error, Error::InvalidConfig(_)) && error.to_string().contains(text)
 }
 
 fn port() -> ObjectIdentifier {
@@ -85,9 +106,48 @@ fn nothing_saved_loads_as_none_and_a_save_loads_back() {
 }
 
 #[test]
-fn an_empty_path_is_refused() {
-    let error = FileScPortPersistence::new("").unwrap_err();
-    assert!(matches!(error, Error::InvalidConfig(_)), "{error}");
+fn an_empty_path_and_one_that_names_no_file_are_refused() {
+    for path in ["", "/", "state/.."] {
+        let error = FileScPortPersistence::new(path).unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidConfig(_)),
+            "{path:?}: {error}"
+        );
+    }
+}
+
+/// The certificates are public, but a log line that prints a snapshot
+/// should not carry kilobytes of them: lengths and settings only.
+#[test]
+fn debug_output_gives_lengths_not_certificates() {
+    let saved = ScPortSnapshot::new(
+        b"OPERATIONAL-TEXT".to_vec(),
+        [b"ISSUER-TEXT".to_vec(), Vec::new()],
+        true,
+        false,
+    );
+    let text = format!("{saved:?} {saved:#?}");
+    assert!(!text.contains("TEXT"), "{text}");
+    // No list of octets either.
+    assert!(!text.contains("79"), "{text}");
+    assert_eq!(
+        format!("{saved:?}"),
+        "ScPortSnapshot { operational_certificate_octets: 16, \
+         issuer_certificate_octets: [11, 0], direct_initiate: true, direct_accept: false }"
+    );
+}
+
+/// The one decision about durability: a synchronized directory is durable,
+/// a filesystem that can't synchronize one is not, and a platform with no
+/// directory sync is let through (the type's documentation says what that
+/// leaves open on Windows).
+#[test]
+fn only_a_synchronized_directory_or_a_platform_without_the_step_counts_as_saved() {
+    use super::file::durable;
+    assert!(durable(DirectorySync::Synced).is_ok());
+    assert!(durable(DirectorySync::NotOnThisPlatform).is_ok());
+    let error = durable(DirectorySync::Unsupported(io::Error::other("no sync"))).unwrap_err();
+    assert_eq!(error.to_string(), "no sync");
 }
 
 #[test]
@@ -96,6 +156,11 @@ fn a_save_creates_the_directory_it_needs() {
     let store = FileScPortPersistence::new(scratch.file("deeper/still/port")).unwrap();
     store.save(port(), &snapshot(b"first")).unwrap();
     assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"first")));
+    // Unix: each directory it made is its owner's alone.
+    #[cfg(unix)]
+    for made in ["deeper", "deeper/still"] {
+        assert_eq!(mode(&scratch.file(made)), 0o700, "{made}");
+    }
 }
 
 /// A lost directory sync fails the save: the rename may not survive a
@@ -315,4 +380,132 @@ fn a_link_at_the_path_is_not_followed() {
         return;
     }
     assert!(store.load(port()).is_err(), "a link must not load");
+}
+
+/// Unix: whoever can write the file chooses the device's trust anchors, so
+/// a file its group or others can write to is refused, never loaded. A
+/// save puts a file of the owner's alone in its place. Windows has no
+/// mode: the directory's access control list is the operator's to keep.
+#[cfg(unix)]
+#[test]
+fn a_file_others_can_write_is_refused() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    store.save(port(), &snapshot(b"served")).unwrap();
+
+    for open in [0o620, 0o602, 0o666] {
+        set_mode(&scratch.file("port"), open);
+        let error = store.load(port()).unwrap_err();
+        assert!(
+            refused_with(&error, "must be writable by its owner alone"),
+            "{open:o}: {error}"
+        );
+        assert!(error.to_string().contains("port"), "{error}");
+    }
+    // Readable by others is fine: the contents are public.
+    set_mode(&scratch.file("port"), 0o644);
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"served")));
+
+    set_mode(&scratch.file("port"), 0o666);
+    store.save(port(), &snapshot(b"again")).unwrap();
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"again")));
+}
+
+/// Unix: whoever can write the directory can replace the file, so a
+/// directory its group or others can write to is refused by a load (also
+/// when it holds no file: an attacker's removal must not read as "nothing
+/// saved") and by a save, which then writes nothing.
+#[cfg(unix)]
+#[test]
+fn a_directory_others_can_write_is_refused() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    let text = "must be in a directory only its owner can write to";
+
+    for open in [0o770, 0o702, 0o1777] {
+        set_mode(&scratch.0, open);
+        let error = store.load(port()).unwrap_err();
+        assert!(refused_with(&error, text), "{open:o}, no file: {error}");
+        let error = store.save(port(), &snapshot(b"new")).unwrap_err();
+        assert!(refused_with(&error, text), "{open:o}, save: {error}");
+        assert!(scratch.names().is_empty(), "{open:o}: a refused save wrote");
+    }
+
+    set_mode(&scratch.0, 0o700);
+    store.save(port(), &snapshot(b"served")).unwrap();
+    set_mode(&scratch.0, 0o770);
+    let error = store.load(port()).unwrap_err();
+    assert!(refused_with(&error, text), "with a file: {error}");
+    // Readable and searchable by others is fine.
+    set_mode(&scratch.0, 0o755);
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"served")));
+    set_mode(&scratch.0, 0o700);
+}
+
+/// Unix: a directory that is not there holds nothing; that is the first
+/// start, before any save.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_is_not_there_holds_nothing() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("absent/port")).unwrap();
+    assert_eq!(store.load(port()).unwrap(), None);
+    assert!(!scratch.file("absent").exists(), "a load makes nothing");
+}
+
+/// Unix: a file of another user is refused. The test has no second user to
+/// give a file to, so it reads one of root's (`/etc/passwd`, in root's
+/// directory, which passes) and is skipped when it runs as root itself.
+#[cfg(unix)]
+#[test]
+fn a_file_of_another_user_is_refused() {
+    use std::os::unix::fs::MetadataExt as _;
+    let scratch = Scratch::new();
+    let me = fs::metadata(&scratch.0).unwrap().uid();
+    let theirs = Path::new("/etc/passwd");
+    let Ok(metadata) = fs::metadata(theirs) else {
+        return;
+    };
+    if me == 0 || metadata.uid() == me {
+        return;
+    }
+    let store = FileScPortPersistence::new(theirs).unwrap();
+    let error = store.load(port()).unwrap_err();
+    assert!(
+        refused_with(&error, "must belong to the user the device runs as"),
+        "{error}"
+    );
+}
+
+/// Unix: the two rules on their own, for the owners a test can't make.
+#[cfg(unix)]
+#[test]
+fn the_owner_and_mode_rules() {
+    use super::file::unix::{directory_fault, file_fault};
+    const ME: u32 = 501;
+    const OTHER: u32 = 502;
+
+    // A directory: its owner's alone to write, and mine or root's.
+    assert_eq!(directory_fault(0o40700, ME, ME), None);
+    assert_eq!(directory_fault(0o40755, ME, ME), None);
+    assert_eq!(directory_fault(0o40755, 0, ME), None);
+    assert_eq!(directory_fault(0o40700, 0, 0), None);
+    for open in [0o40775, 0o40757, 0o41777, 0o40720, 0o40702] {
+        assert!(directory_fault(open, ME, ME).is_some(), "{open:o}");
+        assert!(directory_fault(open, 0, ME).is_some(), "{open:o}, root's");
+    }
+    assert!(directory_fault(0o40700, OTHER, ME).is_some());
+    assert!(directory_fault(0o40700, ME, 0).is_some(), "root reads mine");
+
+    // A file: regular, mine (root's is not mine), its owner's to write.
+    assert_eq!(file_fault(true, 0o100600, ME, ME), None);
+    assert_eq!(file_fault(true, 0o100644, ME, ME), None);
+    assert_eq!(file_fault(true, 0o100400, 0, 0), None);
+    assert!(file_fault(false, 0o600, ME, ME).is_some());
+    assert!(file_fault(true, 0o100600, OTHER, ME).is_some());
+    assert!(file_fault(true, 0o100600, 0, ME).is_some());
+    assert!(file_fault(true, 0o100600, ME, 0).is_some());
+    for open in [0o100620, 0o100602, 0o100666] {
+        assert!(file_fault(true, open, ME, ME).is_some(), "{open:o}");
+    }
 }

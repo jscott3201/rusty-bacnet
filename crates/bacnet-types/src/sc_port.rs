@@ -95,10 +95,13 @@ pub fn uri_fits_row(uri: &str) -> bool {
 /// 11 kB of PEM) several times over.
 pub const MAX_CERTIFICATE_PEM_OCTETS: usize = 64 * 1024;
 
-/// Whether `pem` is one PEM block labelled `label` and nothing else: ASCII
-/// text of at most [`MAX_CERTIFICATE_PEM_OCTETS`] whose first line that is
-/// not blank is the block's `BEGIN` line and whose last is its `END` line,
-/// with only base64 lines between them.
+/// Whether `pem` is one PEM block labelled `label` and nothing else, in
+/// the one form a certificate File takes: ASCII text of at most
+/// [`MAX_CERTIFICATE_PEM_OCTETS`] whose first line is the block's `BEGIN`
+/// line and whose last is its `END` line, with one or more base64 lines
+/// between them and no blank line among them. Padding (`=`, at most two)
+/// may only end the last of those lines. Blank lines before the block and
+/// after it, and spaces around a line, are passed over.
 ///
 /// It reads the framing alone, never what the block holds, which is the TLS
 /// library's to decode. A second block, a private key beside a
@@ -112,7 +115,7 @@ pub fn is_one_pem_block(pem: &[u8], label: &str) -> bool {
     let Ok(text) = core::str::from_utf8(pem) else {
         return false;
     };
-    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let mut lines = text.trim_ascii().lines().map(str::trim_ascii);
     let marks = |line: &str, edge: &str| {
         line.strip_prefix("-----")
             .and_then(|rest| rest.strip_suffix("-----"))
@@ -120,14 +123,28 @@ pub fn is_one_pem_block(pem: &[u8], label: &str) -> bool {
             .and_then(|rest| rest.strip_prefix(' '))
             == Some(label)
     };
-    let base64 = |line: &str| {
-        line.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-    };
     let (Some(first), Some(last)) = (lines.next(), lines.next_back()) else {
         return false;
     };
-    marks(first, "BEGIN") && marks(last, "END") && lines.clone().count() > 0 && lines.all(base64)
+    if !marks(first, "BEGIN") || !marks(last, "END") {
+        return false;
+    }
+    let mut body = lines.peekable();
+    if body.peek().is_none() {
+        return false;
+    }
+    while let Some(line) = body.next() {
+        let data = match body.peek() {
+            Some(_) => line,
+            // Only the last line may be padded.
+            None => line.trim_end_matches('='),
+        };
+        let digits = (data.bytes()).all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'));
+        if data.is_empty() || !digits || line.len() - data.len() > 2 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Which of the two configured hubs a hub connection is to (Annex AB.5.2).

@@ -17,11 +17,13 @@ fn block(label: &str, body: &str) -> String {
 fn one_block_of_the_label_passes() {
     for pem in [
         block(CERTIFICATE, "QUJD\nREVG"),
-        // No final line end, CRLF line ends, blank lines and padding.
+        // No final line end, CRLF line ends, blank lines around the
+        // block, spaces around a line, and padding at the very end.
         block(CERTIFICATE, "QUJD").trim_end().into(),
         block(CERTIFICATE, "QUJD\nRA==").replace('\n', "\r\n"),
-        format!("\n\n{}\n\n", block(CERTIFICATE, "QUJD\n\nREVG")),
+        format!("\n\n{}\n\n", block(CERTIFICATE, "QUJD\nREVG")),
         format!("  {}", block(CERTIFICATE, "QUJD+/==")),
+        block(CERTIFICATE, "QUJD \nREU="),
     ] {
         assert!(is_one_pem_block(pem.as_bytes(), CERTIFICATE), "{pem:?}");
     }
@@ -51,6 +53,15 @@ fn anything_but_one_block_of_the_label_fails() {
         // No body, a body that is not base64, text around the block.
         "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n".into(),
         block(CERTIFICATE, "QUJD QUJD"),
+        // A blank line inside the body; padding anywhere but the end of
+        // the last line, more than two of it, or nothing but padding.
+        block(CERTIFICATE, "QUJD\n\nREVG"),
+        block(CERTIFICATE, "QUJD\n \nREVG"),
+        block(CERTIFICATE, "QUI=\nREVG"),
+        block(CERTIFICATE, "QU=D"),
+        block(CERTIFICATE, "=QUJ"),
+        block(CERTIFICATE, "Q==="),
+        block(CERTIFICATE, "QUJD\n=="),
         block(CERTIFICATE, "Proc-Type: 4,ENCRYPTED\nQUJD"),
         format!("subject=node\n{one}"),
         format!("{one}trailing"),

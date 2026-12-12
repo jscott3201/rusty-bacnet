@@ -37,7 +37,8 @@ mod acceptance;
 pub use acceptance::{ScChainAcceptance, ScChainRefusal};
 mod port_certificates;
 pub use port_certificates::{
-    ScPortCertificateFault, ScPortCertificateFile, ScPortCertificateUse, ScPortCertificates,
+    ScPortCertificateCandidate, ScPortCertificateFault, ScPortCertificateFile,
+    ScPortCertificateUse, ScPortCertificates,
 };
 // The policy types live in `sc`, which builds without `sc-tls`.
 pub use crate::sc::{

@@ -25,6 +25,7 @@ std = [
     "bacnet-encoding/std",
     "bytes/std",
     "dep:tracing",
+    "dep:nix",
     "event-reporting",
     "durable-writes",
     "zone-writes",
@@ -108,6 +109,11 @@ hashbrown = { workspace = true, optional = true }
 libm = { workspace = true, optional = true }
 spinning_top = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+
+# Safe Unix calls for the BACnet/SC port's stored state (#2852): the
+# effective user, and opening the file through its checked directory.
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, optional = true, features = ["fs", "user"] }
 
 [dev-dependencies]
 proptest.workspace = true
