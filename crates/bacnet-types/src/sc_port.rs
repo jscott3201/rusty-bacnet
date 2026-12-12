@@ -341,19 +341,31 @@ impl ScPortChanges {
 
 /// The PEM text of a BACnet/SC port's operational certificate and of its
 /// two issuer certificates, as its certificate Files hold them (Clauses
-/// 12.56.Y24 and Y25): public material, never a key. A File with nothing
-/// in it gives no octets.
+/// 12.56.Y24 and Y25): each one PEM block labelled as a certificate, which
+/// any peer may read back. A File with nothing in it gives no octets.
 ///
 /// What a File holds was written by a peer the device's policy allowed, so
 /// a link takes none of it on trust: it decodes and verifies each with its
 /// TLS library before it runs on any. `Debug` gives each one's length, not
 /// its text.
+#[non_exhaustive]
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ScPortCertificatePems {
     /// The operational certificate File's octets.
     pub operational: Vec<u8>,
     /// The two issuer certificate Files' octets.
     pub issuers: [Vec<u8>; 2],
+}
+
+impl ScPortCertificatePems {
+    /// The operational certificate File's octets and the two issuer
+    /// certificate Files'.
+    pub fn new(operational: Vec<u8>, issuers: [Vec<u8>; 2]) -> Self {
+        Self {
+            operational,
+            issuers,
+        }
+    }
 }
 
 impl core::fmt::Debug for ScPortCertificatePems {

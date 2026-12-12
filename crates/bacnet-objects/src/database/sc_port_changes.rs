@@ -95,10 +95,10 @@ impl ObjectDatabase {
             let oid = ObjectIdentifier::new(ObjectType::FILE, instance).ok()?;
             Some(self.certificate_file(&oid)?.pem().to_vec())
         };
-        Some(ScPortCertificatePems {
-            operational: pem(operational)?,
-            issuers: [pem(first)?, pem(second)?],
-        })
+        Some(ScPortCertificatePems::new(
+            pem(operational)?,
+            [pem(first)?, pem(second)?],
+        ))
     }
 
     /// [`sc_certificate_pems`](Self::sc_certificate_pems) while something
@@ -202,15 +202,64 @@ impl ObjectDatabase {
             .downcast_mut()
     }
 
-    /// Tell each certificate File of the BACnet/SC ports held whether its
-    /// port takes changes now, which its Read_Only follows: after a
-    /// publication, and once a server has taken the ports.
+    /// Tell each BACnet/SC port whether another was lent the same link
+    /// view, after a publication: such ports take no changes (one link
+    /// runs on one set of values, and each port keeps its own).
+    pub(super) fn sc_ports_mark_shared(&mut self) {
+        let ports = self.sc_port_oids();
+        let shared = |port: &ObjectIdentifier| {
+            let held = self.builtin_sc_port(port)?;
+            let others = ports.iter().filter(|other| *other != port);
+            let mut others = others.filter_map(|other| self.builtin_sc_port(other));
+            Some(others.any(|other| held.sc_status_shared_with(other)))
+        };
+        let marks: Vec<bool> = (ports.iter())
+            .map(|port| shared(port).unwrap_or(true))
+            .collect();
+        for (port, shared) in ports.iter().zip(marks) {
+            if shared {
+                log_warn!(
+                    object = %port,
+                    "this BACnet/SC port shares its link with another port, so it takes \
+                     no changes: its settings, Command and certificate Files are read-only"
+                );
+            }
+            if let Some(held) = self.builtin_sc_port_mut(port) {
+                held.set_sc_shared(shared);
+            }
+        }
+    }
+
+    /// The instances of the certificate Files a write can change, of
+    /// every BACnet/SC port held: each port's operational and issuer
+    /// certificate Files, as its declaration names them.
+    #[doc(hidden)]
+    pub fn sc_certificate_file_instances_internal(&self) -> Vec<u32> {
+        let ports = self.sc_port_oids();
+        let profiles = ports
+            .iter()
+            .filter_map(|port| self.builtin_sc_port(port)?.sc_profile_internal());
+        profiles
+            .flat_map(|profile| {
+                let [operational, first, second, _] = profile.certificate_files.instances();
+                [operational, first, second]
+            })
+            .collect()
+    }
+
+    /// Tell each certificate File of the BACnet/SC ports held whether a
+    /// write to it can take effect now, which its Read_Only follows:
+    /// after a publication, and once a server has taken the ports. It is
+    /// a snapshot (a File can't see its port), while a write's target is
+    /// judged as the port stands when the write is made; the two differ
+    /// only if a link's `can_change` moves in between, and then the write
+    /// is refused whatever Read_Only read.
     pub(super) fn sc_certificate_files_follow_ports(&mut self) {
         for port in self.sc_port_oids() {
             let Some(held) = self.builtin_sc_port(&port) else {
                 continue;
             };
-            let takes = held.sc_takes_changes();
+            let takes = held.sc_files_take_writes();
             let Some(files) = held
                 .sc_profile_internal()
                 .map(|profile| profile.certificate_files)

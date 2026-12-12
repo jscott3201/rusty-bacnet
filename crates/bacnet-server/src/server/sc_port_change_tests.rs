@@ -63,8 +63,7 @@ impl ScPortStatus for Link {
         *self.asked.lock().unwrap() = Some(changes.clone());
         #[cfg(feature = "sc-tls")]
         if let Some(tls) = self.tls.get() {
-            let now = tokio_rustls::rustls::pki_types::UnixTime::now();
-            return tls.check_port_changes(changes, true, now);
+            return tls.check_port_changes(changes, true);
         }
         match self.refuse.load(Ordering::SeqCst) {
             true => Err(ScPortRefusal::not_changeable()),
@@ -101,7 +100,7 @@ async fn site(policy: Option<FnPolicy>) -> Site {
 }
 
 /// [`site`], with a second BACnet/SC port, 3, on the same link when
-/// `second` is set.
+/// `second` is set: neither port then takes a change.
 async fn site_with(policy: Option<FnPolicy>, second: bool) -> Site {
     let built = Built {
         second,
@@ -110,10 +109,26 @@ async fn site_with(policy: Option<FnPolicy>, second: bool) -> Site {
     site_built(policy, built).await
 }
 
+/// A hub lent to a port's declaration.
+struct Hub;
+
+impl bacnet_types::sc_port::ScHubFunctionStatus for Hub {
+    fn enabled(&self) -> bool {
+        true
+    }
+    fn connections(&self) -> Vec<bacnet_types::constructed::BACnetSCHubFunctionConnection> {
+        Vec::new()
+    }
+    fn failed_requests(&self) -> Vec<bacnet_types::constructed::BACnetSCFailedConnectionRequest> {
+        Vec::new()
+    }
+}
+
 /// What a test's site is built with beyond [`site`]'s.
 #[derive(Default)]
 struct Built {
-    /// A second BACnet/SC port, 3, on the same link.
+    /// A second BACnet/SC port, 3, on the same link, which leaves both
+    /// read-only.
     second: bool,
     /// Port 2's declaration lends a hub.
     hub: bool,
@@ -130,7 +145,7 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
     reporter.set_auditable_operations(operations).unwrap();
     let mut profile = bacnet_objects::network_port::ScPortProfile::default();
     if hub {
-        let lent = bacnet_objects::network_port::ScHubFunction::new(Arc::new(files::Hub));
+        let lent = bacnet_objects::network_port::ScHubFunction::new(Arc::new(Hub));
         profile = profile.with_hub_function(lent);
     }
     let sc = NetworkPortObject::new_sc_with_profile(2, "sc", 7, [2; 6], 1476, profile).unwrap();
@@ -751,7 +766,10 @@ fn the_write_test_matches_network_port_and_file_identifiers_only() {
     assert!(!sc_port_gate::names_sc_target(&[]));
 }
 
+#[cfg(feature = "sc-tls")]
 #[path = "sc_port_file_tests.rs"]
 mod files;
+#[path = "sc_port_file_unjudged_tests.rs"]
+mod files_unjudged;
 #[path = "sc_port_change_guard_tests.rs"]
 mod guard;

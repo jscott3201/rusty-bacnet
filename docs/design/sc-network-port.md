@@ -1626,7 +1626,8 @@ still refused.
   the size it has; any other is PROPERTY / VALUE_OUT_OF_RANGE. A record
   write is the handler's INVALID_FILE_ACCESS_METHOD. So a File holds
   nothing, or the octets of one accepted write, and a part of a
-  certificate, a second block or a key never reach one. The cost: a
+  certificate, a second block or a block of another label never reach
+  one. The cost: a
   certificate goes in one AtomicWriteFile request, segmented when it is
   larger than an APDU, and within the server's AtomicWriteFile budget
   (16 KiB of stream data by default, which an application raises for
@@ -1638,11 +1639,42 @@ still refused.
   tells a reader that a File is not in effect yet; the same octets
   written back clear it. What the device presents on a connection is
   the link's and does not move before an activation.
+- *A File holds a certificate, by the TLS library.* The object's rule
+  is label and framing; base64 of a private key under a `CERTIFICATE`
+  label passes it, and any peer could then read the key back with
+  AtomicReadFile. So the server has its TLS library parse the block as
+  an X.509 certificate (`bacnet_transport::sc_tls::is_port_certificate`:
+  the library's PEM reader, then rustls's certificate parser) in
+  `decide_file_write`, ahead of the guard, and refuses with SECURITY /
+  CERTIFICATE_MALFORMED before the policy is asked. What is guaranteed
+  is therefore: a File a peer wrote holds one block that parses as a
+  certificate. It is not guaranteed to be a certificate anyone should
+  trust; that is the validation's and the policy's. A server built
+  without `sc-tls` has no library to ask and refuses every certificate
+  write (SERVICES / FILE_ACCESS_DENIED). Such a build has no SC link of
+  this stack, so only an application's own transport could publish a
+  port that reaches the path. The Files the server itself fills at a
+  publication come from the link's configuration, not from a peer.
 - *Read_Only* reads FALSE on the operational and issuer Files of a port
-  that takes changes, a port with a lent hub included, and TRUE on every
-  other certificate File and on the signing request's always. It is set
-  at a publication and when a server takes the ports; the guarded pass
-  judges the port as it is then.
+  that takes changes and lends no hub, and TRUE on every other
+  certificate File: where no write can take effect (decision of the
+  3b-2 review, which reversed the first build's FALSE on a lent hub's
+  Files). A File can't see its port, so the value is a snapshot the
+  database sets at a publication and when a server takes the ports,
+  while a write's target is judged live; they differ only if a link's
+  `can_change` moves in between, and then the write is refused
+  whatever Read_Only read. The policy is never asked about a write
+  that is certain to be refused: a port that takes no changes is no
+  target, and nothing is decided for it.
+- *One port a link.* The database lends one link view to every SC port
+  it holds, while each port keeps its own Files, copy in effect and
+  generation. Two ports could then activate different sets on the one
+  link, or one could report a certificate in effect that the other had
+  replaced; 3a's enable rows had the same flaw. So a port takes changes
+  (certificates, the enable rows and Command alike) only while no other
+  port was lent the same view (`Arc::ptr_eq`); otherwise it is
+  read-only and the publication's log says why. Activating one set for
+  every port of a link is a later design.
 - *The token.* `ScPortChangeKind` gains `OperationalCertificate` and
   `IssuerCertificate(slot)`. A File remembers the port that names it,
   and `apply_sc_certificate_write_internal` checks the token against
@@ -1652,9 +1684,13 @@ still refused.
   object writing for a peer and the bindings reach nothing.
 - *A lent hub.* The server refuses before the policy is asked, and logs
   it (throttled, not counted as a decision); the port refuses again
-  under the guard, with a token too.
-- *The request path.* AtomicWriteFile is decided ahead of the guard on a
-  server that holds an SC port (`sc_port_files::decide_file_write`),
+  under the guard, with a token too. An AtomicWriteFile is answered by
+  the File's Read_Only; a write of File_Size by the gate.
+- *The request path.* Every AtomicWriteFile is tested for whether its
+  leading identifier names a certificate File a write can change, of
+  the ports the server took at start (one comparison on a server with
+  none; no decode and no guard for any other File). Such a request is
+  decided ahead of the guard (`sc_port_files::decide_file_write`),
   and the handler hands the stream write of such a File to the
   request's audit (`AtomicWriteObserver::commit_stream`), which makes it
   with the decision or refuses. A WriteProperty of File_Size goes the
@@ -1666,9 +1702,19 @@ still refused.
   carries all three as the Files hold them, so a link judges the set it
   would run on. `ScNodeTlsConfig::check_port_changes` is the dry run a
   link's `check` makes: both questions of §6.13, the candidate dropped.
+  With no certificate waiting and direct accept being turned on, it
+  asks whether the certificate in effect serves as a server's.
   VALIDATE_CHANGES asks under the database guard, as 3a built it, so
   the library's verification runs there; an activation's check runs
-  with no guard.
+  with no guard. (A condition on 3b-3, below.)
+- *Certificate dates are judged by the system clock.* The database
+  lends the link the device's BACnet clock to date its records, and
+  TimeSynchronization moves that clock: a peer allowed to set the time
+  could make an expired or not yet valid certificate pass.
+  `check_port_changes` therefore reads the system clock itself and
+  takes no time from its caller. The lent BACnet clock must never
+  judge a certificate's dates: not in validation, not in activation,
+  not at start.
 - *Activation* here is the object's half: the copies in effect take the
   set the link took, in the hold that asked it. Saving it is 3b-3.
 - *Audit.* An AtomicWriteFile record names the File and the result and
@@ -1678,9 +1724,33 @@ still refused.
   every save and load. The `sc_port_restore` fuzz oracle bounds the
   octets a decode asks for as well as its allocation calls.
 
-**For the later parts.** 3b-3 adds a GENERAL record naming the SHA-256
-of each activated File (§6.10); 3c's client command writes File_Size 0
-before a certificate.
+**For the later parts.**
+
+- *Conditions on 3b-3, before any link returns `can_change() == true`.*
+  The TLS library's verification must not run under the database write
+  guard. A validation runs on the `ScPortPending` copy ahead of the
+  guard, and records its verdict under the guard only if the generation
+  still matches. An activation prepares and verifies the configuration
+  ahead, and only swaps under the guard.
+- *The order of an activation in 3b-3* (the 3b-2 review's): verify
+  ahead; under the guard check the generation; save durably; activate
+  the link; take the set as the copy in effect; reply only after all
+  of these. If the link refuses after the save, the previous stored
+  set is durably restored before the reply. Success is never reported
+  while storage and the copy in effect differ.
+- 3b-3 adds a GENERAL record naming the SHA-256 of each activated File
+  (§6.10), and with it a hidden accessor for the copy in effect, for
+  the application and for that hash.
+- A request the AtomicWriteFile budget aborts logs a decision, when one
+  was made, and writes no audit record: an Abort is an unknown outcome
+  to the audit, for every File. 3b-3 decides whether an aborted
+  certificate write should be recorded.
+- Link-wide activation (one set for every port of a link) is not
+  designed; until it is, ports that share a link take no changes.
+- The 64 KiB bound of a certificate File rules out SLH-DSA-256f
+  certificates. Nothing changes here; it is a note for the
+  post-quantum track.
+- 3c's client command writes File_Size 0 before a certificate.
 
 ## 7. Identity
 

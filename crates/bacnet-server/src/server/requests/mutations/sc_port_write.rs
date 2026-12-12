@@ -34,8 +34,8 @@ impl Request<'_> {
         })
     }
 
-    /// [`decide_sc_port`](Self::decide_sc_port) for an AtomicWriteFile, on
-    /// a server that holds a BACnet/SC port
+    /// [`decide_sc_port`](Self::decide_sc_port) for an AtomicWriteFile
+    /// that names a certificate File of a BACnet/SC port held
     /// ([`sc_port_files::decide_file_write`]).
     #[inline(never)]
     pub(super) fn decide_sc_file<'a, T: TransportPort + 'static>(

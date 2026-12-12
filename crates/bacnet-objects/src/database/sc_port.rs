@@ -240,16 +240,15 @@ impl ObjectDatabase {
         }
         // What the Files hold now is what is in effect.
         let [operational, first, second, _] = pems.by_kind().map(|pem| pem.unwrap_or(&[]).to_vec());
-        let in_effect = bacnet_types::sc_port::ScPortCertificatePems {
-            operational,
-            issuers: [first, second],
-        };
+        let in_effect =
+            bacnet_types::sc_port::ScPortCertificatePems::new(operational, [first, second]);
         for oid in &ports {
             if let Some(port) = self.builtin_sc_port_mut(oid) {
                 port.lend_sc_status_internal(status.clone());
                 port.sc_certificates_published(in_effect.clone());
             }
         }
+        self.sc_ports_mark_shared();
         self.sc_certificate_files_follow_ports();
         if self.clocks.clock.is_some() {
             self.lend_sc_clock_internal();

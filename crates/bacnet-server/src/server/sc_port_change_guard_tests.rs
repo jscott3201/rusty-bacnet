@@ -11,8 +11,6 @@ use std::sync::mpsc;
 use std::task::Poll;
 
 const WRONG_TYPE: (ErrorClass, ErrorCode) = (ErrorClass::PROPERTY, ErrorCode::INVALID_DATA_TYPE);
-const INVALID: (ErrorClass, ErrorCode) =
-    (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA);
 
 /// The far end of a policy that waits over the changes it was made for.
 struct Held {
@@ -290,43 +288,80 @@ async fn a_decided_activation_whose_values_were_written_back_runs_nothing() {
     site.stop().await;
 }
 
-/// §6.10: every port an activation changed has its record, the ones that
-/// went into effect ahead of a later port's refusal included. The link
-/// takes port 2's values and refuses port 3's.
+/// One link runs on one set of values and each port keeps its own, so
+/// two ports on one link take no change (design note §6.14): every write
+/// to either port's rows, Command or certificate Files is refused as a
+/// write to a read-only row, with the policy unasked; their Files read
+/// Read_Only TRUE; nothing waits, and an activation has nothing to put
+/// into effect.
 #[tokio::test]
-async fn each_port_activated_ahead_of_a_refusal_is_recorded() {
-    let site = site_with(Some(policy(|_| true)), true).await;
+async fn two_ports_on_one_link_take_no_changes() {
+    use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let policy = policy(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        true
+    });
+    let site = site_with(Some(policy), true).await;
     let third = oid(ObjectType::NETWORK_PORT, 3);
-    assert_eq!(site.write(INITIATE, off()).await, None);
-    assert_eq!(site.write_to(third, INITIATE, off()).await, None);
-    site.link.activations_taken.store(1, Ordering::SeqCst);
-    assert_eq!(
-        site.reinitialize(State::ACTIVATE_CHANGES).await,
-        Some(INVALID)
-    );
-    assert_eq!(site.link.activated.load(Ordering::SeqCst), 1);
-
-    let records = site.records().await;
-    let activations: Vec<_> = records
-        .iter()
-        .filter(|record| record.operation == AuditOperation::GENERAL)
-        .map(|record| (record.target_object, record.result))
-        .collect();
-    assert_eq!(
-        activations,
-        [(Some(port()), None), (Some(third), Some(INVALID))]
-    );
-    let pending = |object: ObjectIdentifier| {
-        let db = &site.f.server.db;
-        async move {
-            let db = db.read().await;
-            (db.get(&object).unwrap())
-                .read_property(PENDING, None)
-                .unwrap()
+    let read_only = (ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED);
+    let file_denied = (ErrorClass::SERVICES, ErrorCode::FILE_ACCESS_DENIED);
+    let pem = b"-----BEGIN CERTIFICATE-----\nbmV3\n-----END CERTIFICATE-----\n";
+    let [first, second, last, _] =
+        bacnet_objects::network_port::ScCertificateFiles::DEFAULT.instances();
+    for (port, files) in [(port(), [first, second, last]), (third, [3000, 3001, 3002])] {
+        for row in [INITIATE, ACCEPT] {
+            assert_eq!(site.write_to(port, row, off()).await, Some(read_only));
         }
-    };
-    assert_eq!(pending(port()).await, PropertyValue::Boolean(false));
-    assert_eq!(pending(third).await, PropertyValue::Boolean(true));
+        let validate = PropertyValue::Enumerated(Command::VALIDATE_CHANGES.to_raw());
+        let refused = site.write_to(port, PropertyIdentifier::COMMAND, validate);
+        assert!(refused.await.is_some());
+        for instance in files {
+            let file = oid(ObjectType::FILE, instance);
+            let zero = PropertyValue::Unsigned(0);
+            let size = PropertyIdentifier::FILE_SIZE;
+            assert_eq!(site.write_to(file, size, zero).await, Some(read_only));
+            let mut wire = BytesMut::new();
+            AtomicWriteFileRequest {
+                file_identifier: file,
+                access: FileWriteAccessMethod::Stream {
+                    file_start_position: 0,
+                    file_data: pem.to_vec(),
+                },
+            }
+            .encode(&mut wire);
+            let service = ConfirmedServiceChoice::ATOMIC_WRITE_FILE;
+            let reply = dispatch(&site.f.server, service, wire.freeze()).await;
+            assert_eq!(code(&reply), Some(file_denied), "File {instance}");
+            let db = site.f.server.db.read().await;
+            let object = db.get(&file).unwrap();
+            let flag = object.read_property(PropertyIdentifier::READ_ONLY, None);
+            assert_eq!(flag.unwrap(), PropertyValue::Boolean(true));
+            assert!(
+                object
+                    .file_storage()
+                    .unwrap()
+                    .read_stream(0, 9)
+                    .unwrap()
+                    .data
+                    .is_empty()
+            );
+        }
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "the policy is not asked");
+    assert!(
+        site.f
+            .server
+            .db
+            .read()
+            .await
+            .sc_ports_pending_internal()
+            .is_empty()
+    );
+    assert_eq!(site.reinitialize(State::ACTIVATE_CHANGES).await, None);
+    assert_eq!(site.link.activated.load(Ordering::SeqCst), 0);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
     site.stop().await;
 }
 

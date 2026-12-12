@@ -246,14 +246,14 @@ fn the_dry_run_asks_both_questions_of_the_waiting_certificates() {
     let waiting = |operational: String, issuer: String, accept: Option<bool>| {
         let mut changes = ScPortChanges::default();
         changes.direct_accept = accept;
-        changes.certificates = Some(ScPortCertificatePems {
-            operational: operational.into_bytes(),
-            issuers: [Vec::new(), issuer.into_bytes()],
-        });
+        changes.certificates = Some(ScPortCertificatePems::new(
+            operational.into_bytes(),
+            [Vec::new(), issuer.into_bytes()],
+        ));
         changes
     };
     let verdict = |changes: &ScPortChanges, accepts: bool| {
-        (tls.check_port_changes(changes, accepts, now))
+        (tls.check_port_changes_at(changes, accepts, now))
             .map_err(|refusal| (refusal.error, refusal.property))
     };
     let security = |code| (ErrorClass::SECURITY, code);
@@ -288,4 +288,97 @@ fn the_dry_run_asks_both_questions_of_the_waiting_certificates() {
     // The accept setting that waits goes before the one in effect.
     assert_eq!(verdict(&client_only(Some(false)), true), Ok(()));
     assert_eq!(verdict(&client_only(Some(true)), false), invalid);
+}
+
+/// With no certificate waiting, turning direct accept on asks whether the
+/// certificate in effect serves as a server's: a port that runs on a
+/// client-only certificate may not begin to accept on it.
+#[test]
+fn turning_accept_on_asks_the_certificate_in_effect_for_the_server_role() {
+    use bacnet_types::enums::{ErrorClass, ErrorCode};
+    use bacnet_types::sc_port::ScPortChanges;
+
+    let (ca, leaf, tls) = site();
+    let now = UnixTime::now();
+    let client_only = reissued(&ca, &leaf, Spec::names(["node"]).usage(Usage::ClientAuth));
+    let running = tls
+        .with_port_certificates(&files(&client_only.pem(), [&ca.pem(), ""]))
+        .unwrap()
+        .verified(false, now)
+        .expect("a client's certificate, on a port that accepts nothing");
+    let accept = |accept: Option<bool>| {
+        let mut changes = ScPortChanges::default();
+        changes.direct_accept = accept;
+        changes
+    };
+    let verdict = |tls: &crate::sc_tls::ScNodeTlsConfig, waiting: Option<bool>| {
+        (tls.check_port_changes_at(&accept(waiting), false, now)).map_err(|refusal| refusal.error)
+    };
+    let invalid = Err((ErrorClass::SECURITY, ErrorCode::CERTIFICATE_INVALID));
+    assert_eq!(verdict(&running, Some(true)), invalid);
+    assert_eq!(verdict(&running, Some(false)), Ok(()));
+    assert_eq!(verdict(&running, None), Ok(()));
+    // A certificate for both roles may begin to accept.
+    assert_eq!(verdict(&tls, Some(true)), Ok(()));
+}
+
+/// The dry run a link makes reads the system clock itself: a certificate
+/// valid now passes, and one that was valid only in 2020 is refused,
+/// though the same check at a time in 2020 would take it. No caller, and
+/// so no clock a peer may set, chooses the time.
+#[test]
+fn the_dry_run_reads_the_system_clock() {
+    use bacnet_types::enums::{ErrorClass, ErrorCode};
+    use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges};
+
+    let (ca, leaf, tls) = site();
+    let waiting = |operational: String| {
+        let mut changes = ScPortChanges::default();
+        let issuers = [ca.pem().into_bytes(), Vec::new()];
+        changes.certificates = Some(ScPortCertificatePems::new(
+            operational.into_bytes(),
+            issuers,
+        ));
+        changes
+    };
+    assert_eq!(tls.check_port_changes(&waiting(leaf.pem()), true), Ok(()));
+    let year_long = Duration::from_secs(365 * 24 * 3600);
+    let old = reissued(
+        &ca,
+        &leaf,
+        Spec::names(["node"]).valid_for((2020, 1, 1), year_long),
+    );
+    let old = waiting(old.pem());
+    assert_eq!(tls.check_port_changes_at(&old, true, year(2020)), Ok(()));
+    let refused = tls.check_port_changes(&old, true).unwrap_err();
+    assert_eq!(
+        refused.error,
+        (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_EXPIRED)
+    );
+}
+
+/// What a certificate File may hold, by the TLS library: one block that
+/// its PEM reader decodes and its parser takes as a certificate. A
+/// private key under a certificate label is framed as one and is none.
+#[test]
+fn a_key_under_a_certificate_label_is_no_certificate() {
+    use crate::sc_tls::is_port_certificate;
+
+    let (ca, leaf, _) = site();
+    assert!(is_port_certificate(leaf.pem().as_bytes()));
+    assert!(is_port_certificate(ca.pem().as_bytes()));
+    let key = leaf.key().pem();
+    assert!(key.contains("PRIVATE KEY"));
+    let relabelled = key.replace("PRIVATE KEY", "CERTIFICATE");
+    assert!(bacnet_types::sc_port::is_one_pem_block(
+        relabelled.as_bytes(),
+        "CERTIFICATE"
+    ));
+    assert!(!is_port_certificate(relabelled.as_bytes()));
+    assert!(!is_port_certificate(key.as_bytes()));
+    let two = format!("{}{}", leaf.pem(), ca.pem());
+    assert!(!is_port_certificate(two.as_bytes()));
+    let text = "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n";
+    assert!(!is_port_certificate(text.as_bytes()));
+    assert!(!is_port_certificate(b""));
 }

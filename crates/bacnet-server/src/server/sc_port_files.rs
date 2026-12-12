@@ -12,43 +12,106 @@
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::file::FileWriteStart;
 use bacnet_objects::network_port::ScCertificateWrite;
-use bacnet_services::file::AtomicWriteFileRequest;
+use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS;
 
 use super::request_services::RequestServices;
-use super::sc_port_gate::{Asker, ScPortWrites};
+use super::sc_port_gate::{Answer, Asker, Decided, ScPortWrites};
 
-/// The decisions for an AtomicWriteFile on a server that holds a
-/// BACnet/SC port, made after `authorize_mutation` allowed the request:
-/// the one change it would make to a certificate File of a port that
-/// takes it now, decided, or none. The read guard is gone before the
-/// policy is asked.
+/// Why `data`, written to a certificate File, is refused whatever the
+/// policy would say; none when the policy is to be asked. The length is
+/// judged first, so nothing longer than a File holds is parsed.
+///
+/// The object checks a block's label and framing only. Whether the block
+/// is a certificate is the TLS library's to say
+/// ([`is_port_certificate`](bacnet_transport::sc_tls::is_port_certificate)):
+/// a private key under a certificate label is refused here, before it is
+/// stored where any peer reads it back.
+#[cfg(feature = "sc-tls")]
+pub(super) fn unfit(data: &[u8]) -> Option<(Answer, &'static str)> {
+    if data.len() > MAX_CERTIFICATE_PEM_OCTETS {
+        Some((Answer::TooLong, "more octets than a certificate File holds"))
+    } else if !bacnet_transport::sc_tls::is_port_certificate(data) {
+        let reason = "the TLS library does not take the octets as one certificate";
+        Some((Answer::NotACertificate, reason))
+    } else {
+        None
+    }
+}
+
+/// Without `sc-tls` this server has no TLS library to judge what is
+/// written, so it takes no certificate at all. (Such a build has no
+/// BACnet/SC link of this stack's; only a transport of the application's
+/// own could publish a port that takes changes.)
+#[cfg(not(feature = "sc-tls"))]
+pub(super) fn unfit(data: &[u8]) -> Option<(Answer, &'static str)> {
+    if data.len() > MAX_CERTIFICATE_PEM_OCTETS {
+        Some((Answer::TooLong, "more octets than a certificate File holds"))
+    } else {
+        let reason = "this server is built without sc-tls and cannot judge a certificate";
+        Some((Answer::Unjudged, reason))
+    }
+}
+
+/// The decisions for an AtomicWriteFile that names a certificate File of
+/// a BACnet/SC port held ([`ScPortGate::names_certificate_file`]), made
+/// after `authorize_mutation` allowed the request: the one change it
+/// would make to a File whose port takes it now, decided, or none. The
+/// read guard is gone before the octets are judged and the policy asked.
+///
+/// The policy is asked only about a write that could be made: a stream
+/// write, to a port that lends no hub, of octets the TLS library takes
+/// as one certificate. Anything else is answered without it, and the
+/// log says why.
 ///
 /// A request that is no such change now gets empty decisions all the
 /// same, so its target is still judged under the guard: a File whose port
 /// began to take changes meanwhile refuses it as undecided.
+///
+/// [`ScPortGate::names_certificate_file`]: super::sc_port_gate::ScPortGate::names_certificate_file
 pub(in crate::server) async fn decide_file_write<T: TransportPort + 'static>(
     services: &RequestServices<T>,
     asker: Asker<'_>,
     service_request: &[u8],
 ) -> ScPortWrites {
     let gate = &services.sc_ports;
-    let found = match AtomicWriteFileRequest::decode(service_request) {
-        Ok(request) => {
+    let request = AtomicWriteFileRequest::decode(service_request).ok();
+    let found = match &request {
+        Some(request) => {
             let file = request.file_identifier;
-            let db = services.db.read().await;
-            (db.sc_certificate_file_internal(&file)).map(|target| (file, None, target))
+            let target = services.db.read().await.sc_certificate_file_internal(&file);
+            target.map(|target| (file, None, target))
         }
-        Err(_) => None,
+        None => None,
     };
     #[cfg(test)]
     gate.after_recognition.wait().await;
     let mut decided = Vec::new();
-    if let Some(found) = found {
-        decided.extend(gate.decide(&asker, found).await);
+    let data = request.as_ref().and_then(|request| match &request.access {
+        FileWriteAccessMethod::Stream { file_data, .. } => Some(file_data.as_slice()),
+        // A stream File takes no records: the handler refuses.
+        FileWriteAccessMethod::Record { .. } => None,
+    });
+    if let (Some(found), Some(data)) = (found, data) {
+        let (written, property, target) = found;
+        if target.hub_lent {
+            // The File reads Read_Only TRUE, which refuses the write.
+            gate.refuse_hub_lent(&target);
+        } else if let Some((answer, reason)) = unfit(data) {
+            gate.refuse_unasked(&target, reason);
+            decided.push(Decided {
+                written,
+                property,
+                target,
+                answer,
+            });
+        } else {
+            decided.extend(gate.decide(&asker, found).await);
+        }
     }
     ScPortWrites::new(gate, decided)
 }

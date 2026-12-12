@@ -6,8 +6,15 @@
 //! publishes the port at claim 24 and later. The database won't remove or
 //! replace one while it is served.
 //!
-//! A File holds public material only: one PEM block, a certificate or a
-//! signing request, never a key, and no more than 64 KiB.
+//! A File holds one PEM block labelled as a certificate or a signing
+//! request, of no more than 64 KiB, and any peer may read it back. This
+//! crate checks the label and the framing only, not what the block's
+//! base64 decodes to: it has no TLS library. The server that takes a
+//! write has its TLS library parse the block as a certificate before the
+//! write is decided (`bacnet-server`, built with `sc-tls`), and refuses
+//! every such write when it is built without one; so a key put under a
+//! certificate label is refused there, not here. A block of the label
+//! `PRIVATE KEY`, or any other, is refused here.
 //!
 //! **Writes.** What a certificate File holds becomes the device's identity
 //! or its trust at the next activation, so nothing that holds the object
@@ -26,10 +33,14 @@
 //! behind a new one is not one block. A writer with a shorter certificate
 //! writes File_Size 0 first, the only size a write of File_Size takes. So
 //! a File holds nothing, or exactly the octets of one such write; a part
-//! of a certificate, a second block and a key never reach it.
+//! of a certificate, a second block and a block of another label never
+//! reach it.
 //!
 //! **Read_Only** reads FALSE on the operational and issuer Files of a port
-//! that takes changes (`ScPort::takes_changes`), and TRUE on any other.
+//! that takes changes (`ScPort::takes_changes`) and lends no hub, and
+//! TRUE on any other: where no write can take effect. The database sets
+//! it at a publication and when a server takes the ports; a write is
+//! judged against the port as it stands then, whatever Read_Only read.
 //! A File reads what was last written to it; whether that is in effect is
 //! the port's to say (Changes_Pending), which keeps the activated copy.
 
@@ -148,8 +159,9 @@ impl CertificateFile {
         self.file.data()
     }
 
-    /// Say whether the File's port takes changes now, which Read_Only
-    /// follows. The signing request's File stays read-only.
+    /// Say whether a write to a File of this File's port can take effect
+    /// now, which Read_Only follows. The signing request's File stays
+    /// read-only.
     pub(crate) fn set_port_takes_changes(&mut self, takes: bool) {
         let writable = takes && self.kind != CertificateKind::SigningRequest;
         self.file.set_read_only(!writable);

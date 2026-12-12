@@ -24,7 +24,8 @@
 //! A write to a certificate File of such a port (AtomicWriteFile, or a
 //! write of File_Size) is such a change too, of the File's kind
 //! (`sc_port_files`). A port whose declaration lends a hub refuses those
-//! before the policy is asked (design note §6.7).
+//! before the policy is asked (design note §6.7), and so are octets the
+//! TLS library does not take as a certificate.
 //!
 //! The lease the tokens borrow is the one the database gave this server at
 //! start, and the database gives no second one while it is alive. Objects,
@@ -100,7 +101,43 @@ pub(in crate::server) struct Decided {
     /// The property written; none for a File's data.
     pub(super) property: Option<PropertyIdentifier>,
     pub(super) target: ScPortTarget,
-    pub(super) allowed: bool,
+    pub(super) answer: Answer,
+}
+
+/// What was decided on one change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::server) enum Answer {
+    /// The policy allowed it.
+    Allowed,
+    /// The policy refused it, or there is none to ask.
+    Denied,
+    /// The octets written to a certificate File are more than one holds;
+    /// the policy was not asked.
+    TooLong,
+    /// The TLS library does not take them as a certificate; the policy
+    /// was not asked.
+    #[cfg(feature = "sc-tls")]
+    NotACertificate,
+    /// This server was built without a TLS library (`sc-tls`), so nothing
+    /// can judge them; the policy was not asked.
+    #[cfg(not(feature = "sc-tls"))]
+    Unjudged,
+}
+
+impl Answer {
+    /// The refusal of a change so answered; none when it was allowed.
+    fn refusal(self) -> Option<Error> {
+        let (class, code) = match self {
+            Self::Allowed => return None,
+            Self::Denied => return Some(denied()),
+            Self::TooLong => (ErrorClass::OBJECT, ErrorCode::FILE_FULL),
+            #[cfg(feature = "sc-tls")]
+            Self::NotACertificate => (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_MALFORMED),
+            #[cfg(not(feature = "sc-tls"))]
+            Self::Unjudged => (ErrorClass::SERVICES, ErrorCode::FILE_ACCESS_DENIED),
+        };
+        Some(Error::protocol(class, code))
+    }
 }
 
 /// An activation the policy allowed: the port, and the change generation
@@ -113,6 +150,11 @@ pub(in crate::server) struct ScPortGate {
     /// The lease the database gave this server for its BACnet/SC ports;
     /// none when it holds no such port.
     owner: Option<Arc<()>>,
+    /// The instances of the certificate Files a write can change, of the
+    /// ports held, as their declarations name them. An AtomicWriteFile
+    /// that names none of them is no business of this gate; one this
+    /// list should miss is refused, since nothing was decided for it.
+    files: Box<[u32]>,
     decisions: ScPortDecisions,
     refusals: WarnThrottle,
     /// Holds a write between its ahead pass and the policy's question.
@@ -127,12 +169,39 @@ pub(in crate::server) struct ScPortGate {
 }
 
 impl ScPortGate {
-    /// The gate of a server that was given `owner` for its ports.
-    pub(in crate::server) fn new(owner: Option<Arc<()>>) -> Self {
+    /// The gate of a server that was given `owner` for the ports of
+    /// `db`.
+    pub(in crate::server) fn new(owner: Option<Arc<()>>, db: &ObjectDatabase) -> Self {
+        let files = match owner {
+            Some(_) => db.sc_certificate_file_instances_internal(),
+            None => Vec::new(),
+        };
         Self {
             owner,
+            files: files.into(),
             ..Self::default()
         }
+    }
+
+    /// Whether an AtomicWriteFile request names a certificate File of a
+    /// port held: its first parameter is the File's identifier, under
+    /// application tag 12 with four octets. Every AtomicWriteFile makes
+    /// this test; on a server with no such port it is one comparison,
+    /// and any other File's request goes no further here. A request this
+    /// misses is written through the object, and a certificate File
+    /// lends nothing to write.
+    #[inline]
+    pub(in crate::server) fn names_certificate_file(&self, service_request: &[u8]) -> bool {
+        if self.files.is_empty() {
+            return false;
+        }
+        service_request.first_chunk::<5>().is_some_and(|head| {
+            let [tag, identifier @ ..] = *head;
+            let named = u32::from_be_bytes(identifier);
+            tag == 0xC4
+                && named >> 22 == ObjectType::FILE.to_raw()
+                && self.files.contains(&(named & 0x003F_FFFF))
+        })
     }
 
     /// Whether the server holds a BACnet/SC port at all.
@@ -221,12 +290,28 @@ impl ScPortGate {
             return None;
         }
         let allowed = (self.ask(asker, target.port, target.kind, Vec::new(), None)).await;
+        let answer = match allowed {
+            true => Answer::Allowed,
+            false => Answer::Denied,
+        };
         Some(Decided {
             written,
             property,
             target,
-            allowed,
+            answer,
         })
+    }
+
+    /// Say why octets written to a certificate File are refused with the
+    /// policy unasked. Never the octets.
+    pub(super) fn refuse_unasked(&self, target: &ScPortTarget, reason: &'static str) {
+        warn_throttled!(
+            self.refusals,
+            port = target.port.instance_number(),
+            kind = ?target.kind,
+            reason,
+            "BACnet/SC port change refused"
+        );
     }
 
     /// Refuse a certificate change on a port whose declaration lends a
@@ -377,7 +462,7 @@ pub(in crate::server) fn decide_attempts<'a, T: TransportPort + 'static>(
             let Some(made) = gate.decide(&asker, found).await else {
                 continue;
             };
-            let allowed = made.allowed;
+            let allowed = made.answer == Answer::Allowed;
             decided.push(made);
             if !allowed {
                 break;
@@ -475,8 +560,8 @@ impl ScPortWrites {
             return Err(self.gate.refuse_undecided(target.port, target.kind));
         };
         self.taken.store(taken + 1, Ordering::Relaxed);
-        if !decided.allowed {
-            return Err(denied());
+        if let Some(refusal) = decided.answer.refusal() {
+            return Err(refusal);
         }
         (self.gate.token(target.port, target.kind)).ok_or_else(denied)
     }

@@ -539,9 +539,18 @@ mod platform_tests {
         if let Err(error) = available {
             assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
         }
-        let directory =
-            std::env::temp_dir().join(format!("rb-2852-platform-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
+        /// Removes the test's directory when the test ends, a failed
+        /// assertion included.
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let name = format!("rb-2852-platform-{}", std::process::id());
+        let scratch = Scratch(std::env::temp_dir().join(name));
+        let directory = &scratch.0;
+        let _ = std::fs::remove_dir_all(directory);
         let store = FileScPortPersistence::new(directory.join("deeper/port")).unwrap();
         let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap();
         let snapshot = ScPortSnapshot::new(b"certificate".to_vec(), Default::default(), true, true);
@@ -555,6 +564,5 @@ mod platform_tests {
             }
             assert!(!directory.exists(), "a refused save wrote");
         }
-        let _ = std::fs::remove_dir_all(&directory);
     }
 }

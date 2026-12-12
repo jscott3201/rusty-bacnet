@@ -3,13 +3,17 @@
 //! request path: AtomicWriteFile and a write of File_Size are refused
 //! until `authorize_sc_port_change` allows that File's kind, a granted
 //! write is one whole certificate and waits, a port that lends a hub
-//! refuses before the policy is asked, the audit record carries no octet
-//! of the File, and a validation's verdict is the link's.
+//! refuses before the policy is asked, and so do octets the TLS library
+//! does not take as a certificate, the audit record carries no octet of
+//! the File, and a validation's verdict is the link's.
+//!
+//! These run with `sc-tls`: the server takes a certificate only when its
+//! TLS library parses it. `sc_port_file_unjudged_tests` covers a build
+//! without.
 use super::*;
 use bacnet_objects::database::ScCertificatePems;
 use bacnet_objects::network_port::ScCertificateFiles;
 use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
-use bacnet_types::constructed::{BACnetSCFailedConnectionRequest, BACnetSCHubFunctionConnection};
 
 const FILE_DENIED: (ErrorClass, ErrorCode) = (ErrorClass::SERVICES, ErrorCode::FILE_ACCESS_DENIED);
 const WRITE_DENIED: (ErrorClass, ErrorCode) =
@@ -17,31 +21,24 @@ const WRITE_DENIED: (ErrorClass, ErrorCode) =
 const MALFORMED: (ErrorClass, ErrorCode) = (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_MALFORMED);
 const SIZE: PropertyIdentifier = PropertyIdentifier::FILE_SIZE;
 
-/// A hub lent to a port's declaration.
-pub(super) struct Hub;
+/// The site's CA.
+static CA: std::sync::LazyLock<bacnet_test_pki::Ca> =
+    std::sync::LazyLock::new(bacnet_test_pki::Ca::new);
 
-impl bacnet_types::sc_port::ScHubFunctionStatus for Hub {
-    fn enabled(&self) -> bool {
-        true
-    }
-    fn connections(&self) -> Vec<BACnetSCHubFunctionConnection> {
-        Vec::new()
-    }
-    fn failed_requests(&self) -> Vec<BACnetSCFailedConnectionRequest> {
-        Vec::new()
-    }
-}
-
-/// One PEM block whose body is `body`: the Files look at the framing only.
-fn certificate(body: &str) -> Vec<u8> {
-    format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n").into_bytes()
+/// A certificate the TLS library parses, for the name `name`: a longer
+/// name makes a longer certificate.
+fn certificate(name: &str) -> Vec<u8> {
+    let leaf = CA.leaf(bacnet_test_pki::Spec::names([name]));
+    leaf.pem().into_bytes()
 }
 
 /// What the Files hold when published: a certificate and its first issuer.
 fn published() -> ScCertificatePems {
+    static PUBLISHED: std::sync::LazyLock<[Vec<u8>; 2]> =
+        std::sync::LazyLock::new(|| [certificate("operational"), CA.pem().into_bytes()]);
     ScCertificatePems {
-        operational: Some(certificate("b3BlcmF0aW9uYWw=")),
-        issuers: [Some(certificate("aXNzdWVy")), None],
+        operational: Some(PUBLISHED[0].clone()),
+        issuers: [Some(PUBLISHED[1].clone()), None],
         signing_request: None,
     }
 }
@@ -142,7 +139,7 @@ async fn certificate_file_writes_are_refused_by_default() {
         Some(allowing(OTHERS)),
     ] {
         let site = files_site(policy).await;
-        let new = certificate("bmV3IG9wZXJhdGlvbmFsIGNlcnRpZmljYXRl");
+        let new = certificate("a-new-operational-certificate-for-the-port");
         for index in 0..3 {
             let held = site.data(file(index)).await;
             assert_eq!(site.put(file(index), &new).await, Some(DENIED));
@@ -180,7 +177,7 @@ async fn a_granted_certificate_write_waits_and_is_recorded_without_its_octets() 
     })))
     .await;
     let was = site.data(file(0)).await;
-    let new = certificate("bmV3IG9wZXJhdGlvbmFsIGNlcnRpZmljYXRl");
+    let new = certificate("a-new-operational-certificate-for-the-port");
 
     assert_eq!(site.put(file(0), &new).await, None);
     assert_eq!(site.data(file(0)).await, new);
@@ -254,7 +251,7 @@ async fn a_granted_write_is_one_whole_certificate() {
     const FILES: &[Kind] = &[Kind::OperationalCertificate, Kind::IssuerCertificate(1)];
     let site = files_site(Some(allowing(FILES))).await;
     let held = site.data(file(0)).await;
-    let longer = certificate("bG9uZ2VyIHRoYW4gdGhlIG9uZSBoZWxk");
+    let longer = certificate("a-certificate-with-a-longer-name-than-the-one-held");
     let end = held.len() as i32;
     let bad_start = (ErrorClass::SERVICES, ErrorCode::INVALID_FILE_START_POSITION);
     for start in [1, end - 1, end, end + 1, -1, -2] {
@@ -278,7 +275,7 @@ async fn a_granted_write_is_one_whole_certificate() {
     let key = b"-----BEGIN PRIVATE KEY-----\na2V5IG1hdGVyaWFsIHRoYXQgbXVzdCBub3QgbGFuZA==\n-----END PRIVATE KEY-----\n";
     let two = [longer.clone(), longer.clone()].concat();
     let with_key = [longer.as_slice(), key].concat();
-    let shorter = certificate("cw==");
+    let shorter = certificate("s");
     for data in [head, key, &two, &with_key, &shorter] {
         assert_eq!(site.put(file(0), data).await, Some(MALFORMED));
     }
@@ -330,8 +327,9 @@ async fn each_file_size_element_needs_its_own_decision() {
 /// §6.7: a port whose declaration lends a hub refuses every certificate
 /// write before the policy is asked, FILE_ACCESS_DENIED to
 /// AtomicWriteFile and WRITE_ACCESS_DENIED to a write of File_Size, and
-/// says why in its log. The Files read Read_Only FALSE, and the port's
-/// other rows still take their writes.
+/// says why in its log. The Files read Read_Only TRUE, as every File
+/// does that no write can take effect on, and the port's other rows
+/// still take their writes.
 #[tokio::test]
 async fn a_port_that_lends_a_hub_refuses_certificate_writes_unasked() {
     let (spy, _guard) = crate::server::warn_spy::WarnSpy::install();
@@ -347,8 +345,31 @@ async fn a_port_that_lends_a_hub_refuses_certificate_writes_unasked() {
         ..Built::default()
     };
     let site = site_built(Some(policy), built).await;
-    let new = certificate("bmV3IG9wZXJhdGlvbmFsIGNlcnRpZmljYXRl");
+    let new = certificate("a-new-operational-certificate-for-the-port");
     let zero = || PropertyValue::Unsigned(0);
+    let refusals = |warning: &&crate::server::warn_spy::Warning| {
+        warning.message == "BACnet/SC port change refused"
+    };
+    // An AtomicWriteFile is answered by the File's Read_Only; the reason
+    // is logged ahead of it.
+    assert_eq!(site.put(file(0), &new).await, Some(FILE_DENIED));
+    let warned = spy.warnings();
+    assert_eq!(warned.iter().filter(refusals).count(), 1, "{warned:?}");
+    // Should a File of such a port ever read as writable, the write is
+    // still refused where it is made, as a lent hub's and not as a
+    // write nobody decided on.
+    {
+        let writes = sc_port_gate::ScPortWrites::new(&site.f.server.sc_ports, Vec::new());
+        let mut db = site.f.server.db.write().await;
+        let start = bacnet_objects::file::FileWriteStart::At(0);
+        let refused = writes.commit_file(&mut db, file(0), start, &new);
+        let refused = refused.expect("a certificate File's write").unwrap_err();
+        let lent = bacnet_types::error::RemoteError::Error {
+            class: FILE_DENIED.0,
+            code: FILE_DENIED.1,
+        };
+        assert_eq!(refused.remote(), Some(lent));
+    }
     for index in 0..3 {
         let held = site.data(file(index)).await;
         assert_eq!(site.put(file(index), &new).await, Some(FILE_DENIED));
@@ -359,7 +380,7 @@ async fn a_port_that_lends_a_hub_refuses_certificate_writes_unasked() {
         let read_only = (db.get(&file(index)).unwrap())
             .read_property(PropertyIdentifier::READ_ONLY, None)
             .unwrap();
-        assert_eq!(read_only, PropertyValue::Boolean(false));
+        assert_eq!(read_only, PropertyValue::Boolean(true));
     }
     let mut request = BytesMut::new();
     WritePropertyMultipleRequest {
@@ -378,9 +399,6 @@ async fn a_port_that_lends_a_hub_refuses_certificate_writes_unasked() {
     assert_eq!(site.file_decisions(), [0; 4]);
     assert!(!site.pending().await);
     let warned = spy.warnings();
-    let refusals = |warning: &&crate::server::warn_spy::Warning| {
-        warning.message == "BACnet/SC port change refused"
-    };
     assert_eq!(warned.iter().filter(refusals).count(), 1, "{warned:?}");
 
     assert_eq!(site.write(INITIATE, off()).await, None);
@@ -396,7 +414,7 @@ async fn a_file_is_judged_again_under_the_guard() {
     const OPERATIONAL: &[Kind] = &[Kind::OperationalCertificate];
     let site = files_site(Some(allowing(OPERATIONAL))).await;
     let held = site.data(file(0)).await;
-    let new = certificate("bmV3IG9wZXJhdGlvbmFsIGNlcnRpZmljYXRl");
+    let new = certificate("a-new-operational-certificate-for-the-port");
     let pause = &site.f.server.sc_ports.after_recognition;
     pause.arm();
     let write = site.put(file(0), &new);
@@ -428,7 +446,7 @@ async fn a_written_certificate_is_activated_only_with_a_decision() {
         allowed.load(Ordering::SeqCst)
     })))
     .await;
-    let new = certificate("bmV3IGlzc3Vlcg==");
+    let new = certificate("a-new-issuer-certificate-for-the-port");
     assert_eq!(site.put(file(2), &new).await, None);
 
     assert_eq!(
@@ -521,4 +539,107 @@ async fn a_validation_s_verdict_is_the_tls_library_s() {
     assert_eq!(site.link.activated.load(Ordering::SeqCst), 1);
     assert!(!site.pending().await);
     site.stop().await;
+}
+
+/// §6.11: what a File holds any peer reads back, so the server has its
+/// TLS library parse a write before it is decided. A private key under a
+/// certificate label, which the File's framing rule passes, and a
+/// well-framed block that is no certificate are refused with SECURITY /
+/// CERTIFICATE_MALFORMED before the policy is asked; the File stays
+/// empty, nothing waits, the log says why and the record carries no
+/// octet.
+#[tokio::test]
+async fn a_key_under_a_certificate_label_is_refused_before_the_policy_is_asked() {
+    let (spy, _guard) = crate::server::warn_spy::WarnSpy::install();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let site = files_site(Some(policy(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+        true
+    })))
+    .await;
+    let key = CA.leaf(bacnet_test_pki::Spec::names(["node"])).key().pem();
+    let relabelled = key.replace("PRIVATE KEY", "CERTIFICATE").into_bytes();
+    assert!(bacnet_types::sc_port::is_one_pem_block(
+        &relabelled,
+        "CERTIFICATE"
+    ));
+    let text =
+        b"-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n";
+    // Issuer slot 2 is empty: nothing but this rule refuses the write.
+    assert!(site.data(file(2)).await.is_empty());
+    for data in [relabelled.as_slice(), text.as_slice()] {
+        assert_eq!(site.put(file(2), data).await, Some(MALFORMED));
+        assert!(site.data(file(2)).await.is_empty());
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "the policy is not asked");
+    assert_eq!(site.file_decisions(), [0; 4]);
+    assert!(!site.pending().await);
+    let warned = spy.warnings();
+    let refusals = |warning: &&crate::server::warn_spy::Warning| {
+        warning.message == "BACnet/SC port change refused"
+    };
+    assert_eq!(warned.iter().filter(refusals).count(), 1, "{warned:?}");
+    assert!(!format!("{warned:?}").contains("BEGIN"), "{warned:?}");
+    let records = site.records().await;
+    assert_eq!(records.len(), 2, "{records:?}");
+    for record in &records {
+        assert_eq!(record.result, Some(MALFORMED));
+        assert_eq!(record.target_object, Some(file(2)));
+        assert!(record.target_value.is_none() && record.current_value.is_none());
+    }
+    // A certificate goes in.
+    let issuer = bacnet_test_pki::Ca::new().pem().into_bytes();
+    assert_eq!(site.put(file(2), &issuer).await, None);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    site.stop().await;
+}
+
+/// Every AtomicWriteFile is tested for whether it names a certificate
+/// File a write can change, by its leading identifier alone: the three
+/// such Files of the port held match; the signing request's File,
+/// another File, another object type, another tag and a short request
+/// do not, and neither does anything on a server that holds no port.
+#[tokio::test]
+async fn the_file_test_matches_the_certificate_files_a_write_can_change() {
+    let site = files_site(None).await;
+    let gate = &site.f.server.sc_ports;
+    let request = |object: ObjectIdentifier| stream(object, 0, b"x");
+    for index in 0..3 {
+        assert!(gate.names_certificate_file(&request(file(index))));
+    }
+    assert!(!gate.names_certificate_file(&request(file(3))));
+    assert!(!gate.names_certificate_file(&request(oid(ObjectType::FILE, 9))));
+    let instance = file(0).instance_number();
+    let other = oid(ObjectType::NETWORK_PORT, instance);
+    assert!(!gate.names_certificate_file(&request(other)));
+    let named = request(file(0));
+    assert!(!gate.names_certificate_file(&named[..4]));
+    let mut context = named.to_vec();
+    context[0] = 0x0C;
+    assert!(!gate.names_certificate_file(&context));
+    assert!(!gate.names_certificate_file(&[]));
+    let none = crate::server::sc_port_gate::ScPortGate::default();
+    assert!(!none.names_certificate_file(&named));
+    site.stop().await;
+}
+
+/// What is written is measured before it is parsed: more octets than a
+/// File holds are refused for their length, with nothing handed to the
+/// parser, a key under a certificate label for what it is, and a
+/// certificate is left to the policy. (The default AtomicWriteFile
+/// budget aborts a request before the first of these, so it is asked
+/// here.)
+#[test]
+fn a_write_is_measured_before_it_is_parsed() {
+    use crate::server::sc_port_files::unfit;
+    use crate::server::sc_port_gate::Answer;
+    let answer = |data: &[u8]| unfit(data).map(|(answer, _)| answer);
+    let bound = bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS;
+    assert_eq!(answer(&vec![b'x'; bound + 1]), Some(Answer::TooLong));
+    assert_eq!(answer(&vec![b'x'; bound]), Some(Answer::NotACertificate));
+    let key = CA.leaf(bacnet_test_pki::Spec::names(["node"])).key().pem();
+    let relabelled = key.replace("PRIVATE KEY", "CERTIFICATE");
+    assert_eq!(answer(relabelled.as_bytes()), Some(Answer::NotACertificate));
+    assert_eq!(answer(&certificate("node")), None);
 }

@@ -593,9 +593,9 @@ impl Request<'_> {
             return self.error(&error);
         }
         // A certificate File of a BACnet/SC port has a decision of its
-        // own, made here with no guard held, on a server that holds such
-        // a port (#2852); the audit makes or refuses the write under it.
-        if services.sc_ports.holds_ports() {
+        // own, made here with no guard held (#2852); the audit makes or
+        // refuses the write under it. Any other File pays this test.
+        if (services.sc_ports).names_certificate_file(&self.req.service_request) {
             self.decide_sc_file(services, audit).await;
         }
         let mut db = db.write().await;

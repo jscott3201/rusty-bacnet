@@ -40,6 +40,15 @@
 //! ([`ScPortStatus::can_change`]); on any other they stay read-only, since
 //! a written value could never take effect.
 //!
+//! **One port a link.** A port takes no change of any kind (the enables,
+//! Command, its certificate Files) while another port of the database was
+//! lent the same link view. Each port keeps its own waiting values, copy
+//! in effect and generation, and one link can run on one set only: two
+//! ports could otherwise activate different sets on it, or one could
+//! report a certificate in effect that the other had replaced. Such ports
+//! stay read-only, and the publication's log says why. Activating one set
+//! for every port of a link is a later design.
+//!
 //! **Certificates.** A write to the operational certificate File or an
 //! issuer certificate File (Clauses 12.56.Y24 and Y25) carries a token
 //! too, of that File's kind for the port that names it
@@ -198,6 +207,9 @@ pub(super) struct ScChangeState {
     /// Which certificate Files differ from the copy in effect: the
     /// operational certificate's, then the two issuers'.
     differs: [bool; 3],
+    /// Another port of the database was lent the same link view, so this
+    /// one takes no changes (see the module docs).
+    shared: bool,
 }
 
 /// Where a File of `kind` is among the three certificates; none for the
@@ -291,10 +303,11 @@ fn refused() -> Error {
 }
 
 impl ScPort {
-    /// Whether the port takes changes: its owner activates them and its
-    /// link can put them into effect.
+    /// Whether the port takes changes: its owner activates them, no
+    /// other port shares its link, and the link can put them into effect.
     pub(super) fn takes_changes(&self) -> bool {
         self.changes.activation
+            && !self.changes.shared
             && self
                 .status
                 .as_ref()
@@ -312,6 +325,27 @@ impl NetworkPortObject {
     /// its SC rows, its owner activates changes and its link can change.
     pub(crate) fn sc_takes_changes(&self) -> bool {
         self.claimed >= ProtocolRevision::R24 && self.sc_port().is_some_and(ScPort::takes_changes)
+    }
+
+    /// Whether this port's certificate Files take writes now, which
+    /// their Read_Only says: the port takes changes and lends no hub.
+    pub(crate) fn sc_files_take_writes(&self) -> bool {
+        self.sc_takes_changes()
+            && (self.sc_port()).is_some_and(|sc| sc.profile.hub_function.is_none())
+    }
+
+    /// Whether `other` was lent the very link view this port was: the
+    /// same allocation, not an equal one.
+    pub(crate) fn sc_status_shared_with(&self, other: &Self) -> bool {
+        let lent = |port: &Self| port.sc_port().and_then(|sc| sc.status.clone());
+        matches!((lent(self), lent(other)), (Some(mine), Some(theirs)) if Arc::ptr_eq(&mine, &theirs))
+    }
+
+    /// Say whether another port of the database shares this port's link.
+    pub(crate) fn set_sc_shared(&mut self, shared: bool) {
+        if let Some(sc) = self.sc.as_deref_mut() {
+            sc.changes.shared = shared;
+        }
     }
 
     /// Whether values written to a BACnet/SC port wait for activation.

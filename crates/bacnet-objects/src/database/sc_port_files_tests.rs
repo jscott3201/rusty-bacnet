@@ -112,13 +112,18 @@ struct Site {
     link: Arc<Link>,
 }
 
-/// A database at claim 24 with the SC ports 2 and 3 published over a
-/// link, port 2 with a hub lent when `hub`, owned by a server that
-/// answers ReinitializeDevice when `activation`.
+/// A database at claim 24 with the SC port 2 published over a link, with
+/// a hub lent when `hub`, owned by a server that answers
+/// ReinitializeDevice when `activation`.
 fn site_with(link: Link, hub: bool, activation: bool) -> Site {
+    site_of(&[PORT], link, hub, activation)
+}
+
+/// The same with the SC ports `ports`, all on the one link.
+fn site_of(ports: &[u32], link: Link, hub: bool, activation: bool) -> Site {
     let link = Arc::new(link);
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
-    for instance in [PORT, 3] {
+    for instance in ports.iter().copied() {
         let base = 1000 * instance;
         let files = ScCertificateFiles {
             operational: base,
@@ -139,6 +144,13 @@ fn site_with(link: Link, hub: bool, activation: bool) -> Site {
         .unwrap();
     let owner = db.own_sc_ports_internal(activation);
     Site { db, owner, link }
+}
+
+/// Which of its port's certificates the File `instance` holds.
+fn named(site: &Site, instance: u32) -> crate::network_port::CertificateKind {
+    (site.db.certificate_file(&file(instance)).unwrap())
+        .named_by()
+        .1
 }
 
 fn site() -> Site {
@@ -300,8 +312,7 @@ fn a_certificate_write_needs_the_token_for_exactly_its_file() {
             Kind::Command(Command::VALIDATE_CHANGES),
             FILES[0],
         ),
-        // Port 3's File with port 2's token, and a File that is none.
-        (&owner, port(), Kind::OperationalCertificate, 3000),
+        // A File that is none.
         (&owner, port(), Kind::OperationalCertificate, 9),
         // The signing request's File takes no write, whatever the token.
         (&owner, port(), Kind::OperationalCertificate, FILES[3]),
@@ -374,11 +385,6 @@ fn a_written_certificate_waits_beside_the_copy_in_effect() {
     let waiting = site.db.sc_ports_pending_internal();
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].kinds, [Kind::OperationalCertificate]);
-
-    // The other port's Files and Changes_Pending are their own.
-    let third = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap();
-    let idle = PropertyValue::Boolean(false);
-    assert_eq!(site.property(third, P::CHANGES_PENDING), idle);
 
     // Written back: the File is as in effect again. The write itself
     // still moved the generation on, so an earlier decision is void.
@@ -565,10 +571,10 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
             .certificates
             .clone()
     };
-    let expected = bacnet_types::sc_port::ScPortCertificatePems {
-        operational: was.operational.clone().unwrap(),
-        issuers: [was.issuers[0].clone().unwrap(), new.clone()],
-    };
+    let expected = bacnet_types::sc_port::ScPortCertificatePems::new(
+        was.operational.clone().unwrap(),
+        [was.issuers[0].clone().unwrap(), new.clone()],
+    );
     assert_eq!(set(&site.link.checked), Some(expected.clone()));
     assert!(site.in_effect(FILES[2]).is_empty());
 
@@ -604,10 +610,10 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
     // effect.
     let generation = site.generation();
     site.activate(generation).unwrap();
-    let expected = bacnet_types::sc_port::ScPortCertificatePems {
-        issuers: [expected.issuers[0].clone(), newer.clone()],
-        ..expected
-    };
+    let expected = bacnet_types::sc_port::ScPortCertificatePems::new(
+        expected.operational.clone(),
+        [expected.issuers[0].clone(), newer.clone()],
+    );
     assert_eq!(set(&site.link.activated), Some(expected));
     assert_eq!(site.in_effect(FILES[2]), newer);
     assert_eq!(site.in_effect(FILES[0]), was.operational.unwrap());
@@ -624,43 +630,6 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
     let generation = site.generation();
     site.activate(generation).unwrap();
     assert_eq!(set(&site.link.activated), None);
-}
-
-/// §6.7: a port whose declaration lends a hub refuses every certificate
-/// write, the owner's token included, and says so to whoever recognises
-/// the write. Its Files still read Read_Only FALSE, and its enable rows
-/// still take their writes.
-#[test]
-fn a_port_that_lends_a_hub_refuses_certificate_writes() {
-    let mut site = site_with(Link::default(), true, true);
-    let before = site.state();
-    let new = certificate("bmV3");
-    for (kind, instance) in [
-        (Kind::OperationalCertificate, FILES[0]),
-        (Kind::IssuerCertificate(1), FILES[1]),
-        (Kind::IssuerCertificate(2), FILES[2]),
-    ] {
-        let target = site.db.sc_certificate_file_internal(&file(instance));
-        let target = target.expect("a File of a port that takes changes");
-        assert_eq!((target.port, target.kind), (port(), kind));
-        assert!(target.hub_lent);
-        assert_eq!(code(site.write(kind, instance, &new)), FILE_DENIED);
-        assert_eq!(code(site.resize(kind, instance, 0)), WRITE_DENIED);
-        let read_only = site.property(file(instance), P::READ_ONLY);
-        assert_eq!(read_only, PropertyValue::Boolean(false));
-    }
-    assert_eq!(site.state(), before);
-    // Port 3 lends none.
-    let other = site.db.sc_certificate_file_internal(&file(3000)).unwrap();
-    assert!(!other.hub_lent);
-
-    let owner = site.owner().clone();
-    let token = ScPortChange::new_internal(&owner, port(), Kind::DirectInitiate);
-    let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
-    let off = PropertyValue::Boolean(false);
-    (site.db)
-        .apply_sc_port_change_internal(token, &port(), row, &off)
-        .unwrap();
 }
 
 /// A File says it takes writes only where a write can take effect: the
@@ -803,43 +772,5 @@ fn a_write_dates_the_file() {
     assert_eq!(site.property(file(FILES[0]), P::MODIFICATION_DATE), written);
 }
 
-/// Two refusals that stand behind others. A port gives no target, and
-/// takes no token, for a File its rows do not name, even of the right
-/// kind; and a File that reads Read_Only TRUE takes no write itself,
-/// whoever calls it.
-#[test]
-fn a_port_and_a_file_each_refuse_on_their_own() {
-    use crate::network_port::CertificateKind;
-    let site = site();
-    let owner = site.owner().clone();
-    let held = site.db.builtin_sc_port(&port()).unwrap();
-    let kind = CertificateKind::Operational;
-    let token = || ScPortChange::new_internal(&owner, port(), Kind::OperationalCertificate);
-    assert!(held.sc_certificate_target(&file(FILES[0]), kind).is_some());
-    assert!(
-        held.sc_certificate_change(token(), &file(FILES[0]), kind)
-            .is_some()
-    );
-    for stranger in [FILES[1], 3000, 9] {
-        assert!(held.sc_certificate_target(&file(stranger), kind).is_none());
-        assert!(
-            held.sc_certificate_change(token(), &file(stranger), kind)
-                .is_none()
-        );
-    }
-
-    let fixed = Link {
-        fixed: true,
-        ..Link::default()
-    };
-    let mut site = site_with(fixed, false, true);
-    let before = site.state();
-    let held = site.db.certificate_file_mut(&file(FILES[0])).unwrap();
-    let stream = Write::Stream {
-        start: Start::At(0),
-        data: &certificate("bmV3"),
-    };
-    assert_eq!(code(held.write(stream)), FILE_DENIED);
-    assert_eq!(code(held.write(Write::Size(0))), WRITE_DENIED);
-    assert_eq!(site.state(), before);
-}
+#[path = "sc_port_files_refusal_tests.rs"]
+mod refusals;

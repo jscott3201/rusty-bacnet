@@ -271,6 +271,21 @@ fn one_certificate(pem: &[u8]) -> Option<CertificateDer<'static>> {
     CertificateDer::from_pem_slice(pem).ok()
 }
 
+/// Whether `pem` is one certificate as a BACnet/SC port's certificate
+/// File may hold it: one PEM block labelled as a certificate and nothing
+/// else, that the TLS library's PEM reader decodes and its certificate
+/// parser takes as an X.509 certificate. A private key, or anything else,
+/// put under a certificate label does not parse, so a server asks this
+/// before it stores what a peer wrote where peers read it back.
+///
+/// It says nothing of who signed the certificate, its dates or its use:
+/// those are the questions of
+/// [`ScNodeTlsConfig::check_port_changes`].
+pub fn is_port_certificate(pem: &[u8]) -> bool {
+    one_certificate(pem)
+        .is_some_and(|der| rustls::server::ParsedCertificate::try_from(&der).is_ok())
+}
+
 impl ScNodeTlsConfig {
     /// The configuration this node would run on `certificates`: the key it
     /// already holds, the operational certificate alone as its identity,
@@ -412,30 +427,57 @@ impl ScNodeTlsConfig {
 
     /// The dry run of a port's waiting values, for a link's
     /// [`ScPortStatus::check`](bacnet_types::sc_port::ScPortStatus::check):
-    /// whether this node could run on the certificates in `changes` at
-    /// `at`, changing nothing. Both questions are asked
-    /// ([`with_port_certificates`](Self::with_port_certificates), then
-    /// the candidate's [`verdict`](ScPortCertificateCandidate::verdict))
-    /// and the first fault is returned as the port reports it
-    /// ([`ScPortCertificateFault::refusal`]). The candidate is dropped:
-    /// nothing here hands out a configuration. `direct_accept` says
-    /// whether the port accepts direct connections now; a waiting write of
-    /// that setting in `changes` goes before it. Changes with no
-    /// certificates pass.
+    /// whether this node could run on what waits in `changes` now,
+    /// changing nothing. With certificates waiting, both questions are
+    /// asked ([`with_port_certificates`](Self::with_port_certificates),
+    /// then the candidate's
+    /// [`verdict`](ScPortCertificateCandidate::verdict)); the candidate is
+    /// dropped, so nothing here hands out a configuration. With none
+    /// waiting and direct accept being turned on, the certificate in
+    /// effect is asked whether it serves as a server's
+    /// ([`port_certificate_verdict`](Self::port_certificate_verdict)).
+    /// The first fault is returned as the port reports it
+    /// ([`ScPortCertificateFault::refusal`]). `direct_accept` says whether
+    /// the port accepts direct connections now; a waiting write of that
+    /// setting in `changes` goes before it.
+    ///
+    /// **The time is the system clock's, read here**, and not the
+    /// caller's to choose. A BACnet device also keeps a clock its peers
+    /// may set (TimeSynchronization), which the database lends a link to
+    /// date its records with: that clock must never judge a certificate's
+    /// dates, in a validation, an activation or at start, or a peer
+    /// allowed to set the time could make an expired certificate pass.
     pub fn check_port_changes(
+        &self,
+        changes: &ScPortChanges,
+        direct_accept: bool,
+    ) -> Result<(), ScPortRefusal> {
+        self.check_port_changes_at(changes, direct_accept, UnixTime::now())
+    }
+
+    /// [`check_port_changes`](Self::check_port_changes) at `at`, for this
+    /// crate's tests alone.
+    pub(crate) fn check_port_changes_at(
         &self,
         changes: &ScPortChanges,
         direct_accept: bool,
         at: UnixTime,
     ) -> Result<(), ScPortRefusal> {
+        let accepts = changes.direct_accept.unwrap_or(direct_accept);
         let Some(written) = &changes.certificates else {
-            return Ok(());
+            // Nothing changes but, perhaps, the role: a port that begins
+            // to accept needs the certificate in effect to serve.
+            return match changes.direct_accept {
+                Some(true) => {
+                    (self.port_certificate_verdict(true, at)).map_err(|fault| fault.refusal())
+                }
+                _ => Ok(()),
+            };
         };
         let certificates = ScPortCertificates {
             operational: &written.operational,
             issuers: written.issuers.each_ref().map(Vec::as_slice),
         };
-        let accepts = changes.direct_accept.unwrap_or(direct_accept);
         self.with_port_certificates(&certificates)
             .and_then(|candidate| candidate.verdict(accepts, at))
             .map_err(|fault| fault.refusal())
