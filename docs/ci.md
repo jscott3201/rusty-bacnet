@@ -22,7 +22,7 @@ only when every job under it did (see [Merge evidence](#merge-evidence)).
 
 | Job | PR to `dev` | PR to `main` | Push to `dev` (merge) | Push to `main`, `v*` tag, weekly, manual |
 | --- | --- | --- | --- | --- |
-| Lint: rustfmt, 700-LOC cap, the lock-poison policy, no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing) | ✓ | ✓ | ✓ | ✓ |
+| Lint: rustfmt, 700-LOC cap, the lock-poison policy, no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing), [unused dependencies](#unused-dependencies) | ✓ | ✓ | ✓ | ✓ |
 | Clippy and rustdoc, warnings denied: every feature, PyO3 crate, `bacnet-cli` without default features, each published crate with default features for Linux, Windows and macOS, the `no_std` crates on bare-metal targets and on `wasm32-unknown-unknown` (with the `std` builds of the codec, object and device-core crates there too) and their `alloc` tests on the host; the every-feature and PyO3 rustdoc runs include private items. The workspace runs include the [samples](#samples). Also the [firmware link test](#firmware-link-test): the MS/TP, B/IP and MS/TP device images built without an allocator, and the APDU, objects, reporting, points and enrollment images with one, checked against their size budgets | ✓ | ✓ | ✓ | ✓ |
 | Test: Linux, every feature (`LINUX_FEATURES`); also the [`no_std` crates](#no_std-checks)' tests and doctests with `alloc` and without `std`, and their tests without either | ✓ | ✓ | ✓ | ✓ |
 | Python bindings: `maturin develop` (maturin at its [pinned](#tool-pins) version), then `python -m unittest discover -s crates/rusty-bacnet/tests`, the website's sample tests (`python -m unittest discover -s website/tests/python`: the loopback lab, and the CLI samples on the pages run against it with a debug `bacnet-cli` build; the root README's samples too (#2105): its quickstart server runs, its Python programs and CLI lines run against it, its MCP host configuration is parsed, its Rust blocks must match the `readme_*` Cargo examples that clippy compiles, and its dependency table must name published crates at the release; the step sets `BACNET_LAB_EXPECTED_VERSION` to the workspace version, since the lab otherwise expects the site's release and the wheel under test can be ahead of it) and the crate's Rust tests (`cargo nextest run -p rusty-bacnet`) | ✓ | ✓ | ✓ | ✓ |
@@ -198,6 +198,38 @@ bump or a new dependency of a `bacnet-*` crate needs no lock refresh, and every
 them; `-p` picks one, as in `cargo run -p whois-scan -- --help`. A sample
 inherits the workspace's license, which Cargo Deny checks for every member,
 but not `[workspace.lints]`, since samples print to the terminal.
+
+### Unused dependencies
+
+The Lint job runs [cargo-machete](https://github.com/bnjbvr/cargo-machete),
+at the version `.github/ci-pins.env` pins, from the repository root (#2925).
+It walks every package below the root, the fuzz crates and
+`benchmarks/counts` included, and fails when a `[dependencies]` entry names a
+crate that no source file of its package mentions. It runs without
+`--with-metadata`, which resolves each package and can rewrite its lock
+file, so it reads the manifests alone: it doesn't check `[dev-dependencies]`
+or target-specific tables, and it looks for each crate under its package
+name with dashes turned into underscores. Those are left to review.
+
+A crate named only to turn on one of its features goes in its package's
+ignore list, with a comment saying why. `bacnet-cli` names `crossterm` only
+for `event-stream`, and its code reaches the crate as `ratatui::crossterm`:
+
+```toml
+[package.metadata.cargo-machete]
+ignored = ["crossterm"]
+```
+
+A `[dependencies]` entry whose library name differs from its package name
+(such as `rustls-webpki`, used as `webpki`) would be reported while in use.
+Give it a `[package.metadata.cargo-machete.renamed]` entry rather than an
+ignore, so the check still fails once the code stops using it.
+
+The members take a dependency that `[workspace.dependencies]` lists from
+there (`workspace = true`), adding features on the edge. A member can't turn
+back on default features that the entry turns off, so it names the ones it
+needs (`std`, usually). The [samples](#samples) are the exception: each
+names its own path dependencies and versions.
 
 ### `no_std` checks
 
@@ -1101,7 +1133,8 @@ image.
   [`fuzz.yml`](#fuzzing) installs only the dated nightly in
   `RUST_FUZZ_NIGHTLY` and sets `RUSTUP_TOOLCHAIN` to it the same way.
 - **Tools.** [`.github/ci-pins.env`](../.github/ci-pins.env) pins
-  cargo-nextest, cargo-deny, cargo-audit, maturin and cargo-fuzz, each with the
+  cargo-nextest, cargo-deny, cargo-audit, cargo-machete, maturin and
+  cargo-fuzz, each with the
   SHA-256 of its Linux x86_64 release archive, the MSRV, the fuzz nightly and
   the native tests' Python version. [`scripts/ci/install-tools.sh`](../scripts/ci/install-tools.sh)
   downloads the tools a job names, checks each archive against its digest
@@ -1957,6 +1990,8 @@ cargo nextest run -p rusty-bacnet --locked # the PyO3 crate's Rust tests
 bash scripts/ci/check-file-size.sh
 bash scripts/ci/test-check-no-secrets.sh && bash scripts/ci/check-no-secrets.sh
 bash scripts/ci/test-plan-skip.sh          # the merge-run skip (#1466)
+bash scripts/ci/test-prune-caches.sh       # the cache pruning (#1471), against a stub gh
+cargo machete                              # unused dependencies; see "Unused dependencies"
 python3 scripts/ci/test-check-msrv.py
 python3 scripts/ci/test-firmware-size.py
 python3 scripts/ci/check-named-codes.py     # the named_codes! copies match
