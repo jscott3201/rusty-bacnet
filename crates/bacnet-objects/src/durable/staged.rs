@@ -558,12 +558,6 @@ impl<S: Send + 'static, N> StagedSaves<S, N> {
         self.writer.wait_idle();
     }
 
-    /// The owner is going away; see `SaveWriter::closing`.
-    #[cfg(feature = "test-support")]
-    pub(crate) fn closing(&mut self) {
-        self.writer.closing();
-    }
-
     /// The writer, for tests that look at its thread.
     // std: for tests that look at the writer thread.
     #[cfg(all(test, feature = "std"))]

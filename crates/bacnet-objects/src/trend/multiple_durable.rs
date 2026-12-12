@@ -11,39 +11,37 @@ use bacnet_types::primitives::{Date, Time};
 
 use super::TrendLogMultipleObject;
 use crate::log_buffer::LogRecordBuffer;
-use crate::log_persistence::store::{
-    DurableLog, LogState, LogStore, fit_to_buffer_size, impl_durable_log, staging,
-};
-use crate::log_persistence::{LogCommitCadence, LogPersistence, LogReportingSettings};
+use crate::log_persistence::store::{DurableLog, LogState, LogStore, impl_durable_log, staging};
+use crate::log_persistence::{LogCommitCadence, LogReportingSettings, LogStorage};
 use crate::log_reporting::BufferReadyReporting;
 use crate::trend::CovSettings;
 
 impl TrendLogMultipleObject {
-    /// Open a Trend Log Multiple kept in `persistence`, or start one there
+    /// Open a Trend Log Multiple kept in `storage`, or start one there
     /// when it holds none yet, as
-    /// [`TrendLogObject::with_persistence`](crate::trend::TrendLogObject::with_persistence)
+    /// [`TrendLogObject::with_storage`](crate::trend::TrendLogObject::with_storage)
     /// does. Its snapshot holds the whole Log_DeviceObjectProperty array, up
     /// to [`MAX_LOG_DEVICE_OBJECT_PROPERTIES`](crate::trend::MAX_LOG_DEVICE_OBJECT_PROPERTIES)
     /// references, its Logging_Type is POLLED or TRIGGERED, and it keeps no
     /// COV settings, which a Trend Log Multiple doesn't have (Table 12-35).
-    pub fn with_persistence(
+    pub fn with_storage(
         instance: u32,
         name: impl Into<String>,
         buffer_size: u32,
-        persistence: Arc<dyn LogPersistence<BACnetLogMultipleRecord>>,
+        storage: Arc<dyn LogStorage>,
     ) -> Result<Self, Error> {
         let mut log = Self::new(instance, name, buffer_size)?;
-        let (mut store, loaded) = LogStore::open(log.oid, buffer_size, persistence)?;
+        let (opening, loaded) = LogStore::open(log.oid, buffer_size, storage, &log.log_state())?;
         if let Some(mut snapshot) = loaded {
-            let resized = fit_to_buffer_size(&mut snapshot, buffer_size);
             log.lifecycle().reopen(&mut snapshot)?;
             if let Some(acquisition) = snapshot.acquisition {
                 log.acquisition.restore(acquisition);
             }
             log.log_device_object_property = snapshot.log_device_object_property;
             staging::restore(&mut log, &snapshot.reporting);
-            store.reopened(log.log_state(), resized);
         }
+        let state = log.log_state();
+        let store = opening.finish(&state, log.durable_parts().1)?;
         log.store = Some(store);
         Ok(log)
     }
@@ -54,20 +52,29 @@ impl TrendLogMultipleObject {
         self.store.as_ref().is_some_and(LogStore::is_reopened)
     }
 
-    /// When the log commits to its storage; `None` without storage.
+    /// When the log synchronizes its journal; `None` without storage.
     pub fn commit_cadence(&self) -> Option<LogCommitCadence> {
         self.store.as_ref().map(LogStore::cadence)
     }
 
-    /// Set when the log commits to its storage. Does nothing without
-    /// storage.
-    pub fn set_commit_cadence(&mut self, cadence: LogCommitCadence) {
-        if let Some(store) = &mut self.store {
-            store.set_cadence(cadence);
+    /// Set when the log synchronizes its journal. Refused with
+    /// [`Error::InvalidConfig`] on a log without storage, and on one that
+    /// has let go of its storage (as at the server's stop), where the
+    /// setting would have no effect.
+    pub fn set_commit_cadence(&mut self, cadence: LogCommitCadence) -> Result<(), Error> {
+        let store = self.store.as_mut().ok_or(Error::invalid_config(
+            "a log without storage has no commit cadence to set",
+        ))?;
+        if store.is_released() {
+            return Err(Error::invalid_config(
+                "a log that has let go of its storage has no commit cadence to set",
+            ));
         }
+        store.set_cadence(cadence);
+        Ok(())
     }
 
-    /// The generation of the last snapshot storage took, as
+    /// The generation of the newest image storage holds, as
     /// [`TrendLogObject::storage_generation`](crate::trend::TrendLogObject::storage_generation)
     /// gives it.
     pub fn storage_generation(&self) -> Option<u64> {

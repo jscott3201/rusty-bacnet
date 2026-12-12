@@ -2,16 +2,19 @@
 //! costs a server's readers, and what it writes.
 //!
 //! Each step puts `--logs` full logs of the step's size in a B/IP server's
-//! database, saved through the file backend in a temporary directory (each
-//! commit writes the image and calls `File::sync_all`). For `--duration`
+//! database, kept in files in a temporary directory (a Trend Log's journal
+//! and images, an Audit Log's image at every commit; each save ends with
+//! `File::sync_all`). For `--duration`
 //! seconds one task appends records to them in turn at `--rate` records a
 //! second (0: as fast as it can), as the trend poller does, each under its
 //! own hold of the database write guard, while `--readers` clients read an
 //! Analog Input's Present_Value over loopback, one request after another.
 //!
-//! - `trend`: Trend Logs at the default cadence, 100 records, or
-//!   `--commit-interval` seconds after the last commit, which the server's
-//!   once-a-second pass checks. A commit copies the log under the guard.
+//! - `trend`: Trend Logs at the default cadence: the journal is
+//!   synchronized after 100 records, or `--commit-interval` seconds after
+//!   the first record no synchronization covers, which the server's
+//!   once-a-second pass checks. Each record is appended to the journal by
+//!   the log's writer thread; the image is written at a checkpoint.
 //! - `audit`: Audit Logs, each record a one-notification batch staged as
 //!   the server stages one: built and checked under the guard, committed
 //!   with the guard dropped, taken under the guard again.
@@ -20,11 +23,12 @@
 //! scenario keeps the holds that start a save: a Trend Log's 100th record
 //! since its last save (a save the time trigger starts is not told apart,
 //! and the server's own pass, which starts it, is not timed), or an Audit
-//! Log record's two holds together. The octets handed to storage are
-//! counted by encoding each image once more after its save, on the log's
-//! writer thread ([`CountingStorage::file_counted`]); the next save waits
-//! for that encode, so `--no-octets` leaves it out where the save sets the
-//! pace (an Audit Log taking records as fast as it can).
+//! Log record's two holds together. A Trend Log's octets are counted as
+//! its storage is handed them. An Audit Log's are counted by encoding each
+//! image once more after its save, on the log's writer thread
+//! ([`CountingStorage::file_counted`]); the next save waits for that
+//! encode, so `--no-octets` leaves it out where the save sets the pace (an
+//! Audit Log taking records as fast as it can).
 //!
 //! The step's curve point is the readers'; the persistence figures (records
 //! appended a second, the guard's holds, read latency up to the maximum,
@@ -162,7 +166,8 @@ impl Logs {
                     log.set_commit_cadence(LogCommitCadence {
                         interval: options.commit_interval,
                         ..LogCommitCadence::default()
-                    });
+                    })
+                    .expect("a log with storage");
                     db.add(Box::new(log)).expect("the database takes the log");
                     next
                 }
@@ -177,7 +182,7 @@ impl Logs {
                     .expect("a valid identifier"),
             );
             logs.next.push(next);
-            // A filled log has just saved.
+            // A filled log has just synchronized.
             logs.since_save.push(0);
             logs.storages.push(storage);
         }
@@ -190,6 +195,7 @@ impl Logs {
             Counts::default(),
             |sum, counts| Counts {
                 syncs: sum.syncs + counts.syncs,
+                images: sum.images + counts.images,
                 octets: sum.octets + counts.octets,
                 commit_time: sum.commit_time + counts.commit_time,
                 longest_commit: sum.longest_commit.max(counts.longest_commit),
@@ -405,8 +411,9 @@ pub async fn run(
             saving.micros(1.0),
         );
         eprintln!(
-            "  {} saves ({} failed), {}; longest save {:?}",
+            "  {} saves ({} of them whole images, {} failed), {}; longest save {:?}",
             written.syncs,
+            written.images,
             written.failures,
             match octets_per_record {
                 Some(per_record) => format!("{} octets = {per_record} per record", written.octets),
@@ -423,6 +430,7 @@ pub async fn run(
             "save_start_held_ns": saving.json(),
             "read_us": stats_json(&read_stats),
             "saves": written.syncs,
+            "images": written.images,
             "saves_failed": written.failures,
             "octets_written": options.count_octets.then_some(written.octets),
             "octets_per_record": octets_per_record,

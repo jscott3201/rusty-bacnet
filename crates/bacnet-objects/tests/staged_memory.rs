@@ -25,7 +25,7 @@ use bacnet_objects::durable::{PendingWrite, StageStep};
 use bacnet_objects::load_control::{
     LoadControlObject, LoadControlPersistence, LoadControlSnapshot, MAX_WRITTEN_SHED_LEVELS,
 };
-use bacnet_objects::log_persistence::{LogPersistence, LogSnapshot};
+use bacnet_objects::log_persistence::{MemoryLogFiles, MemoryLogStorage};
 use bacnet_objects::multistate::{
     MAX_KEPT_STATE_TEXT_OCTETS, MAX_NUMBER_OF_STATES, MultiStateInputObject,
 };
@@ -36,7 +36,7 @@ use bacnet_objects::trend::TrendLogObject;
 use bacnet_objects::write_config::{WriteConfigPersistence, WriteConfigSnapshot};
 use bacnet_types::constructed::{
     BACnetAccessRule, BACnetDeviceObjectPropertyReference, BACnetDeviceObjectReference,
-    BACnetLogRecord, BACnetNameValue, BACnetTimerStateChangeValue,
+    BACnetNameValue, BACnetTimerStateChangeValue,
 };
 use bacnet_types::enums::{EngineeringUnits, ObjectType, PropertyIdentifier as P};
 use bacnet_types::error::Error;
@@ -261,8 +261,8 @@ fn a_stage_holds_the_rows_once_whatever_its_number_of_writes() {
     // A log keeps its reporting settings the same way (#2431): a Trend Log
     // whose kept Description and message texts are at their 16 KiB caps,
     // its Notification_Class written over and over.
-    let mut log =
-        TrendLogObject::with_persistence(1, "TL", 16, Arc::new(LogMemory::default())).unwrap();
+    let storage = Arc::new(MemoryLogStorage::new(MemoryLogFiles::new()));
+    let mut log = TrendLogObject::with_storage(1, "TL", 16, storage).unwrap();
     log.write_property(P::DESCRIPTION, None, long(), None)
         .unwrap();
     let texts = PropertyValue::List(vec![long(), long(), long()]);
@@ -529,19 +529,4 @@ fn a_load_control_stage_holds_its_request_once_whatever_its_number_of_writes() {
     // writes themselves, about 150 KiB. 512 KiB leaves about 180 octets a
     // write: a step keeping any of the lists above would pass it.
     assert!(held < 512 << 10, "{held} octets held by the stage");
-}
-
-/// A log's storage in memory: the last snapshot committed.
-#[derive(Default)]
-struct LogMemory(Mutex<Option<LogSnapshot<BACnetLogRecord>>>);
-
-impl LogPersistence<BACnetLogRecord> for LogMemory {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<LogSnapshot<BACnetLogRecord>>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &LogSnapshot<BACnetLogRecord>) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
 }

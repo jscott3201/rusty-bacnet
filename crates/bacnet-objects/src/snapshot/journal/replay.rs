@@ -233,6 +233,16 @@ pub struct Transaction<'a> {
 }
 
 impl<'a> Transaction<'a> {
+    /// A transaction the search found whole at `offset`.
+    pub(super) const fn found(number: u64, body: &'a [u8], offset: usize, length: usize) -> Self {
+        Self {
+            number,
+            body,
+            offset,
+            length,
+        }
+    }
+
     /// The transaction's number.
     pub const fn number(&self) -> u64 {
         self.number

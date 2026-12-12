@@ -604,3 +604,55 @@ fn a_journal_of_headers_that_verify_and_bodies_that_do_not_is_read_once() {
     assert_eq!(damage.later_transactions, 1);
     assert_eq!(replayed.total_record_count, 12);
 }
+
+/// The numbers and offsets [`transactions_after`] finds in `octets`.
+fn found_after(octets: &[u8], from: usize) -> Vec<(u64, usize)> {
+    transactions_after(octets, from)
+        .map(|transaction| (transaction.number(), transaction.offset()))
+        .collect()
+}
+
+#[test]
+fn the_walk_past_damage_finds_each_whole_transaction_where_it_lies() {
+    let sound = five();
+    let all: Vec<(u64, usize)> = (0..5)
+        .map(|index| (5 + index as u64, offset_of(&sound, index)))
+        .collect();
+    let octets = journal(mark(4, 10), &sound);
+    assert_eq!(found_after(&octets, TRANSACTIONS_OFFSET), all);
+    // From a later offset, only what lies at or after it; from inside a
+    // transaction, what follows it.
+    assert_eq!(found_after(&octets, offset_of(&sound, 3)), all[3..]);
+    assert_eq!(found_after(&octets, offset_of(&sound, 3) + 1), all[4..]);
+    assert_eq!(found_after(&octets, octets.len()), []);
+    assert_eq!(found_after(&octets, octets.len() + 9), []);
+    // Each one found is the transaction as written.
+    for (found, written) in transactions_after(&octets, TRANSACTIONS_OFFSET).zip(&sound) {
+        assert_eq!(found.encoded_len(), written.len());
+        assert_eq!(found.entries().count(), 1);
+    }
+
+    // A body that fails its checksum is stepped over whole; a header that
+    // fails is walked through an octet at a time. Either way the ones
+    // after it are found, and the failed one is not.
+    let without_second = [all[0], all[2], all[3], all[4]];
+    let mut transactions = five();
+    let last = transactions[1].len() - 1;
+    transactions[1][last] ^= 0x01;
+    let octets = journal(mark(4, 10), &transactions);
+    assert_eq!(found_after(&octets, TRANSACTIONS_OFFSET), without_second);
+    let mut transactions = five();
+    transactions[1][5] ^= 0x10;
+    let octets = journal(mark(4, 10), &transactions);
+    assert_eq!(found_after(&octets, TRANSACTIONS_OFFSET), without_second);
+
+    // Zeros where a transaction was lost, and a tail cut short.
+    let mut transactions = five();
+    transactions[2].fill(0);
+    let mut octets = journal(mark(4, 10), &transactions);
+    octets.truncate(octets.len() - 3);
+    assert_eq!(
+        found_after(&octets, TRANSACTIONS_OFFSET),
+        [all[0], all[1], all[3]]
+    );
+}

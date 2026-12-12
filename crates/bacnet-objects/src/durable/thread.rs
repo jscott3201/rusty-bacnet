@@ -212,7 +212,7 @@ impl<S: Send + 'static> SaveWriter<S> {
     /// here, on the caller's thread, instead of on a thread started only to
     /// be joined (#2233). With no thread running the queue is empty, so the
     /// order holds; with one running, saves still go to it.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(crate) fn closing(&mut self) {
         self.closing = true;
     }

@@ -50,13 +50,27 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// [`DurableWrites::settle_forgotten_writes`]. A Trend Log, Trend Log
     /// Multiple or Event Log kept in storage commits once more there, if it
     /// changed since its last commit, and stop waits for that commit too
-    /// (#1541). That wait has no limit:
-    /// storage that stalls holds stop up, and a warning naming the objects
-    /// still saving is logged after 5 s and every 30 s after that. Stop does
-    /// not wait while the application holds the database, but for the
-    /// bounded wait for release tasks described below: the objects then
-    /// settle from a task once it lets go, and put storage back when they
-    /// are dropped. That task lets go of its handle through
+    /// (#1541). Each of those logs then lets go of its storage
+    /// ([`DurableWrites::release_storage`](bacnet_objects::durable::DurableWrites::release_storage)),
+    /// so its lock file is free when stop returns and the same files can be
+    /// opened again at once, while this server and its database are still
+    /// held (#2921). A stopped log serves on and stores nothing more: a
+    /// database used again after stop has logs that keep no records (each
+    /// warns once when it takes one), so build new log objects on the
+    /// files for a new server. The wait for storage has no limit: storage
+    /// that stalls holds stop up, and a warning naming the objects still
+    /// saving is logged after 5 s and every 30 s after that.
+    ///
+    /// An application holding the database is not waited for, beyond the
+    /// bounded wait for release tasks described below and one more case:
+    /// when the database has one of those three kinds of log in it, stop
+    /// waits for the guard for what is left of those same 5 s (5 s in
+    /// all, not 5 more), so that a read in flight does not
+    /// leave a log's storage taken; past that it warns, naming the logs,
+    /// and returns. Either way the objects then settle, and the logs let
+    /// go of their storage, from a task once the application lets go, and
+    /// put storage back when they are dropped.
+    /// That task lets go of its handle through
     /// [`drop_database_off_runtime`], so if it holds the last one the
     /// objects drop on Tokio's blocking pool.
     ///
@@ -187,11 +201,15 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // stage from a task of its own (#2493). Let those finish, so none
         // holds the guard as the objects settle (#2495), but for a bounded
         // time: one behind an application's guard must not hold stop up.
+        let waiting = tokio::time::Instant::now();
         self.request_tasks.stage_releases().wait_at_stop().await;
         // No request is left to take or release a staged save, and the
         // operation task that would drop one is gone: put storage back to
-        // what each object serves before stop returns (#1363).
-        super::durable_writes::settle_forgotten(&self.db).await;
+        // what each object serves before stop returns (#1363). A held
+        // database gets what the wait above left of its bound.
+        let guard_wait =
+            super::durable_writes::RELEASE_GUARD_WAIT.saturating_sub(waiting.elapsed());
+        super::durable_writes::settle_forgotten(&self.db, guard_wait).await;
         // Nothing can own a Command or Channel run any more. End the runs let
         // go of while the database was busy where they stood, then any run no
         // task took up, so none is left in progress (#1252). An application

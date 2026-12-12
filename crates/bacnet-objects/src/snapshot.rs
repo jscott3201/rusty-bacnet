@@ -2,7 +2,7 @@
 //! (#2047).
 //!
 //! Each durable object keeps its state through a storage trait, such as
-//! [`LogPersistence`] or [`WriteConfigPersistence`], and the hosted build
+//! [`LogStorage`] or [`WriteConfigPersistence`], and the hosted build
 //! ships a file backend for each. A device without std, or with storage of
 //! its own (flash, EEPROM, a database row), implements the trait itself.
 //! This module gives it the same octets the file backends write, so state
@@ -26,7 +26,7 @@
 //!
 //! | Module | Snapshot | Tag | Versions read (written) | File backend |
 //! | --- | --- | --- | --- | --- |
-//! | [`log`] | [`LogSnapshot`] | `RBLOGS01` | 1, 2, 3 (2, 3) | `FileLogPersistence`, one slot of two |
+//! | [`log`] | [`LogSnapshot`] | `RBLOGS01` | 1, 2, 3, 4 (4) | `FileLogStorage`, one slot of two, beside the [`journal`] |
 //! | [`audit_log`] | [`AuditLogSnapshot`] | `RBALOG01` | 1, 2, 3, 4 (3, 4) | `FileAuditLogPersistence`, one slot of two |
 //! | [`write_config`] | [`WriteConfigSnapshot`] | `RBNWCF01` | kinds 1 to 6 (2 to 6) | `FileWriteConfigPersistence` |
 //! | [`notification_class`] | [`NotificationClassSnapshot`] | `RBNNCL01` | 1, 2 (1, 2) | `FileNotificationClassPersistence` |
@@ -127,7 +127,7 @@
 //! # Ok::<(), Error>(())
 //! ```
 //!
-//! [`LogPersistence`]: crate::log_persistence::LogPersistence
+//! [`LogStorage`]: crate::log_persistence::LogStorage
 //! [`LogSnapshot`]: crate::log_persistence::LogSnapshot
 //! [`AuditLogSnapshot`]: crate::audit::AuditLogSnapshot
 //! [`WriteConfigPersistence`]: crate::write_config::WriteConfigPersistence

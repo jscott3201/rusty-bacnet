@@ -1,10 +1,11 @@
 //! Storage for a log kept as an image and a journal (#2921): the
 //! [`LogStorage`] trait, the file backend (`FileLogStorage`, with std)
 //! and a backend that keeps everything in memory ([`MemoryLogStorage`]).
-//! Nothing calls it yet: the logs still save through
-//! [`LogPersistence`](super::LogPersistence). The design is
-//! `docs/design/log-append-persistence.md`; its §9 is this trait and its
-//! "As built (PR 3)" section holds each choice made here.
+//! The Trend Log, Trend Log Multiple and Event Log keep themselves in it
+//! (see [`log_persistence`](super)). The design is
+//! `docs/design/log-append-persistence.md`; its §9 is this trait, its
+//! "As built (PR 3)" section holds each choice made here and its "As
+//! built (PR 4)" section how the logs use it.
 //!
 //! # What a log keeps
 //!
@@ -233,8 +234,9 @@ pub struct LogLengths {
 
 /// Application-owned storage for one log: two image slots and a journal.
 ///
-/// The log calls [`open`](Self::open) once, and then every method from its
-/// writer, one call at a time. See the [module](self) for the order of the
+/// The log calls [`open`](Self::open) once, on the thread that builds it,
+/// and one call at a time from then on: the reads and repairs of its
+/// start on that same thread, and every later call from its writer. See the [module](self) for the order of the
 /// steps each call takes, and for the difference between a call that is
 /// refused and one that fails.
 ///

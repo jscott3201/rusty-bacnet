@@ -972,11 +972,17 @@ the record. Read the records with `read_range`.
 `total_record_count` seeds Total\_Record\_Count as on
 `add_trend_log`.
 
-`storage_path` keeps the log in `<storage_path>.slot0` and
-`.slot1`. It is a `str`; a `pathlib.Path` raises TypeError. The
-log commits a snapshot every 100 records or, while it changes, once a
-minute, and once more at `stop()`, so a power loss costs at most
-about a minute of records; a failed commit is retried. A log reopened
+`storage_path` keeps the log in `<storage_path>.slot0`,
+`.slot1`, `.journal` and `.lock`. It is a `str`; a
+`pathlib.Path` raises TypeError. Each record is appended to the
+journal as the log takes it, and the journal is synchronized every
+100 records or, while the log changes, once a minute, and once more
+at `stop()`: a power loss costs at most about a minute of records,
+and a process that dies loses only the few records not yet written.
+Storage that fails is retried with the whole log. One process opens
+a log at a time; back the four files up and restore them together,
+with the server stopped. Files that 0.16 wrote are upgraded at the
+first open, and 0.16 then refuses them. A log reopened
 from those files serves its saved records, Total\_Record\_Count,
 BUFFER\_READY counts and Notification\_Threshold, Enable,
 Stop\_When\_Full and every setting a peer can write, Notification\_Class,
@@ -989,10 +995,15 @@ and stopped); the saved state wins over the keyword arguments.
 `buffer_size` wins over the saved Buffer\_Size: a smaller one keeps
 the newest records. A durable Trend Log Multiple holds at most 15848
 records (178426 for an Event Log, 828251 for a Trend Log); a larger
-`buffer_size`, or a file pair that can't be read or holds another
-object's state, raises BacnetError. To tell whether a log will
-reopen, check whether either slot file exists before the call. The
-files outlive the log: one added again on them reopens.
+`buffer_size`, or files that can't be read, that another process
+has open or that hold another object's state, raise BacnetError. To
+tell whether a log will
+reopen, check before the call whether either slot file exists and is
+not empty: a first start that was cut short can leave both empty. The
+files outlive the log: one added again on them reopens. One log has
+the files open at a time; `await server.stop()` lets go of them,
+so a server built after it can add the log again at once. A stopped
+server's logs store nothing more.
 
 ### BACnetServer.add_event_log
 

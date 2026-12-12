@@ -3,6 +3,7 @@
 
 use super::entry::{Entries, Entry, MIN_SEQUENCED_ENTRY_LEN};
 use super::frame::{self, Framed};
+use super::replay::Transaction;
 use super::{
     MAX_BODY_LEN, SequenceCycle, TRANSACTION_HEADER_LEN, TRANSACTION_TRAILER_LEN,
     TRANSACTIONS_OFFSET,
@@ -106,6 +107,61 @@ pub(super) fn later(
         at = at.saturating_add(length);
     }
     found
+}
+
+/// Every transaction in a journal's octets, from an offset on, whose two
+/// checksums pass, wherever it starts: what a store looks through after
+/// damage for something only a later transaction can tell it. See
+/// [`transactions_after`].
+#[derive(Clone, Debug)]
+pub struct TransactionsAfter<'a> {
+    journal: &'a [u8],
+    at: usize,
+}
+
+/// The transactions in `journal` at or after `from` that pass both
+/// checksums, in file order, stepping as the search past damage does: a
+/// header that verifies is believed and its transaction stepped over
+/// whole, and elsewhere the walk moves one octet on. Nothing here says a
+/// transaction follows on from the one before, and octets a peer chose (a
+/// record's contents) can spell one: use it for evidence, never to apply.
+/// Allocates nothing.
+pub fn transactions_after(journal: &[u8], from: usize) -> TransactionsAfter<'_> {
+    TransactionsAfter { journal, at: from }
+}
+
+impl<'a> Iterator for TransactionsAfter<'a> {
+    type Item = Transaction<'a>;
+
+    fn next(&mut self) -> Option<Transaction<'a>> {
+        let journal: &'a [u8] = self.journal;
+        while let Some(rest) = journal.get(self.at..)
+            && rest.len() > TRANSACTION_HEADER_LEN
+        {
+            let offset = self.at;
+            let (length, found) = if plausible(rest) {
+                match frame::read_transaction(rest) {
+                    Framed::Whole {
+                        number,
+                        body,
+                        length,
+                    } => (
+                        length,
+                        Some(Transaction::found(number, body, offset, length)),
+                    ),
+                    Framed::BadBody { length, .. } => (length, None),
+                    Framed::NoHeader | Framed::BadLength | Framed::Short => (1, None),
+                }
+            } else {
+                (1, None)
+            };
+            self.at = offset.saturating_add(length);
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
 }
 
 /// How many record numbers `journal`'s octets could account for: an Append

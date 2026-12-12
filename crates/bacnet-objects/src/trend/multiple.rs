@@ -50,7 +50,7 @@ pub struct TrendLogMultipleObject {
     reporting: BufferReadyReporting,
     reliability: Reliability,
     clock: Option<Arc<dyn ClockReader>>,
-    /// The storage the log commits to, when built with `with_persistence`.
+    /// The log's storage, when built with `with_storage`.
     store: Option<LogStore<BACnetLogMultipleRecord>>,
 }
 
@@ -91,7 +91,7 @@ impl TrendLogMultipleObject {
         self.settle_interruption(Some((record.date, record.time)));
         self.lifecycle().try_add_ordinary(record)?;
         self.acquisition.acquired();
-        self.commit_if_counted();
+        self.journal_changes();
         Ok(())
     }
 
@@ -198,7 +198,14 @@ impl TrendLogMultipleObject {
         records: impl IntoIterator<Item = BACnetLogMultipleRecord>,
     ) -> Result<(), Error> {
         self.lifecycle()
-            .restore(total_record_count, records.into_iter().collect())
+            .restore(total_record_count, records.into_iter().collect())?;
+        // The records changed without the count saying how: a log with
+        // storage writes its image again from memory.
+        if let Some(store) = &mut self.store {
+            store.forget();
+        }
+        self.journal_changes();
+        Ok(())
     }
 
     /// Append a LOG_INTERRUPTED status record, as
@@ -211,13 +218,14 @@ impl TrendLogMultipleObject {
         if let Some(store) = &mut self.store {
             store.interruption_recorded();
         }
-        self.commit_if_counted();
+        self.journal_changes();
         Ok(())
     }
 
     /// Clear the buffer.
     pub fn clear(&mut self) {
         self.log_buffer.clear();
+        self.journal_changes();
     }
 
     /// Set the description string. On a log with storage, a Description a
@@ -514,7 +522,7 @@ impl crate::traits::Timed for TrendLogMultipleObject {
     }
 
     fn advance_monotonic_time(&mut self, now: core::time::Duration) -> bool {
-        self.commit_if_interval(now);
+        self.journal_at(now);
         false
     }
 }

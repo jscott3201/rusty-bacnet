@@ -13,10 +13,17 @@
 //! (#1952) ends the payload with the written reporting settings
 //! ([`reporting`]); a version 1 slot, which stops after the records, still
 //! loads, with none written. Schema version 3 (#2364) adds a written
-//! Description after them; only a snapshot holding one takes it, so a slot
-//! without one keeps version 2's octets, and a build that predates version
-//! 3 refuses one with it as an unknown version. Every integer is
-//! big-endian.
+//! Description after them, in a slot that holds one. Schema version 4
+//! (#2921) is the image of a log kept as an image and a journal: version
+//! 3's octets, with one presence octet before the Description. It is the
+//! only version written; 0.16 and earlier refuse it as an unknown version,
+//! so no older build loads an image and passes over the journal beside it.
+//! Versions 1 to 3 still load. Every integer is big-endian.
+//!
+//! A journal's Settings entry ([`encode_settings`]) holds what the payload
+//! holds outside its counts and records, as the payload encodes it:
+//! Start_Time and Stop_Time, the acquisition settings, the references, and
+//! the written reporting settings with the Description.
 
 use crate::prelude::*;
 use bacnet_encoding::constructed::{
@@ -44,12 +51,14 @@ mod reporting;
 pub(super) use reporting::MAX_TEXT_OCTETS;
 
 pub(crate) const MAGIC: &[u8; 8] = b"RBLOGS01";
-/// The schema written without a Description: version 2 adds the written
-/// reporting settings.
-pub(crate) const SCHEMA_VERSION: u16 = 2;
-/// The schema before them (#1541), still read.
+/// The schema written (#2921): the image beside a journal. 0.16 reads up
+/// to version 3 and refuses this one.
+pub(crate) const SCHEMA_VERSION: u16 = 4;
+/// The first schema (#1541), without reporting settings; still read.
 pub(crate) const SCHEMA_VERSION_1: u16 = 1;
-/// The schema written with a written Description (#2364).
+/// The schema with the written reporting settings (#1952); still read.
+pub(crate) const SCHEMA_VERSION_2: u16 = 2;
+/// The schema 0.16 wrote for a written Description (#2364); still read.
 pub(crate) const SCHEMA_VERSION_DESCRIBED: u16 = 3;
 pub(super) const HEADER_LEN: usize = 8 + 2 + 4 + 8 + 4;
 pub(super) const TRAILER_LEN: usize = 4;
@@ -151,6 +160,15 @@ fn corrupt(reason: &'static str) -> PersistenceError {
 pub(crate) fn validate<R: SnapshotRecord>(
     snapshot: &LogSnapshot<R>,
 ) -> Result<(), PersistenceError> {
+    validate_holding(snapshot, snapshot.records.len())
+}
+
+/// [`validate`] for a snapshot whose records are held elsewhere, `held` of
+/// them: a journal's replay keeps them in a ring beside it.
+pub(crate) fn validate_holding<R: SnapshotRecord>(
+    snapshot: &LogSnapshot<R>,
+    held: usize,
+) -> Result<(), PersistenceError> {
     if snapshot.object_identifier.object_type() != R::OBJECT_TYPE {
         return Err(PersistenceError::new(
             PersistenceErrorKind::OtherObject,
@@ -160,7 +178,6 @@ pub(crate) fn validate<R: SnapshotRecord>(
     if snapshot.generation == 0 {
         return Err(corrupt("generation must be nonzero"));
     }
-    let held = snapshot.records.len();
     if held > snapshot.buffer_size as usize {
         return Err(corrupt("holds more records than Buffer_Size"));
     }
@@ -240,11 +257,7 @@ fn encode_slot<R: SnapshotRecord>(snapshot: &LogSnapshot<R>) -> Result<Vec<u8>, 
     // the payload is written in place rather than copied in after (#2233).
     let mut data = Vec::new();
     data.extend_from_slice(MAGIC);
-    let version = match snapshot.reporting.description {
-        Some(_) => SCHEMA_VERSION_DESCRIBED,
-        None => SCHEMA_VERSION,
-    };
-    data.extend_from_slice(&version.to_be_bytes());
+    data.extend_from_slice(&SCHEMA_VERSION.to_be_bytes());
     data.extend_from_slice(&snapshot.object_identifier.encode());
     data.extend_from_slice(&snapshot.generation.to_be_bytes());
     data.extend_from_slice(&[0; 4]);
@@ -254,30 +267,15 @@ fn encode_slot<R: SnapshotRecord>(snapshot: &LogSnapshot<R>) -> Result<Vec<u8>, 
     data.extend_from_slice(&snapshot.last_notify_record.to_be_bytes());
     data.extend_from_slice(&snapshot.records_since_notification_from.to_be_bytes());
     data.extend_from_slice(&snapshot.notification_threshold.to_be_bytes());
-    for (date, time) in [snapshot.start_time, snapshot.stop_time] {
-        data.extend_from_slice(&date.encode());
-        data.extend_from_slice(&time.encode());
-    }
-    match &snapshot.acquisition {
-        None => data.push(0),
-        Some(acquisition) => {
-            data.push(1);
-            data.extend_from_slice(&acquisition.logging_type.to_raw().to_be_bytes());
-            data.extend_from_slice(&acquisition.log_interval.to_be_bytes());
-            data.push(u8::from(acquisition.align_intervals));
-            data.extend_from_slice(&acquisition.interval_offset.to_be_bytes());
-        }
-    }
     let mut element =
         element_buffer(snapshot.log_device_object_property.len() + snapshot.records.len());
-    put_list(
+    put_settings_head(
         &mut data,
+        snapshot.start_time,
+        snapshot.stop_time,
+        snapshot.acquisition.as_ref(),
         &snapshot.log_device_object_property,
         &mut element,
-        |reference, buf| {
-            encode_device_object_property_reference(buf, reference);
-            Ok(())
-        },
     )?;
     put_list(&mut data, &snapshot.records, &mut element, |record, buf| {
         record.encode(buf)
@@ -293,6 +291,117 @@ fn encode_slot<R: SnapshotRecord>(snapshot: &LogSnapshot<R>) -> Result<Vec<u8>, 
     let checksum = crc32(&data);
     data.extend_from_slice(&checksum.to_be_bytes());
     Ok(data)
+}
+
+/// The settings a payload holds before its records, appended to `data`:
+/// the window's ends, the acquisition settings behind a presence octet,
+/// and the references.
+fn put_settings_head(
+    data: &mut Vec<u8>,
+    start_time: (Date, Time),
+    stop_time: (Date, Time),
+    acquisition: Option<&LogAcquisitionSettings>,
+    references: &[BACnetDeviceObjectPropertyReference],
+    element: &mut BytesMut,
+) -> Result<(), PersistenceError> {
+    for (date, time) in [start_time, stop_time] {
+        data.extend_from_slice(&date.encode());
+        data.extend_from_slice(&time.encode());
+    }
+    match acquisition {
+        None => data.push(0),
+        Some(acquisition) => {
+            data.push(1);
+            data.extend_from_slice(&acquisition.logging_type.to_raw().to_be_bytes());
+            data.extend_from_slice(&acquisition.log_interval.to_be_bytes());
+            data.push(u8::from(acquisition.align_intervals));
+            data.extend_from_slice(&acquisition.interval_offset.to_be_bytes());
+        }
+    }
+    put_list(data, references, element, |reference, buf| {
+        encode_device_object_property_reference(buf, reference);
+        Ok(())
+    })
+}
+
+/// What a log's image holds outside its counts and records: the payload of
+/// a journal's Settings entry.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LogSettings {
+    pub(crate) start_time: (Date, Time),
+    pub(crate) stop_time: (Date, Time),
+    pub(crate) acquisition: Option<LogAcquisitionSettings>,
+    pub(crate) log_device_object_property: Vec<BACnetDeviceObjectPropertyReference>,
+    pub(crate) reporting: LogReportingSettings,
+}
+
+/// The octets of a Settings entry for `settings`: the fields in the
+/// image's order and encoding, without the counts and records between
+/// them. Never empty, so an entry with no octets can mean something else.
+pub(crate) fn encode_settings(settings: &LogSettings) -> Result<Vec<u8>, PersistenceError> {
+    let mut data = Vec::new();
+    let mut element = element_buffer(settings.log_device_object_property.len());
+    put_settings_head(
+        &mut data,
+        settings.start_time,
+        settings.stop_time,
+        settings.acquisition.as_ref(),
+        &settings.log_device_object_property,
+        &mut element,
+    )
+    .map_err(|error| error.in_format(WHAT))?;
+    reporting::put(&mut data, &settings.reporting, &mut element);
+    Ok(data)
+}
+
+/// Read the octets [`encode_settings`] wrote. The caller checks them as
+/// part of the snapshot they go into ([`validate`]).
+pub(crate) fn decode_settings(octets: &[u8]) -> Result<LogSettings, PersistenceError> {
+    let mut reader = Reader {
+        data: octets,
+        offset: 0,
+    };
+    let (start_time, stop_time, acquisition, log_device_object_property) =
+        read_settings_head(&mut reader)?;
+    let reporting = reporting::read(&mut reader, reporting::Described::Flagged)?;
+    if reader.offset != reader.data.len() {
+        return Err(corrupt("settings have trailing octets"));
+    }
+    Ok(LogSettings {
+        start_time,
+        stop_time,
+        acquisition,
+        log_device_object_property,
+        reporting,
+    })
+}
+
+type SettingsHead = (
+    (Date, Time),
+    (Date, Time),
+    Option<LogAcquisitionSettings>,
+    Vec<BACnetDeviceObjectPropertyReference>,
+);
+
+fn read_settings_head(reader: &mut Reader<'_>) -> Result<SettingsHead, PersistenceError> {
+    let start_time = reader.date_time("Start_Time")?;
+    let stop_time = reader.date_time("Stop_Time")?;
+    let acquisition = if reader.flag("acquisition presence")? {
+        Some(LogAcquisitionSettings {
+            logging_type: LoggingType::from_raw(reader.u32("Logging_Type")?),
+            log_interval: reader.u32("Log_Interval")?,
+            align_intervals: reader.flag("Align_Intervals")?,
+            interval_offset: reader.u32("Interval_Offset")?,
+        })
+    } else {
+        None
+    };
+    let references = reader.list(
+        "Log_DeviceObjectProperty",
+        MAX_LOG_DEVICE_OBJECT_PROPERTIES,
+        decode_device_object_property_reference,
+    )?;
+    Ok((start_time, stop_time, acquisition, references))
 }
 
 /// A buffer to encode `count` elements in one at a time: room for a
@@ -354,7 +463,7 @@ fn decode_slot<R: SnapshotRecord>(
 ) -> Result<LogSnapshot<R>, PersistenceError> {
     verify_integrity(data)?;
     let version = u16::from_be_bytes([data[8], data[9]]);
-    if !(SCHEMA_VERSION_1..=SCHEMA_VERSION_DESCRIBED).contains(&version) {
+    if !(SCHEMA_VERSION_1..=SCHEMA_VERSION).contains(&version) {
         return Err(PersistenceError::new(
             PersistenceErrorKind::UnknownVersion(version),
             "",
@@ -503,32 +612,18 @@ fn decode_payload<R: SnapshotRecord>(
     let last_notify_record = reader.u32("Last_Notify_Record")?;
     let records_since_notification_from = reader.u32("Records_Since_Notification base")?;
     let notification_threshold = reader.u32("Notification_Threshold")?;
-    let start_time = reader.date_time("Start_Time")?;
-    let stop_time = reader.date_time("Stop_Time")?;
-    let acquisition = if reader.flag("acquisition presence")? {
-        Some(LogAcquisitionSettings {
-            logging_type: LoggingType::from_raw(reader.u32("Logging_Type")?),
-            log_interval: reader.u32("Log_Interval")?,
-            align_intervals: reader.flag("Align_Intervals")?,
-            interval_offset: reader.u32("Interval_Offset")?,
-        })
-    } else {
-        None
-    };
-    let log_device_object_property: Vec<BACnetDeviceObjectPropertyReference> = reader.list(
-        "Log_DeviceObjectProperty",
-        MAX_LOG_DEVICE_OBJECT_PROPERTIES,
-        decode_device_object_property_reference,
-    )?;
+    let (start_time, stop_time, acquisition, log_device_object_property) =
+        read_settings_head(&mut reader)?;
     let records = reader.list(
         "record",
         buffer_size.min(max_buffer_size::<R>()) as usize,
         R::decode_at,
     )?;
-    let reporting = if version == SCHEMA_VERSION_1 {
-        LogReportingSettings::default()
-    } else {
-        reporting::read(&mut reader, version == SCHEMA_VERSION_DESCRIBED)?
+    let reporting = match version {
+        SCHEMA_VERSION_1 => LogReportingSettings::default(),
+        SCHEMA_VERSION_2 => reporting::read(&mut reader, reporting::Described::Never)?,
+        SCHEMA_VERSION_DESCRIBED => reporting::read(&mut reader, reporting::Described::Always)?,
+        _ => reporting::read(&mut reader, reporting::Described::Flagged)?,
     };
     if reader.offset != reader.data.len() {
         return Err(corrupt("payload has trailing octets"));

@@ -65,7 +65,7 @@ pub struct TrendLogObject {
     window: LogWindow,
     reporting: BufferReadyReporting,
     clock: Option<Arc<dyn ClockReader>>,
-    /// The storage the log commits to, when built with `with_persistence`.
+    /// The log's storage, when built with `with_storage`.
     store: Option<LogStore<BACnetLogRecord>>,
 }
 
@@ -106,7 +106,7 @@ impl TrendLogObject {
         self.settle_interruption(Some((record.date, record.time)));
         self.lifecycle().try_add_ordinary(record)?;
         self.acquisition.acquired();
-        self.commit_if_counted();
+        self.journal_changes();
         Ok(())
     }
 
@@ -170,7 +170,14 @@ impl TrendLogObject {
         records: impl IntoIterator<Item = BACnetLogRecord>,
     ) -> Result<(), Error> {
         self.lifecycle()
-            .restore(total_record_count, records.into_iter().collect())
+            .restore(total_record_count, records.into_iter().collect())?;
+        // The records changed without the count saying how: a log with
+        // storage writes its image again from memory.
+        if let Some(store) = &mut self.store {
+            store.forget();
+        }
+        self.journal_changes();
+        Ok(())
     }
 
     /// Append a LOG_INTERRUPTED status record stamped `date` and `time`, as
@@ -187,20 +194,21 @@ impl TrendLogObject {
     /// the weekday matching the date) fail with [`Error::Range`] and
     /// change nothing.
     ///
-    /// A log reopened from storage ([`with_persistence`](Self::with_persistence))
+    /// A log reopened from storage ([`with_storage`](Self::with_storage))
     /// appends this record itself; calling this first takes its place.
     pub fn record_interruption(&mut self, date: Date, time: Time) -> Result<(), Error> {
         self.lifecycle().record_interruption((date, time))?;
         if let Some(store) = &mut self.store {
             store.interruption_recorded();
         }
-        self.commit_if_counted();
+        self.journal_changes();
         Ok(())
     }
 
     /// Clear the buffer.
     pub fn clear(&mut self) {
         self.log_buffer.clear();
+        self.journal_changes();
     }
 
     /// Set the description string. On a log with storage, a Description a
@@ -604,7 +612,7 @@ impl crate::traits::Timed for TrendLogObject {
     }
 
     fn advance_monotonic_time(&mut self, now: core::time::Duration) -> bool {
-        self.commit_if_interval(now);
+        self.journal_at(now);
         false
     }
 }

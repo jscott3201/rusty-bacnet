@@ -6265,7 +6265,7 @@ writes in the same file, with the same rules:
 - Timer and Channel, through `TimerObject::with_persistence` and
   `ChannelObject::with_persistence`;
 - the Trend Log, Trend Log Multiple and Event Log, beside their written
-  reporting settings, through their `with_persistence`;
+  reporting settings, through their `with_storage`;
 - Notification Class, Notification Forwarder and Access Rights, through
   their `with_persistence`;
 - Device and the two lighting outputs (Lighting Output, Binary Lighting
@@ -6321,9 +6321,10 @@ The other formats take a new version for it, written only for a snapshot
 holding a Description, so a file without one keeps its octets and an older
 build refuses one with it as an unknown version:
 
-- the logs' slot, schema version 3 of `RBLOGS01`
-  (`snapshot::log::VERSION_WITH_DESCRIPTION`): the Description follows the
-  written reporting settings;
+- the logs' slot: 0.16 wrote schema version 3 of `RBLOGS01` for a snapshot
+  with a Description; this build writes version 4
+  (`snapshot::log::VERSION`) for every image, with a presence octet before
+  the Description, and reads versions 1 to 4;
 - `RBNNCL02`, `RBNFWD02` and `RBNACR02` (each module's
   `MAGIC_WITH_DESCRIPTION`): the Description, its length in four octets and
   its UTF-8, between the header and version 1's body;
@@ -7051,13 +7052,13 @@ is not damage, and an OS I/O failure as `Error::Transport`, as the file
 backends do.
 `is_damage()` says whether a two-slot backend should pass over that copy
 for the other one, and `snapshot::log::newest(object, [slot0, slot1])`
-makes `FileLogPersistence`'s whole choice between two slots, as
+makes a log's whole choice between two slots, as
 `snapshot::audit_log::newest` does for `FileAuditLogPersistence`. `Error`
 implements `From<PersistenceError>`, the mapping the file backends use.
 
 | Module | Snapshot | Tag and versions | File backend |
 | --- | --- | --- | --- |
-| `snapshot::log` | `LogSnapshot<R>` (Trend Log, Trend Log Multiple, Event Log) | `RBLOGS01`, version 2; version 1 still loads | `FileLogPersistence` (one slot of the two) |
+| `snapshot::log` | `LogSnapshot<R>` (Trend Log, Trend Log Multiple, Event Log) | `RBLOGS01`, version 4; versions 1 to 3 still load | `FileLogStorage` (one slot of the two, beside the journal) |
 | `snapshot::audit_log` | `AuditLogSnapshot` | `RBALOG01`, version 3; versions 1 and 2 still load | `FileAuditLogPersistence` (one slot of the two) |
 | `snapshot::write_config` | `WriteConfigSnapshot` (Timer, Channel, an intrinsic reporter's reporting settings and an analog, binary or multi-state object's, an Access Door's or an Access Zone's event algorithm parameters, each with a written Description) | `RBNWCF01`, kinds 2 to 6; kind 1 still loads | `FileWriteConfigPersistence` |
 | `snapshot::notification_class` | `NotificationClassSnapshot` | `RBNNCL01`; `RBNNCL02` with a written Description | `FileNotificationClassPersistence` |
@@ -7609,9 +7610,9 @@ covered by [the external-crate tests](../crates/bacnet-server/tests/event_enroll
 
 | Type | Constructor |
 |------|-------------|
-| `TrendLogObject` | `::new(instance, name, buffer_size)`, `::with_persistence(instance, name, buffer_size, persistence)` |
-| `TrendLogMultipleObject` | `::new(instance, name, buffer_size)`, `::with_persistence(instance, name, buffer_size, persistence)` |
-| `EventLogObject` | `::new(instance, name, buffer_size)`, `::with_persistence(instance, name, buffer_size, persistence)` |
+| `TrendLogObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
+| `TrendLogMultipleObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
+| `EventLogObject` | `::new(instance, name, buffer_size)`, `::with_storage(instance, name, buffer_size, storage)` |
 | `AuditLogObject` | `::new(instance, name, buffer_size, persistence)` |
 | `AuditReporterObject` | `::new(instance, name)` |
 
@@ -7659,26 +7660,35 @@ buffer). No clock is bound before the log joins a database, so the caller
 gives the time; one that isn't an actual moment fails with
 `Error::Range`.
 
-##### Durable logs (#1541)
+##### Durable logs (#1541, #2921)
 
-Each of the three logs can keep itself in application-owned storage, as the
-Audit Log does. `bacnet_objects::log_persistence` holds the port:
+Each of the three logs can keep itself in application-owned storage: two
+image slots and a journal. An image is the whole log at one moment
+(`snapshot::log`); the journal is every change since, one small transaction
+each (`snapshot::journal`), so a record costs its own octets and a few dozen
+more, whatever the log's size. `bacnet_objects::log_persistence` holds the
+port:
 
 | Item | What it is |
 |------|------------|
-| `LogPersistence<R>` | `load(oid)` and `commit(&snapshot)` for one log; `R` is the log's record type (`BACnetLogRecord`, `BACnetEventLogRecord` or `BACnetLogMultipleRecord`) |
-| `LogSnapshot<R>` | identity and generation, Buffer_Size, Enable, Stop_When_Full, Total_Record_Count and the records oldest first, Last_Notify_Record, the Records_Since_Notification base and Notification_Threshold, Start_Time and Stop_Time, on the trend logs a `LogAcquisitionSettings` (Logging_Type, Log_Interval, Align_Intervals, Interval_Offset) and Log_DeviceObjectProperty, and `reporting`, the `LogReportingSettings` a write set (#1952) |
+| `LogStorage` | the files of one log: `open`, `read`, `append` and `sync` for the journal, `begin_image`, `write_image`, `finish_image` and `abandon_image` for a slot, `cut_journal`, `empty_journal` and `keep_damaged`. The log decides what is written and in which order; the storage only stores |
+| `FileLogStorage` | `<base>.slot0`, `<base>.slot1`, `<base>.journal` and `<base>.lock`, with `<base>.journal.damaged.<n>` copies; `FileLogStorage::new(base, LockPolicy)`, `paths()` |
+| `LockPolicy` | what to do where the file system has no locks: `WarnIfUnsupported` (the choice for these three logs) or `Require` |
+| `MemoryLogStorage`, `MemoryLogFiles` | the same storage in memory, for tests and for hosts without files |
+| `LogSnapshot<R>` | an image's contents: identity and generation, Buffer_Size, Enable, Stop_When_Full, Total_Record_Count and the records oldest first, Last_Notify_Record, the Records_Since_Notification base and Notification_Threshold, Start_Time and Stop_Time, on the trend logs a `LogAcquisitionSettings` and Log_DeviceObjectProperty, and `reporting`, the `LogReportingSettings` a write set (#1952). `R` is the log's record type |
 | `LogReportingSettings` | one `Option` per reporting setting a write set: Notification_Class, Event_Enable, Notify_Type, Event_Detection_Enable, Event_Message_Texts_Config, Event_Algorithm_Inhibit_Ref and Event_Algorithm_Inhibit, plus Client_COV_Increment (`Some(None)` for NULL) and COV_Resubscription_Interval on a Trend Log |
-| `FileLogPersistence` | two-slot, versioned, checksummed files `<base>.slot0` and `<base>.slot1`, as `FileAuditLogPersistence` keeps them; implements the port for all three record types |
-| `LogCommitCadence` | `records` and `interval`; the default is 100 records or 60 seconds |
+| `LogCommitCadence` | `records` and `interval`: when the journal is synchronized; the default is 100 records or 60 seconds |
 
 ```rust
 use std::sync::Arc;
-use bacnet_objects::log_persistence::{FileLogPersistence, LogCommitCadence};
+use bacnet_objects::log_persistence::{FileLogStorage, LockPolicy, LogCommitCadence};
 use bacnet_objects::trend::TrendLogObject;
 
-let storage = Arc::new(FileLogPersistence::new("/var/lib/app/trend-log-1")?);
-let mut log = TrendLogObject::with_persistence(1, "Zone temp", 1000, storage)?;
+let storage = Arc::new(FileLogStorage::new(
+    "/var/lib/app/trend-log-1",
+    LockPolicy::WarnIfUnsupported,
+)?);
+let mut log = TrendLogObject::with_storage(1, "Zone temp", 1000, storage)?;
 if !log.reopened() {
     // First start only: a reopened log keeps the settings it saved.
     log.set_log_interval(6_000)?;
@@ -7686,36 +7696,70 @@ if !log.reopened() {
 log.set_commit_cadence(LogCommitCadence {
     records: 500,
     interval: std::time::Duration::from_secs(300),
-});
+})?;
 ```
 
-`TrendLogObject::with_persistence`, `TrendLogMultipleObject::with_persistence`
-and `EventLogObject::with_persistence` take `(instance, name, buffer_size,
-persistence)`.
+`TrendLogObject::with_storage`, `TrendLogMultipleObject::with_storage` and
+`EventLogObject::with_storage` take `(instance, name, buffer_size, storage)`.
 
-- **Opening.** A log storage holds comes back as it was saved, except
-  Buffer_Size: peers can't write it, so `buffer_size` wins. A larger size
-  keeps every record; a smaller one keeps the newest records that fit (one
-  slot fewer while Stop_When_Full and Enable are both TRUE, so the next record
-  stops the log as usual) and logs a warning naming both sizes. Sequence
-  numbers, Total_Record_Count and the BUFFER_READY counts don't change.
-- **Size limit.** A slot holds at most 256 MiB, so `with_persistence` refuses
-  with `Error::Range` a `buffer_size` whose full buffer of the family's
-  largest records couldn't fit: 828,251 records for a Trend Log, 178,426 for
-  an Event Log and 15,848 for a Trend Log Multiple (sized for 64 references
-  of 256-octet values, beside the written reporting settings and a written
-  Description, #2364). A record an application adds that is larger than the
-  stack's own can still make a commit fail; the log warns and retries.
-- **Checks.** `FileLogPersistence` checks each slot as it reads it, as
-  `restore_log_buffer` checks its arguments plus the snapshot's own rules:
-  the log's identity, a nonzero generation, at most one reference on a Trend
-  Log and 64 on a Trend Log Multiple, a Logging_Type the object can take, and
-  window ends that are actual moments or wholly unspecified. A slot that is
-  damaged or fails those checks is passed over for the other slot; with no
-  usable slot, or a slot naming another object or an unknown schema,
-  `with_persistence` fails. `with_persistence` checks the loaded snapshot
-  once more, as a guard for other `LogPersistence` backends: one that fails
-  then fails the open. `reopened()` says whether the log came back.
+- **Opening.** A log storage holds comes back as it was saved (the newer
+  image that verifies, then the journal's transactions that follow on from
+  it), except Buffer_Size: peers can't write it, so `buffer_size` wins. A
+  larger size keeps every record; a smaller one keeps the newest records
+  that fit (one slot fewer while Stop_When_Full and Enable are both TRUE,
+  so the next record stops the log as usual) and logs a warning naming both
+  sizes. Sequence numbers, Total_Record_Count and the BUFFER_READY counts
+  don't change. One process opens a log at a time: a second opener is
+  refused while the first log lives. `reopened()` says whether the log came
+  back.
+- **Size limit.** A slot holds at most 256 MiB, so `with_storage` refuses
+  with `Error::Range`, before it opens the storage, a `buffer_size` whose
+  full buffer of the family's largest records couldn't fit: 828,251 records
+  for a Trend Log, 178,426 for an Event Log and 15,848 for a Trend Log
+  Multiple (sized for 64 references of 256-octet values, beside the written
+  reporting settings and a written Description, #2364). A record an
+  application adds that is larger than the stack's own can still make an
+  image too long to write; the log warns and tries again.
+- **Checks.** A start checks each slot and each transaction as it reads
+  it, as `restore_log_buffer` checks its arguments plus the snapshot's own
+  rules: the log's identity, a nonzero generation, at most one reference on
+  a Trend Log and 64 on a Trend Log Multiple, a Logging_Type the object can
+  take, and window ends that are actual moments or wholly unspecified. A
+  slot that is damaged is passed over for the other; with no usable image
+  where one was written, or a slot naming another object or an unknown
+  schema, `with_storage` fails and changes nothing the files held.
+- **Synchronizing.** The log hands each change to its own writer thread
+  (`bacnet_objects::durable`), which appends it to the journal, so no file
+  I/O runs under the database guard. The journal is synchronized once
+  `records` records have been journaled since the last sync, as a record
+  lands, and once `interval` has passed since the server's once-a-second
+  operation pass first saw a change no sync had covered (a zero turns
+  either trigger off), and once more at the server's `stop()`, which waits
+  for it, and when the log is dropped. A log no server drives synchronizes
+  by count and when dropped. A power loss keeps a prefix of the changes
+  since the last sync; a process that dies loses only what its writer had
+  not yet written.
+- **Checkpoints.** When the journal reaches the size of the last image
+  (never under 64 KiB), the writer folds it into a new image in the slot
+  that doesn't hold the newest one, synchronizes that, and empties the
+  journal. At twice that size a record waits for the checkpoint. A log's
+  files hold at most two images and a journal of twice an image.
+- **Failing storage.** After a storage call fails nothing more is
+  appended. The log goes on taking records in memory and writes itself
+  whole, as an image under a new number, at once and then on a backoff
+  from one second to a minute counted by the server's pass, and at a stop
+  or drop.
+- **Damage.** A journal cut short by a power loss is cut back to its last
+  whole transaction, with no report. One that fails a checksum in octets a
+  sync had covered, or whose transactions don't follow on, is copied to
+  `<base>.journal.damaged.<n>` (the first copy and the seven most recent
+  stay) with a warning; the log starts from what verified before the
+  damage, and Total_Record_Count moves past every record number the journal
+  shows was given out.
+- **Upgrading from 0.16.** The first open reads a 0.16 log's slots in
+  place and writes the log again as an image of schema version 4
+  (`snapshot::log::VERSION`), which 0.16 refuses to load. Back the slots
+  and the journal up together, with the server stopped.
 - **LOG_INTERRUPTED.** A reopened log owes one LOG_INTERRUPTED status record
   (Clauses 12.25.14, 12.27.13 and 12.30.19). It appends it the first time it
   reads a valid clock, normally as it joins an `ObjectDatabase`; a record that
@@ -7733,41 +7777,32 @@ persistence)`.
   Event_Message_Texts_Config, Event_Algorithm_Inhibit_Ref or
   Event_Algorithm_Inhibit, and on a Trend Log of Client_COV_Increment or
   COV_Resubscription_Interval (a Trend Log Multiple has neither, Table
-  12-35), commits a snapshot holding it before the log serves it, and is
-  refused with DEVICE / OPERATIONAL_PROBLEM, the old value kept, when that
-  commit fails. The server stages the commit, so it runs with the database
-  guard dropped, and the cadence's commits wait while it is staged; a write
-  nobody staged commits in place. Only the settings a write set are saved:
-  until then the setters govern each one. Once saved, a setting wins over
-  its setter (`set_notification_class`, `set_event_enable`,
-  `set_notify_type`, `set_client_cov_increment`,
+  12-35), is journaled and the journal synchronized before the log serves
+  it, and is refused with DEVICE / OPERATIONAL_PROBLEM, the old value kept,
+  when that fails. The server stages it, so the sync runs with the database
+  guard dropped, and nothing else is handed to the writer while it is
+  staged; a write nobody staged waits for its sync in place. Only the
+  settings a write set are saved: until then the setters govern each one.
+  Once saved, a setting wins over its setter (`set_notification_class`,
+  `set_event_enable`, `set_notify_type`, `set_client_cov_increment`,
   `set_cov_resubscription_interval`), which checks its argument without
   taking it, so an application that configures its logs at every start keeps
   a peer's write. `written_reporting()` lists what is saved, and
-  `clear_written_reporting()` drops it all, committing before it returns, so
-  the setters apply again; call it before the log joins a database.
-  Snapshots are schema version 2; a version 1 file still loads, with nothing
-  written. Each Event_Message_Texts_Config string a log keeps is at most
-  16 KiB; a durable log refuses a longer one with RESOURCES /
+  `clear_written_reporting()` drops it all, synchronized before it returns,
+  so the setters apply again; call it before the log joins a database.
+  Each Event_Message_Texts_Config string a log keeps is at most 16 KiB; a
+  durable log refuses a longer one with RESOURCES /
   NO_SPACE_TO_WRITE_PROPERTY, whatever its storage.
-- **Committing.** The log copies its state and queues it on its own writer
-  thread (`bacnet_objects::durable`), so the copy is
-  taken under the database guard and the file I/O runs outside it. It commits
-  once Total_Record_Count has moved `records` past the last commit, as a
-  record lands, and once `interval` has passed with a change, which the
-  server's once-a-second operation pass checks (a zero turns either trigger
-  off). Whichever trigger comes first wins, so after a quiet spell longer
-  than `interval` the first change commits at the next pass. A queued commit
-  not yet started is replaced by a newer one. A commit that fails is logged
-  and leaves the log counted as changed, so the next interval pass, or stop,
-  tries again with no new change. The server's `stop()` commits each changed
-  log once more and waits for it, and so does dropping the log. A log no
-  server drives commits by count and when dropped.
 - **Deleting.** Storage outlives the object: a log removed from the database
-  leaves its slots on disk, and one built again on the same base path
-  reopens from them. Delete the slot files to start afresh.
+  leaves its files, and one built again on the same base path reopens from
+  them. Delete the slots and the journal together to start afresh.
 - `commit_cadence()`, `set_commit_cadence()` and `storage_generation()` read
-  and set the cadence and give the generation storage last took.
+  and set the cadence and give the generation of the newest image.
+  `set_commit_cadence` on a log without storage is refused with
+  `Error::InvalidConfig`.
+- `snapshot::log::recover(object, [slot0, slot1], journal)` reads, without
+  writing, what a start would serve from those octets: the snapshot, the
+  Total_Record_Count and whether the journal was damaged.
 
 Log_DeviceObjectProperty reads as the context-tagged
 `BACnetDeviceObjectPropertyReference` (#1234): one

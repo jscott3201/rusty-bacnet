@@ -16,9 +16,7 @@ use bacnet_objects::color::{
 use bacnet_objects::load_control::{
     FileLoadControlPersistence, LoadControlPersistence, LoadControlSnapshot,
 };
-use bacnet_objects::log_persistence::{
-    FileLogPersistence, LogAcquisitionSettings, LogPersistence, LogReportingSettings, LogSnapshot,
-};
+use bacnet_objects::log_persistence::{LogAcquisitionSettings, LogReportingSettings, LogSnapshot};
 use bacnet_objects::notification_class::{
     FileNotificationClassPersistence, NotificationClassPersistence, NotificationClassSnapshot,
 };
@@ -58,7 +56,7 @@ pub fn event_log(base: &Path) {
     commit_log(base, event_snapshot());
 }
 
-/// A Trend Log with a written Description: schema version 3 (#2364).
+/// A Trend Log with a written Description (#2364).
 pub fn described_trend_log(base: &Path) {
     let mut snapshot = trend_snapshot();
     snapshot.reporting.description = Some("Lobby".into());
@@ -602,14 +600,13 @@ fn reference(instance: u32) -> BACnetDeviceObjectPropertyReference {
     }
 }
 
-fn commit_log<R>(base: &Path, snapshot: LogSnapshot<R>)
-where
-    FileLogPersistence: LogPersistence<R>,
-{
-    FileLogPersistence::new(base)
-        .unwrap()
-        .commit(&snapshot)
-        .expect("the sample commits");
+/// The snapshot as an image in the slot its generation names, with no
+/// journal beside it.
+fn commit_log<R: bacnet_objects::snapshot::log::LogRecord>(base: &Path, snapshot: LogSnapshot<R>) {
+    let image = bacnet_objects::snapshot::log::encode(&snapshot).expect("the sample encodes");
+    let mut slot = base.as_os_str().to_os_string();
+    slot.push(format!(".slot{}", snapshot.generation % 2));
+    std::fs::write(slot, image).expect("the sample is written");
 }
 
 fn log_snapshot<R>(kind: ObjectType, records: Vec<R>) -> LogSnapshot<R> {
