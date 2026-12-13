@@ -210,7 +210,9 @@ impl AuditLogObject {
     /// A chunk that stores nothing (merged into records held already) or
     /// that the log can no longer take (Enable turned off, or no longer
     /// fitting the image; dropped and counted) moves on to the next, so
-    /// nothing newer is staged ahead of what is still held.
+    /// nothing newer is staged ahead of what is still held. A chunk
+    /// refused because storage failed after the check here (a job the
+    /// writer was running, such as a checkpoint) is held again.
     pub(super) fn stage_held(&mut self) -> Option<SaveWait> {
         if self.staged.is_some() || self.holds_notifications() {
             return None;
@@ -218,14 +220,19 @@ impl AuditLogObject {
         while !self.held.notifications.is_empty() {
             let chunk = self.held_chunk();
             let count = chunk.len() as u64;
-            let staged = match self.notification_changes(&chunk, self.held.apdu_timeout_ms, None) {
-                Ok(Some((changes, true))) => self.queue_staged(changes, StagedKind::Held(chunk)),
+            match self.notification_changes(&chunk, self.held.apdu_timeout_ms, None) {
+                Ok(Some((changes, true))) => match self.queue_changes(&changes) {
+                    Ok(ticket) => {
+                        return Some(self.stage(changes, ticket, StagedKind::Held(chunk)));
+                    }
+                    Err(_) if self.store.storage_fault() => {
+                        self.hold_again(chunk);
+                        return None;
+                    }
+                    Err(_) => self.held.drop_unstored(count, self.oid),
+                },
                 // Merged into records the log holds already.
-                Ok(_) => continue,
-                Err(error) => Err(error),
-            };
-            match staged {
-                Ok(saved) => return Some(saved),
+                Ok(_) => {}
                 Err(_) => self.held.drop_unstored(count, self.oid),
             }
         }
@@ -250,8 +257,10 @@ impl AuditLogObject {
         self.held.notifications.drain(..count).collect()
     }
 
-    /// Hold again, ahead of anything held since, notifications whose job
-    /// failed: their numbers are spent, and they are numbered afresh.
+    /// Hold again, ahead of anything held since, notifications staging did
+    /// not store: a job that failed (their numbers are spent, and they are
+    /// numbered afresh), or a refusal as storage failed before they were
+    /// queued.
     pub(super) fn hold_again(&mut self, notifications: Vec<BACnetAuditNotification>) {
         for notification in notifications.into_iter().rev() {
             let length = self.held_length(&notification).unwrap_or(0);

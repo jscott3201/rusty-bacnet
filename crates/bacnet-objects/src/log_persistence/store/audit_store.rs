@@ -60,7 +60,16 @@ pub(crate) struct AuditStore {
     /// [`resync`](Self::resync) can check its rule.
     #[cfg(debug_assertions)]
     unsettled: alloc::vec::Vec<SaveTicket>,
+    /// Tests: run once at the start of the next
+    /// [`refusing`](Self::refusing); see
+    /// [`before_refusing`](Self::before_refusing).
+    #[cfg(all(test, feature = "std"))]
+    before_refusing: Option<BeforeRefusing>,
 }
+
+/// Tests: a hook [`AuditStore::refusing`] runs once.
+#[cfg(all(test, feature = "std"))]
+type BeforeRefusing = Box<dyn FnOnce(&AuditStore) + Send + Sync>;
 
 /// An Audit Log's storage, opened and read, while the log takes the state
 /// it held; see [`AuditStore::open`].
@@ -189,6 +198,8 @@ impl AuditStore {
             faulted: false,
             #[cfg(debug_assertions)]
             unsettled: alloc::vec::Vec::new(),
+            #[cfg(all(test, feature = "std"))]
+            before_refusing: None,
         }
     }
 
@@ -216,6 +227,10 @@ impl AuditStore {
     /// has not landed: a call meanwhile, such as the server's pass on slow
     /// storage, keeps the wait, which then doubles if the image fails.
     pub(crate) fn refusing(&mut self) -> bool {
+        #[cfg(all(test, feature = "std"))]
+        if let Some(hook) = self.before_refusing.take() {
+            hook(self);
+        }
         let queue = Arc::clone(&self.queue);
         let queue = queue.lock();
         if queue.refusing {
@@ -345,6 +360,18 @@ impl AuditStore {
             self.retry_at = None;
         }
         due
+    }
+
+    /// For tests: run `hook` once, at the start of the next
+    /// [`refusing`](Self::refusing), as the log is about to queue a
+    /// change. A hook that lets a held writer job fail and waits for it
+    /// lands that failure inside a call that has already checked for one.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn before_refusing(
+        &mut self,
+        hook: impl FnOnce(&AuditStore) + Send + Sync + 'static,
+    ) {
+        self.before_refusing = Some(Box::new(hook));
     }
 
     /// For tests: have the writer wait `late` before it takes the queue in

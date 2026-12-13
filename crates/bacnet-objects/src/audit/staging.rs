@@ -267,7 +267,7 @@ impl AuditLogObject {
     /// Check `changes` against the served state and queue them; returns
     /// the job's ticket. Refused while storage has failed, and when the
     /// applier would not take them.
-    fn queue_changes(&mut self, changes: &Pending) -> Result<SaveTicket, Error> {
+    pub(super) fn queue_changes(&mut self, changes: &Pending) -> Result<SaveTicket, Error> {
         if let Some(error) = self.refused() {
             return Err(error);
         }
@@ -413,12 +413,14 @@ impl AuditLogObject {
         None
     }
 
-    pub(super) fn queue_staged(
+    /// Keep `changes`, queued as `ticket`, as the staged commit; the wait
+    /// for its job.
+    pub(super) fn stage(
         &mut self,
         changes: Pending,
+        ticket: SaveTicket,
         kind: StagedKind,
-    ) -> Result<SaveWait, Error> {
-        let ticket = self.queue_changes(&changes)?;
+    ) -> SaveWait {
         let saved = ticket.wait();
         self.staged = Some(StagedCommit {
             changes,
@@ -427,7 +429,7 @@ impl AuditLogObject {
             staged_on: self.version,
             released: Arc::default(),
         });
-        Ok(saved)
+        saved
     }
 
     /// Stage a notification batch: build its transaction as
@@ -442,12 +444,14 @@ impl AuditLogObject {
         if let Some(wait) = self.make_way() {
             return Ok(AuditBatchStage::Busy(wait));
         }
-        if receipt.is_none() && self.holds_notifications() {
-            return self.hold_notifications(notifications, apdu_timeout_ms);
-        }
         // What was held goes first.
         if let Some(wait) = self.stage_held() {
             return Ok(AuditBatchStage::Busy(wait));
+        }
+        // Asked after what was held, which may have been held again as
+        // storage failed meanwhile: a newer batch must not pass it.
+        if receipt.is_none() && self.holds_notifications() {
+            return self.hold_notifications(notifications, apdu_timeout_ms);
         }
         let Some((changes, changed)) =
             self.notification_changes(notifications, apdu_timeout_ms, receipt.as_ref())?
@@ -468,16 +472,25 @@ impl AuditLogObject {
         let changed = changed && self.buffer_size != 0;
         self.next_token = self.next_token.wrapping_add(1);
         let token = self.next_token;
-        let saved = self
-            .queue_staged(
-                changes,
-                StagedKind::Batch {
-                    token,
-                    outcome: ConfirmedAuditNotificationOutcome::Stored,
-                    changed,
-                },
-            )
-            .map_err(|_| operational_problem())?;
+        let ticket = match self.queue_changes(&changes) {
+            Ok(ticket) => ticket,
+            // Storage failed since the check above (a job the writer was
+            // running, such as a checkpoint): an unconfirmed batch is
+            // held, as it would have been a moment earlier, not lost.
+            Err(_) if receipt.is_none() && self.store.storage_fault() => {
+                return self.hold_notifications(notifications, apdu_timeout_ms);
+            }
+            Err(_) => return Err(operational_problem()),
+        };
+        let saved = self.stage(
+            changes,
+            ticket,
+            StagedKind::Batch {
+                token,
+                outcome: ConfirmedAuditNotificationOutcome::Stored,
+                changed,
+            },
+        );
         Ok(AuditBatchStage::Staged(StagedAuditBatch { token, saved }))
     }
 
@@ -636,8 +649,12 @@ impl AuditLogObject {
         if steps.is_empty() {
             return StageStep::Skip;
         }
-        match self.queue_staged(queued, StagedKind::Changes { steps, taken: 0 }) {
-            Ok(wait) => StageStep::Staged(wait),
+        match self.queue_changes(&queued) {
+            Ok(ticket) => StageStep::Staged(self.stage(
+                queued,
+                ticket,
+                StagedKind::Changes { steps, taken: 0 },
+            )),
             // Made under the guard, the first change fails as it would
             // unstaged.
             Err(_) => StageStep::Skip,

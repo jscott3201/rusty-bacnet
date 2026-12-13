@@ -2835,10 +2835,30 @@ second.
 - **Windows and Linux** were not run by the author.
 - **Held notifications and forwarding**: not forwarded, by decision
   (§20.2); no test pins that they are not.
-- **The owed start's two windows**: `finish_owed` returns at once on a
-  checkpoint, and refuses only when no image is queued under the same
-  lock that takes one. Both windows were between two locks in one
-  function; the writer's hooks (`set_late`, an image or copy hold) stop
-  before or after the function, not inside it, so no test interleaves a
-  `resync` there. A test does cover an image queued during a failing
-  copy try.
+- **The owed start's two windows are closed by construction**:
+  `finish_owed` returns at once on a checkpoint, before it looks at the
+  queue, and takes a queued image and refuses when there is none under
+  one lock, so no `resync` can fall between the two. A test covers an
+  image queued during a failing copy try.
+- **A run of held chunks that store nothing**: a chunk merged whole into
+  records the log holds is passed over, and the next taken, in the same
+  call (`stage_held`'s loop), so a flood of notifications that each match
+  a complete record could push the whole 1 MiB through under one hold of
+  the database guard. Bounding that would mean holding newer unconfirmed
+  batches whenever anything is held, not only while storage fails.
+
+### 20.9 A failure between the check and the queueing
+
+`stage_held` and `stage_notification_batch` ask whether storage fails
+the log, then queue their change. A job the writer is running (a
+checkpoint after an earlier change) can fail between the two, and the
+queueing is then refused while the retry wait runs. A held chunk was
+then dropped as one the log no longer takes, and a peer's unconfirmed
+batch was refused, which loses it (the second predates this PR). Both
+now check again on a refusal: while storage fails the log, the chunk is
+held again and the batch is held, and only a real Enable-off or unfit
+refusal drops. `stage_notification_batch` also asks about the fault
+after staging what is held, so a batch never passes a chunk held again.
+`AuditStore::before_refusing` (tests only) runs a hook at the next
+`refusing`; the tests use it to let a held checkpoint fail inside the
+window, and each fix was checked by a mutation the test then failed.

@@ -304,3 +304,96 @@ fn a_chunk_of_held_notifications_holds_up_to_its_octets() {
     passes(&mut log, &[301, 302]);
     assert_eq!(log.held_notifications(), 0);
 }
+
+/// A log whose storage came back while an image was written, holding
+/// `held` from the outage, with a confirmed batch stored behind that
+/// image: the batch made a checkpoint due, which the writer has begun and
+/// is held in `begin_image`, set to fail. Nothing has asked whether the
+/// log refuses since the image landed, so the retry wait still runs.
+/// Returns the log, its images, the next free id, and the sender that
+/// lets the checkpoint go.
+fn a_failing_checkpoint_in_flight(
+    files: &MemoryLogFiles,
+    held: &[BACnetAuditNotification],
+) -> (AuditLogObject, Arc<Images>, u8, std::sync::mpsc::Sender<()>) {
+    let (mut log, images, id) = refusing(files);
+    passes(&mut log, &[50]);
+    if !held.is_empty() {
+        assert!(matches!(unconfirmed(&mut log, held), AuditBatchStage::Held));
+    }
+    images.fail.store(false, Ordering::SeqCst);
+    passes(&mut log, &[100]);
+    let (reached, go) = images.hold();
+    log.advance_monotonic_time(Duration::from_secs(200));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the image was begun");
+    // Past a checkpoint's length on its own, with ids clear of the rest.
+    assert!(id < 200);
+    let big: Vec<_> = (200..212).map(|id| notification(id, 10_000)).collect();
+    let receipt = CompletedAuditReceipt::new(vec![1], 1_000).unwrap();
+    let Ok(AuditBatchStage::Staged(batch)) =
+        log.stage_notification_batch(&big, 2_000, Some(receipt))
+    else {
+        panic!("the confirmed batch is staged behind the image");
+    };
+    let (reached, checkpoint) = images.hold();
+    go.send(()).unwrap();
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the checkpoint was begun");
+    images.fail.store(true, Ordering::SeqCst);
+    block_on(batch.saved());
+    log.finish_notification_batch(batch).unwrap();
+    assert!(!log.store.storage_fault(), "the image landed");
+    (log, images, id, checkpoint)
+}
+
+/// Let the checkpoint fail, and wait for it, as the log next asks
+/// whether it refuses: after the check for a storage fault, before the
+/// change is queued.
+fn fail_inside_the_window(log: &mut AuditLogObject, checkpoint: std::sync::mpsc::Sender<()>) {
+    log.store.before_refusing(move |store| {
+        checkpoint.send(()).unwrap();
+        store.idle().block();
+    });
+}
+
+/// A held chunk refused because storage failed after the check for a
+/// fault is held again, not dropped as one the log no longer takes; the
+/// batch that staged it is held behind it, and both are stored in order
+/// once storage is back.
+#[test]
+fn a_held_chunk_refused_as_storage_fails_meanwhile_is_held_again() {
+    let files = MemoryLogFiles::new();
+    let (mut log, images, id, checkpoint) =
+        a_failing_checkpoint_in_flight(&files, &[notification(150, 0)]);
+    assert!(id < 150, "the held id is clear of the records'");
+    fail_inside_the_window(&mut log, checkpoint);
+    let stage = unconfirmed(&mut log, &[notification(id, 0)]);
+    assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
+    assert!(log.store.storage_fault(), "the checkpoint failed");
+    assert_eq!(log.held_notifications(), 2);
+    assert_eq!(log.held_notifications_dropped(), 0);
+    images.fail.store(false, Ordering::SeqCst);
+    passes(&mut log, &[1_000, 2_000, 3_000, 4_000]);
+    assert_eq!(log.held_notifications(), 0);
+    let served_ids = ids(&log);
+    assert_eq!(&served_ids[served_ids.len() - 2..], &[150, id]);
+}
+
+/// A peer's unconfirmed batch refused because storage failed after the
+/// check for a fault is held, not lost.
+#[test]
+fn an_unconfirmed_batch_refused_as_storage_fails_meanwhile_is_held() {
+    let files = MemoryLogFiles::new();
+    let (mut log, images, id, checkpoint) = a_failing_checkpoint_in_flight(&files, &[]);
+    fail_inside_the_window(&mut log, checkpoint);
+    let stage = log.stage_notification_batch(&[notification(id, 0)], 2_000, None);
+    assert!(matches!(stage, Ok(AuditBatchStage::Held)), "{stage:?}");
+    assert_eq!(log.held_notifications(), 1);
+    images.fail.store(false, Ordering::SeqCst);
+    passes(&mut log, &[1_000, 2_000, 3_000, 4_000]);
+    assert_eq!(log.held_notifications(), 0);
+    assert_eq!(ids(&log).last(), Some(&id));
+}
