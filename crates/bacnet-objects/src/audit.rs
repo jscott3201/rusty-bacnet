@@ -128,7 +128,7 @@ pub trait AuditLogStorage: Send + Sync {
 /// Every change is one journal transaction, synchronized before the log
 /// serves it or a request about it is answered: a record is acknowledged
 /// once its sync has returned. See `docs/design/log-append-persistence.md`
-/// for the layout, and [`with_file`](Self::with_file) for files beside a
+/// for the layout, and `with_file` (with `std`) for files beside a
 /// path.
 ///
 /// # Unwind safety
@@ -195,11 +195,9 @@ impl AuditLogObject {
     /// refuses the start, with the files left as they were found.
     ///
     /// Whether the storage takes a lock is its own affair: a
-    /// [`FileLogStorage`](crate::log_persistence::FileLogStorage) the
-    /// application builds with
-    /// [`LockPolicy::WarnIfUnsupported`](crate::log_persistence::LockPolicy)
-    /// opens on a file system without lock support.
-    /// [`with_file`](Self::with_file) refuses one unless asked not to.
+    /// `FileLogStorage` the application builds with
+    /// `LockPolicy::WarnIfUnsupported` opens on a file system without lock
+    /// support, where `with_file` refuses to open unless asked not to.
     pub fn new(
         instance: u32,
         name: impl Into<String>,

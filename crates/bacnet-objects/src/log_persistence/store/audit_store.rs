@@ -30,7 +30,7 @@ use super::start;
 use super::writer::{Queue, Wake, WriterSide};
 use super::{CloseStorage, FIRST_RETRY, LONGEST_RETRY};
 use crate::audit::AuditLogSnapshot;
-use crate::durable::{SaveTicket, SaveWait, SaveWriter, StorageRelease};
+use crate::durable::{SaveTicket, SaveWriter, StorageRelease};
 use crate::log_persistence::storage::LogStorage;
 use crate::sync::{AtomicU64, Mutex};
 
@@ -166,6 +166,7 @@ impl AuditStore {
     }
 
     /// Whether the log has let go of its storage.
+    #[cfg(feature = "durable-writes")]
     pub(crate) fn is_released(&self) -> bool {
         self.released
     }
@@ -228,7 +229,8 @@ impl AuditStore {
     }
 
     /// A wait that ends once every job queued so far has run.
-    pub(crate) fn idle(&self) -> SaveWait {
+    #[cfg(any(test, feature = "durable-writes"))]
+    pub(crate) fn idle(&self) -> crate::durable::SaveWait {
         self.writer.idle()
     }
 
