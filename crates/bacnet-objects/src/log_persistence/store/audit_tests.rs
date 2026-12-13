@@ -202,18 +202,18 @@ pub(super) fn make(state: &mut AuditLogSnapshot, op: &Op, building: &mut Buildin
 }
 
 /// The stand-in for the Audit Log's side.
-struct Log {
-    journal: Journal<AuditLogs>,
+pub(super) struct Log {
+    pub(super) journal: Journal<AuditLogs>,
     /// What the log serves: every change the writer came back for.
-    served: AuditLogSnapshot,
+    pub(super) served: AuditLogSnapshot,
     /// The state the last change would have left, served or not.
     attempted: AuditLogSnapshot,
-    pending: Pending,
+    pub(super) pending: Pending,
     damaged: bool,
 }
 
 impl Log {
-    fn open(storage: &Arc<Counted>) -> Result<Self, Unfinished<AuditLogs>> {
+    pub(super) fn open(storage: &Arc<Counted>) -> Result<Self, Unfinished<AuditLogs>> {
         let read = start::read::<AuditLogs>(oid(), storage.clone()).map_err(Unfinished::Failed)?;
         Self::finish(read)
     }
@@ -239,14 +239,15 @@ impl Log {
     /// in one pass, and served once the pass has come back. A pass that
     /// fails leaves the log as it was, but for the record numbers the
     /// change took, which no later record gets.
-    fn change(&mut self, op: &Op) -> Result<(), Error> {
+    pub(super) fn change(&mut self, op: &Op) -> Result<(), Error> {
         let mut next = self.served.clone();
         let mut building = self.pending.transaction();
         make(&mut next, op, &mut building);
         building.end().unwrap();
         let result = self
             .journal
-            .pass(None, &self.pending, true, false, &|| false);
+            .pass(None, &self.pending, true, false, &|| false)
+            .map_err(Error::from);
         self.pending.clear();
         self.attempted = next.clone();
         match result {
@@ -262,11 +263,12 @@ impl Log {
         let image = self.served.clone();
         self.journal
             .pass(Some(image), &Pending::default(), false, false, &|| false)
+            .map_err(Error::from)
     }
 }
 
 /// `state` without its generation, which is storage's own.
-fn state(state: &AuditLogSnapshot) -> AuditLogSnapshot {
+pub(super) fn state(state: &AuditLogSnapshot) -> AuditLogSnapshot {
     AuditLogSnapshot {
         generation: 0,
         ..state.clone()
@@ -425,14 +427,14 @@ fn a_failed_call_skips_the_numbers_it_took_and_an_image_from_memory_puts_storage
 }
 
 /// The files of a log after `script`, with nothing failing.
-fn files_after(script: &[Op]) -> (MemoryLogFiles, AuditLogSnapshot) {
+pub(super) fn files_after(script: &[Op]) -> (MemoryLogFiles, AuditLogSnapshot) {
     let storage = Counted::new();
     let (log, served, failed) = run_until_failure(&storage, script);
     assert!(log.is_some() && failed.is_none());
     (storage.files.detached(), served)
 }
 
-fn recovered(files: &MemoryLogFiles) -> Recovered<AuditLogs> {
+pub(super) fn recovered(files: &MemoryLogFiles) -> Recovered<AuditLogs> {
     let slots = [files.slot(0), files.slot(1)];
     let journal = files.journal().unwrap_or_default();
     let [first, second] = &slots;

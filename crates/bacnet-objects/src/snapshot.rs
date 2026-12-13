@@ -27,7 +27,7 @@
 //! | Module | Snapshot | Tag | Versions read (written) | File backend |
 //! | --- | --- | --- | --- | --- |
 //! | [`log`] | [`LogSnapshot`] | `RBLOGS01` | 1, 2, 3, 4 (4) | `FileLogStorage`, one slot of two, beside the [`journal`] |
-//! | [`audit_log`] | [`AuditLogSnapshot`] | `RBALOG01` | 1, 2, 3, 4 (3, 4) | `FileAuditLogPersistence`, one slot of two |
+//! | [`audit_log`] | [`AuditLogSnapshot`] | `RBALOG01` | 1 to 5 (5) | `FileLogStorage`, one slot of two, beside the [`journal`] |
 //! | [`write_config`] | [`WriteConfigSnapshot`] | `RBNWCF01` | kinds 1 to 6 (2 to 6) | `FileWriteConfigPersistence` |
 //! | [`notification_class`] | [`NotificationClassSnapshot`] | `RBNNCL01` | 1, 2 (1, 2) | `FileNotificationClassPersistence` |
 //! | [`notification_forwarder`] | [`ForwarderSnapshot`] | `RBNFWD01` | 1, 2 (1, 2) | `FileNotificationForwarderPersistence` |

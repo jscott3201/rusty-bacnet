@@ -6,21 +6,14 @@
 //! The count is taken at the storage boundary: the octets a log hands its
 //! storage, not what a backend lays out on disk.
 //!
-//! - **Trend Log, Event Log, Trend Log Multiple.** These keep an image and
-//!   a journal ([`LogStorage`]). The storage here passes every call to the
-//!   stack's memory or file storage and counts the octets of each journal
-//!   append, each part of an image and each journal mark, the calls that
-//!   end with a synchronization (a journal sync, an image finished, a
-//!   journal emptied), and the time each call took.
-//! - **Audit Log.** It still hands its storage its whole image at every
-//!   commit. In memory the storage encodes each image with the public
-//!   snapshot codec, as the file backend does, and keeps the last one. On
-//!   files it hands each commit to the stack's file backend for its wall
-//!   time; that backend encodes the image itself, so the octets are
-//!   counted only when asked for, by encoding it once more after the save
-//!   ([`CountingStorage::file_counted`]). A commit queued while an earlier
-//!   one still waits for the writer replaces it, so a caller that counts
-//!   commits waits for each one before queuing the next.
+//! Every durable log, the Audit Log included since #2921 part 2, keeps an
+//! image and a journal ([`LogStorage`]). The storage here passes every
+//! call to the stack's memory or file storage and counts the octets of
+//! each journal append, each part of an image and each journal mark, the
+//! calls that end with a synchronization (a journal sync, an image
+//! finished, a journal emptied), and the time each call took. An Audit
+//! Log waits for the sync of each change before it takes it, so its
+//! counts are whole when the call that made the change returns.
 #![allow(clippy::print_stderr)] // a failed commit is reported on the console
 
 use std::path::{Path, PathBuf};
@@ -28,9 +21,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use bacnet_objects::audit::{
-    AuditLogObject, AuditLogPersistence, AuditLogSnapshot, FileAuditLogPersistence,
-};
+use bacnet_objects::audit::{AuditLogObject, AuditLogSnapshot};
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::durable::DurableWrites;
 use bacnet_objects::event_log::EventLogObject;
@@ -39,7 +30,7 @@ use bacnet_objects::log_persistence::{
     MemoryLogFiles, MemoryLogStorage,
 };
 use bacnet_objects::snapshot::audit_log;
-use bacnet_objects::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
+use bacnet_objects::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET, new_journal};
 use bacnet_objects::traits::{Clocks, Timed};
 use bacnet_objects::trend::{TrendLogMultipleObject, TrendLogObject};
 use bacnet_types::constructed::{
@@ -59,16 +50,13 @@ use bacnet_types::sync::{CondvarExt, MutexExt};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Storage calls that succeeded and that a file backend ends with a
-    /// synchronization: for the Audit Log one per commit of the whole
-    /// image; for a log with a journal, one per journal sync, image
-    /// finished or journal emptied.
+    /// synchronization: one per journal sync, image finished or journal
+    /// emptied.
     pub syncs: u64,
-    /// Images written whole and synchronized: an Audit Log's every
-    /// commit; for a log with a journal, its first image, each checkpoint
-    /// and each image written from memory.
+    /// Images written whole and synchronized: a log's first image, each
+    /// checkpoint and each image written from memory.
     pub images: u64,
-    /// Octets handed to storage (see the module comment); zero for an
-    /// Audit Log on [`CountingStorage::file`], which counts none.
+    /// Octets handed to storage (see the module comment).
     pub octets: u64,
     /// Time the storage spent in its calls, on the writer thread.
     pub commit_time: Duration,
@@ -127,21 +115,13 @@ impl JournalCounts {
     }
 }
 
-/// The stack's Audit Log file backend at a base path.
-struct Files {
-    audit: FileAuditLogPersistence,
-    /// Encode each image once more after the save to count its octets.
-    count_octets: bool,
-}
-
 /// One log's storage, counting what it is handed. See the module comment.
 pub struct CountingStorage {
-    /// The image a load returns: in memory, the last one committed; on
-    /// files, only a [seeded](Self::seed_audit) one.
-    image: Mutex<Option<Vec<u8>>>,
-    files: Option<Files>,
-    /// The storage a log with a journal is kept in: the stack's, in
-    /// memory or in files at the base path.
+    /// Where a [seed](Self::seed_audit) goes: the memory files, or the
+    /// base path.
+    seed: Seed,
+    /// The storage a log is kept in: the stack's, in memory or in files at
+    /// the base path.
     log: Box<dyn LogStorage>,
     counts: Mutex<Counts>,
     journal: Mutex<JournalCounts>,
@@ -149,32 +129,22 @@ pub struct CountingStorage {
 }
 
 impl CountingStorage {
-    /// Storage in memory, which keeps the last image.
+    /// Storage in memory.
     pub fn memory() -> Arc<Self> {
-        Self::with(None, Box::new(MemoryLogStorage::new(MemoryLogFiles::new())))
+        let files = MemoryLogFiles::new();
+        let log = Box::new(MemoryLogStorage::new(files.clone()));
+        Self::with(Seed::Memory(files), log)
     }
 
-    /// The stack's file backends at `base`, for their wall time. An Audit
-    /// Log's commits are counted with their time and without their octets.
+    /// The stack's file storage at `base`, for its wall time.
     pub fn file(base: &Path) -> Arc<Self> {
-        Self::with(Some(Files::at(base, false)), Self::log_files(base))
+        let log = FileLogStorage::new(base, LockPolicy::WarnIfUnsupported).expect("a base path");
+        Self::with(Seed::File(base.to_path_buf()), Box::new(log))
     }
 
-    /// [`file`](Self::file), and counts each image's octets by encoding it
-    /// once more on the writer thread after the save. That encode is not in
-    /// the commit's time, but the next save waits for it.
-    pub fn file_counted(base: &Path) -> Arc<Self> {
-        Self::with(Some(Files::at(base, true)), Self::log_files(base))
-    }
-
-    fn log_files(base: &Path) -> Box<dyn LogStorage> {
-        Box::new(FileLogStorage::new(base, LockPolicy::WarnIfUnsupported).expect("a base path"))
-    }
-
-    fn with(files: Option<Files>, log: Box<dyn LogStorage>) -> Arc<Self> {
+    fn with(seed: Seed, log: Box<dyn LogStorage>) -> Arc<Self> {
         Arc::new(Self {
-            image: Mutex::new(None),
-            files,
+            seed,
             log,
             counts: Mutex::new(Counts::default()),
             journal: Mutex::new(JournalCounts::default()),
@@ -183,10 +153,31 @@ impl CountingStorage {
     }
 
     /// Hand an Audit Log opened on this storage `snapshot` as its stored
-    /// state, without counting it.
+    /// state, as 0.16 left it in its first slot: the log's start writes it
+    /// again as an image of this build's, which the caller takes out of
+    /// the counts with [`Counts::since`].
     pub fn seed_audit(&self, snapshot: &AuditLogSnapshot) {
         let image = audit_log::encode(snapshot).expect("the seed encodes");
-        *self.image.locked() = Some(image);
+        match &self.seed {
+            Seed::Memory(files) => {
+                // Through a storage of its own, closed before the log's
+                // opens the same files.
+                let seeding = MemoryLogStorage::new(files.clone());
+                let most = image.len().max(TRANSACTIONS_OFFSET);
+                let limits = LogLimits::new(most, most).expect("the seed's limits");
+                let blank = new_journal(snapshot.object_identifier);
+                seeding.open(&blank, limits).expect("the seed opens");
+                seeding.begin_image(0).expect("the seed begins");
+                seeding.write_image(&image).expect("the seed is written");
+                seeding.finish_image().expect("the seed is finished");
+                seeding.close();
+            }
+            Seed::File(base) => {
+                let mut slot = base.as_os_str().to_os_string();
+                slot.push(".slot0");
+                std::fs::write(slot, image).expect("the seed is written");
+            }
+        }
     }
 
     /// What it has taken so far.
@@ -204,10 +195,10 @@ impl CountingStorage {
         self.counts.locked().longest_commit = Duration::ZERO;
     }
 
-    /// Block until `syncs` syncs in all have landed: for the Audit Log,
-    /// whose every commit is one. A log with a journal is waited for with
-    /// [`DurableLog::settle`]. Panics once a storage
-    /// call has failed, which would leave the wait without an end.
+    /// Block until `syncs` syncs in all have landed. A Trend, Event or
+    /// Trend-Multiple log is waited for with [`DurableLog::settle`].
+    /// Panics once a storage call has failed, which would leave the wait
+    /// without an end.
     pub fn wait_for(&self, syncs: u64) -> Counts {
         let mut counts = self.counts.locked();
         while counts.syncs < syncs {
@@ -216,58 +207,12 @@ impl CountingStorage {
         }
         *counts
     }
-
-    /// Count a storage call that took `took` and was handed `octets`, or
-    /// failed.
-    fn count(&self, octets: Result<u64, Error>, took: Duration) -> Result<(), Error> {
-        let mut counts = self.counts.locked();
-        match &octets {
-            Ok(octets) => {
-                counts.syncs += 1;
-                counts.images += 1;
-                counts.octets += octets;
-                counts.commit_time += took;
-                counts.longest_commit = counts.longest_commit.max(took);
-            }
-            Err(error) => {
-                counts.failures += 1;
-                eprintln!("A counted storage call failed: {error}");
-            }
-        }
-        self.landed.notify_all();
-        octets.map(drop)
-    }
-
-    /// In memory: keep `image` as the one a load returns, and its length.
-    fn keep(&self, image: Vec<u8>) -> u64 {
-        let len = image.len() as u64;
-        *self.image.locked() = Some(image);
-        len
-    }
-
-    /// Time `save` (a file backend's commit), then count `octets` of the
-    /// image when asked.
-    fn file_commit(
-        &self,
-        files: &Files,
-        save: impl FnOnce() -> Result<(), Error>,
-        octets: impl FnOnce() -> Result<u64, Error>,
-    ) -> Result<(), Error> {
-        let started = Instant::now();
-        let saved = save();
-        let took = started.elapsed();
-        let counted = saved.and_then(|()| if files.count_octets { octets() } else { Ok(0) });
-        self.count(counted, took)
-    }
 }
 
-impl Files {
-    fn at(base: &Path, count_octets: bool) -> Self {
-        Self {
-            audit: FileAuditLogPersistence::new(base).expect("a base path"),
-            count_octets,
-        }
-    }
+/// Where a seed goes.
+enum Seed {
+    Memory(MemoryLogFiles),
+    File(PathBuf),
 }
 
 /// What one call of a log with a journal adds to the counts.
@@ -402,33 +347,6 @@ impl LogStorage for CountingStorage {
 
     fn close(&self) {
         self.log.close();
-    }
-}
-
-impl AuditLogPersistence for CountingStorage {
-    fn load(&self, expected: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        if let Some(image) = self.image.locked().as_deref() {
-            return Ok(Some(audit_log::decode(expected, image)?));
-        }
-        match &self.files {
-            Some(files) => files.audit.load(expected),
-            None => Ok(None),
-        }
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        if let Some(files) = &self.files {
-            return self.file_commit(
-                files,
-                || files.audit.commit(snapshot),
-                || Ok(audit_log::encode(snapshot)?.len() as u64),
-            );
-        }
-        let started = Instant::now();
-        let octets = audit_log::encode(snapshot)
-            .map_err(Error::from)
-            .map(|image| self.keep(image));
-        self.count(octets, started.elapsed())
     }
 }
 
@@ -708,26 +626,6 @@ pub fn check_durable<L: DurableLog>(buffer_size: u32) -> Result<(), Error> {
     L::try_open(1, buffer_size, CountingStorage::memory()).map(drop)
 }
 
-/// The smallest checkpoint threshold of #2921's journal design.
-const JOURNAL_FLOOR: u64 = 64 * 1024;
-
-/// How many new records a measurement of octets per record must span to
-/// cover at least two checkpoint cycles of #2921's journal design, for a
-/// log of `records` records whose image is `image_octets` long.
-///
-/// A checkpoint is due when the journal reaches the larger of 64 KiB and
-/// the image. A record takes no fewer octets in the journal than its share
-/// of the image, so the journal reaches that size within
-/// `max(64 KiB, image) / (image / records)` records. Twice that is two
-/// cycles, whatever the journal's framing; for the Audit Log, which still
-/// writes the image for every commit, it is simply more commits. The
-/// three logs with a journal are measured from one checkpoint to the
-/// second after it instead, which is two cycles exactly.
-pub fn checkpoint_window(image_octets: u64, records: u32) -> u64 {
-    let per_record = (image_octets / u64::from(records.max(1))).max(1);
-    2 * JOURNAL_FLOOR.max(image_octets).div_ceil(per_record)
-}
-
 /// Audit Log record `index`: the target device's own record of a
 /// WriteProperty to an Analog Value's Present_Value at priority 8, with the
 /// value written and the one it replaced. It carries only the target's
@@ -801,7 +699,7 @@ pub fn audit_filled(
         instance,
         format!("AL-{instance}"),
         buffer_size,
-        Arc::clone(storage) as Arc<dyn AuditLogPersistence>,
+        Arc::clone(storage) as Arc<dyn LogStorage>,
     )
     .expect("the Audit Log opens");
     assert_eq!(log.records().len(), buffer_size as usize);

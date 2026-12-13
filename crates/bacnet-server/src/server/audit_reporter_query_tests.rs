@@ -15,7 +15,7 @@ async fn audit_reporter_query_empty_nonempty_zero_and_pages_are_value_free_and_u
         let mut plain = plain_server(read_reporter()).await;
         let (reads, persistence) = add_log(&fixture, count, "real").await;
         let (plain_reads, _) = add_log(&plain, count, "real").await;
-        let snapshot = persistence.0.lock().unwrap().clone();
+        let snapshot = persistence.snapshot();
         let mut expected_records = Vec::new();
         for (i, (start, requested, sequences, exhausted)) in [
             (None, 10, vec![3, 2, 1], true),
@@ -60,7 +60,7 @@ async fn audit_reporter_query_empty_nonempty_zero_and_pages_are_value_free_and_u
                 "no reread or synchronous recursion"
             );
             assert_eq!(plain_reads.load(Ordering::Acquire), i + 1);
-            assert_eq!(*persistence.0.lock().unwrap(), snapshot, "no log mutation");
+            assert_eq!(persistence.snapshot(), snapshot, "no log mutation");
             assert_idle(&fixture);
         }
         fixture.server.stop().await.unwrap();

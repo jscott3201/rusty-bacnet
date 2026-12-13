@@ -226,8 +226,20 @@ impl Pending {
         })
     }
 
+    /// Queue every transaction `other` holds as one transaction, as the
+    /// Audit Log hands a request's changes to its writer. `other` was
+    /// built through [`transaction`](Self::transaction), so its entries
+    /// fit; together they are held to the cap of one transaction by the
+    /// log before it queues them.
+    pub(crate) fn queue_as_one(&mut self, other: &Pending) {
+        let mut building = self.transaction();
+        for entry in other.entries(0..other.transactions()) {
+            building.push(entry);
+        }
+        let _ = building.end();
+    }
+
     /// Start a transaction to queue an entry at a time.
-    #[allow(dead_code)]
     pub(crate) fn transaction(&mut self) -> Building<'_> {
         let (arena, octets) = (self.arena.len(), self.octets);
         Building {
@@ -241,9 +253,6 @@ impl Pending {
 
 /// One transaction being queued an entry at a time. Dropped before
 /// [`end`](Self::end), it queues nothing.
-// The Audit Log's side queues through it once that log keeps a journal
-// (#2921); until then only the tests do.
-#[allow(dead_code)]
 pub(crate) struct Building<'a> {
     pending: &'a mut Pending,
     /// The queue's arena and octets before this transaction.
@@ -255,7 +264,6 @@ pub(crate) struct Building<'a> {
 
 /// A transaction longer than the journal takes in one
 /// ([`journal::MAX_TRANSACTION_LEN`]), or one with no entry.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotQueued {
     /// No entry was pushed.
@@ -268,8 +276,28 @@ pub(crate) enum NotQueued {
     Entry,
 }
 
-#[allow(dead_code)]
 impl Building<'_> {
+    /// Queue `entry` as it stands.
+    pub(crate) fn push(&mut self, entry: Entry<'_>) {
+        match entry {
+            Entry::Append {
+                sequence_number,
+                record,
+            } => self.append(sequence_number, record),
+            Entry::Replace {
+                sequence_number,
+                record,
+            } => self.replace(sequence_number, record),
+            Entry::Purge => self.purge(),
+            Entry::State(state) => self.state(state),
+            Entry::Settings(settings) => self.settings(settings),
+            Entry::Receipt {
+                completed_at_unix_millis,
+                key,
+            } => self.receipt(completed_at_unix_millis, key),
+        }
+    }
+
     /// Queue `entry`, or mark the transaction as one the journal cannot
     /// keep: each entry is held to its own caps here, as the codec holds
     /// it when the writer builds the transaction.

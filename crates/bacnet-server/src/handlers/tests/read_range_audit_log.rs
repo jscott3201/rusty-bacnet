@@ -5,10 +5,10 @@
 use super::read_range::*;
 use super::*;
 use bacnet_types::error::RemoteError;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bacnet_encoding::constructed::encode_audit_log_record;
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::{AuditLogObject, AuditLogSnapshot, test_support};
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_services::audit::{AuditLogQueryRequest, BACnetAuditLogQueryParameters};
 use bacnet_services::read_range::{RangeSpec, ReadRangeAck, ReadRangeRequest};
@@ -18,20 +18,6 @@ use bacnet_types::constructed::{
     BACnetRecipient,
 };
 use bacnet_types::enums::{AuditOperation, BACnetSuccessFilter};
-
-#[derive(Default)]
-struct MemoryPersistence(Mutex<Option<AuditLogSnapshot>>);
-
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
-}
 
 struct FixedClock(u8);
 
@@ -93,13 +79,7 @@ fn record(hour: u8) -> BACnetAuditLogRecord {
 }
 
 fn log_db(capacity: u32, hours: &[u8]) -> ObjectDatabase {
-    let mut log = AuditLogObject::new(
-        INSTANCE,
-        "AL-5",
-        capacity,
-        Arc::new(MemoryPersistence::default()),
-    )
-    .unwrap();
+    let mut log = AuditLogObject::new(INSTANCE, "AL-5", capacity, test_support::memory()).unwrap();
     for &hour in hours {
         log.add_record(record(hour)).unwrap();
     }
@@ -265,8 +245,8 @@ fn audit_log_buffer_reports_unsigned64_sequence_numbers_across_wrap() {
         completed_receipts: Vec::new(),
         description: None,
     };
-    let persistence = Arc::new(MemoryPersistence(Mutex::new(Some(snapshot))));
-    let log = AuditLogObject::new(INSTANCE, "AL-5", 4, persistence).unwrap();
+    let files = test_support::seeded(&snapshot);
+    let log = AuditLogObject::new(INSTANCE, "AL-5", 4, test_support::storage(&files)).unwrap();
     let mut db = ObjectDatabase::new();
     db.add(Box::new(log)).unwrap();
 
@@ -398,6 +378,98 @@ fn audit_log_buffer_shows_records_appended_after_a_read_and_matches_audit_log_qu
     assert_eq!(page.records.len(), 1);
     assert_eq!(page.records[0].sequence_number, 3);
     assert_eq!(page.records[0].record, appended[0]);
+}
+
+/// A change storage failed to keep spends its number, which no record
+/// takes (#2921): the ring's numbers then skip it. A read by sequence
+/// number finds each record past the gap, where its number no longer says
+/// its place, a number in the gap selects nothing, and AuditLogQuery reads
+/// on across it.
+#[test]
+fn audit_log_buffer_is_read_by_sequence_number_across_a_spent_number() {
+    let storage = Arc::new(test_support::HeldAuditStorage::default());
+    let mut log = AuditLogObject::new(INSTANCE, "AL-5", 8, storage.clone()).unwrap();
+    for hour in [1, 2] {
+        log.add_record(record(hour)).unwrap();
+    }
+    storage
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(log.add_record(record(4)).is_err());
+    storage
+        .fail
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    // The next record goes behind the image from memory that answers the
+    // failure.
+    for hour in [6, 7] {
+        log.add_record(record(hour)).unwrap();
+    }
+    let numbers: Vec<u64> = log
+        .records()
+        .iter()
+        .map(|record| record.sequence_number)
+        .collect();
+    assert_eq!(numbers, [1, 2, 4, 5]);
+    let mut db = ObjectDatabase::new();
+    db.add(Box::new(log)).unwrap();
+
+    // Past the gap the computed place holds another number.
+    assert_page(
+        &read(&db, sequence(4, 2)),
+        &[6, 7],
+        (false, true, false),
+        Some(4),
+    );
+    assert_page(
+        &read(&db, sequence(2, 2)),
+        &[2, 6],
+        (false, false, false),
+        Some(2),
+    );
+    assert_page(
+        &read(&db, sequence(5, -3)),
+        &[2, 6, 7],
+        (false, true, false),
+        Some(2),
+    );
+    // The spent number is no record's, so a read from it selects nothing
+    // whichever way it counts (#2921 review, lead decision 2026-12-13).
+    assert_page(&read(&db, sequence(3, 2)), &[], (false, false, false), None);
+    assert_page(
+        &read(&db, sequence(3, -2)),
+        &[],
+        (false, false, false),
+        None,
+    );
+
+    let query = |start| {
+        let mut query = BytesMut::new();
+        AuditLogQueryRequest {
+            audit_log: audit_oid(),
+            query_parameters: BACnetAuditLogQueryParameters::BySource {
+                source_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, 1).unwrap(),
+                source_device_address: None,
+                source_object_identifier: None,
+                operations: None,
+                successful_actions_only: BACnetSuccessFilter::ALL,
+            },
+            start_at_sequence_number: start,
+            requested_count: 8,
+        }
+        .try_encode(&mut query)
+        .unwrap();
+        let (_, page) = handle_audit_log_query(&db, &query).unwrap();
+        page.records
+            .iter()
+            .map(|record| record.sequence_number)
+            .collect::<Vec<_>>()
+    };
+    // Newest first, each page from below the number it starts at: one
+    // started past the gap, or in it, reads on to the records before it.
+    assert_eq!(query(None), [5, 4, 2, 1]);
+    assert_eq!(query(Some(5)), [4, 2, 1]);
+    assert_eq!(query(Some(4)), [2, 1]);
+    assert_eq!(query(Some(3)), [2, 1]);
 }
 
 #[test]

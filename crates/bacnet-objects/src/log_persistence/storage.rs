@@ -118,6 +118,8 @@ mod memory;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use fault::{CrashState, Faults, FaultyLogStorage};
+#[cfg(all(test, feature = "std"))]
+pub(crate) use file::without_os_locks;
 #[cfg(feature = "std")]
 pub use file::{FileLogPaths, FileLogStorage};
 #[cfg(feature = "std")]

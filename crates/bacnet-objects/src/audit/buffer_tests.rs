@@ -122,7 +122,6 @@ fn fill(log: &mut AuditLogObject, invoke_ids: std::ops::Range<u8>) {
 /// The log serves what `before` holds, and storage still holds it.
 fn assert_unchanged(log: &AuditLogObject, storage: &SlowPersistence, before: &AuditLogSnapshot) {
     log.wait_for_commits();
-    assert_eq!(log.generation(), before.generation);
     assert_eq!(log.buffer_size(), before.capacity);
     assert_eq!(log.log_enable(), before.log_enable);
     assert_eq!(log.total_record_count(), before.total_record_count);
@@ -196,7 +195,6 @@ fn buffer_size_takes_a_write_only_while_logging_is_off() {
     );
     assert_eq!(held(&log), [1, 2, 3, 4]);
     assert_eq!(storage.committed().capacity, MAX_AUDIT_RECORDS);
-    assert_eq!(storage.committed().generation, before.generation + 1);
 
     enable(&mut log, true);
     assert_property_error(
@@ -308,7 +306,6 @@ fn a_purge_leaves_one_buffer_purged_record_and_nothing_to_query() {
         log.records().iter().cloned().collect::<Vec<_>>()
     );
     assert_eq!(committed.total_record_count, 4);
-    assert_eq!(committed.generation, before.generation + 1);
 
     // The completed receipts survive: the confirmed batch sent again is still a
     // duplicate, and a new report follows the purge record.
@@ -349,14 +346,18 @@ fn a_failing_store_refuses_a_resize_or_purge_and_leaves_the_log_unchanged() {
     let (mut log, storage) = log();
     fill(&mut log, 1..4);
     enable(&mut log, false);
-    let before = storage.committed();
+    let mut before = storage.committed();
     storage.fail.store(true, Ordering::SeqCst);
 
     // In place, as application code holding the guard makes them. Each is
-    // refused as a change the device cannot make now.
+    // refused as a change the device cannot make now, and leaves the log
+    // and storage as they were but for the record numbers it took, which
+    // stay spent. The image from memory each failure asks for lands, and
+    // the next change queued behind it reaches storage.
     assert_operational_problem(resize(&mut log, 1).unwrap_err());
     assert_unchanged(&log, &storage, &before);
     assert_operational_problem(log.purge().unwrap_err());
+    before.total_record_count += 1;
     assert_unchanged(&log, &storage, &before);
     assert_operational_problem(
         write(
@@ -366,6 +367,7 @@ fn a_failing_store_refuses_a_resize_or_purge_and_leaves_the_log_unchanged() {
         )
         .unwrap_err(),
     );
+    before.total_record_count += 1;
     assert_unchanged(&log, &storage, &before);
 
     // Staged, as the server makes them.
@@ -384,15 +386,18 @@ fn a_failing_store_refuses_a_resize_or_purge_and_leaves_the_log_unchanged() {
         block_on(wait.clone());
         assert_operational_problem(log.commit_purge().unwrap_err());
         log.release_staged_write(&wait);
+        before.total_record_count += 1;
         assert_unchanged(&log, &storage, &before);
     }
 
-    // With storage back the same changes go through.
+    // With storage back the same changes go through, numbered after the
+    // spent ones.
     storage.fail.store(false, Ordering::SeqCst);
     resize(&mut log, 1).unwrap();
     assert_eq!(held(&log), [4]);
-    assert_eq!(log.purge().unwrap(), 5);
-    assert_eq!(held(&log), [5]);
+    let purge = before.total_record_count + 1;
+    assert_eq!(log.purge().unwrap(), purge);
+    assert_eq!(held(&log), [purge]);
 }
 
 // std: holds a commit open on the writer thread.
@@ -402,7 +407,6 @@ fn a_staged_resize_or_purge_commits_while_the_log_serves_its_committed_state() {
     let (mut log, storage) = log();
     fill(&mut log, 1..4);
     enable(&mut log, false);
-    let generation = log.generation();
     let commits = storage.commits.load(Ordering::SeqCst);
     let (started, go) = storage.hold();
 
@@ -411,7 +415,7 @@ fn a_staged_resize_or_purge_commits_while_the_log_serves_its_committed_state() {
         None,
         &PropertyValue::Unsigned(2),
     ));
-    assert_eq!(started.recv_timeout(WAIT).unwrap(), generation + 1);
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), commits as u64 + 1);
     assert_eq!(
         read(&log, PropertyIdentifier::BUFFER_SIZE),
         PropertyValue::Unsigned(10)
@@ -425,7 +429,7 @@ fn a_staged_resize_or_purge_commits_while_the_log_serves_its_committed_state() {
     assert_eq!(held(&log), [3, 4]);
 
     let wait = staged_write(log.stage_purge());
-    assert_eq!(started.recv_timeout(WAIT).unwrap(), generation + 2);
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), commits as u64 + 2);
     assert_eq!(held(&log), [3, 4]);
     go.send(()).unwrap();
     block_on(wait.clone());
@@ -436,7 +440,6 @@ fn a_staged_resize_or_purge_commits_while_the_log_serves_its_committed_state() {
         status_of(&log, 5),
         LogStatus::BUFFER_PURGED | LogStatus::LOG_DISABLED
     );
-    assert_eq!(log.generation(), generation + 2);
     // Each request took its staged commit and committed nothing more.
     assert_eq!(storage.commits.load(Ordering::SeqCst), commits + 2);
 }
@@ -598,11 +601,10 @@ fn off_then_resize(size: u64) -> [PendingWrite; 3] {
 fn a_request_folds_its_log_enable_and_buffer_size_writes_into_one_commit() {
     let (mut log, storage) = log();
     fill(&mut log, 1..4);
-    let generation = log.generation();
     let commits = storage.commits.load(Ordering::SeqCst);
     let (started, go) = storage.hold();
     let wait = staged_write(log.stage_writes(&off_then_resize(2)));
-    assert_eq!(started.recv_timeout(WAIT).unwrap(), generation + 1);
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), commits as u64 + 1);
     // One commit holds both changes, while the log serves what it had.
     assert!(log.log_enable());
     assert_eq!(log.buffer_size(), 10);
@@ -627,7 +629,6 @@ fn a_request_folds_its_log_enable_and_buffer_size_writes_into_one_commit() {
     log.release_staged_write(&wait);
     log.wait_for_commits();
     assert_eq!(held(&log), [3, 4]);
-    assert_eq!(log.generation(), generation + 1);
     assert_eq!(storage.commits.load(Ordering::SeqCst), commits + 1);
     assert_eq!(storage.committed(), committed);
 }

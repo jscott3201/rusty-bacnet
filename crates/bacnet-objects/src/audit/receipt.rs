@@ -122,6 +122,7 @@ pub(super) fn contains(
     }))
 }
 
+#[cfg(test)]
 pub(crate) fn insert(
     receipts: &mut Vec<CompletedAuditReceipt>,
     receipt: CompletedAuditReceipt,
@@ -129,7 +130,8 @@ pub(crate) fn insert(
     insert_removing(receipts, receipt, &mut Vec::new())
 }
 
-/// [`insert`], with every receipt it takes out of the list pushed onto
+/// Store `receipt` in `receipts`, or answer `Duplicate` for a key already
+/// held, with every receipt it takes out of the list pushed onto
 /// `removed` beside the index it was taken from, in the order taken:
 /// those past their retention, then the oldest of a full list. Putting
 /// them back last first, each at its index, after taking off the one

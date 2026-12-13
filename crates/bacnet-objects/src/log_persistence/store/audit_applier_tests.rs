@@ -4,9 +4,12 @@
 //! No storage and no writer: a transaction is built and applied.
 
 use super::audit::{AuditLogs, Replaying};
-use super::audit_tests::{Op, add, configured, encoded, make, record, script};
+use super::audit_tests::{
+    Op, add, configured, encoded, files_after, make, record, recovered, script,
+};
 use super::delta::{Building, NotQueued, Pending};
 use super::family::{Apply, ImageFamily};
+use super::replay::{SlotRead, recover};
 use crate::audit::{CompletedAuditReceipt, insert_receipt};
 use crate::snapshot::journal::{self, LogState, transactions_after};
 
@@ -248,4 +251,52 @@ fn a_transaction_that_leaves_an_image_longer_than_a_slot_does_not_fit() {
     live.records.last_mut().unwrap().record = filling;
     assert_eq!(AuditLogs::encode(&live).unwrap().len(), most);
     assert_eq!(replaying.into_snapshot(), live);
+}
+
+/// A start that reads an image from a slot of this family's version
+/// takes the slot's length as the image's measure and encodes nothing:
+/// the length it is told is the one a transaction moves on. A slot of an
+/// older version is measured by encoding, as its state is held in another
+/// layout; and a start reports the measure it took.
+#[test]
+fn a_version_5_slot_s_length_is_the_measure_and_nothing_is_encoded() {
+    let mut live = configured();
+    let mut replaying = AuditLogs::replaying(live.clone());
+    // Not the encoded length: only a measure taken from the slot gives it.
+    let told = 10_000;
+    replaying.slot_octets(told);
+    let first = transaction(2, |building| make(&mut live, &Op::Add(1, 40), building));
+    apply(&mut replaying, &first).unwrap();
+    let image = AuditLogs::encode(&live).unwrap().len();
+    let grew = image - AuditLogs::encode(&configured()).unwrap().len();
+    assert_eq!(replaying.image_octets(), Some(told + grew));
+    // A measure taken is not taken again from a slot.
+    replaying.slot_octets(1);
+    assert_eq!(replaying.image_octets(), Some(told + grew));
+
+    // Through a start's read of files a log wrote: the newest slot's
+    // length, moved on by the journal's transactions; and the slot's
+    // length alone beside a journal that holds none.
+    let (files, state) = files_after(&script());
+    let found = recovered(&files);
+    assert_eq!(
+        found.image_octets,
+        Some(AuditLogs::encode(&state).unwrap().len())
+    );
+    let slot = files.slot(found.slot.unwrap()).unwrap();
+    let most = AuditLogs::MAX_IMAGE_OCTETS;
+    let blank = journal::new_journal(state.object_identifier);
+    let read = |slot: &[u8]| {
+        recover::<AuditLogs>(
+            state.object_identifier,
+            [SlotRead::of(Some(slot), most), SlotRead::of(None, most)],
+            Some(&blank),
+        )
+        .unwrap()
+        .image_octets
+    };
+    assert_eq!(read(&slot), Some(slot.len()));
+    // 0.16's slot is measured when the log starts, by encoding.
+    let old = crate::audit::persistence::codec::encode(&state).unwrap();
+    assert_eq!(read(&old), None);
 }

@@ -3,11 +3,12 @@
 //! and write the database, and a confirmed notification is acknowledged only
 //! once its records and receipt are durable.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, mpsc};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::AuditLogObject;
+use bacnet_objects::audit::test_support::HeldAuditStorage;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_types::enums::AuditOperation;
 
@@ -18,49 +19,7 @@ use super::{FixedClock, count, dispatch, notification, oid, request_bytes};
 /// database while a commit runs: a loaded runner cannot fail it.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// Audit Log storage whose commits can fail, or wait until the test lets
-/// each one go.
-#[derive(Default)]
-struct HeldStorage {
-    snapshot: StdMutex<Option<AuditLogSnapshot>>,
-    fail: AtomicBool,
-    hold: StdMutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-}
-
-impl HeldStorage {
-    fn hold(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
-        let (started, started_rx) = mpsc::channel();
-        let (go, go_rx) = mpsc::channel();
-        *self.hold.lock().unwrap() = Some((started, go_rx));
-        (started_rx, go)
-    }
-
-    fn committed(&self) -> AuditLogSnapshot {
-        self.snapshot.lock().unwrap().clone().unwrap()
-    }
-}
-
-impl AuditLogPersistence for HeldStorage {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.snapshot.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        if let Some((started, go)) = &*self.hold.lock().unwrap() {
-            let _ = started.send(());
-            let _ = go.recv();
-        }
-        if self.fail.load(Ordering::SeqCst) {
-            return Err(Error::Transport(std::io::Error::other(
-                "injected commit failure",
-            )));
-        }
-        *self.snapshot.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
-}
-
-fn database(storage: Arc<HeldStorage>) -> Arc<RwLock<ObjectDatabase>> {
+fn database(storage: Arc<HeldAuditStorage>) -> Arc<RwLock<ObjectDatabase>> {
     let mut db = ObjectDatabase::new();
     db.set_clock_reader(Some(Arc::new(FixedClock)));
     db.add(Box::new(
@@ -86,10 +45,10 @@ fn config(sink: ObjectIdentifier) -> ServerConfig {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_confirmed_notification_commits_while_the_database_stays_available() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let sink = oid(ObjectType::AUDIT_LOG, 7);
     let db = database(Arc::clone(&storage));
-    let generation = storage.committed().generation;
+    let commits = storage.commits.load(Ordering::SeqCst);
     let (started, go) = storage.hold();
     let sending = tokio::spawn({
         let db = Arc::clone(&db);
@@ -125,7 +84,7 @@ async fn a_confirmed_notification_commits_while_the_database_stays_available() {
     assert!(matches!(response, Apdu::SimpleAck(_)));
     // The records and the receipt were durable before the acknowledgment.
     let committed = storage.committed();
-    assert_eq!(committed.generation, generation + 1);
+    assert_eq!(storage.commits.load(Ordering::SeqCst), commits + 1);
     assert_eq!(committed.records.len(), 1);
     assert_eq!(committed.completed_receipts.len(), 1);
     assert_eq!(count(&db, sink).await, (1, 1));
@@ -133,7 +92,7 @@ async fn a_confirmed_notification_commits_while_the_database_stays_available() {
 
 #[tokio::test]
 async fn a_confirmed_notification_whose_commit_fails_is_refused_and_stores_nothing() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let sink = oid(ObjectType::AUDIT_LOG, 7);
     let db = database(Arc::clone(&storage));
     storage.fail.store(true, Ordering::SeqCst);
@@ -162,7 +121,8 @@ async fn a_confirmed_notification_whose_commit_fails_is_refused_and_stores_nothi
         (error.error_class, error.error_code),
         (ErrorClass::DEVICE, ErrorCode::OPERATIONAL_PROBLEM)
     );
-    assert_eq!(count(&db, sink).await, (0, 0));
+    // The number the failed batch took stays spent (#2921).
+    assert_eq!(count(&db, sink).await, (0, 1));
     // The retransmission is stored once storage is back.
     storage.fail.store(false, Ordering::SeqCst);
     let response = dispatch(
@@ -177,12 +137,12 @@ async fn a_confirmed_notification_whose_commit_fails_is_refused_and_stores_nothi
     .await
     .unwrap();
     assert!(matches!(response, Apdu::SimpleAck(_)));
-    assert_eq!(count(&db, sink).await, (1, 1));
+    assert_eq!(count(&db, sink).await, (1, 2));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_paused_clock_stands_still_while_a_commit_runs() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let sink = oid(ObjectType::AUDIT_LOG, 7);
     let db = database(Arc::clone(&storage));
     let (started, go) = storage.hold();

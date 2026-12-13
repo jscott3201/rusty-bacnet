@@ -1,32 +1,32 @@
 use super::*;
-use bacnet_objects::audit::{AuditLogPersistence, AuditLogSnapshot, FileAuditLogPersistence};
+use bacnet_objects::audit::AuditLogSnapshot;
+use bacnet_objects::snapshot::audit_log::VERSION_JOURNALED;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::constructed::{
     BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditLogRecordResult,
 };
 use bacnet_types::primitives::{Date, Time};
 
-fn write_v1_fixture(storage: &FileAuditLogPersistence, record: BACnetAuditLogRecord) {
-    // Use the existing file encoder for the record and envelope. The only v1
+/// Storage whose slot 1 holds a version 1 image of Audit Log 7 with
+/// `record`, as a log from before receipts left it.
+fn v1_fixture(record: BACnetAuditLogRecord) -> HeldAuditStorage {
+    // Use the existing encoder for the record and envelope. The only v1
     // layout difference is the absent v2 receipt list. Keep this fixture local
     // to the server crate (no source include from another published package).
-    storage
-        .commit(&AuditLogSnapshot {
-            object_identifier: oid(ObjectType::AUDIT_LOG, 7),
-            generation: 1,
-            capacity: 2,
-            log_enable: true,
-            total_record_count: 1,
-            records: vec![BACnetAuditLogRecordResult {
-                sequence_number: 1,
-                record,
-            }],
-            completed_receipts: vec![],
-            description: None,
-        })
-        .unwrap();
-    let path = &storage.slot_paths()[1];
-    let mut bytes = std::fs::read(path).unwrap();
+    let mut bytes = bacnet_objects::snapshot::audit_log::encode(&AuditLogSnapshot {
+        object_identifier: oid(ObjectType::AUDIT_LOG, 7),
+        generation: 1,
+        capacity: 2,
+        log_enable: true,
+        total_record_count: 1,
+        records: vec![BACnetAuditLogRecordResult {
+            sequence_number: 1,
+            record,
+        }],
+        completed_receipts: vec![],
+        description: None,
+    })
+    .unwrap();
     assert_eq!(&bytes[8..10], &3u16.to_be_bytes());
     assert_eq!(&bytes[bytes.len() - 8..bytes.len() - 4], &[0; 4]);
     bytes.truncate(bytes.len() - 8); // empty receipt count + checksum
@@ -41,7 +41,9 @@ fn write_v1_fixture(storage: &FileAuditLogPersistence, record: BACnetAuditLogRec
         }
     }
     bytes.extend_from_slice(&(!crc).to_be_bytes());
-    std::fs::write(path, bytes).unwrap();
+    let storage = HeldAuditStorage::default();
+    storage.files().set_slot(1, Some(bytes));
+    storage
 }
 
 #[tokio::test(start_paused = true)]
@@ -199,7 +201,7 @@ async fn audit_forwarding_old_instance_completion_and_cancellation_cannot_update
             f.reliability().await,
             PropertyValue::Enumerated(expected.to_raw())
         );
-        let durable = f.store.snapshot.lock().unwrap().clone();
+        let durable = f.store.snapshot();
         match terminal {
             "ack" => assert!(f.ack(old_request.invoke_id, &[2], old_request.service_choice)),
             "reject" => assert!(f.server.notification_transactions.admit_terminal(
@@ -230,7 +232,7 @@ async fn audit_forwarding_old_instance_completion_and_cancellation_cannot_update
                 .unwrap(),
             PropertyValue::Enumerated(old_expected.to_raw())
         );
-        assert_eq!(*f.store.snapshot.lock().unwrap(), durable);
+        assert_eq!(f.store.snapshot(), durable);
         assert_eq!(f.requests().len(), old_sends + 1);
         assert_eq!(f.server.notification_transactions.active_count(), 0);
         assert_eq!(
@@ -246,16 +248,6 @@ async fn audit_forwarding_old_instance_completion_and_cancellation_cannot_update
 
 #[tokio::test(start_paused = true)]
 async fn audit_forwarding_file_v1_reopen_has_no_replay_or_historical_receipt() {
-    let base = std::env::temp_dir().join(format!(
-        "rusty-bacnet-forward-v1-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&base).unwrap();
-    let storage = Arc::new(FileAuditLogPersistence::new(base.join("state")).unwrap());
     let data = payload(true);
     let item = bacnet_services::audit::AuditNotificationRequest::decode(&data)
         .unwrap()
@@ -278,11 +270,8 @@ async fn audit_forwarding_file_v1_reopen_has_no_replay_or_historical_receipt() {
         ),
         datum: BACnetAuditLogDatum::AuditNotification(item),
     };
-    write_v1_fixture(&storage, record.clone());
-    let original = storage
-        .load(oid(ObjectType::AUDIT_LOG, 7))
-        .unwrap()
-        .unwrap();
+    let storage = Arc::new(v1_fixture(record.clone()));
+    let original = storage.committed();
     assert!(original.completed_receipts.is_empty());
     assert_eq!(original.records[0].record, record);
     let mut log = AuditLogObject::new(7, "v1", 2, storage.clone()).unwrap();
@@ -297,37 +286,28 @@ async fn audit_forwarding_file_v1_reopen_has_no_replay_or_historical_receipt() {
     let mut f = Fixture {
         server,
         wire,
-        store: Arc::new(MemoryPersistence::default()),
+        store: Arc::new(HeldAuditStorage::default()),
     };
     settle().await;
     assert!(
         f.requests().is_empty(),
         "reopening and reapplying Member_Of never replay records"
     );
-    assert_eq!(
-        storage
-            .load(oid(ObjectType::AUDIT_LOG, 7))
-            .unwrap()
-            .unwrap(),
-        original
-    );
+    assert_eq!(storage.committed(), original);
     // A pre-v2 request has no stored receipt. Exact old content is a fresh
     // request (ACK + v2 receipt), although the complete record does not change.
     assert!(matches!(
         f.confirmed(201, &[3], data.clone()).await,
         Some(Apdu::SimpleAck(_))
     ));
-    let accepted = storage
-        .load(oid(ObjectType::AUDIT_LOG, 7))
-        .unwrap()
-        .unwrap();
+    let accepted = storage.committed();
     assert_eq!(accepted.records, original.records);
     assert_eq!(accepted.total_record_count, 1);
-    assert_eq!(accepted.generation, original.generation + 1);
     assert_eq!(accepted.completed_receipts.len(), 1);
+    // The start wrote the v1 image again as this build's, beside it.
     assert_eq!(
-        &std::fs::read(&storage.slot_paths()[0]).unwrap()[8..10],
-        &3u16.to_be_bytes()
+        &storage.files().slot(0).unwrap()[8..10],
+        &VERSION_JOURNALED.to_be_bytes()
     );
     assert!(f.confirmed(201, &[3], data.clone()).await.is_none());
     settle().await;
@@ -344,18 +324,11 @@ async fn audit_forwarding_file_v1_reopen_has_no_replay_or_historical_receipt() {
     let mut reopened = Fixture {
         server,
         wire,
-        store: Arc::new(MemoryPersistence::default()),
+        store: Arc::new(HeldAuditStorage::default()),
     };
     assert!(reopened.confirmed(201, &[3], data).await.is_none());
     settle().await;
     assert!(reopened.requests().is_empty());
-    assert_eq!(
-        storage
-            .load(oid(ObjectType::AUDIT_LOG, 7))
-            .unwrap()
-            .unwrap(),
-        accepted
-    );
+    assert_eq!(storage.committed(), accepted);
     reopened.server.stop().await.unwrap();
-    std::fs::remove_dir_all(base).unwrap();
 }

@@ -9437,7 +9437,24 @@ class BACnetServer:
         saved and applies on every start.
         """
         ...
-    def add_audit_log(self, instance: int, name: str, storage_path: str, buffer_size: int = 100) -> None: ...
+    def add_audit_log(
+        self,
+        instance: int,
+        name: str,
+        storage_path: str,
+        buffer_size: int = 100,
+        allow_unlocked_storage: bool = False,
+    ) -> None:
+        """Register an Audit Log kept in files beside storage_path.
+
+        The log keeps two image slots (the files 0.16 wrote, which open as
+        they are and are then written again in a form 0.16 refuses), a
+        journal, and a lock file it holds while open, so a second opener is
+        refused. Each record is synchronized before it is served or
+        acknowledged. On a file system without file locks, registration
+        raises BacnetError unless allow_unlocked_storage is True.
+        """
+        ...
     def add_device_binding(self, device_instance: int, address: str) -> None:
         """Register a direct B/IP (IPv4) Device binding on a transport="bip" server.
 

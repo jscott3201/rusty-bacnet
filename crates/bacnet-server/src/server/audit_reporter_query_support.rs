@@ -1,8 +1,7 @@
 use super::*;
 use crate::server::test_transport::TestTransport;
-use bacnet_objects::audit::{
-    AuditLogObject, AuditLogPersistence, AuditLogQueryPage, AuditLogSnapshot, AuditLogStorage,
-};
+use bacnet_objects::audit::test_support::HeldAuditStorage;
+use bacnet_objects::audit::{AuditLogObject, AuditLogQueryPage, AuditLogStorage};
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_types::{
     constructed::{BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditLogRecordResult},
@@ -100,19 +99,6 @@ pub(super) fn stored_record(sequence: u64, large: bool) -> BACnetAuditLogRecordR
     }
 }
 
-#[derive(Default)]
-pub(super) struct Memory(pub(super) StdMutex<Option<AuditLogSnapshot>>);
-
-impl AuditLogPersistence for Memory {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
-}
-
 pub(super) struct Probe {
     log: AuditLogObject,
     reads: Arc<AtomicUsize>,
@@ -186,8 +172,8 @@ pub(super) async fn add_log(
     fixture: &Fixture,
     count: u64,
     mode: &'static str,
-) -> (Arc<AtomicUsize>, Arc<Memory>) {
-    let persistence = Arc::new(Memory::default());
+) -> (Arc<AtomicUsize>, Arc<HeldAuditStorage>) {
+    let persistence = Arc::new(HeldAuditStorage::default());
     let mut log = AuditLogObject::new(9, "log", 4, persistence.clone()).unwrap();
     for sequence in 1..=count {
         log.add_record(stored_record(sequence, mode == "large").record)

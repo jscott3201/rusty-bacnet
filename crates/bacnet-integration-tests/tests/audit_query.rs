@@ -6,12 +6,15 @@
 
 use bacnet_types::error::RemoteError;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bacnet_client::client::BACnetClient;
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::{AuditLogObject, AuditLogSnapshot};
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::log_persistence::{LogLimits, LogStorage, MemoryLogFiles, MemoryLogStorage};
+use bacnet_objects::snapshot::audit_log;
+use bacnet_objects::snapshot::journal::{TRANSACTIONS_OFFSET, new_journal};
 use bacnet_server::server::BACnetServer;
 use bacnet_services::audit::{AuditLogQueryRequest, BACnetAuditLogQueryParameters};
 use bacnet_types::MacAddr;
@@ -25,24 +28,25 @@ use bacnet_types::enums::{
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
-#[derive(Default)]
-struct MemoryPersistence(Mutex<Option<AuditLogSnapshot>>);
-
-impl MemoryPersistence {
-    fn with_snapshot(snapshot: AuditLogSnapshot) -> Self {
-        Self(Mutex::new(Some(snapshot)))
-    }
-}
-
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
+/// Audit Log storage in memory holding `snapshot` as 0.16 left it, written
+/// through a storage of its own: a log's start reads it and writes it again
+/// as this build's image.
+fn seeded(snapshot: &AuditLogSnapshot) -> Arc<dyn LogStorage> {
+    let files = MemoryLogFiles::new();
+    let image = audit_log::encode(snapshot).unwrap();
+    let seeding = MemoryLogStorage::new(files.clone());
+    let most = image.len().max(TRANSACTIONS_OFFSET);
+    seeding
+        .open(
+            &new_journal(snapshot.object_identifier),
+            LogLimits::new(most, most).unwrap(),
+        )
+        .unwrap();
+    seeding.begin_image(0).unwrap();
+    seeding.write_image(&image).unwrap();
+    seeding.finish_image().unwrap();
+    seeding.close();
+    Arc::new(MemoryLogStorage::new(files))
 }
 
 fn device(instance: u32) -> ObjectIdentifier {
@@ -113,7 +117,7 @@ fn log_object(
     records: Vec<BACnetAuditLogRecordResult>,
 ) -> AuditLogObject {
     let total_record_count = records.last().map_or(0, |entry| entry.sequence_number);
-    let persistence = Arc::new(MemoryPersistence::with_snapshot(AuditLogSnapshot {
+    let storage = seeded(&AuditLogSnapshot {
         object_identifier: oid(ObjectType::AUDIT_LOG, instance),
         generation: 1,
         capacity,
@@ -122,8 +126,8 @@ fn log_object(
         records,
         completed_receipts: Vec::new(),
         description: None,
-    }));
-    AuditLogObject::new(instance, format!("Audit-{instance}"), capacity, persistence).unwrap()
+    });
+    AuditLogObject::new(instance, format!("Audit-{instance}"), capacity, storage).unwrap()
 }
 
 fn by_target(

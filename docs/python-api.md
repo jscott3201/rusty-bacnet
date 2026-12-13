@@ -5712,6 +5712,17 @@ server.add_trend_log_multiple(
 Restoring records from your own storage instead is Rust-only, through
 `restore_log_buffer`.
 
+`add_audit_log`'s `storage_path` keeps the Audit Log in the same four files
+(#2921), with these differences. Each record, and each notification batch,
+is synchronized before it is served or acknowledged, so a power loss costs
+no record the log acknowledged. A record whose storage fails is refused, and
+its sequence number is not given out again, so the numbers a log holds may
+skip. Files 0.16 wrote are upgraded at the first open, and 0.16 refuses
+them afterwards. On a file system without file locks `add_audit_log` raises
+`BacnetError` unless `allow_unlocked_storage=True`; pass it only where no
+second process opens the files. A stopped server's Audit Log refuses
+records.
+
 `add_trend_log` takes the same keyword arguments as `add_trend_log_multiple`,
 with `reference` (one member, in the same forms) in place of `members`, and
 two more for COV logging (#1480):

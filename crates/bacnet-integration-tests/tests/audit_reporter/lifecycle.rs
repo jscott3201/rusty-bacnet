@@ -122,7 +122,7 @@ async fn audit_reporter_create_delete_reach_real_log_over_udp() {
         }
         wait_for_records(&logger, &persistence, step + 1).await;
     }
-    let snapshot = persistence.0.lock().unwrap().clone().unwrap();
+    let snapshot = persistence.snapshot().unwrap();
     assert_eq!(snapshot.records.len(), 4);
     let mut invokes = std::collections::HashSet::new();
     for (index, stored) in snapshot.records.iter().enumerate() {

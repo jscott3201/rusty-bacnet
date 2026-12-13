@@ -1,28 +1,13 @@
 use super::*;
 use PropertyIdentifier as P;
 use bacnet_objects::{
-    audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot},
+    audit::{AuditLogObject, test_support},
     traits::BACnetObject,
 };
 use bacnet_types::error::RemoteError;
-use std::sync::{Arc, Mutex};
-
-#[derive(Default)]
-struct MemoryPersistence(Mutex<Option<AuditLogSnapshot>>);
-
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
-}
 
 fn audit_log_object() -> AuditLogObject {
-    AuditLogObject::new(7, "AL-7", 4, Arc::new(MemoryPersistence::default())).unwrap()
+    AuditLogObject::new(7, "AL-7", 4, test_support::memory()).unwrap()
 }
 
 #[test]

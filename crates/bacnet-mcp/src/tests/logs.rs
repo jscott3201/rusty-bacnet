@@ -4,11 +4,12 @@
 //! brute-force count, and device text in envelopes.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::AuditLogObject;
 use bacnet_objects::event_log::EventLogObject;
+use bacnet_objects::log_persistence::{LogStorage, MemoryLogFiles, MemoryLogStorage};
 use bacnet_types::bitstring::LogStatus;
 use bacnet_types::constructed::{
     AuditPropertyReference, BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditNotification,
@@ -19,7 +20,6 @@ use bacnet_types::enums::{
     AuditOperation, ErrorClass, ErrorCode, EventState, EventType, NotifyType, ObjectType,
     PropertyIdentifier,
 };
-use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, StatusFlags};
 use serde_json::{Value, json};
 
@@ -131,18 +131,8 @@ fn audit(i: u32) -> BACnetAuditLogDatum {
 }
 
 /// An Audit Log's storage, in memory.
-#[derive(Default)]
-pub(super) struct Memory(Mutex<Option<AuditLogSnapshot>>);
-
-impl AuditLogPersistence for Memory {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
+pub(super) fn memory() -> Arc<dyn LogStorage> {
+    Arc::new(MemoryLogStorage::new(MemoryLogFiles::new()))
 }
 
 impl Lab {
@@ -159,13 +149,8 @@ impl Lab {
                 })
                 .unwrap();
         }
-        let mut audits = AuditLogObject::new(
-            1,
-            "Audit Trail",
-            AUDIT_RECORDS + 10,
-            Arc::new(Memory::default()),
-        )
-        .unwrap();
+        let mut audits =
+            AuditLogObject::new(1, "Audit Trail", AUDIT_RECORDS + 10, memory()).unwrap();
         for i in 0..AUDIT_RECORDS {
             audits
                 .add_record(BACnetAuditLogRecord {

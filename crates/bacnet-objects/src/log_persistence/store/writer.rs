@@ -104,6 +104,9 @@ pub(super) struct Queue<F: ImageFamily> {
     pub(super) hard_cap: usize,
     /// The writer takes nothing until an image from memory has landed.
     pub(super) refusing: bool,
+    /// How many times an image from memory has dropped queued
+    /// transactions in its place ([`Wake::queued_at`]).
+    pub(super) dropped: u64,
     /// For tests: how long the writer waits before it takes the queue,
     /// as a thread woken late does. The log runs ahead of it meanwhile.
     #[cfg(all(test, feature = "std"))]
@@ -120,6 +123,7 @@ impl<F: ImageFamily> Queue<F> {
             journal_len: journal.journal_len,
             hard_cap: journal.hard_cap(),
             refusing: false,
+            dropped: 0,
             #[cfg(all(test, feature = "std"))]
             late: core::time::Duration::ZERO,
         }
@@ -138,6 +142,9 @@ impl<F: ImageFamily> Queue<F> {
             || self.resync.is_some()
             || self.pending.transactions() >= MAX_QUEUED_TRANSACTIONS / 2
             || self.pending.octets() >= MAX_QUEUED_OCTETS / 2
+            // A family that queues one transaction a change queues it for
+            // a request waiting on its sync.
+            || (F::POLICY.one_transaction_a_change && !self.pending.is_empty())
     }
 }
 
@@ -151,6 +158,20 @@ pub(crate) struct Wake {
     /// Run a checkpoint that is due through in this pass: the appender
     /// is waiting at the hard cap.
     pub(super) checkpoint: bool,
+    /// Make no checkpoint in this pass: the job's outcome answers a
+    /// request, and a job queued after it runs the checkpoint, so the
+    /// answer never waits for one (but at the hard cap, where the
+    /// append must run it through first).
+    pub(super) answer_first: bool,
+    /// Take nothing from the queue: only run the checkpoint that is
+    /// due, giving way as any does. Nothing while the writer refuses.
+    pub(super) checkpoint_only: bool,
+    /// For a job whose outcome answers for the transactions queued with
+    /// it: the queue's [`dropped`](Queue::dropped) count then. If an image
+    /// from memory has dropped queued transactions since, the job fails,
+    /// since its own may have been among them: a job that only wrote the
+    /// image never says it stored them.
+    pub(super) queued_at: Option<u64>,
 }
 
 impl Wake {
@@ -160,8 +181,55 @@ impl Wake {
         Self {
             sync: true,
             checkpoint: false,
+            answer_first: false,
+            checkpoint_only: false,
+            queued_at: None,
         }
     }
+}
+
+/// The step of a pass that failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// Writing an image from memory.
+    Resync,
+    /// Appending, a checkpoint the append ran through at the hard cap
+    /// included; and a writer that refuses, which appends nothing.
+    Append,
+    /// Synchronizing the journal, or appending its marker.
+    Sync,
+    /// The checkpoint after the sync.
+    Checkpoint,
+}
+
+/// A pass that failed, and where.
+#[derive(Debug)]
+pub(crate) struct Failed {
+    pub(crate) stage: Stage,
+    pub(crate) error: Error,
+}
+
+impl From<Failed> for Error {
+    fn from(failed: Failed) -> Self {
+        failed.error
+    }
+}
+
+/// The outcome of a job whose transactions an image from memory dropped
+/// before the writer took them. Built apart from the pass, which never
+/// returns it.
+#[cold]
+#[inline(never)]
+fn dropped_for_an_image() -> Error {
+    crate::snapshot::backend_failed(
+        "the change was dropped for an image from memory before it was stored",
+    )
+    .into()
+}
+
+/// Tag a step's error with its stage.
+fn at<T>(stage: Stage, result: Result<T, Error>) -> Result<T, Failed> {
+    result.map_err(|error| Failed { stage, error })
 }
 
 /// What the save writer's thread runs.
@@ -187,11 +255,26 @@ impl<F: ImageFamily> WriterSide<F> {
     }
 
     /// One pass; see the [module](self).
+    ///
+    /// A checkpoint that fails after the pass synchronized the journal
+    /// fails the job no more: what the job asked for is durable, and the
+    /// checkpoint lost none of it (the image it was writing is the spare
+    /// one). The writer refuses from then on all the same, as after any
+    /// failure, and the failure is logged here, since the job's outcome
+    /// no longer says it.
     pub(super) fn run(&self, wake: &Wake) -> Result<(), Error> {
         let mut journal = self.journal.lock();
         let Some(journal) = journal.as_mut() else {
             return Err(Error::invalid_config("log storage is closed"));
         };
+        if wake.checkpoint_only {
+            if journal.refusing {
+                return Ok(());
+            }
+            let presses = || self.queue.lock().presses();
+            let result = journal.checkpoint_due(&presses);
+            return self.finish(journal, result, false);
+        }
         #[cfg(all(test, feature = "std"))]
         {
             let late = self.queue.lock().late;
@@ -202,25 +285,54 @@ impl<F: ImageFamily> WriterSide<F> {
         // The queue's buffers are swapped for the pair this pass emptied
         // last, not taken: the log's side then queues its next records
         // into space it has used before, and allocates nothing for them.
-        let (resync, sync) = {
+        let (resync, sync, dropped) = {
             let mut queue = self.queue.lock();
             core::mem::swap(&mut queue.pending, &mut journal.taken);
-            (queue.resync.take(), core::mem::take(&mut queue.sync))
+            let dropped = wake.queued_at.is_some_and(|at| at != queue.dropped);
+            (
+                queue.resync.take(),
+                core::mem::take(&mut queue.sync),
+                dropped,
+            )
         };
         let pending = core::mem::take(&mut journal.taken);
-        let presses = || self.queue.lock().presses();
-        let result = journal.pass(
-            resync,
-            &pending,
-            sync || wake.sync,
-            wake.checkpoint,
-            &presses,
-        );
+        let synced = sync || wake.sync;
+        let presses = || wake.answer_first || self.queue.lock().presses();
+        let result = journal.pass(resync, &pending, synced, wake.checkpoint, &presses);
         journal.taken = pending;
         journal.taken.recycle();
-        if result.is_err() {
-            journal.refusing = true;
+        let result = self.finish(journal, result, synced);
+        if dropped && result.is_ok() {
+            return Err(dropped_for_an_image());
         }
+        result
+    }
+
+    /// What a pass that `synced` the journal came to, told to the queue.
+    fn finish(
+        &self,
+        journal: &mut Journal<F>,
+        result: Result<(), Failed>,
+        synced: bool,
+    ) -> Result<(), Error> {
+        let result = match result {
+            Ok(()) => Ok(()),
+            Err(failed) => {
+                journal.refusing = true;
+                if synced && failed.stage == Stage::Checkpoint {
+                    log_warn!(
+                        log = %journal.oid,
+                        error = %failed.error,
+                        "A log's checkpoint failed after its journal was synchronized: nothing \
+                         synchronized is lost, and the log is written again whole from memory \
+                         before it journals more"
+                    );
+                    Ok(())
+                } else {
+                    Err(failed.error)
+                }
+            }
+        };
         self.generation
             .store(journal.image_generation, Ordering::Release);
         let mut queue = self.queue.lock();
@@ -341,6 +453,11 @@ impl<F: ImageFamily> Journal<F> {
         self.image_generation
     }
 
+    /// The newest image's octets.
+    pub(super) fn image_len(&self) -> usize {
+        self.image_len
+    }
+
     /// The journal length a checkpoint is due at: the image's size, and
     /// never under 64 KiB.
     fn due(&self) -> usize {
@@ -362,7 +479,8 @@ impl<F: ImageFamily> Journal<F> {
         Ok(self.counter)
     }
 
-    /// One pass over what the queue held; see the [module](self).
+    /// One pass over what the queue held; see the [module](self). A
+    /// failure says at which step.
     pub(super) fn pass(
         &mut self,
         resync: Option<F::Snapshot>,
@@ -370,26 +488,39 @@ impl<F: ImageFamily> Journal<F> {
         sync: bool,
         checkpoint: bool,
         presses: &dyn Fn() -> bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Failed> {
         if let Some(mut snapshot) = resync {
-            self.write_resync(&mut snapshot)?;
+            at(Stage::Resync, self.write_resync(&mut snapshot))?;
         }
         if self.refusing {
-            return Err(refusing());
+            return at(Stage::Append, Err(refusing()));
         }
         if !pending.is_empty() {
-            self.append(pending)?;
+            at(Stage::Append, self.append(pending))?;
         }
         if sync {
-            self.sync()?;
+            at(Stage::Sync, self.sync())?;
         }
-        if self.journal_len >= self.due() && self.last_number != self.image_generation {
-            if checkpoint {
-                // The appender is waiting at the hard cap.
-                self.checkpoint(&|| false)?;
-            } else if !presses() {
-                self.checkpoint(presses)?;
+        if checkpoint {
+            // The appender is waiting at the hard cap.
+            if self.checkpoint_is_due() {
+                at(Stage::Checkpoint, self.checkpoint(&|| false))?;
             }
+            return Ok(());
+        }
+        self.checkpoint_due(presses)
+    }
+
+    /// Whether the journal has reached the length a checkpoint is due at
+    /// and holds a transaction the image does not.
+    fn checkpoint_is_due(&self) -> bool {
+        self.journal_len >= self.due() && self.last_number != self.image_generation
+    }
+
+    /// The checkpoint, if one is due and nothing `presses`.
+    pub(super) fn checkpoint_due(&mut self, presses: &dyn Fn() -> bool) -> Result<(), Failed> {
+        if self.checkpoint_is_due() && !presses() {
+            at(Stage::Checkpoint, self.checkpoint(presses))?;
         }
         Ok(())
     }

@@ -101,6 +101,12 @@ impl FileLogStorage {
         let mut damaged_prefix = journal_name.to_os_string();
         damaged_prefix.push(".damaged.");
         let [slot0, slot1] = paths.slots.clone();
+        let hooks = Hooks::default();
+        #[cfg(test)]
+        let hooks = Hooks {
+            os_lock: OS_LOCK.with(core::cell::Cell::get),
+            ..hooks
+        };
         let medium = FileMedium {
             base: base_path.as_ref().display().to_string(),
             slot0: (slot0, None),
@@ -111,7 +117,7 @@ impl FileLogStorage {
             lock_policy: lock,
             lock: None,
             damaged_prefix,
-            hooks: Hooks::default(),
+            hooks,
         };
         Ok(Self(Engine::new(medium), paths))
     }
@@ -137,6 +143,23 @@ impl FileLogStorage {
     pub(super) fn hooks(&self, change: impl FnOnce(&mut Hooks)) {
         self.0.with_medium(|medium| change(&mut medium.hooks));
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The operating-system lock storages made on this thread take, for a
+    /// test of a log that makes its own storage.
+    static OS_LOCK: core::cell::Cell<OsLock> = const { core::cell::Cell::new(OsLock::Real) };
+}
+
+/// Run `make` with every storage it makes on this thread finding a file
+/// system that has no locks.
+#[cfg(test)]
+pub(crate) fn without_os_locks<T>(make: impl FnOnce() -> T) -> T {
+    OS_LOCK.with(|lock| lock.set(OsLock::Unsupported));
+    let made = make();
+    OS_LOCK.with(|lock| lock.set(OsLock::Real));
+    made
 }
 
 /// What a test stands in for the file system. Nothing else sets these.

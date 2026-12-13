@@ -32,8 +32,13 @@
 //! committed (Clause 15.9), and a text past 16 KiB is refused with
 //! RESOURCES / NO_SPACE_TO_WRITE_PROPERTY before anything is committed.
 
+use bytes::BytesMut;
+
 use super::staging::{StagedChange, operational_problem};
 use super::*;
+use crate::log_persistence::store::audit::encode_settings;
+use crate::log_persistence::store::delta::{Building, NotQueued, Pending};
+use crate::snapshot::journal::{LogState, SequenceCycle};
 use crate::write_config::description;
 
 /// The local date and time a record is stamped with.
@@ -103,41 +108,111 @@ pub(super) fn written_buffer_size(log_enable: bool, value: &PropertyValue) -> Re
         .ok_or_else(|| property_error(ErrorCode::VALUE_OUT_OF_RANGE))
 }
 
-/// Make `change` to `snapshot`. A smaller size keeps the newest records
-/// that fit. A Enable change and a purge append a status record stamped
-/// with `timestamp`, and fail with DEVICE / OPERATIONAL_PROBLEM without one.
-pub(super) fn apply_change(
-    snapshot: &mut AuditLogSnapshot,
+/// What the log will hold, as far as a change's entries depend on it,
+/// once the changes before it in the same transaction are made.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Prospect {
+    pub(super) capacity: u32,
+    pub(super) log_enable: bool,
+    pub(super) total_record_count: u64,
+}
+
+impl Prospect {
+    /// A State entry for the log as it will then stand.
+    fn state(&self) -> LogState {
+        LogState {
+            buffer_size: self.capacity,
+            log_enable: self.log_enable,
+            total_record_count: self.total_record_count,
+            ..LogState::default()
+        }
+    }
+
+    /// Queue `record` under the next number, which it takes.
+    pub(super) fn append(
+        &mut self,
+        building: &mut Building<'_>,
+        record: &BACnetAuditLogRecord,
+        scratch: &mut BytesMut,
+    ) -> Result<u64, Error> {
+        let number = SequenceCycle::Unsigned64
+            .next(self.total_record_count)
+            .unwrap_or(1);
+        persistence::codec::record_len(record, scratch)?;
+        building.append(number, scratch);
+        self.total_record_count = number;
+        Ok(number)
+    }
+}
+
+/// The error a transaction the journal cannot take gets.
+pub(super) fn not_queued(why: NotQueued) -> Error {
+    match why {
+        NotQueued::TooLong => {
+            Error::limit_reached("Audit Log change is longer than one journal transaction may be")
+        }
+        NotQueued::Entry | NotQueued::Empty => crate::snapshot::refused_on_encode(
+            "Audit Log change holds an entry the journal cannot keep",
+        )
+        .into(),
+    }
+}
+
+/// Queue the entries of `change` to the log as `prospect` says it will
+/// stand, as one transaction of `pending`, and move `prospect` on. A
+/// smaller size keeps the newest records that fit. A Enable change and a
+/// purge append a status record stamped with `timestamp`, and fail with
+/// DEVICE / OPERATIONAL_PROBLEM without one.
+pub(super) fn change_entries(
+    prospect: &mut Prospect,
     change: &StagedChange,
     timestamp: Option<Timestamp>,
+    pending: &mut Pending,
+    scratch: &mut BytesMut,
 ) -> Result<(), Error> {
+    let mut next = *prospect;
+    let mut building = pending.transaction();
     match *change {
         StagedChange::LogEnable(log_enable) => {
             let timestamp = timestamp.ok_or_else(operational_problem)?;
-            snapshot.log_enable = log_enable;
-            append_record(snapshot, log_enable_record(timestamp, log_enable));
+            next.log_enable = log_enable;
+            building.state(next.state());
+            next.append(
+                &mut building,
+                &log_enable_record(timestamp, log_enable),
+                scratch,
+            )?;
         }
         StagedChange::BufferSize(size) => {
-            let dropped = snapshot.records.len().saturating_sub(size as usize);
-            snapshot.records.drain(..dropped);
-            snapshot.capacity = size;
+            next.capacity = size;
+            building.state(next.state());
         }
-        StagedChange::Description(ref text) => snapshot.description = Some(text.clone()),
+        StagedChange::Description(ref text) => building.settings(&encode_settings(Some(text))),
         StagedChange::Purge => {
             let timestamp = timestamp.ok_or_else(operational_problem)?;
-            snapshot.records.clear();
+            building.purge();
             let mut status = LogStatus::BUFFER_PURGED;
-            status.set(LogStatus::LOG_DISABLED, !snapshot.log_enable);
-            append_record(
-                snapshot,
-                BACnetAuditLogRecord {
+            status.set(LogStatus::LOG_DISABLED, !next.log_enable);
+            next.append(
+                &mut building,
+                &BACnetAuditLogRecord {
                     timestamp,
                     datum: BACnetAuditLogDatum::LogStatus(status),
                 },
-            );
+                scratch,
+            )?;
         }
     }
+    building.end().map_err(not_queued)?;
+    *prospect = next;
     Ok(())
+}
+
+/// Queue the change that drops the written Description.
+pub(super) fn clear_description_entries(pending: &mut Pending) -> Result<(), Error> {
+    let mut building = pending.transaction();
+    building.settings(&encode_settings(None));
+    building.end().map(drop).map_err(not_queued)
 }
 
 fn property_error(code: ErrorCode) -> Error {
