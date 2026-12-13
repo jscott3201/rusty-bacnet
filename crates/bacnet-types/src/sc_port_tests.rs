@@ -154,3 +154,111 @@ fn waiting_certificates_wait_and_print_their_lengths() {
     );
     assert!(shown.contains(&lengths), "{shown}");
 }
+
+/// A link that does not say how it changes takes no change: preparing is
+/// refused, as checking is.
+#[test]
+fn a_link_prepares_nothing_by_default() {
+    use super::{ScPortChanges, ScPortRefusal, ScPortSettings, ScPortStatus};
+    use crate::enums::ScHubConnectorState;
+
+    struct Fixed;
+    impl ScPortStatus for Fixed {
+        fn hub_connector_state(&self) -> ScHubConnectorState {
+            ScHubConnectorState::CONNECTED_TO_PRIMARY
+        }
+        fn vmac(&self) -> Option<[u8; 6]> {
+            None
+        }
+        fn settings(&self) -> Option<ScPortSettings> {
+            None
+        }
+    }
+    let changes = ScPortChanges::default();
+    assert!(!Fixed.can_change());
+    assert_eq!(Fixed.check(&changes), Err(ScPortRefusal::not_changeable()));
+    let refused = Fixed.prepare(&changes).map(drop);
+    assert_eq!(refused, Err(ScPortRefusal::not_changeable()));
+}
+
+/// A link that implements only `prepare` checks through it: `check`
+/// answers as `prepare` does, and drops what it built.
+#[test]
+fn a_check_asks_the_preparation_by_default() {
+    use super::{
+        ScPortChanges, ScPortReconnect, ScPortRefusal, ScPortSettings, ScPortStatus, ScPortSwap,
+    };
+    use crate::enums::{ErrorClass, ErrorCode, ScHubConnectorState};
+    use alloc::boxed::Box;
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct Built(Arc<AtomicUsize>);
+    impl ScPortSwap for Built {
+        fn swap(self: Box<Self>) -> Result<ScPortReconnect, ScPortRefusal> {
+            Ok(ScPortReconnect::none())
+        }
+    }
+    impl Drop for Built {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[derive(Default)]
+    struct Prepares {
+        refuse: AtomicBool,
+        dropped: Arc<AtomicUsize>,
+    }
+    impl ScPortStatus for Prepares {
+        fn hub_connector_state(&self) -> ScHubConnectorState {
+            ScHubConnectorState::CONNECTED_TO_PRIMARY
+        }
+        fn vmac(&self) -> Option<[u8; 6]> {
+            None
+        }
+        fn settings(&self) -> Option<ScPortSettings> {
+            None
+        }
+        fn prepare(&self, _: &ScPortChanges) -> Result<Box<dyn ScPortSwap>, ScPortRefusal> {
+            if self.refuse.load(Ordering::SeqCst) {
+                let error = (ErrorClass::PROPERTY, ErrorCode::VALUE_OUT_OF_RANGE);
+                return Err(ScPortRefusal::new(error, "expired"));
+            }
+            Ok(Box::new(Built(Arc::clone(&self.dropped))))
+        }
+    }
+    let (link, changes) = (Prepares::default(), ScPortChanges::default());
+    assert_eq!(link.check(&changes), Ok(()));
+    assert_eq!(link.dropped.load(Ordering::SeqCst), 1, "kept what it built");
+    link.refuse.store(true, Ordering::SeqCst);
+    let prepared = link.prepare(&changes).map(drop);
+    assert_eq!(link.check(&changes), prepared);
+    assert!(prepared.is_err());
+}
+
+/// An activation's reconnect runs its work once when run, and none when
+/// dropped; its `Debug` output says only whether there is work.
+#[test]
+fn a_reconnect_runs_its_work_once_when_run() {
+    use super::ScPortReconnect;
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = || {
+        let runs = Arc::clone(&runs);
+        ScPortReconnect::new(move || {
+            runs.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    counted().run();
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    drop(counted());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    ScPortReconnect::none().run();
+    assert_eq!(format!("{:?}", counted()), "ScPortReconnect(true)");
+    assert_eq!(
+        format!("{:?}", ScPortReconnect::none()),
+        "ScPortReconnect(false)"
+    );
+}

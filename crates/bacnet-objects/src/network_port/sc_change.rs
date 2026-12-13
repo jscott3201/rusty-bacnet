@@ -28,17 +28,20 @@
 //! reads the value written, Changes_Pending reads TRUE and the link keeps
 //! working as it did (Clause 12.56.13). Writing the value in effect back
 //! clears it. Every accepted write, publication and activation moves the
-//! port's change generation on. An activation names the generation its
-//! decision was made for, and is refused when the counter has moved, so
-//! what goes into effect is exactly what was checked and allowed.
+//! port's change generation on. An activation carries what the link
+//! prepared from a copy of what waits ([`ScPortPrepared`]), for the
+//! generation its decision was made for, and is refused when the counter
+//! has moved or what waits is not what was prepared, so what goes into
+//! effect is exactly what was checked and allowed.
 //! [`activate_network_port_changes`](crate::database::ObjectDatabase::activate_network_port_changes)
 //! leaves these values waiting: they go into effect only through
 //! [`activate_sc_port_changes_internal`](crate::database::ObjectDatabase::activate_sc_port_changes_internal).
 //!
-//! The rows take writes only on a port whose owner answers
-//! ReinitializeDevice and whose link can change
-//! ([`ScPortStatus::can_change`]); on any other they stay read-only, since
-//! a written value could never take effect.
+//! The rows take writes only on a port whose owner can activate them (a
+//! server that answers ReinitializeDevice and keeps what it activates in
+//! storage) and whose link can change ([`ScPortStatus::can_change`]); on
+//! any other they stay read-only, since a written value could never take
+//! effect, or not last past a restart.
 //!
 //! **One port a link.** A port takes no change of any kind (the enables,
 //! Command, its certificate Files) while another port of the database was
@@ -60,9 +63,11 @@
 //! the hub's TLS configuration is the application's.
 //!
 //! **Command** (Clause 12.56.14) is served by such a port, with
-//! Command_Validation_Result (Clause 12.56.Y28). VALIDATE_CHANGES has the
-//! link check the waiting values, changing nothing, and records the
-//! verdict; the property reads IDLE again before the write is answered.
+//! Command_Validation_Result (Clause 12.56.Y28). VALIDATE_CHANGES records
+//! the verdict the link made on a copy of the waiting values with no guard
+//! held ([`ScPortVerdict`]), for the generation the copy was made at, and
+//! changes nothing else; the property reads IDLE again before the write is
+//! answered.
 
 use alloc::sync::{Arc, Weak};
 
@@ -72,11 +77,14 @@ use bacnet_types::enums::{ErrorClass, ErrorCode, NetworkPortCommand, PropertyIde
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, Time};
 use bacnet_types::protocol_revision::ProtocolRevision;
-use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges, ScPortRefusal, ScPortStatus};
+use bacnet_types::sc_port::{
+    MAX_ERROR_DETAILS, ScPortCertificatePems, ScPortChanges, ScPortReconnect, ScPortRefusal,
+    ScPortStatus, ScPortSwap,
+};
 use bytes::BytesMut;
 
 use super::sc::ScPort;
-use super::{CertificateKind, NetworkPortObject};
+use super::{CertificateKind, NetworkPortObject, ScPortSnapshot};
 use crate::common;
 use crate::prelude::*;
 
@@ -157,8 +165,9 @@ impl<'a> ScPortChange<'a> {
     }
 }
 
-/// A BACnet/SC port's waiting values as an activation's first pass copies
-/// them, to decide on and check with no database guard held.
+/// A BACnet/SC port's waiting values as a first pass copies them under a
+/// read guard, to decide on, check and prepare with no database guard
+/// held: an activation's, or a VALIDATE_CHANGES command's.
 #[doc(hidden)]
 pub struct ScPortPending {
     /// The port.
@@ -169,15 +178,165 @@ pub struct ScPortPending {
     pub kinds: Vec<ScPortChangeKind>,
     changes: Option<ScPortChanges>,
     status: Option<Arc<dyn ScPortStatus>>,
+    /// What the port's storage is to hold once these values are in
+    /// effect.
+    stored: ScPortSnapshot,
 }
 
 impl ScPortPending {
-    /// Have the link check the copied values, changing nothing.
-    pub fn check(&self) -> Result<(), ScPortRefusal> {
-        match (&self.status, &self.changes) {
+    /// Have the link check the copied values, changing nothing, with no
+    /// guard held: the verdict a VALIDATE_CHANGES records, for this port
+    /// and this generation only.
+    pub fn validate(&self) -> ScPortVerdict {
+        let result = match (&self.status, &self.changes) {
             (Some(status), Some(changes)) => status.check(changes),
             _ => Err(ScPortRefusal::not_changeable()),
+        };
+        if let Err(refusal) = &result {
+            let (object, details) = (self.port, logged(&refusal.details));
+            log_debug!(%object, details = ?details, "BACnet/SC port validation refused");
         }
+        ScPortVerdict {
+            port: self.port,
+            generation: self.generation,
+            refusal: result.err().map(|refusal| Refusal {
+                error: refusal.error,
+                property: refusal.property,
+                details: Details::of(&refusal.details),
+            }),
+        }
+    }
+
+    /// Have the link check the copied values and build what it would run
+    /// on, changing nothing, with no guard held: what an activation swaps
+    /// in under its guard, for this port and this generation only.
+    pub fn prepare(&self) -> Result<ScPortPrepared, ScPortRefusal> {
+        let (Some(status), Some(changes)) = (&self.status, &self.changes) else {
+            return Err(ScPortRefusal::not_changeable());
+        };
+        let swap = status.prepare(changes).inspect_err(|refusal| {
+            let (object, details) = (self.port, logged(&refusal.details));
+            log_debug!(%object, details = ?details, "BACnet/SC port check refused");
+        })?;
+        Ok(ScPortPrepared {
+            port: self.port,
+            generation: self.generation,
+            changes: changes.clone(),
+            swap,
+        })
+    }
+
+    /// What the port's storage is to hold once the copied values are in
+    /// effect: the certificates and the two direct-connect settings.
+    pub fn stored(&self) -> &ScPortSnapshot {
+        &self.stored
+    }
+}
+
+/// A link's verdict on a copy of what waits on a BACnet/SC port, made with
+/// no guard held ([`ScPortPending::validate`], the only way to one). The
+/// port records it as its Command_Validation_Result only while its change
+/// generation is still the copy's.
+///
+/// It holds nothing to drop: a request carries it beside its decisions,
+/// and a string there made every WriteProperty's audit drop larger, which
+/// cost 26 instructions a request in `perf-counts` (#2852).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct ScPortVerdict {
+    port: ObjectIdentifier,
+    generation: u64,
+    /// The link's refusal; none when it would take the values.
+    refusal: Option<Refusal>,
+}
+
+/// A link's refusal as a port records it.
+#[derive(Clone, Copy, Debug)]
+struct Refusal {
+    error: (ErrorClass, ErrorCode),
+    property: Option<P>,
+    details: Details,
+}
+
+/// The most of a link's words on a refusal a debug line shows, in bytes:
+/// far more than a port records ([`MAX_ERROR_DETAILS`]), and bounded all
+/// the same, since the words are the link's.
+const LOGGED_DETAILS: usize = 512;
+
+/// A link's words on a refusal as a debug line shows them: cut to
+/// [`LOGGED_DETAILS`] bytes at a character boundary. A line logs them
+/// with `?`, so what is not printable comes out escaped.
+fn logged(words: &str) -> &str {
+    words
+        .get(..words.floor_char_boundary(LOGGED_DETAILS))
+        .unwrap_or(words)
+}
+
+/// A link's words on a refusal as a port records them: their printable
+/// ASCII, cut to [`MAX_ERROR_DETAILS`] characters, as the port's
+/// connection records keep a link's words, held in place.
+#[derive(Clone, Copy)]
+struct Details {
+    text: [u8; MAX_ERROR_DETAILS],
+    len: u8,
+}
+
+impl Details {
+    fn of(words: &str) -> Self {
+        let mut details = Self {
+            text: [0; MAX_ERROR_DETAILS],
+            len: 0,
+        };
+        let printable = (words.bytes()).filter(|byte| byte.is_ascii_graphic() || *byte == b' ');
+        for (slot, byte) in details.text.iter_mut().zip(printable) {
+            *slot = byte;
+            details.len += 1;
+        }
+        details
+    }
+
+    fn as_str(&self) -> &str {
+        // Printable ASCII only, so always UTF-8.
+        core::str::from_utf8(&self.text[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl core::fmt::Debug for Details {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+/// What a link prepared to put a copy of a BACnet/SC port's waiting values
+/// into effect ([`ScPortPending::prepare`], the only way to one): the
+/// values, checked and built on with no guard held, for the port and the
+/// change generation they were copied at.
+#[doc(hidden)]
+pub struct ScPortPrepared {
+    port: ObjectIdentifier,
+    generation: u64,
+    changes: ScPortChanges,
+    swap: Box<dyn ScPortSwap>,
+}
+
+impl ScPortPrepared {
+    /// The port.
+    pub fn port(&self) -> ObjectIdentifier {
+        self.port
+    }
+
+    /// The change generation the values were copied at.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+impl core::fmt::Debug for ScPortPrepared {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ScPortPrepared")
+            .field("port", &self.port)
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
     }
 }
 
@@ -317,6 +476,26 @@ impl ScPort {
     /// Whether `owner` is the lease this port was given.
     fn owned_by(&self, owner: &Arc<()>) -> bool {
         (self.changes.owner.upgrade()).is_some_and(|current| Arc::ptr_eq(&current, owner))
+    }
+
+    /// What the port's storage holds for the values in effect or, with
+    /// `waiting`, for those values once they are: the certificates, and
+    /// each direct-connect setting as it runs, never on for a function the
+    /// link was not started with.
+    fn snapshot(&self, waiting: Option<&ScPortChanges>) -> ScPortSnapshot {
+        let state = &self.changes;
+        let initiate =
+            (waiting.and_then(|waiting| waiting.direct_initiate)).unwrap_or(!state.initiate_off);
+        let accept =
+            (waiting.and_then(|waiting| waiting.direct_accept)).unwrap_or(!state.accept_off);
+        let certificates =
+            (waiting.and_then(|waiting| waiting.certificates.as_ref())).unwrap_or(&state.activated);
+        ScPortSnapshot::new(
+            certificates.operational.clone(),
+            certificates.issuers.clone(),
+            self.settings.direct_initiate && initiate,
+            self.settings.direct_accept_uris.is_some() && accept,
+        )
     }
 }
 
@@ -483,17 +662,23 @@ impl NetworkPortObject {
     /// Make the change `change` allows, a write of `value` to `property`,
     /// at `now`. Refused, changing nothing, unless the token is this
     /// port's owner's and names this port and exactly this change.
-    /// `files` is what the port's certificate Files hold, which a
-    /// validation has the link judge when one of them differs.
+    ///
+    /// VALIDATE_CHANGES records `verdict`, which the link made on a copy
+    /// of what waits with no guard held; none is refused as undecided. A
+    /// verdict on another port is refused the same way, and one on a
+    /// generation that has moved since (a write landed after the copy) is
+    /// refused with OBJECT / BUSY, recording nothing: it is no verdict on
+    /// what waits now.
     pub(crate) fn apply_sc_change(
         &mut self,
         change: ScPortChange<'_>,
         property: P,
         value: &PropertyValue,
         now: Option<(Date, Time)>,
-        files: Option<ScPortCertificatePems>,
+        verdict: Option<ScPortVerdict>,
     ) -> Result<(), Error> {
-        let named = change.port == self.oid
+        let oid = self.oid;
+        let named = change.port == oid
             && matches!(self.sc_change_kind(property, value), Ok(Some(kind)) if kind == change.kind)
             && (self.sc_port()).is_some_and(|sc| sc.owned_by(change.owner));
         let Some(sc) = self.sc.as_deref_mut().filter(|_| named) else {
@@ -516,18 +701,22 @@ impl NetworkPortObject {
                 state.pending.direct_accept = (enable == state.accept_off).then_some(enable);
             }
             ScPortChangeKind::Command(NetworkPortCommand::VALIDATE_CHANGES) => {
-                let verdict = match (&sc.status, state.waiting(files)) {
-                    (Some(status), Some(waiting)) => status.check(&waiting),
-                    _ => Err(ScPortRefusal::not_changeable()),
+                // The link's verdict was made ahead of the guard; nothing
+                // here asks the link.
+                let Some(verdict) = verdict.filter(|verdict| verdict.port == oid) else {
+                    return Err(refused());
                 };
+                if verdict.generation != state.generation {
+                    return Err(common::protocol_error(ErrorClass::OBJECT, ErrorCode::BUSY));
+                }
+                let refusal = verdict.refusal;
                 state.validation = Some(BACnetHealth {
                     timestamp: now.unwrap_or(UNSPECIFIED_DATE_TIME),
-                    result: verdict.as_ref().map_or_else(
-                        |refusal| refusal.error,
-                        |()| (ErrorClass::OBJECT, ErrorCode::SUCCESS),
-                    ),
-                    property: verdict.as_ref().err().and_then(|refusal| refusal.property),
-                    details: (verdict.err()).map(|refusal| refusal.details.into_owned()),
+                    result: refusal.map_or((ErrorClass::OBJECT, ErrorCode::SUCCESS), |refusal| {
+                        refusal.error
+                    }),
+                    property: refusal.and_then(|refusal| refusal.property),
+                    details: refusal.map(|refusal| String::from(refusal.details.as_str())),
                 });
                 // Validation changes nothing that waits.
                 return Ok(());
@@ -557,11 +746,12 @@ impl NetworkPortObject {
         Ok(())
     }
 
-    /// A copy of the values waiting on a BACnet/SC port, with the change
-    /// generation they were copied at; `None` when nothing waits. `files`
-    /// is what the port's certificate Files hold.
-    pub(crate) fn sc_pending(&self, files: Option<ScPortCertificatePems>) -> Option<ScPortPending> {
-        let sc = self.sc_port().filter(|sc| sc.changes.waits())?;
+    /// A copy of the values waiting on a BACnet/SC port that takes
+    /// changes, with the change generation they were copied at, whether or
+    /// not anything waits: what a VALIDATE_CHANGES has the link judge.
+    /// `files` is what the port's certificate Files hold.
+    pub(crate) fn sc_copy(&self, files: Option<ScPortCertificatePems>) -> Option<ScPortPending> {
+        let sc = self.sc_port().filter(|_| self.sc_takes_changes())?;
         let state = &sc.changes;
         let differs = |slot: usize, kind| state.differs[slot].then_some(kind);
         let kinds = [
@@ -571,37 +761,61 @@ impl NetworkPortObject {
             differs(1, ScPortChangeKind::IssuerCertificate(1)),
             differs(2, ScPortChangeKind::IssuerCertificate(2)),
         ];
+        let changes = state.waiting(files);
         Some(ScPortPending {
             port: self.oid,
             generation: state.generation,
             kinds: kinds.into_iter().flatten().collect(),
-            changes: state.waiting(files),
+            stored: sc.snapshot(changes.as_ref()),
+            changes,
             status: sc.status.clone(),
         })
     }
 
-    /// Put the waiting values into effect through the link, all or none,
-    /// for a token that is this port's owner's, names this port's
-    /// activation, and was decided for `generation`. A generation that has
-    /// moved, or a token for anything else, is refused with SERVICES /
-    /// SERVICE_REQUEST_DENIED: nobody decided on what waits now. A link
-    /// that refuses the values leaves them waiting, and is answered as a
-    /// B/IP port's refusal is, PROPERTY / INVALID_CONFIGURATION_DATA
-    /// (Clause 16.4.1.3.1). `files` is what the port's certificate Files
-    /// hold: when one differs the link is given all three, and they
-    /// become the copy in effect only once it has taken them.
+    /// [`sc_copy`](Self::sc_copy) when something waits; `None` when
+    /// nothing does.
+    pub(crate) fn sc_pending(&self, files: Option<ScPortCertificatePems>) -> Option<ScPortPending> {
+        self.sc_port().filter(|sc| sc.changes.waits())?;
+        self.sc_copy(files)
+    }
+
+    /// What the port's storage is to hold for the values in effect now;
+    /// `None` for a port that is not a BACnet/SC port.
+    pub(crate) fn sc_snapshot(&self) -> Option<ScPortSnapshot> {
+        Some(self.sc_port()?.snapshot(None))
+    }
+
+    /// Put into effect what the link prepared, all or none, for a token
+    /// that is this port's owner's and names this port's activation, on a
+    /// port that still takes changes: swap it in, and take the values as
+    /// the ones in effect. `prepared` must be for this port and for the
+    /// change generation it has now, and its values must be what waits
+    /// (`files` is what the certificate Files hold), so what goes into
+    /// effect is exactly what was checked, built on and decided for.
+    /// Anything else is refused with SERVICES / SERVICE_REQUEST_DENIED:
+    /// nobody decided on what waits now. A link that refuses the swap
+    /// leaves the values waiting and is answered as a B/IP port's refusal
+    /// is, PROPERTY / INVALID_CONFIGURATION_DATA (Clause 16.4.1.3.1).
+    ///
+    /// The work on the link's connections comes back, for the caller to
+    /// run once its reply is out.
     pub(crate) fn activate_sc_changes(
         &mut self,
         change: ScPortChange<'_>,
-        generation: u64,
+        prepared: ScPortPrepared,
         files: Option<ScPortCertificatePems>,
-    ) -> Result<(), Error> {
+    ) -> Result<ScPortReconnect, Error> {
         let oid = self.oid;
+        let takes = self.sc_takes_changes();
         let decided = |sc: &ScPort| {
             change.port == oid
+                && prepared.port == oid
                 && change.kind == ScPortChangeKind::Activate
                 && sc.owned_by(change.owner)
-                && sc.changes.generation == generation
+                && sc.changes.generation == prepared.generation
+                && takes
+                && sc.changes.waits()
+                && sc.changes.waiting(files).as_ref() == Some(&prepared.changes)
         };
         let Some(sc) = self.sc.as_deref_mut().filter(|sc| decided(sc)) else {
             return Err(common::protocol_error(
@@ -610,34 +824,31 @@ impl NetworkPortObject {
             ));
         };
         let state = &mut sc.changes;
-        if !state.waits() {
-            return Ok(());
-        }
         let moved_on = state.moved_on()?;
-        let waiting = state.waiting(files);
-        let taken = match (&sc.status, &waiting) {
-            (Some(status), Some(waiting)) => status.activate(waiting),
-            _ => Err(ScPortRefusal::not_changeable()),
+        let ScPortPrepared { changes, swap, .. } = prepared;
+        let reconnect = match swap.swap() {
+            Ok(reconnect) => reconnect,
+            Err(refusal) => {
+                let details = logged(&refusal.details);
+                log_debug!(object = %oid, details = ?details, "BACnet/SC port activation refused");
+                return Err(common::protocol_error(
+                    ErrorClass::PROPERTY,
+                    ErrorCode::INVALID_CONFIGURATION_DATA,
+                ));
+            }
         };
-        if let Err(refusal) = taken {
-            log_debug!(object = %oid, details = %refusal.details, "BACnet/SC port activation refused");
-            return Err(common::protocol_error(
-                ErrorClass::PROPERTY,
-                ErrorCode::INVALID_CONFIGURATION_DATA,
-            ));
-        }
-        if let Some(enable) = state.pending.direct_initiate {
+        if let Some(enable) = changes.direct_initiate {
             state.initiate_off = !enable;
         }
-        if let Some(enable) = state.pending.direct_accept {
+        if let Some(enable) = changes.direct_accept {
             state.accept_off = !enable;
         }
-        if let Some(certificates) = waiting.and_then(|waiting| waiting.certificates) {
+        if let Some(certificates) = changes.certificates {
             state.activated = certificates;
             state.differs = [false; 3];
         }
         state.pending = ScPortChanges::default();
         state.generation = moved_on;
-        Ok(())
+        Ok(reconnect)
     }
 }

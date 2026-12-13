@@ -108,6 +108,7 @@ pub(in crate::server) async fn decide_file_write<T: TransportPort + 'static>(
                 property,
                 target,
                 answer,
+                verdict: None,
             });
         } else {
             decided.extend(gate.decide(&asker, found).await);
@@ -141,7 +142,7 @@ impl ScPortWrites {
         let write = ScCertificateWrite::Stream { start, data };
         Some(
             self.token((file, None, target))
-                .and_then(|token| db.apply_sc_certificate_write_internal(token, &file, write)),
+                .and_then(|(token, _)| db.apply_sc_certificate_write_internal(token, &file, write)),
         )
     }
 }

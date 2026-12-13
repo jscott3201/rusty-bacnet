@@ -310,12 +310,13 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         Arc::make_mut(&mut self.config)
     }
 
-    /// Take the database's BACnet/SC ports for this server again, as one
-    /// that answers ReinitializeDevice: for a test that sets the ports up
-    /// once the server runs.
+    /// Take the database's BACnet/SC ports for this server again, as start
+    /// takes them, by the config as it stands: for a test that sets the
+    /// ports up once the server runs.
     pub(super) async fn own_sc_ports_for_test(&mut self) {
+        let activates = self.config.activates_sc_port_changes();
         let mut db = self.db.write().await;
-        let owner = db.own_sc_ports_internal(true);
+        let owner = db.own_sc_ports_internal(activates);
         self.sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(owner, &db));
     }
 

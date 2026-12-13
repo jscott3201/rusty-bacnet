@@ -106,6 +106,16 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// and fails before it stages once stop has sealed the server, and a
     /// run's write is a request task, joined before the wait.
     ///
+    /// A BACnet/SC port activation (`ServerConfig::sc_port_persistence`)
+    /// aborted with its request leaves the storage save it began running
+    /// on Tokio's blocking pool. Once the requests are joined stop waits
+    /// for every such save, for at most 5 s (#2852), so a server built
+    /// again on the same storage does not load it, or save to it, before
+    /// the save lands. Storage that hangs past that is logged at warn and
+    /// left: its save may land after stop returns, holding values the
+    /// aborted request's link checked and its policy allowed, or the
+    /// values in effect it was putting back.
+    ///
     /// [`DurableWrites::settle_forgotten_writes`]:bacnet_objects::durable::DurableWrites::settle_forgotten_writes
     ///
     /// Cancelling this waiter leaves cleanup owned by the server. A later stop
@@ -196,6 +206,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         while let Some(result) = self.request_tasks.join_next().await {
             super::request_tasks::RequestTasks::observe(Some(result));
         }
+        // No request is left to begin a BACnet/SC port save: let those an
+        // aborted request left on the blocking pool land (#2852).
+        self.sc_ports.saves.wait_at_stop().await;
         // No request is left to push an event notification: seal the lanes
         // and abort their tasks, dropping what they hold (#2537). A producer
         // stopped below finds them sealed.
@@ -301,7 +314,8 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
 impl<T: TransportPort> Drop for BACnetServer<T> {
     /// Seal the server and abort its tasks. In async code the object
     /// database then drops on Tokio's blocking pool (#1409): the drop returns
-    /// before the objects' last saves land, so storage may still change after
+    /// before the objects' last saves land, and before a BACnet/SC port
+    /// save an aborted activation began, so storage may still change after
     /// it. Call [`stop`](BACnetServer::stop) first to wait for them. A clone
     /// of [`database`](BACnetServer::database) the application still holds
     /// keeps the objects alive; let go of it with

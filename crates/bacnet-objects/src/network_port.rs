@@ -56,7 +56,9 @@ use ip_config::IpConfig;
 pub(crate) use ip_config::{PortAddress, PortBind};
 pub(crate) use registration::Reserved;
 pub use sc::SC_PROPRIETARY_NETWORK_TYPE;
-pub use sc_change::{ScPortChange, ScPortChangeKind, ScPortPending, ScPortTarget};
+pub use sc_change::{
+    ScPortChange, ScPortChangeKind, ScPortPending, ScPortPrepared, ScPortTarget, ScPortVerdict,
+};
 #[cfg(feature = "std")]
 pub use sc_persistence::FileScPortPersistence;
 pub use sc_persistence::{ScPortPersistence, ScPortSnapshot};

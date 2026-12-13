@@ -286,30 +286,88 @@ pub trait ScPortStatus: Send + Sync {
 
     /// Whether the link can put written settings into effect, so its port
     /// takes writes to them: `true` only for a link that implements
-    /// [`check`](Self::check) and [`activate`](Self::activate). The
-    /// default, `false`, keeps the port's rows read-only.
+    /// [`prepare`](Self::prepare). The default, `false`, keeps the port's
+    /// rows read-only.
     fn can_change(&self) -> bool {
         false
     }
 
     /// Check the written values waiting on the port, changing nothing:
-    /// `Ok` when [`activate`](Self::activate) would take them. Called with
-    /// no database guard held before an activation, and under it for the
-    /// port's VALIDATE_CHANGES command (Clause 12.56.14), so it answers at
-    /// once. The default refuses.
+    /// `Ok` when [`prepare`](Self::prepare) would take them. The port's
+    /// VALIDATE_CHANGES command (Clause 12.56.14) asks it about a copy of
+    /// what waits. Always called with no database guard held, so it may
+    /// take the time a TLS library's verification takes. The default asks
+    /// `prepare` and drops what it builds, so the two answer alike; a link
+    /// that can check without building may answer here for less.
     fn check(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
+        self.prepare(changes).map(drop)
+    }
+
+    /// Get ready to put `changes` into effect, as an allowed
+    /// ReinitializeDevice ACTIVATE_CHANGES or WARMSTART asks (Clause
+    /// 12.56.13): check them as [`check`](Self::check) does and build all
+    /// the link would run on, changing nothing the link runs on now. Called
+    /// with no database guard held, ahead of the activation's guard, so the
+    /// verification and any building happen here; what comes back is
+    /// swapped in under the guard ([`ScPortSwap::swap`]), or dropped
+    /// unused when the activation is refused. The default refuses.
+    fn prepare(&self, changes: &ScPortChanges) -> Result<Box<dyn ScPortSwap>, ScPortRefusal> {
         let _ = changes;
         Err(ScPortRefusal::not_changeable())
     }
+}
 
-    /// Put `changes` into effect, all of them or none and a refusal, as an
-    /// allowed ReinitializeDevice ACTIVATE_CHANGES or WARMSTART asks
-    /// (Clause 12.56.13). Called under the database guard, so it answers
-    /// at once: work on the connection waits for the reply to go out. The
-    /// default refuses.
-    fn activate(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
-        let _ = changes;
-        Err(ScPortRefusal::not_changeable())
+/// What a link prepared for one activation ([`ScPortStatus::prepare`]):
+/// the values checked and everything built to run on them, held until the
+/// activation's guard.
+pub trait ScPortSwap: Send + Sync {
+    /// Put what was prepared into effect, all of it or none and a refusal.
+    /// Called under the database guard, so it answers at once: no I/O, no
+    /// verification (that was the preparation's), no wait on the link's
+    /// connections. A link refuses when what it runs on changed since the
+    /// preparation (it was stopped or started again, say).
+    ///
+    /// What comes back is the work on the link's connections, which the
+    /// caller runs once, after the reply to the request that activated
+    /// has gone out.
+    fn swap(self: Box<Self>) -> Result<ScPortReconnect, ScPortRefusal>;
+}
+
+/// Work on a BACnet/SC link's connections after an activation: drop the
+/// connections made under what was in effect and make them again under
+/// what is now, once. The caller runs it after the reply has gone out, so
+/// the reply leaves on the connection the request came in on.
+///
+/// The server runs it on a Tokio worker thread, with no lock held, so the
+/// work must not block: a link with connections to close and open spawns
+/// a task for that and returns.
+#[must_use = "an activation's connections are made again once its reply is out"]
+pub struct ScPortReconnect(Option<Box<dyn FnOnce() + Send>>);
+
+impl ScPortReconnect {
+    /// Run `work` once the reply is out.
+    pub fn new(work: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(work)))
+    }
+
+    /// Nothing to do on the connections.
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    /// Run the work, if there is any.
+    pub fn run(self) {
+        if let Some(work) = self.0 {
+            work();
+        }
+    }
+}
+
+impl core::fmt::Debug for ScPortReconnect {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("ScPortReconnect")
+            .field(&self.0.is_some())
+            .finish()
     }
 }
 

@@ -589,8 +589,11 @@ async fn a_mapped_transport_carries_the_server_and_the_handles() {
 /// probe on each poll). The builder now keeps its settings and the
 /// server's builder boxed.
 ///
-/// - `Node<BipTransport>`: 4272 bytes at most, its size on dev before
-///   the step (1ec38e052).
+/// - `Node<BipTransport>`: 4288 bytes at most: its size on dev before
+///   the step (1ec38e052), 4272, and the 16 of the server builder's
+///   storage for BACnet/SC port activations (#2852,
+///   `ServerConfig::sc_port_persistence`), which a node holds until
+///   start.
 /// - `NodeBuilder<BipLink>`: 304 bytes at most, the link spec and two
 ///   pointers (as the B/IP endpoint builder it replaced was).
 ///
@@ -603,6 +606,6 @@ fn a_node_and_its_builder_stay_the_size_the_count_rows_were_measured_at() {
     use bacnet_transport::link::BipLink;
     let node = size_of::<Node<BipTransport>>();
     let builder = size_of::<NodeBuilder<BipLink>>();
-    assert!(node <= 4272, "Node<BipTransport> is {node} bytes");
+    assert!(node <= 4288, "Node<BipTransport> is {node} bytes");
     assert!(builder <= 304, "NodeBuilder<BipLink> is {builder} bytes");
 }

@@ -17,8 +17,14 @@ use bacnet_services::device_mgmt::ReinitializeDeviceRequest;
 use bacnet_types::constructed::{BACnetActionCommand, BACnetActionList};
 use bacnet_types::enums::{NetworkPortCommand as Command, ReinitializedState as State};
 use bacnet_types::protocol_revision::ProtocolRevision;
-use bacnet_types::sc_port::{ScPortChanges, ScPortRefusal, ScPortSettings, ScPortStatus};
+use bacnet_types::sc_port::{
+    ScPortChanges, ScPortReconnect, ScPortRefusal, ScPortSettings, ScPortStatus, ScPortSwap,
+};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+#[path = "sc_port_test_store.rs"]
+mod store;
+use store::{Guards, Store};
 
 const INITIATE: PropertyIdentifier = PropertyIdentifier::SC_DIRECT_CONNECT_INITIATE_ENABLE;
 const ACCEPT: PropertyIdentifier = PropertyIdentifier::SC_DIRECT_CONNECT_ACCEPT_ENABLE;
@@ -26,17 +32,21 @@ const PENDING: PropertyIdentifier = PropertyIdentifier::CHANGES_PENDING;
 const DENIED: (ErrorClass, ErrorCode) = (ErrorClass::SERVICES, ErrorCode::SERVICE_REQUEST_DENIED);
 const PASSWORD: &str = "open sesame";
 
-/// A link that takes changes and counts the activations it is asked for.
+/// A link that takes changes and counts the activations it makes.
 #[derive(Default)]
 struct Link {
     refuse: AtomicBool,
-    activated: AtomicUsize,
+    /// Set, the link refuses a prepared swap, as one started again since.
+    refuse_swap: Arc<AtomicBool>,
+    activated: Arc<AtomicUsize>,
+    /// How often a link swapped has reconnected.
+    reconnected: Arc<AtomicUsize>,
     /// Set, the link takes no changes.
     fixed: AtomicBool,
-    /// Not zero: the link refuses an activation once it has made this many.
-    activations_taken: AtomicUsize,
-    /// What it was last asked to check or to put into effect.
+    /// What it was last asked to check or to prepare.
     asked: std::sync::Mutex<Option<ScPortChanges>>,
+    /// Whether each check, preparation and swap found the database free.
+    guards: Guards,
     /// Set, the link checks the certificates that wait as a real link
     /// does: with its TLS library, over the configuration it runs on.
     #[cfg(feature = "sc-tls")]
@@ -60,6 +70,7 @@ impl ScPortStatus for Link {
         !self.fixed.load(Ordering::SeqCst)
     }
     fn check(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
+        self.guards.note("check");
         *self.asked.lock().unwrap() = Some(changes.clone());
         #[cfg(feature = "sc-tls")]
         if let Some(tls) = self.tls.get() {
@@ -70,14 +81,45 @@ impl ScPortStatus for Link {
             false => Ok(()),
         }
     }
-    fn activate(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
-        self.check(changes)?;
-        let limit = self.activations_taken.load(Ordering::SeqCst);
-        if limit != 0 && self.activated.load(Ordering::SeqCst) >= limit {
+    fn prepare(&self, changes: &ScPortChanges) -> Result<Box<dyn ScPortSwap>, ScPortRefusal> {
+        self.guards.note("prepare");
+        *self.asked.lock().unwrap() = Some(changes.clone());
+        // A real link builds what it would run on through its TLS library.
+        #[cfg(feature = "sc-tls")]
+        if let Some(tls) = self.tls.get() {
+            tls.prepare_port_changes(changes, true)?;
+        }
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(ScPortRefusal::not_changeable());
+        }
+        Ok(Box::new(Swap {
+            refuse: Arc::clone(&self.refuse_swap),
+            activated: Arc::clone(&self.activated),
+            reconnected: Arc::clone(&self.reconnected),
+            guards: self.guards.clone(),
+        }))
+    }
+}
+
+/// What [`Link`] prepared.
+struct Swap {
+    refuse: Arc<AtomicBool>,
+    activated: Arc<AtomicUsize>,
+    reconnected: Arc<AtomicUsize>,
+    guards: Guards,
+}
+
+impl ScPortSwap for Swap {
+    fn swap(self: Box<Self>) -> Result<ScPortReconnect, ScPortRefusal> {
+        self.guards.note("swap");
+        if self.refuse.load(Ordering::SeqCst) {
             return Err(ScPortRefusal::not_changeable());
         }
         self.activated.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        let reconnected = self.reconnected;
+        Ok(ScPortReconnect::new(move || {
+            reconnected.fetch_add(1, Ordering::SeqCst);
+        }))
     }
 }
 
@@ -90,6 +132,8 @@ struct Site {
     link: Arc<Link>,
     /// How often the application's ReinitializeDevice handler ran.
     restarts: Arc<AtomicUsize>,
+    /// The ports' storage.
+    store: Arc<Store>,
 }
 
 /// A served device with the port, CMD-1, a Reporter that audits writes and
@@ -199,7 +243,8 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
         db.publish_sc_ports_internal(Some(view), &pems, [0; 16])
             .unwrap();
     }
-    f.server.own_sc_ports_for_test().await;
+    link.guards.watch(&f.server.db);
+    let store = Arc::new(Store::noting(link.guards.clone()));
     let restarts = Arc::new(AtomicUsize::new(0));
     let ran = Arc::clone(&restarts);
     let config = f.server.config_mut();
@@ -209,7 +254,14 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
         ran.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }));
-    Site { f, link, restarts }
+    config.sc_port_persistence = Some(store.clone());
+    f.server.own_sc_ports_for_test().await;
+    Site {
+        f,
+        link,
+        restarts,
+        store,
+    }
 }
 
 /// A policy that allows every mutation, and the SC port changes `allow`
@@ -766,6 +818,8 @@ fn the_write_test_matches_network_port_and_file_identifiers_only() {
     assert!(!sc_port_gate::names_sc_target(&[]));
 }
 
+#[path = "sc_port_activation_tests.rs"]
+mod activation;
 #[cfg(feature = "sc-tls")]
 #[path = "sc_port_file_tests.rs"]
 mod files;

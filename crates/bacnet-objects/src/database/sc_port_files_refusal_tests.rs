@@ -42,7 +42,7 @@ fn a_port_that_lends_a_hub_refuses_certificate_writes() {
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     let off = PropertyValue::Boolean(false);
     (site.db)
-        .apply_sc_port_change_internal(token, &port(), row, &off)
+        .apply_sc_port_change_internal(token, &port(), row, &off, None)
         .unwrap();
 }
 
