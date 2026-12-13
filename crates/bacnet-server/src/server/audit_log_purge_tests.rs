@@ -283,7 +283,9 @@ async fn a_purge_that_cannot_be_committed_leaves_the_log_as_it_was() {
     );
     assert_eq!(held(&db).await, [1]);
     assert_eq!(queried(&db).await, [1]);
-    // The number the failed purge took stays spent (#2921).
+    // The number the failed purge took stays spent (#2921), in storage
+    // once the image from memory that answers the failure has landed.
+    super::audit_notification_tests::audit_log_settled(&db, audit_log()).await;
     let mut before = before;
     before.total_record_count += 1;
     assert_eq!(storage.committed(), before);

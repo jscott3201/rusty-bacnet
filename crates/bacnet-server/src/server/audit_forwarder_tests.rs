@@ -1,5 +1,5 @@
 use super::audit_notification_tests::{
-    HeldAuditStorage, confirmed_request, notification, oid, request_bytes,
+    HeldAuditStorage, audit_log_settled, confirmed_request, notification, oid, request_bytes,
 };
 use super::*;
 use crate::server::test_transport::{SendMode, SentFrame, TestTransport};
@@ -372,7 +372,9 @@ async fn audit_forwarding_unconfirmed_merge_failure_and_no_receipt() {
     settle().await;
     assert_eq!(f.requests().len(), 2);
     // Storage holds what it held, but for the numbers the two failed
-    // batches took, which stay spent (#2921).
+    // batches took, which stay spent (#2921), once the images from memory
+    // that answer the failures have landed.
+    audit_log_settled(&f.server.db, oid(ObjectType::AUDIT_LOG, 7)).await;
     let mut before = before.unwrap();
     before.total_record_count += 2;
     assert_eq!(f.store.snapshot(), Some(before));

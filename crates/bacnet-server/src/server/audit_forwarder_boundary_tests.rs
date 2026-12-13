@@ -143,7 +143,9 @@ async fn audit_forwarding_full_ring_evicts_atomically_without_delivery_rollback(
         assert_eq!(error.error_class, ErrorClass::DEVICE);
         assert_eq!(error.error_code, ErrorCode::OPERATIONAL_PROBLEM);
         settle().await;
-        // The number the failed batch took stays spent (#2921).
+        // The number the failed batch took stays spent (#2921), in storage
+        // once the image from memory that answers the failure has landed.
+        audit_log_settled(&f.server.db, parent().object_identifier).await;
         let mut before = before;
         before.total_record_count += 1;
         assert_eq!(snapshot(&f), before);
@@ -188,7 +190,9 @@ async fn audit_forwarding_partial_batch_is_one_commit_and_one_complete_wire_requ
         (ErrorClass::DEVICE, ErrorCode::OPERATIONAL_PROBLEM)
     );
     settle().await;
-    // The number the failed batch took stays spent (#2921).
+    // The number the failed batch took stays spent (#2921), in storage
+    // once the image from memory that answers the failure has landed.
+    audit_log_settled(&f.server.db, parent().object_identifier).await;
     let mut before = before;
     before.total_record_count += 1;
     assert_eq!(snapshot(&f), before);

@@ -169,6 +169,23 @@ pub(super) async fn dispatch_confirmed(
         .map(|bytes| decode_apdu(decode_npdu(bytes).unwrap().payload).unwrap())
 }
 
+/// Wait until the Audit Log `log` has run every storage job it has queued
+/// so far. A refused change spends its record numbers in memory at once,
+/// and the image from memory that takes them to storage runs on the log's
+/// writer after the request has been answered (#2921): read storage after
+/// this, not straight after the answer. The guard is let go before the
+/// wait.
+pub(super) async fn audit_log_settled(db: &RwLock<ObjectDatabase>, log: ObjectIdentifier) {
+    let wait = db
+        .write()
+        .await
+        .get_mut(&log)
+        .and_then(|object| object.durable_writes())
+        .and_then(|writes| writes.settle_forgotten_writes())
+        .expect("an Audit Log whose storage is open");
+    wait.await;
+}
+
 pub(super) async fn count(db: &Arc<RwLock<ObjectDatabase>>, sink: ObjectIdentifier) -> (u64, u64) {
     let db = db.read().await;
     let object = db.get(&sink).unwrap();
@@ -419,6 +436,9 @@ async fn policy_decode_bounds_sink_and_persistence_fail_before_success_ack() {
         assert_eq!(error.error_code, ErrorCode::SERVICE_REQUEST_DENIED);
         assert_eq!(count(&db, sink).await, (0, 1));
     }
+    // The spent number reaches storage with the image from memory that
+    // answers the failure, which the log's writer runs after the answer.
+    audit_log_settled(&db, sink).await;
     let mut before = before.expect("an image");
     before.total_record_count += 1;
     assert_eq!(persistence.snapshot(), Some(before));

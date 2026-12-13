@@ -7,6 +7,7 @@
 use super::mutation_list_wire_tests::wire;
 use super::mutation_tests::{Fixture, apdu, assert_denied, oid, value, wpm};
 use super::*;
+use crate::server::audit_notification_tests::audit_log_settled;
 use bacnet_objects::audit::AuditLogObject;
 pub(super) use bacnet_objects::audit::test_support::HeldAuditStorage;
 use bacnet_objects::clock::{ClockFrame, ClockReader};
@@ -289,6 +290,8 @@ async fn a_buffer_size_write_that_cannot_be_committed_is_refused_and_changes_not
             .await,
         PropertyValue::Unsigned(10)
     );
+    // The image from memory that answers the failure holds the same.
+    audit_log_settled(&fixture.db, audit_log()).await;
     assert_eq!(storage.committed(), before);
 }
 
@@ -398,7 +401,9 @@ async fn a_log_enable_write_that_cannot_be_committed_is_refused_and_changes_noth
         PropertyValue::Boolean(false)
     );
     assert_eq!(held(&fixture).await, [1, 2, 3]);
-    // The number the Enable record took stays spent (#2921).
+    // The number the Enable record took stays spent (#2921), in storage
+    // once the image from memory that answers the failure has landed.
+    audit_log_settled(&fixture.db, audit_log()).await;
     let mut before = before;
     before.total_record_count += 1;
     assert_eq!(storage.committed(), before);

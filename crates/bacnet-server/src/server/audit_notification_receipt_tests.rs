@@ -7,8 +7,8 @@ use bacnet_types::enums::AuditOperation;
 
 use super::super::*;
 use super::{
-    HeldAuditStorage, confirmed_request, count, database, dispatch, dispatch_confirmed,
-    notification, oid, request_bytes,
+    HeldAuditStorage, audit_log_settled, confirmed_request, count, database, dispatch,
+    dispatch_confirmed, notification, oid, request_bytes,
 };
 
 #[tokio::test]
@@ -228,7 +228,9 @@ async fn failed_confirmed_commit_writes_no_receipt_and_fresh_retry_succeeds() {
     .unwrap();
     assert!(matches!(response, Apdu::Error(_)));
     // No receipt, and no record; the number the failed batch took stays
-    // spent (#2921).
+    // spent (#2921), in storage once the image from memory that answers
+    // the failure has landed.
+    audit_log_settled(&db, sink).await;
     let mut before = before;
     before.total_record_count += 1;
     assert_eq!(persistence.snapshot().as_ref(), Some(&before));
