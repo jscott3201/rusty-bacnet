@@ -95,6 +95,18 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         };
         notification_transactions.set_retries(config.notification_retries);
         let local_mac = MacAddr::from_slice(network.local_mac());
+        // What each BACnet/SC port's storage holds goes in force before the
+        // database is served, and a refusal hands it back once the link is
+        // let go of, as target Audit's does (#2852).
+        let sc_ports = match boxed(|| super::sc_port_start::start(outputs.db(), &config)).await {
+            Ok(started) => started,
+            Err(error) => {
+                if let Err(cleanup) = L::abandon(network).await {
+                    warn!(%cleanup, "startup cleanup after a refused BACnet/SC port start failed");
+                }
+                return Err(StartError::new(error, Some(outputs.refuse())));
+            }
+        };
         // Before the database is shared, so a refusal hands it back once the
         // link is let go of (#2752).
         let target_audit = super::audit_recipient::TargetAudit::install(
@@ -139,6 +151,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 client_copies,
                 local_mac,
                 target_audit,
+                sc_ports,
             },
             &mut outputs,
         );

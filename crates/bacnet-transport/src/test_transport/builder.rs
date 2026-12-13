@@ -142,6 +142,14 @@ impl TestTransportBuilder {
         self
     }
 
+    /// Lend `status` as the link's BACnet/SC view, so a server publishes
+    /// its BACnet/SC ports over this transport as over an SC link; it goes
+    /// before an [`inner`](Self::inner) transport's.
+    pub fn sc_port_status(mut self, status: Arc<dyn bacnet_types::sc_port::ScPortStatus>) -> Self {
+        self.transport.sc_port_status = Some(status);
+        self
+    }
+
     /// Shorthand for `start(StartMode::Replace(Some(receiver)))`: start the
     /// inner transport, but take this receiver instead of its own.
     pub fn replace_inbound(self, receiver: mpsc::Receiver<ReceivedNpdu>) -> Self {

@@ -845,3 +845,6 @@ fn storage_holds_the_values_in_effect() {
 #[cfg(feature = "std")]
 #[path = "sc_port_log_tests.rs"]
 mod log;
+
+#[path = "sc_port_start_tests.rs"]
+mod start;

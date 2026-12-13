@@ -473,3 +473,120 @@ fn a_key_under_a_certificate_label_is_no_certificate() {
     assert!(!is_port_certificate(text.as_bytes()));
     assert!(!is_port_certificate(b""));
 }
+
+/// What a link's start builds on a stored set comes only through the
+/// candidate's start verdict, by the system clock: a set valid now runs
+/// with no fault to report; one whose only fault is its date runs, with
+/// CERTIFICATE_EXPIRED beside it; every other fault refuses, as the port
+/// reports it, and so does a stored set with no certificates. The stored
+/// accept setting goes before the link's own.
+#[test]
+fn a_start_builds_on_a_stored_set_through_the_start_verdict() {
+    use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
+    use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges};
+
+    let (ca, leaf, tls) = site();
+    let stored = |operational: String, accept: Option<bool>| {
+        let mut changes = ScPortChanges::default();
+        changes.direct_accept = accept;
+        changes.certificates = Some(ScPortCertificatePems::new(
+            operational.into_bytes(),
+            [ca.pem().into_bytes(), Vec::new()],
+        ));
+        changes
+    };
+    let (built, dated) = tls
+        .restore_port_certificates(&stored(leaf.pem(), Some(true)), false)
+        .expect("a set valid now starts");
+    assert_eq!(dated, None);
+    assert_eq!(built.port_certificate_verdict(true), Ok(()));
+
+    let year_long = Duration::from_secs(365 * 24 * 3600);
+    let old = reissued(
+        &ca,
+        &leaf,
+        Spec::names(["node"]).valid_for((2020, 1, 1), year_long),
+    );
+    let (_, dated) = tls
+        .restore_port_certificates(&stored(old.pem(), None), true)
+        .expect("the date alone does not refuse a start");
+    let dated = dated.expect("the date's refusal comes back");
+    assert_eq!(
+        dated.error,
+        (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_EXPIRED)
+    );
+    assert_eq!(
+        dated.property,
+        Some(PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE)
+    );
+
+    let stranger = Ca::new().leaf(Spec::names(["node"]));
+    let refused = tls
+        .restore_port_certificates(&stored(stranger.pem(), None), true)
+        .unwrap_err();
+    assert_eq!(
+        refused.error,
+        (ErrorClass::SECURITY, ErrorCode::UNKNOWN_CERTIFICATE_KEY)
+    );
+    let unissued = reissued(&Ca::new(), &leaf, Spec::names(["node"]));
+    let refused = tls
+        .restore_port_certificates(&stored(unissued.pem(), None), true)
+        .unwrap_err();
+    assert_eq!(
+        refused.error,
+        (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_INVALID)
+    );
+    // An expired certificate no stored issuer signed is refused for the
+    // issuer, not passed for its date.
+    let old_stranger = reissued(
+        &Ca::new(),
+        &leaf,
+        Spec::names(["node"]).valid_for((2020, 1, 1), year_long),
+    );
+    let refused = tls
+        .restore_port_certificates(&stored(old_stranger.pem(), None), true)
+        .unwrap_err();
+    assert_eq!(
+        refused.error,
+        (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_INVALID)
+    );
+
+    // The stored accept setting decides the server role, not the link's.
+    let client_only = reissued(&ca, &leaf, Spec::names(["node"]).usage(Usage::ClientAuth));
+    assert!(
+        tls.restore_port_certificates(&stored(client_only.pem(), Some(false)), true)
+            .is_ok()
+    );
+    assert!(
+        tls.restore_port_certificates(&stored(client_only.pem(), Some(true)), false)
+            .is_err()
+    );
+    let nothing = tls
+        .restore_port_certificates(&ScPortChanges::default(), true)
+        .unwrap_err();
+    assert_eq!(
+        nothing.error,
+        (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_MALFORMED)
+    );
+}
+
+/// A certificate's fingerprint is the SHA-256 of its DER, of a File that
+/// holds one certificate and nothing else.
+#[test]
+fn a_fingerprint_is_the_digest_of_the_one_certificate() {
+    use crate::sc_tls::certificate_sha256;
+
+    let (ca, leaf, _) = site();
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, leaf.der().as_ref());
+    assert_eq!(
+        certificate_sha256(leaf.pem().as_bytes()).map(Vec::from),
+        Some(digest.as_ref().to_vec())
+    );
+    assert_ne!(
+        certificate_sha256(leaf.pem().as_bytes()),
+        certificate_sha256(ca.pem().as_bytes())
+    );
+    let two = format!("{}{}", leaf.pem(), ca.pem());
+    assert_eq!(certificate_sha256(two.as_bytes()), None);
+    assert_eq!(certificate_sha256(b""), None);
+}

@@ -78,6 +78,8 @@ pub(super) struct Store {
     pub(super) guards: Guards,
     /// Set, a save waits until it is cleared.
     held: (StdMutex<bool>, Condvar),
+    /// Set, every load fails with these words.
+    load_error: StdMutex<Option<&'static str>>,
 }
 
 impl Store {
@@ -102,6 +104,18 @@ impl Store {
     pub(super) fn stored(&self, port: ObjectIdentifier) -> Option<ScPortSnapshot> {
         let saved = self.saved.lock().unwrap();
         (saved.iter().find(|(at, _)| *at == port)).map(|(_, snapshot)| snapshot.clone())
+    }
+
+    /// Have `port`'s storage hold `snapshot`, as an earlier run left it.
+    pub(super) fn put(&self, port: ObjectIdentifier, snapshot: ScPortSnapshot) {
+        let mut saved = self.saved.lock().unwrap();
+        saved.retain(|(at, _)| *at != port);
+        saved.push((port, snapshot));
+    }
+
+    /// Fail every load from now with `error`'s words.
+    pub(super) fn fail_loads(&self, error: &'static str) {
+        *self.load_error.lock().unwrap() = Some(error);
     }
 
     /// Hold every save from now until [`release`](Self::release).
@@ -135,7 +149,11 @@ impl Drop for Releases {
 
 impl ScPortPersistence for Store {
     fn load(&self, port: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error> {
-        Ok(self.stored(port))
+        self.guards.note_off_runtime("load");
+        match *self.load_error.lock().unwrap() {
+            Some(error) => Err(std::io::Error::other(error).into()),
+            None => Ok(self.stored(port)),
+        }
     }
 
     fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error> {

@@ -315,6 +315,75 @@ pub trait ScPortStatus: Send + Sync {
         let _ = changes;
         Err(ScPortRefusal::not_changeable())
     }
+
+    /// The certificates the link runs on now, as its port's certificate
+    /// Files hold them (Clauses 12.56.Y24 and Y25): the operational
+    /// certificate and the issuers, each one PEM block, an empty issuer
+    /// slot empty. The device fills the Files with them while its storage
+    /// holds nothing, compares them with what storage holds at a start,
+    /// and keeps them in storage once it can activate changes. Public
+    /// material only, never a key. The default, `None`, is a link that
+    /// does not say: its port's Files start empty, and the start can keep
+    /// nothing of what it runs, so the port takes no changes.
+    fn certificates(&self) -> Option<ScPortCertificatePems> {
+        None
+    }
+
+    /// Get ready to run, from the start, the set the port's storage holds
+    /// (`stored`: every field given, the three certificates and both
+    /// direct-connect settings), which wins over what the link was built
+    /// with (design note §6.6). The checks are an activation's
+    /// ([`prepare`](Self::prepare)), but with the TLS library's start
+    /// verdict: an operational certificate whose only fault is its date
+    /// (it expired since, say) is run all the same, and the refusal that
+    /// date alone would make comes back beside the swap, for the start to
+    /// report; every other fault refuses, and so does a setting turned on
+    /// for a function the link was not built with.
+    ///
+    /// The order the server gives today: called once the link has
+    /// started, with no database guard held, before the database is
+    /// served; the swap is made at once, and its reconnect run then. The
+    /// link may already have connected on what it was built with by then,
+    /// so the stored set is in force before any request is served, not
+    /// before the link's first connection. Putting it in force before the
+    /// first connection (the hub dial and direct accept) is the order a
+    /// later change must give before any real link implements this. The
+    /// default refuses: a link that can't change can't run a stored set,
+    /// and a start never falls back to other certificates.
+    fn restore(&self, stored: &ScPortChanges) -> Result<ScPortRestore, ScPortRefusal> {
+        let _ = stored;
+        Err(ScPortRefusal::not_changeable())
+    }
+}
+
+/// What a link prepared to run its port's stored set from the start
+/// ([`ScPortStatus::restore`]).
+#[non_exhaustive]
+pub struct ScPortRestore {
+    /// What the link built, swapped in at once.
+    pub swap: Box<dyn ScPortSwap>,
+    /// The refusal the operational certificate's date alone would make
+    /// (CERTIFICATE_EXPIRED): the set is run all the same, and the start
+    /// reports this. `None` when the date is in order.
+    pub outside_validity: Option<ScPortRefusal>,
+}
+
+impl ScPortRestore {
+    /// What a link built, and the refusal its date alone would make.
+    pub fn new(swap: Box<dyn ScPortSwap>, outside_validity: Option<ScPortRefusal>) -> Self {
+        Self {
+            swap,
+            outside_validity,
+        }
+    }
+}
+
+impl core::fmt::Debug for ScPortRestore {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ScPortRestore")
+            .field("outside_validity", &self.outside_validity)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a link prepared for one activation ([`ScPortStatus::prepare`]):

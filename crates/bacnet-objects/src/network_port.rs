@@ -43,6 +43,7 @@ mod sc_persistence;
 mod sc_profile;
 mod sc_records;
 mod sc_rows;
+mod sc_start;
 use bacnet_types::network_number::NetworkNumber;
 pub use bip_config::BipPortConfig;
 pub(crate) use bip6_config::Bip6Bind;
@@ -63,6 +64,7 @@ pub use sc_change::{
 pub use sc_persistence::FileScPortPersistence;
 pub use sc_persistence::{ScPortPersistence, ScPortSnapshot};
 pub use sc_profile::{ScCertificateFiles, ScHubFunction, ScPortProfile};
+pub use sc_start::ScPortAtStart;
 
 /// Where a port's Network_Type comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -169,8 +169,12 @@ pub(in crate::server) struct ScPortGate {
     /// storage is back in step with the values in effect
     /// ([`sc_port_activation`](super::sc_port_activation)).
     pub(super) turn: tokio::sync::Mutex<()>,
-    /// The activations' saves still running, which stop waits for.
+    /// The saves still running, the start's probe's and the
+    /// activations', which stop waits for.
     pub(super) saves: Arc<super::sc_port_activation::Saves>,
+    /// Whether the server puts written changes into effect, as its start
+    /// decided.
+    activation: crate::sc_port_change::ScPortActivation,
     /// Holds a write between its ahead pass and the policy's question.
     #[cfg(test)]
     pub(in crate::server) after_recognition: test_pause::Pause,
@@ -186,9 +190,17 @@ pub(in crate::server) struct ScPortGate {
 }
 
 impl ScPortGate {
-    /// The gate of a server that was given `owner` for the ports of
-    /// `db`.
-    pub(in crate::server) fn new(owner: Option<Arc<()>>, db: &ObjectDatabase) -> Self {
+    /// The gate of a server whose start took the ports of `db` as
+    /// `started` says.
+    pub(in crate::server) fn new(
+        started: super::sc_port_start::StartedScPorts,
+        db: &ObjectDatabase,
+    ) -> Self {
+        let super::sc_port_start::StartedScPorts {
+            owner,
+            activation,
+            saves,
+        } = started;
         let files = match owner {
             Some(_) => db.sc_certificate_file_instances_internal(),
             None => Vec::new(),
@@ -196,8 +208,16 @@ impl ScPortGate {
         Self {
             owner,
             files: files.into(),
+            saves,
+            activation,
             ..Self::default()
         }
+    }
+
+    /// Whether the server puts written changes into effect, as its start
+    /// decided.
+    pub(in crate::server) fn activation(&self) -> crate::sc_port_change::ScPortActivation {
+        self.activation.clone()
     }
 
     /// Whether an AtomicWriteFile request names a certificate File of a

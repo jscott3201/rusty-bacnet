@@ -469,6 +469,7 @@ mod sc_builder;
 mod sc_port_activation;
 mod sc_port_files;
 mod sc_port_gate;
+mod sc_port_start;
 #[cfg(test)]
 pub(crate) use requests::{EXECUTED_CONFIRMED, EXECUTED_UNCONFIRMED};
 #[cfg(test)]

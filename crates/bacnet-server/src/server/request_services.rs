@@ -314,10 +314,33 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// takes them, by the config as it stands: for a test that sets the
     /// ports up once the server runs.
     pub(super) async fn own_sc_ports_for_test(&mut self) {
-        let activates = self.config.activates_sc_port_changes();
+        let activation = self.config.sc_port_activation(Some(Ok(())));
         let mut db = self.db.write().await;
-        let owner = db.own_sc_ports_internal(activates);
-        self.sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(owner, &db));
+        let started = super::sc_port_start::StartedScPorts {
+            owner: db.own_sc_ports_internal(activation.activates()),
+            activation,
+            saves: Arc::default(),
+        };
+        self.sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(started, &db));
+    }
+
+    /// Run the start's step for the BACnet/SC ports again on this running
+    /// server, as a start runs it, but with the guards a running server
+    /// needs: the ports copied under a read guard, loaded, checked and
+    /// probed with none, put in force under the write guard. For a test
+    /// that sets the ports up once the server runs, at a claim a start
+    /// refuses on an SC link.
+    pub(super) async fn start_sc_ports_for_test(&mut self) -> Result<(), Error> {
+        let ports = self.db.read().await.sc_ports_at_start_internal();
+        let prepared = super::sc_port_start::prepare(ports, &self.config).await?;
+        let mut db = self.db.write().await;
+        let (started, reconnects) = prepared.install(&mut db)?;
+        self.sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(started, &db));
+        drop(db);
+        for reconnect in reconnects {
+            reconnect.run();
+        }
+        Ok(())
     }
 
     /// The retained server's own confirmed-request handles.

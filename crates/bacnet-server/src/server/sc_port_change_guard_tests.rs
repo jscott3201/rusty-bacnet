@@ -435,3 +435,42 @@ async fn a_handler_cannot_take_the_ports_from_the_server() {
     assert_eq!(site.read(INITIATE).await, off());
     site.stop().await;
 }
+
+/// §6.4's test on every WriteProperty: a request whose first parameter is
+/// a Network Port or a File identifier matches, whatever the instance, and
+/// no other object type, tag or shorter request does.
+#[test]
+fn the_write_test_matches_network_port_and_file_identifiers_only() {
+    let names = |oid: ObjectIdentifier| {
+        let request = WritePropertyRequest {
+            object_identifier: oid,
+            property_identifier: PropertyIdentifier::DESCRIPTION,
+            property_array_index: None,
+            property_value: vec![0x00],
+            priority: None,
+        };
+        let mut octets = BytesMut::new();
+        request.encode(&mut octets).unwrap();
+        sc_port_gate::names_sc_target(&octets)
+    };
+    let oid =
+        |kind: u32, instance| ObjectIdentifier::new(ObjectType::from_raw(kind), instance).unwrap();
+    let wanted = [ObjectType::NETWORK_PORT, ObjectType::FILE].map(ObjectType::to_raw);
+    for kind in 0..1024 {
+        for instance in [0, 1, 0x3F_FFFF] {
+            assert_eq!(names(oid(kind, instance)), wanted.contains(&kind), "{kind}");
+        }
+    }
+    // Another tag ahead of the same octets, and requests too short to
+    // hold an identifier.
+    for head in [[0x0E, 0x00], [0x02, 0x80]] {
+        assert!(sc_port_gate::names_sc_target(&[
+            0x0C, head[0], head[1], 0, 1
+        ]));
+        assert!(!sc_port_gate::names_sc_target(&[
+            0x1C, head[0], head[1], 0, 1
+        ]));
+        assert!(!sc_port_gate::names_sc_target(&[0x0C, head[0], head[1]]));
+    }
+    assert!(!sc_port_gate::names_sc_target(&[]));
+}

@@ -1915,6 +1915,142 @@ change.
   candidate only. Its reconnect work must not block (the server runs it
   on a runtime worker): it spawns the reconnect sweep and returns.
 
+### 6.16 As built (PR 3b-3, part 2)
+
+Part 2 is cut in two again, by size: this PR is the start from storage
+and the storage probe; the application's port API and the audit hashes
+follow in the next. It stays closed: no real link says it can change,
+and no real link can run a stored set, so a real link that finds one
+refuses the start.
+
+**Where the note was wrong or silent, and what was built.**
+
+- *A link restores.* `ScPortStatus` gains `restore(&stored)`, which
+  checks what storage holds as `prepare` checks what waits, but with the
+  TLS library's start verdict, and returns the swap with the refusal a
+  date alone would make (`ScPortRestore`); and `certificates()`, the set
+  the link was built with, public material only. Both default to a link
+  that can't: `restore` refuses and `certificates` names none. A link on
+  rustls restores through `ScNodeTlsConfig::restore_port_certificates`,
+  which asks the candidate's `verified_or_outside_validity` and nothing
+  else; the stored accept setting decides the server role.
+- *Where the start runs it.* One step, `sc_port_start`, after the link's
+  start and before target Audit installs, while the database is still the
+  start's own, so no guard exists to hold: storage is read and probed on
+  the blocking pool, and the link's check runs inline as an activation's
+  `prepare` does. A refusal lets the link go and hands the database back,
+  as target Audit's refusal does. Every path that publishes an SC port
+  passes it:
+  1. a server on a link of its own: `BACnetServer::start`,
+     `ServerBuilder` and `ScServerBuilder` (`network_port::start`
+     publishes);
+  2. a server seated on an endpoint's node, whose session publishes the
+     ports before it seats the server;
+  3. WARMSTART and COLDSTART: the server answers and runs the
+     application's handler; the restart itself is the application's, a
+     new start by path 1 or 2. Nothing republishes a port in process;
+  4. the Python server and endpoint, which start through 1 and 2 and
+     have no storage setter yet.
+- *Stored state wins*, with §6.6's checks in this order: a load that
+  fails refuses; a port that shares its link with another can't run a
+  stored set and refuses; an enable stored on for a function the link
+  was not built for refuses before the link is asked; the link's
+  restore, whose refusal refuses; and at the install, a stored set on
+  ports another lease holds refuses. The
+  refusal names the port, the class, code and property, and the link's
+  words, escaped and cut at 512 bytes, and says the built certificates do
+  not stand in. When the stored certificates differ from those the link
+  names, the start logs both sets' SHA-256 fingerprints (of each
+  certificate's DER, by the TLS library's digest; without `sc-tls` only
+  their lengths).
+- *Expired alone* is logged at warn and becomes the port's
+  Command_Validation_Result (CERTIFICATE_EXPIRED, naming
+  Operational_Certificate_File), dated by the database clock for display
+  only, until the next VALIDATE_CHANGES. That is what "shown in the rows"
+  became.
+- *Put in force with the server's own token*, of a new kind,
+  `ScPortChangeKind::Start`, which no policy is asked about and no
+  counter counts. `ObjectDatabase::start_sc_port_internal` is all or
+  none: it checks each certificate File can hold its certificate, makes
+  the link's swap, then sets the copy in effect, both enables and the
+  Files. The links reconnect once nothing is held.
+- *With nothing stored* the set the link names goes into the Files and
+  the copy in effect, so they say what runs; a link that names none
+  leaves them empty, as before.
+- *The probe.* For each port that could take a change (claim 24 or
+  later, a link of its own that can change) on a server with a handler
+  and storage, the start saves what is now in force through the one
+  counted save. The first failure turns activation off for every port:
+  a save the storage refused (`StorageRefused`, with its words), or a
+  link that names no certificates, for which storage is never asked
+  (`LinkNamesNoCertificates`). The one rule is
+  `ServerConfig::sc_port_activation` (it replaced
+  `activates_sc_port_changes`); the outcome is logged (warn with the
+  reason when refused) and readable through
+  `BACnetServer::sc_port_activation()` (`ScPortActivation`). It follows
+  what the server holds: a start whose ports another lease holds reports
+  `NoPortTakesChanges` even when its probe saved. With no port that
+  could take a change, activation stays off, so a link that begins to
+  say it can change takes nothing before the next start. A probe that
+  saves the built set leaves storage holding it, so from then on the
+  stored set wins over a reconfigured one until storage is cleared, as
+  §6.6 already says for a new key. That holds for the enables too: a
+  link rebuilt without direct initiate or accept then refuses the start
+  (the stored enable is on, but the link was not built for it) until the
+  storage is cleared; turning the enable off through the port (a write
+  and an activation, or the API) before the rebuild avoids it.
+- *The warning that stored values differ* names both certificate sets'
+  fingerprints and both pairs of enables.
+- *Saves at stop.* The count of saves is made at start and handed to the
+  gate, so the probe's save and the activations' are one count; the
+  start awaits its own. `wait_at_stop` returns at once with none counted
+  (the part 1 review's note). A start dropped while its probe saves
+  leaves that save running uncounted on the blocking pool; on a restart
+  in the same process it can land after the new start's load. That is
+  harmless unless storage was empty and the built set changed between
+  the two starts.
+- *Not verified.* The probe's stop at its first failure across several
+  ports, and swaps across several ports in one start, have no test: two
+  SC ports on one link always share it today, and a shared port takes no
+  change.
+
+**For 3b-3, part 2b.** The application's port API (§6.4's table), Rust
+and Python, through the same staged path and turn, refused once stop has
+sealed the server, with `storage_rollback_failures` readable through it;
+the GENERAL record's SHA-256 of each activated File, from the copy in
+effect; `sc_port_activation` and a storage setter in Python.
+
+**For 3b-4.**
+
+- *The stored set before the first handshake.* A real link connects
+  before the start's step runs (`ScServerBuilder` dials before it starts
+  the server, an own link starts in `network.start()`, a node's link
+  before the seat). Swapping afterwards would let connections made on the
+  built trust stand, a removed issuer included, so the live link must
+  take the stored set before it first connects: load and restore in the
+  builder ahead of the dial, or hold its connections until the start's
+  restore. Until then a stored set on a real link refuses the start.
+  This is a hard gate on whichever PR first implements `restore` on a
+  real link: the stored set is in force before the link's first connect,
+  the hub dial and direct accept both (Decision (lead, 2026-12-13): a
+  follow-up, not part 2a; today the window opens only with a stored set
+  on a real link, which refuses the start before any request is
+  served).
+- *A port with a lent hub.* Its certificate writes are refused (the
+  hub's TLS configuration is the application's), but a stored set on it
+  is not refused at start. A blanket refusal would refuse every restart
+  once the probe or an enable-only activation has saved the port, so
+  the rule needs a choice: refuse a stored set whose certificates differ
+  from the link's, or take only the enables from storage and the
+  certificates from the link.
+- *The live link's* `restore`, `certificates`, `prepare` and swap, and
+  the hub-chain check (§6.15).
+- *Reconnect* captures its own runtime `Handle` instead of calling
+  `tokio::spawn`, and its doc says the fallback never runs during runtime
+  shutdown.
+- *Link-wide activation* needs one store per port:
+  `FileScPortPersistence` refuses a second port.
+
 ## 7. Identity
 
 ### 7.1 One helper

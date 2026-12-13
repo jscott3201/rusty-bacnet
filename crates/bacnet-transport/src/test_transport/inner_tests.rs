@@ -589,3 +589,48 @@ async fn forward_first_puts_the_frame_on_the_link_before_the_hook_and_controls()
     assert!(bare.send_broadcast(&[1]).await.is_err());
     assert_eq!(bare.sent().len(), 1);
 }
+
+/// A BACnet/SC view lent to the builder is the transport's, the very one,
+/// before an inner transport's; with none lent, the inner's answers.
+#[test]
+fn a_lent_sc_view_is_the_transport_s() {
+    use bacnet_types::enums::ScHubConnectorState;
+    use bacnet_types::sc_port::{ScPortSettings, ScPortStatus};
+
+    struct View;
+    impl ScPortStatus for View {
+        fn hub_connector_state(&self) -> ScHubConnectorState {
+            ScHubConnectorState::NO_HUB_CONNECTION
+        }
+        fn vmac(&self) -> Option<[u8; 6]> {
+            None
+        }
+        fn settings(&self) -> Option<ScPortSettings> {
+            None
+        }
+    }
+    let lent: Arc<dyn ScPortStatus> = Arc::new(View);
+    let own = TestTransport::builder()
+        .sc_port_status(Arc::clone(&lent))
+        .build();
+    assert!(Arc::ptr_eq(&own.sc_port_status().unwrap(), &lent));
+    assert!(TestTransport::builder().build().sc_port_status().is_none());
+    let outer = TestTransport::builder()
+        .inner(
+            TestTransport::builder()
+                .sc_port_status(Arc::clone(&lent))
+                .build(),
+        )
+        .build();
+    assert!(Arc::ptr_eq(&outer.sc_port_status().unwrap(), &lent));
+    let other: Arc<dyn ScPortStatus> = Arc::new(View);
+    let both = TestTransport::builder()
+        .sc_port_status(Arc::clone(&other))
+        .inner(
+            TestTransport::builder()
+                .sc_port_status(Arc::clone(&lent))
+                .build(),
+        )
+        .build();
+    assert!(Arc::ptr_eq(&both.sc_port_status().unwrap(), &other));
+}
