@@ -206,7 +206,11 @@ impl AuditLogObject {
     /// build's version, which 0.16 then refuses, and keeps a numbered copy
     /// of a damaged journal before it moves the record count past every
     /// number the damage could have taken. A copy that cannot be kept
-    /// refuses the start, with the files left as they were found.
+    /// leaves the files as they were found, under the lock: the log
+    /// serves what it loaded, refuses records (holding a peer's
+    /// unconfirmed notifications in memory), reports Reliability
+    /// UNRELIABLE_OTHER, and tries the copy again on the server's pass,
+    /// after a wait that doubles from 1 s to 60 s, and at each start.
     ///
     /// Every record is acknowledged as stored, so the log refuses storage
     /// that keeps no second writer out

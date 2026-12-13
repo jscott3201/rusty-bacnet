@@ -160,6 +160,16 @@ fn refusing() -> Error {
     .into()
 }
 
+/// The error a change gets while the start owes the copy of a damaged
+/// journal: storage holds the log as found until the copy is kept.
+fn copy_owed() -> Error {
+    crate::snapshot::backend_failed(
+        "Audit Log storage holds a damaged journal whose copy could not be kept: the log takes \
+         no change until the copy is kept",
+    )
+    .into()
+}
+
 /// The refusal of a change the applier does not take: one that leaves an
 /// image longer than a slot holds, in practice.
 fn unfit(detail: &'static str) -> Error {
@@ -247,7 +257,11 @@ impl AuditLogObject {
             self.store.resync(served);
             return None;
         }
-        Some(refusing())
+        Some(if self.store.copy_owed() {
+            copy_owed()
+        } else {
+            refusing()
+        })
     }
 
     /// Check `changes` against the served state and queue them; returns

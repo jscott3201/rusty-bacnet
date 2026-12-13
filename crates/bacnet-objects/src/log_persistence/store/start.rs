@@ -72,10 +72,10 @@ pub(super) enum Unfinished<F: ImageFamily> {
     /// The damaged journal's copy could not be kept, and the family's
     /// policy does not go on without it. Nothing was written. The start
     /// is whole, its storage open and locked: finish it again, or drop
-    /// it, which closes the storage.
-    // The Audit Log's side takes the start back once that log keeps a
-    // journal (#2921); until then only the tests do.
-    CopyOwed(#[allow(dead_code)] Box<Starting<F>>, Error),
+    /// it, which closes the storage. The Audit Log's writer keeps it and
+    /// finishes it again in place of each image from memory
+    /// ([`WriterSide::owing`](super::writer::WriterSide::owing)).
+    CopyOwed(Box<Starting<F>>, Error),
     /// A storage call failed. The storage is closed.
     Failed(Error),
 }
@@ -272,6 +272,11 @@ pub(super) fn read<F: ImageFamily>(
 }
 
 impl<F: ImageFamily> Starting<F> {
+    /// The writer's state as read.
+    pub(super) fn journal(&self) -> &Journal<F> {
+        &self.journal
+    }
+
     /// The family's side changed the state read as it fitted it to the
     /// log as configured: the finish writes the log as an image, so that
     /// no replay applies the journal to the state as it was.

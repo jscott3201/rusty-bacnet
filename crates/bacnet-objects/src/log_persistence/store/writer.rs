@@ -63,6 +63,7 @@
 //! start uses that to tell damage to synchronized transactions from what
 //! a power loss does to appends no sync had covered ([`super::replay`]).
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::marker::PhantomData;
 use core::ops::Range;
@@ -73,6 +74,7 @@ use bacnet_types::primitives::ObjectIdentifier;
 
 use super::delta::Pending;
 use super::family::{Apply, ImageFamily};
+use super::start::{Starting, Unfinished};
 use super::{MAX_QUEUED_OCTETS, MAX_QUEUED_TRANSACTIONS, MIN_CHECKPOINT_OCTETS};
 use crate::log_persistence::storage::{LogPart, LogStorage};
 use crate::prelude::*;
@@ -104,9 +106,16 @@ pub(super) struct Queue<F: ImageFamily> {
     pub(super) hard_cap: usize,
     /// The writer takes nothing until an image from memory has landed.
     pub(super) refusing: bool,
+    /// Storage failed and no image from memory has landed since, as of
+    /// the writer's last pass. Unlike `refusing`, an image queued or
+    /// being written does not clear it: only one that lands does.
+    pub(super) fault: bool,
     /// How many times an image from memory has dropped queued
     /// transactions in its place ([`Wake::queued_at`]).
     pub(super) dropped: u64,
+    /// The start owes the copy of a damaged journal, and the writer holds
+    /// it unfinished ([`WriterSide::owing`]).
+    pub(super) copy_owed: bool,
     /// For tests: how long the writer waits before it takes the queue,
     /// as a thread woken late does. The log runs ahead of it meanwhile.
     #[cfg(all(test, feature = "std"))]
@@ -123,7 +132,9 @@ impl<F: ImageFamily> Queue<F> {
             journal_len: journal.journal_len,
             hard_cap: journal.hard_cap(),
             refusing: false,
+            fault: false,
             dropped: 0,
+            copy_owed: false,
             #[cfg(all(test, feature = "std"))]
             late: core::time::Duration::ZERO,
         }
@@ -234,9 +245,12 @@ fn at<T>(stage: Stage, result: Result<T, Error>) -> Result<T, Failed> {
 
 /// What the save writer's thread runs.
 pub(super) struct WriterSide<F: ImageFamily> {
-    /// `None` once the log has let go of its storage; see
-    /// [`close`](Self::close).
+    /// `None` once the log has let go of its storage (see
+    /// [`close`](Self::close)), and while `owed` holds the start.
     journal: Mutex<Option<Journal<F>>>,
+    /// A start whose damaged journal's copy could not be kept, which
+    /// each image from memory finishes again ([`owing`](Self::owing)).
+    owed: Mutex<Option<Box<Starting<F>>>>,
     queue: Arc<Mutex<Queue<F>>>,
     generation: Arc<AtomicU64>,
 }
@@ -249,8 +263,92 @@ impl<F: ImageFamily> WriterSide<F> {
     ) -> Self {
         Self {
             journal: Mutex::new(Some(journal)),
+            owed: Mutex::new(None),
             queue,
             generation,
+        }
+    }
+
+    /// A writer for a start that owes the copy of a damaged journal: the
+    /// files are as found and the storage locked. Until the copy is kept
+    /// the writer takes nothing, and the image from memory a failure asks
+    /// for ([`Queue::resync`]) is the start's finish, which keeps the copy
+    /// first and then writes that image; changes queued behind it fail
+    /// with it.
+    pub(super) fn owing(
+        starting: Box<Starting<F>>,
+        queue: Arc<Mutex<Queue<F>>>,
+        generation: Arc<AtomicU64>,
+    ) -> Self {
+        Self {
+            journal: Mutex::new(None),
+            owed: Mutex::new(Some(starting)),
+            queue,
+            generation,
+        }
+    }
+
+    /// Finish the start that owes a copy, with the image queued as the
+    /// state it writes: `None` once it has finished, or when there is no
+    /// such start, for the pass to go on; the job's outcome otherwise.
+    fn finish_owed(&self, slot: &mut Option<Journal<F>>, wake: &Wake) -> Option<Result<(), Error>> {
+        let mut owed = self.owed.lock();
+        let starting = owed.take()?;
+        let queued = self.queue.lock().resync.take();
+        let live = match queued {
+            Some(live) if !wake.checkpoint_only => live,
+            other => {
+                // Nothing to finish with: a change queued alone, which
+                // the log refuses before it queues, or a checkpoint.
+                self.queue.lock().resync = other;
+                *owed = Some(starting);
+                return Some(if wake.checkpoint_only {
+                    Ok(())
+                } else {
+                    Err(refusing())
+                });
+            }
+        };
+        let oid = starting.journal().oid;
+        let finished = starting.finish(move || live);
+        let mut queue = self.queue.lock();
+        match finished {
+            Ok(started) => {
+                let journal = started.journal;
+                self.generation
+                    .store(journal.image_generation, Ordering::Release);
+                queue.journal_len = journal.journal_len;
+                queue.hard_cap = journal.hard_cap();
+                queue.copy_owed = false;
+                *slot = Some(journal);
+                None
+            }
+            Err(unfinished) => {
+                // What was queued behind the image fails with it.
+                queue.pending.clear();
+                queue.refusing = true;
+                Some(Err(match unfinished {
+                    Unfinished::CopyOwed(starting, error) => {
+                        *owed = Some(starting);
+                        error
+                    }
+                    Unfinished::Failed(error) => {
+                        // The copy was kept, and what came after it
+                        // failed: the start closed the storage, which
+                        // the next start finds as it was.
+                        queue.copy_owed = false;
+                        queue.fault = true;
+                        log_warn!(
+                            log = %oid,
+                            %error,
+                            "An Audit Log kept the copy of its damaged journal, but the start \
+                             failed after it: its storage is closed, and it refuses records \
+                             until the next start"
+                        );
+                        error
+                    }
+                }))
+            }
         }
     }
 
@@ -264,7 +362,15 @@ impl<F: ImageFamily> WriterSide<F> {
     /// no longer says it.
     pub(super) fn run(&self, wake: &Wake) -> Result<(), Error> {
         let mut journal = self.journal.lock();
+        if journal.is_none()
+            && let Some(outcome) = self.finish_owed(&mut journal, wake)
+        {
+            return outcome;
+        }
         let Some(journal) = journal.as_mut() else {
+            // An image from memory queued meanwhile cannot land: the log
+            // goes on refusing.
+            self.queue.lock().refusing = true;
             return Err(Error::invalid_config("log storage is closed"));
         };
         if wake.checkpoint_only {
@@ -341,6 +447,7 @@ impl<F: ImageFamily> WriterSide<F> {
         // An image queued since this pass began is the answer to a failure
         // it does not know of yet.
         queue.refusing = journal.refusing && queue.resync.is_none();
+        queue.fault = journal.refusing;
         result
     }
 }
@@ -356,6 +463,8 @@ impl<F: ImageFamily> WriterSide<F> {
         if let Some(journal) = self.journal.lock().take() {
             journal.storage.close();
         }
+        // A start still owed its copy closes its storage as it goes.
+        drop(self.owed.lock().take());
     }
 }
 

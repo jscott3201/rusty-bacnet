@@ -107,11 +107,36 @@ impl AuditStore {
     ) -> Self {
         let generation = Arc::new(AtomicU64::new(journal.image_generation()));
         let queue = Arc::new(Mutex::new(Queue::new(&journal)));
-        let side = Arc::new(WriterSide::new(
-            journal,
-            Arc::clone(&queue),
-            Arc::clone(&generation),
-        ));
+        let side = WriterSide::new(journal, Arc::clone(&queue), Arc::clone(&generation));
+        Self::running(oid, side, queue, generation, image_octets)
+    }
+
+    /// A store whose start owes the copy of a damaged journal: the log
+    /// serves what it read and refuses records, and each image from
+    /// memory, on the backoff of one after a failure, tries the copy
+    /// again and finishes the start ([`WriterSide::owing`]).
+    fn owing(
+        oid: ObjectIdentifier,
+        starting: Box<start::Starting<AuditLogs>>,
+        image_octets: usize,
+    ) -> Self {
+        let generation = Arc::new(AtomicU64::new(starting.journal().image_generation()));
+        let mut queue = Queue::new(starting.journal());
+        queue.refusing = true;
+        queue.copy_owed = true;
+        let queue = Arc::new(Mutex::new(queue));
+        let side = WriterSide::owing(starting, Arc::clone(&queue), Arc::clone(&generation));
+        Self::running(oid, side, queue, generation, image_octets)
+    }
+
+    fn running(
+        oid: ObjectIdentifier,
+        side: WriterSide<AuditLogs>,
+        queue: Arc<Mutex<Queue<AuditLogs>>>,
+        generation: Arc<AtomicU64>,
+        image_octets: usize,
+    ) -> Self {
+        let side = Arc::new(side);
         let close = CloseStorage(Arc::clone(&side));
         let told = Arc::clone(&queue);
         let writer = SaveWriter::new(
@@ -122,7 +147,18 @@ impl AuditStore {
                 // A job fails either with storage, which the writer then
                 // refuses, or because an image from memory took its
                 // change's place before it was stored ([`Wake::queued_at`]).
-                if told.lock().refusing {
+                let (refusing, copy_owed) = {
+                    let queue = told.lock();
+                    (queue.refusing, queue.copy_owed)
+                };
+                if copy_owed {
+                    log_warn!(
+                        audit_log = %oid,
+                        %error,
+                        "An Audit Log still cannot keep the copy of its damaged journal: it serves \
+                         what it loaded, refuses records, and tries again on a backoff"
+                    );
+                } else if refusing {
                     log_warn!(
                         audit_log = %oid,
                         %error,
@@ -174,14 +210,16 @@ impl AuditStore {
     /// failure is queued: the log takes no change meanwhile. A change
     /// queued behind such an image is appended once it lands, and fails
     /// with it if it does not. Once the last image from memory has landed
-    /// the next failure starts the wait from a second again.
+    /// the next failure starts the wait from a second again; while a
+    /// damaged journal's copy is owed none has, so a call while the writer
+    /// tries the copy keeps the wait.
     pub(crate) fn refusing(&mut self) -> bool {
         let queue = Arc::clone(&self.queue);
         let queue = queue.lock();
         if queue.refusing {
             return true;
         }
-        if queue.resync.is_none() {
+        if queue.resync.is_none() && !queue.copy_owed {
             self.retry_delay = None;
             self.retry_at = None;
         }
@@ -189,9 +227,17 @@ impl AuditStore {
     }
 
     /// Whether storage fails the log, for its Reliability: it failed and
-    /// no image from memory has landed since.
+    /// no image from memory has landed since (one queued or being written
+    /// has not), or the copy of a damaged journal is owed.
     pub(crate) fn storage_fault(&self) -> bool {
-        self.queue.lock().refusing
+        let queue = self.queue.lock();
+        queue.fault || queue.copy_owed
+    }
+
+    /// Whether the start still owes the copy of a damaged journal: the
+    /// log refuses records until it is kept.
+    pub(crate) fn copy_owed(&self) -> bool {
+        self.queue.lock().copy_owed
     }
 
     /// Say when the storage fault clears; the writer warns as it starts.
@@ -328,9 +374,11 @@ impl AuditStore {
         let _oid = self.oid;
         Some(StorageRelease::new(move || {
             idle.block();
+            // A start that still owes its copy wrote nothing: storage
+            // holds what the log loaded, and serves.
             let unsaved = {
                 let queue = queue.lock();
-                queue.refusing || queue.has_work()
+                (queue.refusing && !queue.copy_owed) || queue.has_work()
             };
             side.close();
             if unsaved {
@@ -350,24 +398,43 @@ impl AuditOpening {
     /// writer. `live` is the state the log takes, which an image the start
     /// writes holds. Returns the store and the state to serve: `live`, or
     /// the image written from it under its new generation.
+    ///
+    /// A damaged journal whose copy cannot be kept does not refuse the
+    /// log: the files stay as found under the lock, the log serves `live`
+    /// and refuses records, and the copy is tried again
+    /// ([`AuditStore::owing`]), as at each start.
     pub(crate) fn finish(
         self,
         oid: ObjectIdentifier,
         live: AuditLogSnapshot,
     ) -> Result<(AuditStore, AuditLogSnapshot), Error> {
         let measured = self.image_octets;
+        let octets = |live: &AuditLogSnapshot| match measured {
+            Some(octets) => Ok(octets),
+            None => {
+                <AuditLogs as super::family::ImageFamily>::encode(live).map(|image| image.len())
+            }
+        };
         // Copied only when the start writes an image of it.
-        let started = self
-            .starting
-            .finish(|| live.clone())
-            .map_err(start::Unfinished::into_error)?;
+        let started = match self.starting.finish(|| live.clone()) {
+            Ok(started) => started,
+            Err(start::Unfinished::CopyOwed(starting, _error)) => {
+                log_warn!(
+                    audit_log = %oid,
+                    error = %_error,
+                    "An Audit Log could not keep a copy of its damaged journal: it serves what it \
+                     loaded, refuses records, and tries the copy again on a backoff and at each \
+                     start"
+                );
+                let octets = octets(&live)?;
+                return Ok((AuditStore::owing(oid, starting, octets), live));
+            }
+            Err(start::Unfinished::Failed(error)) => return Err(error),
+        };
         let (served, octets) = match started.written {
             Some(written) => (written, started.journal.image_len()),
             None => {
-                let octets = match measured {
-                    Some(octets) => octets,
-                    None => <AuditLogs as super::family::ImageFamily>::encode(&live)?.len(),
-                };
+                let octets = octets(&live)?;
                 (live, octets)
             }
         };

@@ -1,16 +1,20 @@
-//! What a reader sees while storage fails an Audit Log (#2921 part B,
-//! item 3): Reliability is UNRELIABLE_OTHER, and Status_Flags' FAULT
-//! follows it, until the cause clears.
+//! While storage fails an Audit Log (#2921 part B, items 3 and 4): what
+//! a reader sees (Reliability UNRELIABLE_OTHER, with Status_Flags' FAULT
+//! following it, until the cause clears), and a damaged journal whose
+//! copy cannot be kept, which the log serves from and retries.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bacnet_types::enums::{PropertyIdentifier, Reliability};
 use bacnet_types::primitives::PropertyValue;
 
-use super::AuditLogObject;
 use super::held_tests::refusing;
-use crate::log_persistence::MemoryLogFiles;
+use super::journal_tests::{INSTANCE, Images, clocked, notification, record, served};
+use super::test_support::storage;
+use super::{AuditBatchStage, AuditLogObject};
+use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 use crate::traits::{BACnetObject, Timed};
 
 /// Reliability and whether Status_Flags' FAULT is set.
@@ -31,7 +35,8 @@ pub(super) fn fault(log: &AuditLogObject) -> (Reliability, bool) {
 }
 
 /// Storage failed: UNRELIABLE_OTHER with FAULT set while the log refuses
-/// records, both cleared once the image from memory lands.
+/// records, and while an image from memory is queued or being written,
+/// both cleared once the image lands.
 #[test]
 fn a_failed_storage_is_a_fault_until_its_image_lands() {
     let files = MemoryLogFiles::new();
@@ -42,10 +47,225 @@ fn a_failed_storage_is_a_fault_until_its_image_lands() {
     log.wait_for_commits();
     assert_eq!(fault(&log), (Reliability::UNRELIABLE_OTHER, true));
     images.fail.store(false, Ordering::SeqCst);
-    for second in [200, 300, 400] {
+    // The pass at 200 starts the doubled wait, and the one at 300 writes
+    // the image: the fault stands while it is written.
+    log.advance_monotonic_time(Duration::from_secs(200));
+    log.wait_for_commits();
+    let (reached, go) = images.hold();
+    log.advance_monotonic_time(Duration::from_secs(300));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the image was begun");
+    assert_eq!(fault(&log), (Reliability::UNRELIABLE_OTHER, true));
+    go.send(()).unwrap();
+    log.wait_for_commits();
+    assert!(!log.store.refusing());
+    assert_eq!(fault(&log), (Reliability::NO_FAULT_DETECTED, false));
+}
+
+/// Files whose journal is damaged: a byte of its last record's comment.
+fn damaged_journal() -> (MemoryLogFiles, Vec<u8>) {
+    let files = MemoryLogFiles::new();
+    let mut log = clocked(
+        AuditLogObject::new(INSTANCE, "AL-1", 200, storage(&files), LockPolicy::Require).unwrap(),
+    );
+    log.add_record(record(1, 1_000)).unwrap();
+    log.add_record(record(2, 1_000)).unwrap();
+    drop(log);
+    let mut journal = files.journal().unwrap();
+    let at = journal
+        .windows(16)
+        .rposition(|run| run.iter().all(|octet| *octet == b'x'))
+        .unwrap();
+    journal[at] ^= 0x55;
+    files.set_journal(Some(journal.clone()));
+    (files, journal)
+}
+
+/// A log on `files` whose damaged journal's copy fails while
+/// `images.fail_copies` is set.
+fn owing(files: &MemoryLogFiles) -> (AuditLogObject, Arc<Images>) {
+    let images = Images::on(files);
+    images.fail_copies.store(true, Ordering::SeqCst);
+    let log = clocked(
+        AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone(), LockPolicy::Require).unwrap(),
+    );
+    (log, images)
+}
+
+/// A damaged journal whose copy cannot be kept: the log opens, serves
+/// what it loaded, reports the fault, refuses records and holds a peer's
+/// unconfirmed ones, with the files as found and locked. Once the copy
+/// can be kept, a pass keeps it and writes the image, the fault clears,
+/// what was held is stored, and a restart serves the log.
+#[test]
+fn a_damaged_journal_whose_copy_cannot_be_kept_is_served_and_retried() {
+    let (files, journal) = damaged_journal();
+    let (mut log, images) = owing(&files);
+    let loaded = served(&log);
+    assert_eq!(fault(&log), (Reliability::UNRELIABLE_OTHER, true));
+    assert!(log.add_record(record(3, 0)).is_err());
+    let stage = log
+        .stage_notification_batch(&[notification(4, 0)], 2_000, None)
+        .unwrap();
+    assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
+    log.wait_for_commits();
+    assert_eq!(served(&log).records, loaded.records);
+    assert_eq!(files.journal(), Some(journal), "the files as found");
+    assert!(files.damaged().is_empty());
+    assert!(files.is_locked());
+    assert_eq!(fault(&log), (Reliability::UNRELIABLE_OTHER, true));
+    // While a try runs the fault stands, and a peer's notification is
+    // still held.
+    let (reached, go) = images.hold();
+    log.advance_monotonic_time(Duration::from_secs(10));
+    log.advance_monotonic_time(Duration::from_secs(20));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the copy was tried");
+    assert_eq!(fault(&log), (Reliability::UNRELIABLE_OTHER, true));
+    let stage = log
+        .stage_notification_batch(&[notification(6, 0)], 2_000, None)
+        .unwrap();
+    assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
+    go.send(()).unwrap();
+    log.wait_for_commits();
+
+    images.fail_copies.store(false, Ordering::SeqCst);
+    for second in [100, 200, 300, 400] {
         log.advance_monotonic_time(Duration::from_secs(second));
         log.wait_for_commits();
     }
-    assert!(!log.store.refusing());
     assert_eq!(fault(&log), (Reliability::NO_FAULT_DETECTED, false));
+    assert_eq!(files.damaged().len(), 1, "the copy is kept");
+    assert_eq!(log.held_notifications(), 0, "what was held is stored");
+    log.add_record(record(5, 0)).unwrap();
+    let ended = served(&log);
+    assert_eq!(ended.records.len(), loaded.records.len() + 3);
+    drop(log);
+    let restarted =
+        AuditLogObject::new(INSTANCE, "AL-1", 200, storage(&files), LockPolicy::Require).unwrap();
+    assert_eq!(served(&restarted), ended);
+}
+
+/// The copy is tried again on the backoff of an image after a failure:
+/// at the first pass, then after waits that double from a second, each
+/// counted from the pass after a try, until they stand at a minute.
+#[test]
+fn a_copy_owed_is_retried_on_a_doubling_backoff_capped_at_a_minute() {
+    let (files, _) = damaged_journal();
+    let (mut log, images) = owing(&files);
+    let mut tries = Vec::new();
+    for second in 0..=200 {
+        let before = images.copies.load(Ordering::SeqCst);
+        log.advance_monotonic_time(Duration::from_secs(second));
+        log.wait_for_commits();
+        if images.copies.load(Ordering::SeqCst) > before {
+            tries.push(second);
+        }
+    }
+    assert_eq!(tries, [0, 2, 5, 10, 19, 36, 69, 130, 191]);
+    assert_eq!(fault(&log), (Reliability::UNRELIABLE_OTHER, true));
+}
+
+/// A peer's notification that comes while the writer tries the copy
+/// keeps the backoff: the next try waits its doubled second.
+#[test]
+fn a_notification_during_a_copy_try_keeps_the_backoff() {
+    let (files, _) = damaged_journal();
+    let (mut log, images) = owing(&files);
+    let (reached, go) = images.hold();
+    log.advance_monotonic_time(Duration::from_secs(0));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the copy was tried");
+    let stage = log
+        .stage_notification_batch(&[notification(4, 0)], 2_000, None)
+        .unwrap();
+    assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
+    go.send(()).unwrap();
+    log.wait_for_commits();
+    let tried = images.copies.load(Ordering::SeqCst);
+    log.advance_monotonic_time(Duration::from_secs(1));
+    log.wait_for_commits();
+    assert_eq!(images.copies.load(Ordering::SeqCst), tried, "not due yet");
+    log.advance_monotonic_time(Duration::from_secs(2));
+    log.wait_for_commits();
+    assert_eq!(images.copies.load(Ordering::SeqCst), tried + 1);
+}
+
+/// The copy is kept, but the image after it fails: the start closed the
+/// storage, so the log refuses records with the fault until a restart,
+/// which copies the journal again and starts from what it loaded.
+#[test]
+fn an_image_that_fails_after_the_copy_leaves_the_fault_until_a_restart() {
+    let (files, _) = damaged_journal();
+    let (mut log, images) = owing(&files);
+    let loaded = served(&log);
+    images.fail_copies.store(false, Ordering::SeqCst);
+    images.fail.store(true, Ordering::SeqCst);
+    for second in [0, 100, 200] {
+        log.advance_monotonic_time(Duration::from_secs(second));
+        log.wait_for_commits();
+    }
+    assert_eq!(files.damaged().len(), 1, "the copy is kept");
+    assert!(!files.is_locked(), "the start closed the storage");
+    assert_eq!(fault(&log), (Reliability::UNRELIABLE_OTHER, true));
+    assert!(log.add_record(record(3, 0)).is_err());
+    // Each try since has found the storage closed: the log still refuses,
+    // and holds a peer's unconfirmed notifications.
+    let stage = log
+        .stage_notification_batch(&[notification(4, 0)], 2_000, None)
+        .unwrap();
+    assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
+    drop(log);
+    let restarted =
+        AuditLogObject::new(INSTANCE, "AL-1", 200, storage(&files), LockPolicy::Require).unwrap();
+    assert_eq!(fault(&restarted), (Reliability::NO_FAULT_DETECTED, false));
+    assert_eq!(served(&restarted).records, loaded.records);
+    assert_eq!(files.damaged().len(), 2);
+}
+
+/// A log let go of while it still owes the copy wrote nothing: its
+/// release succeeds and frees the files, which the next start finds as
+/// they were and tries again.
+#[test]
+fn a_log_that_owes_its_copy_lets_go_of_the_files_as_found() {
+    let (files, journal) = damaged_journal();
+    let (mut log, _images) = owing(&files);
+    let release = crate::durable::DurableWrites::release_storage(&mut log).unwrap();
+    release.finish().unwrap();
+    assert!(!files.is_locked());
+    assert_eq!(files.journal(), Some(journal));
+    drop(log);
+    let (again, _) = owing(&files);
+    assert_eq!(fault(&again), (Reliability::UNRELIABLE_OTHER, true));
+}
+
+/// A copy past the highest number spends the numbers: the log owes its
+/// copy, with the fault, until the operator takes that copy away; the
+/// next try then keeps the copy under the first number.
+#[test]
+fn spent_copy_numbers_are_a_fault_until_the_highest_copy_is_taken_away() {
+    let (files, journal) = damaged_journal();
+    files.set_damaged(u32::MAX, Some(vec![9]));
+    let mut log = clocked(
+        AuditLogObject::new(INSTANCE, "AL-1", 200, storage(&files), LockPolicy::Require).unwrap(),
+    );
+    for second in [0, 100, 200] {
+        log.advance_monotonic_time(Duration::from_secs(second));
+        log.wait_for_commits();
+    }
+    assert_eq!(fault(&log), (Reliability::UNRELIABLE_OTHER, true));
+    assert!(log.add_record(record(3, 0)).is_err());
+    assert_eq!(files.damaged(), [(u32::MAX, vec![9])]);
+
+    files.set_damaged(u32::MAX, None);
+    for second in [300, 400, 500] {
+        log.advance_monotonic_time(Duration::from_secs(second));
+        log.wait_for_commits();
+    }
+    assert_eq!(fault(&log), (Reliability::NO_FAULT_DETECTED, false));
+    assert_eq!(files.damaged(), [(1, journal)]);
+    log.add_record(record(4, 0)).unwrap();
 }

@@ -65,6 +65,17 @@ impl MemoryLogFiles {
         self.set_part(LogPart::Journal, octets);
     }
 
+    /// Put a damaged journal copy under `number`, or take it away, as an
+    /// operator would. Test support, not a stable API.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_damaged(&self, number: u32, octets: Option<Vec<u8>>) {
+        let mut disk = self.0.lock();
+        match octets {
+            Some(octets) => disk.damaged.insert(number, octets),
+            None => disk.damaged.remove(&number),
+        };
+    }
+
     /// The damaged journal copies kept, by number.
     pub fn damaged(&self) -> Vec<(u32, Vec<u8>)> {
         let disk = self.0.lock();

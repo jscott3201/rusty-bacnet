@@ -101,9 +101,9 @@ impl AuditLogObject {
     }
 
     /// Whether the log holds unconfirmed notifications rather than
-    /// staging them: it refuses records.
+    /// staging them: it refuses records, or owes a damaged journal's copy.
     pub(super) fn holds_notifications(&mut self) -> bool {
-        self.store.refusing()
+        self.store.refusing() || self.store.copy_owed()
     }
 
     /// The octets `notification` encodes to.

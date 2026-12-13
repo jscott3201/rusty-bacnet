@@ -12726,6 +12726,16 @@ local calls with their error. Every Audit Log serves Reliability:
 UNRELIABLE_OTHER while its storage fails it, with Status_Flags' FAULT set,
 and otherwise what its forwarding reports, or NO_FAULT_DETECTED.
 
+A damaged journal is copied to `<base>.journal.damaged.<n>` before the log
+writes anything. When that copy cannot be kept (storage fails it, or the
+copy numbers have run out: take the copy with the highest number away),
+the log still opens: it serves what it loaded, leaves the files as they
+were found under its lock, refuses records and holds unconfirmed
+notifications as above, and serves UNRELIABLE_OTHER. It tries the copy
+again on the server's pass, after a wait that doubles from a second to a
+minute, and at each start; once the copy is kept it writes its image and
+the fault clears.
+
 Unconfirmed receipt never emits a response and never stores a confirmed receipt.
 Query authorization, sustained rate limiting, and multi-log routing
 policy are not provided. The standalone server optionally forwards changed

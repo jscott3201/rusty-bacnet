@@ -146,8 +146,12 @@ pub(super) struct Images {
     pub(super) fail: AtomicBool,
     /// Images failed so far.
     pub(super) failed: AtomicUsize,
-    /// The next image's start reports on the first and waits for the
-    /// second.
+    /// Fail every copy of a damaged journal while set.
+    pub(super) fail_copies: AtomicBool,
+    /// Copies of a damaged journal tried so far.
+    pub(super) copies: AtomicUsize,
+    /// The next image's start, or copy of a damaged journal, reports on
+    /// the first and waits for the second.
     hold: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
@@ -157,6 +161,8 @@ impl Images {
             inner: Counted::on(files),
             fail: AtomicBool::new(false),
             failed: AtomicUsize::new(0),
+            fail_copies: AtomicBool::new(false),
+            copies: AtomicUsize::new(0),
             hold: Mutex::new(None),
         })
     }
@@ -224,6 +230,16 @@ impl LogStorage for Images {
     }
 
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {
+        self.copies.fetch_add(1, Ordering::SeqCst);
+        // A start owed its copy tries it before any image.
+        let hold = self.hold.lock().unwrap().take();
+        if let Some((reached, go)) = hold {
+            let _ = reached.send(());
+            let _ = go.recv();
+        }
+        if self.fail_copies.load(Ordering::SeqCst) {
+            return Err(crate::snapshot::backend_failed("injected copy failure").into());
+        }
         self.inner.keep_damaged(most)
     }
 
