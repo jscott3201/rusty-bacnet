@@ -85,6 +85,9 @@ pub(crate) enum Finding {
 pub(crate) struct Recovered<F: ImageFamily> {
     /// The state to serve: `None` for a log that starts as configured.
     pub(crate) snapshot: Option<F::Snapshot>,
+    /// The octets that state takes as an image, for a family whose
+    /// applier keeps that measure and took it ([`Apply::image_octets`]).
+    pub(crate) image_octets: Option<usize>,
     /// The slot the image came from.
     pub(crate) slot: Option<usize>,
     /// That image's generation, total and length in octets.
@@ -244,6 +247,7 @@ pub(crate) fn recover<F: ImageFamily>(
         }
         return Ok(Recovered {
             snapshot: None,
+            image_octets: None,
             slot: None,
             image: None,
             passed_over,
@@ -263,9 +267,13 @@ pub(crate) fn recover<F: ImageFamily>(
     let upgrade = newest.version < F::SCHEMA_VERSION;
     let slot = Some(newest.slot);
     let mut replaying = F::replaying(newest.snapshot);
+    if !upgrade {
+        replaying.slot_octets(newest.length);
+    }
     let Some(journal) = journal else {
         let snapshot = replaying.into_snapshot();
         return Ok(Recovered {
+            image_octets: None,
             total_record_count: F::total_record_count(&snapshot),
             snapshot: Some(snapshot),
             slot,
@@ -286,6 +294,7 @@ pub(crate) fn recover<F: ImageFamily>(
     }
     let replayed = replay.finish();
     let finding = finding(journal, &replayed, &of_image, upgrade, F::POLICY);
+    let image_octets = replaying.image_octets();
     let mut snapshot = replaying.into_snapshot();
     let mut skipped = 0;
     let mut highest_number = replayed.highest_number.max(generation);
@@ -327,6 +336,7 @@ pub(crate) fn recover<F: ImageFamily>(
     Ok(Recovered {
         total_record_count: F::total_record_count(&snapshot),
         snapshot: Some(snapshot),
+        image_octets,
         slot,
         image,
         passed_over,

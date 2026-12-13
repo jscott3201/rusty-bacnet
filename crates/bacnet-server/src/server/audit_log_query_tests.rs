@@ -1,8 +1,8 @@
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::{AuditLogObject, test_support};
 use bacnet_services::audit::{
     AuditLogQueryAck, AuditLogQueryRequest, BACnetAuditLogQueryParameters,
 };
@@ -13,20 +13,6 @@ use bacnet_types::enums::{AuditOperation, BACnetSuccessFilter, ErrorClass, Error
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
 use super::*;
-
-#[derive(Default)]
-struct MemoryPersistence(StdMutex<Option<AuditLogSnapshot>>);
-
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
-}
 
 fn notification(source: ObjectIdentifier, target: ObjectIdentifier) -> BACnetAuditNotification {
     BACnetAuditNotification {
@@ -74,7 +60,7 @@ async fn audit_log_query_dispatch_returns_a_typed_complex_ack() {
     let mut database = ObjectDatabase::new();
     database
         .add(Box::new(
-            AuditLogObject::new(7, "Audit-7", 4, Arc::new(MemoryPersistence::default())).unwrap(),
+            AuditLogObject::new(7, "Audit-7", 4, test_support::memory()).unwrap(),
         ))
         .unwrap();
     let db = Arc::new(RwLock::new(database));
@@ -159,8 +145,7 @@ async fn audit_log_query_dispatch_applies_three_state_filter_to_typed_complex_ac
     let audit_log = ObjectIdentifier::new(ObjectType::AUDIT_LOG, 7).unwrap();
     let source = ObjectIdentifier::new(ObjectType::DEVICE, 1).unwrap();
     let target = ObjectIdentifier::new(ObjectType::DEVICE, 2).unwrap();
-    let mut log =
-        AuditLogObject::new(7, "Audit-7", 4, Arc::new(MemoryPersistence::default())).unwrap();
+    let mut log = AuditLogObject::new(7, "Audit-7", 4, test_support::memory()).unwrap();
     log.add_record(BACnetAuditLogRecord {
         timestamp: timestamp(),
         datum: BACnetAuditLogDatum::AuditNotification(notification(source, target)),

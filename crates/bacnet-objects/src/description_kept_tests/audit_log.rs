@@ -6,17 +6,9 @@
 use bacnet_types::enums::ObjectType;
 
 use super::*;
-use crate::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use crate::audit::test_support::stored;
+use crate::audit::{AuditLogObject, AuditLogSnapshot};
 use crate::snapshot::audit_log;
-
-impl AuditLogPersistence for Memory<AuditLogSnapshot> {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.saved())
-    }
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        self.store(snapshot)
-    }
-}
 
 kept_object!(
     AuditLogObject,
@@ -41,24 +33,94 @@ fn saved_state(description: Option<String>) -> AuditLogSnapshot {
     }
 }
 
-fn open(storage: Arc<Memory<AuditLogSnapshot>>) -> Result<Box<dyn KeptObject>, Error> {
-    Ok(Box::new(AuditLogObject::new(1, "AL", 8, storage)?))
-}
-
-/// The slot's tag and its schema version: the tag stays `RBALOG01`, so the
-/// version is what a Description changes.
+/// The tag and schema version 0.16 wrote `saved` under: the tag stays
+/// `RBALOG01`, so the version is what a Description changes. This build
+/// writes version 5 either way; the state's own version still tells
+/// whether it holds one.
 fn tag(saved: &AuditLogSnapshot) -> [u8; 8] {
     tag_of(audit_log::encode(saved).map(|octets| octets[2..].to_vec()))
 }
 
-/// The Audit Log, on storage holding `saved` as its Description.
+/// The Audit Log on storage that counts its journal syncs: a kept write
+/// is one.
+struct AuditCase {
+    storage: Arc<Counted>,
+}
+
+impl AuditCase {
+    fn stored(&self) -> AuditLogSnapshot {
+        stored(&self.storage.files, oid(ObjectType::AUDIT_LOG))
+            .unwrap()
+            .expect("an image")
+    }
+}
+
+impl Kept for AuditCase {
+    fn open(&self) -> Box<dyn KeptObject> {
+        self.try_open().unwrap()
+    }
+    fn try_open(&self) -> Result<Box<dyn KeptObject>, Error> {
+        Ok(Box::new(AuditLogObject::new(
+            1,
+            "AL",
+            8,
+            Arc::clone(&self.storage) as _,
+        )?))
+    }
+    fn saves(&self) -> usize {
+        self.storage.syncs() as usize
+    }
+    /// The next storage step fails, once: the write that takes it is
+    /// refused.
+    fn fail(&self, fail: bool) {
+        if fail {
+            self.storage.fail_next();
+        }
+    }
+    fn saved_description(&self) -> Option<String> {
+        self.stored().description
+    }
+    fn other(&self) -> (P, PropertyValue) {
+        (P::BUFFER_SIZE, PropertyValue::Unsigned(4))
+    }
+    fn has_setter(&self) -> bool {
+        true
+    }
+    fn clears(&self) -> bool {
+        true
+    }
+    fn saved_tag(&self) -> Option<[u8; 8]> {
+        Some(tag(&self.stored()))
+    }
+}
+
+/// The Audit Log, on storage holding `saved` as its Description, as 0.16
+/// left it.
 pub(super) fn cases(saved: Option<&str>) -> Vec<Box<dyn Kept>> {
-    vec![Box::new(Case {
-        storage: Memory::holding(Some(saved_state(saved.map(String::from)))),
-        open,
-        description: |saved: &AuditLogSnapshot| saved.description.as_ref(),
-        other: (P::BUFFER_SIZE, PropertyValue::Unsigned(4)),
-        tag: Some(tag),
+    let state = saved_state(saved.map(String::from));
+    let image = match audit_log::encode(&state) {
+        Ok(image) => image,
+        Err(_) => {
+            // Past the cap the codec refuses to encode: the image's last
+            // field is the text, behind its 32-bit length.
+            let saved = saved.expect("only a Description fails to encode");
+            let kept = &saved[..16 * 1024];
+            let mut image = audit_log::encode(&saved_state(Some(kept.into()))).unwrap();
+            let extra = &saved.as_bytes()[kept.len()..];
+            let end = image.len() - 4;
+            let length_at = end - kept.len() - 4;
+            image[length_at..length_at + 4].copy_from_slice(&(saved.len() as u32).to_be_bytes());
+            image.splice(end..end, extra.iter().copied());
+            let payload = (image.len() - 4 - 26) as u32;
+            image[22..26].copy_from_slice(&payload.to_be_bytes());
+            reseal(&mut image);
+            image
+        }
+    };
+    let files = MemoryLogFiles::new();
+    files.set_slot(1, Some(image));
+    vec![Box::new(AuditCase {
+        storage: Counted::on(&files),
     })]
 }
 
@@ -86,19 +148,22 @@ fn only_a_described_slot_takes_version_4() {
 }
 
 /// Storage a release before #2407 saved has no Description: the log opens
-/// on it, serves the configured text, and keeps writing version 3 until a
-/// peer writes one.
+/// on it, serves the configured text, and stores none until a peer writes
+/// one.
 #[test]
 fn a_log_saved_before_the_description_was_kept_opens() {
-    let storage = Memory::holding(Some(saved_state(None)));
-    let mut log = AuditLogObject::new(1, "AL", 8, storage.clone()).unwrap();
+    let files = MemoryLogFiles::new();
+    files.set_slot(1, Some(audit_log::encode(&saved_state(None)).unwrap()));
+    let mut log =
+        AuditLogObject::new(1, "AL", 8, crate::audit::test_support::storage(&files)).unwrap();
+    let saved = || stored(&files, oid(ObjectType::AUDIT_LOG)).unwrap().unwrap();
     log.set_description("configured");
     assert_eq!(description(&log), text("configured"));
     write(&mut log, P::BUFFER_SIZE, PropertyValue::Unsigned(4)).unwrap();
-    assert_eq!(storage.saved().unwrap().description, None);
+    assert_eq!(saved().description, None);
     write(&mut log, P::DESCRIPTION, text("lobby")).unwrap();
     assert_eq!(log.written_description(), Some("lobby"));
-    let saved = storage.saved().unwrap();
+    let saved = saved();
     assert_eq!(saved.description.as_deref(), Some("lobby"));
     assert_eq!(saved.capacity, 4);
 }

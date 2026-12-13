@@ -2,9 +2,8 @@
 //! costs a server's readers, and what it writes.
 //!
 //! Each step puts `--logs` full logs of the step's size in a B/IP server's
-//! database, kept in files in a temporary directory (a Trend Log's journal
-//! and images, an Audit Log's image at every commit; each save ends with
-//! `File::sync_all`). For `--duration`
+//! database, kept in files in a temporary directory (each log's journal
+//! and images; each save ends with `File::sync_all`). For `--duration`
 //! seconds one task appends records to them in turn at `--rate` records a
 //! second (0: as fast as it can), as the trend poller does, each under its
 //! own hold of the database write guard, while `--readers` clients read an
@@ -16,19 +15,17 @@
 //!   once-a-second pass checks. Each record is appended to the journal by
 //!   the log's writer thread; the image is written at a checkpoint.
 //! - `audit`: Audit Logs, each record a one-notification batch staged as
-//!   the server stages one: built and checked under the guard, committed
-//!   with the guard dropped, taken under the guard again.
+//!   the server stages one: built and checked under the guard, appended
+//!   to the journal and synchronized with the guard dropped, taken under
+//!   the guard again.
 //!
 //! Each hold of the guard is timed in nanoseconds. Beside all holds, the
 //! scenario keeps the holds that start a save: a Trend Log's 100th record
 //! since its last save (a save the time trigger starts is not told apart,
 //! and the server's own pass, which starts it, is not timed), or an Audit
-//! Log record's two holds together. A Trend Log's octets are counted as
-//! its storage is handed them. An Audit Log's are counted by encoding each
-//! image once more after its save, on the log's writer thread
-//! ([`CountingStorage::file_counted`]); the next save waits for that
-//! encode, so `--no-octets` leaves it out where the save sets the pace (an
-//! Audit Log taking records as fast as it can).
+//! Log record's two holds together. Every log's octets are counted as its
+//! storage is handed them, which costs nothing more; `--no-octets` leaves
+//! them out of the report.
 //!
 //! The step's curve point is the readers'; the persistence figures (records
 //! appended a second, the guard's holds, read latency up to the maximum,
@@ -91,7 +88,7 @@ pub struct LogsOptions {
     pub readers: u32,
     /// The Trend Logs' time trigger.
     pub commit_interval: Duration,
-    /// Count the octets handed to storage (see the module comment).
+    /// Report the octets handed to storage (see the module comment).
     pub count_octets: bool,
 }
 
@@ -155,11 +152,7 @@ impl Logs {
         };
         for instance in 1..=options.logs {
             let base = dir.join(&format!("log-{instance}"));
-            let storage = if options.count_octets {
-                CountingStorage::file_counted(&base)
-            } else {
-                CountingStorage::file(&base)
-            };
+            let storage = CountingStorage::file(&base);
             let next = match options.kind {
                 Kind::Trend => {
                     let (mut log, next) = filled::<TrendLogObject>(instance, size, &storage);

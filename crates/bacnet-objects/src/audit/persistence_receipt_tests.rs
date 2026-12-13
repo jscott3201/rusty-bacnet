@@ -1,6 +1,3 @@
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use bacnet_types::bitstring::LogStatus;
 use bacnet_types::constructed::{
     BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditLogRecordResult,
@@ -9,24 +6,23 @@ use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
 use super::persistence::encode_snapshot_v1;
+use super::test_support::{storage, stored};
 use super::{
-    AuditLogPersistence, AuditLogSnapshot, CompletedAuditReceipt, FileAuditLogPersistence,
-    MAX_AUDIT_RECEIPT_KEY_BYTES, MAX_COMPLETED_AUDIT_RECEIPTS,
+    AuditLogSnapshot, CompletedAuditReceipt, MAX_AUDIT_RECEIPT_KEY_BYTES,
+    MAX_COMPLETED_AUDIT_RECEIPTS,
 };
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+use crate::log_persistence::MemoryLogFiles;
+use crate::snapshot::audit_log;
 
 #[test]
-fn forwarding_v1_reopen_reapplies_member_of_without_rewriting_snapshot() {
+fn forwarding_v1_reopen_reapplies_member_of_and_keeps_the_old_slot() {
     use crate::traits::BACnetObject;
-    use std::sync::Arc;
 
-    let base = temp_base("forwarding");
-    let storage = Arc::new(FileAuditLogPersistence::new(&base).unwrap());
+    let files = MemoryLogFiles::new();
     let expected = snapshot_with_record();
     let bytes = encode_snapshot_v1(&expected).unwrap();
-    std::fs::write(&storage.slot_paths()[1], &bytes).unwrap();
-    let mut log = super::AuditLogObject::new(1, "v1", 1, storage.clone()).unwrap();
+    files.set_slot(1, Some(bytes.clone()));
+    let mut log = super::AuditLogObject::new(1, "v1", 1, storage(&files)).unwrap();
     assert!(log.audit_log().and_then(|log| log.forwarding()).is_none());
     let parent = bacnet_types::constructed::BACnetDeviceObjectReference {
         device_identifier: Some(ObjectIdentifier::new(ObjectType::DEVICE, 20).unwrap()),
@@ -40,28 +36,17 @@ fn forwarding_v1_reopen_reapplies_member_of_without_rewriting_snapshot() {
             .parent(),
         &parent
     );
-    assert_eq!(log.current_snapshot(), expected);
+    // The open wrote the state again, one generation on, as version 5 in
+    // the other slot; the old slot is left as it was.
+    let upgraded = AuditLogSnapshot {
+        generation: expected.generation + 1,
+        ..expected
+    };
+    assert_eq!(log.current_snapshot(), upgraded);
     assert!(log.current_snapshot().completed_receipts.is_empty());
-    assert_eq!(storage.load(oid()).unwrap().unwrap(), expected);
-    assert_eq!(std::fs::read(&storage.slot_paths()[1]).unwrap(), bytes);
-    assert!(!storage.slot_paths()[0].exists());
-    cleanup(&base);
-}
-
-fn temp_base(label: &str) -> PathBuf {
-    let serial = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "rusty-bacnet-audit-receipt-{label}-{}-{serial}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join("state")
-}
-
-fn cleanup(base: &Path) {
-    if let Some(parent) = base.parent() {
-        let _ = std::fs::remove_dir_all(parent);
-    }
+    assert_eq!(stored(&files, oid()).unwrap().unwrap(), upgraded);
+    assert_eq!(files.slot(1), Some(bytes));
+    assert_eq!(&files.slot(0).unwrap()[8..10], &5u16.to_be_bytes());
 }
 
 fn oid() -> ObjectIdentifier {
@@ -121,17 +106,14 @@ fn rewrite_checksum(data: &mut [u8]) {
 
 #[test]
 fn schema_v1_loads_with_empty_receipts_and_v2_round_trips_them() {
-    let base = temp_base("migration");
-    let storage = FileAuditLogPersistence::new(&base).unwrap();
     let v1 = snapshot_with_record();
-    std::fs::write(&storage.slot_paths()[1], encode_snapshot_v1(&v1).unwrap()).unwrap();
-    assert_eq!(storage.load(oid()).unwrap().unwrap(), v1);
+    let decoded = audit_log::decode(oid(), &encode_snapshot_v1(&v1).unwrap()).unwrap();
+    assert_eq!(decoded, v1);
 
     let receipt = CompletedAuditReceipt::new(b"exact-request".to_vec(), 1_725_000_000_123).unwrap();
     let v2 = snapshot(vec![receipt]);
-    storage.commit(&v2).unwrap();
-    assert_eq!(storage.load(oid()).unwrap().unwrap(), v2);
-    cleanup(&base);
+    let decoded = audit_log::decode(oid(), &audit_log::encode(&v2).unwrap()).unwrap();
+    assert_eq!(decoded, v2);
 }
 
 #[test]
@@ -139,38 +121,39 @@ fn unknown_and_malformed_v2_receipt_fields_fail_closed() {
     const RECEIPT_COUNT_OFFSET: usize = 26 + 4 + 1 + 8 + 4;
     const RECEIPT_KEY_LENGTH_OFFSET: usize = RECEIPT_COUNT_OFFSET + 4 + 8;
 
-    let base = temp_base("malformed");
-    let storage = FileAuditLogPersistence::new(&base).unwrap();
     let valid = snapshot(vec![CompletedAuditReceipt::new(vec![1], 100).unwrap()]);
-    storage.commit(&valid).unwrap();
-    let active = storage.slot_paths()[1].clone();
-    let original = std::fs::read(&active).unwrap();
+    let original = audit_log::encode(&valid).unwrap();
+    // Each patched slot is refused by a start, which leaves it as found.
+    let refused = |image: Vec<u8>| {
+        let files = MemoryLogFiles::new();
+        files.set_slot(1, Some(image.clone()));
+        assert!(super::AuditLogObject::new(1, "AL-1", 2, storage(&files)).is_err());
+        assert_eq!(files.slot(1), Some(image));
+        // Opening makes a missing slot, with nothing in it.
+        assert!(files.slot(0).unwrap_or_default().is_empty());
+        true
+    };
 
     let mut unknown = original.clone();
     unknown[8..10].copy_from_slice(&6u16.to_be_bytes());
     rewrite_checksum(&mut unknown);
-    std::fs::write(&active, unknown).unwrap();
-    assert!(storage.load(oid()).is_err());
+    assert!(refused(unknown));
 
     let mut count_overflow = original.clone();
     count_overflow[RECEIPT_COUNT_OFFSET..RECEIPT_COUNT_OFFSET + 4]
         .copy_from_slice(&((MAX_COMPLETED_AUDIT_RECEIPTS + 1) as u32).to_be_bytes());
     rewrite_checksum(&mut count_overflow);
-    std::fs::write(&active, count_overflow).unwrap();
-    assert!(storage.load(oid()).is_err());
+    assert!(refused(count_overflow));
 
     let mut key_overflow = original.clone();
     key_overflow[RECEIPT_KEY_LENGTH_OFFSET..RECEIPT_KEY_LENGTH_OFFSET + 4]
         .copy_from_slice(&((MAX_AUDIT_RECEIPT_KEY_BYTES + 1) as u32).to_be_bytes());
     rewrite_checksum(&mut key_overflow);
-    std::fs::write(&active, key_overflow).unwrap();
-    assert!(storage.load(oid()).is_err());
+    assert!(refused(key_overflow));
 
     let mut truncated_key = original;
     truncated_key[RECEIPT_KEY_LENGTH_OFFSET..RECEIPT_KEY_LENGTH_OFFSET + 4]
         .copy_from_slice(&2u32.to_be_bytes());
     rewrite_checksum(&mut truncated_key);
-    std::fs::write(&active, truncated_key).unwrap();
-    assert!(storage.load(oid()).is_err());
-    cleanup(&base);
+    assert!(refused(truncated_key));
 }

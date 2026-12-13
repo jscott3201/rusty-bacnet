@@ -110,7 +110,9 @@ impl LogIdentities<'_> {
             Self::Buffer(records) => Ok(records.record_position(sequence_number)),
             Self::Audit(records) => {
                 // The store numbers its records on by one from the oldest,
-                // wrapping 2^64 - 1 to 1, so the number says where to look.
+                // wrapping 2^64 - 1 to 1, so the number says where to look;
+                // past the numbers of a change storage failed to keep, which
+                // no record takes, the search below finds it.
                 let computed = records.front().and_then(|oldest| {
                     let offset = sequence_offset(oldest.sequence_number, sequence_number)?;
                     usize::try_from(offset).ok()

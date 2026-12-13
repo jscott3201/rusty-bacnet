@@ -5,8 +5,8 @@
 //! for a NULL.
 
 use super::audit_log_buffer_wire_tests::{
-    HeldStorage, SIMPLE_ACK_WPM, SIMPLE_ACK_WRITE, WAIT, attempt, audit_log, fixture, log_attempts,
-    write, write_error,
+    HeldAuditStorage, SIMPLE_ACK_WPM, SIMPLE_ACK_WRITE, WAIT, attempt, audit_log, fixture,
+    log_attempts, write, write_error,
 };
 use super::mutation_list_wire_tests::wire;
 use super::*;
@@ -20,7 +20,7 @@ fn text(text: &str) -> PropertyValue {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_written_description_is_committed_off_the_guard_and_survives_a_rebuild() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     let (started, go) = storage.hold();
     let sending = tokio::spawn({
@@ -57,7 +57,7 @@ async fn a_written_description_is_committed_off_the_guard_and_survives_a_rebuild
 
 #[tokio::test]
 async fn a_description_that_cannot_be_committed_is_refused_with_the_old_one_kept() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     assert_eq!(
         write(&fixture, P::DESCRIPTION, text("lobby")).await,
@@ -77,7 +77,7 @@ async fn a_description_that_cannot_be_committed_is_refused_with_the_old_one_kept
 
 #[tokio::test]
 async fn a_null_description_commits_nothing() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     let commits = storage.commits.load(Ordering::SeqCst);
     assert_eq!(
@@ -97,7 +97,7 @@ async fn a_null_description_commits_nothing() {
 /// A WritePropertyMultiple of Description and Enable commits once.
 #[tokio::test]
 async fn a_write_property_multiple_with_description_commits_once() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     let commits = storage.commits.load(Ordering::SeqCst);
     let request = log_attempts(

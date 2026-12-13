@@ -4,11 +4,12 @@
 
 use bacnet_types::error::RemoteError;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, mpsc};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::AuditLogObject;
+use bacnet_objects::audit::test_support::HeldAuditStorage;
 use bacnet_objects::binary::BinaryValueObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_services::audit::{
@@ -27,57 +28,11 @@ use super::super::*;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// Audit Log storage whose commits can fail, or wait until the test lets
-/// each one go.
-#[derive(Default)]
-struct HeldStorage {
-    snapshot: StdMutex<Option<AuditLogSnapshot>>,
-    commits: AtomicUsize,
-    fail: AtomicBool,
-    hold: StdMutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-}
-
-impl HeldStorage {
-    /// Make every later commit report on the first channel and wait for a
-    /// message on the second.
-    fn hold(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
-        let (started, started_rx) = mpsc::channel();
-        let (go, go_rx) = mpsc::channel();
-        *self.hold.lock().unwrap() = Some((started, go_rx));
-        (started_rx, go)
-    }
-
-    fn committed(&self) -> AuditLogSnapshot {
-        self.snapshot.lock().unwrap().clone().unwrap()
-    }
-}
-
-impl AuditLogPersistence for HeldStorage {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.snapshot.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        if let Some((started, go)) = &*self.hold.lock().unwrap() {
-            let _ = started.send(());
-            let _ = go.recv();
-        }
-        if self.fail.load(Ordering::SeqCst) {
-            return Err(Error::Transport(std::io::Error::other(
-                "injected commit failure",
-            )));
-        }
-        *self.snapshot.lock().unwrap() = Some(snapshot.clone());
-        self.commits.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
 fn audit_log() -> ObjectIdentifier {
     oid(ObjectType::AUDIT_LOG, 7)
 }
 
-async fn server(storage: &Arc<HeldStorage>) -> Arc<BACnetServer<TestTransport>> {
+async fn server(storage: &Arc<HeldAuditStorage>) -> Arc<BACnetServer<TestTransport>> {
     let mut db = clocked_test_database();
     db.add(Box::new(
         DeviceObject::new(DeviceConfig::default()).unwrap(),
@@ -276,14 +231,13 @@ fn assert_error(error: Error, class: ErrorClass, code: ErrorCode) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_purge_commits_while_the_database_stays_available_and_lands_once_durable() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let server = server(&storage).await;
     let db = Arc::clone(server.database());
     for invoke_id in 1..=3 {
         assert!(matches!(notify(&db, invoke_id).await, Apdu::SimpleAck(_)));
     }
     assert_eq!(queried(&db).await, [3, 2, 1]);
-    let generation = storage.committed().generation;
     let commits = storage.commits.load(Ordering::SeqCst);
 
     let (started_rx, go) = storage.hold();
@@ -307,7 +261,6 @@ async fn a_purge_commits_while_the_database_stays_available_and_lands_once_durab
     assert_eq!(first_status(&db).await, LogStatus::BUFFER_PURGED);
     assert!(queried(&db).await.is_empty());
     let committed = storage.committed();
-    assert_eq!(committed.generation, generation + 1);
     assert_eq!(committed.total_record_count, 4);
     // The purge took its staged commit and committed nothing more.
     assert_eq!(storage.commits.load(Ordering::SeqCst), commits + 1);
@@ -317,7 +270,7 @@ async fn a_purge_commits_while_the_database_stays_available_and_lands_once_durab
 
 #[tokio::test]
 async fn a_purge_that_cannot_be_committed_leaves_the_log_as_it_was() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let server = server(&storage).await;
     let db = Arc::clone(server.database());
     assert!(matches!(notify(&db, 1).await, Apdu::SimpleAck(_)));
@@ -330,17 +283,22 @@ async fn a_purge_that_cannot_be_committed_leaves_the_log_as_it_was() {
     );
     assert_eq!(held(&db).await, [1]);
     assert_eq!(queried(&db).await, [1]);
+    // The number the failed purge took stays spent (#2921), in storage
+    // once the image from memory that answers the failure has landed.
+    super::audit_notification_tests::audit_log_settled(&db, audit_log()).await;
+    let mut before = before;
+    before.total_record_count += 1;
     assert_eq!(storage.committed(), before);
     // Once storage is back the purge goes through.
     storage.fail.store(false, Ordering::SeqCst);
     server.purge_audit_log(&audit_log()).await.unwrap();
-    assert_eq!(held(&db).await, [2]);
+    assert_eq!(held(&db).await, [3]);
     stop(server).await;
 }
 
 #[tokio::test]
 async fn only_a_running_server_purges_and_only_an_audit_log() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let server = server(&storage).await;
     assert_error(
         server
@@ -366,7 +324,7 @@ async fn only_a_running_server_purges_and_only_an_audit_log() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_committing_when_a_purge_is_asked_for_lands_first_and_is_purged() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let server = server(&storage).await;
     let db = Arc::clone(server.database());
     let (started_rx, go) = storage.hold();
@@ -398,7 +356,7 @@ async fn a_batch_committing_when_a_purge_is_asked_for_lands_first_and_is_purged(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_batch_that_arrives_while_a_purge_commits_follows_the_purge_record() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let server = server(&storage).await;
     let db = Arc::clone(server.database());
     assert!(matches!(notify(&db, 1).await, Apdu::SimpleAck(_)));
@@ -430,7 +388,7 @@ async fn a_batch_that_arrives_while_a_purge_commits_follows_the_purge_record() {
 
 #[tokio::test(start_paused = true)]
 async fn a_paused_clock_stands_still_while_a_purge_commits() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let server = server(&storage).await;
     let (started_rx, go) = storage.hold();
     // The commit takes real time on the log's writer thread, as on a slow
@@ -457,7 +415,7 @@ async fn a_paused_clock_stands_still_while_a_purge_commits() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_purge_dropped_during_its_commit_leaves_the_log_served_and_storage_put_back() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let server = server(&storage).await;
     let db = Arc::clone(server.database());
     assert!(matches!(notify(&db, 1).await, Apdu::SimpleAck(_)));
@@ -519,7 +477,7 @@ async fn a_purge_dropped_during_its_commit_leaves_the_log_served_and_storage_put
 /// that task lets go, then lands.
 #[tokio::test]
 async fn a_purge_made_again_at_once_after_a_drop_waits_out_the_stage() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let server = server(&storage).await;
     let db = Arc::clone(server.database());
     assert!(matches!(notify(&db, 1).await, Apdu::SimpleAck(_)));

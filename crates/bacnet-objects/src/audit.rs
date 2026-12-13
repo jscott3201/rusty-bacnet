@@ -18,6 +18,8 @@ use bacnet_types::error::{Error, RangeError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, StatusFlags};
 
 use crate::clock::ClockReader;
+use crate::log_persistence::LogStorage;
+use crate::log_persistence::store::audit_store::AuditStore;
 use crate::property_metadata::PropertyMetadata;
 use crate::property_metadata::read_property_list;
 use crate::traits::BACnetObject;
@@ -44,9 +46,7 @@ mod reporter_object;
 mod reporter_status;
 mod staging;
 pub use notification::AuditLogNotificationSink;
-#[cfg(feature = "std")]
-pub use persistence::FileAuditLogPersistence;
-pub use persistence::{AuditLogPersistence, AuditLogSnapshot, MAX_AUDIT_RECORDS};
+pub use persistence::{AuditLogSnapshot, MAX_AUDIT_RECORDS};
 use persistence::{validate_record, validate_snapshot};
 pub use receipt::{
     CompletedAuditReceipt, ConfirmedAuditNotificationOutcome, MAX_AUDIT_RECEIPT_KEY_BYTES,
@@ -64,6 +64,10 @@ pub use reporter_change::{
 };
 pub use reporter_status::{AuditDeliveryToken, AuditReporterStatus};
 pub use staging::{AuditBatchStage, StagedAuditBatch};
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[path = "audit/test_support.rs"]
+pub mod test_support;
 
 /// One owned page returned by an object-level AuditLogQuery capability.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,15 +104,17 @@ pub trait AuditLogStorage: Send + Sync {
     /// copies. The view is borrowed: the caller reads it under its object
     /// database guard, and nothing is copied or persisted.
     ///
-    /// The numbers are nonzero and run on by one from the oldest record,
-    /// 2^64 - 1 wrapping to 1, as the built-in log keeps them. ReadRange
-    /// relies on that to compute where a sequence number sits: it checks
-    /// the record it computes and searches the ring only when that record
-    /// has another number (#1536). A store that breaks this still gets
-    /// records carrying the number asked for, but not always the ones a
-    /// search from the oldest would find: a number held twice may be served
-    /// from its later record, and a zero elsewhere in the ring goes
-    /// unnoticed when the computed record matches.
+    /// The numbers are nonzero and rise from the oldest record, 2^64 - 1
+    /// wrapping to 1. The built-in log numbers its records on by one, but
+    /// for the numbers of a change storage failed to keep, which no record
+    /// takes (#2921): the ring then skips them. ReadRange computes where a
+    /// sequence number sits as if none were skipped, checks the record it
+    /// computes, and searches the ring when that record has another number
+    /// (#1536), as it has past a gap. A store whose numbers do not rise
+    /// still gets records carrying the number asked for, but not always
+    /// the ones a search from the oldest would find: a number held twice
+    /// may be served from its later record, and a zero elsewhere in the
+    /// ring goes unnoticed when the computed record matches.
     fn retained_records(&self) -> &VecDeque<BACnetAuditLogRecordResult>;
 }
 
@@ -116,7 +122,24 @@ pub trait AuditLogStorage: Send + Sync {
 // AuditLog (type 61)
 // ---------------------------------------------------------------------------
 
-/// BACnet AuditLog object with explicit application-owned durable storage.
+/// BACnet AuditLog object, kept in a two-slot image and a journal on the
+/// storage the application gives it (#2921).
+///
+/// Every change is one journal transaction, synchronized before the log
+/// serves it or a request about it is answered: a record is acknowledged
+/// once its sync has returned. See `docs/design/log-append-persistence.md`
+/// for the layout, and `with_file` (with `std`) for files beside a
+/// path.
+///
+/// # Record numbers can skip
+///
+/// A record storage failed to keep spends its number, and no later record
+/// takes it, so after a storage failure the buffer's numbers can skip one
+/// or more. A ReadRange by sequence number whose reference is a skipped
+/// number names no record and returns no items, whatever its count. A
+/// client that reads on from a number it keeps should start again from
+/// the last number it actually read, or read by time, or use
+/// AuditLogQuery, which steps over the gap.
 ///
 /// # Unwind safety
 ///
@@ -142,19 +165,23 @@ pub struct AuditLogObject {
     total_record_count: u64,
     status_flags: StatusFlags,
     forwarding: Option<Arc<AuditLogForwarding>>,
-    generation: u64,
-    /// Commits each snapshot to the application's storage on its own thread.
-    writer: crate::durable::SaveWriter<Arc<AuditLogSnapshot>>,
-    /// The next snapshot, while its staged commit runs.
+    /// The storage, and the writer its calls run on.
+    store: AuditStore,
+    /// Changes the log has taken since it opened: what a staged step must
+    /// build on.
+    version: u64,
+    /// A change, while its staged job runs.
     staged: Option<staging::StagedCommit>,
     /// Staged batches settled before their requests finished them.
     settled: VecDeque<staging::Settled>,
     next_token: u64,
+    /// Space a record is encoded in before it is queued.
+    scratch: bytes::BytesMut,
     clock: Option<Arc<dyn ClockReader>>,
 }
 
 impl AuditLogObject {
-    /// Open or initialize one AuditLog using the explicitly supplied storage.
+    /// Open one Audit Log on `storage`, or start it there as configured.
     ///
     /// `buffer_size` sizes a log that storage does not hold yet. A log
     /// reopened from storage keeps the Buffer_Size it stored, which a write
@@ -168,11 +195,24 @@ impl AuditLogObject {
     /// fails is refused with DEVICE / OPERATIONAL_PROBLEM, and the saved one
     /// is served from the start and wins over
     /// [`set_description`](Self::set_description).
+    ///
+    /// The start puts storage in order before the log takes a record: it
+    /// writes an image of a new log, writes an image 0.16 left (schema
+    /// version 4 or older, in the same two slot files) again in this
+    /// build's version, which 0.16 then refuses, and keeps a numbered copy
+    /// of a damaged journal before it moves the record count past every
+    /// number the damage could have taken. A copy that cannot be kept
+    /// refuses the start, with the files left as they were found.
+    ///
+    /// Whether the storage takes a lock is its own affair: a
+    /// `FileLogStorage` the application builds with
+    /// `LockPolicy::WarnIfUnsupported` opens on a file system without lock
+    /// support, as `with_file` does when given that policy.
     pub fn new(
         instance: u32,
         name: impl Into<String>,
         buffer_size: u32,
-        persistence: Arc<dyn AuditLogPersistence>,
+        storage: Arc<dyn LogStorage>,
     ) -> Result<Self, Error> {
         let oid = ObjectIdentifier::new(ObjectType::AUDIT_LOG, instance)?;
         if buffer_size > MAX_AUDIT_RECORDS {
@@ -180,16 +220,9 @@ impl AuditLogObject {
                 .with_values(u64::from(buffer_size), u64::from(MAX_AUDIT_RECORDS))
                 .into());
         }
-        let snapshot = match persistence.load(oid)? {
+        let (opening, read) = AuditStore::open(oid, storage)?;
+        let live = match read.snapshot {
             Some(snapshot) => {
-                if snapshot.object_identifier != oid {
-                    return Err(bacnet_types::error::PersistenceError::new(
-                        bacnet_types::error::PersistenceErrorKind::OtherObject,
-                        "AuditLog persisted identity does not match configuration",
-                    )
-                    .into());
-                }
-                validate_snapshot(&snapshot)?;
                 if snapshot.capacity != buffer_size {
                     log_warn!(
                         audit_log = %oid,
@@ -200,22 +233,19 @@ impl AuditLogObject {
                 }
                 snapshot
             }
-            None => {
-                let snapshot = AuditLogSnapshot {
-                    object_identifier: oid,
-                    generation: 1,
-                    capacity: buffer_size,
-                    log_enable: true,
-                    total_record_count: 0,
-                    records: Vec::new(),
-                    completed_receipts: Vec::new(),
-                    description: None,
-                };
-                validate_snapshot(&snapshot)?;
-                persistence.commit(&snapshot)?;
-                snapshot
-            }
+            None => AuditLogSnapshot {
+                object_identifier: oid,
+                generation: 1,
+                capacity: buffer_size,
+                log_enable: true,
+                total_record_count: read.total_record_count,
+                records: Vec::new(),
+                completed_receipts: Vec::new(),
+                description: None,
+            },
         };
+        validate_snapshot(&live)?;
+        let (store, snapshot) = opening.finish(oid, live)?;
         Ok(Self {
             oid,
             name: name.into(),
@@ -228,13 +258,40 @@ impl AuditLogObject {
             total_record_count: snapshot.total_record_count,
             status_flags: StatusFlags::empty(),
             forwarding: None,
-            generation: snapshot.generation,
-            writer: staging::writer(oid, persistence),
+            store,
+            version: 0,
             staged: None,
             settled: VecDeque::new(),
             next_token: 0,
+            scratch: bytes::BytesMut::new(),
             clock: None,
         })
+    }
+
+    /// [`new`](Self::new) on files beside `base_path`: `base_path.slot0`
+    /// and `.slot1` (the files 0.16 kept the log in, which open as they
+    /// are), `.journal`, and `.lock`, which this log holds locked while it
+    /// has them open, so that a second opener, in this process or
+    /// another, is refused.
+    ///
+    /// On a file system that has no file locks, `lock` says what happens,
+    /// as for the storage of the three other logs:
+    /// [`LockPolicy::Require`](crate::log_persistence::LockPolicy::Require)
+    /// refuses to open, with [`Error::InvalidConfig`], and
+    /// [`LockPolicy::WarnIfUnsupported`](crate::log_persistence::LockPolicy::WarnIfUnsupported)
+    /// opens with a warning, after which a second process opening the
+    /// same files is no longer refused. Pass `Require` unless the
+    /// application knows it is the only process that opens them.
+    #[cfg(feature = "std")]
+    pub fn with_file(
+        instance: u32,
+        name: impl Into<String>,
+        buffer_size: u32,
+        base_path: impl AsRef<std::path::Path>,
+        lock: crate::log_persistence::LockPolicy,
+    ) -> Result<Self, Error> {
+        let storage = crate::log_persistence::FileLogStorage::new(base_path, lock)?;
+        Self::new(instance, name, buffer_size, Arc::new(storage))
     }
 
     /// Append one application-supplied record when logging is enabled.
@@ -243,9 +300,13 @@ impl AuditLogObject {
             return Ok(None);
         }
         validate_record(&record)?;
-        let mut prospective = self.snapshot_for_next_generation()?;
-        let sequence_number = append_record(&mut prospective, record);
-        self.commit_and_apply(prospective)?;
+        self.settle_staged();
+        let mut changes = crate::log_persistence::store::delta::Pending::default();
+        let mut prospect = self.prospect();
+        let mut building = changes.transaction();
+        let sequence_number = prospect.append(&mut building, &record, &mut self.scratch)?;
+        building.end().map_err(buffer::not_queued)?;
+        self.commit_in_place(changes)?;
         Ok(Some(sequence_number))
     }
 
@@ -269,9 +330,11 @@ impl AuditLogObject {
         self.total_record_count
     }
 
-    /// Current durable snapshot generation.
+    /// The generation of the newest image storage holds: the number of
+    /// the last journal transaction folded into it. It moves at a
+    /// checkpoint, not at each change.
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.store.generation()
     }
 
     /// Set the description string. Once storage holds a Description a
@@ -292,8 +355,8 @@ impl AuditLogObject {
     /// Drop the Description a write saved (#2407): storage keeps none from
     /// now on, so [`set_description`](Self::set_description) applies
     /// again. The text served now stays until it, or a write, changes it.
-    /// Commits before it returns, at the next generation; a commit that
-    /// fails keeps the written Description and returns storage's error.
+    /// Stored before it returns; a store that fails keeps the written
+    /// Description and returns storage's error.
     /// Does nothing while no saved Description is held. Call it before the
     /// object joins the database, as the setters are, not under the
     /// database guard: it waits for its commit.
@@ -301,9 +364,10 @@ impl AuditLogObject {
         if !self.description_kept {
             return Ok(());
         }
-        let mut prospective = self.snapshot_for_next_generation()?;
-        prospective.description = None;
-        self.commit_and_apply(prospective)
+        self.settle_staged();
+        let mut changes = crate::log_persistence::store::delta::Pending::default();
+        buffer::clear_description_entries(&mut changes)?;
+        self.commit_in_place(changes)
     }
 
     fn valid_timestamp(
@@ -327,23 +391,20 @@ impl AuditLogObject {
         Ok((frame.local_date, frame.local_time))
     }
 
-    /// The current state as the next generation's snapshot, once whatever
-    /// is staged has landed.
-    fn snapshot_for_next_generation(&mut self) -> Result<AuditLogSnapshot, Error> {
-        self.settle_staged();
-        let generation = self
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| Error::limit_reached("AuditLog persistence generation exhausted"))?;
-        let mut snapshot = self.current_snapshot();
-        snapshot.generation = generation;
-        Ok(snapshot)
+    /// What a change's entries build on: the log as it serves.
+    fn prospect(&self) -> buffer::Prospect {
+        buffer::Prospect {
+            capacity: self.buffer_size,
+            log_enable: self.log_enable,
+            total_record_count: self.total_record_count,
+        }
     }
 
+    /// The state served, whole: what an image from memory holds.
     fn current_snapshot(&self) -> AuditLogSnapshot {
         AuditLogSnapshot {
             object_identifier: self.oid,
-            generation: self.generation,
+            generation: self.store.generation(),
             capacity: self.buffer_size,
             log_enable: self.log_enable,
             total_record_count: self.total_record_count,
@@ -370,25 +431,6 @@ fn log_enable_record(
             LogStatus::LOG_DISABLED
         }),
     }
-}
-
-fn append_record(snapshot: &mut AuditLogSnapshot, record: BACnetAuditLogRecord) -> u64 {
-    let sequence_number = if snapshot.total_record_count == u64::MAX {
-        1
-    } else {
-        snapshot.total_record_count + 1
-    };
-    snapshot.total_record_count = sequence_number;
-    if snapshot.capacity != 0 {
-        if snapshot.records.len() >= snapshot.capacity as usize {
-            snapshot.records.remove(0);
-        }
-        snapshot.records.push(BACnetAuditLogRecordResult {
-            sequence_number,
-            record,
-        });
-    }
-    sequence_number
 }
 
 fn recipient_matches(
@@ -676,6 +718,11 @@ impl BACnetObject for AuditLogObject {
         Some(self)
     }
 
+    #[cfg(feature = "durable-writes")]
+    fn holds_storage_lock(&self) -> bool {
+        !self.store.is_released()
+    }
+
     fn timed(&mut self) -> Option<&mut dyn crate::traits::Timed> {
         Some(self)
     }
@@ -708,8 +755,8 @@ impl crate::traits::Timed for AuditLogObject {
         self.clock = clocks.clock.clone();
     }
 
-    fn advance_monotonic_time(&mut self, _now: core::time::Duration) -> bool {
-        self.settle_finished();
+    fn advance_monotonic_time(&mut self, now: core::time::Duration) -> bool {
+        self.storage_pass(now);
         false
     }
 }
@@ -851,3 +898,11 @@ mod buffer_tests;
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/journal_family_tests.rs"]
 mod journal_family_tests;
+
+// std: threads, and files.
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/journal_staged_tests.rs"]
+mod journal_staged_tests;
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/journal_tests.rs"]
+mod journal_tests;

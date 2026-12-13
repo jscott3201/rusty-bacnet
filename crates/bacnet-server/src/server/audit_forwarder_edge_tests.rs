@@ -247,7 +247,7 @@ async fn audit_forwarding_denial_disabled_and_malformed_batches_are_silent() {
             None,
         )
         .unwrap();
-    let before = f.store.snapshot.lock().unwrap().clone();
+    let before = f.store.snapshot();
     assert!(matches!(
         f.confirmed(3, &[3], payload(false)).await,
         Some(Apdu::Error(_))
@@ -255,7 +255,7 @@ async fn audit_forwarding_denial_disabled_and_malformed_batches_are_silent() {
     f.unconfirmed(payload(false)).await;
     settle().await;
     assert!(f.requests().is_empty());
-    assert_eq!(*f.store.snapshot.lock().unwrap(), before);
+    assert_eq!(f.store.snapshot(), before);
     f.server.stop().await.unwrap();
 }
 
@@ -365,17 +365,7 @@ async fn audit_forwarding_oversize_and_send_errors_leave_local_success() {
         f.reliability().await,
         PropertyValue::Enumerated(Reliability::COMMUNICATION_FAILURE.to_raw())
     );
-    assert_eq!(
-        f.store
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .completed_receipts
-            .len(),
-        2
-    );
+    assert_eq!(f.store.committed().completed_receipts.len(), 2);
     assert_eq!(f.server.notification_transactions.active_count(), 0);
     f.server.stop().await.unwrap();
 }
@@ -446,7 +436,7 @@ async fn audit_forwarding_reopen_keeps_receipt_but_never_replays_forwarding_prog
     ));
     settle().await;
     f.server.stop().await.unwrap();
-    let snapshot = f.store.snapshot.lock().unwrap().clone();
+    let snapshot = f.store.snapshot();
     let mut reopened = fixture_with(
         10,
         Some(parent()),
@@ -457,7 +447,7 @@ async fn audit_forwarding_reopen_keeps_receipt_but_never_replays_forwarding_prog
     settle().await;
     assert!(reopened.requests().is_empty());
     assert!(reopened.confirmed(201, &[3], data).await.is_none());
-    assert_eq!(*reopened.store.snapshot.lock().unwrap(), snapshot);
+    assert_eq!(reopened.store.snapshot(), snapshot);
     assert!(reopened.requests().is_empty());
     reopened.server.stop().await.unwrap();
 }
@@ -471,7 +461,7 @@ async fn audit_forwarding_isolated_cycle_is_content_bounded_not_global_deduplica
         20,
         Some(b_parent),
         Some(DeviceBinding::local(oid(ObjectType::DEVICE, 10), [2]).unwrap()),
-        Arc::new(MemoryPersistence::default()),
+        Arc::new(HeldAuditStorage::default()),
     )
     .await;
     a.unconfirmed(payload(true)).await;
@@ -515,7 +505,7 @@ async fn audit_forwarding_follows_the_lowest_of_several_devices() {
         (&[10, 20][..], 20, true),
         (&[30, 10][..], 10, false),
     ] {
-        let store = Arc::new(MemoryPersistence::default());
+        let store = Arc::new(HeldAuditStorage::default());
         let mut log = AuditLogObject::new(7, "forwarder", 16, store.clone()).unwrap();
         log.set_member_of(Some(BACnetDeviceObjectReference {
             device_identifier: Some(oid(ObjectType::DEVICE, parent_device)),

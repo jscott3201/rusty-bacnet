@@ -1,5 +1,3 @@
-use std::sync::{Arc, Mutex};
-
 use bacnet_types::MacAddr;
 use bacnet_types::bitstring::{AuditOperationFlags, LogStatus};
 use bacnet_types::constructed::{
@@ -9,32 +7,12 @@ use bacnet_types::constructed::{
 use bacnet_types::enums::{
     AuditOperation, BACnetSuccessFilter, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier,
 };
-use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
 use crate::traits::BACnetObject;
 
-use super::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot, MAX_AUDIT_RECORDS};
-
-#[derive(Default)]
-struct MemoryPersistence(Mutex<Option<AuditLogSnapshot>>);
-
-impl MemoryPersistence {
-    fn with_snapshot(snapshot: AuditLogSnapshot) -> Self {
-        Self(Mutex::new(Some(snapshot)))
-    }
-}
-
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
-}
+use super::test_support::{seeded, storage};
+use super::{AuditLogObject, AuditLogSnapshot, MAX_AUDIT_RECORDS};
 
 fn device(instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap()
@@ -105,7 +83,7 @@ fn notification(
 fn log_with_records(records: Vec<BACnetAuditLogRecordResult>) -> AuditLogObject {
     let total_record_count = records.last().map_or(0, |entry| entry.sequence_number);
     let capacity = u32::try_from(records.len()).unwrap();
-    let persistence = Arc::new(MemoryPersistence::with_snapshot(AuditLogSnapshot {
+    let persistence = storage(&seeded(&AuditLogSnapshot {
         object_identifier: object(ObjectType::AUDIT_LOG, 1),
         generation: 1,
         capacity,
@@ -596,7 +574,7 @@ fn records_appended_during_paging_cause_no_omission_or_duplication() {
         ];
         // Spare ring capacity so the concurrent append below cannot evict a
         // record the continuation cursor still owes the reader.
-        let persistence = Arc::new(MemoryPersistence::with_snapshot(AuditLogSnapshot {
+        let persistence = storage(&seeded(&AuditLogSnapshot {
             object_identifier: object(ObjectType::AUDIT_LOG, 1),
             generation: 1,
             capacity: 4,

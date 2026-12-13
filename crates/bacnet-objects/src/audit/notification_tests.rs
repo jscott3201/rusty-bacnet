@@ -1,6 +1,5 @@
 use crate::traits::Timed;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bacnet_types::constructed::{
     AuditPropertyReference, BACnetAuditLogDatum, BACnetAuditNotification, BACnetRecipient,
@@ -12,32 +11,41 @@ use bacnet_types::primitives::{BACnetTimeStamp, Date, ObjectIdentifier, Time};
 use crate::clock::{ClockFrame, ClockReader};
 use crate::traits::BACnetObject;
 
+use super::test_support::stored;
 use super::{
-    AuditLogNotificationSink, AuditLogObject, AuditLogPersistence, AuditLogSnapshot,
-    CompletedAuditReceipt, ConfirmedAuditNotificationOutcome,
+    AuditLogNotificationSink, AuditLogObject, AuditLogSnapshot, CompletedAuditReceipt,
+    ConfirmedAuditNotificationOutcome,
 };
+use crate::log_persistence::MemoryLogFiles;
+use crate::log_persistence::tests::Counted;
 
-#[derive(Default)]
-struct MemoryPersistence {
-    snapshot: Mutex<Option<AuditLogSnapshot>>,
-    commits: AtomicUsize,
-    fail: AtomicBool,
+/// The log's storage, for the tests to fail and read.
+struct Store {
+    counted: Arc<Counted>,
+    files: MemoryLogFiles,
 }
 
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.snapshot.lock().unwrap().clone())
+impl Store {
+    /// Changes stored: each is one journal sync.
+    fn commits(&self) -> u64 {
+        self.counted.syncs()
     }
 
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        if self.fail.load(Ordering::Acquire) {
-            return Err(Error::from(crate::snapshot::backend_failed(
-                "injected commit failure",
-            )));
+    /// What a start would serve from storage, its generation set aside:
+    /// only an image's write moves it.
+    fn snapshot(&self) -> AuditLogSnapshot {
+        let stored = stored(&self.files, oid(ObjectType::AUDIT_LOG, 1))
+            .unwrap()
+            .unwrap();
+        AuditLogSnapshot {
+            generation: 0,
+            ..stored
         }
-        *self.snapshot.lock().unwrap() = Some(snapshot.clone());
-        self.commits.fetch_add(1, Ordering::AcqRel);
-        Ok(())
+    }
+
+    /// Fail storage's next step once: the next change's append.
+    fn fail_next(&self) {
+        self.counted.fail_next();
     }
 }
 
@@ -122,9 +130,11 @@ fn notification(
     }
 }
 
-fn log(capacity: u32) -> (AuditLogObject, Arc<MemoryPersistence>) {
-    let persistence = Arc::new(MemoryPersistence::default());
-    let mut log = AuditLogObject::new(1, "audit", capacity, persistence.clone()).unwrap();
+fn log(capacity: u32) -> (AuditLogObject, Store) {
+    let files = MemoryLogFiles::new();
+    let counted = Counted::on(&files);
+    let mut log = AuditLogObject::new(1, "audit", capacity, counted.clone()).unwrap();
+    let persistence = Store { counted, files };
     log.bind_clocks(&crate::traits::Clocks {
         clock: Some(clock()),
         ..crate::traits::Clocks::default()
@@ -172,12 +182,16 @@ fn forwarding_change_outcome_requires_record_change_and_durable_commit() {
     let before = log.current_snapshot();
     let mut different = notification.clone();
     different.invoke_id = Some(8);
-    persistence.fail.store(true, Ordering::Release);
+    persistence.fail_next();
     assert!(
         log.store_confirmed_notifications_with_change(&[different], 2_000, receipt(b"second", 3),)
             .is_err()
     );
-    assert_eq!(log.current_snapshot(), before);
+    // The batch took one record number, which stays spent.
+    let after = log.current_snapshot();
+    assert_eq!(after.records, before.records);
+    assert_eq!(after.completed_receipts, before.completed_receipts);
+    assert_eq!(after.total_record_count, before.total_record_count + 1);
 }
 
 #[test]
@@ -190,7 +204,7 @@ fn complementary_batch_merges_once_and_target_current_value_wins() {
 
     log.store_notifications(&[source, target], 2_000).unwrap();
 
-    assert_eq!(persistence.commits.load(Ordering::Acquire), 2); // initialization + batch
+    assert_eq!(persistence.commits(), 1); // the batch
     assert_eq!(log.total_record_count(), 1);
     assert_eq!(log.records().len(), 1);
     let result = log.records().front().unwrap();
@@ -222,12 +236,10 @@ fn completed_match_is_dropped_and_merge_preserves_record_identity() {
         log.records().front().unwrap().record.timestamp,
         identity.record.timestamp
     );
-    let generation = log.generation();
-    let commits = persistence.commits.load(Ordering::Acquire);
+    let commits = persistence.commits();
 
     log.store_notifications(&[target], 2_000).unwrap();
-    assert_eq!(log.generation(), generation);
-    assert_eq!(persistence.commits.load(Ordering::Acquire), commits);
+    assert_eq!(persistence.commits(), commits);
     assert_eq!(log.total_record_count(), 1);
 }
 
@@ -238,7 +250,7 @@ fn confirmed_completed_match_still_commits_receipt_without_record_change() {
     let target = notification(None, Some(BACnetTimeStamp::Time(time(3))));
     log.store_notifications(&[source, target.clone()], 2_000)
         .unwrap();
-    let generation = log.generation();
+    let commits = persistence.commits();
     let record = log.records().front().unwrap().clone();
 
     assert_eq!(
@@ -246,20 +258,10 @@ fn confirmed_completed_match_still_commits_receipt_without_record_change() {
             .unwrap(),
         ConfirmedAuditNotificationOutcome::Stored
     );
-    assert_eq!(log.generation(), generation + 1);
+    assert_eq!(persistence.commits(), commits + 1);
     assert_eq!(log.total_record_count(), 1);
     assert_eq!(log.records().front(), Some(&record));
-    assert_eq!(
-        persistence
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .completed_receipts
-            .len(),
-        1
-    );
+    assert_eq!(persistence.snapshot().completed_receipts.len(), 1);
 }
 
 #[test]
@@ -267,8 +269,8 @@ fn confirmed_commit_failure_is_atomic_and_exact_retry_can_succeed() {
     let (mut log, persistence) = log(10);
     let incoming = notification(Some(BACnetTimeStamp::Time(time(0))), None);
     let completed = receipt(b"retry", 100);
-    let before = persistence.snapshot.lock().unwrap().clone().unwrap();
-    persistence.fail.store(true, Ordering::Release);
+    let before = persistence.snapshot();
+    persistence.fail_next();
 
     assert!(
         log.store_confirmed_notifications(
@@ -278,18 +280,25 @@ fn confirmed_commit_failure_is_atomic_and_exact_retry_can_succeed() {
         )
         .is_err()
     );
-    assert_eq!(log.generation(), before.generation);
     assert!(log.records().is_empty());
-    assert_eq!(persistence.snapshot.lock().unwrap().as_ref(), Some(&before));
+    // The failed batch's record number is spent; nothing else changed.
+    log.wait_for_commits();
+    assert_eq!(
+        persistence.snapshot(),
+        AuditLogSnapshot {
+            total_record_count: 1,
+            ..before
+        }
+    );
 
-    persistence.fail.store(false, Ordering::Release);
     assert_eq!(
         log.store_confirmed_notifications(&[incoming], 2_000, completed.clone())
             .unwrap(),
         ConfirmedAuditNotificationOutcome::Stored
     );
-    let accepted = persistence.snapshot.lock().unwrap().clone().unwrap();
+    let accepted = persistence.snapshot();
     assert_eq!(accepted.completed_receipts, vec![completed.clone()]);
+    assert_eq!(accepted.records[0].sequence_number, 2);
     assert_eq!(
         log.store_confirmed_notifications(
             &[notification(None, Some(BACnetTimeStamp::Time(time(1))))],
@@ -299,10 +308,7 @@ fn confirmed_commit_failure_is_atomic_and_exact_retry_can_succeed() {
         .unwrap(),
         ConfirmedAuditNotificationOutcome::Duplicate
     );
-    assert_eq!(
-        persistence.snapshot.lock().unwrap().as_ref(),
-        Some(&accepted)
-    );
+    assert_eq!(persistence.snapshot(), accepted);
 }
 
 #[test]
@@ -416,7 +422,7 @@ fn forwarding_window_is_inclusive_at_wire_tick_and_timeout_edges() {
             assert_eq!(log.total_record_count(), if complements { 1 } else { 2 });
             assert_eq!(log.records()[0].sequence_number, before.sequence_number);
             assert_eq!(log.records()[0].record.timestamp, before.record.timestamp);
-            assert_eq!(persistence.commits.load(Ordering::Acquire), 3);
+            assert_eq!(persistence.commits(), 2);
             let BACnetAuditLogDatum::AuditNotification(stored) = &log.records()[0].record.datum
             else {
                 panic!("expected notification")
@@ -429,7 +435,7 @@ fn forwarding_window_is_inclusive_at_wire_tick_and_timeout_edges() {
                         .unwrap()
                 );
                 assert_eq!(log.current_snapshot(), before);
-                assert_eq!(persistence.commits.load(Ordering::Acquire), 3);
+                assert_eq!(persistence.commits(), 2);
             }
         }
     }
@@ -470,7 +476,7 @@ fn forwarding_mixed_timestamp_variants_never_complement_in_either_direction() {
             assert_eq!(log.records().len(), 2);
             assert_eq!(log.records()[0], first);
             assert_eq!(log.records()[1].sequence_number, 2);
-            assert_eq!(persistence.commits.load(Ordering::Acquire), 3);
+            assert_eq!(persistence.commits(), 2);
         }
     }
 }
@@ -478,8 +484,8 @@ fn forwarding_mixed_timestamp_variants_never_complement_in_either_direction() {
 #[test]
 fn commit_and_clock_failures_leave_memory_and_durable_snapshot_unchanged() {
     let (mut log, persistence) = log(10);
-    let before = persistence.snapshot.lock().unwrap().clone().unwrap();
-    persistence.fail.store(true, Ordering::Release);
+    let before = persistence.snapshot();
+    persistence.fail_next();
     assert!(
         log.store_notifications(
             &[notification(Some(BACnetTimeStamp::Time(time(0))), None)],
@@ -487,16 +493,24 @@ fn commit_and_clock_failures_leave_memory_and_durable_snapshot_unchanged() {
         )
         .is_err()
     );
-    assert_eq!(log.total_record_count(), 0);
-    assert_eq!(*persistence.snapshot.lock().unwrap(), Some(before));
+    // Only the record's number is spent.
+    assert_eq!(log.total_record_count(), 1);
+    assert!(log.records().is_empty());
+    log.wait_for_commits();
+    assert_eq!(
+        persistence.snapshot(),
+        AuditLogSnapshot {
+            total_record_count: 1,
+            ..before
+        }
+    );
 
-    persistence.fail.store(false, Ordering::Release);
     for frame in [None, Some(invalid_clock_frame())] {
         log.bind_clocks(&crate::traits::Clocks {
             clock: Some(Arc::new(FixedClock(frame))),
             ..crate::traits::Clocks::default()
         });
-        let durable = persistence.snapshot.lock().unwrap().clone();
+        let durable = persistence.snapshot();
         let error = log
             .store_notifications(
                 &[notification(Some(BACnetTimeStamp::Time(time(0))), None)],
@@ -508,8 +522,8 @@ fn commit_and_clock_failures_leave_memory_and_durable_snapshot_unchanged() {
             if class == bacnet_types::enums::ErrorClass::DEVICE
                 && code == bacnet_types::enums::ErrorCode::OPERATIONAL_PROBLEM)
         );
-        assert_eq!(log.total_record_count(), 0);
-        assert_eq!(*persistence.snapshot.lock().unwrap(), durable);
+        assert_eq!(log.total_record_count(), 1);
+        assert_eq!(persistence.snapshot(), durable);
     }
 }
 
@@ -523,7 +537,8 @@ fn disabled_sink_denies_before_clock_or_persistence_change() {
         None,
     )
     .unwrap();
-    let generation = log.generation();
+    let commits = persistence.commits();
+    let before = persistence.snapshot();
     let error = log
         .store_notifications(&[notification(None, None)], 2_000)
         .unwrap_err();
@@ -532,23 +547,14 @@ fn disabled_sink_denies_before_clock_or_persistence_change() {
         if class == bacnet_types::enums::ErrorClass::SERVICES
             && code == bacnet_types::enums::ErrorCode::SERVICE_REQUEST_DENIED)
     );
-    assert_eq!(log.generation(), generation);
-    assert_eq!(
-        persistence
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .generation,
-        generation
-    );
+    assert_eq!(persistence.commits(), commits);
+    assert_eq!(persistence.snapshot(), before);
 }
 
 #[test]
 fn an_empty_batch_or_a_disabled_log_is_refused_confirmed_or_not() {
     let (mut log, persistence) = log(10);
-    let generation = log.generation();
+    let commits = persistence.commits();
     assert!(matches!(
         log.store_notifications(&[], 2_000),
         Err(Error::InvalidArgument(_))
@@ -564,8 +570,8 @@ fn an_empty_batch_or_a_disabled_log_is_refused_confirmed_or_not() {
         None,
     )
     .unwrap();
-    let generation_off = log.generation();
-    assert!(generation_off > generation);
+    let commits_off = persistence.commits();
+    assert!(commits_off > commits);
     let error = log
         .store_confirmed_notifications(&[notification(None, None)], 2_000, receipt(b"off", 1))
         .unwrap_err();
@@ -574,9 +580,9 @@ fn an_empty_batch_or_a_disabled_log_is_refused_confirmed_or_not() {
         if class == bacnet_types::enums::ErrorClass::SERVICES
             && code == bacnet_types::enums::ErrorCode::SERVICE_REQUEST_DENIED)
     );
-    assert_eq!(log.generation(), generation_off);
+    assert_eq!(persistence.commits(), commits_off);
     assert!(!log.has_completed_confirmed_receipt(b"off", 1).unwrap());
-    assert_eq!(persistence.commits.load(Ordering::Acquire), 2);
+    assert_eq!(persistence.commits(), 1);
 }
 
 /// A sink that implements only the two required methods, so every other

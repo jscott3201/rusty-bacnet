@@ -5,7 +5,6 @@
 //! numbers, so this table is what does.
 
 use alloc::collections::VecDeque;
-use alloc::sync::Arc;
 
 use crate::prelude::*;
 
@@ -14,30 +13,16 @@ use bacnet_types::constructed::{
 };
 use bacnet_types::enums::AuditLevel;
 use bacnet_types::error::Error;
-use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
+use bacnet_types::primitives::{Date, Time};
 
 use crate::audit::{
-    AuditLogObject, AuditLogPersistence, AuditLogSnapshot, AuditReporterObject,
-    CompletedAuditReceipt, MAX_AUDIT_RECEIPT_KEY_BYTES, MAX_AUDIT_RECORDS,
-    MAX_COMPLETED_AUDIT_RECEIPTS,
+    AuditLogObject, AuditReporterObject, CompletedAuditReceipt, MAX_AUDIT_RECEIPT_KEY_BYTES,
+    MAX_AUDIT_RECORDS, MAX_COMPLETED_AUDIT_RECEIPTS,
 };
 use crate::log_buffer::LogRecordBuffer;
 use crate::log_persistence::codec::{SnapshotRecord, check_buffer_size, max_buffer_size};
 use crate::multistate::{MAX_NUMBER_OF_STATES, MultiStateValueObject};
 use crate::trend::TrendLogObject;
-
-/// Storage holding nothing; the capacity check runs before it is read.
-struct Empty;
-
-impl AuditLogPersistence for Empty {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(None)
-    }
-
-    fn commit(&self, _: &AuditLogSnapshot) -> Result<(), Error> {
-        Ok(())
-    }
-}
 
 /// A record at hour `hour` of an actual day.
 fn record(hour: u8) -> BACnetLogRecord {
@@ -86,7 +71,13 @@ fn every_range_refusal_prints_its_old_text() {
     let mut cases: Vec<(&str, Result<(), Error>, alloc::string::String)> = vec![
         (
             "audit.rs AuditLog capacity",
-            AuditLogObject::new(1, "AL", MAX_AUDIT_RECORDS + 1, Arc::new(Empty)).map(drop),
+            AuditLogObject::new(
+                1,
+                "AL",
+                MAX_AUDIT_RECORDS + 1,
+                crate::audit::test_support::memory(),
+            )
+            .map(drop),
             alloc::format!(
                 "value out of range: AuditLog capacity {} exceeds {MAX_AUDIT_RECORDS}",
                 MAX_AUDIT_RECORDS + 1

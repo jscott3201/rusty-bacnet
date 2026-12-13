@@ -3,27 +3,90 @@
 //! of the change the entry stands for, and a transaction with an entry
 //! that does not fit changes nothing.
 //!
-//! Each change is made to a snapshot by the function the log makes it
-//! with, written here as the entries of one transaction, and read back
-//! through [`recover`] from a version 5 image and the journal.
+//! Each change is made to a snapshot by a model of the change as 0.16 made
+//! it in place ([`append_record`], [`apply_change`]), written here as the
+//! entries of one transaction, and read back through [`recover`] from a
+//! version 5 image and the journal. The log itself now takes each change
+//! through the same applier a replay runs, so the model is what keeps the
+//! applier honest.
 
 use bacnet_types::bitstring::LogStatus;
-use bacnet_types::constructed::{BACnetAuditLogDatum, BACnetAuditLogRecord};
+use bacnet_types::constructed::{
+    BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditLogRecordResult,
+};
 use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 use bytes::BytesMut;
 
-use super::buffer::{Timestamp, apply_change};
+use super::buffer::Timestamp;
 use super::persistence::codec;
 use super::staging::StagedChange;
 use super::{
-    AuditLogSnapshot, CompletedAuditReceipt, MAX_AUDIT_RECORDS, append_record, insert_receipt,
+    AuditLogSnapshot, CompletedAuditReceipt, MAX_AUDIT_RECORDS, insert_receipt, log_enable_record,
 };
 use crate::log_persistence::store::audit::encode_settings;
 use crate::snapshot::audit_log::{encode_journaled, recover};
 use crate::snapshot::journal::{
     Entry, LogState, MARK_OFFSET, Mark, TransactionBuilder, new_journal,
 };
+
+/// A record appended as 0.16 appended one: numbered on from the count,
+/// the oldest pushed out of a full buffer, only counted by a buffer of no
+/// size.
+fn append_record(snapshot: &mut AuditLogSnapshot, record: BACnetAuditLogRecord) -> u64 {
+    let sequence_number = if snapshot.total_record_count == u64::MAX {
+        1
+    } else {
+        snapshot.total_record_count + 1
+    };
+    snapshot.total_record_count = sequence_number;
+    if snapshot.capacity != 0 {
+        if snapshot.records.len() >= snapshot.capacity as usize {
+            snapshot.records.remove(0);
+        }
+        snapshot.records.push(BACnetAuditLogRecordResult {
+            sequence_number,
+            record,
+        });
+    }
+    sequence_number
+}
+
+/// `change` made as 0.16 made it: a smaller size keeps the newest
+/// records, an Enable change and a purge append a status record.
+fn apply_change(
+    snapshot: &mut AuditLogSnapshot,
+    change: &StagedChange,
+    timestamp: Option<Timestamp>,
+) -> Result<(), &'static str> {
+    match *change {
+        StagedChange::LogEnable(log_enable) => {
+            let timestamp = timestamp.ok_or("no clock")?;
+            snapshot.log_enable = log_enable;
+            append_record(snapshot, log_enable_record(timestamp, log_enable));
+        }
+        StagedChange::BufferSize(size) => {
+            let dropped = snapshot.records.len().saturating_sub(size as usize);
+            snapshot.records.drain(..dropped);
+            snapshot.capacity = size;
+        }
+        StagedChange::Description(ref text) => snapshot.description = Some(text.clone()),
+        StagedChange::Purge => {
+            let timestamp = timestamp.ok_or("no clock")?;
+            snapshot.records.clear();
+            let mut status = LogStatus::BUFFER_PURGED;
+            status.set(LogStatus::LOG_DISABLED, !snapshot.log_enable);
+            append_record(
+                snapshot,
+                BACnetAuditLogRecord {
+                    timestamp,
+                    datum: BACnetAuditLogDatum::LogStatus(status),
+                },
+            );
+        }
+    }
+    Ok(())
+}
 
 fn oid() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::AUDIT_LOG, 1).unwrap()

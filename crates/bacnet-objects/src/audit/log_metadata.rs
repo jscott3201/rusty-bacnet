@@ -56,7 +56,7 @@ pub(super) fn for_object(object: &AuditLogObject) -> Cow<'_, [PropertyMetadata]>
 mod tests {
     use super::*;
     use crate::collections::HashSet;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType};
     use bacnet_types::error::{Error, RemoteError};
@@ -64,27 +64,6 @@ mod tests {
 
     use crate::clock::{ClockFrame, ClockReader};
     use crate::traits::BACnetObject;
-
-    use super::super::{AuditLogPersistence, AuditLogSnapshot};
-
-    #[derive(Default)]
-    struct MemoryPersistence {
-        snapshot: Mutex<Option<AuditLogSnapshot>>,
-    }
-
-    impl AuditLogPersistence for MemoryPersistence {
-        fn load(
-            &self,
-            _expected_object: ObjectIdentifier,
-        ) -> Result<Option<AuditLogSnapshot>, Error> {
-            Ok(self.snapshot.lock().unwrap().clone())
-        }
-
-        fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-            *self.snapshot.lock().unwrap() = Some(snapshot.clone());
-            Ok(())
-        }
-    }
 
     #[derive(Clone)]
     struct FixedClock(Option<ClockFrame>);
@@ -115,7 +94,7 @@ mod tests {
     }
 
     fn log() -> AuditLogObject {
-        AuditLogObject::new(1, "AL-1", 4, Arc::new(MemoryPersistence::default())).unwrap()
+        AuditLogObject::new(1, "AL-1", 4, super::super::test_support::memory()).unwrap()
     }
 
     #[test]
