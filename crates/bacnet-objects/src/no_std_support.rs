@@ -282,6 +282,19 @@ macro_rules! log_fields_used {
     };
 }
 
+/// tracing's `info!` with std; nothing without it.
+#[cfg(feature = "std")]
+macro_rules! log_info {
+    ($($arg:tt)*) => { ::tracing::info!($($arg)*) };
+}
+/// tracing's `info!` with std; nothing without it.
+#[cfg(not(feature = "std"))]
+macro_rules! log_info {
+    ($($arg:tt)*) => {{
+        log_fields_used!($($arg)*);
+    }};
+}
+
 /// tracing's `debug!` with std; nothing without it.
 #[cfg(feature = "std")]
 macro_rules! log_debug {

@@ -302,7 +302,6 @@ fn an_entry_that_does_not_fit_the_counts_is_damage_and_none_of_its_transaction_a
             "a second Append out of sequence",
             vec![append(12), append(14)],
         ),
-        ("a Replace of a record pushed out", vec![replace(7)]),
         ("a Replace of a record not yet written", vec![replace(12)]),
         ("a Replace after a purge", vec![Entry::Purge, replace(11)]),
         ("a State that moves the count on", vec![state(12, 0, 0)]),
@@ -359,11 +358,27 @@ fn an_entry_that_does_not_fit_the_counts_is_damage_and_none_of_its_transaction_a
     ];
     let (applied, replayed) = replay(&fitting);
     assert_eq!((applied, replayed.damage), (4, None));
-    // After that resize only 12 and 13 are held.
+    // After that resize only 12 and 13 are held. Which numbers a log
+    // holds is the caller's to check (one that skipped numbers holds
+    // records further back than it holds records), so a Replace of 11
+    // passes the counts; one after a resize to no records does not.
     let mut shrunk = fitting.clone();
     shrunk.push(transaction(9, &[replace(11)]));
+    assert_eq!(replay(&shrunk).1.damage, None);
+    let mut emptied = fitting.clone();
+    emptied.push(transaction(
+        9,
+        &[
+            Entry::State(LogState {
+                buffer_size: 0,
+                total_record_count: 13,
+                ..LogState::default()
+            }),
+            replace(13),
+        ],
+    ));
     assert_eq!(
-        replay(&shrunk).1.damage.unwrap().cause,
+        replay(&emptied).1.damage.unwrap().cause,
         DamageCause::DoesNotFit
     );
 }

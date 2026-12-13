@@ -358,6 +358,101 @@ fn a_start_writes_the_octets_it_wrote_before_the_image_family() {
     check_digest("starts", &all, digest!("starts"));
 }
 
+/// A storage call that fails, and the image from memory that answers
+/// it: the failed append, the records the log took meanwhile, the image
+/// and the appends after it. Pinned by the code before the Audit Log's
+/// family (#2921 part 2, PR 5c), as the two runs after this one are.
+#[test]
+fn a_failed_call_and_its_image_from_memory_write_the_octets_they_wrote_before() {
+    fn run<L: Golden>(all: &mut Vec<u8>) {
+        let storage = Counted::new();
+        let mut log = opened::<L>(&storage);
+        for hour in 1..=2 {
+            log.record(hour);
+            settled(&mut log);
+        }
+        fold(all, &storage.files);
+        storage.fail_next();
+        for hour in 3..=6 {
+            log.record(hour);
+            settled(&mut log);
+            fold(all, &storage.files);
+        }
+        assert_eq!(
+            storage.images(),
+            2,
+            "the first image and the one from memory"
+        );
+        drop(log);
+        fold(all, &storage.files);
+    }
+    let mut all = Vec::new();
+    run::<TrendLogObject>(&mut all);
+    run::<EventLogObject>(&mut all);
+    run::<TrendLogMultipleObject>(&mut all);
+    check_digest("resync", &all, digest!("resync"));
+}
+
+/// A start on a journal whose transactions the image already holds: a
+/// checkpoint's image and mark reached storage and the cut behind them
+/// did not. The journal is emptied before the first append, whole or
+/// with a torn tail.
+#[test]
+fn a_start_on_a_journal_its_image_holds_writes_the_octets_it_wrote_before() {
+    use crate::snapshot::journal::{MARK_OFFSET, Mark};
+
+    fn folded<L: Golden, R: codec::SnapshotRecord>(
+        kind: ObjectType,
+        fixtures: [&[u8]; 3],
+        all: &mut Vec<u8>,
+    ) {
+        let object = ObjectIdentifier::new(kind, 1).unwrap();
+        // The image a checkpoint of the fixture's journal writes.
+        let found = super::tests::recovered::<R>(&files_of(fixtures), object).unwrap();
+        let mut image = found.snapshot.expect("an image");
+        image.generation = found.last_number;
+        let mark = Mark {
+            generation: image.generation,
+            total_record_count: u64::from(image.total_record_count),
+        }
+        .encode()
+        .unwrap();
+        let mut journal = fixtures[2].to_vec();
+        journal[MARK_OFFSET..][..mark.len()].copy_from_slice(&mark);
+        for torn in [0, 3] {
+            let files = files_of(fixtures);
+            files.set_slot(1, Some(codec::encode(&image).unwrap()));
+            files.set_journal(Some(journal[..journal.len() - torn].to_vec()));
+            let storage = Counted::on(&files);
+            let mut log = opened::<L>(&storage);
+            settled(&mut log);
+            fold(all, &files);
+            assert_eq!(storage.images(), 0, "nothing to write but the mark");
+            log.record(20);
+            settled(&mut log);
+            drop(log);
+            fold(all, &files);
+        }
+    }
+    let mut all = Vec::new();
+    folded::<TrendLogObject, BACnetLogRecord>(
+        ObjectType::TREND_LOG,
+        fixtures!("trend_log"),
+        &mut all,
+    );
+    folded::<EventLogObject, BACnetEventLogRecord>(
+        ObjectType::EVENT_LOG,
+        fixtures!("event_log"),
+        &mut all,
+    );
+    folded::<TrendLogMultipleObject, BACnetLogMultipleRecord>(
+        ObjectType::TREND_LOG_MULTIPLE,
+        fixtures!("trend_log_multiple"),
+        &mut all,
+    );
+    check_digest("folded", &all, digest!("folded"));
+}
+
 /// The other two families' 0.16 images, upgraded.
 #[test]
 fn the_other_logs_upgrade_to_the_octets_they_did_before_the_image_family() {

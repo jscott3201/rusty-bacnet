@@ -28,8 +28,10 @@
 //!    - damage: keep a numbered copy of the journal *first*, then warn,
 //!      then write the recovered state as an image and empty the journal.
 //!      A copy that cannot be kept is a second warning and no more,
-//!      unless the family's policy refuses the start for it, with the
-//!      files as they were found;
+//!      unless the family's policy says otherwise: then the start is
+//!      handed back unfinished ([`Unfinished::CopyOwed`]), the files as
+//!      they were found and the storage still open under its lock, and
+//!      the family's side finishes it again later;
 //!    - a new log, a 0.16 image, a journal lost beside its image, a
 //!      state the family's side changed as it fitted it (a Buffer_Size
 //!      that changed), a journal the medium could not cut:
@@ -59,6 +61,37 @@ pub(super) struct Started<F: ImageFamily> {
     /// The image the start wrote, which is then the state storage holds;
     /// `None` when it wrote none, and storage holds the state read.
     pub(super) written: Option<F::Snapshot>,
+}
+
+/// A start that did not finish.
+pub(super) enum Unfinished<F: ImageFamily> {
+    /// The damaged journal's copy could not be kept, and the family's
+    /// policy does not go on without it. Nothing was written. The start
+    /// is whole, its storage open and locked: finish it again, or drop
+    /// it, which closes the storage.
+    // The Audit Log's side takes the start back once that log keeps a
+    // journal (#2921); until then only the tests do.
+    CopyOwed(#[allow(dead_code)] Box<Starting<F>>, Error),
+    /// A storage call failed. The storage is closed.
+    Failed(Error),
+}
+
+impl<F: ImageFamily> core::fmt::Debug for Unfinished<F> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::CopyOwed(_, error) => f.debug_tuple("CopyOwed").field(error).finish(),
+            Self::Failed(error) => f.debug_tuple("Failed").field(error).finish(),
+        }
+    }
+}
+
+impl<F: ImageFamily> Unfinished<F> {
+    /// The error, letting go of a start that could be tried again.
+    pub(super) fn into_error(self) -> Error {
+        match self {
+            Self::CopyOwed(_, error) | Self::Failed(error) => error,
+        }
+    }
 }
 
 /// What [`read`] found: the start to finish, and the state for the
@@ -224,7 +257,32 @@ impl<F: ImageFamily> Starting<F> {
     /// Step 4 of the [module](self)'s order. `live` is the log as it
     /// stands once it has taken the state read, asked for only when an
     /// image is written.
-    pub(super) fn finish(self, live: impl FnOnce() -> F::Snapshot) -> Result<Started<F>, Error> {
+    pub(super) fn finish(
+        self,
+        live: impl FnOnce() -> F::Snapshot,
+    ) -> Result<Started<F>, Unfinished<F>> {
+        // The copy first: if it cannot be kept, the files are still as
+        // they were found.
+        let mut kept = None;
+        if matches!(self.finding, Finding::Damaged(_)) {
+            match self.storage.keep_damaged(F::MAX_IMAGE_OCTETS) {
+                // And they stay so, under the lock.
+                Err(error) if F::POLICY.copy_failure_refuses => {
+                    return Err(Unfinished::CopyOwed(Box::new(self), error));
+                }
+                copied => kept = Some(copied),
+            }
+        }
+        self.finish_copied(kept, live).map_err(Unfinished::Failed)
+    }
+
+    /// The rest of [`finish`](Self::finish), `kept` being how the copy
+    /// of a damaged journal went.
+    fn finish_copied(
+        self,
+        kept: Option<Result<(), Error>>,
+        live: impl FnOnce() -> F::Snapshot,
+    ) -> Result<Started<F>, Error> {
         let Self {
             oid,
             storage,
@@ -276,12 +334,27 @@ impl<F: ImageFamily> Starting<F> {
                 write_image = true;
             }
             Finding::Cut(at) => {
-                log_debug!(
-                    log = %oid,
-                    at,
-                    dropped = journal_len.saturating_sub(at),
-                    "Cutting off the end of a log journal that was never synchronized whole"
-                );
+                let _dropped = journal_len.saturating_sub(at);
+                if F::POLICY.torn_write_is_damage {
+                    // What is left to cut for such a family is shorter
+                    // than a transaction's header, or a header naming
+                    // more than was written: nothing a sync covered. It
+                    // is said aloud all the same.
+                    log_info!(
+                        log = %oid,
+                        at,
+                        dropped = _dropped,
+                        "Cutting off the end of a log journal: a transaction that was never \
+                         written whole"
+                    );
+                } else {
+                    log_debug!(
+                        log = %oid,
+                        at,
+                        dropped = _dropped,
+                        "Cutting off the end of a log journal that was never synchronized whole"
+                    );
+                }
                 if numbers_ahead {
                     // A hole: a transaction verifies after the cut, and
                     // its number is spent. The next transaction must
@@ -317,14 +390,7 @@ impl<F: ImageFamily> Starting<F> {
                 write_image = true;
             }
             Finding::Damaged(cause) => {
-                // The copy first: if it cannot be kept, the files are
-                // still as they were found.
-                let kept = match storage.keep_damaged(F::MAX_IMAGE_OCTETS) {
-                    // And they stay so: the start is refused and its
-                    // storage closed, for the family's side to try again.
-                    Err(error) if F::POLICY.copy_failure_refuses => return Err(error),
-                    kept => kept,
-                };
+                let kept = kept.unwrap_or(Ok(()));
                 if let Err(error) = &kept {
                     log_warn!(
                         log = %oid,
@@ -332,15 +398,40 @@ impl<F: ImageFamily> Starting<F> {
                         "A damaged log journal could not be copied aside"
                     );
                 }
-                log_warn!(
-                    log = %oid,
-                    cause = cause.detail(),
-                    copied = kept.is_ok(),
-                    skipped_record_numbers = skipped,
-                    "A log's journal is damaged: the log starts from what verified before the \
-                     damage, and Total_Record_Count moves past every record number the journal \
-                     shows was given out"
-                );
+                if cause == crate::snapshot::journal::DamageCause::Blank {
+                    // Nothing to copy, and nothing to read a number
+                    // from.
+                    log_warn!(
+                        log = %oid,
+                        skipped_record_numbers = skipped,
+                        "A log's journal is gone from beside its image: every record since \
+                         that image is lost. The log starts from the image, and \
+                         Total_Record_Count moves past every record number a journal of this \
+                         log could have given out"
+                    );
+                } else if skipped == 0 {
+                    // Nothing after the damage named a later number, or
+                    // what did was no count to go on from (more than half
+                    // the cycle on).
+                    log_warn!(
+                        log = %oid,
+                        cause = cause.detail(),
+                        copied = kept.is_ok(),
+                        "A log's journal is damaged: the log starts from what verified before \
+                         the damage. Total_Record_Count stays where it was: the journal showed \
+                         no later record number that could be taken"
+                    );
+                } else {
+                    log_warn!(
+                        log = %oid,
+                        cause = cause.detail(),
+                        copied = kept.is_ok(),
+                        skipped_record_numbers = skipped,
+                        "A log's journal is damaged: the log starts from what verified before \
+                         the damage, and Total_Record_Count moves past every record number the \
+                         journal shows was given out"
+                    );
+                }
                 write_image = true;
             }
         }

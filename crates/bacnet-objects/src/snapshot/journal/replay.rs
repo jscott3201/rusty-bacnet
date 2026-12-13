@@ -107,8 +107,10 @@ pub enum DamageCause {
     /// A body that is not a run of entries.
     Entry,
     /// An entry that does not fit the counts: an Append out of sequence, a
-    /// Replace of a record not held, or a State that moves
-    /// Total_Record_Count or carries a number outside the cycle.
+    /// Replace when no record is held or of a number not yet given out,
+    /// or a State that moves Total_Record_Count or carries a number
+    /// outside the cycle. Whether a Replace names a record still held is
+    /// the caller's to check, and to refuse.
     DoesNotFit,
     /// The caller refused the transaction, with this reason.
     Refused(&'static str),
@@ -123,7 +125,10 @@ pub enum DamageCause {
     TornTail,
     /// Strict replay only: a transaction the image already holds.
     Folded,
-    /// Strict replay only: the journal has no header yet.
+    /// The journal has no header. A strict replay reports it; a lenient
+    /// one replays such a journal as an empty one with no damage, and a
+    /// store whose log wrote the header before its first image names
+    /// this cause for one found beside an image.
     Blank,
     /// Strict replay only: the mark is not the image's.
     MarkNotImage,
@@ -292,13 +297,17 @@ impl Counts {
             Entry::Replace {
                 sequence_number, ..
             } => {
-                // Held: within `held` numbers back from the newest. A log
-                // that has counted no record holds none, whatever the
-                // caller's image says.
+                // At or before the newest number, with a record held. A
+                // log that has counted no record holds none, whatever the
+                // caller's image says. Which numbers are held is the
+                // caller's to check: a log that skipped numbers after
+                // damage holds records further back than it holds
+                // records, so the counts cannot tell.
                 let back = cycle.distance(*sequence_number, self.total_record_count);
                 if !cycle.holds(*sequence_number)
                     || !cycle.holds(self.total_record_count)
-                    || back >= u64::from(self.held)
+                    || self.held == 0
+                    || back > cycle.last() / 2
                 {
                     return None;
                 }

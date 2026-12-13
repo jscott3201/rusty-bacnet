@@ -46,9 +46,10 @@ use bacnet_types::error::PersistenceError;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::family::{Apply, ImageFamily, Policy};
+use super::writer::hard_cap_beside;
 use crate::snapshot::journal::{
-    self, DamageCause, Entry, Head, Image, LenientReplay, Mark, MarkState, Replayed, Tail,
-    transactions_after,
+    self, DamageCause, Entry, Head, Image, LenientReplay, Mark, MarkState, Replayed, SequenceCycle,
+    Tail, transactions_after,
 };
 
 /// What a start must do to storage for what [`recover`] read.
@@ -72,7 +73,8 @@ pub(crate) enum Finding {
     /// mark.
     FinishEmpty,
     /// The image loaded and its journal is blank: on a file, records were
-    /// lost with it. Warn, write an image and empty the journal.
+    /// lost with it. Warn, write an image and empty the journal. A family
+    /// may read it as damage ([`Policy`]).
     LostJournal,
     /// Damage. Keep a copy of the journal, warn, write the recovered
     /// state as an image and empty the journal.
@@ -168,12 +170,21 @@ pub(crate) fn recover<F: ImageFamily>(
     let too_long = || crate::snapshot::damaged("is longer than a slot may be").in_format(F::WHAT);
     let mut newest: Option<Chosen<F>> = None;
     let mut passed_over = [None, None];
+    // The longest slot, sound or not: the journal's hard cap follows the
+    // newest image's length, and a slot that failed to load may be it.
+    let mut longest_slot = 0;
     for (slot, read) in slots.into_iter().enumerate() {
         let decoded = match read {
             SlotRead::Empty => continue,
-            SlotRead::TooLong => Err(too_long()),
-            SlotRead::Held(octets) => F::decode(octets, object)
-                .map(|snapshot| (snapshot, F::written_version(octets), octets.len())),
+            SlotRead::TooLong => {
+                longest_slot = F::MAX_IMAGE_OCTETS;
+                Err(too_long())
+            }
+            SlotRead::Held(octets) => {
+                longest_slot = longest_slot.max(octets.len());
+                F::decode(octets, object)
+                    .map(|snapshot| (snapshot, F::written_version(octets), octets.len()))
+            }
         };
         match decoded {
             Err(error) if !error.is_damage() => return Err(error),
@@ -277,6 +288,13 @@ pub(crate) fn recover<F: ImageFamily>(
     let finding = finding(journal, &replayed, &of_image, upgrade, F::POLICY);
     let mut snapshot = replaying.into_snapshot();
     let mut skipped = 0;
+    let mut highest_number = replayed.highest_number.max(generation);
+    if finding == Finding::Damaged(DamageCause::TornTail) {
+        // The torn transaction was the next one: its number is spent,
+        // and the kept copy holds its header. The image this start writes
+        // goes above it.
+        highest_number = highest_number.max(replayed.last_number.saturating_add(1));
+    }
     if matches!(finding, Finding::Damaged(_)) {
         // The lost numbers are skipped, never given to other records.
         let from = replayed.replayed_record_count;
@@ -289,6 +307,20 @@ pub(crate) fn recover<F: ImageFamily>(
             // entries carried.
             total = replayed.torn_record_count;
         }
+        if finding == Finding::Damaged(DamageCause::Blank) {
+            // Nothing is left to read a number from. Every record the
+            // lost journal held was numbered after the image, and a
+            // journal holds no more of them than its hard cap has room
+            // for: the count goes past them all.
+            total = advanced(cycle, from, most_records_in_a_journal::<F>(longest_slot));
+        }
+        if cycle.distance(from, total) > cycle.last() / 2 {
+            // More than half the cycle on is behind, in numbers that
+            // come round: a count read out of damage that says so is no
+            // count to go on from, and an image under it would not hold
+            // together. The count stays.
+            total = from;
+        }
         skipped = cycle.distance(from, total);
         F::set_total_record_count(&mut snapshot, total);
     }
@@ -300,9 +332,39 @@ pub(crate) fn recover<F: ImageFamily>(
         passed_over,
         finding,
         last_number: replayed.last_number,
-        highest_number: replayed.highest_number.max(generation),
+        highest_number,
         skipped,
     })
+}
+
+/// The octets the shortest Append entry takes in a journal: its kind,
+/// its number, its record's length, and a record of no octets. No record
+/// is that short, so no journal holds more records than its octets
+/// divided by this.
+const SHORTEST_APPEND_OCTETS: usize = 1 + 8 + 4;
+
+/// The most records a journal of family `F` can have held beside slots
+/// of which the longest is `longest_slot` octets: what its hard cap has
+/// room for after the header, in the shortest entries, as if no
+/// transaction took any framing.
+fn most_records_in_a_journal<F: ImageFamily>(longest_slot: usize) -> u64 {
+    let room = hard_cap_beside::<F>(longest_slot).saturating_sub(journal::TRANSACTIONS_OFFSET);
+    u64::try_from(room / SHORTEST_APPEND_OCTETS).unwrap_or(u64::MAX)
+}
+
+/// The count `by` records after `from`, round the cycle (1 follows the
+/// last number). A `by` of the whole cycle or more comes round to
+/// `from`: nothing is skipped by a figure that says nothing.
+fn advanced(cycle: SequenceCycle, from: u64, by: u64) -> u64 {
+    let last = cycle.last();
+    if by >= last || from > last {
+        return from;
+    }
+    match last.checked_sub(from) {
+        Some(left) if by <= left => from.saturating_add(by),
+        Some(left) => by.saturating_sub(left),
+        None => from,
+    }
 }
 
 /// What a replay onto an image that loaded leaves a start to do, under
@@ -334,7 +396,11 @@ fn finding(
         return Finding::Upgrade;
     }
     if replayed.head == Head::Blank {
-        return Finding::LostJournal;
+        return if policy.blank_journal_is_damage {
+            Finding::Damaged(DamageCause::Blank)
+        } else {
+            Finding::LostJournal
+        };
     }
     let of_image = MarkState::At(Mark {
         generation: image.generation,
@@ -342,7 +408,14 @@ fn finding(
     });
     if replayed.mark != of_image {
         return if replayed.applied == 0 {
-            Finding::FinishEmpty
+            if policy.torn_write_is_damage && replayed.tail == Tail::TornWrite {
+                // Nothing says whether the image holds what tore: its
+                // number was never verified with its body. Such a
+                // family keeps the journal as evidence here too.
+                Finding::Damaged(DamageCause::TornTail)
+            } else {
+                Finding::FinishEmpty
+            }
         } else {
             // Transactions follow an image the mark is not for. They
             // applied; an image of the result puts the mark right.
