@@ -21,6 +21,7 @@ use bacnet_objects::audit::{AuditLogObject, test_support};
 use bacnet_objects::binary::BinaryOutputObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::life_safety::LifeSafetyPointObject;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::cov::SubscribeCOVRequest;
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_services::write_property::WritePropertyRequest;
@@ -92,7 +93,7 @@ async fn node() -> Node {
     db.add(Box::new(LifeSafetyPointObject::new(1, "Smoke").unwrap()))
         .unwrap();
     db.add(Box::new(
-        AuditLogObject::new(7, "Audit", 16, test_support::memory()).unwrap(),
+        AuditLogObject::new(7, "Audit", 16, test_support::memory(), LockPolicy::Require).unwrap(),
     ))
     .unwrap();
     let server = BACnetServer::generic_builder()

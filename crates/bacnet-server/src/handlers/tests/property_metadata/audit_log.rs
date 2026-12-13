@@ -1,5 +1,6 @@
 use super::*;
 use PropertyIdentifier as P;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::{
     audit::{AuditLogObject, test_support},
     traits::BACnetObject,
@@ -7,7 +8,7 @@ use bacnet_objects::{
 use bacnet_types::error::RemoteError;
 
 fn audit_log_object() -> AuditLogObject {
-    AuditLogObject::new(7, "AL-7", 4, test_support::memory()).unwrap()
+    AuditLogObject::new(7, "AL-7", 4, test_support::memory(), LockPolicy::Require).unwrap()
 }
 
 #[test]
@@ -28,10 +29,10 @@ fn rpm_audit_log_forwarding_optional_metadata_and_member_of_wire() {
         P::OPTIONAL,
         &[
             P::DESCRIPTION,
+            P::RELIABILITY,
             P::MEMBER_OF,
             P::DELETE_ON_FORWARD,
             P::ISSUE_CONFIRMED_NOTIFICATIONS,
-            P::RELIABILITY,
         ],
     );
     let mut value = BytesMut::new();
@@ -64,6 +65,7 @@ fn rpm_audit_log_metadata_selectors_preserve_bytes_and_budgets() {
         P::TOTAL_RECORD_COUNT,
         P::STATUS_FLAGS,
         P::EVENT_STATE,
+        P::RELIABILITY,
     ];
     let required = [
         P::OBJECT_IDENTIFIER,
@@ -77,7 +79,7 @@ fn rpm_audit_log_metadata_selectors_preserve_bytes_and_budgets() {
         P::STATUS_FLAGS,
         P::EVENT_STATE,
     ];
-    let optional = [P::DESCRIPTION];
+    let optional = [P::DESCRIPTION, P::RELIABILITY];
     let object = audit_log_object();
     let oid = object.object_identifier();
     let mut db = ObjectDatabase::new();

@@ -14,6 +14,7 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 #[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::durable::{DurableWrites, PendingWrite, StageStep};
+use crate::log_persistence::LockPolicy;
 use crate::traits::BACnetObject;
 
 #[cfg(feature = "std")]
@@ -133,7 +134,14 @@ fn assert_unchanged(log: &AuditLogObject, storage: &SlowPersistence, before: &Au
 }
 
 fn reopen(storage: &Arc<SlowPersistence>, configured: u32) -> AuditLogObject {
-    let mut log = AuditLogObject::new(1, "audit", configured, Arc::clone(storage) as _).unwrap();
+    let mut log = AuditLogObject::new(
+        1,
+        "audit",
+        configured,
+        Arc::clone(storage) as _,
+        LockPolicy::Require,
+    )
+    .unwrap();
     log.bind_clocks(&crate::traits::Clocks {
         clock: Some(Arc::new(super::staging_tests::FixedClock)),
         ..crate::traits::Clocks::default()
@@ -333,7 +341,14 @@ fn a_purge_leaves_one_buffer_purged_record_and_nothing_to_query() {
 #[test]
 fn a_purge_without_a_valid_clock_changes_nothing() {
     let storage = Arc::new(SlowPersistence::default());
-    let mut log = AuditLogObject::new(1, "audit", 10, Arc::clone(&storage) as _).unwrap();
+    let mut log = AuditLogObject::new(
+        1,
+        "audit",
+        10,
+        Arc::clone(&storage) as _,
+        LockPolicy::Require,
+    )
+    .unwrap();
     let before = storage.committed();
     assert_operational_problem(log.purge().unwrap_err());
     #[cfg(feature = "durable-writes")]

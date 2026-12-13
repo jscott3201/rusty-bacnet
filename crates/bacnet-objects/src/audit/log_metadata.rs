@@ -1,6 +1,6 @@
 use alloc::borrow::Cow;
 
-use bacnet_types::enums::PropertyIdentifier as P;
+use bacnet_types::enums::{PropertyIdentifier as P, Reliability};
 
 use crate::property_metadata::{
     PropertyConformance::{Optional, RequiredRead, RequiredWrite},
@@ -12,10 +12,13 @@ use super::AuditLogObject;
 
 // Canonical effective rows for Audit Log (type 61, Clause 12.64 Table 12-83).
 // Order preserves the earlier row order, with Log_Buffer in its
-// table position after Buffer_Size; PROPERTY_LIST is appended last. Only
+// table position after Buffer_Size and Reliability in its position after
+// Event_State; PROPERTY_LIST is appended last. Only
 // implemented rows are described: table rows the object does not serve
 // (intrinsic-reporting, Audit_Level, Tags, Profile_*) stay absent until
-// dispatch exists. Log_Buffer is present but served only by ReadRange and
+// dispatch exists. Every log serves Reliability, since every log has
+// storage that can fail (#2921); one that forwards also reports its
+// forwarding there. Log_Buffer is present but served only by ReadRange and
 // AuditLogQuery, so ReadProperty and RPM answer it with READ_ACCESS_DENIED.
 // Enable carries the table W code; Description carries the table O code and
 // a write route. Buffer_Size keeps its table R code with a write route that
@@ -33,6 +36,7 @@ const BASE: &[PropertyMetadata] = &[
     PropertyMetadata::new(P::TOTAL_RECORD_COUNT, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::STATUS_FLAGS, RequiredRead, None, ReadOnly),
     PropertyMetadata::new(P::EVENT_STATE, RequiredRead, None, ReadOnly),
+    PropertyMetadata::new(P::RELIABILITY, Optional, None, ReadOnly),
     PropertyMetadata::new(P::PROPERTY_LIST, RequiredRead, None, ReadOnly),
 ];
 
@@ -45,11 +49,29 @@ pub(super) fn for_object(object: &AuditLogObject) -> Cow<'_, [PropertyMetadata]>
         P::MEMBER_OF,
         P::DELETE_ON_FORWARD,
         P::ISSUE_CONFIRMED_NOTIFICATIONS,
-        P::RELIABILITY,
     ] {
         rows.push(PropertyMetadata::new(p, Optional, None, ReadOnly));
     }
     Cow::Owned(rows)
+}
+
+impl AuditLogObject {
+    /// The Reliability served (#2921): UNRELIABLE_OTHER while storage
+    /// fails the log (it refuses records, or a damaged journal's copy is
+    /// owed), which no value of Clause 12.64.7 names and which claims
+    /// nothing false; else a forwarding log's own, else
+    /// NO_FAULT_DETECTED. A storage fault wins over a forwarding one.
+    pub(super) fn served_reliability(&self) -> Reliability {
+        if self.store.storage_fault() {
+            Reliability::UNRELIABLE_OTHER
+        } else {
+            self.forwarding
+                .as_ref()
+                .map_or(Reliability::NO_FAULT_DETECTED, |forwarding| {
+                    forwarding.status().reliability()
+                })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -94,7 +116,14 @@ mod tests {
     }
 
     fn log() -> AuditLogObject {
-        AuditLogObject::new(1, "AL-1", 4, super::super::test_support::memory()).unwrap()
+        AuditLogObject::new(
+            1,
+            "AL-1",
+            4,
+            super::super::test_support::memory(),
+            crate::log_persistence::LockPolicy::Require,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -110,8 +139,12 @@ mod tests {
             P::MEMBER_OF,
             P::DELETE_ON_FORWARD,
             P::ISSUE_CONFIRMED_NOTIFICATIONS,
-            P::RELIABILITY,
         ];
+        // Reliability is every log's, for its storage (#2921).
+        assert_eq!(
+            object.read_property(P::RELIABILITY, None).unwrap(),
+            PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
+        );
         for p in properties {
             assert!(!crate::property_metadata::has_property(
                 &object.property_metadata(),
@@ -241,6 +274,7 @@ mod tests {
             P::TOTAL_RECORD_COUNT,
             P::STATUS_FLAGS,
             P::EVENT_STATE,
+            P::RELIABILITY,
         ];
         let required = [
             P::OBJECT_IDENTIFIER,
@@ -306,7 +340,7 @@ mod tests {
             .filter(|&&p| !matches!(p, P::OBJECT_IDENTIFIER | P::OBJECT_NAME | P::OBJECT_TYPE))
             .map(|p| PropertyValue::Enumerated(p.to_raw()))
             .collect();
-        assert_eq!(wire.len(), 8);
+        assert_eq!(wire.len(), 9);
         assert!(crate::property_metadata::is_array_property(
             &object,
             P::PROPERTY_LIST
@@ -416,20 +450,17 @@ mod tests {
                 object
                     .write_property(p, None, PropertyValue::Null, None)
                     .unwrap_err(),
-                if p == P::RELIABILITY {
-                    ErrorCode::UNKNOWN_PROPERTY
-                } else {
-                    ErrorCode::WRITE_ACCESS_DENIED
-                },
+                ErrorCode::WRITE_ACCESS_DENIED,
             );
         }
         assert_error(
             object.read_property(P::LOG_BUFFER, None).unwrap_err(),
             ErrorCode::READ_ACCESS_DENIED,
         );
-        assert_error(
-            object.read_property(P::RELIABILITY, None).unwrap_err(),
-            ErrorCode::UNKNOWN_PROPERTY,
+        // Every log serves Reliability, for its storage (#2921).
+        assert_eq!(
+            object.read_property(P::RELIABILITY, None).unwrap(),
+            PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
         );
         assert_eq!(object.property_metadata().as_ref(), metadata);
     }

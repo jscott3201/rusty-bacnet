@@ -19,19 +19,8 @@ use bacnet_types::durable;
 use bacnet_types::error::{Error, Refusal};
 
 use super::file::{failed, open_regular};
+use super::{LockPolicy, WriterExclusion};
 use crate::sync::Mutex;
-
-/// What a file storage does on a file system that has no file locks
-/// (some network and FUSE mounts), where nothing can stop a second
-/// process opening the log and writing into its journal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LockPolicy {
-    /// Refuse to open the log there, with [`Error::InvalidConfig`].
-    Require,
-    /// Open it, with a warning: a second storage in this process is still
-    /// refused, another process is not.
-    WarnIfUnsupported,
-}
 
 /// Which file a lock file is, whatever path led to it: its device and
 /// inode on Unix, and its canonical path elsewhere, since std gives no
@@ -97,8 +86,14 @@ const ALREADY_OPEN: &str =
 const NO_LOCKS: &str = "log storage requires a file lock, and this file system has none";
 
 /// Take the lock on the lock file at `path`, creating the file if it is
-/// missing.
-pub(super) fn take(path: &Path, policy: LockPolicy, os: OsLock) -> Result<HeldLock, Error> {
+/// missing, and say whether it keeps other processes out: not on a file
+/// system without file locks, where `policy` allowed the open. The log
+/// that opens the storage warns of that; this logs the cause at debug.
+pub(super) fn take(
+    path: &Path,
+    policy: LockPolicy,
+    os: OsLock,
+) -> Result<(HeldLock, WriterExclusion), Error> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     let file = open_regular(&mut options, path)
@@ -123,17 +118,18 @@ pub(super) fn take(path: &Path, policy: LockPolicy, os: OsLock) -> Result<HeldLo
         ))),
     };
     match locked {
-        Ok(()) => Ok(held),
+        Ok(()) => Ok((held, WriterExclusion::Locked)),
         Err(TryLockError::WouldBlock) => Err(Error::InvalidConfig(Refusal::text(ALREADY_OPEN))),
         Err(TryLockError::Error(error)) if durable::lock_unsupported(&error) => match policy {
             LockPolicy::Require => Err(Error::InvalidConfig(Refusal::text(NO_LOCKS))),
             LockPolicy::WarnIfUnsupported => {
-                log_warn!(
+                log_debug!(
                     lock = %path.display(),
                     %error,
-                    "This filesystem has no file locks: nothing stops a second process opening the log"
+                    "This file system has no file locks: nothing stops a second process opening \
+                     the log"
                 );
-                Ok(held)
+                Ok((held, WriterExclusion::None))
             }
         },
         Err(TryLockError::Error(error)) => Err(failed("locking", path, error)),

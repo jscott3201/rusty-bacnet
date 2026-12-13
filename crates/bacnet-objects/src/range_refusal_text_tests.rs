@@ -20,6 +20,7 @@ use crate::audit::{
     MAX_AUDIT_RECORDS, MAX_COMPLETED_AUDIT_RECEIPTS,
 };
 use crate::log_buffer::LogRecordBuffer;
+use crate::log_persistence::LockPolicy;
 use crate::log_persistence::codec::{SnapshotRecord, check_buffer_size, max_buffer_size};
 use crate::multistate::{MAX_NUMBER_OF_STATES, MultiStateValueObject};
 use crate::trend::TrendLogObject;
@@ -76,6 +77,7 @@ fn every_range_refusal_prints_its_old_text() {
                 "AL",
                 MAX_AUDIT_RECORDS + 1,
                 crate::audit::test_support::memory(),
+                LockPolicy::Require,
             )
             .map(drop),
             alloc::format!(

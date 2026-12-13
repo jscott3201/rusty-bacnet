@@ -1709,6 +1709,7 @@ Property rows aggregate configured instances: a row or access flag means at leas
 | OBJECT_IDENTIFIER | R |
 | OBJECT_NAME | R |
 | OBJECT_TYPE | R |
+| RELIABILITY | RO |
 | STATUS_FLAGS | R |
 | BUFFER_SIZE | RW |
 | LOG_BUFFER | R |

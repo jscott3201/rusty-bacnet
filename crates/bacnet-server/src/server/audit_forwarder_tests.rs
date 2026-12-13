@@ -1,9 +1,10 @@
 use super::audit_notification_tests::{
-    HeldAuditStorage, audit_log_settled, confirmed_request, notification, oid, request_bytes,
+    HeldAuditStorage, audit_log_settled, confirmed_request, count, notification, oid, request_bytes,
 };
 use super::*;
 use crate::server::test_transport::{SendMode, SentFrame, TestTransport};
 use bacnet_encoding::{apdu::decode_apdu, npdu::decode_npdu};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::{
     audit::AuditLogObject,
     device::{DeviceConfig, DeviceObject},
@@ -98,7 +99,8 @@ async fn fixture_with_capacity(
     store: Arc<HeldAuditStorage>,
     capacity: u32,
 ) -> Fixture {
-    let mut log = AuditLogObject::new(7, "forwarder", capacity, store.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(7, "forwarder", capacity, store.clone(), LockPolicy::Require).unwrap();
     log.set_member_of(parent);
     let (server, wire) = start(local, log, binding).await;
     Fixture {
@@ -361,23 +363,58 @@ async fn audit_forwarding_unconfirmed_merge_failure_and_no_receipt() {
     settle().await;
     assert_eq!(f.requests().len(), 2, "complementary merge changes content");
     assert_eq!(f.store.committed().records.len(), 1);
+    let sink = oid(ObjectType::AUDIT_LOG, 7);
     let before = f.store.snapshot();
+    let (records, total) = count(&f.server.db, sink).await;
+    // Appends and images both fail, so no image from memory lands and
+    // storage goes on failing the log until both are cleared.
     f.store.fail.store(true, Ordering::Release);
+    f.store.fail_images.store(true, Ordering::Release);
     let bad = request_bytes(vec![notification(AuditOperation::GENERAL)]);
-    assert!(matches!(
-        f.confirmed(202, &[3], bad.clone()).await,
-        Some(Apdu::Error(_))
-    ));
+    let Some(Apdu::Error(error)) = f.confirmed(202, &[3], bad.clone()).await else {
+        panic!("a confirmed batch is refused while storage fails")
+    };
+    assert_eq!(
+        (error.error_class, error.error_code),
+        (
+            bacnet_types::enums::ErrorClass::DEVICE,
+            bacnet_types::enums::ErrorCode::OPERATIONAL_PROBLEM
+        )
+    );
+    // The unconfirmed batch is held (#2921): unnumbered, not stored, and
+    // not forwarded. Only the confirmed batch's number is spent.
     f.unconfirmed(bad).await;
     settle().await;
     assert_eq!(f.requests().len(), 2);
-    // Storage holds what it held, but for the numbers the two failed
-    // batches took, which stay spent (#2921), once the images from memory
-    // that answer the failures have landed.
-    audit_log_settled(&f.server.db, oid(ObjectType::AUDIT_LOG, 7)).await;
-    let mut before = before.unwrap();
-    before.total_record_count += 2;
-    assert_eq!(f.store.snapshot(), Some(before));
+    audit_log_settled(&f.server.db, sink).await;
+    assert_eq!(count(&f.server.db, sink).await, (records, total + 1));
+    assert_eq!(f.store.snapshot(), before, "no image has landed");
+    // Once storage is back, the server's passes store what was held, as
+    // one more record; held notifications are not forwarded.
+    f.store.fail.store(false, Ordering::Release);
+    f.store.fail_images.store(false, Ordering::Release);
+    for pass in 1..=20 {
+        if count(&f.server.db, sink).await.0 > records {
+            break;
+        }
+        f.server
+            .db
+            .write()
+            .await
+            .get_mut(&sink)
+            .and_then(|object| object.timed())
+            .expect("an Audit Log takes the server's pass")
+            .advance_monotonic_time(Duration::from_secs(100 * pass));
+        audit_log_settled(&f.server.db, sink).await;
+    }
+    assert_eq!(count(&f.server.db, sink).await, (records + 1, total + 2));
+    assert!(f.store.committed().records.iter().any(|stored| matches!(
+        &stored.record.datum,
+        bacnet_types::constructed::BACnetAuditLogDatum::AuditNotification(held)
+            if held.operation == AuditOperation::GENERAL
+    )));
+    settle().await;
+    assert_eq!(f.requests().len(), 2, "nothing held is forwarded");
     f.server.stop().await.unwrap();
 }
 
@@ -483,7 +520,8 @@ async fn audit_forwarding_saturation_deadline_shutdown_are_bounded_without_retry
 #[tokio::test]
 async fn immediate_audit_forwarder_raw_1474_emits_header_1024() {
     let store = Arc::new(HeldAuditStorage::default());
-    let mut log = AuditLogObject::new(7, "forwarder", 16, store.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(7, "forwarder", 16, store.clone(), LockPolicy::Require).unwrap();
     log.set_member_of(Some(parent()));
     let (server, wire) = start_with_apdu(
         10,

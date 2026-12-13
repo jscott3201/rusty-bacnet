@@ -8,7 +8,7 @@ use crate::server::requests::log_reporting_durable_tests::HeldLogStorage;
 use crate::server::test_transport::TestTransport;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::log_persistence::{
-    LogCommitCadence, LogLengths, LogLimits, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
+    LogCommitCadence, LogLimits, LogOpened, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
 };
 use bacnet_objects::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
 use bacnet_objects::traits::BACnetObject;
@@ -174,7 +174,7 @@ impl LogStorage for GatedStorage {
         &self,
         blank_journal: &[u8; TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
+    ) -> Result<LogOpened, Error> {
         self.inner.open(blank_journal, limits)
     }
 

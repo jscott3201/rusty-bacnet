@@ -26,7 +26,7 @@ use super::{
     CompletedAuditReceipt, ConfirmedAuditNotificationOutcome, StagedAuditBatch,
 };
 use crate::log_persistence::{
-    LogLengths, LogLimits, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
+    LockPolicy, LogLimits, LogOpened, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
 };
 use crate::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
 
@@ -112,7 +112,7 @@ impl LogStorage for SlowPersistence {
         &self,
         blank_journal: &[u8; TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
+    ) -> Result<LogOpened, Error> {
         let mut open = self.open.lock().unwrap();
         // The log before has dropped; let go of what it held.
         *open = None;
@@ -243,7 +243,8 @@ pub(super) fn receipt(key: &[u8]) -> CompletedAuditReceipt {
 
 pub(super) fn log() -> (AuditLogObject, Arc<SlowPersistence>) {
     let storage = Arc::new(SlowPersistence::default());
-    let mut log = AuditLogObject::new(1, "audit", 10, storage.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(1, "audit", 10, storage.clone(), LockPolicy::Require).unwrap();
     log.bind_clocks(&crate::traits::Clocks {
         clock: Some(Arc::new(FixedClock)),
         ..crate::traits::Clocks::default()
@@ -517,7 +518,8 @@ fn a_staged_log_enable_write_its_request_dropped_leaves_storage_with_the_served_
     assert!(log.log_enable());
     // A reload serves what the log served, and the next commit follows on.
     drop(log);
-    let mut reopened = AuditLogObject::new(1, "audit", 10, storage.clone()).unwrap();
+    let mut reopened =
+        AuditLogObject::new(1, "audit", 10, storage.clone(), LockPolicy::Require).unwrap();
     reopened.bind_clocks(&crate::traits::Clocks {
         clock: Some(Arc::new(FixedClock)),
         ..crate::traits::Clocks::default()
@@ -584,7 +586,7 @@ fn staging_skips_a_write_with_nothing_to_commit() {
 // (#1363). Storage then goes back to the log as it was served.
 
 fn reopen(storage: &Arc<SlowPersistence>) -> AuditLogObject {
-    AuditLogObject::new(1, "audit", 10, storage.clone()).unwrap()
+    AuditLogObject::new(1, "audit", 10, storage.clone(), LockPolicy::Require).unwrap()
 }
 
 #[cfg(feature = "durable-writes")]

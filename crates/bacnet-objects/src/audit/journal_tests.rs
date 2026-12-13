@@ -28,7 +28,7 @@ use crate::clock::{ClockFrame, ClockReader};
 use crate::log_persistence::storage::without_os_locks;
 use crate::log_persistence::tests::Counted;
 use crate::log_persistence::{
-    LockPolicy, LogLengths, LogLimits, LogPart, LogStorage, MemoryLogFiles,
+    LockPolicy, LogLimits, LogOpened, LogPart, LogStorage, MemoryLogFiles,
 };
 use crate::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
 use crate::traits::{BACnetObject, Timed};
@@ -146,8 +146,12 @@ pub(super) struct Images {
     pub(super) fail: AtomicBool,
     /// Images failed so far.
     pub(super) failed: AtomicUsize,
-    /// The next image's start reports on the first and waits for the
-    /// second.
+    /// Fail every copy of a damaged journal while set.
+    pub(super) fail_copies: AtomicBool,
+    /// Copies of a damaged journal tried so far.
+    pub(super) copies: AtomicUsize,
+    /// The next image's start, or copy of a damaged journal, reports on
+    /// the first and waits for the second.
     hold: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
@@ -157,6 +161,8 @@ impl Images {
             inner: Counted::on(files),
             fail: AtomicBool::new(false),
             failed: AtomicUsize::new(0),
+            fail_copies: AtomicBool::new(false),
+            copies: AtomicUsize::new(0),
             hold: Mutex::new(None),
         })
     }
@@ -174,7 +180,7 @@ impl LogStorage for Images {
         &self,
         blank_journal: &[u8; TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
+    ) -> Result<LogOpened, Error> {
         self.inner.open(blank_journal, limits)
     }
 
@@ -224,6 +230,16 @@ impl LogStorage for Images {
     }
 
     fn keep_damaged(&self, most: usize) -> Result<(), Error> {
+        self.copies.fetch_add(1, Ordering::SeqCst);
+        // A start owed its copy tries it before any image.
+        let hold = self.hold.lock().unwrap().take();
+        if let Some((reached, go)) = hold {
+            let _ = reached.send(());
+            let _ = go.recv();
+        }
+        if self.fail_copies.load(Ordering::SeqCst) {
+            return Err(crate::snapshot::backend_failed("injected copy failure").into());
+        }
         self.inner.keep_damaged(most)
     }
 
@@ -266,7 +282,9 @@ pub(super) fn fill_to_a_checkpoint(log: &mut AuditLogObject, files: &MemoryLogFi
 fn a_change_whose_checkpoint_fails_after_its_sync_is_stored_and_no_number_is_spent_twice() {
     let files = MemoryLogFiles::new();
     let images = Images::on(&files);
-    let mut log = clocked(AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone()).unwrap());
+    let mut log = clocked(
+        AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone(), LockPolicy::Require).unwrap(),
+    );
     images.fail.store(true, Ordering::SeqCst);
     let mut id = 0u8;
     let last = loop {
@@ -332,7 +350,8 @@ fn a_change_whose_checkpoint_fails_after_its_sync_is_stored_and_no_number_is_spe
     assert_eq!(log.records().back().unwrap().sequence_number, last + 2);
     let before = served(&log);
     drop(log);
-    let restarted = AuditLogObject::new(INSTANCE, "AL-1", 200, storage(&files)).unwrap();
+    let restarted =
+        AuditLogObject::new(INSTANCE, "AL-1", 200, storage(&files), LockPolicy::Require).unwrap();
     assert_eq!(served(&restarted), before);
 }
 
@@ -343,7 +362,8 @@ fn a_change_whose_checkpoint_fails_after_its_sync_is_stored_and_no_number_is_spe
 fn no_answer_waits_for_the_checkpoint_its_change_made_due() {
     let files = MemoryLogFiles::new();
     let images = Images::on(&files);
-    let mut log = AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone(), LockPolicy::Require).unwrap();
     let id = fill_to_a_checkpoint(&mut log, &files);
     let empties = images.inner.empties();
     let (reached, go) = images.hold();
@@ -374,7 +394,8 @@ fn no_answer_waits_for_the_checkpoint_its_change_made_due() {
 fn a_change_no_slot_could_hold_is_refused_before_it_is_queued() {
     let files = MemoryLogFiles::new();
     let counted = Counted::on(&files);
-    let mut log = AuditLogObject::new(INSTANCE, "AL-1", 8, counted.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(INSTANCE, "AL-1", 8, counted.clone(), LockPolicy::Require).unwrap();
     log.add_record(record(1, 0)).unwrap();
     let before = served(&log);
     let appends = counted.appends();
@@ -488,6 +509,12 @@ fn make(log: &mut AuditLogObject, op: Op) -> Result<(), Error> {
                 }
                 super::AuditBatchStage::Done(..) => Ok(()),
                 super::AuditBatchStage::Busy(_) => panic!("nothing else is staged"),
+                // Held in memory while the log refuses records: not
+                // stored, so not acknowledged; refused as a service.
+                super::AuditBatchStage::Held => Err(Error::protocol(
+                    ErrorClass::SERVICES,
+                    bacnet_types::enums::ErrorCode::OPERATIONAL_PROBLEM,
+                )),
             }
         }
         Op::StagedEnable(on) => {
@@ -517,7 +544,7 @@ fn make(log: &mut AuditLogObject, op: Op) -> Result<(), Error> {
 }
 
 fn opened(storage: Arc<dyn LogStorage>) -> Result<AuditLogObject, Error> {
-    AuditLogObject::new(INSTANCE, "AL-1", 8, storage).map(clocked)
+    AuditLogObject::new(INSTANCE, "AL-1", 8, storage, LockPolicy::Require).map(clocked)
 }
 
 /// `got` is `want`, Total_Record_Count the same or further on: a start
@@ -644,10 +671,10 @@ fn a_failed_call_at_any_step_leaves_storage_as_the_log_serves_it() {
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A base path in a directory of its own, removed on drop.
-struct TempBase(PathBuf);
+pub(super) struct TempBase(PathBuf);
 
 impl TempBase {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let serial = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "rusty-bacnet-audit-journal-{label}-{}-{serial}",
@@ -657,7 +684,7 @@ impl TempBase {
         Self(dir.join("audit-1"))
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 
@@ -677,7 +704,7 @@ impl Drop for TempBase {
 }
 
 /// The text of a log refused for its storage's configuration.
-fn refusal(opened: Result<AuditLogObject, Error>) -> String {
+pub(super) fn refusal(opened: Result<AuditLogObject, Error>) -> String {
     match opened {
         Err(Error::InvalidConfig(refusal)) => refusal.to_string(),
         Err(other) => panic!("expected a refusal, got {other:?}"),
@@ -792,7 +819,8 @@ fn a_log_that_lets_go_of_its_storage_leaves_it_whole_and_free() {
     for failing in [false, true] {
         let files = MemoryLogFiles::new();
         let images = Images::on(&files);
-        let mut first = AuditLogObject::new(INSTANCE, "AL-1", 8, images.clone()).unwrap();
+        let mut first =
+            AuditLogObject::new(INSTANCE, "AL-1", 8, images.clone(), LockPolicy::Require).unwrap();
         first.add_record(record(1, 0)).unwrap();
         if failing {
             // The append fails, and the image that answers it too.
@@ -802,22 +830,25 @@ fn a_log_that_lets_go_of_its_storage_leaves_it_whole_and_free() {
             first.wait_for_commits();
         }
         assert!(first.holds_storage_lock());
-        assert!(AuditLogObject::new(INSTANCE, "AL-1", 8, storage(&files)).is_err());
+        assert!(
+            AuditLogObject::new(INSTANCE, "AL-1", 8, storage(&files), LockPolicy::Require).is_err()
+        );
 
         let release = first.release_storage().expect("a release");
         assert!(!first.holds_storage_lock());
         assert!(first.release_storage().is_none(), "once");
         assert_eq!(release.finish().is_err(), failing);
         assert_eq!(images.inner.closes(), 1);
-        let second =
-            AuditLogObject::new(INSTANCE, "AL-1", 8, storage(&files)).expect("the storage is free");
+        let second = AuditLogObject::new(INSTANCE, "AL-1", 8, storage(&files), LockPolicy::Require)
+            .expect("the storage is free");
         assert_eq!(numbers(&second), [1]);
 
         assert!(first.add_record(record(3, 0)).is_err());
         assert_eq!(numbers(&first), [1]);
         drop(first);
         drop(second);
-        let after = AuditLogObject::new(INSTANCE, "AL-1", 8, storage(&files)).unwrap();
+        let after =
+            AuditLogObject::new(INSTANCE, "AL-1", 8, storage(&files), LockPolicy::Require).unwrap();
         assert_eq!(numbers(&after), [1]);
     }
 }

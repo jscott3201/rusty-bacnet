@@ -45,7 +45,7 @@ use crate::group::{GlobalGroupObject, GroupObject, StructuredViewObject};
 use crate::life_safety::{LifeSafetyPointObject, LifeSafetyZoneObject};
 use crate::lighting::{BinaryLightingOutputObject, LightingOutputObject};
 use crate::load_control::LoadControlObject;
-use crate::log_persistence::{LogStorage, MemoryLogFiles, MemoryLogStorage};
+use crate::log_persistence::{LockPolicy, LogStorage, MemoryLogFiles, MemoryLogStorage};
 use crate::loop_obj::LoopObject;
 use crate::multistate::{MultiStateInputObject, MultiStateOutputObject, MultiStateValueObject};
 use crate::network_port::NetworkPortObject;
@@ -212,7 +212,13 @@ pub fn representatives() -> Vec<Box<dyn BACnetObject>> {
         boxed(EscalatorObject::new(1, "ESC-1")),
         boxed(LiftObject::new(1, "LIFT-1", 3)),
         boxed(StagingObject::new(1, "STG-1", staging_config())),
-        boxed(AuditLogObject::new(1, "AL-1", 3, audit_storage)),
+        boxed(AuditLogObject::new(
+            1,
+            "AL-1",
+            3,
+            audit_storage,
+            LockPolicy::Require,
+        )),
         boxed(AuditReporterObject::new(1, "ARP-1")),
         boxed(ColorObject::new(1, "CLR-1")),
         boxed(ColorTemperatureObject::new(1, "CT-1")),

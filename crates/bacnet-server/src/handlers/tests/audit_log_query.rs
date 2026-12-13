@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bacnet_objects::audit::{AuditLogObject, AuditLogQueryPage, AuditLogStorage, test_support};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::audit::{AuditLogQueryRequest, BACnetAuditLogQueryParameters};
 use bacnet_types::constructed::{
     BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditNotification, BACnetRecipient,
@@ -99,7 +100,8 @@ fn assert_protocol(error: Error, class: ErrorClass, code: ErrorCode) {
 fn handler_decodes_then_returns_an_owned_page_from_real_audit_storage() {
     let audit_oid = oid(ObjectType::AUDIT_LOG, 7);
     let target = oid(ObjectType::DEVICE, 2);
-    let mut log = AuditLogObject::new(7, "Audit-7", 4, test_support::memory()).unwrap();
+    let mut log =
+        AuditLogObject::new(7, "Audit-7", 4, test_support::memory(), LockPolicy::Require).unwrap();
     log.add_record(audit_record(target)).unwrap();
     let mut db = ObjectDatabase::new();
     db.add(Box::new(log)).unwrap();
@@ -116,7 +118,8 @@ fn handler_decodes_then_returns_an_owned_page_from_real_audit_storage() {
 fn handler_applies_three_state_filter_and_u64_cursor_over_real_storage() {
     let audit_oid = oid(ObjectType::AUDIT_LOG, 7);
     let target = oid(ObjectType::DEVICE, 2);
-    let mut log = AuditLogObject::new(7, "Audit-7", 4, test_support::memory()).unwrap();
+    let mut log =
+        AuditLogObject::new(7, "Audit-7", 4, test_support::memory(), LockPolicy::Require).unwrap();
     log.add_record(audit_record(target)).unwrap();
     log.add_record(failure_record(target)).unwrap();
     let mut db = ObjectDatabase::new();

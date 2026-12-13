@@ -10,6 +10,7 @@ use std::time::Duration;
 use bacnet_objects::audit::AuditLogObject;
 use bacnet_objects::audit::test_support::HeldAuditStorage;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_types::enums::AuditOperation;
 
 use super::super::*;
@@ -27,7 +28,7 @@ fn database(storage: Arc<HeldAuditStorage>) -> Arc<RwLock<ObjectDatabase>> {
     ))
     .unwrap();
     db.add(Box::new(
-        AuditLogObject::new(7, "audit", 16, storage).unwrap(),
+        AuditLogObject::new(7, "audit", 16, storage, LockPolicy::Require).unwrap(),
     ))
     .unwrap();
     Arc::new(RwLock::new(db))

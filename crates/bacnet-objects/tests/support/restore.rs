@@ -609,7 +609,7 @@ fn check_audit(medium: &impl Medium) -> Outcome {
         Ok(Some(snapshot)) => snapshot.capacity,
         _ => 4,
     };
-    let built = AuditLogObject::new(1, "AL", capacity, medium.log());
+    let built = AuditLogObject::new(1, "AL", capacity, medium.log(), LockPolicy::Require);
     let outcome = Outcome {
         loaded: matches!(loaded, Ok(Some(_))),
         built: built.is_ok(),

@@ -1,5 +1,7 @@
 use super::*;
 
+use bacnet_objects::log_persistence::LockPolicy;
+
 #[tokio::test(start_paused = true)]
 async fn audit_forwarding_expired_before_first_poll_never_sends() {
     let mut f = ready().await;
@@ -506,7 +508,8 @@ async fn audit_forwarding_follows_the_lowest_of_several_devices() {
         (&[30, 10][..], 10, false),
     ] {
         let store = Arc::new(HeldAuditStorage::default());
-        let mut log = AuditLogObject::new(7, "forwarder", 16, store.clone()).unwrap();
+        let mut log =
+            AuditLogObject::new(7, "forwarder", 16, store.clone(), LockPolicy::Require).unwrap();
         log.set_member_of(Some(BACnetDeviceObjectReference {
             device_identifier: Some(oid(ObjectType::DEVICE, parent_device)),
             ..parent()

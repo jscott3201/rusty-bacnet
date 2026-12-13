@@ -93,6 +93,9 @@ pub(crate) struct Counted {
     gate: Mutex<()>,
     /// Whether the writer has come to an append, and the wait for it.
     at_gate: (Mutex<bool>, std::sync::Condvar),
+    /// What the next opens report in place of the memory backend's
+    /// `Locked`: a backend of the application's own speaking for itself.
+    declares: Mutex<Option<WriterExclusion>>,
 }
 
 impl Counted {
@@ -116,7 +119,13 @@ impl Counted {
             image_begun: std::sync::atomic::AtomicBool::new(false),
             gate: Mutex::new(()),
             at_gate: (Mutex::new(false), std::sync::Condvar::new()),
+            declares: Mutex::new(None),
         })
+    }
+
+    /// Have every later open report `exclusion`.
+    pub(crate) fn declare(&self, exclusion: WriterExclusion) {
+        *self.declares.lock().unwrap() = Some(exclusion);
     }
 
     /// The next storage opened stops dead before changing step `step`,
@@ -254,7 +263,7 @@ impl LogStorage for Counted {
         &self,
         blank_journal: &[u8; crate::snapshot::journal::TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
+    ) -> Result<LogOpened, Error> {
         // A new storage on the same files, as a restart makes one, in
         // place of the one a log dropped before held.
         *self.inner.lock().unwrap() = None;
@@ -267,9 +276,12 @@ impl LogStorage for Counted {
             faults.fail_at(step);
         }
         let storage = FaultyLogStorage::new(&faults);
-        let lengths = storage.open(blank_journal, limits);
+        let mut opened = storage.open(blank_journal, limits);
+        if let (Ok(opened), Some(declared)) = (&mut opened, *self.declares.lock().unwrap()) {
+            opened.exclusion = declared;
+        }
         *self.inner.lock().unwrap() = Some((storage, faults));
-        lengths
+        opened
     }
 
     fn read(&self, part: LogPart, offset: usize, buffer: &mut [u8]) -> Result<usize, Error> {
@@ -753,7 +765,7 @@ impl LogStorage for ThreadNoting {
         &self,
         blank_journal: &[u8; crate::snapshot::journal::TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
+    ) -> Result<LogOpened, Error> {
         self.0.open(blank_journal, limits)
     }
     fn read(&self, part: LogPart, offset: usize, buffer: &mut [u8]) -> Result<usize, Error> {

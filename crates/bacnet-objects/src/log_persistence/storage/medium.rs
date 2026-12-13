@@ -5,7 +5,7 @@
 use crate::prelude::*;
 use bacnet_types::error::Error;
 
-use super::LogPart;
+use super::{LogPart, WriterExclusion};
 
 /// What holds a damaged copy's name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +49,9 @@ pub(super) enum Event {
 /// The steps a storage is made of. Each one does a single thing to one
 /// part; the engine alone decides their order.
 pub(super) trait Medium: Send {
-    /// Take the log's exclusive lock, or say who holds it.
-    fn take_lock(&mut self) -> Result<(), Error>;
+    /// Take the log's exclusive lock, or say who holds it; and say how
+    /// the medium keeps a second writer out while it holds it.
+    fn take_lock(&mut self) -> Result<WriterExclusion, Error>;
     /// Let the lock go.
     fn release_lock(&mut self);
     /// The part's length, without reading it; `None` when the part does
@@ -106,7 +107,7 @@ macro_rules! engine_storage {
                 &self,
                 blank_journal: &[u8; $crate::snapshot::journal::TRANSACTIONS_OFFSET],
                 limits: $crate::log_persistence::storage::LogLimits,
-            ) -> Result<$crate::log_persistence::storage::LogLengths, bacnet_types::error::Error>
+            ) -> Result<$crate::log_persistence::storage::LogOpened, bacnet_types::error::Error>
             {
                 self.0.open(blank_journal, limits)
             }

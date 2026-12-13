@@ -16,7 +16,7 @@ use super::*;
 use bacnet_encoding::constructed::encode_object_property_reference;
 use bacnet_objects::event_log::EventLogObject;
 use bacnet_objects::log_persistence::{
-    LogLengths, LogLimits, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
+    LogLimits, LogOpened, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
 };
 use bacnet_objects::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
 use bacnet_objects::traits::BACnetObject;
@@ -67,7 +67,7 @@ impl LogStorage for HeldLogStorage {
         &self,
         blank_journal: &[u8; TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
+    ) -> Result<LogOpened, Error> {
         let mut open = self.open.lock().unwrap();
         // The log before has dropped; let go of what it held.
         *open = None;

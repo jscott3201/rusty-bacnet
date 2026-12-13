@@ -22,7 +22,7 @@ use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 use bytes::BytesMut;
 
 use super::codec::{LogSettings, SnapshotRecord};
-use super::storage::LogStorage;
+use super::storage::{LockPolicy, LogStorage};
 use super::{LogAcquisitionSettings, LogCommitCadence, LogReportingSettings, LogSnapshot};
 use crate::durable::SaveWait;
 use crate::durable::SaveWriter;
@@ -356,7 +356,9 @@ impl<R: SnapshotRecord> LogStore<R> {
         initial: &LogState,
     ) -> Result<(Opening<R>, Option<LogSnapshot<R>>), Error> {
         super::codec::check_buffer_size::<R>(buffer_size)?;
-        let read = start::read::<Logs<R>>(oid, storage)?;
+        // These logs warn of storage that keeps no second writer out, and
+        // open it (maintainer decision 2026-12-11).
+        let read = start::read::<Logs<R>>(oid, storage, LockPolicy::WarnIfUnsupported)?;
         let mut starting = read.starting;
         let reopened = read.snapshot.is_some() || read.damaged;
         let mut snapshot = read.snapshot.unwrap_or_else(|| {

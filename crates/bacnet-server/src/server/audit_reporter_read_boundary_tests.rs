@@ -1,5 +1,7 @@
 use super::*;
 
+use bacnet_objects::log_persistence::LockPolicy;
+
 #[tokio::test]
 async fn audit_reporter_read_duplicate_admission_is_silent() {
     for service in [
@@ -171,7 +173,14 @@ async fn audit_reporter_read_audit_log_targets_are_not_excluded() {
         .set_monitored_objects(Some(vec![Selector::ObjectType(ObjectType::AUDIT_LOG)]))
         .unwrap();
     let mut fixture = server(reporter).await;
-    let log = AuditLogObject::new(9, "read log", 4, test_support::memory()).unwrap();
+    let log = AuditLogObject::new(
+        9,
+        "read log",
+        4,
+        test_support::memory(),
+        LockPolicy::Require,
+    )
+    .unwrap();
     fixture.server.db.write().await.add(Box::new(log)).unwrap();
     let target = oid(ObjectType::AUDIT_LOG, 9);
     let property = PropertyIdentifier::OBJECT_NAME;

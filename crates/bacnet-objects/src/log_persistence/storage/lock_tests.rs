@@ -16,7 +16,7 @@ use super::*;
 /// Set, to the log's base path, in a process started to hold its lock.
 const CHILD: &str = "RB_LOG_STORAGE_LOCK_CHILD";
 
-fn refused(result: Result<LogLengths, Error>) -> String {
+fn refused(result: Result<LogOpened, Error>) -> String {
     match result {
         Err(Error::InvalidConfig(refusal)) => refusal.to_string(),
         other => panic!("expected a refusal, got {other:?}"),
@@ -123,7 +123,7 @@ fn start_child(base: &Path) -> (Child, String) {
 
 /// Load once the lock a process that has ended held is free. Unix lets a
 /// lock go as the process ends; Windows only says it does so soon after.
-fn open_after_exit(storage: &FileLogStorage) -> LogLengths {
+fn open_after_exit(storage: &FileLogStorage) -> LogOpened {
     let tries = if cfg!(windows) { 500 } else { 1 };
     for attempt in 1..=tries {
         match storage.open(&blank(), limits()) {
@@ -165,8 +165,8 @@ fn a_log_another_process_has_open_is_refused_until_that_process_ends() {
     child.wait().unwrap();
     // What the child's first open made is there.
     let found = open_after_exit(&storage);
-    assert_eq!(found.slots, [0, 0]);
-    assert_eq!(found.journal, blank().len() as u64);
+    assert_eq!(found.lengths.slots, [0, 0]);
+    assert_eq!(found.lengths.journal, blank().len() as u64);
 }
 
 #[test]
@@ -228,7 +228,7 @@ fn a_second_storage_in_this_process_is_refused_where_the_system_s_lock_would_let
 }
 
 #[test]
-fn a_file_system_without_locks_is_refused_or_warned_about_as_the_policy_says() {
+fn a_file_system_without_locks_is_refused_or_reported_unexcluded_as_the_policy_says() {
     let scratch = Scratch::new("policy");
     let required = stubbed(&scratch.base(), LockPolicy::Require, OsLock::Unsupported);
     let refusal = refused(required.open(&blank(), limits()));
@@ -243,7 +243,12 @@ fn a_file_system_without_locks_is_refused_or_warned_about_as_the_policy_says() {
         LockPolicy::WarnIfUnsupported,
         OsLock::Unsupported,
     );
-    warned.open(&blank(), limits()).unwrap();
+    // Opened, and said to keep no second writer out: the log decides
+    // (maintainer decision 2026-12-12, "Backend declares its exclusion").
+    assert_eq!(
+        warned.open(&blank(), limits()).unwrap().exclusion,
+        WriterExclusion::None
+    );
     checkpoint(&warned, 0, 1).unwrap();
     // Still one storage per log in this process.
     let second = stubbed(
@@ -255,7 +260,10 @@ fn a_file_system_without_locks_is_refused_or_warned_about_as_the_policy_says() {
     // Where the file system has locks, requiring one changes nothing.
     drop(warned);
     let real = FileLogStorage::new(scratch.base(), LockPolicy::Require).unwrap();
-    real.open(&blank(), limits()).unwrap();
+    assert_eq!(
+        real.open(&blank(), limits()).unwrap().exclusion,
+        WriterExclusion::Locked
+    );
     let error = FileLogStorage::new(scratch.base(), LockPolicy::Require)
         .unwrap()
         .open(&blank(), limits())

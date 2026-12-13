@@ -154,6 +154,8 @@ pub mod sc_port;
 pub mod tags;
 pub mod write_config;
 
+use alloc::vec::Vec;
+
 // The codecs here return the stack's persisted-state error (#1833); its
 // home is `bacnet_types::error`, so this crate names it from there.
 pub(crate) use bacnet_types::error::{PersistenceError, PersistenceErrorKind};
@@ -176,6 +178,29 @@ pub(crate) const fn refused_on_encode(detail: &'static str) -> PersistenceError 
 /// A storage backend's failure, with no OS error behind it.
 pub(crate) const fn backend_failed(detail: &'static str) -> PersistenceError {
     PersistenceError::new(PersistenceErrorKind::BackendFailed, detail)
+}
+
+/// Decide a tie: two slots whose images, `held` and `found` as each
+/// encodes in today's schema, have one generation. A tie is one image
+/// written twice, so the octets decide it, never a comparison of values
+/// (a record holding a NaN matches itself; -0.0 differs from +0.0).
+/// Returns the damage of each, `held`'s first: an image that does not
+/// encode is damaged, and is passed over as one that does not decode is.
+/// Two that encode to different octets are refused as damage, in
+/// `format`.
+pub(crate) fn tie(
+    held: Result<Vec<u8>, PersistenceError>,
+    found: Result<Vec<u8>, PersistenceError>,
+    format: &'static str,
+) -> Result<[Option<PersistenceError>; 2], PersistenceError> {
+    let damage = |error: PersistenceError| error.with_kind(PersistenceErrorKind::Damaged);
+    match (held, found) {
+        (Ok(held), Ok(found)) if held == found => Ok([None, None]),
+        (Ok(_), Ok(_)) => {
+            Err(damaged("slots hold different snapshots of one generation").in_format(format))
+        }
+        (held, found) => Ok([held.err().map(damage), found.err().map(damage)]),
+    }
 }
 
 #[cfg(test)]

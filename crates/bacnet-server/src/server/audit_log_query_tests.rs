@@ -3,6 +3,7 @@ use std::sync::Arc;
 use bacnet_encoding::apdu::decode_apdu;
 use bacnet_encoding::npdu::decode_npdu;
 use bacnet_objects::audit::{AuditLogObject, test_support};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::audit::{
     AuditLogQueryAck, AuditLogQueryRequest, BACnetAuditLogQueryParameters,
 };
@@ -60,7 +61,8 @@ async fn audit_log_query_dispatch_returns_a_typed_complex_ack() {
     let mut database = ObjectDatabase::new();
     database
         .add(Box::new(
-            AuditLogObject::new(7, "Audit-7", 4, test_support::memory()).unwrap(),
+            AuditLogObject::new(7, "Audit-7", 4, test_support::memory(), LockPolicy::Require)
+                .unwrap(),
         ))
         .unwrap();
     let db = Arc::new(RwLock::new(database));
@@ -145,7 +147,8 @@ async fn audit_log_query_dispatch_applies_three_state_filter_to_typed_complex_ac
     let audit_log = ObjectIdentifier::new(ObjectType::AUDIT_LOG, 7).unwrap();
     let source = ObjectIdentifier::new(ObjectType::DEVICE, 1).unwrap();
     let target = ObjectIdentifier::new(ObjectType::DEVICE, 2).unwrap();
-    let mut log = AuditLogObject::new(7, "Audit-7", 4, test_support::memory()).unwrap();
+    let mut log =
+        AuditLogObject::new(7, "Audit-7", 4, test_support::memory(), LockPolicy::Require).unwrap();
     log.add_record(BACnetAuditLogRecord {
         timestamp: timestamp(),
         datum: BACnetAuditLogDatum::AuditNotification(notification(source, target)),

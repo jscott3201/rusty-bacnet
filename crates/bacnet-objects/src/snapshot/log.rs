@@ -146,6 +146,11 @@ pub struct NewestSlot<R> {
 ///   different octets ([`Damaged`](super::PersistenceErrorKind::Damaged)):
 ///   a record holding a NaN matches itself, and -0.0 differs from +0.0,
 ///   as [`audit_log::newest`](super::audit_log::newest) decides.
+///
+/// Of two slots of one generation, one whose snapshot decodes but does
+/// not encode in today's schema is damaged, and is passed over for the
+/// other as a slot that does not decode is, with that error, of kind
+/// [`Damaged`](super::PersistenceErrorKind::Damaged).
 pub fn newest<R: LogRecord>(
     object: ObjectIdentifier,
     slots: [Option<&[u8]>; 2],
@@ -157,31 +162,43 @@ pub fn newest<R: LogRecord>(
         let Some(octets) = octets else {
             continue;
         };
-        match decode::<R>(object, octets) {
+        let snapshot = match decode::<R>(object, octets) {
             Err(error) if !error.is_damage() => return Err(error),
             Err(error) => {
                 damage = Some(error.clone());
                 passed_over[slot] = Some(error);
+                continue;
             }
-            Ok(snapshot) => match &newest {
-                Some(current) if current.generation > snapshot.generation => {}
-                Some(current) if current.generation == snapshot.generation => {
-                    if encode(&current.snapshot)? != encode(&snapshot)? {
-                        return Err(crate::snapshot::damaged(
-                            "slots hold different snapshots of one generation",
-                        )
-                        .in_format(codec::WHAT));
-                    }
-                }
-                _ => {
-                    newest = Some(NewestSlot {
-                        slot,
-                        generation: snapshot.generation,
-                        snapshot,
-                        passed_over: [None, None],
-                    });
-                }
-            },
+            Ok(snapshot) => snapshot,
+        };
+        let tie = match &newest {
+            Some(current) if current.generation > snapshot.generation => continue,
+            Some(current) if current.generation == snapshot.generation => {
+                super::tie(encode(&current.snapshot), encode(&snapshot), codec::WHAT)?
+            }
+            _ => [None, None],
+        };
+        let [held, found] = tie;
+        if let Some(error) = held {
+            // The slot held so far does not encode: passed over for this.
+            if let Some(current) = newest.take() {
+                passed_over[current.slot] = Some(error.clone());
+            }
+            damage = Some(error);
+        }
+        if let Some(error) = found {
+            damage = Some(error.clone());
+            passed_over[slot] = Some(error);
+        } else if newest
+            .as_ref()
+            .is_none_or(|current| current.generation < snapshot.generation)
+        {
+            newest = Some(NewestSlot {
+                slot,
+                generation: snapshot.generation,
+                snapshot,
+                passed_over: [None, None],
+            });
         }
     }
     match (newest, damage) {

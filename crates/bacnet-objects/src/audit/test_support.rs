@@ -89,7 +89,7 @@ mod held {
     use bacnet_types::error::Error;
 
     use super::{AuditLogSnapshot, LogStorage, MemoryLogFiles, MemoryLogStorage};
-    use crate::log_persistence::{LogLengths, LogLimits, LogPart};
+    use crate::log_persistence::{LogLimits, LogOpened, LogPart};
     use crate::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
     use bacnet_types::sync::MutexExt;
 
@@ -105,6 +105,10 @@ mod held {
         /// memory still lands, so the change after a failed one reaches
         /// storage again.
         pub fail: AtomicBool,
+        /// Fail the start of every image while set: a log whose storage
+        /// failed then goes on refusing records until it is cleared and
+        /// an image lands.
+        pub fail_images: AtomicBool,
         /// The journal synchronizations that succeeded.
         pub commits: AtomicUsize,
         hold: std::sync::Mutex<Option<Hold>>,
@@ -175,7 +179,7 @@ mod held {
             &self,
             blank_journal: &[u8; TRANSACTIONS_OFFSET],
             limits: LogLimits,
-        ) -> Result<LogLengths, Error> {
+        ) -> Result<LogOpened, Error> {
             let mut open = self.open.locked();
             // The log before has dropped; let go of what it held.
             *open = None;
@@ -210,6 +214,9 @@ mod held {
         }
 
         fn begin_image(&self, spare: usize) -> Result<(), Error> {
+            if self.fail_images.load(Ordering::SeqCst) {
+                return Err(crate::snapshot::backend_failed("injected image failure").into());
+            }
             self.with(|storage| storage.begin_image(spare))
         }
 

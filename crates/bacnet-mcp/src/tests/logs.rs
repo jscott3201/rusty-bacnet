@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bacnet_objects::audit::AuditLogObject;
 use bacnet_objects::event_log::EventLogObject;
-use bacnet_objects::log_persistence::{LogStorage, MemoryLogFiles, MemoryLogStorage};
+use bacnet_objects::log_persistence::{LockPolicy, LogStorage, MemoryLogFiles, MemoryLogStorage};
 use bacnet_types::bitstring::LogStatus;
 use bacnet_types::constructed::{
     AuditPropertyReference, BACnetAuditLogDatum, BACnetAuditLogRecord, BACnetAuditNotification,
@@ -149,8 +149,14 @@ impl Lab {
                 })
                 .unwrap();
         }
-        let mut audits =
-            AuditLogObject::new(1, "Audit Trail", AUDIT_RECORDS + 10, memory()).unwrap();
+        let mut audits = AuditLogObject::new(
+            1,
+            "Audit Trail",
+            AUDIT_RECORDS + 10,
+            memory(),
+            LockPolicy::Require,
+        )
+        .unwrap();
         for i in 0..AUDIT_RECORDS {
             audits
                 .add_record(BACnetAuditLogRecord {

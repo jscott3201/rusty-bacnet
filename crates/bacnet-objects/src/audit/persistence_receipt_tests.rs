@@ -11,7 +11,7 @@ use super::{
     AuditLogSnapshot, CompletedAuditReceipt, MAX_AUDIT_RECEIPT_KEY_BYTES,
     MAX_COMPLETED_AUDIT_RECEIPTS,
 };
-use crate::log_persistence::MemoryLogFiles;
+use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 use crate::snapshot::audit_log;
 
 #[test]
@@ -22,7 +22,8 @@ fn forwarding_v1_reopen_reapplies_member_of_and_keeps_the_old_slot() {
     let expected = snapshot_with_record();
     let bytes = encode_snapshot_v1(&expected).unwrap();
     files.set_slot(1, Some(bytes.clone()));
-    let mut log = super::AuditLogObject::new(1, "v1", 1, storage(&files)).unwrap();
+    let mut log =
+        super::AuditLogObject::new(1, "v1", 1, storage(&files), LockPolicy::Require).unwrap();
     assert!(log.audit_log().and_then(|log| log.forwarding()).is_none());
     let parent = bacnet_types::constructed::BACnetDeviceObjectReference {
         device_identifier: Some(ObjectIdentifier::new(ObjectType::DEVICE, 20).unwrap()),
@@ -127,7 +128,9 @@ fn unknown_and_malformed_v2_receipt_fields_fail_closed() {
     let refused = |image: Vec<u8>| {
         let files = MemoryLogFiles::new();
         files.set_slot(1, Some(image.clone()));
-        assert!(super::AuditLogObject::new(1, "AL-1", 2, storage(&files)).is_err());
+        assert!(
+            super::AuditLogObject::new(1, "AL-1", 2, storage(&files), LockPolicy::Require).is_err()
+        );
         assert_eq!(files.slot(1), Some(image));
         // Opening makes a missing slot, with nothing in it.
         assert!(files.slot(0).unwrap_or_default().is_empty());

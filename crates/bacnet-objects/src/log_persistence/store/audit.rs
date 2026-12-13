@@ -5,7 +5,8 @@
 //! and synchronized, so it takes the other side of every switch the
 //! three logs leave off ([`Policy::ACKNOWLEDGED`]): no sync markers and
 //! no hole rule, a torn write and a blank journal are damage, a damaged
-//! journal whose copy cannot be kept leaves the start unfinished, and a
+//! journal whose copy cannot be kept leaves the start unfinished (the log
+//! serves what it read and its writer tries the copy again), and a
 //! journal past its limit refuses the start.
 //!
 //! # The entries

@@ -27,10 +27,10 @@ use alloc::sync::Arc;
 
 use bacnet_types::error::Error;
 
-use super::LogPart;
 use super::engine::Engine;
 use super::medium::{DamagedCopy, Event, Medium, engine_storage};
 use super::memory::{MemoryLogFiles, MemoryMedium, write_into};
+use super::{LogPart, WriterExclusion};
 use crate::snapshot::backend_failed;
 use crate::snapshot::journal::TRANSACTIONS_OFFSET;
 use crate::sync::Mutex;
@@ -465,7 +465,7 @@ impl FaultMedium {
 }
 
 impl Medium for FaultMedium {
-    fn take_lock(&mut self) -> Result<(), Error> {
+    fn take_lock(&mut self) -> Result<WriterExclusion, Error> {
         self.alive()?;
         self.inner.take_lock()
     }

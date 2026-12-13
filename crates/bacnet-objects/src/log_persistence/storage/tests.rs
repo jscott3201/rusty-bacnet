@@ -73,6 +73,15 @@ pub(super) fn blank() -> [u8; TRANSACTIONS_OFFSET] {
     journal::new_journal(log())
 }
 
+/// What an open of a memory or fault backend reports: their files' own
+/// lock keeps a second storage out.
+pub(super) fn locked(lengths: LogLengths) -> LogOpened {
+    LogOpened {
+        lengths,
+        exclusion: WriterExclusion::Locked,
+    }
+}
+
 // The test log's history. Its first image is generation 1 and holds no
 // record. Transaction n, from 2 on, appends record n - 1. So a state is
 // named by one number: after transaction n, or in an image of generation
@@ -236,7 +245,7 @@ fn a_storage_is_usable_as_a_trait_object() {
     let storage: Box<dyn LogStorage> = Box::new(MemoryLogStorage::new(MemoryLogFiles::new()));
     assert_eq!(
         storage.open(&blank(), limits()).unwrap(),
-        LogLengths::default()
+        locked(LogLengths::default())
     );
 }
 
@@ -272,7 +281,7 @@ fn the_open_makes_every_name_and_synchronizes_each_and_then_the_names() {
     // What it found, not what it made.
     assert_eq!(
         storage.open(&blank(), limits()).unwrap(),
-        LogLengths::default()
+        locked(LogLengths::default())
     );
     assert_eq!(
         faults.trace(),
@@ -306,10 +315,10 @@ fn a_later_open_makes_only_what_is_missing_and_reports_the_lengths_it_found() {
     let found = storage.open(&blank(), limits()).unwrap();
     assert_eq!(
         found,
-        LogLengths {
+        locked(LogLengths {
             slots: [image(1).len() as u64, 0],
             journal
-        }
+        })
     );
     let stored = read_all(&storage);
     assert_eq!(stored.slots, [Some(image(1)), None]);
@@ -496,7 +505,7 @@ fn a_journal_missing_beside_an_image_is_reported_at_every_start_until_it_is_empt
             // No header is put there: the next start must read the loss
             // too, if this one ends before it has dealt with it.
             let storage = MemoryLogStorage::new(files.clone());
-            assert_eq!(storage.open(&blank(), limits()).unwrap().journal, 0);
+            assert_eq!(storage.open(&blank(), limits()).unwrap().lengths.journal, 0);
             let stored = read_all(&storage);
             assert_eq!(stored.journal, None);
             assert!(judge(&stored).lost_journal());
@@ -548,7 +557,7 @@ fn a_new_log_whose_journal_was_made_and_never_filled_gets_its_header() {
     let (storage, faults) = faulty(&files);
     assert_eq!(
         storage.open(&blank(), limits()).unwrap(),
-        LogLengths::default()
+        locked(LogLengths::default())
     );
     assert_eq!(files.journal(), Some(blank().to_vec()));
     assert!(faults.trace().contains(&"write journal".to_string()));
@@ -662,7 +671,7 @@ fn an_open_that_fails_holds_no_lock() {
     let other = MemoryLogStorage::new(files.clone());
     assert_eq!(
         other.open(&blank(), limits()).unwrap(),
-        LogLengths::default()
+        locked(LogLengths::default())
     );
     drop(other);
     // The same storage may open again, and finishes what the first try

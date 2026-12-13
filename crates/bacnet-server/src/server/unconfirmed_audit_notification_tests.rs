@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use bacnet_objects::device::DeviceConfig;
 use bacnet_transport::port::TransportProvenance;
-use bacnet_types::enums::AuditOperation;
+use bacnet_types::constructed::BACnetAuditLogDatum;
+use bacnet_types::enums::{AuditOperation, Reliability};
 
 use super::audit_notification_tests::{
     HeldAuditStorage, count, database, database_with_device, notification, oid, request_bytes,
@@ -237,4 +238,100 @@ async fn every_precommit_failure_is_silent_and_nonmutating() {
     db.write().await.set_clock_reader(None);
     assert_silent_drop(&db, sink, &authorized, valid).await;
     assert!(persistence.committed().records.is_empty());
+}
+
+/// While the log's storage refuses records, a peer's unconfirmed batch is
+/// held in memory: no reply, nothing stored, and the log reports the
+/// fault. A confirmed batch meanwhile is refused with DEVICE /
+/// OPERATIONAL_PROBLEM. Once storage is back the server's passes store
+/// what was held.
+#[tokio::test]
+async fn an_unconfirmed_batch_is_held_while_the_log_refuses_and_stored_once_storage_is_back() {
+    let persistence = Arc::new(HeldAuditStorage::default());
+    let sink = oid(ObjectType::AUDIT_LOG, 7);
+    let db = database(Arc::clone(&persistence), 7);
+    let config = ServerConfig {
+        audit_notification_sink: Some(sink),
+        policy: Some(Arc::new(
+            crate::FnPolicy::new()
+                .audit_notification(|_| true)
+                .unconfirmed_audit_notification(|_| true),
+        )),
+        ..ServerConfig::default()
+    };
+    let confirmed = || async {
+        let response = super::audit_notification_tests::dispatch(
+            &db,
+            &config,
+            &Arc::new(ConfirmedRequestTracker::default()),
+            9,
+            &[0x10],
+            None,
+            request_bytes(vec![notification(AuditOperation::WRITE)]),
+        )
+        .await
+        .unwrap();
+        let Apdu::Error(error) = response else {
+            panic!("expected an Error, got {response:?}");
+        };
+        assert_eq!(
+            (error.error_class, error.error_code),
+            (ErrorClass::DEVICE, ErrorCode::OPERATIONAL_PROBLEM)
+        );
+    };
+    let reliability = || async {
+        let db = db.read().await;
+        db.get(&sink)
+            .unwrap()
+            .read_property(PropertyIdentifier::RELIABILITY, None)
+            .unwrap()
+    };
+    // Storage fails the first batch, and the image that answers it.
+    persistence.fail.store(true, Ordering::SeqCst);
+    persistence.fail_images.store(true, Ordering::SeqCst);
+    confirmed().await;
+    super::audit_notification_tests::audit_log_settled(&db, sink).await;
+    assert_eq!(count(&db, sink).await, (0, 1));
+    assert_eq!(
+        reliability().await,
+        PropertyValue::Enumerated(Reliability::UNRELIABLE_OTHER.to_raw())
+    );
+
+    let sends = dispatch_unconfirmed(
+        &db,
+        &config,
+        &Arc::default(),
+        &[0x20],
+        None,
+        request_bytes(vec![notification(AuditOperation::READ)]),
+    )
+    .await;
+    assert_eq!(sends.len(), 0, "an unconfirmed request has no reply");
+    assert_eq!(count(&db, sink).await, (0, 1), "held, not stored");
+    // A confirmed batch is refused, not held.
+    confirmed().await;
+    assert_eq!(count(&db, sink).await, (0, 1));
+
+    persistence.fail.store(false, Ordering::SeqCst);
+    persistence.fail_images.store(false, Ordering::SeqCst);
+    for second in [100, 200, 300, 400] {
+        db.write()
+            .await
+            .get_mut(&sink)
+            .and_then(|object| object.timed())
+            .expect("an Audit Log takes the server's pass")
+            .advance_monotonic_time(Duration::from_secs(second));
+        super::audit_notification_tests::audit_log_settled(&db, sink).await;
+    }
+    assert_eq!(count(&db, sink).await, (1, 2), "what was held is stored");
+    let stored = persistence.committed();
+    assert_eq!(stored.records.len(), 1);
+    let BACnetAuditLogDatum::AuditNotification(held) = &stored.records[0].record.datum else {
+        panic!("{:?}", stored.records[0]);
+    };
+    assert_eq!(held.operation, AuditOperation::READ);
+    assert_eq!(
+        reliability().await,
+        PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
+    );
 }

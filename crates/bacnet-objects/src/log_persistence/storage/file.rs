@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use bacnet_types::durable::{self, DirectorySync};
 use bacnet_types::error::Error;
 
-use super::LogPart;
 use super::engine::Engine;
-use super::lock::{self, HeldLock, LockPolicy, OsLock};
+use super::lock::{self, HeldLock, OsLock};
 use super::medium::{CopyKind, DamagedCopy, Event, Medium, engine_storage};
+use super::{LockPolicy, LogPart, WriterExclusion};
 use crate::durable::log_directory_sync;
 
 /// The files of one [`FileLogStorage`], for backup and diagnostics. Back
@@ -36,11 +36,13 @@ pub struct FileLogPaths {
 /// **One opener.** [`open`](super::LogStorage::open) takes an exclusive
 /// lock on the lock file (`flock` on Unix, `LockFileEx` on Windows) and
 /// holds it until the storage is dropped. A second opener, in this
-/// process or another, is refused with [`Error::InvalidConfig`]. The lock
-/// is the operating system's, not the file: one left behind by a process
-/// that was killed keeps nobody out. On a file system without such locks
-/// the [`LockPolicy`] decides: the open is refused, or goes on with a
-/// warning and no protection against another process.
+/// process or another, is refused with [`Error::InvalidConfig`], and the
+/// open reports [`WriterExclusion::Locked`]. The lock is the operating
+/// system's, not the file: one left behind by a process that was killed
+/// keeps nobody out. On a file system without such locks the
+/// [`LockPolicy`] decides: the open is refused, or goes on with no
+/// protection against another process and reports
+/// [`WriterExclusion::None`], which the log opening it warns of.
 ///
 /// **Names.** All four files exist once the open returns, each
 /// synchronized and their directory too (where the platform can: Windows
@@ -362,14 +364,11 @@ impl FileMedium {
 }
 
 impl Medium for FileMedium {
-    fn take_lock(&mut self) -> Result<(), Error> {
+    fn take_lock(&mut self) -> Result<WriterExclusion, Error> {
         self.create_directories(directory_of(&self.lock_path))?;
-        self.lock = Some(lock::take(
-            &self.lock_path,
-            self.lock_policy,
-            self.hooks.os_lock,
-        )?);
-        Ok(())
+        let (held, exclusion) = lock::take(&self.lock_path, self.lock_policy, self.hooks.os_lock)?;
+        self.lock = Some(held);
+        Ok(exclusion)
     }
 
     fn release_lock(&mut self) {

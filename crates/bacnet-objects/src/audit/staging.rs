@@ -69,6 +69,12 @@ pub enum AuditBatchStage {
     /// Another staged commit holds the log. Await the wait, then stage the
     /// batch again.
     Busy(SaveWait),
+    /// The log refuses records for now (its storage failed, or a damaged
+    /// journal's copy is owed), so it holds this unconfirmed batch in
+    /// memory, unnumbered and not stored, and stores it once it takes
+    /// records again. Nothing is stored: nothing is to be forwarded, and
+    /// a restart before then loses it. Never for a confirmed batch.
+    Held,
 }
 
 /// A notification batch whose commit is queued on the Audit Log's writer.
@@ -91,6 +97,10 @@ pub(super) enum StagedKind {
         outcome: ConfirmedAuditNotificationOutcome,
         changed: bool,
     },
+    /// Unconfirmed notifications the log held while it refused records,
+    /// staged as one batch once it took records again. Held again if the
+    /// job fails.
+    Held(Vec<BACnetAuditNotification>),
     // Built only by staging, which needs `durable-writes`.
     /// The changes one request makes, in its order, all in one
     /// transaction. The request makes them one at a time under the guard,
@@ -146,6 +156,16 @@ fn refusing() -> Error {
     crate::snapshot::backend_failed(
         "Audit Log storage failed: the log takes no change until it has been written again \
          whole from memory",
+    )
+    .into()
+}
+
+/// The error a change gets while the start owes the copy of a damaged
+/// journal: storage holds the log as found until the copy is kept.
+fn copy_owed() -> Error {
+    crate::snapshot::backend_failed(
+        "Audit Log storage holds a damaged journal whose copy could not be kept: the log takes \
+         no change until the copy is kept",
     )
     .into()
 }
@@ -227,24 +247,42 @@ impl AuditLogObject {
     /// storage takes changes. The first change after a failure asks for
     /// the image from memory that answers it and is queued behind that
     /// image, failing with it if it fails; later ones are refused until
-    /// the server's pass retries.
-    fn refused(&mut self) -> Option<Error> {
+    /// the server's pass retries. A change the log can hold instead
+    /// (`holdable`: unconfirmed notifications) asks for the image all the
+    /// same but is refused, and is held until the image has landed.
+    fn refused(&mut self, holdable: bool) -> Option<Error> {
         if !self.store.refusing() {
             return None;
         }
         if self.store.retry_due(None) {
             let served = self.current_snapshot();
             self.store.resync(served);
-            return None;
+            return holdable.then(refusing);
         }
-        Some(refusing())
+        Some(if self.store.copy_owed() {
+            copy_owed()
+        } else {
+            refusing()
+        })
     }
 
     /// Check `changes` against the served state and queue them; returns
     /// the job's ticket. Refused while storage has failed, and when the
     /// applier would not take them.
-    fn queue_changes(&mut self, changes: &Pending) -> Result<SaveTicket, Error> {
-        if let Some(error) = self.refused() {
+    pub(super) fn queue_changes(&mut self, changes: &Pending) -> Result<SaveTicket, Error> {
+        self.queue_checked(changes, false)
+    }
+
+    /// As [`queue_changes`](Self::queue_changes), for unconfirmed
+    /// notifications, which the log holds rather than queue behind an
+    /// image that has not landed: refused whenever storage has failed,
+    /// even as that refusal starts the image.
+    pub(super) fn queue_holdable(&mut self, changes: &Pending) -> Result<SaveTicket, Error> {
+        self.queue_checked(changes, true)
+    }
+
+    fn queue_checked(&mut self, changes: &Pending, holdable: bool) -> Result<SaveTicket, Error> {
+        if let Some(error) = self.refused(holdable) {
             return Err(error);
         }
         self.apply_changes(changes, 0..changes.transactions(), false)
@@ -294,7 +332,7 @@ impl AuditLogObject {
     /// the image's count, and a start would take them for damage.
     fn answer_failure(&mut self) {
         if self.store.refusing() {
-            let _ = self.refused();
+            let _ = self.refused(false);
         } else if self.staged.is_none() {
             let served = self.current_snapshot();
             self.store.resync(served);
@@ -330,6 +368,14 @@ impl AuditLogObject {
                     self.settled.pop_front();
                 }
                 self.settled.push_back(Settled { token, result });
+            }
+            StagedKind::Held(notifications) => {
+                let taken = commit.ticket.take_outcome();
+                let failed = taken.is_err();
+                let _ = self.settle_job(&commit.changes, 0..1, taken);
+                if failed {
+                    self.hold_again(notifications);
+                }
             }
             StagedKind::Changes { .. } => self.drop_staged_write(&commit.ticket),
         }
@@ -368,12 +414,12 @@ impl AuditLogObject {
     fn make_way(&mut self) -> Option<SaveWait> {
         let commit = self.staged.as_ref()?;
         let holds = match commit.kind {
-            StagedKind::Batch { .. } => !commit.ticket.is_done(),
+            StagedKind::Batch { .. } | StagedKind::Held(_) => !commit.ticket.is_done(),
             StagedKind::Changes { .. } => !commit.ticket.outlived(),
         };
         if holds {
             return Some(match commit.kind {
-                StagedKind::Batch { .. } => commit.ticket.wait(),
+                StagedKind::Batch { .. } | StagedKind::Held(_) => commit.ticket.wait(),
                 StagedKind::Changes { .. } => SaveWait::new(Arc::clone(&commit.released)),
             });
         }
@@ -381,8 +427,14 @@ impl AuditLogObject {
         None
     }
 
-    fn queue_staged(&mut self, changes: Pending, kind: StagedKind) -> Result<SaveWait, Error> {
-        let ticket = self.queue_changes(&changes)?;
+    /// Keep `changes`, queued as `ticket`, as the staged commit; the wait
+    /// for its job.
+    pub(super) fn stage(
+        &mut self,
+        changes: Pending,
+        ticket: SaveTicket,
+        kind: StagedKind,
+    ) -> SaveWait {
         let saved = ticket.wait();
         self.staged = Some(StagedCommit {
             changes,
@@ -391,7 +443,7 @@ impl AuditLogObject {
             staged_on: self.version,
             released: Arc::default(),
         });
-        Ok(saved)
+        saved
     }
 
     /// Stage a notification batch: build its transaction as
@@ -405,6 +457,15 @@ impl AuditLogObject {
     ) -> Result<AuditBatchStage, Error> {
         if let Some(wait) = self.make_way() {
             return Ok(AuditBatchStage::Busy(wait));
+        }
+        // What was held goes first.
+        if let Some(wait) = self.stage_held() {
+            return Ok(AuditBatchStage::Busy(wait));
+        }
+        // Asked after what was held, which may have been held again as
+        // storage failed meanwhile: a newer batch must not pass it.
+        if receipt.is_none() && self.holds_notifications() {
+            return self.hold_notifications(notifications, apdu_timeout_ms);
         }
         let Some((changes, changed)) =
             self.notification_changes(notifications, apdu_timeout_ms, receipt.as_ref())?
@@ -425,16 +486,31 @@ impl AuditLogObject {
         let changed = changed && self.buffer_size != 0;
         self.next_token = self.next_token.wrapping_add(1);
         let token = self.next_token;
-        let saved = self
-            .queue_staged(
-                changes,
-                StagedKind::Batch {
-                    token,
-                    outcome: ConfirmedAuditNotificationOutcome::Stored,
-                    changed,
-                },
-            )
-            .map_err(|_| operational_problem())?;
+        let queued = if receipt.is_none() {
+            self.queue_holdable(&changes)
+        } else {
+            self.queue_changes(&changes)
+        };
+        let ticket = match queued {
+            Ok(ticket) => ticket,
+            // Storage failed since the check above (a job the writer was
+            // running, such as a checkpoint): an unconfirmed batch is
+            // held, as it would have been a moment earlier, not lost, nor
+            // queued behind the image that answers the failure.
+            Err(_) if receipt.is_none() && self.store.storage_fault() => {
+                return self.hold_notifications(notifications, apdu_timeout_ms);
+            }
+            Err(_) => return Err(operational_problem()),
+        };
+        let saved = self.stage(
+            changes,
+            ticket,
+            StagedKind::Batch {
+                token,
+                outcome: ConfirmedAuditNotificationOutcome::Stored,
+                changed,
+            },
+        );
         Ok(AuditBatchStage::Staged(StagedAuditBatch { token, saved }))
     }
 
@@ -530,7 +606,7 @@ impl AuditLogObject {
         };
         let finished = commit.ticket.is_done()
             && match commit.kind {
-                StagedKind::Batch { .. } => true,
+                StagedKind::Batch { .. } | StagedKind::Held(_) => true,
                 StagedKind::Changes { .. } => commit.ticket.outlived(),
             };
         if finished {
@@ -555,6 +631,8 @@ impl AuditLogObject {
             let served = self.current_snapshot();
             self.store.resync(served);
         }
+        let _ = self.stage_held();
+        self.store.note_fault();
     }
 
     /// Block until every queued job has run.
@@ -591,8 +669,12 @@ impl AuditLogObject {
         if steps.is_empty() {
             return StageStep::Skip;
         }
-        match self.queue_staged(queued, StagedKind::Changes { steps, taken: 0 }) {
-            Ok(wait) => StageStep::Staged(wait),
+        match self.queue_changes(&queued) {
+            Ok(ticket) => StageStep::Staged(self.stage(
+                queued,
+                ticket,
+                StagedKind::Changes { steps, taken: 0 },
+            )),
             // Made under the guard, the first change fails as it would
             // unstaged.
             Err(_) => StageStep::Skip,

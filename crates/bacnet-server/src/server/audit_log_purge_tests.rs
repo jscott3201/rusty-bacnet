@@ -12,6 +12,7 @@ use bacnet_objects::audit::AuditLogObject;
 use bacnet_objects::audit::test_support::HeldAuditStorage;
 use bacnet_objects::binary::BinaryValueObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::audit::{
     AuditLogQueryAck, AuditLogQueryRequest, BACnetAuditLogQueryParameters,
 };
@@ -39,7 +40,14 @@ async fn server(storage: &Arc<HeldAuditStorage>) -> Arc<BACnetServer<TestTranspo
     ))
     .unwrap();
     db.add(Box::new(
-        AuditLogObject::new(7, "audit", 16, Arc::clone(storage) as _).unwrap(),
+        AuditLogObject::new(
+            7,
+            "audit",
+            16,
+            Arc::clone(storage) as _,
+            LockPolicy::Require,
+        )
+        .unwrap(),
     ))
     .unwrap();
     db.add(Box::new(BinaryValueObject::new(1, "BV-1").unwrap()))

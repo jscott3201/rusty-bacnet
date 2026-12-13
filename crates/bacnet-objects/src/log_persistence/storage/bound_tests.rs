@@ -75,8 +75,8 @@ fn a_part_longer_than_its_limit_is_reported_by_length_and_never_read() {
     files.set_journal(Some(journal));
     let storage = MemoryLogStorage::new(files.clone());
     let found = storage.open(&blank(), limits()).unwrap();
-    assert_eq!(found.slots[1], (CAP + 500) as u64);
-    assert_eq!(found.journal, (CAP + 300) as u64);
+    assert_eq!(found.lengths.slots[1], (CAP + 500) as u64);
+    assert_eq!(found.lengths.journal, (CAP + 300) as u64);
     for part in [LogPart::Slot1, LogPart::Journal] {
         for offset in [0, CAP] {
             assert!(matches!(

@@ -7673,8 +7673,9 @@ port:
 | Item | What it is |
 |------|------------|
 | `LogStorage` | the files of one log: `open`, `read`, `append` and `sync` for the journal, `begin_image`, `write_image`, `finish_image` and `abandon_image` for a slot, `cut_journal`, `empty_journal` and `keep_damaged`, and `close`, which gives up the lock for good whoever else holds the storage. The log decides what is written and in which order; the storage only stores |
-| `FileLogStorage` | `<base>.slot0`, `<base>.slot1`, `<base>.journal` and `<base>.lock`, with `<base>.journal.damaged.<n>` copies; `FileLogStorage::new(base, LockPolicy)`, `paths()` |
-| `LockPolicy` | what to do where the file system has no locks: `WarnIfUnsupported` (the choice for these three logs) or `Require` |
+| `LogOpened`, `WriterExclusion` | what `open` returns: the parts' lengths, and how the storage keeps a second writer out, which every backend states: `Locked` (a lock refuses a second opener), `SingleWriter` (the device has one writer by design) or `None`. These three logs warn of `None` and open; the Audit Log refuses it unless given `LockPolicy::WarnIfUnsupported` |
+| `FileLogStorage` | `<base>.slot0`, `<base>.slot1`, `<base>.journal` and `<base>.lock`, with `<base>.journal.damaged.<n>` copies; `FileLogStorage::new(base, LockPolicy)`, `paths()`. It reports `Locked`, or `None` where the file system has no locks and the policy let it open |
+| `LockPolicy` | what to do where storage keeps no second writer out: `WarnIfUnsupported` (the choice for these three logs) or `Require` |
 | `MemoryLogStorage`, `MemoryLogFiles` | the same storage in memory, for tests and for hosts without files |
 | `LogSnapshot<R>` | an image's contents: identity and generation, Buffer_Size, Enable, Stop_When_Full, Total_Record_Count and the records oldest first, Last_Notify_Record, the Records_Since_Notification base and Notification_Threshold, Start_Time and Stop_Time, on the trend logs a `LogAcquisitionSettings` and Log_DeviceObjectProperty, and `reporting`, the `LogReportingSettings` a write set (#1952). `R` is the log's record type |
 | `LogReportingSettings` | one `Option` per reporting setting a write set: Notification_Class, Event_Enable, Notify_Type, Event_Detection_Enable, Event_Message_Texts_Config, Event_Algorithm_Inhibit_Ref and Event_Algorithm_Inhibit, plus Client_COV_Increment (`Some(None)` for NULL) and COV_Resubscription_Interval on a Trend Log |
@@ -12696,11 +12697,12 @@ The Audit Log keeps its records, completed receipts and settings on a
 `LogStorage` (#2921): two image slots and a journal, as the other logs do
 ([durable logs](#durable-logs-1541-2921)), with each change one journal
 transaction.
-`AuditLogObject::new` takes the storage; `AuditLogObject::with_file(..,
-base_path, lock)` keeps it in files beside `base_path` and takes `.lock`.
-On a file system without file locks, `LockPolicy::Require` refuses to open
-and `LockPolicy::WarnIfUnsupported` opens with a warning, as for
-`FileLogStorage`. An image is schema version 5, whose record numbers may
+`AuditLogObject::new(.., storage, lock)` takes the storage;
+`AuditLogObject::with_file(.., base_path, lock)` keeps it in files beside
+`base_path` and takes `.lock`. Storage that keeps no second writer out (a
+file system without file locks, or a backend that reports
+`WriterExclusion::None`) is refused under `LockPolicy::Require`, and opens
+with a warning under `LockPolicy::WarnIfUnsupported`. An image is schema version 5, whose record numbers may
 skip those of a change storage failed to keep: a ReadRange by sequence
 number that starts at a skipped number returns no items, so a client
 reading on from a number should start again from the last number it read,
@@ -12711,6 +12713,32 @@ right; the first start writes the log again as version 5 in the other slot
 and starts a journal. 0.16 refuses that slot, so back up both `.slot0` and
 `.slot1` before the first start: going back to 0.16 means restoring them,
 and loses what was logged since.
+
+While its storage fails it (it failed, and no image from memory has landed
+since, or a damaged journal's copy is owed), the log holds a peer's
+unconfirmed notifications in memory, unnumbered and not stored: staging
+such a batch returns `AuditBatchStage::Held`. Once an image has landed they
+are stored, a peer batch at a time, ahead of batches that come after them;
+records taken while that image was queued or written are numbered first.
+Held notifications, once stored, are not forwarded to a parent log. The
+queue holds at most `MAX_HELD_NOTIFICATION_OCTETS` (1 MiB of encoded
+notifications, several times that in RAM, as they are kept decoded); past
+it the newest are dropped, counted by `held_notifications_dropped()`. A
+restart loses what is held. Confirmed
+notifications are still refused with DEVICE / OPERATIONAL_PROBLEM, and
+local calls with their error. Every Audit Log serves Reliability:
+UNRELIABLE_OTHER while its storage fails it, with Status_Flags' FAULT set,
+and otherwise what its forwarding reports, or NO_FAULT_DETECTED.
+
+A damaged journal is copied to `<base>.journal.damaged.<n>` before the log
+writes anything. When that copy cannot be kept (storage fails it, or the
+copy numbers have run out: take the copy with the highest number away),
+the log still opens: it serves what it loaded, leaves the files as they
+were found under its lock, refuses records and holds unconfirmed
+notifications as above, and serves UNRELIABLE_OTHER. It tries the copy
+again on the server's pass, after a wait that doubles from a second to a
+minute, and at each start; once the copy is kept it writes its image and
+the fault clears.
 
 Unconfirmed receipt never emits a response and never stores a confirmed receipt.
 Query authorization, sustained rate limiting, and multi-log routing

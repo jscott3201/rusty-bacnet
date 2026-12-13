@@ -165,6 +165,8 @@ fn marker_after(journal: &[u8], from: usize, last_number: u64) -> bool {
 /// A tie between the slots is decided by the octets the two images
 /// encode to, not by comparing values: a record holding a NaN matches
 /// itself, and -0.0 differs from +0.0, as `audit_log::newest` decides.
+/// Of a tie, an image that decodes but does not encode is damage, and
+/// its slot is passed over for the other, as one that does not decode is.
 pub(crate) fn recover<F: ImageFamily>(
     object: ObjectIdentifier,
     slots: [SlotRead<'_>; 2],
@@ -194,35 +196,47 @@ pub(crate) fn recover<F: ImageFamily>(
                     .map(|snapshot| (snapshot, F::written_version(octets), octets.len()))
             }
         };
-        match decoded {
+        let (snapshot, version, length) = match decoded {
             Err(error) if !error.is_damage() => return Err(error),
             Err(error) => {
                 if let Some(entry) = passed_over.get_mut(slot) {
                     *entry = Some(error);
                 }
+                continue;
             }
-            Ok((snapshot, version, length)) => {
-                let generation = F::generation(&snapshot);
-                match newest.as_ref().map(|current| &current.snapshot) {
-                    Some(current) if F::generation(current) > generation => {}
-                    Some(current) if F::generation(current) == generation => {
-                        if F::encode(current)? != F::encode(&snapshot)? {
-                            return Err(crate::snapshot::damaged(
-                                "slots hold different snapshots of one generation",
-                            )
-                            .in_format(F::WHAT));
-                        }
-                    }
-                    _ => {
-                        newest = Some(Chosen {
-                            slot,
-                            snapshot,
-                            version,
-                            length,
-                        });
-                    }
-                }
+            Ok(decoded) => decoded,
+        };
+        let generation = F::generation(&snapshot);
+        let [held, found] = match newest.as_ref().map(|current| &current.snapshot) {
+            Some(current) if F::generation(current) > generation => continue,
+            Some(current) if F::generation(current) == generation => {
+                crate::snapshot::tie(F::encode(current), F::encode(&snapshot), F::WHAT)?
             }
+            _ => [None, None],
+        };
+        if let Some(error) = held {
+            // The slot held so far does not encode: passed over for this.
+            if let Some(entry) = newest
+                .take()
+                .and_then(|current| passed_over.get_mut(current.slot))
+            {
+                *entry = Some(error);
+            }
+        }
+        if let Some(error) = found {
+            if let Some(entry) = passed_over.get_mut(slot) {
+                *entry = Some(error);
+            }
+        } else if newest
+            .as_ref()
+            .is_none_or(|current| F::generation(&current.snapshot) < generation)
+        {
+            newest = Some(Chosen {
+                slot,
+                snapshot,
+                version,
+                length,
+            });
         }
     }
     let cycle = F::CYCLE;

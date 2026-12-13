@@ -1,5 +1,6 @@
 use super::*;
 use bacnet_objects::audit::AuditLogSnapshot;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::snapshot::audit_log::VERSION_JOURNALED;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::constructed::{
@@ -159,7 +160,9 @@ async fn audit_forwarding_old_instance_completion_and_cancellation_cannot_update
             .unwrap()
             .unwrap();
         let old_profile = old.audit_log().and_then(|log| log.forwarding()).unwrap();
-        let mut replacement = AuditLogObject::new(7, "replacement", 16, f.store.clone()).unwrap();
+        let mut replacement =
+            AuditLogObject::new(7, "replacement", 16, f.store.clone(), LockPolicy::Require)
+                .unwrap();
         replacement.set_member_of(Some(parent()));
         let replacement_profile = replacement
             .audit_log()
@@ -274,7 +277,7 @@ async fn audit_forwarding_file_v1_reopen_has_no_replay_or_historical_receipt() {
     let original = storage.committed();
     assert!(original.completed_receipts.is_empty());
     assert_eq!(original.records[0].record, record);
-    let mut log = AuditLogObject::new(7, "v1", 2, storage.clone()).unwrap();
+    let mut log = AuditLogObject::new(7, "v1", 2, storage.clone(), LockPolicy::Require).unwrap();
     assert!(log.audit_log().and_then(|log| log.forwarding()).is_none());
     log.set_member_of(Some(parent()));
     let (server, wire) = start(
@@ -313,7 +316,7 @@ async fn audit_forwarding_file_v1_reopen_has_no_replay_or_historical_receipt() {
     settle().await;
     assert!(f.requests().is_empty());
     f.server.stop().await.unwrap();
-    let mut log = AuditLogObject::new(7, "v2", 2, storage.clone()).unwrap();
+    let mut log = AuditLogObject::new(7, "v2", 2, storage.clone(), LockPolicy::Require).unwrap();
     log.set_member_of(Some(parent()));
     let (server, wire) = start(
         10,

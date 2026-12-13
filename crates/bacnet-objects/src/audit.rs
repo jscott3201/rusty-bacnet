@@ -18,8 +18,8 @@ use bacnet_types::error::{Error, RangeError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, StatusFlags};
 
 use crate::clock::ClockReader;
-use crate::log_persistence::LogStorage;
 use crate::log_persistence::store::audit_store::AuditStore;
+use crate::log_persistence::{LockPolicy, LogStorage};
 use crate::property_metadata::PropertyMetadata;
 use crate::property_metadata::read_property_list;
 use crate::traits::BACnetObject;
@@ -41,6 +41,7 @@ mod receipt;
 mod reporter_change;
 mod reporter_delay;
 pub use reporter_delay::AuditSendDelay;
+mod held;
 mod reporter_metadata;
 mod reporter_object;
 mod reporter_status;
@@ -57,6 +58,7 @@ pub use receipt::{
 pub(crate) use receipt::insert as insert_receipt;
 pub(crate) use receipt::insert_removing;
 // For the crate's table of range refusal texts (#1833).
+pub use held::MAX_HELD_NOTIFICATION_OCTETS;
 #[cfg(test)]
 pub(crate) use receipt::validate_receipts;
 pub use reporter_change::{
@@ -174,6 +176,8 @@ pub struct AuditLogObject {
     staged: Option<staging::StagedCommit>,
     /// Staged batches settled before their requests finished them.
     settled: VecDeque<staging::Settled>,
+    /// Unconfirmed notifications held while the log refuses records.
+    held: held::Held,
     next_token: u64,
     /// Space a record is encoded in before it is queued.
     scratch: bytes::BytesMut,
@@ -202,17 +206,26 @@ impl AuditLogObject {
     /// build's version, which 0.16 then refuses, and keeps a numbered copy
     /// of a damaged journal before it moves the record count past every
     /// number the damage could have taken. A copy that cannot be kept
-    /// refuses the start, with the files left as they were found.
+    /// leaves the files as they were found, under the lock: the log
+    /// serves what it loaded, refuses records (holding a peer's
+    /// unconfirmed notifications in memory), reports Reliability
+    /// UNRELIABLE_OTHER, and tries the copy again on the server's pass,
+    /// after a wait that doubles from 1 s to 60 s, and at each start.
     ///
-    /// Whether the storage takes a lock is its own affair: a
-    /// `FileLogStorage` the application builds with
-    /// `LockPolicy::WarnIfUnsupported` opens on a file system without lock
-    /// support, as `with_file` does when given that policy.
+    /// Every record is acknowledged as stored, so the log refuses storage
+    /// that keeps no second writer out
+    /// ([`WriterExclusion::None`](crate::log_persistence::WriterExclusion::None): a file
+    /// system without file locks, or a backend of the application's own
+    /// that says so) with [`Error::InvalidConfig`], unless `lock` is
+    /// [`LockPolicy::WarnIfUnsupported`]: then it opens with a warning.
+    /// Pass `Require` unless the application knows nothing else writes
+    /// the storage.
     pub fn new(
         instance: u32,
         name: impl Into<String>,
         buffer_size: u32,
         storage: Arc<dyn LogStorage>,
+        lock: LockPolicy,
     ) -> Result<Self, Error> {
         let oid = ObjectIdentifier::new(ObjectType::AUDIT_LOG, instance)?;
         if buffer_size > MAX_AUDIT_RECORDS {
@@ -220,7 +233,7 @@ impl AuditLogObject {
                 .with_values(u64::from(buffer_size), u64::from(MAX_AUDIT_RECORDS))
                 .into());
         }
-        let (opening, read) = AuditStore::open(oid, storage)?;
+        let (opening, read) = AuditStore::open(oid, storage, lock)?;
         let live = match read.snapshot {
             Some(snapshot) => {
                 if snapshot.capacity != buffer_size {
@@ -262,6 +275,7 @@ impl AuditLogObject {
             version: 0,
             staged: None,
             settled: VecDeque::new(),
+            held: held::Held::default(),
             next_token: 0,
             scratch: bytes::BytesMut::new(),
             clock: None,
@@ -276,9 +290,8 @@ impl AuditLogObject {
     ///
     /// On a file system that has no file locks, `lock` says what happens,
     /// as for the storage of the three other logs:
-    /// [`LockPolicy::Require`](crate::log_persistence::LockPolicy::Require)
-    /// refuses to open, with [`Error::InvalidConfig`], and
-    /// [`LockPolicy::WarnIfUnsupported`](crate::log_persistence::LockPolicy::WarnIfUnsupported)
+    /// [`LockPolicy::Require`] refuses to open, with
+    /// [`Error::InvalidConfig`], and [`LockPolicy::WarnIfUnsupported`]
     /// opens with a warning, after which a second process opening the
     /// same files is no longer refused. Pass `Require` unless the
     /// application knows it is the only process that opens them.
@@ -288,10 +301,10 @@ impl AuditLogObject {
         name: impl Into<String>,
         buffer_size: u32,
         base_path: impl AsRef<std::path::Path>,
-        lock: crate::log_persistence::LockPolicy,
+        lock: LockPolicy,
     ) -> Result<Self, Error> {
         let storage = crate::log_persistence::FileLogStorage::new(base_path, lock)?;
-        Self::new(instance, name, buffer_size, Arc::new(storage))
+        Self::new(instance, name, buffer_size, Arc::new(storage), lock)
     }
 
     /// Append one application-supplied record when logging is enabled.
@@ -611,9 +624,7 @@ impl BACnetObject for AuditLogObject {
                 let mut flags = self.status_flags;
                 flags.set(
                     StatusFlags::FAULT,
-                    self.forwarding.as_ref().is_some_and(|forwarding| {
-                        forwarding.status().reliability() != Reliability::NO_FAULT_DETECTED
-                    }),
+                    self.served_reliability() != Reliability::NO_FAULT_DETECTED,
                 );
                 Ok(PropertyValue::BitString {
                     unused_bits: 4,
@@ -633,16 +644,9 @@ impl BACnetObject for AuditLogObject {
             {
                 Ok(PropertyValue::Boolean(true))
             }
-            p if self.forwarding.is_some() && p == PropertyIdentifier::RELIABILITY => {
-                Ok(PropertyValue::Enumerated(
-                    self.forwarding
-                        .as_ref()
-                        .unwrap()
-                        .status()
-                        .reliability()
-                        .to_raw(),
-                ))
-            }
+            p if p == PropertyIdentifier::RELIABILITY => Ok(PropertyValue::Enumerated(
+                self.served_reliability().to_raw(),
+            )),
             p if p == PropertyIdentifier::EVENT_STATE => {
                 Ok(PropertyValue::Enumerated(EventState::NORMAL.to_raw()))
             }
@@ -901,8 +905,17 @@ mod journal_family_tests;
 
 // std: threads, and files.
 #[cfg(all(test, feature = "std"))]
+#[path = "audit/exclusion_tests.rs"]
+mod exclusion_tests;
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/held_tests.rs"]
+mod held_tests;
+#[cfg(all(test, feature = "std"))]
 #[path = "audit/journal_staged_tests.rs"]
 mod journal_staged_tests;
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/journal_tests.rs"]
 mod journal_tests;
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/storage_fault_tests.rs"]
+mod storage_fault_tests;

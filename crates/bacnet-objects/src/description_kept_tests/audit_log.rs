@@ -8,6 +8,7 @@ use bacnet_types::enums::ObjectType;
 use super::*;
 use crate::audit::test_support::stored;
 use crate::audit::{AuditLogObject, AuditLogSnapshot};
+use crate::log_persistence::LockPolicy;
 use crate::snapshot::audit_log;
 
 kept_object!(
@@ -65,6 +66,7 @@ impl Kept for AuditCase {
             "AL",
             8,
             Arc::clone(&self.storage) as _,
+            LockPolicy::Require,
         )?))
     }
     fn saves(&self) -> usize {
@@ -154,8 +156,14 @@ fn only_a_described_slot_takes_version_4() {
 fn a_log_saved_before_the_description_was_kept_opens() {
     let files = MemoryLogFiles::new();
     files.set_slot(1, Some(audit_log::encode(&saved_state(None)).unwrap()));
-    let mut log =
-        AuditLogObject::new(1, "AL", 8, crate::audit::test_support::storage(&files)).unwrap();
+    let mut log = AuditLogObject::new(
+        1,
+        "AL",
+        8,
+        crate::audit::test_support::storage(&files),
+        LockPolicy::Require,
+    )
+    .unwrap();
     let saved = || stored(&files, oid(ObjectType::AUDIT_LOG)).unwrap().unwrap();
     log.set_description("configured");
     assert_eq!(description(&log), text("configured"));

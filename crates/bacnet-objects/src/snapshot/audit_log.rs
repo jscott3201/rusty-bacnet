@@ -108,6 +108,11 @@ pub struct NewestSlot {
 ///   different octets ([`Damaged`](super::PersistenceErrorKind::Damaged)). Two slots
 ///   that differ only in schema version, holding the same state, are one
 ///   snapshot.
+///
+/// Of two slots of one generation, one whose snapshot decodes but does
+/// not encode in today's schema is damaged, and is passed over for the
+/// other as a slot that does not decode is, with that error, of kind
+/// [`Damaged`](super::PersistenceErrorKind::Damaged).
 pub fn newest(
     object: ObjectIdentifier,
     slots: [Option<&[u8]>; 2],
@@ -125,17 +130,28 @@ pub fn newest(
                 damage = Some(error.clone());
                 passed_over[slot] = Some(error);
             }
-            Ok(snapshot) => match &newest {
-                Some(current) if current.generation > snapshot.generation => {}
-                Some(current) if current.generation == snapshot.generation => {
-                    if encode(&snapshot)? != encode(&current.snapshot)? {
-                        return Err(crate::snapshot::damaged(
-                            "slots contain divergent snapshots at the same generation",
-                        )
-                        .in_format("AuditLog"));
+            Ok(snapshot) => {
+                let [held, found] = match &newest {
+                    Some(current) if current.generation > snapshot.generation => continue,
+                    Some(current) if current.generation == snapshot.generation => {
+                        super::tie(encode(&current.snapshot), encode(&snapshot), "AuditLog")?
                     }
+                    _ => [None, None],
+                };
+                if let Some(error) = held {
+                    // The slot held so far does not encode: passed over.
+                    if let Some(current) = newest.take() {
+                        passed_over[current.slot] = Some(error.clone());
+                    }
+                    damage = Some(error);
                 }
-                _ => {
+                if let Some(error) = found {
+                    damage = Some(error.clone());
+                    passed_over[slot] = Some(error);
+                } else if newest
+                    .as_ref()
+                    .is_none_or(|current| current.generation < snapshot.generation)
+                {
                     newest = Some(NewestSlot {
                         slot,
                         generation: snapshot.generation,
@@ -143,7 +159,7 @@ pub fn newest(
                         passed_over: [None, None],
                     });
                 }
-            },
+            }
         }
     }
     match (newest, damage) {

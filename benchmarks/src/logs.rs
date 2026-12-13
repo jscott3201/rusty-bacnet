@@ -26,7 +26,7 @@ use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::durable::DurableWrites;
 use bacnet_objects::event_log::EventLogObject;
 use bacnet_objects::log_persistence::{
-    FileLogStorage, LockPolicy, LogCommitCadence, LogLengths, LogLimits, LogPart, LogStorage,
+    FileLogStorage, LockPolicy, LogCommitCadence, LogLimits, LogOpened, LogPart, LogStorage,
     MemoryLogFiles, MemoryLogStorage,
 };
 use bacnet_objects::snapshot::audit_log;
@@ -257,7 +257,7 @@ impl LogStorage for CountingStorage {
         &self,
         blank_journal: &[u8; TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
+    ) -> Result<LogOpened, Error> {
         self.log.open(blank_journal, limits)
     }
 
@@ -700,6 +700,7 @@ pub fn audit_filled(
         format!("AL-{instance}"),
         buffer_size,
         Arc::clone(storage) as Arc<dyn LogStorage>,
+        LockPolicy::Require,
     )
     .expect("the Audit Log opens");
     assert_eq!(log.records().len(), buffer_size as usize);
