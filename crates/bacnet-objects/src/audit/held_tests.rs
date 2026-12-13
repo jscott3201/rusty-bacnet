@@ -397,3 +397,62 @@ fn an_unconfirmed_batch_refused_as_storage_fails_meanwhile_is_held() {
     assert_eq!(log.held_notifications(), 0);
     assert_eq!(ids(&log).last(), Some(&id));
 }
+
+/// As [`a_failing_checkpoint_in_flight`], with the retry wait reset:
+/// asking whether the log refuses, once an image has landed, resets it,
+/// as the next change would. A refusal inside the window then starts a
+/// fresh image at once, which fails too.
+fn a_failing_checkpoint_in_flight_and_no_wait(
+    files: &MemoryLogFiles,
+    held: &[BACnetAuditNotification],
+) -> (AuditLogObject, Arc<Images>, u8, std::sync::mpsc::Sender<()>) {
+    let (mut log, images, id, checkpoint) = a_failing_checkpoint_in_flight(files, held);
+    assert!(!log.store.refusing());
+    (log, images, id, checkpoint)
+}
+
+/// An unconfirmed batch whose refusal starts the image that answers a
+/// failure is held, not queued behind that image, which fails: nothing
+/// is lost and no number spent.
+#[test]
+fn an_unconfirmed_batch_is_not_queued_behind_the_image_its_refusal_starts() {
+    let files = MemoryLogFiles::new();
+    let (mut log, images, id, checkpoint) = a_failing_checkpoint_in_flight_and_no_wait(&files, &[]);
+    fail_inside_the_window(&mut log, checkpoint);
+    let total = log.total_record_count();
+    let failed = images.failed.load(Ordering::SeqCst);
+    let stage = log.stage_notification_batch(&[notification(id, 0)], 2_000, None);
+    assert!(matches!(stage, Ok(AuditBatchStage::Held)), "{stage:?}");
+    log.wait_for_commits();
+    assert!(
+        images.failed.load(Ordering::SeqCst) > failed,
+        "the refusal started an image, which failed"
+    );
+    assert_eq!(log.held_notifications(), 1);
+    assert_eq!(log.total_record_count(), total, "no number spent");
+    images.fail.store(false, Ordering::SeqCst);
+    passes(&mut log, &[1_000, 2_000, 3_000, 4_000]);
+    assert_eq!(log.held_notifications(), 0);
+    assert_eq!(ids(&log).last(), Some(&id));
+}
+
+/// The same for a held chunk: held again, not queued behind the image.
+#[test]
+fn a_held_chunk_is_not_queued_behind_the_image_its_refusal_starts() {
+    let files = MemoryLogFiles::new();
+    let (mut log, images, id, checkpoint) =
+        a_failing_checkpoint_in_flight_and_no_wait(&files, &[notification(150, 0)]);
+    assert!(id < 150, "the held id is clear of the records'");
+    fail_inside_the_window(&mut log, checkpoint);
+    let total = log.total_record_count();
+    let stage = unconfirmed(&mut log, &[notification(id, 0)]);
+    assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
+    log.wait_for_commits();
+    assert_eq!(log.held_notifications(), 2);
+    assert_eq!(log.total_record_count(), total, "no number spent");
+    images.fail.store(false, Ordering::SeqCst);
+    passes(&mut log, &[1_000, 2_000, 3_000, 4_000]);
+    assert_eq!(log.held_notifications(), 0);
+    let served_ids = ids(&log);
+    assert_eq!(&served_ids[served_ids.len() - 2..], &[150, id]);
+}

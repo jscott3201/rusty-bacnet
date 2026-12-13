@@ -2859,6 +2859,27 @@ now check again on a refusal: while storage fails the log, the chunk is
 held again and the batch is held, and only a real Enable-off or unfit
 refusal drops. `stage_notification_batch` also asks about the fault
 after staging what is held, so a batch never passes a chunk held again.
+When the retry is due instead, the refusal itself starts the image that
+answers the failure, and the change that asked used to be queued behind
+that image, failing with it. A confirmed batch keeps that path: it is
+answered on its own sync, with DEVICE / OPERATIONAL_PROBLEM if the
+image fails. An unconfirmed batch or a held chunk now goes through
+`queue_holdable`, which starts the image but refuses them, so they are
+held until it lands and never queued behind an image that has not.
+With the checks above, no path stages either behind such an image: the
+writer sets its fault before a failed job's outcome reaches the waiter
+(`finish` runs inside the job), and refusing implies the fault.
+
 `AuditStore::before_refusing` (tests only) runs a hook at the next
 `refusing`; the tests use it to let a held checkpoint fail inside the
-window, and each fix was checked by a mutation the test then failed.
+window, with and without the retry wait running, and each fix was
+checked by a mutation the test then failed.
+
+The server's `audit_forwarding_unconfirmed_merge_failure_and_no_receipt`
+failed once on macOS CI for a reason beside this window: its storage
+failed appends but let images land, so the unconfirmed batch after a
+failed confirmed one was held or stored depending on whether the
+answering image had landed yet (spent numbers +1 or +2). It now fails
+images too, so the batch is held, only the confirmed batch's number is
+spent, and once storage is back the held one is stored and not
+forwarded. It passed 200 runs in a row, as did the held tests.

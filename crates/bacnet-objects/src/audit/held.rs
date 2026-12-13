@@ -221,7 +221,7 @@ impl AuditLogObject {
             let chunk = self.held_chunk();
             let count = chunk.len() as u64;
             match self.notification_changes(&chunk, self.held.apdu_timeout_ms, None) {
-                Ok(Some((changes, true))) => match self.queue_changes(&changes) {
+                Ok(Some((changes, true))) => match self.queue_holdable(&changes) {
                     Ok(ticket) => {
                         return Some(self.stage(changes, ticket, StagedKind::Held(chunk)));
                     }

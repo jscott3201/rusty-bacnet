@@ -247,15 +247,17 @@ impl AuditLogObject {
     /// storage takes changes. The first change after a failure asks for
     /// the image from memory that answers it and is queued behind that
     /// image, failing with it if it fails; later ones are refused until
-    /// the server's pass retries.
-    fn refused(&mut self) -> Option<Error> {
+    /// the server's pass retries. A change the log can hold instead
+    /// (`holdable`: unconfirmed notifications) asks for the image all the
+    /// same but is refused, and is held until the image has landed.
+    fn refused(&mut self, holdable: bool) -> Option<Error> {
         if !self.store.refusing() {
             return None;
         }
         if self.store.retry_due(None) {
             let served = self.current_snapshot();
             self.store.resync(served);
-            return None;
+            return holdable.then(refusing);
         }
         Some(if self.store.copy_owed() {
             copy_owed()
@@ -268,7 +270,19 @@ impl AuditLogObject {
     /// the job's ticket. Refused while storage has failed, and when the
     /// applier would not take them.
     pub(super) fn queue_changes(&mut self, changes: &Pending) -> Result<SaveTicket, Error> {
-        if let Some(error) = self.refused() {
+        self.queue_checked(changes, false)
+    }
+
+    /// As [`queue_changes`](Self::queue_changes), for unconfirmed
+    /// notifications, which the log holds rather than queue behind an
+    /// image that has not landed: refused whenever storage has failed,
+    /// even as that refusal starts the image.
+    pub(super) fn queue_holdable(&mut self, changes: &Pending) -> Result<SaveTicket, Error> {
+        self.queue_checked(changes, true)
+    }
+
+    fn queue_checked(&mut self, changes: &Pending, holdable: bool) -> Result<SaveTicket, Error> {
+        if let Some(error) = self.refused(holdable) {
             return Err(error);
         }
         self.apply_changes(changes, 0..changes.transactions(), false)
@@ -318,7 +332,7 @@ impl AuditLogObject {
     /// the image's count, and a start would take them for damage.
     fn answer_failure(&mut self) {
         if self.store.refusing() {
-            let _ = self.refused();
+            let _ = self.refused(false);
         } else if self.staged.is_none() {
             let served = self.current_snapshot();
             self.store.resync(served);
@@ -472,11 +486,17 @@ impl AuditLogObject {
         let changed = changed && self.buffer_size != 0;
         self.next_token = self.next_token.wrapping_add(1);
         let token = self.next_token;
-        let ticket = match self.queue_changes(&changes) {
+        let queued = if receipt.is_none() {
+            self.queue_holdable(&changes)
+        } else {
+            self.queue_changes(&changes)
+        };
+        let ticket = match queued {
             Ok(ticket) => ticket,
             // Storage failed since the check above (a job the writer was
             // running, such as a checkpoint): an unconfirmed batch is
-            // held, as it would have been a moment earlier, not lost.
+            // held, as it would have been a moment earlier, not lost, nor
+            // queued behind the image that answers the failure.
             Err(_) if receipt.is_none() && self.store.storage_fault() => {
                 return self.hold_notifications(notifications, apdu_timeout_ms);
             }
