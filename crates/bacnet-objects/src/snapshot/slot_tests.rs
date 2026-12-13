@@ -1,7 +1,7 @@
 //! A log slot's length checks, and the two-slot choice [`log::newest`]
 //! makes for the file backend and any other.
 
-use bacnet_types::constructed::BACnetLogRecord;
+use bacnet_types::constructed::{BACnetLogRecord, LogDatum};
 
 use super::tests::{reseal, trend};
 use super::{PersistenceErrorKind, log};
@@ -104,4 +104,28 @@ fn a_refused_slot_stops_the_choice() {
     let three = slot(3);
     let error = newest([Some(&three), Some(&newer)]).unwrap_err();
     assert_eq!(error.kind(), PersistenceErrorKind::UnknownVersion(9));
+}
+
+/// A tie compares octets, not values, in the two-slot choice and in the
+/// start's read alike: a record holding a NaN matches itself, and -0.0
+/// differs from +0.0, as an Audit Log's tie is decided.
+#[test]
+fn a_tie_compares_octets_not_values() {
+    let with = |value: f32| {
+        let mut snapshot = trend();
+        snapshot.generation = 3;
+        snapshot.records[1].log_datum = LogDatum::RealValue(value);
+        log::encode(&snapshot).unwrap()
+    };
+    let start = |slots: [Option<&[u8]>; 2]| {
+        log::recover::<BACnetLogRecord>(trend().object_identifier, slots, &[])
+    };
+    let nan = with(f32::NAN);
+    assert_eq!(newest([Some(&nan), Some(&nan)]).unwrap().unwrap().slot, 0);
+    assert!(start([Some(&nan), Some(&nan)]).unwrap().snapshot.is_some());
+    let (negative, positive) = (with(-0.0), with(0.0));
+    let error = newest([Some(&negative), Some(&positive)]).unwrap_err();
+    assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
+    let error = start([Some(&negative), Some(&positive)]).unwrap_err();
+    assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
 }

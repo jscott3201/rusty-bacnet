@@ -142,8 +142,10 @@ pub struct NewestSlot<R> {
 ///   (another object's, or an unknown schema version), without falling
 ///   back to the other;
 /// - both slots damaged, or one damaged and the other empty: the damage;
-/// - two slots of one generation that hold different snapshots
-///   ([`Damaged`](super::PersistenceErrorKind::Damaged)).
+/// - two slots of one generation that encode, in today's schema, to
+///   different octets ([`Damaged`](super::PersistenceErrorKind::Damaged)):
+///   a record holding a NaN matches itself, and -0.0 differs from +0.0,
+///   as [`audit_log::newest`](super::audit_log::newest) decides.
 pub fn newest<R: LogRecord>(
     object: ObjectIdentifier,
     slots: [Option<&[u8]>; 2],
@@ -164,7 +166,7 @@ pub fn newest<R: LogRecord>(
             Ok(snapshot) => match &newest {
                 Some(current) if current.generation > snapshot.generation => {}
                 Some(current) if current.generation == snapshot.generation => {
-                    if current.snapshot != snapshot {
+                    if encode(&current.snapshot)? != encode(&snapshot)? {
                         return Err(crate::snapshot::damaged(
                             "slots hold different snapshots of one generation",
                         )

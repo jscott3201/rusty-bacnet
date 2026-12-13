@@ -239,6 +239,20 @@ fn a_tie_compares_octets_not_values() {
     let (negative, positive) = (with(-0.0), with(0.0));
     let error = newest([Some(&negative), Some(&positive)]).unwrap_err();
     assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
+
+    // A start reads version 5 slots, beside a journal, and decides a tie
+    // the same way.
+    let journaled = |value: f32| {
+        let mut snapshot = snapshot(3);
+        snapshot.records[1].record.datum = BACnetAuditLogDatum::TimeChange(value);
+        audit_log::encode_journaled(&snapshot).unwrap()
+    };
+    let start = |slots| audit_log::recover(object(), slots, &[]);
+    let nan = journaled(f32::NAN);
+    assert!(start([Some(&nan), Some(&nan)]).unwrap().snapshot.is_some());
+    let (negative, positive) = (journaled(-0.0), journaled(0.0));
+    let error = start([Some(&negative), Some(&positive)]).unwrap_err();
+    assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
 }
 
 /// Version 5 (#2921) is the image of a log with a journal: it holds the
