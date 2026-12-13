@@ -16,8 +16,8 @@ use super::{
     AuditLogNotificationSink, AuditLogObject, AuditLogSnapshot, CompletedAuditReceipt,
     ConfirmedAuditNotificationOutcome,
 };
-use crate::log_persistence::MemoryLogFiles;
 use crate::log_persistence::tests::Counted;
+use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 
 /// The log's storage, for the tests to fail and read.
 struct Store {
@@ -133,7 +133,8 @@ fn notification(
 fn log(capacity: u32) -> (AuditLogObject, Store) {
     let files = MemoryLogFiles::new();
     let counted = Counted::on(&files);
-    let mut log = AuditLogObject::new(1, "audit", capacity, counted.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(1, "audit", capacity, counted.clone(), LockPolicy::Require).unwrap();
     let persistence = Store { counted, files };
     log.bind_clocks(&crate::traits::Clocks {
         clock: Some(clock()),

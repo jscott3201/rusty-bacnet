@@ -54,7 +54,7 @@ impl LogStorage for Promised<'_> {
         &self,
         blank_journal: &[u8; TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
+    ) -> Result<LogOpened, Error> {
         self.storage.open(blank_journal, limits)
     }
 

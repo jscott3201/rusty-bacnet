@@ -6,6 +6,7 @@
 
 use bacnet_objects::audit::AuditLogObject;
 use bacnet_objects::event_log::EventLogObject;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::trend::{TrendLogMultipleObject, TrendLogObject};
 use bacnet_types::bitstring::LogStatus;
 use bacnet_types::constructed::{
@@ -115,7 +116,8 @@ impl Lab {
                 })
                 .unwrap();
         }
-        let mut audits = AuditLogObject::new(9, "Newer Audit", 10, memory()).unwrap();
+        let mut audits =
+            AuditLogObject::new(9, "Newer Audit", 10, memory(), LockPolicy::Require).unwrap();
         for (i, datum) in [
             BACnetAuditLogDatum::TimeChange(-1.5),
             BACnetAuditLogDatum::Opaque(opaque(3, false, &[0x01, 0x02])),

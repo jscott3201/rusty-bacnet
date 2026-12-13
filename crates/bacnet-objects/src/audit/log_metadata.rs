@@ -94,7 +94,14 @@ mod tests {
     }
 
     fn log() -> AuditLogObject {
-        AuditLogObject::new(1, "AL-1", 4, super::super::test_support::memory()).unwrap()
+        AuditLogObject::new(
+            1,
+            "AL-1",
+            4,
+            super::super::test_support::memory(),
+            crate::log_persistence::LockPolicy::Require,
+        )
+        .unwrap()
     }
 
     #[test]

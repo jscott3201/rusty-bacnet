@@ -10,6 +10,7 @@ use std::sync::Arc;
 use bacnet_encoding::constructed::encode_audit_log_record;
 use bacnet_objects::audit::{AuditLogObject, AuditLogSnapshot, test_support};
 use bacnet_objects::clock::{ClockFrame, ClockReader};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::audit::{AuditLogQueryRequest, BACnetAuditLogQueryParameters};
 use bacnet_services::read_range::{RangeSpec, ReadRangeAck, ReadRangeRequest};
 use bacnet_types::bitstring::LogStatus;
@@ -79,7 +80,14 @@ fn record(hour: u8) -> BACnetAuditLogRecord {
 }
 
 fn log_db(capacity: u32, hours: &[u8]) -> ObjectDatabase {
-    let mut log = AuditLogObject::new(INSTANCE, "AL-5", capacity, test_support::memory()).unwrap();
+    let mut log = AuditLogObject::new(
+        INSTANCE,
+        "AL-5",
+        capacity,
+        test_support::memory(),
+        LockPolicy::Require,
+    )
+    .unwrap();
     for &hour in hours {
         log.add_record(record(hour)).unwrap();
     }
@@ -246,7 +254,14 @@ fn audit_log_buffer_reports_unsigned64_sequence_numbers_across_wrap() {
         description: None,
     };
     let files = test_support::seeded(&snapshot);
-    let log = AuditLogObject::new(INSTANCE, "AL-5", 4, test_support::storage(&files)).unwrap();
+    let log = AuditLogObject::new(
+        INSTANCE,
+        "AL-5",
+        4,
+        test_support::storage(&files),
+        LockPolicy::Require,
+    )
+    .unwrap();
     let mut db = ObjectDatabase::new();
     db.add(Box::new(log)).unwrap();
 
@@ -388,7 +403,8 @@ fn audit_log_buffer_shows_records_appended_after_a_read_and_matches_audit_log_qu
 #[test]
 fn audit_log_buffer_is_read_by_sequence_number_across_a_spent_number() {
     let storage = Arc::new(test_support::HeldAuditStorage::default());
-    let mut log = AuditLogObject::new(INSTANCE, "AL-5", 8, storage.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(INSTANCE, "AL-5", 8, storage.clone(), LockPolicy::Require).unwrap();
     for hour in [1, 2] {
         log.add_record(record(hour)).unwrap();
     }

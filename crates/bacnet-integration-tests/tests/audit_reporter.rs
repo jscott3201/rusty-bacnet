@@ -11,6 +11,7 @@ use std::time::Duration;
 use bacnet_test_support::wait_until_for;
 
 use bacnet_client::client::BACnetClient;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::{
     audit::{AuditLogObject, AuditLogSnapshot, AuditReporterObject},
     binary::BinaryValueObject,
@@ -130,7 +131,7 @@ async fn start_logger(
     let mut logger_db = database(20);
     logger_db
         .add(Box::new(
-            AuditLogObject::new(1, "log", 16, persistence.storage()).unwrap(),
+            AuditLogObject::new(1, "log", 16, persistence.storage(), LockPolicy::Require).unwrap(),
         ))
         .unwrap();
     BACnetServer::bip_builder()

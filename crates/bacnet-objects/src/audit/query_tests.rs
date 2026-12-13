@@ -9,6 +9,7 @@ use bacnet_types::enums::{
 };
 use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 
+use crate::log_persistence::LockPolicy;
 use crate::traits::BACnetObject;
 
 use super::test_support::{seeded, storage};
@@ -93,7 +94,7 @@ fn log_with_records(records: Vec<BACnetAuditLogRecordResult>) -> AuditLogObject 
         completed_receipts: Vec::new(),
         description: None,
     }));
-    AuditLogObject::new(1, "Audit-1", capacity, persistence).unwrap()
+    AuditLogObject::new(1, "Audit-1", capacity, persistence, LockPolicy::Require).unwrap()
 }
 
 fn query(
@@ -584,7 +585,7 @@ fn records_appended_during_paging_cause_no_omission_or_duplication() {
             completed_receipts: Vec::new(),
             description: None,
         }));
-        AuditLogObject::new(1, "Audit-1", 4, persistence).unwrap()
+        AuditLogObject::new(1, "Audit-1", 4, persistence, LockPolicy::Require).unwrap()
     };
     let query_parameters = BACnetAuditLogQueryParameters::BySource {
         source_device_identifier: device(1),

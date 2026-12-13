@@ -1,5 +1,6 @@
 use super::*;
 use PropertyIdentifier as P;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::{
     audit::{AuditLogObject, test_support},
     traits::BACnetObject,
@@ -7,7 +8,7 @@ use bacnet_objects::{
 use bacnet_types::error::RemoteError;
 
 fn audit_log_object() -> AuditLogObject {
-    AuditLogObject::new(7, "AL-7", 4, test_support::memory()).unwrap()
+    AuditLogObject::new(7, "AL-7", 4, test_support::memory(), LockPolicy::Require).unwrap()
 }
 
 #[test]

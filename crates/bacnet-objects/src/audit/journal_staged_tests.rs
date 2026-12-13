@@ -20,7 +20,7 @@ use super::staging_tests::{block_on, staged, staged_write};
 use super::test_support::storage;
 use super::{AuditLogObject, CompletedAuditReceipt};
 use crate::durable::{DurableWrites, PendingWrite};
-use crate::log_persistence::MemoryLogFiles;
+use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 use crate::traits::{BACnetObject, Timed};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -28,7 +28,9 @@ const WAIT: Duration = Duration::from_secs(10);
 /// A log on `images`, filled until its next record of 1,000 octets makes a
 /// checkpoint due; returns the log and that record's id.
 fn near_a_checkpoint(files: &MemoryLogFiles, images: &Arc<Images>) -> (AuditLogObject, u8) {
-    let mut log = clocked(AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone()).unwrap());
+    let mut log = clocked(
+        AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone(), LockPolicy::Require).unwrap(),
+    );
     let id = fill_to_a_checkpoint(&mut log, files);
     (log, id)
 }
@@ -59,7 +61,8 @@ fn restart_serves_it(mut log: AuditLogObject, files: &MemoryLogFiles) {
     assert_eq!(log.add_record(record(99, 0)).unwrap(), Some(total + 1));
     let before = served(&log);
     drop(log);
-    let restarted = AuditLogObject::new(INSTANCE, "AL-1", 200, storage(files)).unwrap();
+    let restarted =
+        AuditLogObject::new(INSTANCE, "AL-1", 200, storage(files), LockPolicy::Require).unwrap();
     assert_eq!(served(&restarted), before);
 }
 

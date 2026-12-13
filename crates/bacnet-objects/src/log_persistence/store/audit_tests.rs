@@ -30,8 +30,8 @@ use super::start::{self, Unfinished};
 use super::writer::Journal;
 use crate::audit::persistence::codec;
 use crate::audit::{AuditLogSnapshot, CompletedAuditReceipt, insert_receipt};
-use crate::log_persistence::MemoryLogFiles;
 use crate::log_persistence::tests::Counted;
+use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 use crate::snapshot::journal::{
     self, DamageCause, LogState, SequenceCycle, TRANSACTIONS_OFFSET, transactions_after,
 };
@@ -214,7 +214,8 @@ pub(super) struct Log {
 
 impl Log {
     pub(super) fn open(storage: &Arc<Counted>) -> Result<Self, Unfinished<AuditLogs>> {
-        let read = start::read::<AuditLogs>(oid(), storage.clone()).map_err(Unfinished::Failed)?;
+        let read = start::read::<AuditLogs>(oid(), storage.clone(), LockPolicy::Require)
+            .map_err(Unfinished::Failed)?;
         Self::finish(read)
     }
 
@@ -648,7 +649,7 @@ fn a_copy_that_cannot_be_kept_hands_the_start_back_with_the_files_as_found() {
     files.set_journal(Some(journal.clone()));
 
     let storage = Counted::on(&files);
-    let read = start::read::<AuditLogs>(oid(), storage.clone()).unwrap();
+    let read = start::read::<AuditLogs>(oid(), storage.clone(), LockPolicy::Require).unwrap();
     assert!(read.damaged);
     let snapshot = read.snapshot.clone().expect("an image");
     storage.fail_next();
@@ -682,7 +683,7 @@ fn a_start_handed_back_and_dropped_closes_its_storage() {
     journal[offset + length - 1] ^= 0x55;
     files.set_journal(Some(journal));
     let storage = Counted::on(&files);
-    let read = start::read::<AuditLogs>(oid(), storage.clone()).unwrap();
+    let read = start::read::<AuditLogs>(oid(), storage.clone(), LockPolicy::Require).unwrap();
     storage.fail_next();
     let Err(unfinished) = read.starting.finish(configured) else {
         panic!("the start finished");

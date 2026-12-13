@@ -1,5 +1,6 @@
 use super::*;
 use PropertyIdentifier as P;
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::{
     audit::{AuditLogObject, test_support},
     traits::BACnetObject,
@@ -11,7 +12,8 @@ type ExpectedRead = Result<&'static [u8], ErrorCode>;
 
 #[test]
 fn rpm_audit_log_indexed_reads_and_list_bytes_are_unchanged() {
-    let object = AuditLogObject::new(7, "AL-7", 4, test_support::memory()).unwrap();
+    let object =
+        AuditLogObject::new(7, "AL-7", 4, test_support::memory(), LockPolicy::Require).unwrap();
     let oid = object.object_identifier();
     let mut db = ObjectDatabase::new();
     db.add(Box::new(object)).unwrap();

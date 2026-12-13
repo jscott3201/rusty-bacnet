@@ -7,9 +7,9 @@ use alloc::sync::Arc;
 
 use bacnet_types::error::Error;
 
-use super::LogPart;
 use super::engine::Engine;
 use super::medium::{CopyKind, DamagedCopy, Medium, engine_storage};
+use super::{LogPart, WriterExclusion};
 use crate::snapshot::backend_failed;
 use crate::sync::Mutex;
 
@@ -194,7 +194,9 @@ pub(super) fn write_into(held: &mut Vec<u8>, offset: usize, octets: &[u8]) {
 }
 
 impl Medium for MemoryMedium {
-    fn take_lock(&mut self) -> Result<(), Error> {
+    /// The files' own lock refuses a second storage on them, and nothing
+    /// outside this process can reach memory.
+    fn take_lock(&mut self) -> Result<WriterExclusion, Error> {
         let mut disk = self.files.0.lock();
         if disk.locked {
             return Err(Error::invalid_config(
@@ -203,7 +205,7 @@ impl Medium for MemoryMedium {
         }
         disk.locked = true;
         self.locked = true;
-        Ok(())
+        Ok(WriterExclusion::Locked)
     }
 
     fn release_lock(&mut self) {
@@ -322,7 +324,7 @@ impl Drop for MemoryMedium {
 ///
 /// ```
 /// use bacnet_objects::log_persistence::{
-///     LogLimits, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
+///     LogLimits, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage, WriterExclusion,
 /// };
 /// use bacnet_objects::snapshot::journal::{self, TransactionBuilder, Entry};
 /// use bacnet_types::enums::ObjectType;
@@ -334,7 +336,9 @@ impl Drop for MemoryMedium {
 /// let storage = MemoryLogStorage::new(files.clone());
 /// // A new log: nothing stored, and the journal is made with its header.
 /// let found = storage.open(&journal::new_journal(log), limits)?;
-/// assert_eq!((found.slots, found.journal), ([0, 0], 0));
+/// assert_eq!((found.lengths.slots, found.lengths.journal), ([0, 0], 0));
+/// // Its files' lock keeps a second storage out.
+/// assert_eq!(found.exclusion, WriterExclusion::Locked);
 ///
 /// let mut transaction = TransactionBuilder::new(2);
 /// transaction.push(&Entry::Append { sequence_number: 1, record: &[0x0e, 0x0f] })?;
@@ -355,7 +359,7 @@ impl Drop for MemoryMedium {
 /// assert!(second.open(&journal::new_journal(log), limits).is_err());
 /// drop(storage);
 /// let found = second.open(&journal::new_journal(log), limits)?;
-/// assert_eq!(found.journal as usize, files.journal().unwrap().len());
+/// assert_eq!(found.lengths.journal as usize, files.journal().unwrap().len());
 /// # Ok::<(), bacnet_types::error::Error>(())
 /// ```
 #[derive(Debug)]

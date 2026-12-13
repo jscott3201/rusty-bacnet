@@ -8,7 +8,7 @@ use crate::prelude::*;
 use bacnet_types::error::Error;
 
 use super::medium::{CopyKind, Event, Medium};
-use super::{LogLengths, LogLimits, LogPart, LogStorage, MAX_DAMAGED_COPIES};
+use super::{LogLengths, LogLimits, LogOpened, LogPart, LogStorage, MAX_DAMAGED_COPIES};
 use crate::snapshot::backend_failed;
 use crate::snapshot::journal::{MARK_LEN, MARK_OFFSET, TRANSACTIONS_OFFSET};
 use crate::sync::Mutex;
@@ -183,7 +183,7 @@ impl<M: Medium> LogStorage for Engine<M> {
         &self,
         blank_journal: &[u8; TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
+    ) -> Result<LogOpened, Error> {
         let mut state = self.0.lock();
         if state.closed {
             return Err(state.medium.located(refusal(CLOSED)));
@@ -306,8 +306,8 @@ impl<M: Medium> State<M> {
         &mut self,
         blank: &[u8; TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error> {
-        self.medium.take_lock()?;
+    ) -> Result<LogOpened, Error> {
+        let exclusion = self.medium.take_lock()?;
         let slots = [
             self.medium.len(LogPart::Slot0)?,
             self.medium.len(LogPart::Slot1)?,
@@ -363,7 +363,10 @@ impl<M: Medium> State<M> {
             journal_len,
             journal_missing,
         });
-        Ok(found)
+        Ok(LogOpened {
+            lengths: found,
+            exclusion,
+        })
     }
 
     fn read(&mut self, part: LogPart, offset: usize, buffer: &mut [u8]) -> Result<usize, Error> {

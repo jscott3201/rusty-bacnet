@@ -23,7 +23,7 @@ use super::{LogState, start};
 use crate::log_buffer::LogRecordBuffer;
 use crate::log_persistence::codec::{self, MAX_SNAPSHOT_BYTES};
 use crate::log_persistence::tests::{Counted, event_record};
-use crate::log_persistence::{LogSnapshot, MemoryLogFiles};
+use crate::log_persistence::{LockPolicy, LogSnapshot, MemoryLogFiles};
 use crate::log_reporting::BufferReadyReporting;
 use crate::log_window::LogWindow;
 use crate::snapshot::journal::{
@@ -117,7 +117,7 @@ where
     F: ImageFamily<Snapshot = LogSnapshot<BACnetEventLogRecord>>,
 {
     let storage = Counted::new();
-    let read = start::read::<F>(oid(), storage.clone()).unwrap();
+    let read = start::read::<F>(oid(), storage.clone(), LockPolicy::Require).unwrap();
     assert!(read.snapshot.is_none(), "a new log");
     let mut buffer = LogRecordBuffer::new(8);
     let mut handed = state(&buffer);
@@ -325,7 +325,7 @@ where
     F: ImageFamily<Snapshot = LogSnapshot<BACnetEventLogRecord>>,
 {
     let storage = Counted::new();
-    let read = start::read::<F>(oid(), storage.clone()).unwrap();
+    let read = start::read::<F>(oid(), storage.clone(), LockPolicy::Require).unwrap();
     let handed = state(&LogRecordBuffer::new(8));
     let started = read
         .starting
@@ -523,7 +523,7 @@ where
     // Which step the copy is, from a start nothing fails.
     let copy_step = {
         let storage = Counted::on(&files.detached());
-        let read = start::read::<F>(oid(), storage.clone()).unwrap();
+        let read = start::read::<F>(oid(), storage.clone(), LockPolicy::Require).unwrap();
         let snapshot = read.snapshot.clone().expect("an image");
         assert!(read.starting.finish(|| snapshot).is_ok());
         let trace = storage.faults().trace();
@@ -535,7 +535,7 @@ where
     let files = files.detached();
     let storage = Counted::on(&files);
     storage.arm_fail(copy_step);
-    let read = start::read::<F>(oid(), storage.clone()).unwrap();
+    let read = start::read::<F>(oid(), storage.clone(), LockPolicy::Require).unwrap();
     assert!(read.damaged);
     let snapshot = read.snapshot.clone().expect("an image");
     let started = read.starting.finish(|| snapshot).is_ok();

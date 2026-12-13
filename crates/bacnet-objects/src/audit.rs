@@ -18,8 +18,8 @@ use bacnet_types::error::{Error, RangeError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, StatusFlags};
 
 use crate::clock::ClockReader;
-use crate::log_persistence::LogStorage;
 use crate::log_persistence::store::audit_store::AuditStore;
+use crate::log_persistence::{LockPolicy, LogStorage};
 use crate::property_metadata::PropertyMetadata;
 use crate::property_metadata::read_property_list;
 use crate::traits::BACnetObject;
@@ -204,15 +204,20 @@ impl AuditLogObject {
     /// number the damage could have taken. A copy that cannot be kept
     /// refuses the start, with the files left as they were found.
     ///
-    /// Whether the storage takes a lock is its own affair: a
-    /// `FileLogStorage` the application builds with
-    /// `LockPolicy::WarnIfUnsupported` opens on a file system without lock
-    /// support, as `with_file` does when given that policy.
+    /// Every record is acknowledged as stored, so the log refuses storage
+    /// that keeps no second writer out
+    /// ([`WriterExclusion::None`](crate::log_persistence::WriterExclusion::None): a file
+    /// system without file locks, or a backend of the application's own
+    /// that says so) with [`Error::InvalidConfig`], unless `lock` is
+    /// [`LockPolicy::WarnIfUnsupported`]: then it opens with a warning.
+    /// Pass `Require` unless the application knows nothing else writes
+    /// the storage.
     pub fn new(
         instance: u32,
         name: impl Into<String>,
         buffer_size: u32,
         storage: Arc<dyn LogStorage>,
+        lock: LockPolicy,
     ) -> Result<Self, Error> {
         let oid = ObjectIdentifier::new(ObjectType::AUDIT_LOG, instance)?;
         if buffer_size > MAX_AUDIT_RECORDS {
@@ -220,7 +225,7 @@ impl AuditLogObject {
                 .with_values(u64::from(buffer_size), u64::from(MAX_AUDIT_RECORDS))
                 .into());
         }
-        let (opening, read) = AuditStore::open(oid, storage)?;
+        let (opening, read) = AuditStore::open(oid, storage, lock)?;
         let live = match read.snapshot {
             Some(snapshot) => {
                 if snapshot.capacity != buffer_size {
@@ -276,9 +281,8 @@ impl AuditLogObject {
     ///
     /// On a file system that has no file locks, `lock` says what happens,
     /// as for the storage of the three other logs:
-    /// [`LockPolicy::Require`](crate::log_persistence::LockPolicy::Require)
-    /// refuses to open, with [`Error::InvalidConfig`], and
-    /// [`LockPolicy::WarnIfUnsupported`](crate::log_persistence::LockPolicy::WarnIfUnsupported)
+    /// [`LockPolicy::Require`] refuses to open, with
+    /// [`Error::InvalidConfig`], and [`LockPolicy::WarnIfUnsupported`]
     /// opens with a warning, after which a second process opening the
     /// same files is no longer refused. Pass `Require` unless the
     /// application knows it is the only process that opens them.
@@ -288,10 +292,10 @@ impl AuditLogObject {
         name: impl Into<String>,
         buffer_size: u32,
         base_path: impl AsRef<std::path::Path>,
-        lock: crate::log_persistence::LockPolicy,
+        lock: LockPolicy,
     ) -> Result<Self, Error> {
         let storage = crate::log_persistence::FileLogStorage::new(base_path, lock)?;
-        Self::new(instance, name, buffer_size, Arc::new(storage))
+        Self::new(instance, name, buffer_size, Arc::new(storage), lock)
     }
 
     /// Append one application-supplied record when logging is enabled.
@@ -900,6 +904,9 @@ mod buffer_tests;
 mod journal_family_tests;
 
 // std: threads, and files.
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/exclusion_tests.rs"]
+mod exclusion_tests;
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/journal_staged_tests.rs"]
 mod journal_staged_tests;

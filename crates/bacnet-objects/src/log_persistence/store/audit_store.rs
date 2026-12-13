@@ -31,7 +31,7 @@ use super::writer::{Queue, Wake, WriterSide};
 use super::{CloseStorage, FIRST_RETRY, LONGEST_RETRY};
 use crate::audit::AuditLogSnapshot;
 use crate::durable::{SaveTicket, SaveWriter, StorageRelease};
-use crate::log_persistence::storage::LogStorage;
+use crate::log_persistence::storage::{LockPolicy, LogStorage};
 use crate::sync::{AtomicU64, Mutex};
 
 /// An Audit Log's storage once its start has come through.
@@ -72,14 +72,16 @@ pub(crate) struct AuditRead {
 }
 
 impl AuditStore {
-    /// Open `storage` and read it, as a start does ([`start`]). Nothing is
-    /// written before [`AuditOpening::finish`], so a log that refuses
-    /// what was read leaves its storage as it was found.
+    /// Open `storage` and read it, as a start does ([`start`]), refusing
+    /// storage that keeps no second writer out unless `lock` allows it.
+    /// Nothing is written before [`AuditOpening::finish`], so a log that
+    /// refuses what was read leaves its storage as it was found.
     pub(crate) fn open(
         oid: ObjectIdentifier,
         storage: Arc<dyn LogStorage>,
+        lock: LockPolicy,
     ) -> Result<(AuditOpening, AuditRead), Error> {
-        let read = start::read::<AuditLogs>(oid, storage)?;
+        let read = start::read::<AuditLogs>(oid, storage, lock)?;
         Ok((
             AuditOpening {
                 starting: read.starting,

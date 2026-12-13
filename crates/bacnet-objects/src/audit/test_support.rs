@@ -89,7 +89,7 @@ mod held {
     use bacnet_types::error::Error;
 
     use super::{AuditLogSnapshot, LogStorage, MemoryLogFiles, MemoryLogStorage};
-    use crate::log_persistence::{LogLengths, LogLimits, LogPart};
+    use crate::log_persistence::{LogLimits, LogOpened, LogPart};
     use crate::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
     use bacnet_types::sync::MutexExt;
 
@@ -175,7 +175,7 @@ mod held {
             &self,
             blank_journal: &[u8; TRANSACTIONS_OFFSET],
             limits: LogLimits,
-        ) -> Result<LogLengths, Error> {
+        ) -> Result<LogOpened, Error> {
             let mut open = self.open.locked();
             // The log before has dropped; let go of what it held.
             *open = None;

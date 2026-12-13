@@ -4,6 +4,7 @@ use super::audit_notification_tests::{
 use super::*;
 use crate::server::test_transport::{SendMode, SentFrame, TestTransport};
 use bacnet_encoding::{apdu::decode_apdu, npdu::decode_npdu};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_objects::{
     audit::AuditLogObject,
     device::{DeviceConfig, DeviceObject},
@@ -98,7 +99,8 @@ async fn fixture_with_capacity(
     store: Arc<HeldAuditStorage>,
     capacity: u32,
 ) -> Fixture {
-    let mut log = AuditLogObject::new(7, "forwarder", capacity, store.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(7, "forwarder", capacity, store.clone(), LockPolicy::Require).unwrap();
     log.set_member_of(parent);
     let (server, wire) = start(local, log, binding).await;
     Fixture {
@@ -483,7 +485,8 @@ async fn audit_forwarding_saturation_deadline_shutdown_are_bounded_without_retry
 #[tokio::test]
 async fn immediate_audit_forwarder_raw_1474_emits_header_1024() {
     let store = Arc::new(HeldAuditStorage::default());
-    let mut log = AuditLogObject::new(7, "forwarder", 16, store.clone()).unwrap();
+    let mut log =
+        AuditLogObject::new(7, "forwarder", 16, store.clone(), LockPolicy::Require).unwrap();
     log.set_member_of(Some(parent()));
     let (server, wire) = start_with_apdu(
         10,

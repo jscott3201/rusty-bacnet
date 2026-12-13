@@ -6,8 +6,10 @@
 //! # Order
 //!
 //! 1. Open the storage, which takes its lock and makes whatever part is
-//!    missing; read both slots and the journal, each whole and under its
-//!    limit.
+//!    missing. A storage that keeps no second writer out
+//!    ([`WriterExclusion::None`]) is refused under [`LockPolicy::Require`]
+//!    and warned of otherwise. Read both slots and the journal, each
+//!    whole and under its limit.
 //! 2. Choose the image and replay the journal onto it
 //!    ([`recover`]). A sound image or journal of
 //!    another object, or of a version this build does not read, refuses
@@ -50,7 +52,9 @@ use bacnet_types::primitives::ObjectIdentifier;
 use super::family::ImageFamily;
 use super::replay::{Finding, SlotRead, recover};
 use super::writer::{Journal, Opened, read_part};
-use crate::log_persistence::storage::{LogLimits, LogPart, LogStorage};
+use crate::log_persistence::storage::{
+    LockPolicy, LogLimits, LogPart, LogStorage, WriterExclusion,
+};
 use crate::prelude::*;
 use crate::snapshot::journal::{self, Mark, TRANSACTIONS_OFFSET, ZERO_MARK};
 
@@ -176,16 +180,33 @@ fn slot_read(slot: &Option<Option<Vec<u8>>>) -> SlotRead<'_> {
     }
 }
 
+const UNEXCLUDED: &str = "log storage keeps no second writer out, and the log requires it to: \
+     open it under LockPolicy::WarnIfUnsupported only where nothing else writes it";
+
 /// Steps 1 and 2 of the [module](self)'s order. Returns the start to
-/// finish and the state for the family's side to take (step 3).
+/// finish and the state for the family's side to take (step 3). `lock`
+/// is what the log does with storage that keeps no second writer out.
 pub(super) fn read<F: ImageFamily>(
     oid: ObjectIdentifier,
     storage: Arc<dyn LogStorage>,
+    lock: LockPolicy,
 ) -> Result<Read<F>, Error> {
     let most = F::MAX_IMAGE_OCTETS;
     let limits = LogLimits::new(most, most)?;
-    let lengths = storage.open(&journal::new_journal(oid), limits)?;
+    let found = storage.open(&journal::new_journal(oid), limits)?;
     let opened = CloseUnlessStarted(Some(Arc::clone(&storage)));
+    if found.exclusion == WriterExclusion::None {
+        if lock == LockPolicy::Require {
+            // Nothing is read; dropping `opened` closes the storage.
+            return Err(Error::invalid_config(UNEXCLUDED));
+        }
+        log_warn!(
+            log = %oid,
+            "A log's storage keeps no second writer out (on files: the file system has no file \
+             locks). A second process writing the same log would make its journal read as damage"
+        );
+    }
+    let lengths = found.lengths;
     let mut slots = [None, None];
     for (index, (octets, length)) in slots.iter_mut().zip(lengths.slots).enumerate() {
         if length > 0

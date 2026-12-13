@@ -128,9 +128,13 @@ fn the_paths_are_the_base_path_with_four_endings() {
 fn every_name_exists_once_the_open_returns() {
     let scratch = Scratch::new("names");
     let storage = unopened(&scratch.base());
+    // The file system has locks: the open keeps other writers out.
     assert_eq!(
         storage.open(&blank(), limits()).unwrap(),
-        LogLengths::default()
+        LogOpened {
+            lengths: LogLengths::default(),
+            exclusion: WriterExclusion::Locked,
+        }
     );
     assert_eq!(scratch.names(), names(&FOUR));
     let paths = storage.paths();
@@ -343,7 +347,7 @@ fn a_journal_taken_away_fails_the_append_and_the_next_start_makes_it_again() {
     // Beside an image, a missing journal is reported as missing and not
     // made at the load; the empty that follows the new image makes it.
     let storage = unopened(&scratch.base());
-    assert_eq!(storage.open(&blank(), limits()).unwrap().journal, 0);
+    assert_eq!(storage.open(&blank(), limits()).unwrap().lengths.journal, 0);
     let stored = read_all(&storage);
     assert_eq!(stored.journal, None);
     assert!(judge(&stored).lost_journal());
@@ -397,7 +401,10 @@ fn a_file_far_longer_than_its_limit_is_measured_and_not_read() {
     }
     let storage = unopened(&scratch.base());
     let found = storage.open(&blank(), limits()).unwrap();
-    assert_eq!((found.slots[1], found.journal), (huge, huge));
+    assert_eq!(
+        (found.lengths.slots[1], found.lengths.journal),
+        (huge, huge)
+    );
     for part in [LogPart::Slot1, LogPart::Journal] {
         assert!(matches!(
             storage.read(part, 0, &mut [0; 64]),

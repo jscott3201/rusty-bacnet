@@ -7,6 +7,7 @@ use bacnet_objects::audit::AuditLogObject;
 pub(super) use bacnet_objects::audit::test_support::HeldAuditStorage;
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_types::constructed::{BACnetAuditNotification, BACnetRecipient};
 use bacnet_types::enums::{AuditOperation, ServiceSupported};
@@ -97,7 +98,7 @@ pub(super) fn database_with_device(
             .unwrap();
     }
     db.add(Box::new(
-        AuditLogObject::new(sink_instance, "audit", 16, persistence).unwrap(),
+        AuditLogObject::new(sink_instance, "audit", 16, persistence, LockPolicy::Require).unwrap(),
     ))
     .unwrap();
     Arc::new(RwLock::new(db))

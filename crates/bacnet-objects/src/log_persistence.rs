@@ -169,10 +169,10 @@ pub mod storage;
 pub(crate) mod store;
 
 #[cfg(feature = "std")]
-pub use storage::{FileLogPaths, FileLogStorage, LockPolicy};
+pub use storage::{FileLogPaths, FileLogStorage};
 pub use storage::{
-    LogLengths, LogLimits, LogPart, LogStorage, MAX_DAMAGED_COPIES, MAX_PART_LEN, MemoryLogFiles,
-    MemoryLogStorage,
+    LockPolicy, LogLengths, LogLimits, LogOpened, LogPart, LogStorage, MAX_DAMAGED_COPIES,
+    MAX_PART_LEN, MemoryLogFiles, MemoryLogStorage, WriterExclusion,
 };
 
 /// The settings that say how a Trend Log or Trend Log Multiple acquires its

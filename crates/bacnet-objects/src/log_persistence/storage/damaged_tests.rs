@@ -255,7 +255,7 @@ fn a_damaged_start_keeps_the_copy_before_its_image_and_its_empty() {
 struct Listed(MemoryMedium, fn(Vec<DamagedCopy>) -> Vec<DamagedCopy>);
 
 impl Medium for Listed {
-    fn take_lock(&mut self) -> Result<(), Error> {
+    fn take_lock(&mut self) -> Result<WriterExclusion, Error> {
         self.0.take_lock()
     }
     fn release_lock(&mut self) {

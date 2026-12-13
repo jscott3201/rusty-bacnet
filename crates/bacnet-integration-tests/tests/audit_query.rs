@@ -12,7 +12,9 @@ use bacnet_client::client::BACnetClient;
 use bacnet_objects::audit::{AuditLogObject, AuditLogSnapshot};
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
-use bacnet_objects::log_persistence::{LogLimits, LogStorage, MemoryLogFiles, MemoryLogStorage};
+use bacnet_objects::log_persistence::{
+    LockPolicy, LogLimits, LogStorage, MemoryLogFiles, MemoryLogStorage,
+};
 use bacnet_objects::snapshot::audit_log;
 use bacnet_objects::snapshot::journal::{TRANSACTIONS_OFFSET, new_journal};
 use bacnet_server::server::BACnetServer;
@@ -127,7 +129,14 @@ fn log_object(
         completed_receipts: Vec::new(),
         description: None,
     });
-    AuditLogObject::new(instance, format!("Audit-{instance}"), capacity, storage).unwrap()
+    AuditLogObject::new(
+        instance,
+        format!("Audit-{instance}"),
+        capacity,
+        storage,
+        LockPolicy::Require,
+    )
+    .unwrap()
 }
 
 fn by_target(

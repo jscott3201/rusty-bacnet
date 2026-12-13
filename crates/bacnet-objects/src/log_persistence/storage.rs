@@ -57,7 +57,7 @@
 //!
 //! | Call | Steps |
 //! | --- | --- |
-//! | [`open`](LogStorage::open) | take the lock; measure the three parts; create each slot that is missing, empty, and synchronize it; for a log with no image, create the journal with its header and a zero mark and synchronize it; synchronize the directory |
+//! | [`open`](LogStorage::open) | take the lock, and say how it keeps other writers out; measure the three parts; create each slot that is missing, empty, and synchronize it; for a log with no image, create the journal with its header and a zero mark and synchronize it; synchronize the directory |
 //! | [`append`](LogStorage::append) | write at the journal's end |
 //! | [`sync`](LogStorage::sync) | synchronize the journal |
 //! | [`cut_journal`](LogStorage::cut_journal) | truncate the journal; synchronize it |
@@ -122,8 +122,6 @@ pub use fault::{CrashState, Faults, FaultyLogStorage};
 pub(crate) use file::without_os_locks;
 #[cfg(feature = "std")]
 pub use file::{FileLogPaths, FileLogStorage};
-#[cfg(feature = "std")]
-pub use lock::LockPolicy;
 pub use memory::{MemoryLogFiles, MemoryLogStorage};
 
 /// The most damaged journal copies a storage keeps: the first ever made
@@ -235,6 +233,50 @@ pub struct LogLengths {
     pub journal: u64,
 }
 
+/// How a storage keeps a second writer out of the log it opened, as
+/// [`open`](LogStorage::open) reports it. Every backend says which; there
+/// is no default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriterExclusion {
+    /// The storage holds a lock that refuses any second opener, in this
+    /// process or another, for as long as it is open: the file backend
+    /// on a file system with file locks.
+    Locked,
+    /// Nothing but this storage can write the medium, by the device's
+    /// design: a flash region only this firmware programs, say.
+    SingleWriter,
+    /// Nothing keeps a second writer out: the file backend on a file
+    /// system without file locks, opened under
+    /// [`LockPolicy::WarnIfUnsupported`]. Two writers would interleave
+    /// their changes in the journal, and a start would read that as
+    /// damage.
+    None,
+}
+
+/// What a log does with storage that cannot keep a second writer out
+/// ([`WriterExclusion::None`]): the file backend on a file system that
+/// has no file locks (some network and FUSE mounts), or an application's
+/// own backend that says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockPolicy {
+    /// Refuse to open it, with [`Error::InvalidConfig`]. The file backend
+    /// refuses as it opens; the Audit Log refuses any other backend that
+    /// reports [`WriterExclusion::None`].
+    Require,
+    /// Open it, with a warning: the file backend still refuses a second
+    /// storage in this process, but not another process.
+    WarnIfUnsupported,
+}
+
+/// What [`open`](LogStorage::open) found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogOpened {
+    /// The parts' lengths before the open created anything.
+    pub lengths: LogLengths,
+    /// How the storage keeps a second writer out while it is open.
+    pub exclusion: WriterExclusion,
+}
+
 /// Application-owned storage for one log: two image slots and a journal.
 ///
 /// The log calls [`open`](Self::open) once, on the thread that builds it,
@@ -252,7 +294,8 @@ pub struct LogLengths {
 /// holding it: the log's writer thread calls it, and dropping the log
 /// there would wait for that same thread to end, forever.
 pub trait LogStorage: Send + Sync {
-    /// Open the log's storage, once, and say what it holds.
+    /// Open the log's storage, once, say what it holds, and say how it
+    /// keeps other writers out.
     ///
     /// The call takes the storage's lock, so that no second opener (in
     /// this process or another) can write the same log, and creates what
@@ -262,11 +305,18 @@ pub trait LogStorage: Send + Sync {
     /// it returns are those it found before creating anything. A call that
     /// fails holds no lock afterwards and may be made again; a second call
     /// after one that succeeded is refused.
+    ///
+    /// The [`WriterExclusion`] it returns is the storage's own statement:
+    /// a backend that cannot keep a second writer out says
+    /// [`WriterExclusion::None`], and the log decides what to do with that
+    /// ([`LockPolicy`]): the Trend Log, Trend Log Multiple and Event Log
+    /// warn and open, and the Audit Log refuses unless the application
+    /// allowed it.
     fn open(
         &self,
         blank_journal: &[u8; TRANSACTIONS_OFFSET],
         limits: LogLimits,
-    ) -> Result<LogLengths, Error>;
+    ) -> Result<LogOpened, Error>;
 
     /// Fill `buffer` with `part`'s octets from `offset` on, and say how
     /// many there were: fewer than the buffer holds only at the part's

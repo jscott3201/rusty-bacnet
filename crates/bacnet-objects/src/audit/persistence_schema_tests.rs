@@ -14,7 +14,7 @@ use bacnet_types::primitives::{Date, ObjectIdentifier, Time};
 use super::persistence::{encode_snapshot_v1, encode_snapshot_v2};
 use super::test_support::{storage, stored};
 use super::{AuditLogObject, AuditLogSnapshot};
-use crate::log_persistence::MemoryLogFiles;
+use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 
 fn oid() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::AUDIT_LOG, 1).unwrap()
@@ -111,7 +111,7 @@ fn assert_converts(encode: fn(&AuditLogSnapshot) -> Result<Vec<u8>, Error>) {
 
     // The object opens on the converted records and writes them again as
     // version 5 in the other slot; its next record goes to the journal.
-    let mut log = AuditLogObject::new(1, "AL-1", 8, storage(&files)).unwrap();
+    let mut log = AuditLogObject::new(1, "AL-1", 8, storage(&files), LockPolicy::Require).unwrap();
     let saved = files.slot(0).expect("the open's image");
     assert_eq!(&saved[8..10], &5u16.to_be_bytes());
     for octet in [0x80, 0x40, 0xC0, 0x20] {

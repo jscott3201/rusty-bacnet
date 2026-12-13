@@ -21,8 +21,8 @@ use crate::traits::BACnetObject;
 
 use super::test_support::{memory, seeded, storage, stored};
 use super::{AuditLogObject, AuditLogSnapshot, AuditReporterObject, MAX_AUDIT_RECORDS};
-use crate::log_persistence::MemoryLogFiles;
 use crate::log_persistence::tests::Counted;
+use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 
 mod reporter;
 
@@ -285,7 +285,7 @@ fn audit_capacity_eviction_and_total_wrap_are_transactional() {
     );
     seed.generation = 7;
     let files = seeded(&seed);
-    let mut log = AuditLogObject::new(1, "AL-1", 2, storage(&files)).unwrap();
+    let mut log = AuditLogObject::new(1, "AL-1", 2, storage(&files), LockPolicy::Require).unwrap();
     assert_eq!(
         log.add_record(record(1, BACnetAuditLogDatum::TimeChange(2.0)))
             .unwrap(),
@@ -309,7 +309,7 @@ fn audit_capacity_eviction_and_total_wrap_are_transactional() {
 
 #[test]
 fn zero_capacity_counts_then_discards_ordinary_and_status_records() {
-    let mut log = AuditLogObject::new(1, "AL-1", 0, memory()).unwrap();
+    let mut log = AuditLogObject::new(1, "AL-1", 0, memory(), LockPolicy::Require).unwrap();
     log.bind_clocks(&crate::traits::Clocks {
         clock: Some(Arc::new(FixedClock(Some(frame(1))))),
         ..crate::traits::Clocks::default()
@@ -329,7 +329,7 @@ fn zero_capacity_counts_then_discards_ordinary_and_status_records() {
 #[test]
 fn zero_capacity_validates_enabled_records_before_advancing_sequence() {
     let files = MemoryLogFiles::new();
-    let mut log = AuditLogObject::new(1, "AL-1", 0, storage(&files)).unwrap();
+    let mut log = AuditLogObject::new(1, "AL-1", 0, storage(&files), LockPolicy::Require).unwrap();
     let before = served(&log);
     let on_storage = octets(&files);
 
@@ -342,7 +342,8 @@ fn zero_capacity_validates_enabled_records_before_advancing_sequence() {
     let mut off = snapshot(2, 0, 0, &[]);
     off.log_enable = false;
     let disabled = seeded(&off);
-    let mut disabled_log = AuditLogObject::new(2, "AL-2", 0, storage(&disabled)).unwrap();
+    let mut disabled_log =
+        AuditLogObject::new(2, "AL-2", 0, storage(&disabled), LockPolicy::Require).unwrap();
     let disabled_before = served(&disabled_log);
     let on_storage = octets(&disabled);
     let mut ignored = record(1, BACnetAuditLogDatum::LogStatus(LogStatus::empty()));
@@ -355,7 +356,8 @@ fn zero_capacity_validates_enabled_records_before_advancing_sequence() {
 #[test]
 fn an_image_no_slot_holds_whole_is_damage_and_its_numbers_stay_spent() {
     let running = MemoryLogFiles::new();
-    let mut log = AuditLogObject::new(1, "AL-1", 4, storage(&running)).unwrap();
+    let mut log =
+        AuditLogObject::new(1, "AL-1", 4, storage(&running), LockPolicy::Require).unwrap();
     log.add_record(record(1, BACnetAuditLogDatum::TimeChange(1.0)))
         .unwrap();
     // The files as a power loss leaves them, the record in the journal.
@@ -371,7 +373,7 @@ fn an_image_no_slot_holds_whole_is_damage_and_its_numbers_stay_spent() {
         }
     }
     let journal = files.journal().expect("a journal");
-    let mut log = AuditLogObject::new(1, "AL-1", 4, storage(&files)).unwrap();
+    let mut log = AuditLogObject::new(1, "AL-1", 4, storage(&files), LockPolicy::Require).unwrap();
     assert!(log.records().is_empty());
     assert!(log.total_record_count() >= 1);
     assert!(files.damaged().iter().any(|(_, copy)| *copy == journal));
@@ -399,15 +401,26 @@ fn a_whole_image_of_another_version_or_object_refuses_the_start() {
         let files = MemoryLogFiles::new();
         files.set_slot(1, Some(image));
         let found = octets(&files);
-        assert!(AuditLogObject::new(1, "AL-1", 2, storage(&files)).is_err());
+        assert!(AuditLogObject::new(1, "AL-1", 2, storage(&files), LockPolicy::Require).is_err());
         assert_eq!(octets(&files), found);
     }
 }
 
 #[test]
 fn identity_capacity_and_sequence_validation_fail_closed() {
-    assert!(AuditLogObject::new(1, "AL-1", MAX_AUDIT_RECORDS + 1, memory()).is_err());
-    assert!(AuditLogObject::new(2, "AL-2", MAX_AUDIT_RECORDS, memory()).is_ok());
+    assert!(
+        AuditLogObject::new(
+            1,
+            "AL-1",
+            MAX_AUDIT_RECORDS + 1,
+            memory(),
+            LockPolicy::Require
+        )
+        .is_err()
+    );
+    assert!(
+        AuditLogObject::new(2, "AL-2", MAX_AUDIT_RECORDS, memory(), LockPolicy::Require).is_ok()
+    );
     let zero_sequence = snapshot(
         2,
         2,
@@ -426,7 +439,7 @@ fn identity_capacity_and_sequence_validation_fail_closed() {
     if let Ok(image) = crate::snapshot::audit_log::encode(&zero_sequence) {
         let files = MemoryLogFiles::new();
         files.set_slot(1, Some(image));
-        assert!(AuditLogObject::new(2, "AL-2", 2, storage(&files)).is_err());
+        assert!(AuditLogObject::new(2, "AL-2", 2, storage(&files), LockPolicy::Require).is_err());
     }
 }
 
@@ -449,7 +462,7 @@ fn an_empty_base_path_is_refused() {
 #[test]
 fn oversized_record_is_rejected_before_durable_or_memory_mutation() {
     let files = MemoryLogFiles::new();
-    let mut log = AuditLogObject::new(1, "AL-1", 1, storage(&files)).unwrap();
+    let mut log = AuditLogObject::new(1, "AL-1", 1, storage(&files), LockPolicy::Require).unwrap();
     let on_storage = octets(&files);
     let oversized = record(
         1,
@@ -461,7 +474,7 @@ fn oversized_record_is_rejected_before_durable_or_memory_mutation() {
     assert_eq!(octets(&files), on_storage);
     drop(log);
 
-    let reopened = AuditLogObject::new(1, "AL-1", 1, storage(&files)).unwrap();
+    let reopened = AuditLogObject::new(1, "AL-1", 1, storage(&files), LockPolicy::Require).unwrap();
     assert!(reopened.records().is_empty());
     assert_eq!(reopened.total_record_count(), 0);
 }
@@ -492,8 +505,8 @@ fn a_stored_image_past_its_capacity_is_refused_when_read() {
     rewrite_snapshot_checksum(&mut image);
     let files = MemoryLogFiles::new();
     files.set_slot(1, Some(image));
-    assert!(AuditLogObject::new(1, "AL-1", 1, storage(&files)).is_err());
-    assert!(AuditLogObject::new(1, "AL-1", 2, storage(&files)).is_err());
+    assert!(AuditLogObject::new(1, "AL-1", 1, storage(&files), LockPolicy::Require).is_err());
+    assert!(AuditLogObject::new(1, "AL-1", 2, storage(&files), LockPolicy::Require).is_err());
 }
 
 #[test]
@@ -502,7 +515,8 @@ fn write_and_sync_failures_preserve_memory_and_prior_storage() {
     for failing_step in [0, 1] {
         let files = MemoryLogFiles::new();
         let counted = Counted::on(&files);
-        let mut log = AuditLogObject::new(1, "AL-1", 2, counted.clone()).unwrap();
+        let mut log =
+            AuditLogObject::new(1, "AL-1", 2, counted.clone(), LockPolicy::Require).unwrap();
         let before = stored_in(&files, 1);
         let faults = counted.faults();
         faults.fail_at(faults.steps() + failing_step);
@@ -531,7 +545,7 @@ fn write_and_sync_failures_preserve_memory_and_prior_storage() {
 fn log_enable_commit_failure_preserves_storage_and_retries() {
     let files = MemoryLogFiles::new();
     let counted = Counted::on(&files);
-    let mut log = AuditLogObject::new(1, "AL-1", 4, counted.clone()).unwrap();
+    let mut log = AuditLogObject::new(1, "AL-1", 4, counted.clone(), LockPolicy::Require).unwrap();
     log.add_record(record(1, BACnetAuditLogDatum::TimeChange(1.0)))
         .unwrap();
     log.bind_clocks(&crate::traits::Clocks {
@@ -592,7 +606,7 @@ fn log_enable_commit_failure_preserves_storage_and_retries() {
 #[test]
 fn clocked_enable_and_purge_statuses_persist_and_record_count_is_read_only() {
     let files = MemoryLogFiles::new();
-    let mut log = AuditLogObject::new(1, "AL-1", 4, storage(&files)).unwrap();
+    let mut log = AuditLogObject::new(1, "AL-1", 4, storage(&files), LockPolicy::Require).unwrap();
     let before = served(&log);
     let on_storage = octets(&files);
 
@@ -676,7 +690,7 @@ fn clocked_enable_and_purge_statuses_persist_and_record_count_is_read_only() {
 
 #[test]
 fn audit_log_read_object_type_and_reporter_behavior_remain_available() {
-    let log = AuditLogObject::new(1, "AL-1", 100, memory()).unwrap();
+    let log = AuditLogObject::new(1, "AL-1", 100, memory(), LockPolicy::Require).unwrap();
     assert_eq!(
         log.read_property(PropertyIdentifier::OBJECT_TYPE, None)
             .unwrap(),

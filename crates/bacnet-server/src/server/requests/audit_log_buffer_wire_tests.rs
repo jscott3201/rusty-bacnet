@@ -11,6 +11,7 @@ use crate::server::audit_notification_tests::audit_log_settled;
 use bacnet_objects::audit::AuditLogObject;
 pub(super) use bacnet_objects::audit::test_support::HeldAuditStorage;
 use bacnet_objects::clock::{ClockFrame, ClockReader};
+use bacnet_objects::log_persistence::LockPolicy;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleError};
 use bacnet_services::write_property::WritePropertyRequest;
@@ -69,7 +70,14 @@ async fn install(fixture: &Fixture, storage: &Arc<HeldAuditStorage>) {
     let mut db = fixture.db.write().await;
     db.set_clock_reader(Some(Arc::new(FixedClock)));
     db.add(Box::new(
-        AuditLogObject::new(7, "audit", 10, Arc::clone(storage) as _).unwrap(),
+        AuditLogObject::new(
+            7,
+            "audit",
+            10,
+            Arc::clone(storage) as _,
+            LockPolicy::Require,
+        )
+        .unwrap(),
     ))
     .unwrap();
     // Off, on and off again: three log-status records.

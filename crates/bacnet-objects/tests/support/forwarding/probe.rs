@@ -24,7 +24,7 @@ use bacnet_objects::event::{
     EventTransitionCommitError, TransitionOutcome,
 };
 use bacnet_objects::file::{FileConfiguration, FileObject, FileStorage};
-use bacnet_objects::log_persistence::{MemoryLogFiles, MemoryLogStorage};
+use bacnet_objects::log_persistence::{LockPolicy, MemoryLogFiles, MemoryLogStorage};
 use bacnet_objects::log_reporting::BufferReadyReport;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::staging::StagingWritePlan;
@@ -88,6 +88,7 @@ impl Probe {
             "Probe log",
             4,
             Arc::new(MemoryLogStorage::new(MemoryLogFiles::new())),
+            LockPolicy::Require,
         )
         .unwrap();
         audit_log.set_member_of(Some(BACnetDeviceObjectReference {

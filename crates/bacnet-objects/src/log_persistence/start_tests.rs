@@ -637,3 +637,39 @@ fn a_torn_journal_the_image_already_holds_is_emptied() {
     assert_eq!(after.journal().unwrap().len(), TRANSACTIONS_OFFSET);
     assert_eq!(after.damaged(), vec![]);
 }
+
+/// A backend says how it keeps other writers out (maintainer decision
+/// 2026-12-12, "Backend declares its exclusion"). The Trend Log, Trend
+/// Log Multiple and Event Log open whatever it says, and store as usual;
+/// one that keeps nobody out is warned of, never refused.
+#[test]
+fn the_three_logs_open_storage_whatever_exclusion_it_declares() {
+    for exclusion in [
+        WriterExclusion::None,
+        WriterExclusion::SingleWriter,
+        WriterExclusion::Locked,
+    ] {
+        let storage = Counted::new();
+        storage.declare(exclusion);
+        let mut log = trend_log(&storage).expect("a trend log opens");
+        log.add_record(trend_record(1)).unwrap();
+        settled(&mut log);
+        drop(log);
+        // Stored: the start after it serves it (after a status record of
+        // its own, once it notes the restart).
+        let again = live(&mut trend_log(&Counted::on(&storage.files)).unwrap());
+        assert_eq!(
+            again.records.first(),
+            Some(&trend_record(1)),
+            "{exclusion:?}"
+        );
+
+        let storage = Counted::new();
+        storage.declare(exclusion);
+        EventLogObject::with_storage(1, "EL-1", 4, storage.clone()).expect("an event log opens");
+        let storage = Counted::new();
+        storage.declare(exclusion);
+        TrendLogMultipleObject::with_storage(1, "TLM-1", 4, storage.clone())
+            .expect("a trend log multiple opens");
+    }
+}
