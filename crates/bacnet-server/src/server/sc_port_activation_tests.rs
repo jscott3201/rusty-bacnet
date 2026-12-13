@@ -412,3 +412,17 @@ async fn a_validation_is_made_with_no_guard_held_for_one_generation() {
     assert!(site.link.guards.seen("check").iter().all(|free| *free));
     site.stop().await;
 }
+
+/// Two shapes the request path's instruction counts depend on
+/// (`perf-counts`, #2852): a request's decisions on BACnet/SC port changes
+/// have nothing to drop, since the audit every WriteProperty builds drops
+/// what it carries; and the after-reply work every confirmed request's
+/// future holds stays one vector, with an activation's reconnect as its
+/// first hook.
+#[test]
+fn what_every_request_holds_keeps_its_shape() {
+    use crate::server::reinitialize::AfterReply;
+    use crate::server::sc_port_gate::Decided;
+    assert!(!std::mem::needs_drop::<Decided>());
+    assert_eq!(size_of::<AfterReply>(), size_of::<Vec<()>>());
+}

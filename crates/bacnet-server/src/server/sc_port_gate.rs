@@ -599,7 +599,7 @@ impl ScPortWrites {
             return Err(refusal);
         }
         let token = (self.gate.token(target.port, target.kind)).ok_or_else(denied)?;
-        Ok((token, decided.verdict.clone()))
+        Ok((token, decided.verdict))
     }
 }
 

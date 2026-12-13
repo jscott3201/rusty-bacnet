@@ -155,10 +155,7 @@ impl AfterReplyHooks {
     }
 
     fn take(&self) -> AfterReply {
-        AfterReply {
-            hooks: std::mem::take(&mut *self.hooks()),
-            reconnect: None,
-        }
+        AfterReply(std::mem::take(&mut *self.hooks()))
     }
 }
 
@@ -173,37 +170,42 @@ impl PartialEq for AfterReplyHooks {
 impl Eq for AfterReplyHooks {}
 
 /// The after-reply hooks of an accepted request, taken from its context,
-/// and the reconnect of any BACnet/SC link the request swapped. No hook
-/// for a request answered with an Error; a reconnect even then, for the
-/// links swapped ahead of a later port's refusal.
+/// with the reconnect of any BACnet/SC link the request swapped ahead of
+/// them. No hook for a request answered with an Error but that reconnect,
+/// for the links swapped ahead of a later port's refusal.
+///
+/// The reconnect is a hook, not a field of its own: every confirmed
+/// request's future holds this value across its awaits, so it keeps the
+/// size it had (#2852).
 #[derive(Default)]
 #[must_use = "an accepted request's hooks run once its reply is handed off"]
-pub(in crate::server) struct AfterReply {
-    hooks: Vec<AfterReplyHook>,
-    /// Run here, or by its own timer if the reply is never handed off.
-    reconnect: Option<super::sc_port_activation::Reconnect>,
-}
+pub(in crate::server) struct AfterReply(Vec<AfterReplyHook>);
 
 impl AfterReply {
-    /// Whether nothing waits, as for every refusal ahead of a swap.
+    /// Whether no hook waits, as for every refusal ahead of a swap.
     #[cfg(test)]
     pub(in crate::server) fn is_empty(&self) -> bool {
-        self.hooks.is_empty() && self.reconnect.is_none()
+        self.0.is_empty()
     }
 
-    /// Once the reply has been handed to the transport, with no server
-    /// lock held: reconnect the BACnet/SC links swapped, then run each
-    /// hook in registration order. A panicking hook is logged and the rest
-    /// still run.
+    /// Run each hook in registration order, once the reply has been handed
+    /// to the transport, with no server lock held: the reconnect of the
+    /// BACnet/SC links swapped first, when there is one. A panicking hook
+    /// is logged and the rest still run.
     pub(in crate::server) fn run(self) {
-        if let Some(reconnect) = &self.reconnect {
-            reconnect.run();
-        }
-        for hook in self.hooks {
+        for hook in self.0 {
             if catch_unwind(AssertUnwindSafe(hook)).is_err() {
                 warn!("ReinitializeDevice after-reply hook panicked");
             }
         }
+    }
+
+    /// Put the reconnect of the links an activation swapped ahead of every
+    /// other hook. It runs here, or by its own timer if the reply is never
+    /// handed off, once.
+    #[inline(never)]
+    fn reconnect_first(&mut self, reconnect: super::sc_port_activation::Reconnect) {
+        self.0.insert(0, Box::new(move || reconnect.run()));
     }
 }
 
@@ -257,7 +259,7 @@ impl ReinitializeContext {
     #[doc(hidden)]
     pub fn run_after_reply_for_test(&self) -> usize {
         let hooks = self.after_reply.take();
-        let count = hooks.hooks.len();
+        let count = hooks.0.len();
         hooks.run();
         count
     }
@@ -535,7 +537,9 @@ pub(in crate::server) async fn guarded<'a>(
             AfterReply::default(),
         ),
     };
-    after.reconnect = super::sc_port_activation::Reconnect::start(reconnects);
+    if let Some(reconnect) = super::sc_port_activation::Reconnect::start(reconnects) {
+        after.reconnect_first(reconnect);
+    }
     Answered {
         reply,
         after,

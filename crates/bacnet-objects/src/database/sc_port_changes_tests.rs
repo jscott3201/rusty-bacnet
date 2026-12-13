@@ -13,7 +13,8 @@ use bacnet_types::enums::{
 };
 use bacnet_types::primitives::PropertyValue;
 use bacnet_types::sc_port::{
-    ScPortChanges, ScPortReconnect, ScPortRefusal, ScPortSettings, ScPortStatus, ScPortSwap,
+    MAX_ERROR_DETAILS, ScPortChanges, ScPortReconnect, ScPortRefusal, ScPortSettings, ScPortStatus,
+    ScPortSwap,
 };
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -25,6 +26,8 @@ struct Link {
     fixed: AtomicBool,
     /// Set, the link refuses the values when it checks or prepares them.
     refuse: AtomicBool,
+    /// Set, its refusal says more than a port records, with a tab in it.
+    wordy: AtomicBool,
     /// Set, the link refuses a prepared swap, as one that was started
     /// again since the preparation does.
     refuse_swap: Arc<AtomicBool>,
@@ -70,6 +73,10 @@ impl ScPortStatus for Link {
     }
     fn check(&self, _: &ScPortChanges) -> Result<(), ScPortRefusal> {
         match self.refuse.load(Ordering::SeqCst) {
+            true if self.wordy.load(Ordering::SeqCst) => {
+                let words = alloc::format!("no\tlistener {}", "y".repeat(80));
+                Err(ScPortRefusal::new(refusal().error, words))
+            }
             true => Err(refusal()),
             false => Ok(()),
         }
@@ -740,6 +747,31 @@ fn only_the_values_prepared_go_into_effect() {
     assert_eq!(code(activate(&mut db, &owner, decided)), NOT_DECIDED);
     assert_eq!(link.activated.load(Ordering::SeqCst), 0);
     assert_eq!(db.sc_ports_pending_internal()[0].kinds.len(), 2);
+}
+
+/// A link's words on a refusal are recorded as the port's connection
+/// records keep a link's words: their printable ASCII, cut to
+/// [`MAX_ERROR_DETAILS`] characters. The verdict holds them in place, so
+/// it has nothing to drop (a request's audit drops what it carries).
+#[test]
+fn a_verdict_records_the_links_words_printable_and_bounded() {
+    assert!(!core::mem::needs_drop::<crate::network_port::ScPortVerdict>());
+    let link = Arc::new(Link::default());
+    let (mut db, owner) = served(&link);
+    let row = P::SC_DIRECT_CONNECT_ACCEPT_ENABLE;
+    apply(&mut db, &owner, Kind::DirectAccept, row, off()).unwrap();
+    link.refuse.store(true, Ordering::SeqCst);
+    link.wordy.store(true, Ordering::SeqCst);
+    validate(&mut db, &owner).unwrap();
+    let PropertyValue::ApplicationData(octets) = read(&db, 2, P::COMMAND_VALIDATION_RESULT) else {
+        panic!("BACnetHealth octets");
+    };
+    let (health, _) = decode_health(&octets, 0).unwrap();
+    assert_eq!(health.result, refusal().error);
+    let details = health.details.expect("the link's words");
+    assert_eq!(details.len(), MAX_ERROR_DETAILS);
+    let expected = alloc::format!("nolistener {}", "y".repeat(80));
+    assert_eq!(details, expected[..MAX_ERROR_DETAILS]);
 }
 
 /// The generation voids a decision even when what waits again is what was

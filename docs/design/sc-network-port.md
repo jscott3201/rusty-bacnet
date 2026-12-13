@@ -1835,7 +1835,18 @@ change.
   copy's, else OBJECT / BUSY and nothing recorded. A
   WritePropertyMultiple that writes a value and then validates in the
   same request therefore gets BUSY for the validation: the copy was made
-  before its writes. Validate in a request of its own.
+  before its writes. Validate in a request of its own. The verdict keeps
+  the link's words on a refusal as the connection records keep a link's
+  words: printable ASCII, cut to `MAX_ERROR_DETAILS` characters, held in
+  place. This stack's own refusals are within that bound already. The
+  verdict then has nothing to drop: a request carries it beside its
+  decisions, and an owned string there grew the drop of the audit every
+  WriteProperty builds, which cost 26 instructions a request in
+  `perf-counts`.
+- *The reconnect is an after-reply hook*, the first, not a field beside
+  them: every confirmed request's future holds that value, and a field
+  of its own made each request 8 octets larger and 12 instructions
+  dearer.
 - *An aborted certificate write is not recorded.* The AtomicWriteFile
   budget is checked before the write, so nothing changed; an Abort has
   no class and code for a record's result, and a record would have to

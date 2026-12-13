@@ -78,7 +78,8 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, Time};
 use bacnet_types::protocol_revision::ProtocolRevision;
 use bacnet_types::sc_port::{
-    ScPortCertificatePems, ScPortChanges, ScPortReconnect, ScPortRefusal, ScPortStatus, ScPortSwap,
+    MAX_ERROR_DETAILS, ScPortCertificatePems, ScPortChanges, ScPortReconnect, ScPortRefusal,
+    ScPortStatus, ScPortSwap,
 };
 use bytes::BytesMut;
 
@@ -194,7 +195,11 @@ impl ScPortPending {
         ScPortVerdict {
             port: self.port,
             generation: self.generation,
-            result,
+            refusal: result.err().map(|refusal| Refusal {
+                error: refusal.error,
+                property: refusal.property,
+                details: Details::of(&refusal.details),
+            }),
         }
     }
 
@@ -225,12 +230,60 @@ impl ScPortPending {
 /// no guard held ([`ScPortPending::validate`], the only way to one). The
 /// port records it as its Command_Validation_Result only while its change
 /// generation is still the copy's.
+///
+/// It holds nothing to drop: a request carries it beside its decisions,
+/// and a string there made every WriteProperty's audit drop larger, which
+/// cost 26 instructions a request in `perf-counts` (#2852).
 #[doc(hidden)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ScPortVerdict {
     port: ObjectIdentifier,
     generation: u64,
-    result: Result<(), ScPortRefusal>,
+    /// The link's refusal; none when it would take the values.
+    refusal: Option<Refusal>,
+}
+
+/// A link's refusal as a port records it.
+#[derive(Clone, Copy, Debug)]
+struct Refusal {
+    error: (ErrorClass, ErrorCode),
+    property: Option<P>,
+    details: Details,
+}
+
+/// A link's words on a refusal as a port records them: their printable
+/// ASCII, cut to [`MAX_ERROR_DETAILS`] characters, as the port's
+/// connection records keep a link's words, held in place.
+#[derive(Clone, Copy)]
+struct Details {
+    text: [u8; MAX_ERROR_DETAILS],
+    len: u8,
+}
+
+impl Details {
+    fn of(words: &str) -> Self {
+        let mut details = Self {
+            text: [0; MAX_ERROR_DETAILS],
+            len: 0,
+        };
+        let printable = (words.bytes()).filter(|byte| byte.is_ascii_graphic() || *byte == b' ');
+        for (slot, byte) in details.text.iter_mut().zip(printable) {
+            *slot = byte;
+            details.len += 1;
+        }
+        details
+    }
+
+    fn as_str(&self) -> &str {
+        // Printable ASCII only, so always UTF-8.
+        core::str::from_utf8(&self.text[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl core::fmt::Debug for Details {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.as_str(), f)
+    }
 }
 
 /// What a link prepared to put a copy of a BACnet/SC port's waiting values
@@ -635,15 +688,14 @@ impl NetworkPortObject {
                 if verdict.generation != state.generation {
                     return Err(common::protocol_error(ErrorClass::OBJECT, ErrorCode::BUSY));
                 }
-                let verdict = verdict.result;
+                let refusal = verdict.refusal;
                 state.validation = Some(BACnetHealth {
                     timestamp: now.unwrap_or(UNSPECIFIED_DATE_TIME),
-                    result: verdict.as_ref().map_or_else(
-                        |refusal| refusal.error,
-                        |()| (ErrorClass::OBJECT, ErrorCode::SUCCESS),
-                    ),
-                    property: verdict.as_ref().err().and_then(|refusal| refusal.property),
-                    details: (verdict.err()).map(|refusal| refusal.details.into_owned()),
+                    result: refusal.map_or((ErrorClass::OBJECT, ErrorCode::SUCCESS), |refusal| {
+                        refusal.error
+                    }),
+                    property: refusal.and_then(|refusal| refusal.property),
+                    details: refusal.map(|refusal| String::from(refusal.details.as_str())),
                 });
                 // Validation changes nothing that waits.
                 return Ok(());
