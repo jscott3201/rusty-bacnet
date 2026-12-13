@@ -286,8 +286,8 @@ pub trait ScPortStatus: Send + Sync {
 
     /// Whether the link can put written settings into effect, so its port
     /// takes writes to them: `true` only for a link that implements
-    /// [`check`](Self::check) and [`prepare`](Self::prepare). The
-    /// default, `false`, keeps the port's rows read-only.
+    /// [`prepare`](Self::prepare). The default, `false`, keeps the port's
+    /// rows read-only.
     fn can_change(&self) -> bool {
         false
     }
@@ -296,11 +296,11 @@ pub trait ScPortStatus: Send + Sync {
     /// `Ok` when [`prepare`](Self::prepare) would take them. The port's
     /// VALIDATE_CHANGES command (Clause 12.56.14) asks it about a copy of
     /// what waits. Always called with no database guard held, so it may
-    /// take the time a TLS library's verification takes. The default
-    /// refuses.
+    /// take the time a TLS library's verification takes. The default asks
+    /// `prepare` and drops what it builds, so the two answer alike; a link
+    /// that can check without building may answer here for less.
     fn check(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
-        let _ = changes;
-        Err(ScPortRefusal::not_changeable())
+        self.prepare(changes).map(drop)
     }
 
     /// Get ready to put `changes` into effect, as an allowed
@@ -337,6 +337,10 @@ pub trait ScPortSwap: Send + Sync {
 /// connections made under what was in effect and make them again under
 /// what is now, once. The caller runs it after the reply has gone out, so
 /// the reply leaves on the connection the request came in on.
+///
+/// The server runs it on a Tokio worker thread, with no lock held, so the
+/// work must not block: a link with connections to close and open spawns
+/// a task for that and returns.
 #[must_use = "an activation's connections are made again once its reply is out"]
 pub struct ScPortReconnect(Option<Box<dyn FnOnce() + Send>>);
 

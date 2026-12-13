@@ -192,6 +192,10 @@ impl ScPortPending {
             (Some(status), Some(changes)) => status.check(changes),
             _ => Err(ScPortRefusal::not_changeable()),
         };
+        if let Err(refusal) = &result {
+            let (object, details) = (self.port, logged(&refusal.details));
+            log_debug!(%object, details = ?details, "BACnet/SC port validation refused");
+        }
         ScPortVerdict {
             port: self.port,
             generation: self.generation,
@@ -210,7 +214,10 @@ impl ScPortPending {
         let (Some(status), Some(changes)) = (&self.status, &self.changes) else {
             return Err(ScPortRefusal::not_changeable());
         };
-        let swap = status.prepare(changes)?;
+        let swap = status.prepare(changes).inspect_err(|refusal| {
+            let (object, details) = (self.port, logged(&refusal.details));
+            log_debug!(%object, details = ?details, "BACnet/SC port check refused");
+        })?;
         Ok(ScPortPrepared {
             port: self.port,
             generation: self.generation,
@@ -249,6 +256,20 @@ struct Refusal {
     error: (ErrorClass, ErrorCode),
     property: Option<P>,
     details: Details,
+}
+
+/// The most of a link's words on a refusal a debug line shows, in bytes:
+/// far more than a port records ([`MAX_ERROR_DETAILS`]), and bounded all
+/// the same, since the words are the link's.
+const LOGGED_DETAILS: usize = 512;
+
+/// A link's words on a refusal as a debug line shows them: cut to
+/// [`LOGGED_DETAILS`] bytes at a character boundary. A line logs them
+/// with `?`, so what is not printable comes out escaped.
+fn logged(words: &str) -> &str {
+    words
+        .get(..words.floor_char_boundary(LOGGED_DETAILS))
+        .unwrap_or(words)
 }
 
 /// A link's words on a refusal as a port records them: their printable
@@ -808,7 +829,8 @@ impl NetworkPortObject {
         let reconnect = match swap.swap() {
             Ok(reconnect) => reconnect,
             Err(refusal) => {
-                log_debug!(object = %oid, details = %refusal.details, "BACnet/SC port activation refused");
+                let details = logged(&refusal.details);
+                log_debug!(object = %oid, details = ?details, "BACnet/SC port activation refused");
                 return Err(common::protocol_error(
                     ErrorClass::PROPERTY,
                     ErrorCode::INVALID_CONFIGURATION_DATA,

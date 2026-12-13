@@ -4,6 +4,10 @@ use super::*;
 use bacnet_objects::network_port::{ScPortPersistence, ScPortSnapshot};
 use std::sync::{Condvar, OnceLock};
 
+/// How long a check that the database is free looks for a moment it is,
+/// past the server's own tasks, which take its guards now and then.
+pub(super) const FREE_WITHIN: Duration = Duration::from_millis(200);
+
 /// Notes, for each call made, whether the database was free of every
 /// guard then.
 #[derive(Clone, Default)]
@@ -22,6 +26,27 @@ impl Guards {
 
     pub(super) fn note(&self, what: &'static str) {
         let free = (self.0.db.get()).is_none_or(|db| db.try_write().is_ok());
+        self.0.seen.lock().unwrap().push((what, free));
+    }
+
+    /// [`note`](Self::note), for a call made off the runtime's thread, as
+    /// a save on the blocking pool is: the server's own tasks run on
+    /// meanwhile and may hold a guard for a moment, so the database counts
+    /// as free when it is free once within [`FREE_WITHIN`]. A guard the
+    /// caller holds across the call is held all that time.
+    pub(super) fn note_off_runtime(&self, what: &'static str) {
+        let free = (self.0.db.get()).is_none_or(|db| {
+            let began = std::time::Instant::now();
+            loop {
+                if db.try_write().is_ok() {
+                    break true;
+                }
+                if began.elapsed() >= FREE_WITHIN {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
         self.0.seen.lock().unwrap().push((what, free));
     }
 
@@ -88,6 +113,24 @@ impl Store {
         *self.held.0.lock().unwrap() = false;
         self.held.1.notify_all();
     }
+
+    /// Return once a save has begun.
+    pub(super) async fn begun(&self) {
+        while self.guards.seen("save").is_empty() {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+/// Lets every save of a [`Store`] go as it drops, so a test that fails
+/// while storage holds a save leaves no blocking thread, and with it the
+/// test's runtime, waiting.
+pub(super) struct Releases(pub(super) Arc<Store>);
+
+impl Drop for Releases {
+    fn drop(&mut self) {
+        self.0.release();
+    }
 }
 
 impl ScPortPersistence for Store {
@@ -96,7 +139,7 @@ impl ScPortPersistence for Store {
     }
 
     fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error> {
-        self.guards.note("save");
+        self.guards.note_off_runtime("save");
         let held = self.held.0.lock().unwrap();
         drop(self.held.1.wait_while(held, |held| *held).unwrap());
         let save = self.saves.fetch_add(1, Ordering::SeqCst) + 1;

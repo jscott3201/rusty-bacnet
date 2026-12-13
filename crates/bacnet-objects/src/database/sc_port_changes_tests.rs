@@ -26,7 +26,8 @@ struct Link {
     fixed: AtomicBool,
     /// Set, the link refuses the values when it checks or prepares them.
     refuse: AtomicBool,
-    /// Set, its refusal says more than a port records, with a tab in it.
+    /// Set, its refusal says more than a port records, or a debug line
+    /// shows, with a tab in it.
     wordy: AtomicBool,
     /// Set, the link refuses a prepared swap, as one that was started
     /// again since the preparation does.
@@ -49,6 +50,9 @@ impl ScPortSwap for Swap {
         Ok(ScPortReconnect::none())
     }
 }
+
+/// How many `y`s a wordy link's refusal ends with.
+const WORDY: usize = 1000;
 
 fn refusal() -> ScPortRefusal {
     let error = (ErrorClass::PROPERTY, ErrorCode::VALUE_OUT_OF_RANGE);
@@ -74,7 +78,7 @@ impl ScPortStatus for Link {
     fn check(&self, _: &ScPortChanges) -> Result<(), ScPortRefusal> {
         match self.refuse.load(Ordering::SeqCst) {
             true if self.wordy.load(Ordering::SeqCst) => {
-                let words = alloc::format!("no\tlistener {}", "y".repeat(80));
+                let words = alloc::format!("no\tlistener {}", "y".repeat(WORDY));
                 Err(ScPortRefusal::new(refusal().error, words))
             }
             true => Err(refusal()),
@@ -770,7 +774,7 @@ fn a_verdict_records_the_links_words_printable_and_bounded() {
     assert_eq!(health.result, refusal().error);
     let details = health.details.expect("the link's words");
     assert_eq!(details.len(), MAX_ERROR_DETAILS);
-    let expected = alloc::format!("nolistener {}", "y".repeat(80));
+    let expected = alloc::format!("nolistener {}", "y".repeat(WORDY));
     assert_eq!(details, expected[..MAX_ERROR_DETAILS]);
 }
 
@@ -837,3 +841,7 @@ fn storage_holds_the_values_in_effect() {
     assert_eq!(in_effect(&db), *pending.stored());
     assert!(db.sc_port_snapshot_internal(&port(9)).is_none());
 }
+
+#[cfg(feature = "std")]
+#[path = "sc_port_log_tests.rs"]
+mod log;

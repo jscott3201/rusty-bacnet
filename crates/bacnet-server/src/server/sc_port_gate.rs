@@ -169,6 +169,8 @@ pub(in crate::server) struct ScPortGate {
     /// storage is back in step with the values in effect
     /// ([`sc_port_activation`](super::sc_port_activation)).
     pub(super) turn: tokio::sync::Mutex<()>,
+    /// The activations' saves still running, which stop waits for.
+    pub(super) saves: Arc<super::sc_port_activation::Saves>,
     /// Holds a write between its ahead pass and the policy's question.
     #[cfg(test)]
     pub(in crate::server) after_recognition: test_pause::Pause,

@@ -201,8 +201,7 @@ impl AfterReply {
     }
 
     /// Put the reconnect of the links an activation swapped ahead of every
-    /// other hook. It runs here, or by its own timer if the reply is never
-    /// handed off, once.
+    /// other hook. It runs here, or, dropped unrun, by its own timer, once.
     #[inline(never)]
     fn reconnect_first(&mut self, reconnect: super::sc_port_activation::Reconnect) {
         self.0.insert(0, Box::new(move || reconnect.run()));
@@ -362,7 +361,7 @@ pub(in crate::server) async fn response(
 ) -> (Apdu, AfterReply) {
     let first = checked(db, request, check_password, handler, &requester, sc).await;
     let answered = guarded(db, request, first, handler, requester, sc, report).await;
-    answered.settle(db).await
+    answered.settle().await
 }
 
 /// What [`checked`] found: the request's state, with the activations
@@ -499,6 +498,9 @@ pub(in crate::server) async fn guarded<'a>(
                 for port in &activated {
                     report(Report::ScPort(*port, &Ok(())), &mut db);
                 }
+                // Under the guard: which ports a refusal left with storage
+                // ahead, and what goes back.
+                held.left_ahead(&db);
                 staged = Some(held);
                 run
             });
@@ -537,7 +539,7 @@ pub(in crate::server) async fn guarded<'a>(
             AfterReply::default(),
         ),
     };
-    if let Some(reconnect) = super::sc_port_activation::Reconnect::start(reconnects) {
+    if let Some(reconnect) = super::sc_port_activation::Reconnect::new(reconnects) {
         after.reconnect_first(reconnect);
     }
     Answered {
@@ -558,12 +560,12 @@ pub(in crate::server) struct Answered<'a> {
 
 impl Answered<'_> {
     /// With no guard and no slot held: put each BACnet/SC port's storage
-    /// back in step with the values in effect where a refusal left it
-    /// ahead ([`Staged::settle`]), then give the reply and its after-reply
-    /// work back. The activations' turn is given up here.
-    pub(in crate::server) async fn settle(self, db: &RwLock<ObjectDatabase>) -> (Apdu, AfterReply) {
+    /// back to the values in effect where a refusal left it ahead, as
+    /// found under the guard ([`Staged::settle`]), then give the reply and
+    /// its after-reply work back. The activations' turn is given up here.
+    pub(in crate::server) async fn settle(self) -> (Apdu, AfterReply) {
         if let Some(staged) = self.staged {
-            staged.settle(db).await;
+            staged.settle().await;
         }
         (self.reply, self.after)
     }
@@ -669,7 +671,7 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
     }
     // Storage is settled with neither the guard nor the slot held.
     drop(slot);
-    answered.settle(&services.db).await
+    answered.settle().await
 }
 
 /// The Audit operation an accepted request in `state` records (Clause 19.6,

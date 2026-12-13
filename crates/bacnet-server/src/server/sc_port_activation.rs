@@ -14,13 +14,21 @@
 //!
 //! **One hold of the write guard** (`reinitialize::guarded`). The
 //! generation check, the B/IP check, the application's handler, the B/IP
-//! activation and the swap of what each link prepared.
+//! activation and the swap of what each link prepared. Still under the
+//! guard, each port saved and not swapped, refused or never reached, is
+//! compared with the values in effect ([`Staged::left_ahead`]).
 //!
-//! **After the guard** ([`Staged::settle`]). Storage is put back in step
-//! with the values in effect wherever a refusal after the save left it
-//! ahead, before the reply goes out, and only then is the turn given up.
-//! A reply never says an activation took while storage and the values in
-//! effect differ.
+//! **After the guard** ([`Staged::settle`]). The storage of each port so
+//! found ahead is put back to the values in effect under the guard, before
+//! the reply goes out, and only then is the turn given up. Nothing is read
+//! after the guard, so a link published again meanwhile reaches storage
+//! through none of this, and a port swapped is never saved again. A reply
+//! never says an activation took while storage and the values in effect
+//! differ.
+//!
+//! **Saves at stop.** A request aborted at stop leaves a save it began
+//! running on the blocking pool; the server's stop waits for it, for at
+//! most [`SAVES_WAIT_AT_STOP`] ([`Saves`]).
 //!
 //! **What a stop part way leaves.** Storage leads the values in effect,
 //! as the server's durable writes do (`bacnet_objects::durable`). A crash
@@ -35,6 +43,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bacnet_objects::database::ObjectDatabase;
@@ -45,15 +54,19 @@ use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sc_port::ScPortReconnect;
-use bacnet_types::sync::MutexExt;
-use tokio::sync::{MutexGuard, RwLock};
-use tracing::{debug, info, warn};
+use tokio::sync::{MutexGuard, Notify, RwLock};
+use tracing::{info, warn};
 
 use super::sc_port_gate::{Asker, Refused, ScPortGate, denied};
 
-/// How long an activation's reconnect waits for its reply to be handed
-/// off before it runs anyway (design note §6.5 step 6).
+/// How long the reconnect of an activation's links, dropped unrun, waits
+/// before it runs anyway (design note §6.5 step 6).
 pub(in crate::server) const RECONNECT_FALLBACK: Duration = Duration::from_secs(2);
+
+/// The longest a server's stop waits for the saves of activations still
+/// running ([`Saves::wait_at_stop`]): the one 5 s mark stop has for
+/// storage that holds it up.
+pub(in crate::server) const SAVES_WAIT_AT_STOP: Duration = super::durable_writes::SLOW_SAVE_WARNING;
 
 /// PROPERTY / INVALID_CONFIGURATION_DATA: what waits would not be taken
 /// (Clause 16.4.1.3.1), as a B/IP port's check answers.
@@ -69,8 +82,14 @@ pub(in crate::server) struct Staged<'a> {
     /// What each link prepared, in the order the ports were copied; taken
     /// by the swaps.
     prepared: Vec<ScPortPrepared>,
-    /// Each port saved, with what was saved.
-    saved: Vec<(ObjectIdentifier, ScPortSnapshot)>,
+    /// The ports whose storage this activation may leave ahead of the
+    /// values in effect. From the save, each port saved, with what it was
+    /// given; a port goes as its swap puts those values into effect. Once
+    /// [`left_ahead`](Self::left_ahead) has compared them under a guard,
+    /// those whose values in effect differ, with those values, for
+    /// [`settle`](Self::settle) to save. One field for both, so the
+    /// request's future, part of every confirmed request's, keeps its size.
+    unsettled: Vec<(ObjectIdentifier, ScPortSnapshot)>,
     storage: Option<Arc<dyn ScPortPersistence>>,
     _turn: Option<MutexGuard<'a, ()>>,
 }
@@ -82,34 +101,48 @@ impl<'a> Staged<'a> {
         Self {
             gate,
             prepared: Vec::new(),
-            saved: Vec::new(),
+            unsettled: Vec::new(),
             storage: None,
             _turn: None,
         }
     }
 
+    /// Under a guard, once nothing more goes into effect: keep each port
+    /// saved and not swapped whose values in effect differ from what was
+    /// saved, with those values. A port swapped is gone already, so its
+    /// storage keeps what it activated.
+    pub(in crate::server) fn left_ahead(&mut self, db: &ObjectDatabase) {
+        self.unsettled
+            .retain_mut(|(port, saved)| match db.sc_port_snapshot_internal(port) {
+                Some(served) if served != *saved => {
+                    *saved = served;
+                    true
+                }
+                _ => false,
+            });
+    }
+
     /// With no guard held, once the request has been answered under its
-    /// guard and before the reply goes out: put each port's storage back
-    /// in step with the values in effect where they differ, as after a
-    /// refusal that followed the save. A save that fails is logged at warn
-    /// and counted; storage then holds values that passed the checks and
-    /// the `Activate` decision, which the next start would run (§6.5).
-    pub(in crate::server) async fn settle(self, db: &RwLock<ObjectDatabase>) {
-        let Some(storage) = self.storage.as_ref().filter(|_| !self.saved.is_empty()) else {
+    /// guard and before the reply goes out: save each port
+    /// [`left_ahead`](Self::left_ahead) found, putting its storage back to
+    /// the values in effect then. Nothing is read here. A save that fails
+    /// is logged at warn and counted; storage then holds values that
+    /// passed the checks and the `Activate` decision, which the next start
+    /// would run (§6.5). The turn is given up at the end.
+    pub(in crate::server) async fn settle(self) {
+        let Self {
+            gate,
+            unsettled,
+            storage,
+            _turn: turn,
+            ..
+        } = self;
+        let Some(storage) = storage else {
             return;
         };
-        let behind: Vec<(ObjectIdentifier, ScPortSnapshot)> = {
-            let db = db.read().await;
-            (self.saved.iter())
-                .filter_map(|(port, saved)| {
-                    let served = db.sc_port_snapshot_internal(port)?;
-                    (served != *saved).then_some((*port, served))
-                })
-                .collect()
-        };
-        for (port, served) in behind {
-            if let Err(error) = save(storage, port, served).await {
-                self.gate.decisions.rollback_failed();
+        for (port, served) in unsettled {
+            if let Err(error) = save(gate, &storage, port, served).await {
+                gate.decisions.rollback_failed();
                 warn!(
                     %port,
                     %error,
@@ -118,21 +151,94 @@ impl<'a> Staged<'a> {
                 );
             }
         }
+        drop(turn);
     }
 }
 
 /// Save `snapshot` for `port` on the blocking pool, as the server's other
-/// storage calls run, with no guard held.
+/// storage calls run, with no guard held, counted in `gate`'s [`Saves`]
+/// until it ends.
 async fn save(
+    gate: &ScPortGate,
     storage: &Arc<dyn ScPortPersistence>,
     port: ObjectIdentifier,
     snapshot: ScPortSnapshot,
 ) -> Result<(), Error> {
     let storage = Arc::clone(storage);
-    match tokio::task::spawn_blocking(move || storage.save(port, &snapshot)).await {
+    let running = gate.saves.start();
+    let saved = tokio::task::spawn_blocking(move || {
+        // Counted until the save ends, or the closure is dropped unrun.
+        let _running = running;
+        storage.save(port, &snapshot)
+    });
+    match saved.await {
         Ok(saved) => saved,
         // It panicked: nothing says what it left.
         Err(_) => Err(Error::protocol(ErrorClass::SERVICES, ErrorCode::OTHER)),
+    }
+}
+
+/// The saves of the server's activations still running, each counted
+/// from just before it is spawned until its closure ends or is dropped
+/// unrun. A request aborted at stop leaves a save it began running on the
+/// blocking pool, and a server started again in the same process would
+/// then load the port's storage, or save to it, before that save lands.
+/// So stop waits for the count to reach zero, as it waits for released
+/// stages (#2495). A count, not the saves' join handles: the request
+/// awaits its handle for the save's result, and a handle is awaited once.
+#[derive(Default)]
+pub(in crate::server) struct Saves {
+    running: AtomicUsize,
+    idle: Notify,
+}
+
+/// One save's place in the count.
+struct Running(Arc<Saves>);
+
+impl Saves {
+    fn start(self: &Arc<Self>) -> Running {
+        self.running.fetch_add(1, Ordering::AcqRel);
+        Running(Arc::clone(self))
+    }
+
+    /// For a stop, once no request is left to begin a save: wait until
+    /// every save begun has ended, for at most [`SAVES_WAIT_AT_STOP`].
+    /// Storage that hangs past that is logged at warn and left behind: its
+    /// save may land after stop returns. Holds no lock; a stop cancelled
+    /// here waits again the next time.
+    pub(in crate::server) async fn wait_at_stop(&self) {
+        let ended = async {
+            loop {
+                let idle = self.idle.notified();
+                tokio::pin!(idle);
+                // Enabled before the check, so a save that ends between
+                // the two still wakes this.
+                idle.as_mut().enable();
+                if self.running.load(Ordering::Acquire) == 0 {
+                    return;
+                }
+                idle.await;
+            }
+        };
+        if tokio::time::timeout(SAVES_WAIT_AT_STOP, ended)
+            .await
+            .is_err()
+        {
+            warn!(
+                running = self.running.load(Ordering::Acquire),
+                waited_secs = SAVES_WAIT_AT_STOP.as_secs(),
+                "stop() stopped waiting for BACnet/SC port storage: a save an aborted \
+                 activation began is still running and may land after stop returns"
+            );
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if self.0.running.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.idle.notify_waiters();
+        }
     }
 }
 
@@ -166,10 +272,8 @@ impl ScPortGate {
         for port in &pending {
             match port.prepare() {
                 Ok(prepared) => staged.prepared.push(prepared),
-                Err(refusal) => {
-                    debug!(port = %port.port, details = %refusal.details, "BACnet/SC port check refused");
-                    return Err((Some(port.port), invalid()));
-                }
+                // The link's words are logged where it was asked.
+                Err(_) => return Err((Some(port.port), invalid())),
             }
         }
         #[cfg(test)]
@@ -196,14 +300,15 @@ impl ScPortGate {
         }
         for port in pending {
             let stored = port.stored().clone();
-            staged.saved.push((port.port, stored.clone()));
-            if let Err(error) = save(storage, port.port, stored).await {
+            staged.unsettled.push((port.port, stored.clone()));
+            if let Err(error) = save(self, storage, port.port, stored).await {
                 warn!(port = %port.port, %error, "BACnet/SC port activation refused: storage failed");
                 // Storage goes back to the values in effect, the failed
                 // port's included: a save that failed part way may have
                 // left the new values behind.
                 staged.prepared.clear();
-                staged.settle(db).await;
+                staged.left_ahead(&*db.read().await);
+                staged.settle().await;
                 return Err((Some(port.port), error));
             }
         }
@@ -266,6 +371,8 @@ impl ScPortGate {
                         port = port.instance_number(),
                         "BACnet/SC port changes activated"
                     );
+                    // Its storage holds what it now runs: never saved again.
+                    staged.unsettled.retain(|(saved, _)| *saved != port);
                     activated.push(port);
                     reconnects.push(reconnect);
                 }
@@ -277,34 +384,49 @@ impl ScPortGate {
 }
 
 /// The reconnects of the links an activation swapped, run once: by the
-/// request once its reply is handed off, or by a timer
-/// [`RECONNECT_FALLBACK`] later, whichever comes first.
-#[derive(Clone)]
-pub(in crate::server) struct Reconnect(Arc<std::sync::Mutex<Vec<ScPortReconnect>>>);
+/// request once its reply is handed off, as its first after-reply hook,
+/// or, dropped unrun (the reply was never handed off, or the request was
+/// dropped), [`RECONNECT_FALLBACK`] after the drop. The request holds it
+/// until its storage has settled and its reply is out of its hands, so no
+/// link reconnects before the reply leaves.
+pub(in crate::server) struct Reconnect(Vec<ScPortReconnect>);
 
 impl Reconnect {
-    /// None when no link was swapped. The timer starts here.
-    pub(in crate::server) fn start(reconnects: Vec<ScPortReconnect>) -> Option<Self> {
-        if reconnects.is_empty() {
-            return None;
-        }
-        let once = Self(Arc::new(std::sync::Mutex::new(reconnects)));
-        let late = once.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(RECONNECT_FALLBACK).await;
-            late.run();
-        });
-        Some(once)
+    /// None when no link was swapped.
+    pub(in crate::server) fn new(reconnects: Vec<ScPortReconnect>) -> Option<Self> {
+        (!reconnects.is_empty()).then_some(Self(reconnects))
     }
 
-    /// Run each reconnect not yet run, with no server lock held. A
-    /// panicking one is logged and the rest still run.
-    pub(in crate::server) fn run(&self) {
-        let reconnects = std::mem::take(&mut *self.0.locked());
-        for reconnect in reconnects {
-            if catch_unwind(AssertUnwindSafe(|| reconnect.run())).is_err() {
-                warn!("BACnet/SC port reconnect panicked");
-            }
+    /// Run each reconnect, with no server lock held.
+    pub(in crate::server) fn run(mut self) {
+        run_each(std::mem::take(&mut self.0));
+    }
+}
+
+impl Drop for Reconnect {
+    /// Dropped unrun: run the reconnects [`RECONNECT_FALLBACK`] later,
+    /// from a task, or at once with no runtime to wait on.
+    fn drop(&mut self) {
+        let reconnects = std::mem::take(&mut self.0);
+        if reconnects.is_empty() {
+            return;
+        }
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn(async move {
+                tokio::time::sleep(RECONNECT_FALLBACK).await;
+                run_each(reconnects);
+            })),
+            Err(_) => run_each(reconnects),
+        }
+    }
+}
+
+/// Run each of `reconnects`; a panicking one is logged and the rest still
+/// run.
+fn run_each(reconnects: Vec<ScPortReconnect>) {
+    for reconnect in reconnects {
+        if catch_unwind(AssertUnwindSafe(|| reconnect.run())).is_err() {
+            warn!("BACnet/SC port reconnect panicked");
         }
     }
 }

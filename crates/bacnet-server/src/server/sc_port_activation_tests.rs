@@ -5,7 +5,8 @@
 //! activation took while storage and the values in effect differ; and a
 //! link's checks and storage calls run with no database guard held.
 use super::*;
-use crate::server::reinitialize::{Requester, ScPorts, response};
+use crate::server::reinitialize::{Answered, Requester, ScPorts, checked, guarded};
+use crate::server::sc_port_activation::SAVES_WAIT_AT_STOP;
 use bacnet_objects::network_port::ScPortSnapshot;
 use bacnet_transport::port::TransportProvenance;
 
@@ -44,6 +45,52 @@ impl Site {
             let (class, code) = REFUSED_BY_HANDLER;
             Err(Error::protocol(class, code))
         }));
+    }
+
+    /// An ACTIVATE_CHANGES with the right password, answered under its
+    /// guard and not yet settled, for a test that acts between the two.
+    async fn answered(&self) -> Answered<'_> {
+        let mut data = BytesMut::new();
+        ReinitializeDeviceRequest {
+            reinitialized_state: State::ACTIVATE_CHANGES,
+            password: Some(PASSWORD.into()),
+        }
+        .encode(&mut data)
+        .unwrap();
+        let request = ConfirmedRequestPdu {
+            segmented: false,
+            more_follows: false,
+            segmented_response_accepted: false,
+            max_segments: None,
+            max_apdu_length: 1476,
+            invoke_id: 3,
+            sequence_number: None,
+            proposed_window_size: None,
+            service_choice: ConfirmedServiceChoice::REINITIALIZE_DEVICE,
+            service_request: data.freeze(),
+        };
+        let server = &self.f.server;
+        let requester = || Requester::new(&[10, 0, 0, 7], None, TransportProvenance::unverified());
+        let sc = ScPorts {
+            gate: &server.sc_ports,
+            config: &server.config,
+        };
+        let (db, handler) = (&server.db, server.config.on_reinitialize.as_ref());
+        let first = checked(db, &request, |_, _| Ok(()), handler, &requester(), sc).await;
+        guarded(db, &request, first, handler, requester(), sc, |_, _| {}).await
+    }
+
+    /// An activation left with its save running: storage holds its saves
+    /// until the returned value lets them go, and the request is dropped
+    /// once a save has begun, as stop's abort drops one.
+    async fn abort_during_the_save(&self) -> store::Releases {
+        self.store.hold();
+        let held = store::Releases(Arc::clone(&self.store));
+        tokio::select! {
+            reply = self.reinitialize(State::ACTIVATE_CHANGES) => panic!("answered: {reply:?}"),
+            () = self.store.begun() => {}
+        }
+        held
     }
 
     /// The values in effect read as they were: initiate on.
@@ -266,10 +313,15 @@ async fn a_save_holds_no_guard() {
     assert_eq!(site.write(INITIATE, off()).await, None);
     site.store.hold();
     let meanwhile = async {
-        while site.store.guards.seen("save").is_empty() {
-            tokio::task::yield_now().await;
+        site.store.begun().await;
+        // The server's own tasks may hold a guard for a moment; one held
+        // across the save is held all the while.
+        let began = tokio::time::Instant::now();
+        let mut free = site.f.server.db.try_write().is_ok();
+        while !free && began.elapsed() < store::FREE_WITHIN {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            free = site.f.server.db.try_write().is_ok();
         }
-        let free = site.f.server.db.try_write().is_ok();
         let read = site.read(INITIATE).await;
         site.store.release();
         (free, read)
@@ -308,48 +360,22 @@ async fn a_server_without_storage_takes_no_changes() {
     site.stop().await;
 }
 
-/// §6.5 step 6: when the reply is never handed off the links swapped
-/// reconnect all the same, two seconds later, once.
+/// §6.5 step 6: the links swapped reconnect only once the request lets
+/// go of their reconnect: not while it settles, however long that takes,
+/// and, when the reply is never handed off, two seconds after it is
+/// dropped, once.
 #[tokio::test(start_paused = true)]
-async fn a_reconnect_runs_without_a_handoff_after_two_seconds() {
+async fn a_reconnect_runs_two_seconds_after_it_is_dropped_and_never_before_the_settle() {
     let site = site(Some(policy(|_| true))).await;
     assert_eq!(site.write(INITIATE, off()).await, None);
-    let mut data = BytesMut::new();
-    ReinitializeDeviceRequest {
-        reinitialized_state: State::ACTIVATE_CHANGES,
-        password: Some(PASSWORD.into()),
-    }
-    .encode(&mut data)
-    .unwrap();
-    let request = ConfirmedRequestPdu {
-        segmented: false,
-        more_follows: false,
-        segmented_response_accepted: false,
-        max_segments: None,
-        max_apdu_length: 1476,
-        invoke_id: 3,
-        sequence_number: None,
-        proposed_window_size: None,
-        service_choice: ConfirmedServiceChoice::REINITIALIZE_DEVICE,
-        service_request: data.freeze(),
-    };
-    let server = &site.f.server;
-    let requester = Requester::new(&[10, 0, 0, 7], None, TransportProvenance::unverified());
-    let sc = ScPorts {
-        gate: &server.sc_ports,
-        config: &server.config,
-    };
-    let handler = server.config.on_reinitialize.as_ref();
-    let (reply, after) = response(
-        &server.db,
-        &request,
-        |_, _| Ok(()),
-        handler,
-        requester,
-        sc,
-        |_, _| {},
-    )
-    .await;
+    let answered = site.answered().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        site.link.reconnected.load(Ordering::SeqCst),
+        0,
+        "reconnected before the settle"
+    );
+    let (reply, after) = answered.settle().await;
     assert!(matches!(reply, Apdu::SimpleAck(_)), "{reply:?}");
     drop(after);
     tokio::time::sleep(Duration::from_millis(1_999)).await;
@@ -361,6 +387,85 @@ async fn a_reconnect_runs_without_a_handoff_after_two_seconds() {
     assert_eq!(site.link.reconnected.load(Ordering::SeqCst), 1);
     site.assert_in_step().await;
     site.stop().await;
+}
+
+/// A link published again after the guard and before the settle, as a
+/// link started again publishes it, reaches storage through no settle: a
+/// port swapped keeps the set it activated in storage, saved once.
+#[tokio::test]
+async fn a_link_published_again_before_the_settle_leaves_the_activated_set_stored() {
+    let site = site(Some(policy(|_| true))).await;
+    assert_eq!(site.write(INITIATE, off()).await, None);
+    let answered = site.answered().await;
+    {
+        let mut db = site.f.server.db.write().await;
+        let view: Arc<dyn ScPortStatus> = site.link.clone();
+        db.publish_sc_ports_internal(Some(view), &Default::default(), [0; 16])
+            .unwrap();
+        let republished = db.sc_port_snapshot_internal(&port()).unwrap();
+        assert!(
+            republished.direct_initiate,
+            "the publication changed nothing"
+        );
+    }
+    let (reply, after) = answered.settle().await;
+    assert!(matches!(reply, Apdu::SimpleAck(_)), "{reply:?}");
+    after.run();
+    assert_eq!(site.store.saves(), 1, "saved again after the guard");
+    let stored = site.store.stored(port()).unwrap();
+    assert!(!stored.direct_initiate, "the activated set was overwritten");
+    site.stop().await;
+}
+
+/// A request aborted while its save runs leaves the save on the blocking
+/// pool. Stop waits for it, so storage holds what that save left when
+/// stop returns and nothing lands after.
+#[tokio::test]
+async fn stop_waits_for_a_save_an_aborted_activation_left_running() {
+    let site = site(Some(policy(|_| true))).await;
+    assert_eq!(site.write(INITIATE, off()).await, None);
+    let held = site.abort_during_the_save().await;
+    let store = Arc::clone(&site.store);
+    let stopping = site.stop();
+    tokio::pin!(stopping);
+    tokio::select! {
+        () = &mut stopping => panic!("stop returned while a save was running"),
+        () = tokio::time::sleep(Duration::from_millis(300)) => {}
+    }
+    assert_eq!(store.saves(), 0);
+    drop(held);
+    stopping.await;
+    assert_eq!(store.saves(), 1, "stop returned before the save landed");
+    assert!(!store.stored(port()).unwrap().direct_initiate);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(store.saves(), 1, "a save landed after stop returned");
+}
+
+/// Storage that hangs holds stop up for 5 s at most: stop then warns and
+/// returns, and the save lands when storage lets it. (Real time: a save
+/// running holds a paused clock still.)
+#[tokio::test]
+async fn storage_that_hangs_holds_stop_up_for_five_seconds_at_most() {
+    let (spy, _guard) = crate::server::warn_spy::WarnSpy::install();
+    let site = site(Some(policy(|_| true))).await;
+    assert_eq!(site.write(INITIATE, off()).await, None);
+    let held = site.abort_during_the_save().await;
+    let store = Arc::clone(&site.store);
+    let began = std::time::Instant::now();
+    site.stop().await;
+    let waited = began.elapsed();
+    assert!(waited >= SAVES_WAIT_AT_STOP, "{waited:?}");
+    assert!(waited < SAVES_WAIT_AT_STOP * 4, "{waited:?}");
+    assert_eq!(store.saves(), 0);
+    let warned = spy.warnings();
+    let named = |warning: &crate::server::warn_spy::Warning| {
+        warning.message.contains("BACnet/SC port storage")
+    };
+    assert!(warned.iter().any(named), "{warned:?}");
+    drop(held);
+    while store.saves() == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// §6.14: VALIDATE_CHANGES has the link check a copy with no guard held,
