@@ -41,6 +41,7 @@ mod receipt;
 mod reporter_change;
 mod reporter_delay;
 pub use reporter_delay::AuditSendDelay;
+mod held;
 mod reporter_metadata;
 mod reporter_object;
 mod reporter_status;
@@ -57,6 +58,7 @@ pub use receipt::{
 pub(crate) use receipt::insert as insert_receipt;
 pub(crate) use receipt::insert_removing;
 // For the crate's table of range refusal texts (#1833).
+pub use held::MAX_HELD_NOTIFICATION_OCTETS;
 #[cfg(test)]
 pub(crate) use receipt::validate_receipts;
 pub use reporter_change::{
@@ -174,6 +176,8 @@ pub struct AuditLogObject {
     staged: Option<staging::StagedCommit>,
     /// Staged batches settled before their requests finished them.
     settled: VecDeque<staging::Settled>,
+    /// Unconfirmed notifications held while the log refuses records.
+    held: held::Held,
     next_token: u64,
     /// Space a record is encoded in before it is queued.
     scratch: bytes::BytesMut,
@@ -267,6 +271,7 @@ impl AuditLogObject {
             version: 0,
             staged: None,
             settled: VecDeque::new(),
+            held: held::Held::default(),
             next_token: 0,
             scratch: bytes::BytesMut::new(),
             clock: None,
@@ -907,6 +912,9 @@ mod journal_family_tests;
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/exclusion_tests.rs"]
 mod exclusion_tests;
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/held_tests.rs"]
+mod held_tests;
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/journal_staged_tests.rs"]
 mod journal_staged_tests;

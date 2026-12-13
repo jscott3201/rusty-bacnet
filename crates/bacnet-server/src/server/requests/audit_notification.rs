@@ -168,6 +168,19 @@ async fn store_staged(
                     continue;
                 }
                 AuditBatchStage::Staged(staged) => staged,
+                // The log refuses records and holds this unconfirmed batch
+                // unstored: nothing to forward. A confirmed batch is never
+                // held; one a sink held anyway is refused, never
+                // acknowledged unstored.
+                AuditBatchStage::Held => {
+                    if receipt.is_some() {
+                        return Err(Error::protocol(
+                            bacnet_types::enums::ErrorClass::DEVICE,
+                            bacnet_types::enums::ErrorCode::OPERATIONAL_PROBLEM,
+                        ));
+                    }
+                    return Ok((Stored, None));
+                }
             }
         };
         super::super::durable_writes::saved(staged.saved()).await;

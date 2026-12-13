@@ -69,6 +69,12 @@ pub enum AuditBatchStage {
     /// Another staged commit holds the log. Await the wait, then stage the
     /// batch again.
     Busy(SaveWait),
+    /// The log refuses records for now (its storage failed, or a damaged
+    /// journal's copy is owed), so it holds this unconfirmed batch in
+    /// memory, unnumbered and not stored, and stores it once it takes
+    /// records again. Nothing is stored: nothing is to be forwarded, and
+    /// a restart before then loses it. Never for a confirmed batch.
+    Held,
 }
 
 /// A notification batch whose commit is queued on the Audit Log's writer.
@@ -91,6 +97,10 @@ pub(super) enum StagedKind {
         outcome: ConfirmedAuditNotificationOutcome,
         changed: bool,
     },
+    /// Unconfirmed notifications the log held while it refused records,
+    /// staged as one batch once it took records again. Held again if the
+    /// job fails.
+    Held(Vec<BACnetAuditNotification>),
     // Built only by staging, which needs `durable-writes`.
     /// The changes one request makes, in its order, all in one
     /// transaction. The request makes them one at a time under the guard,
@@ -331,6 +341,14 @@ impl AuditLogObject {
                 }
                 self.settled.push_back(Settled { token, result });
             }
+            StagedKind::Held(notifications) => {
+                let taken = commit.ticket.take_outcome();
+                let failed = taken.is_err();
+                let _ = self.settle_job(&commit.changes, 0..1, taken);
+                if failed {
+                    self.hold_again(notifications);
+                }
+            }
             StagedKind::Changes { .. } => self.drop_staged_write(&commit.ticket),
         }
     }
@@ -368,12 +386,12 @@ impl AuditLogObject {
     fn make_way(&mut self) -> Option<SaveWait> {
         let commit = self.staged.as_ref()?;
         let holds = match commit.kind {
-            StagedKind::Batch { .. } => !commit.ticket.is_done(),
+            StagedKind::Batch { .. } | StagedKind::Held(_) => !commit.ticket.is_done(),
             StagedKind::Changes { .. } => !commit.ticket.outlived(),
         };
         if holds {
             return Some(match commit.kind {
-                StagedKind::Batch { .. } => commit.ticket.wait(),
+                StagedKind::Batch { .. } | StagedKind::Held(_) => commit.ticket.wait(),
                 StagedKind::Changes { .. } => SaveWait::new(Arc::clone(&commit.released)),
             });
         }
@@ -381,7 +399,11 @@ impl AuditLogObject {
         None
     }
 
-    fn queue_staged(&mut self, changes: Pending, kind: StagedKind) -> Result<SaveWait, Error> {
+    pub(super) fn queue_staged(
+        &mut self,
+        changes: Pending,
+        kind: StagedKind,
+    ) -> Result<SaveWait, Error> {
         let ticket = self.queue_changes(&changes)?;
         let saved = ticket.wait();
         self.staged = Some(StagedCommit {
@@ -404,6 +426,13 @@ impl AuditLogObject {
         receipt: Option<CompletedAuditReceipt>,
     ) -> Result<AuditBatchStage, Error> {
         if let Some(wait) = self.make_way() {
+            return Ok(AuditBatchStage::Busy(wait));
+        }
+        if receipt.is_none() && self.holds_notifications() {
+            return self.hold_notifications(notifications, apdu_timeout_ms);
+        }
+        // What was held goes first.
+        if let Some(wait) = self.stage_held() {
             return Ok(AuditBatchStage::Busy(wait));
         }
         let Some((changes, changed)) =
@@ -530,7 +559,7 @@ impl AuditLogObject {
         };
         let finished = commit.ticket.is_done()
             && match commit.kind {
-                StagedKind::Batch { .. } => true,
+                StagedKind::Batch { .. } | StagedKind::Held(_) => true,
                 StagedKind::Changes { .. } => commit.ticket.outlived(),
             };
         if finished {
@@ -555,6 +584,7 @@ impl AuditLogObject {
             let served = self.current_snapshot();
             self.store.resync(served);
         }
+        let _ = self.stage_held();
     }
 
     /// Block until every queued job has run.

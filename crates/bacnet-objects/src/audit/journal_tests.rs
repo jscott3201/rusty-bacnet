@@ -493,6 +493,12 @@ fn make(log: &mut AuditLogObject, op: Op) -> Result<(), Error> {
                 }
                 super::AuditBatchStage::Done(..) => Ok(()),
                 super::AuditBatchStage::Busy(_) => panic!("nothing else is staged"),
+                // Held in memory while the log refuses records: not
+                // stored, so not acknowledged; refused as a service.
+                super::AuditBatchStage::Held => Err(Error::protocol(
+                    ErrorClass::SERVICES,
+                    bacnet_types::enums::ErrorCode::OPERATIONAL_PROBLEM,
+                )),
             }
         }
         Op::StagedEnable(on) => {

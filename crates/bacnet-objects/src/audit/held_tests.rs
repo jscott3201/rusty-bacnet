@@ -1,0 +1,206 @@
+//! Unconfirmed notifications held in memory while the log refuses
+//! records (#2921 part B, item 2): held unstored and never answered for,
+//! bounded by encoded octets with the newest dropped and counted, and
+//! numbered and written, ahead of anything newer, once storage is back.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use bacnet_encoding::constructed::encode_audit_notification;
+use bacnet_types::constructed::BACnetAuditNotification;
+
+use super::journal_tests::{
+    INSTANCE, Images, clocked, fill_to_a_checkpoint, notification, numbers, record, served,
+};
+use super::staging_tests::block_on;
+use super::test_support::storage;
+use super::{AuditBatchStage, AuditLogObject, CompletedAuditReceipt, MAX_HELD_NOTIFICATION_OCTETS};
+use crate::log_persistence::{LockPolicy, MemoryLogFiles};
+use crate::traits::Timed;
+
+/// A log whose storage refuses: the checkpoint a record made due failed,
+/// and every image fails until `images.fail` is cleared.
+fn refusing(files: &MemoryLogFiles) -> (AuditLogObject, Arc<Images>, u8) {
+    let images = Images::on(files);
+    let mut log = clocked(
+        AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone(), LockPolicy::Require).unwrap(),
+    );
+    let id = fill_to_a_checkpoint(&mut log, files);
+    images.fail.store(true, Ordering::SeqCst);
+    log.add_record(record(id, 1_000)).unwrap();
+    log.wait_for_commits();
+    assert!(log.store.refusing(), "the checkpoint failed");
+    (log, images, id + 1)
+}
+
+/// The server's passes at `seconds`, each followed by the jobs it queued.
+fn passes(log: &mut AuditLogObject, seconds: &[u64]) {
+    for second in seconds {
+        log.advance_monotonic_time(Duration::from_secs(*second));
+        log.wait_for_commits();
+    }
+}
+
+fn unconfirmed(log: &mut AuditLogObject, batch: &[BACnetAuditNotification]) -> AuditBatchStage {
+    log.stage_notification_batch(batch, 2_000, None).unwrap()
+}
+
+fn length(notification: &BACnetAuditNotification) -> usize {
+    let mut octets = bytes::BytesMut::new();
+    encode_audit_notification(notification, &mut octets).unwrap();
+    octets.len()
+}
+
+/// The ids the notifications of the records the log serves carry.
+fn ids(log: &AuditLogObject) -> Vec<u8> {
+    use bacnet_types::constructed::BACnetAuditLogDatum;
+    log.records()
+        .iter()
+        .filter_map(|record| match &record.record.datum {
+            BACnetAuditLogDatum::AuditNotification(notification) => notification.invoke_id,
+            _ => None,
+        })
+        .collect()
+}
+
+/// Held while storage refuses: not served, not answered for, and a
+/// confirmed batch is refused as before. Once an image lands the held
+/// notifications are numbered in arrival order, after every number given
+/// out, and ahead of a batch that came later; a restart serves them.
+#[test]
+fn held_notifications_are_stored_once_storage_is_back_ahead_of_newer_ones() {
+    let files = MemoryLogFiles::new();
+    let (mut log, images, id) = refusing(&files);
+    let before = served(&log);
+    for held in [id, id + 1] {
+        let stage = unconfirmed(&mut log, &[notification(held, 0)]);
+        assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
+    }
+    assert_eq!(log.held_notifications(), 2);
+    assert_eq!(served(&log), before, "nothing held is served");
+    // A confirmed batch keeps its refusal: it is not held.
+    let receipt = CompletedAuditReceipt::new(vec![1], 1_000).unwrap();
+    let confirmed = log.stage_notification_batch(&[notification(90, 0)], 2_000, Some(receipt));
+    if let Ok(AuditBatchStage::Staged(batch)) = confirmed {
+        block_on(batch.saved());
+        assert!(log.finish_notification_batch(batch).is_err());
+    } else {
+        assert!(confirmed.is_err(), "{confirmed:?}");
+    }
+    assert_eq!(log.held_notifications(), 2);
+    let total = log.total_record_count();
+
+    images.fail.store(false, Ordering::SeqCst);
+    // The first pass starts the wait, the second writes the image and
+    // stages the held notifications behind it.
+    log.advance_monotonic_time(Duration::from_secs(100));
+    log.advance_monotonic_time(Duration::from_secs(200));
+    // A batch that comes once storage is back waits for the held ones.
+    let later = loop {
+        match unconfirmed(&mut log, &[notification(id + 2, 0)]) {
+            AuditBatchStage::Busy(wait) => block_on(wait),
+            other => break other,
+        }
+    };
+    let AuditBatchStage::Staged(later) = later else {
+        panic!("{later:?}");
+    };
+    block_on(later.saved());
+    log.finish_notification_batch(later).unwrap();
+    assert_eq!(log.held_notifications(), 0);
+    let served_ids = ids(&log);
+    assert_eq!(&served_ids[served_ids.len() - 3..], &[id, id + 1, id + 2]);
+    let numbered = numbers(&log);
+    assert!(
+        numbered[numbered.len() - 3..]
+            .iter()
+            .all(|number| *number > total)
+    );
+    let ended = served(&log);
+    drop(log);
+    let restarted =
+        AuditLogObject::new(INSTANCE, "AL-1", 200, storage(&files), LockPolicy::Require).unwrap();
+    assert_eq!(served(&restarted), ended);
+}
+
+/// The bound is encoded octets: notifications that bring what is held to
+/// exactly [`MAX_HELD_NOTIFICATION_OCTETS`] are held, and one octet more
+/// is dropped. The newest are the ones dropped, each counted.
+#[test]
+fn the_held_queue_holds_up_to_its_bound_and_drops_the_newest() {
+    let files = MemoryLogFiles::new();
+    let (mut log, _images, _) = refusing(&files);
+    let padding = 10_000;
+    let each = length(&notification(0, padding));
+    let count = MAX_HELD_NOTIFICATION_OCTETS / each;
+    let rest = MAX_HELD_NOTIFICATION_OCTETS - (count - 1) * each;
+    assert!(rest >= each);
+    let mut batch: Vec<_> = (0..count - 1)
+        .map(|index| notification(index as u8, padding))
+        .collect();
+    // One octet over: dropped, the ones before it held.
+    let over = notification(200, padding + rest - each + 1);
+    assert_eq!(length(&over), rest + 1);
+    batch.push(over);
+    unconfirmed(&mut log, &batch);
+    assert_eq!(log.held_notifications(), count - 1);
+    assert_eq!(log.held_notifications_dropped(), 1);
+    // Exactly at the bound: held.
+    let fills = notification(201, padding + rest - each);
+    assert_eq!(length(&fills), rest);
+    unconfirmed(&mut log, &[fills]);
+    assert_eq!(log.held_notifications(), count);
+    assert_eq!(log.held_notifications_dropped(), 1);
+    // Anything more is the newest, and dropped.
+    unconfirmed(&mut log, &[notification(202, 0), notification(203, 0)]);
+    assert_eq!(log.held_notifications(), count);
+    assert_eq!(log.held_notifications_dropped(), 3);
+    assert_eq!(
+        log.held
+            .notifications
+            .back()
+            .and_then(|held| held.invoke_id),
+        Some(201)
+    );
+    assert_eq!(
+        log.held
+            .notifications
+            .front()
+            .and_then(|held| held.invoke_id),
+        Some(0)
+    );
+}
+
+/// The job that stores the held notifications fails as storage fails
+/// again: their numbers are spent, and they are held again, ahead of any
+/// held since, to be numbered afresh once an image lands.
+#[test]
+fn held_notifications_whose_job_fails_are_held_again() {
+    let files = MemoryLogFiles::new();
+    let (mut log, images, id) = refusing(&files);
+    unconfirmed(&mut log, &[notification(id, 0), notification(id + 1, 0)]);
+    let total = log.total_record_count();
+    // The pass queues the image and the held batch behind it; the image
+    // fails, and the batch with it. Settled off the pass, which would ask
+    // for the next image.
+    log.advance_monotonic_time(Duration::from_secs(100));
+    log.wait_for_commits();
+    let _ = crate::durable::DurableWrites::settle_forgotten_writes(&mut log);
+    log.wait_for_commits();
+    assert_eq!(log.held_notifications(), 2, "held again");
+    let spent = log.total_record_count();
+    assert_eq!(spent, total + 2, "their numbers are spent");
+    unconfirmed(&mut log, &[notification(id + 2, 0)]);
+    images.fail.store(false, Ordering::SeqCst);
+    passes(&mut log, &[1_000, 2_000, 3_000]);
+    assert_eq!(log.held_notifications(), 0);
+    let served_ids = ids(&log);
+    assert_eq!(&served_ids[served_ids.len() - 3..], &[id, id + 1, id + 2]);
+    let numbered = numbers(&log);
+    assert!(
+        numbered[numbered.len() - 3..]
+            .iter()
+            .all(|number| *number > spent)
+    );
+}

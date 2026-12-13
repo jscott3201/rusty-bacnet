@@ -12714,6 +12714,16 @@ and starts a journal. 0.16 refuses that slot, so back up both `.slot0` and
 `.slot1` before the first start: going back to 0.16 means restoring them,
 and loses what was logged since.
 
+While its storage refuses records (it failed, and no image from memory has
+landed since), the log holds a peer's unconfirmed notifications in memory,
+unnumbered and not stored, and stores them ahead of newer ones once storage
+is back: staging such a batch returns `AuditBatchStage::Held`. The queue
+holds at most `MAX_HELD_NOTIFICATION_OCTETS` (1 MiB of encoded
+notifications); past it the newest are dropped, counted by
+`held_notifications_dropped()`. A restart loses what is held. Confirmed
+notifications are still refused with DEVICE / OPERATIONAL_PROBLEM, and
+local calls with their error.
+
 Unconfirmed receipt never emits a response and never stores a confirmed receipt.
 Query authorization, sustained rate limiting, and multi-log routing
 policy are not provided. The standalone server optionally forwards changed
