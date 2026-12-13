@@ -6,10 +6,11 @@
 //! or while the copy of a damaged journal is owed, the log takes no
 //! record. A peer's UnconfirmedAuditNotification has no answer to carry a
 //! refusal, so instead of being lost its notifications wait here, in
-//! arrival order, unnumbered and not stored. Once the log takes records
-//! again they are staged as one batch, numbered and written as any batch
-//! is, ahead of whatever arrives after them. Until then nothing held is
-//! served, forwarded or answered for as stored, and a restart loses them.
+//! arrival order, unnumbered and not stored. Once an image from memory
+//! has landed they are staged a peer batch at a time, numbered and
+//! written as any batch is, ahead of whatever arrives after them. Until
+//! then nothing held is served, forwarded or answered for as stored, and
+//! a restart loses them.
 //!
 //! The queue is bounded by the octets its notifications encode to
 //! ([`MAX_HELD_NOTIFICATION_OCTETS`]). Past it the newest notifications
@@ -38,6 +39,15 @@ use crate::durable::SaveWait;
 /// while it refuses records: 1 MiB. Past it the newest are dropped.
 pub const MAX_HELD_NOTIFICATION_OCTETS: usize = 1 << 20;
 
+/// The most notifications one chunk of what is held stages: one peer
+/// batch, as the server takes one (its `MAX_AUDIT_NOTIFICATIONS`).
+pub(super) const HELD_CHUNK_NOTIFICATIONS: usize = 256;
+
+/// The most encoded octets one chunk stages, the server's bound on one
+/// peer request (its `MAX_AUDIT_NOTIFICATION_BYTES`). A notification
+/// longer than that is a chunk of its own.
+pub(super) const HELD_CHUNK_OCTETS: usize = 64 * 1024;
+
 /// The notifications held, and what was dropped.
 #[derive(Default)]
 pub(super) struct Held {
@@ -54,17 +64,35 @@ pub(super) struct Held {
 }
 
 impl Held {
-    /// Count `count` notifications dropped, and say so as the count
-    /// passes each power of two.
-    fn drop_newest(&mut self, count: u64, oid: bacnet_types::primitives::ObjectIdentifier) {
+    /// Count `count` notifications dropped, and return whether the count
+    /// passed a power of two, when it is said.
+    fn count_dropped(&mut self, count: u64) -> bool {
         let before = self.dropped;
         self.dropped = self.dropped.saturating_add(count);
-        if before.checked_ilog2() != self.dropped.checked_ilog2() {
+        before.checked_ilog2() != self.dropped.checked_ilog2()
+    }
+
+    /// Count `count` notifications dropped because the queue is full.
+    fn drop_newest(&mut self, count: u64, oid: bacnet_types::primitives::ObjectIdentifier) {
+        if self.count_dropped(count) {
             log_warn!(
                 audit_log = %oid,
                 dropped = self.dropped,
                 "An Audit Log that refuses records has a full memory queue of unconfirmed \
                  notifications, and drops the newest"
+            );
+        }
+    }
+
+    /// Count `count` held notifications dropped because the log no longer
+    /// takes them once storage is back: Enable is off, or they do not fit.
+    fn drop_unstored(&mut self, count: u64, oid: bacnet_types::primitives::ObjectIdentifier) {
+        if self.count_dropped(count) {
+            log_warn!(
+                audit_log = %oid,
+                dropped = self.dropped,
+                "An Audit Log drops unconfirmed notifications it held while storage failed: \
+                 it no longer takes them (Enable is off, or they do not fit)"
             );
         }
     }
@@ -157,33 +185,55 @@ impl AuditLogObject {
         Ok(AuditBatchStage::Held)
     }
 
-    /// Stage what is held as one batch once the log takes records again,
-    /// so it is stored ahead of anything newer; the wait for its job, or
-    /// `None` when nothing is held or nothing was staged. Held
-    /// notifications the log can no longer take (Enable was turned off,
-    /// or they no longer fit the log's image) are dropped and counted.
+    /// Stage the oldest of what is held, once the log takes records
+    /// again, so it is stored ahead of anything newer: one chunk of at
+    /// most a peer batch ([`HELD_CHUNK_NOTIFICATIONS`],
+    /// [`HELD_CHUNK_OCTETS`]), since each notification is checked against
+    /// the records held under the database guard. The next chunk follows
+    /// once this one's job has settled. Returns the wait for its job, or
+    /// `None` when nothing is held or nothing was staged.
+    ///
+    /// A chunk that stores nothing (merged into records held already) or
+    /// that the log can no longer take (Enable turned off, or no longer
+    /// fitting the image; dropped and counted) moves on to the next, so
+    /// nothing newer is staged ahead of what is still held.
     pub(super) fn stage_held(&mut self) -> Option<SaveWait> {
-        if self.held.notifications.is_empty() || self.staged.is_some() || self.holds_notifications()
-        {
+        if self.staged.is_some() || self.holds_notifications() {
             return None;
         }
-        let held: Vec<_> = self.held.notifications.drain(..).collect();
-        self.held.lengths.clear();
-        self.held.octets = 0;
-        let count = held.len() as u64;
-        let staged = match self.notification_changes(&held, self.held.apdu_timeout_ms, None) {
-            Ok(Some((changes, true))) => self.queue_staged(changes, StagedKind::Held(held)),
-            // Merged into records the log holds already: nothing to store.
-            Ok(_) => return None,
-            Err(error) => Err(error),
-        };
-        match staged {
-            Ok(saved) => Some(saved),
-            Err(_) => {
-                self.held.drop_newest(count, self.oid);
-                None
+        while !self.held.notifications.is_empty() {
+            let chunk = self.held_chunk();
+            let count = chunk.len() as u64;
+            let staged = match self.notification_changes(&chunk, self.held.apdu_timeout_ms, None) {
+                Ok(Some((changes, true))) => self.queue_staged(changes, StagedKind::Held(chunk)),
+                // Merged into records the log holds already.
+                Ok(_) => continue,
+                Err(error) => Err(error),
+            };
+            match staged {
+                Ok(saved) => return Some(saved),
+                Err(_) => self.held.drop_unstored(count, self.oid),
             }
         }
+        None
+    }
+
+    /// Take the oldest held notifications, up to one chunk's bounds; at
+    /// least one.
+    fn held_chunk(&mut self) -> Vec<BACnetAuditNotification> {
+        let mut count = 0;
+        let mut octets = 0usize;
+        for length in &self.held.lengths {
+            let more = octets.saturating_add(*length);
+            if count == HELD_CHUNK_NOTIFICATIONS || (count > 0 && more > HELD_CHUNK_OCTETS) {
+                break;
+            }
+            count += 1;
+            octets = more;
+        }
+        self.held.lengths.drain(..count);
+        self.held.octets = self.held.octets.saturating_sub(octets);
+        self.held.notifications.drain(..count).collect()
     }
 
     /// Hold again, ahead of anything held since, notifications whose job

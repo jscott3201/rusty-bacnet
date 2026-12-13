@@ -10,6 +10,7 @@ use std::time::Duration;
 use bacnet_encoding::constructed::encode_audit_notification;
 use bacnet_types::constructed::BACnetAuditNotification;
 
+use super::held::{HELD_CHUNK_NOTIFICATIONS, HELD_CHUNK_OCTETS};
 use super::journal_tests::{
     INSTANCE, Images, clocked, fill_to_a_checkpoint, notification, numbers, record, served,
 };
@@ -228,4 +229,78 @@ fn held_notifications_wait_for_an_image_that_lands_and_a_failed_job_holds_them_a
             .iter()
             .all(|number| *number > spent)
     );
+}
+
+/// Storage that failed is back: after a first image failed at the pass
+/// at 50, the one at 200 lands while still being written as its pass
+/// looks at what is held, so it stages none of it.
+fn back(log: &mut AuditLogObject, images: &Images) {
+    images.fail.store(false, Ordering::SeqCst);
+    passes(log, &[100]);
+    let (reached, go) = images.hold();
+    log.advance_monotonic_time(Duration::from_secs(200));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the image was begun");
+    go.send(()).unwrap();
+    log.wait_for_commits();
+}
+
+/// What is held is staged a peer batch at a time: 256 notifications at
+/// most, the next only once that chunk's job has run.
+#[test]
+fn held_notifications_are_staged_at_most_a_peer_batch_of_them_at_a_time() {
+    let files = MemoryLogFiles::new();
+    let (mut log, images, _) = refusing(&files);
+    passes(&mut log, &[50]);
+    let batch: Vec<_> = (0..=HELD_CHUNK_NOTIFICATIONS)
+        .map(|index| notification(index as u8, index / 256))
+        .collect();
+    unconfirmed(&mut log, &batch);
+    assert_eq!(log.held_notifications(), HELD_CHUNK_NOTIFICATIONS + 1);
+    back(&mut log, &images);
+    let total = log.total_record_count();
+    log.advance_monotonic_time(Duration::from_secs(300));
+    assert_eq!(log.held_notifications(), 1, "one chunk staged");
+    log.wait_for_commits();
+    log.advance_monotonic_time(Duration::from_secs(301));
+    assert_eq!(log.held_notifications(), 0);
+    passes(&mut log, &[302, 303]);
+    // Stored or merged into the records the log held (whose ids some
+    // share), none dropped.
+    assert_eq!(log.held_notifications_dropped(), 0);
+    assert!(log.total_record_count() > total);
+    assert!(!log.store.storage_fault());
+}
+
+/// A chunk holds up to [`HELD_CHUNK_OCTETS`] of encoded notifications:
+/// ones that bring it to exactly that are staged together, and the next
+/// waits for the chunk after.
+#[test]
+fn a_chunk_of_held_notifications_holds_up_to_its_octets() {
+    let files = MemoryLogFiles::new();
+    let (mut log, images, _) = refusing(&files);
+    passes(&mut log, &[50]);
+    let padding = 10_000;
+    let each = length(&notification(0, padding));
+    let fit = HELD_CHUNK_OCTETS / each;
+    let rest = HELD_CHUNK_OCTETS - (fit - 1) * each;
+    let mut batch: Vec<_> = (0..fit - 1)
+        .map(|index| notification(index as u8, padding))
+        .collect();
+    let last = notification(100, padding + rest - each);
+    assert_eq!(length(&last), rest);
+    batch.push(last);
+    batch.push(notification(101, 0));
+    unconfirmed(&mut log, &batch);
+    back(&mut log, &images);
+    log.advance_monotonic_time(Duration::from_secs(300));
+    assert_eq!(
+        log.held_notifications(),
+        1,
+        "exactly the chunk's octets staged"
+    );
+    log.wait_for_commits();
+    passes(&mut log, &[301, 302]);
+    assert_eq!(log.held_notifications(), 0);
 }

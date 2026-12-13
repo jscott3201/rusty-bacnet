@@ -2698,9 +2698,13 @@ returns `AuditBatchStage::Held`. The bound is
 encoding. Past it the newest are dropped: a notification that does not
 fit is not held, and is counted in `held_notifications_dropped()`. A
 warning names the count each time it reaches a power of two, which
-limits the rate. Once storage is back the held batch is staged as one
-job ahead of any newer batch, at the server's pass or the next staging.
-If that job fails, its notifications go back to the front of the queue.
+limits the rate. Once an image has landed, what is held is staged
+ahead of any newer batch, at the server's pass or the next staging, in
+chunks of at most one peer batch (256 notifications or 64 KiB, the
+server's caps on one request), since each notification is checked
+against the records held under the database guard; the next chunk
+follows once the one before has settled. If a chunk's job fails, its
+notifications go back to the front of the queue.
 
 Nothing held is answered as stored. A confirmed batch is never held and
 keeps DEVICE / OPERATIONAL_PROBLEM; the server's request path refuses a
