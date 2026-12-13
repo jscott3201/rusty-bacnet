@@ -178,6 +178,29 @@ pub(crate) const fn backend_failed(detail: &'static str) -> PersistenceError {
     PersistenceError::new(PersistenceErrorKind::BackendFailed, detail)
 }
 
+/// Decide a tie: two slots whose images, `held` and `found` as each
+/// encodes in today's schema, have one generation. A tie is one image
+/// written twice, so the octets decide it, never a comparison of values
+/// (a record holding a NaN matches itself; -0.0 differs from +0.0).
+/// Returns the damage of each, `held`'s first: an image that does not
+/// encode is damaged, and is passed over as one that does not decode is.
+/// Two that encode to different octets are refused as damage, in
+/// `format`.
+pub(crate) fn tie(
+    held: Result<Vec<u8>, PersistenceError>,
+    found: Result<Vec<u8>, PersistenceError>,
+    format: &'static str,
+) -> Result<[Option<PersistenceError>; 2], PersistenceError> {
+    let damage = |error: PersistenceError| error.with_kind(PersistenceErrorKind::Damaged);
+    match (held, found) {
+        (Ok(held), Ok(found)) if held == found => Ok([None, None]),
+        (Ok(_), Ok(_)) => {
+            Err(damaged("slots hold different snapshots of one generation").in_format(format))
+        }
+        (held, found) => Ok([held.err().map(damage), found.err().map(damage)]),
+    }
+}
+
 #[cfg(test)]
 mod audit_log_tests;
 #[cfg(test)]

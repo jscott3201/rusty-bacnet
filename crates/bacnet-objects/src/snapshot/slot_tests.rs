@@ -129,3 +129,40 @@ fn a_tie_compares_octets_not_values() {
     let error = start([Some(&negative), Some(&positive)]).unwrap_err();
     assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
 }
+
+/// Of a tie, an image that decodes but does not encode is damage: its
+/// slot is passed over for the other, as a slot that does not decode is,
+/// and the start goes on rather than failing on the encode error.
+#[test]
+fn a_tied_image_that_does_not_encode_is_damage() {
+    let refused = || {
+        Err(super::refused_on_encode(
+            "holds a value the format can't keep",
+        ))
+    };
+    let format = "log snapshot";
+    let three = slot(3);
+    assert_eq!(
+        super::tie(Ok(three.clone()), Ok(three.clone()), format),
+        Ok([None, None])
+    );
+    let [held, found] = super::tie(refused(), Ok(three.clone()), format).unwrap();
+    assert_eq!(
+        held.map(|error| error.kind()),
+        Some(PersistenceErrorKind::Damaged)
+    );
+    assert!(found.is_none());
+    let [held, found] = super::tie(Ok(three.clone()), refused(), format).unwrap();
+    assert!(held.is_none());
+    assert_eq!(
+        found.map(|error| error.kind()),
+        Some(PersistenceErrorKind::Damaged)
+    );
+    let both = super::tie(refused(), refused(), format).unwrap();
+    assert!(
+        both.iter()
+            .all(|error| error.as_ref().is_some_and(|error| error.is_damage()))
+    );
+    let error = super::tie(Ok(three), Ok(slot(4)), format).unwrap_err();
+    assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
+}

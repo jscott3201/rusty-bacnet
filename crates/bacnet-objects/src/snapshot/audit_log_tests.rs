@@ -196,7 +196,7 @@ fn one_generation_twice_is_compared_as_version_3() {
     assert_eq!((chosen.slot, chosen.snapshot), (0, legacy));
     let error = newest([Some(&three), Some(&v3)]).unwrap_err();
     assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
-    assert!(error.to_string().contains("same generation"), "{error}");
+    assert!(error.to_string().contains("one generation"), "{error}");
 }
 
 /// A receipt key at its cap round-trips; a slot whose key runs one octet

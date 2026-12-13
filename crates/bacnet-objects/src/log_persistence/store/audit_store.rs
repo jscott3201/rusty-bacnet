@@ -53,6 +53,10 @@ pub(crate) struct AuditStore {
     /// When that wait ends, once a pass has started it.
     retry_at: Option<Duration>,
     released: bool,
+    /// Debug builds: the change jobs queued and not yet run, so
+    /// [`resync`](Self::resync) can check its rule.
+    #[cfg(debug_assertions)]
+    unsettled: alloc::vec::Vec<SaveTicket>,
 }
 
 /// An Audit Log's storage, opened and read, while the log takes the state
@@ -143,6 +147,8 @@ impl AuditStore {
             retry_delay: None,
             retry_at: None,
             released: false,
+            #[cfg(debug_assertions)]
+            unsettled: alloc::vec::Vec::new(),
         }
     }
 
@@ -206,6 +212,11 @@ impl AuditStore {
             checkpoint_only: true,
             ..Wake::default()
         });
+        #[cfg(debug_assertions)]
+        {
+            self.unsettled.retain(|queued| !queued.is_done());
+            self.unsettled.push(ticket.clone());
+        }
         ticket
     }
 
@@ -214,7 +225,20 @@ impl AuditStore {
     /// a staged change was dropped. The image is synchronized whole. A
     /// change it drops fails its job, so the log must not call this while
     /// a change it may take is queued or staged.
+    ///
+    /// At most one change job may still be to run, the log's own staged
+    /// change that the image drops; a debug build checks it.
     pub(crate) fn resync(&mut self, served: AuditLogSnapshot) {
+        #[cfg(debug_assertions)]
+        {
+            self.unsettled.retain(|queued| !queued.is_done());
+            debug_assert!(
+                self.unsettled.len() <= 1,
+                "an image from memory was queued with {} change jobs yet to run; \
+                 one change job at most may be",
+                self.unsettled.len()
+            );
+        }
         {
             let mut queue = self.queue.lock();
             if !queue.pending.is_empty() {

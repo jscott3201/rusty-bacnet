@@ -20,6 +20,7 @@ use super::staging_tests::{block_on, staged, staged_write};
 use super::test_support::storage;
 use super::{AuditLogObject, CompletedAuditReceipt};
 use crate::durable::{DurableWrites, PendingWrite};
+use crate::log_persistence::store::delta::Pending;
 use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 use crate::traits::{BACnetObject, Timed};
 
@@ -69,8 +70,10 @@ fn restart_serves_it(mut log: AuditLogObject, files: &MemoryLogFiles) {
 /// B1 (a): a batch is staged while the checkpoint an earlier record made
 /// due runs; the checkpoint fails, and the server's pass comes while the
 /// batch's job has not yet taken the queue. The pass leaves the batch
-/// alone, and its job, finding storage refusing, fails: the batch is
-/// refused, its number spent, never answered for while storage lacks it.
+/// alone: it queues no image from memory, which would drop the batch's
+/// transaction. The batch's job, finding storage refusing, fails with
+/// that: the batch is refused, its number spent, never answered for while
+/// storage lacks it. The test fails if the job ran before the pass.
 #[test]
 fn a_batch_staged_behind_a_failing_checkpoint_is_refused_not_answered_for() {
     let files = MemoryLogFiles::new();
@@ -92,9 +95,18 @@ fn a_batch_staged_behind_a_failing_checkpoint_is_refused_not_answered_for() {
     // Images land from here; the pass comes before the batch's job runs.
     images.fail.store(false, Ordering::SeqCst);
     log.advance_monotonic_time(Duration::from_secs(1));
+    assert!(
+        !batch.saved().is_ready(),
+        "the pass came before the job ran"
+    );
+    assert!(
+        log.store.refusing(),
+        "the pass queued no image over the batch"
+    );
     block_on(batch.saved());
     log.store.set_late(Duration::ZERO);
-    assert!(log.finish_notification_batch(batch).is_err());
+    let error = log.finish_notification_batch(batch).unwrap_err();
+    assert!(error.to_string().contains("failed earlier"), "{error}");
     assert_eq!(log.total_record_count(), total + 1, "its number is spent");
     assert!(!numbers(&log).contains(&(total + 1)));
     land_the_image(&mut log);
@@ -165,4 +177,26 @@ fn a_change_an_image_from_memory_dropped_before_it_was_stored_is_refused() {
     assert_eq!(log.total_record_count(), total + 1, "its number is spent");
     log.wait_for_commits();
     restart_serves_it(log, &files);
+}
+
+/// The rule `AuditStore::resync` keeps, checked in a debug build: an
+/// image from memory is queued with one change job at most still to run,
+/// the log's own staged change, which the image drops (as in the test
+/// above). A second would fail too, for a change no path meant to drop.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "one change job at most")]
+fn an_image_from_memory_over_two_unrun_change_jobs_is_a_bug() {
+    let files = MemoryLogFiles::new();
+    let images = Images::on(&files);
+    let (mut log, id) = near_a_checkpoint(&files, &images);
+    let (reached, _go) = images.hold();
+    log.add_record(record(id, 1_000)).unwrap();
+    reached.recv_timeout(WAIT).expect("the checkpoint was due");
+    let _batch = staged(log.stage_notification_batch(&[notification(id + 1, 0)], 2_000, None));
+    // A second change job, which no path of the log queues beside a
+    // staged one.
+    let _stray = log.store.queue(&Pending::default());
+    let image = log.current_snapshot();
+    log.store.resync(image);
 }
