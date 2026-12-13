@@ -154,6 +154,8 @@ pub mod sc_port;
 pub mod tags;
 pub mod write_config;
 
+use alloc::vec::Vec;
+
 // The codecs here return the stack's persisted-state error (#1833); its
 // home is `bacnet_types::error`, so this crate names it from there.
 pub(crate) use bacnet_types::error::{PersistenceError, PersistenceErrorKind};

@@ -17,6 +17,7 @@
 //! at once and then after a wait that doubles from a second to a minute
 //! ([`AuditStore::retry_due`]), as the three logs do.
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
