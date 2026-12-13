@@ -230,7 +230,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         // puts a written value into effect only when it answers
         // ReinitializeDevice (#2852).
         let sc_owner = (outputs.db()).own_sc_ports_internal(config.on_reinitialize.is_some());
-        let sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(sc_owner));
+        let sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(sc_owner, outputs.db()));
         let db = outputs.share();
         let cov_counters = Arc::new(crate::cov::AtomicCovCounters::default());
         let cov_table = Arc::new(RwLock::new(

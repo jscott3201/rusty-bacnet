@@ -19,9 +19,9 @@ use crate::mutation::MutationTrust;
 /// and only for a request that came over a direct BACnet/SC connection
 /// from the peer that originated it; a request a hub relayed, or a router
 /// forwarded, carries no principal (see [`crate::policy`]). The context
-/// never carries the value written to a setting. The value written to
-/// Command is no setting: it names the operation asked for, and is in
-/// [`kind`](Self::kind).
+/// never carries the value written to a setting, nor an octet written to
+/// a certificate File. The value written to Command is no setting: it
+/// names the operation asked for, and is in [`kind`](Self::kind).
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ScPortChangeContext {
@@ -126,10 +126,15 @@ pub struct ScPortDecisionCounters {
     pub command: ScPortKindCounters,
     /// Activations of what waits.
     pub activate: ScPortKindCounters,
+    /// Writes to the operational certificate's File: its data, or its
+    /// File_Size.
+    pub operational_certificate: ScPortKindCounters,
+    /// Writes to an issuer certificate's File, either slot.
+    pub issuer_certificate: ScPortKindCounters,
 }
 
 #[derive(Default)]
-pub(crate) struct ScPortDecisions([[AtomicU64; 2]; 4]);
+pub(crate) struct ScPortDecisions([[AtomicU64; 2]; 6]);
 
 impl ScPortDecisions {
     pub(crate) fn record(&self, kind: ScPortChangeKind, allowed: bool) {
@@ -138,6 +143,8 @@ impl ScPortDecisions {
             ScPortChangeKind::DirectAccept => 1,
             ScPortChangeKind::Command(_) => 2,
             ScPortChangeKind::Activate => 3,
+            ScPortChangeKind::OperationalCertificate => 4,
+            ScPortChangeKind::IssuerCertificate(_) => 5,
             // A kind added later is counted once it has a row here.
             _ => return,
         };
@@ -149,7 +156,14 @@ impl ScPortDecisions {
     }
 
     pub(crate) fn snapshot(&self) -> ScPortDecisionCounters {
-        let [direct_initiate, direct_accept, command, activate] = self.0.each_ref().map(|row| {
+        let [
+            direct_initiate,
+            direct_accept,
+            command,
+            activate,
+            operational_certificate,
+            issuer_certificate,
+        ] = self.0.each_ref().map(|row| {
             let [allow_total, deny_total] = row.each_ref().map(|n| n.load(Ordering::Relaxed));
             ScPortKindCounters {
                 allow_total,
@@ -161,6 +175,8 @@ impl ScPortDecisions {
             direct_accept,
             command,
             activate,
+            operational_certificate,
+            issuer_certificate,
         }
     }
 }

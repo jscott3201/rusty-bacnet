@@ -414,6 +414,10 @@ jobs:
       # nextest runs each test in its own process (.config/nextest.toml);
       # it does not run doctests, so cargo test --doc covers those.
       - run: cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES" --profile ci
+      # A server without sc-tls refuses certificate File writes (#2852); LINUX_FEATURES compiles those tests out.
+      - name: bacnet-server certificate File tests (without sc-tls)
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p bacnet-server --lib --locked --profile ci -E 'test(/files_unjudged/)'
       - run: cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$LINUX_FEATURES"
       # Tests that exist only with a feature off (the CLI's rebuild advice for
       # sc-tls and pcap); LINUX_FEATURES compiles them out.

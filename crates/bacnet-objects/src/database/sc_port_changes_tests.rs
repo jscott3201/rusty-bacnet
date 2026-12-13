@@ -61,11 +61,16 @@ fn port(instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::NETWORK_PORT, instance).unwrap()
 }
 
-/// A database at claim 24 with the SC ports 2 and 3 published over `link`,
+/// A database at claim 24 with the SC port 2 published over `link`,
 /// owned by a server that answers ReinitializeDevice, and its lease.
 fn served(link: &Arc<Link>) -> (ObjectDatabase, Arc<()>) {
+    served_ports(&[2], link)
+}
+
+/// The same with the SC ports `ports`, all on the one link.
+fn served_ports(ports: &[u32], link: &Arc<Link>) -> (ObjectDatabase, Arc<()>) {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
-    for instance in [2, 3] {
+    for instance in ports.iter().copied() {
         let name = format!("port-{instance}");
         // Each port names Files of its own.
         let base = 1000 * instance;
@@ -173,10 +178,6 @@ fn a_write_with_its_token_waits_for_activation() {
     assert_eq!(
         read(&db, 2, P::CHANGES_PENDING),
         PropertyValue::Boolean(true)
-    );
-    assert_eq!(
-        read(&db, 3, P::CHANGES_PENDING),
-        PropertyValue::Boolean(false)
     );
     assert_eq!(link.activated.load(Ordering::SeqCst), 0);
     let pending = db.sc_ports_pending_internal();
@@ -552,4 +553,72 @@ fn a_publication_drops_what_waited() {
     assert!(db.sc_ports_pending_internal().is_empty());
     assert_eq!(read(&db, 2, row), PropertyValue::Boolean(true));
     assert_eq!(code(activate(&mut db, &owner, decided)), NOT_DECIDED);
+}
+
+/// One link runs on one set of values, and each port keeps its own, so
+/// two ports lent the same link view take no change of any kind: their
+/// rows and Command are read-only, their certificate Files are no target
+/// and read Read_Only TRUE, a token of their owner changes nothing, and
+/// nothing reaches the link. A port alone on its link takes them all.
+#[test]
+fn ports_that_share_a_link_take_no_changes() {
+    use crate::file::FileWriteStart;
+    use crate::network_port::ScCertificateWrite as Write;
+    let link = Arc::new(Link::default());
+    let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
+    let file = |instance| ObjectIdentifier::new(ObjectType::FILE, instance).unwrap();
+    let writable = |db: &ObjectDatabase, instance: u32| {
+        let rows = db.get(&port(instance)).unwrap().property_metadata();
+        let always = crate::property_metadata::PropertyWriteCapability::Always;
+        let enable = rows.iter().find(|r| r.property_identifier == row).unwrap();
+        let command = rows.iter().any(|r| r.property_identifier == P::COMMAND);
+        (enable.write_capability == always, command)
+    };
+    let read_only = |db: &ObjectDatabase, instance: u32| {
+        let object = db.get(&file(instance)).unwrap();
+        object.read_property(P::READ_ONLY, None).unwrap() == PropertyValue::Boolean(true)
+    };
+    let pem = b"-----BEGIN CERTIFICATE-----\nbmV3\n-----END CERTIFICATE-----\n";
+
+    let (mut db, owner) = served_ports(&[2, 3], &link);
+    for instance in [2, 3] {
+        let oid = port(instance);
+        assert_eq!(writable(&db, instance), (false, false), "port {instance}");
+        let token = |kind| ScPortChange::new_internal(&owner, oid, kind);
+        let refused =
+            db.apply_sc_port_change_internal(token(Kind::DirectInitiate), &oid, row, &off());
+        assert_eq!(code(refused), DENIED);
+        let validate = PropertyValue::Enumerated(Command::VALIDATE_CHANGES.to_raw());
+        let kind = Kind::Command(Command::VALIDATE_CHANGES);
+        let refused = db.apply_sc_port_change_internal(token(kind), &oid, P::COMMAND, &validate);
+        assert_eq!(code(refused), DENIED);
+        assert_eq!(
+            db.sc_port_change_kind_internal(&oid, row, &off()).unwrap(),
+            None
+        );
+        for (slot, kind) in [
+            (0, Kind::OperationalCertificate),
+            (1, Kind::IssuerCertificate(1)),
+            (2, Kind::IssuerCertificate(2)),
+        ] {
+            let written = file(1000 * instance + slot);
+            assert!(read_only(&db, written.instance_number()), "File {written}");
+            assert_eq!(db.sc_certificate_file_internal(&written), None);
+            let stream = Write::Stream {
+                start: FileWriteStart::At(0),
+                data: pem,
+            };
+            let refused = db.apply_sc_certificate_write_internal(token(kind), &written, stream);
+            assert!(refused.is_err(), "File {written}");
+        }
+    }
+    assert!(db.sc_ports_pending_internal().is_empty());
+    assert_eq!(link.activated.load(Ordering::SeqCst), 0);
+
+    // Alone on its link, the same port takes them.
+    let (mut db, owner) = served(&link);
+    assert_eq!(writable(&db, 2), (true, true));
+    assert!(!read_only(&db, 2000));
+    assert!(db.sc_certificate_file_internal(&file(2000)).is_some());
+    apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
 }

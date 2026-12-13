@@ -289,7 +289,7 @@ pub(crate) fn handle_atomic_write_file(
     service_data: &[u8],
     buf: &mut BytesMut,
 ) -> Result<(), Error> {
-    write_file(db, service_data, buf, None, |_, _, _| {}).map_err(|failure| match failure {
+    write_file(db, service_data, buf, None, &mut Unobserved).map_err(|failure| match failure {
         AtomicWriteFileFailure::Service(error) => error,
         AtomicWriteFileFailure::Budget => unreachable!("unconfigured write has no budget"),
     })
@@ -315,7 +315,59 @@ pub(crate) fn handle_atomic_write_file_budgeted(
     buf: &mut BytesMut,
     budget: crate::server::AtomicWriteFileBudget,
 ) -> Result<(), AtomicWriteFileFailure> {
-    handle_atomic_write_file_observed(db, service_data, buf, budget, |_, _, _| {})
+    handle_atomic_write_file_observed(db, service_data, buf, budget, &mut Unobserved)
+}
+
+/// What watches an AtomicWriteFile under the caller's database guard.
+pub(crate) trait AtomicWriteObserver {
+    /// Whether the stream writes to `file` are the observer's to make
+    /// ([`commit_stream`](Self::commit_stream)). Such a File lends no
+    /// storage of its own to write, which is otherwise refused.
+    fn writes(&self, db: &ObjectDatabase, file: &ObjectIdentifier) -> bool;
+
+    /// Make the stream write to `file` in the File's place, when it is
+    /// one only the observer may make (a certificate File of a BACnet/SC
+    /// port, #2852): the position written at, or the refusal. `None` for
+    /// any other File, which its own storage takes. Called once the
+    /// request has passed every check ahead of the storage.
+    fn commit_stream(
+        &mut self,
+        db: &mut ObjectDatabase,
+        file: ObjectIdentifier,
+        start: FileWriteStart,
+        data: &[u8],
+    ) -> Option<Result<u64, Error>>;
+
+    /// The outcome of a request the service decoder accepted.
+    fn completed(
+        &mut self,
+        db: &mut ObjectDatabase,
+        target: ObjectIdentifier,
+        result: &Result<(), Error>,
+    );
+}
+
+/// No observer: every write is the File's own storage's.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) struct Unobserved;
+
+#[cfg(any(test, feature = "test-support"))]
+impl AtomicWriteObserver for Unobserved {
+    fn writes(&self, _: &ObjectDatabase, _: &ObjectIdentifier) -> bool {
+        false
+    }
+
+    fn commit_stream(
+        &mut self,
+        _: &mut ObjectDatabase,
+        _: ObjectIdentifier,
+        _: FileWriteStart,
+        _: &[u8],
+    ) -> Option<Result<u64, Error>> {
+        None
+    }
+
+    fn completed(&mut self, _: &mut ObjectDatabase, _: ObjectIdentifier, _: &Result<(), Error>) {}
 }
 
 /// Observe non-budget outcomes accepted by the service decoder, under the
@@ -327,9 +379,9 @@ pub(crate) fn handle_atomic_write_file_observed(
     service_data: &[u8],
     buf: &mut BytesMut,
     budget: crate::server::AtomicWriteFileBudget,
-    completed: impl FnOnce(&mut ObjectDatabase, ObjectIdentifier, &Result<(), Error>),
+    observer: &mut dyn AtomicWriteObserver,
 ) -> Result<(), AtomicWriteFileFailure> {
-    write_file(db, service_data, buf, Some(budget), completed)
+    write_file(db, service_data, buf, Some(budget), observer)
 }
 
 fn write_file(
@@ -337,7 +389,7 @@ fn write_file(
     service_data: &[u8],
     buf: &mut BytesMut,
     budget: Option<crate::server::AtomicWriteFileBudget>,
-    completed: impl FnOnce(&mut ObjectDatabase, ObjectIdentifier, &Result<(), Error>),
+    observer: &mut dyn AtomicWriteObserver,
 ) -> Result<(), AtomicWriteFileFailure> {
     use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
 
@@ -358,12 +410,12 @@ fn write_file(
     }
 
     let target = request.file_identifier;
-    let result = match execute_write_file(db, request, buf, budget) {
+    let result = match execute_write_file(db, request, buf, budget, observer) {
         Ok(()) => Ok(()),
         Err(AtomicWriteFileFailure::Service(error)) => Err(error),
         Err(AtomicWriteFileFailure::Budget) => return Err(AtomicWriteFileFailure::Budget),
     };
-    completed(db, target, &result);
+    observer.completed(db, target, &result);
     result.map_err(AtomicWriteFileFailure::Service)
 }
 
@@ -372,8 +424,11 @@ fn execute_write_file(
     request: bacnet_services::file::AtomicWriteFileRequest,
     buf: &mut BytesMut,
     budget: Option<crate::server::AtomicWriteFileBudget>,
+    observer: &mut dyn AtomicWriteObserver,
 ) -> Result<(), AtomicWriteFileFailure> {
     use bacnet_services::file::{AtomicWriteFileAck, FileWriteAccessMethod, FileWriteAckMethod};
+
+    let file = request.file_identifier;
 
     if request.file_identifier.object_type() != ObjectType::FILE {
         return Err(inconsistent_object_type().into());
@@ -409,7 +464,9 @@ fn execute_write_file(
     };
     validate_file_access_method(object, expected)?;
 
-    let storage = object.file_storage_mut().ok_or_else(file_access_denied)?;
+    if object.file_storage_mut().is_none() && !observer.writes(db, &file) {
+        return Err(file_access_denied().into());
+    }
 
     match request.access {
         FileWriteAccessMethod::Stream {
@@ -420,7 +477,12 @@ fn execute_write_file(
             if budget.is_some_and(|b| file_data.len() > b.max_stream_payload_octets) {
                 return Err(AtomicWriteFileFailure::Budget);
             }
-            let actual = storage.write_stream(start, &file_data)?;
+            // A File only the observer may write is written by it, or
+            // refused; it lends no storage of its own to write.
+            let actual = match observer.commit_stream(db, file, start, &file_data) {
+                Some(written) => written?,
+                None => file_storage(db, &file)?.write_stream(start, &file_data)?,
+            };
             let ack = AtomicWriteFileAck {
                 access: FileWriteAckMethod::Stream {
                     file_start_position: ack_position(actual)?,
@@ -444,7 +506,7 @@ fn execute_write_file(
             }) {
                 return Err(AtomicWriteFileFailure::Budget);
             }
-            let actual = storage.write_records(start, &file_record_data)?;
+            let actual = file_storage(db, &file)?.write_records(start, &file_record_data)?;
             let ack = AtomicWriteFileAck {
                 access: FileWriteAckMethod::Record {
                     file_start_record: ack_position(actual)?,
@@ -454,6 +516,17 @@ fn execute_write_file(
             Ok(())
         }
     }
+}
+
+/// The storage of the File at `file` to write, which the caller has found
+/// there under the guard it still holds.
+fn file_storage<'a>(
+    db: &'a mut ObjectDatabase,
+    file: &ObjectIdentifier,
+) -> Result<&'a mut dyn bacnet_objects::file::FileStorage, Error> {
+    db.get_mut(file)
+        .and_then(|object| object.file_storage_mut())
+        .ok_or_else(file_access_denied)
 }
 
 /// Map a request's 'File Start Position' / 'File Start Record' to a write

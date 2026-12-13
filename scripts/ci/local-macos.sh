@@ -73,6 +73,9 @@ if ! "$quick"; then
     || { echo "error: cargo-nextest not found; cargo install cargo-nextest --locked" >&2; exit 1; }
   step "tests (every macOS feature)"
   cargo nextest run --workspace --exclude rusty-bacnet --locked --features "$features"
+  # A server without sc-tls refuses certificate File writes (#2852); $features compiles those tests out.
+  step "bacnet-server certificate File tests (without sc-tls)"
+  cargo nextest run -p bacnet-server --lib --locked -E 'test(/files_unjudged/)'
   step "doctests"
   cargo test --doc --workspace --exclude rusty-bacnet --locked --features "$features"
   step "bacnet-cli tests (default features)"

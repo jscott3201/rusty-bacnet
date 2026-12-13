@@ -1,12 +1,17 @@
 //! Changes to the BACnet/SC ports a database holds (#2852, design note
-//! §6.4 and §6.5): the one way in for a write to a port's direct-connect
-//! settings or Command, and for the activation of what waits. Each takes
-//! an [`ScPortChange`], whose rules
+//! §6.4, §6.5 and §6.7): the one way in for a write to a port's
+//! direct-connect settings or Command, for a write to one of its
+//! certificate Files, and for the activation of what waits. Each takes an
+//! [`ScPortChange`], whose rules
 //! [`network_port::sc_change`](crate::network_port) gives.
 use super::*;
-use crate::network_port::{ScPortChange, ScPortChangeKind, ScPortPending};
+use crate::network_port::{
+    CertificateFile, ScCertificateWrite, ScPortChange, ScPortPending, ScPortTarget,
+    as_certificate_file,
+};
 use bacnet_types::enums::PropertyIdentifier as P;
 use bacnet_types::primitives::PropertyValue;
+use bacnet_types::sc_port::ScPortCertificatePems;
 
 impl ObjectDatabase {
     /// Take the BACnet/SC ports held for the server that serves this
@@ -33,31 +38,83 @@ impl ObjectDatabase {
                 port.own_sc_internal(&owner, activation);
             }
         }
+        self.sc_certificate_files_follow_ports();
         Some(owner)
     }
 
     /// What a write of `value` to `property` of `oid` would change on a
-    /// BACnet/SC port that takes the change now; `None` for anything else,
-    /// which the object's own write answers. An error is the answer to a
-    /// value such a port's row can never hold.
+    /// BACnet/SC port that takes the change now: a row of the port, or
+    /// the File_Size of one of its certificate Files. `None` for anything
+    /// else, which the object's own write answers. An error is the answer
+    /// to a value such a port's row can never hold.
     #[doc(hidden)]
     pub fn sc_port_change_kind_internal(
         &self,
         oid: &ObjectIdentifier,
         property: P,
         value: &PropertyValue,
-    ) -> Result<Option<ScPortChangeKind>, Error> {
-        match self.builtin_sc_port(oid) {
-            Some(port) => port.sc_change_kind(property, value),
-            None => Ok(None),
+    ) -> Result<Option<ScPortTarget>, Error> {
+        if oid.object_type() == ObjectType::FILE {
+            let size = property == P::FILE_SIZE;
+            return Ok(self.sc_certificate_file_internal(oid).filter(|_| size));
         }
+        let Some(port) = self.builtin_sc_port(oid) else {
+            return Ok(None);
+        };
+        let kind = port.sc_change_kind(property, value)?;
+        Ok(kind.map(|kind| ScPortTarget {
+            port: *oid,
+            kind,
+            hub_lent: false,
+        }))
+    }
+
+    /// What a write to the File `file` would change: `Some` when it is
+    /// the operational or an issuer certificate File of a BACnet/SC port
+    /// that names it and takes changes now. `None` for any other object,
+    /// the signing request's File included.
+    #[doc(hidden)]
+    pub fn sc_certificate_file_internal(&self, file: &ObjectIdentifier) -> Option<ScPortTarget> {
+        let (port, kind) = self.certificate_file(file)?.named_by();
+        self.builtin_sc_port(&port)?
+            .sc_certificate_target(file, kind)
+    }
+
+    /// The certificate File of a BACnet/SC port at `oid`, if that is what
+    /// the database holds there.
+    fn certificate_file(&self, oid: &ObjectIdentifier) -> Option<&CertificateFile> {
+        as_certificate_file(self.objects.get(oid)?)
+    }
+
+    /// What the three certificate Files of the BACnet/SC port `port` hold
+    /// now; `None` unless all three are there.
+    fn sc_certificate_pems(&self, port: &ObjectIdentifier) -> Option<ScPortCertificatePems> {
+        let files = self.builtin_sc_port(port)?.sc_profile_internal()?;
+        let [operational, first, second, _] = files.certificate_files.instances();
+        let pem = |instance| {
+            let oid = ObjectIdentifier::new(ObjectType::FILE, instance).ok()?;
+            Some(self.certificate_file(&oid)?.pem().to_vec())
+        };
+        Some(ScPortCertificatePems::new(
+            pem(operational)?,
+            [pem(first)?, pem(second)?],
+        ))
+    }
+
+    /// [`sc_certificate_pems`](Self::sc_certificate_pems) while something
+    /// waits on `port`, which is when a link is asked about them.
+    fn sc_waiting_pems(&self, port: &ObjectIdentifier) -> Option<ScPortCertificatePems> {
+        let waits = (self.builtin_sc_port(port)).is_some_and(|port| port.sc_changes_pending());
+        self.sc_certificate_pems(port).filter(|_| waits)
     }
 
     /// Make the change `change` allows: the write of `value` to `property`
     /// of `oid`. The target is judged again here, under the guard the
     /// caller holds: a token of another owner, or one that names another
     /// port, row or command value than this write touches, is refused with
-    /// PROPERTY / WRITE_ACCESS_DENIED and changes nothing.
+    /// PROPERTY / WRITE_ACCESS_DENIED and changes nothing. A write of
+    /// File_Size to a certificate File is
+    /// [`apply_sc_certificate_write_internal`](Self::apply_sc_certificate_write_internal)'s.
     #[doc(hidden)]
     pub fn apply_sc_port_change_internal(
         &mut self,
@@ -66,10 +123,158 @@ impl ObjectDatabase {
         property: P,
         value: &PropertyValue,
     ) -> Result<(), Error> {
+        if oid.object_type() == ObjectType::FILE {
+            return match (property, value) {
+                (P::FILE_SIZE, PropertyValue::Unsigned(size)) => {
+                    let write = ScCertificateWrite::Size(*size);
+                    self.apply_sc_certificate_write_internal(change, oid, write)
+                        .map(drop)
+                }
+                (P::FILE_SIZE, _) => Err(crate::common::invalid_data_type_error()),
+                _ => Err(crate::common::write_access_denied_error()),
+            };
+        }
         let now = crate::clock::current_datetime(self.clocks.clock.as_deref());
+        let files = self.sc_waiting_pems(oid).filter(|_| property == P::COMMAND);
         match self.builtin_sc_port_mut(oid) {
-            Some(port) => port.apply_sc_change(change, property, value, now),
+            Some(port) => port.apply_sc_change(change, property, value, now, files),
             None => Err(crate::common::write_access_denied_error()),
+        }
+    }
+
+    /// Make the write `change` allows to `file`, a certificate File of a
+    /// BACnet/SC port: the position written at, for a stream write. The
+    /// target is judged again here, under the guard the caller holds. A
+    /// token of another owner, or one that names another port or another
+    /// File's kind than the port that names `file` and its kind, a port
+    /// that takes no changes or lends a hub, and any object but such a
+    /// File are refused, SERVICES / FILE_ACCESS_DENIED for a stream write
+    /// and PROPERTY / WRITE_ACCESS_DENIED for a write of File_Size; then
+    /// the File's own rules apply (a whole certificate, one PEM block,
+    /// within 64 KiB). A refusal changes nothing: not the File, what
+    /// waits on the port or its change generation.
+    ///
+    /// The File holds what was written. The port's copy in effect stays
+    /// as it was until an activation, and its Changes_Pending follows
+    /// whether the two differ.
+    #[doc(hidden)]
+    pub fn apply_sc_certificate_write_internal(
+        &mut self,
+        change: ScPortChange<'_>,
+        file: &ObjectIdentifier,
+        write: ScCertificateWrite<'_>,
+    ) -> Result<u64, Error> {
+        let named = self.certificate_file(file).map(CertificateFile::named_by);
+        let allowed = named.and_then(|(port, kind)| {
+            let generation =
+                (self.builtin_sc_port(&port)?).sc_certificate_change(change, file, kind)?;
+            Some((port, kind, generation))
+        });
+        let Some((port, kind, generation)) = allowed else {
+            return Err(write.denied());
+        };
+        let held = self
+            .certificate_file_mut(file)
+            .ok_or_else(|| write.denied())?;
+        let before = held.pem().len();
+        let at = held.write(write)?;
+        if matches!(write, ScCertificateWrite::Size(size) if size == before as u64) {
+            // Nothing was written, so nothing moves on.
+            return Ok(at);
+        }
+        let differs = (self.certificate_file(file).map(CertificateFile::pem))
+            != (self.builtin_sc_port(&port)).and_then(|port| port.sc_activated_certificate(kind));
+        if let Some(port) = self.builtin_sc_port_mut(&port) {
+            port.sc_certificate_written(kind, differs, generation);
+        }
+        Ok(at)
+    }
+
+    /// [`certificate_file`](Self::certificate_file), to write to.
+    fn certificate_file_mut(&mut self, oid: &ObjectIdentifier) -> Option<&mut CertificateFile> {
+        if oid.object_type() != ObjectType::FILE {
+            return None;
+        }
+        self.objects
+            .get_mut(oid)?
+            .as_mut()
+            .as_stored_any_mut(crate::traits::ObjectStorageAccess(()))
+            .downcast_mut()
+    }
+
+    /// Tell each BACnet/SC port whether another was lent the same link
+    /// view, after a publication: such ports take no changes (one link
+    /// runs on one set of values, and each port keeps its own).
+    pub(super) fn sc_ports_mark_shared(&mut self) {
+        let ports = self.sc_port_oids();
+        let shared = |port: &ObjectIdentifier| {
+            let held = self.builtin_sc_port(port)?;
+            let others = ports.iter().filter(|other| *other != port);
+            let mut others = others.filter_map(|other| self.builtin_sc_port(other));
+            Some(others.any(|other| held.sc_status_shared_with(other)))
+        };
+        let marks: Vec<bool> = (ports.iter())
+            .map(|port| shared(port).unwrap_or(true))
+            .collect();
+        for (port, shared) in ports.iter().zip(marks) {
+            if shared {
+                log_warn!(
+                    object = %port,
+                    "this BACnet/SC port shares its link with another port, so it takes \
+                     no changes: its settings, Command and certificate Files are read-only"
+                );
+            }
+            if let Some(held) = self.builtin_sc_port_mut(port) {
+                held.set_sc_shared(shared);
+            }
+        }
+    }
+
+    /// The instances of the certificate Files a write can change, of
+    /// every BACnet/SC port held: each port's operational and issuer
+    /// certificate Files, as its declaration names them.
+    #[doc(hidden)]
+    pub fn sc_certificate_file_instances_internal(&self) -> Vec<u32> {
+        let ports = self.sc_port_oids();
+        let profiles = ports
+            .iter()
+            .filter_map(|port| self.builtin_sc_port(port)?.sc_profile_internal());
+        profiles
+            .flat_map(|profile| {
+                let [operational, first, second, _] = profile.certificate_files.instances();
+                [operational, first, second]
+            })
+            .collect()
+    }
+
+    /// Tell each certificate File of the BACnet/SC ports held whether a
+    /// write to it can take effect now, which its Read_Only follows:
+    /// after a publication, and once a server has taken the ports. It is
+    /// a snapshot (a File can't see its port), while a write's target is
+    /// judged as the port stands when the write is made; the two differ
+    /// only if a link's `can_change` moves in between, and then the write
+    /// is refused whatever Read_Only read.
+    pub(super) fn sc_certificate_files_follow_ports(&mut self) {
+        for port in self.sc_port_oids() {
+            let Some(held) = self.builtin_sc_port(&port) else {
+                continue;
+            };
+            let takes = held.sc_files_take_writes();
+            let Some(files) = held
+                .sc_profile_internal()
+                .map(|profile| profile.certificate_files)
+            else {
+                continue;
+            };
+            for instance in files.instances() {
+                let named = ObjectIdentifier::new(ObjectType::FILE, instance)
+                    .ok()
+                    .and_then(|oid| self.certificate_file_mut(&oid))
+                    .filter(|file| file.named_by().0 == port);
+                if let Some(file) = named {
+                    file.set_port_takes_changes(takes);
+                }
+            }
         }
     }
 
@@ -87,7 +292,7 @@ impl ObjectDatabase {
     pub fn sc_ports_pending_internal(&self) -> Vec<ScPortPending> {
         self.sc_port_oids()
             .iter()
-            .filter_map(|oid| self.builtin_sc_port(oid)?.sc_pending())
+            .filter_map(|oid| (self.builtin_sc_port(oid)?).sc_pending(self.sc_waiting_pems(oid)))
             .collect()
     }
 
@@ -105,8 +310,9 @@ impl ObjectDatabase {
         port: &ObjectIdentifier,
         generation: u64,
     ) -> Result<(), Error> {
+        let files = self.sc_waiting_pems(port);
         match self.builtin_sc_port_mut(port) {
-            Some(port) => port.activate_sc_changes(change, generation),
+            Some(port) => port.activate_sc_changes(change, generation, files),
             None => Err(Error::protocol(
                 ErrorClass::SERVICES,
                 ErrorCode::SERVICE_REQUEST_DENIED,
@@ -115,6 +321,9 @@ impl ObjectDatabase {
     }
 }
 
+#[cfg(test)]
+#[path = "sc_port_files_tests.rs"]
+mod file_tests;
 #[cfg(test)]
 #[path = "sc_port_changes_tests.rs"]
 mod tests;

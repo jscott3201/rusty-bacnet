@@ -147,7 +147,9 @@ mod file {
     ///   is an error, not an empty store. Only a path that holds nothing,
     ///   in a directory that passes the checks below or does not exist, is
     ///   `None`.
-    /// - **Unix: who can write it.** A load and a save both refuse a
+    /// - **Unix: who can write it.** On Linux, Android, Apple systems and
+    ///   the BSDs (FreeBSD, DragonFly, OpenBSD, NetBSD), where this crate
+    ///   has the calls for it. A load and a save both refuse a
     ///   directory that its group or others can write to, or that belongs
     ///   to anyone but this process's effective user or root. A load also
     ///   refuses a file that belongs to another user or that its group or
@@ -155,6 +157,11 @@ mod file {
     ///   and on the file opened through it, so what is checked is what is
     ///   read. Directories further up the path are not checked, and
     ///   neither are access control lists: keep both as tight.
+    /// - **Any other Unix-like system: every save and every load is
+    ///   refused**, before anything is read or written, with an error
+    ///   that says to supply your own [`ScPortPersistence`]. There is no
+    ///   checked open there, and the backend does not fall back to one
+    ///   that checks nothing.
     /// - **Windows: every save is refused.** std gives no way to
     ///   synchronize a directory there or to ask for a rename that is
     ///   written through, so after a power loss shortly after a save the
@@ -249,6 +256,8 @@ mod file {
             sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
         ) -> Result<(), Error> {
             let octets = format::encode(port, snapshot)?;
+            #[cfg(unix)]
+            unix::checked::available()?;
             let mut parents = fs::DirBuilder::new();
             parents.recursive(true);
             #[cfg(unix)]
@@ -281,12 +290,108 @@ mod file {
     pub(super) mod unix {
         use std::os::unix::fs::MetadataExt as _;
 
-        use nix::errno::Errno;
-        use nix::fcntl::{self, OFlag};
-        use nix::sys::stat::Mode;
-        use nix::unistd::geteuid;
-
         use super::*;
+
+        /// The calls the checks are made of, on the systems this crate
+        /// takes `nix` for: the ones the transport crate takes it for.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ))]
+        pub(in super::super) mod checked {
+            use std::ffi::OsStr;
+            use std::fs::File;
+            use std::io;
+            use std::path::Path;
+
+            use nix::errno::Errno;
+            use nix::fcntl::{self, OFlag};
+            use nix::sys::stat::Mode;
+
+            /// Whether this system has the calls: it does.
+            pub(in super::super::super) fn available() -> io::Result<()> {
+                Ok(())
+            }
+
+            /// The effective user of this process.
+            pub(in super::super) fn user() -> u32 {
+                nix::unistd::geteuid().as_raw()
+            }
+
+            fn opened<T: Into<File>>(opened: nix::Result<T>) -> io::Result<Option<File>> {
+                match opened {
+                    Ok(file) => Ok(Some(file.into())),
+                    Err(Errno::ENOENT) => Ok(None),
+                    Err(error) => Err(error.into()),
+                }
+            }
+
+            /// The directory at `path`, or `None` when nothing is there.
+            pub(in super::super) fn open_directory(path: &Path) -> io::Result<Option<File>> {
+                let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+                opened(fcntl::open(path, flags, Mode::empty()))
+            }
+
+            /// `name` in `directory`, opened as itself: no link followed,
+            /// and no waiting on a FIFO or a terminal put at the name, as
+            /// `durable::open_as_itself`. `None` when nothing is there.
+            pub(in super::super) fn open_in(
+                directory: &File,
+                name: &OsStr,
+            ) -> io::Result<Option<File>> {
+                let flags = OFlag::O_RDONLY
+                    | OFlag::O_NOFOLLOW
+                    | OFlag::O_NONBLOCK
+                    | OFlag::O_NOCTTY
+                    | OFlag::O_CLOEXEC;
+                opened(fcntl::openat(directory, name, flags, Mode::empty()))
+            }
+        }
+
+        /// The same calls on any other Unix-like system, where this crate
+        /// has none of them: each refuses, so a load and a save both fail
+        /// closed and nothing falls back to an open that checks nothing.
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        )))]
+        pub(in super::super) mod checked {
+            use std::ffi::OsStr;
+            use std::fs::File;
+            use std::io;
+            use std::path::Path;
+
+            /// Whether this system has the calls: it does not.
+            pub(in super::super::super) fn available() -> io::Result<()> {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "a BACnet/SC port's stored state cannot be checked on this platform \
+                     (no owner and no-follow checks here): supply your own ScPortPersistence",
+                ))
+            }
+
+            pub(in super::super) fn user() -> u32 {
+                u32::MAX
+            }
+
+            pub(in super::super) fn open_directory(_: &Path) -> io::Result<Option<File>> {
+                available().map(|()| None)
+            }
+
+            pub(in super::super) fn open_in(_: &File, _: &OsStr) -> io::Result<Option<File>> {
+                available().map(|()| None)
+            }
+        }
 
         /// Write permission for the group or for others.
         const OTHERS_WRITE: u32 = 0o022;
@@ -331,14 +436,11 @@ mod file {
             /// ([`directory_fault`]). `None` when it is not there.
             pub(super) fn open_directory(&self) -> Result<Option<File>, Error> {
                 let path = self.directory();
-                let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
-                let directory = match fcntl::open(path, flags, Mode::empty()) {
-                    Ok(directory) => File::from(directory),
-                    Err(Errno::ENOENT) => return Ok(None),
-                    Err(error) => return Err(io::Error::from(error).into()),
+                let Some(directory) = checked::open_directory(path)? else {
+                    return Ok(None);
                 };
                 let metadata = directory.metadata()?;
-                match directory_fault(metadata.mode(), metadata.uid(), geteuid().as_raw()) {
+                match directory_fault(metadata.mode(), metadata.uid(), checked::user()) {
                     Some(why) => Err(self.refused(path, why)),
                     None => Ok(Some(directory)),
                 }
@@ -353,20 +455,11 @@ mod file {
                 };
                 let name = (self.path.file_name())
                     .ok_or_else(|| self.refused(&self.path, "must be a file"))?;
-                // As `durable::open_as_itself`: no link followed, and no
-                // waiting on a FIFO or a terminal put at the name.
-                let flags = OFlag::O_RDONLY
-                    | OFlag::O_NOFOLLOW
-                    | OFlag::O_NONBLOCK
-                    | OFlag::O_NOCTTY
-                    | OFlag::O_CLOEXEC;
-                let file = match fcntl::openat(&directory, name, flags, Mode::empty()) {
-                    Ok(file) => File::from(file),
-                    Err(Errno::ENOENT) => return Ok(None),
-                    Err(error) => return Err(io::Error::from(error).into()),
+                let Some(file) = checked::open_in(&directory, name)? else {
+                    return Ok(None);
                 };
                 let metadata = file.metadata()?;
-                let user = geteuid().as_raw();
+                let user = checked::user();
                 match file_fault(metadata.is_file(), metadata.mode(), metadata.uid(), user) {
                     Some(why) => Err(self.refused(&self.path, why)),
                     None => Ok(Some(file)),
@@ -400,6 +493,76 @@ mod file {
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+// Not on a Unix-like system with no checked open: there the backend
+// refuses every load and save, which `platform_tests` pins.
+#[cfg(all(
+    test,
+    feature = "std",
+    any(
+        not(unix),
+        any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        )
+    )
+))]
 #[path = "sc_persistence_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "std", unix))]
+mod platform_tests {
+    use super::*;
+    use bacnet_types::enums::ObjectType;
+
+    /// The file backend checks who can write its file only where this
+    /// crate has the calls for it. On any other Unix-like system it
+    /// refuses a load and a save alike, says to supply another backend,
+    /// and touches nothing.
+    #[test]
+    fn a_unix_like_system_has_the_checked_open_or_refuses_both_ways() {
+        let checked = cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd"
+        ));
+        let available = file::unix::checked::available();
+        assert_eq!(available.is_ok(), checked);
+        if let Err(error) = available {
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        }
+        /// Removes the test's directory when the test ends, a failed
+        /// assertion included.
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let name = format!("rb-2852-platform-{}", std::process::id());
+        let scratch = Scratch(std::env::temp_dir().join(name));
+        let directory = &scratch.0;
+        let _ = std::fs::remove_dir_all(directory);
+        let store = FileScPortPersistence::new(directory.join("deeper/port")).unwrap();
+        let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap();
+        let snapshot = ScPortSnapshot::new(b"certificate".to_vec(), Default::default(), true, true);
+        let (saved, loaded) = (store.save(port, &snapshot), store.load(port));
+        assert_eq!(saved.is_ok(), checked);
+        assert_eq!(loaded.is_ok(), checked);
+        if !checked {
+            for error in [saved.unwrap_err(), loaded.unwrap_err()] {
+                let said = error.to_string();
+                assert!(said.contains("supply your own ScPortPersistence"), "{said}");
+            }
+            assert!(!directory.exists(), "a refused save wrote");
+        }
+    }
+}

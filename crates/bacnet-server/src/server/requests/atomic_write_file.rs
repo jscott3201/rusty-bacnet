@@ -10,13 +10,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     ) -> Apdu {
         let service_choice = ConfirmedServiceChoice::ATOMIC_WRITE_FILE;
         let mut buf = BytesMut::new();
-        match handlers::handle_atomic_write_file_observed(
-            db,
-            request,
-            &mut buf,
-            budget,
-            |db, target, result| audit.file_completed(db, target, result),
-        ) {
+        match handlers::handle_atomic_write_file_observed(db, request, &mut buf, budget, audit) {
             Ok(()) => Apdu::ComplexAck(ComplexAck {
                 segmented: false,
                 more_follows: false,
