@@ -378,8 +378,10 @@ impl<F: ImageFamily> WriterSide<F> {
         }
         let Some(journal) = journal.as_mut() else {
             // An image from memory queued meanwhile cannot land: the log
-            // goes on refusing.
-            self.queue.lock().refusing = true;
+            // goes on refusing, and storage fails it.
+            let mut queue = self.queue.lock();
+            queue.refusing = true;
+            queue.fault = true;
             return Err(Error::invalid_config("log storage is closed"));
         };
         if wake.checkpoint_only {

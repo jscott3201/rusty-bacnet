@@ -18,6 +18,8 @@ use super::test_support::storage;
 use super::{AuditBatchStage, AuditLogObject, CompletedAuditReceipt, MAX_HELD_NOTIFICATION_OCTETS};
 use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 use crate::traits::Timed;
+use bacnet_types::enums::{ErrorClass, ErrorCode};
+use bacnet_types::error::{Error, RemoteError};
 
 /// A log whose storage refuses: the checkpoint a record made due failed,
 /// and every image fails until `images.fail` is cleared.
@@ -72,6 +74,8 @@ fn ids(log: &AuditLogObject) -> Vec<u8> {
 fn held_notifications_are_stored_once_storage_is_back_ahead_of_newer_ones() {
     let files = MemoryLogFiles::new();
     let (mut log, images, id) = refusing(&files);
+    // The first pass writes the image at once, which fails.
+    passes(&mut log, &[50]);
     let before = served(&log);
     for held in [id, id + 1] {
         let stage = unconfirmed(&mut log, &[notification(held, 0)]);
@@ -82,20 +86,18 @@ fn held_notifications_are_stored_once_storage_is_back_ahead_of_newer_ones() {
     // A confirmed batch keeps its refusal: it is not held.
     let receipt = CompletedAuditReceipt::new(vec![1], 1_000).unwrap();
     let confirmed = log.stage_notification_batch(&[notification(90, 0)], 2_000, Some(receipt));
-    if let Ok(AuditBatchStage::Staged(batch)) = confirmed {
-        block_on(batch.saved());
-        assert!(log.finish_notification_batch(batch).is_err());
-    } else {
-        assert!(confirmed.is_err(), "{confirmed:?}");
-    }
+    assert!(
+        matches!(&confirmed, Err(Error::Remote(RemoteError::Error { class, code }))
+            if *class == ErrorClass::DEVICE && *code == ErrorCode::OPERATIONAL_PROBLEM),
+        "expected DEVICE / OPERATIONAL_PROBLEM, got {confirmed:?}"
+    );
     assert_eq!(log.held_notifications(), 2);
     let total = log.total_record_count();
 
     images.fail.store(false, Ordering::SeqCst);
-    // The first pass starts the wait, the second writes the image and
-    // stages the held notifications behind it.
-    log.advance_monotonic_time(Duration::from_secs(100));
-    log.advance_monotonic_time(Duration::from_secs(200));
+    // The pass at 100 starts the wait; the one at 200 writes the image,
+    // and the held notifications are staged once it has landed.
+    passes(&mut log, &[100, 200]);
     // A batch that comes once storage is back waits for the held ones.
     let later = loop {
         match unconfirmed(&mut log, &[notification(id + 2, 0)]) {
@@ -172,27 +174,50 @@ fn the_held_queue_holds_up_to_its_bound_and_drops_the_newest() {
     );
 }
 
-/// The job that stores the held notifications fails as storage fails
-/// again: their numbers are spent, and they are held again, ahead of any
-/// held since, to be numbered afresh once an image lands.
+/// What is held waits for an image that lands: an image that fails, or
+/// one still being written, stages none of it and spends none of its
+/// numbers, and a batch that comes meanwhile is held, not staged behind
+/// the image. Once an image has landed, a held job that storage fails
+/// spends its numbers, and its notifications are held again, ahead of
+/// any held since, to be numbered afresh.
 #[test]
-fn held_notifications_whose_job_fails_are_held_again() {
+fn held_notifications_wait_for_an_image_that_lands_and_a_failed_job_holds_them_again() {
     let files = MemoryLogFiles::new();
     let (mut log, images, id) = refusing(&files);
     unconfirmed(&mut log, &[notification(id, 0), notification(id + 1, 0)]);
     let total = log.total_record_count();
-    // The pass queues the image and the held batch behind it; the image
-    // fails, and the batch with it. Settled off the pass, which would ask
-    // for the next image.
+    let (reached, go) = images.hold();
     log.advance_monotonic_time(Duration::from_secs(100));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the image was begun");
+    let stage = unconfirmed(&mut log, &[notification(id + 2, 0)]);
+    assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
+    go.send(()).unwrap();
     log.wait_for_commits();
+    // The pass at 200 starts the wait; the one at 300 fails again.
+    passes(&mut log, &[200, 300]);
+    assert_eq!(log.held_notifications(), 3);
+    assert_eq!(log.total_record_count(), total, "no held number is spent");
+
+    // An image lands at 500; the held job then fails once.
+    images.fail.store(false, Ordering::SeqCst);
+    let (reached, go) = images.hold();
+    log.advance_monotonic_time(Duration::from_secs(400));
+    log.advance_monotonic_time(Duration::from_secs(500));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the image was begun");
+    go.send(()).unwrap();
+    log.wait_for_commits();
+    assert_eq!(log.held_notifications(), 3, "nothing staged at that pass");
+    images.inner.fail_next();
+    passes(&mut log, &[600]);
     let _ = crate::durable::DurableWrites::settle_forgotten_writes(&mut log);
     log.wait_for_commits();
-    assert_eq!(log.held_notifications(), 2, "held again");
+    assert_eq!(log.held_notifications(), 3, "held again");
     let spent = log.total_record_count();
-    assert_eq!(spent, total + 2, "their numbers are spent");
-    unconfirmed(&mut log, &[notification(id + 2, 0)]);
-    images.fail.store(false, Ordering::SeqCst);
+    assert_eq!(spent, total + 3, "the failed job's numbers are spent");
     passes(&mut log, &[1_000, 2_000, 3_000]);
     assert_eq!(log.held_notifications(), 0);
     let served_ids = ids(&log);
