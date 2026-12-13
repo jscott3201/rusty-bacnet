@@ -314,8 +314,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// that answers ReinitializeDevice: for a test that sets the ports up
     /// once the server runs.
     pub(super) async fn own_sc_ports_for_test(&mut self) {
-        let owner = self.db.write().await.own_sc_ports_internal(true);
-        self.sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(owner));
+        let mut db = self.db.write().await;
+        let owner = db.own_sc_ports_internal(true);
+        self.sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(owner, &db));
     }
 
     /// The retained server's own confirmed-request handles.

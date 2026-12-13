@@ -48,12 +48,15 @@ pub use bip_config::BipPortConfig;
 pub(crate) use bip6_config::Bip6Bind;
 pub use bip6_config::Bip6PortConfig;
 pub use certificate_file::MAX_CERTIFICATE_FILE_OCTETS;
-pub(crate) use certificate_file::{CertificateFile, CertificateKind, is_certificate_file};
+pub use certificate_file::ScCertificateWrite;
+pub(crate) use certificate_file::{
+    CertificateFile, CertificateKind, as_certificate_file, is_certificate_file,
+};
 use ip_config::IpConfig;
 pub(crate) use ip_config::{PortAddress, PortBind};
 pub(crate) use registration::Reserved;
 pub use sc::SC_PROPRIETARY_NETWORK_TYPE;
-pub use sc_change::{ScPortChange, ScPortChangeKind, ScPortPending};
+pub use sc_change::{ScPortChange, ScPortChangeKind, ScPortPending, ScPortTarget};
 #[cfg(feature = "std")]
 pub use sc_persistence::FileScPortPersistence;
 pub use sc_persistence::{ScPortPersistence, ScPortSnapshot};

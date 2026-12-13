@@ -40,6 +40,25 @@
 //! ([`ScPortStatus::can_change`]); on any other they stay read-only, since
 //! a written value could never take effect.
 //!
+//! **One port a link.** A port takes no change of any kind (the enables,
+//! Command, its certificate Files) while another port of the database was
+//! lent the same link view. Each port keeps its own waiting values, copy
+//! in effect and generation, and one link can run on one set only: two
+//! ports could otherwise activate different sets on it, or one could
+//! report a certificate in effect that the other had replaced. Such ports
+//! stay read-only, and the publication's log says why. Activating one set
+//! for every port of a link is a later design.
+//!
+//! **Certificates.** A write to the operational certificate File or an
+//! issuer certificate File (Clauses 12.56.Y24 and Y25) carries a token
+//! too, of that File's kind for the port that names it
+//! ([`apply_sc_certificate_write_internal`](crate::database::ObjectDatabase::apply_sc_certificate_write_internal)).
+//! The File holds what was written; the port keeps the copy in effect, and
+//! Changes_Pending reads TRUE while a File differs from it. A link checks
+//! and activates the three as one set ([`ScPortCertificatePems`]). A port
+//! whose declaration lends a hub refuses every such write, token or not:
+//! the hub's TLS configuration is the application's.
+//!
 //! **Command** (Clause 12.56.14) is served by such a port, with
 //! Command_Validation_Result (Clause 12.56.Y28). VALIDATE_CHANGES has the
 //! link check the waiting values, changing nothing, and records the
@@ -53,11 +72,11 @@ use bacnet_types::enums::{ErrorClass, ErrorCode, NetworkPortCommand, PropertyIde
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, Time};
 use bacnet_types::protocol_revision::ProtocolRevision;
-use bacnet_types::sc_port::{ScPortChanges, ScPortRefusal, ScPortStatus};
+use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges, ScPortRefusal, ScPortStatus};
 use bytes::BytesMut;
 
-use super::NetworkPortObject;
 use super::sc::ScPort;
+use super::{CertificateKind, NetworkPortObject};
 use crate::common;
 use crate::prelude::*;
 
@@ -74,6 +93,38 @@ pub enum ScPortChangeKind {
     Command(NetworkPortCommand),
     /// Putting the port's waiting values into effect.
     Activate,
+    /// A write to the File that holds the port's operational certificate:
+    /// its data, or its File_Size.
+    OperationalCertificate,
+    /// The same for the File of an issuer certificate, slot 1 or 2.
+    IssuerCertificate(u8),
+}
+
+impl ScPortChangeKind {
+    /// The kind a write to a certificate File of `kind` is; none for the
+    /// signing request's, which takes no write.
+    fn of_file(kind: CertificateKind) -> Option<Self> {
+        match kind {
+            CertificateKind::Operational => Some(Self::OperationalCertificate),
+            CertificateKind::Issuer(slot) => Some(Self::IssuerCertificate(slot)),
+            CertificateKind::SigningRequest => None,
+        }
+    }
+}
+
+/// What a write would change on a BACnet/SC port that takes the change
+/// now.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScPortTarget {
+    /// The port: the one written, or the one that names the File written.
+    pub port: ObjectIdentifier,
+    /// What would change.
+    pub kind: ScPortChangeKind,
+    /// The port's declaration lends a hub and this is a change to a
+    /// certificate, which such a port refuses whoever asks: there is
+    /// nothing to decide.
+    pub hub_lent: bool,
 }
 
 /// The right to make one change to one BACnet/SC port, made by the server
@@ -116,16 +167,16 @@ pub struct ScPortPending {
     pub generation: u64,
     /// Which settings wait.
     pub kinds: Vec<ScPortChangeKind>,
-    changes: ScPortChanges,
+    changes: Option<ScPortChanges>,
     status: Option<Arc<dyn ScPortStatus>>,
 }
 
 impl ScPortPending {
     /// Have the link check the copied values, changing nothing.
     pub fn check(&self) -> Result<(), ScPortRefusal> {
-        match &self.status {
-            Some(status) => status.check(&self.changes),
-            None => Err(ScPortRefusal::not_changeable()),
+        match (&self.status, &self.changes) {
+            (Some(status), Some(changes)) => status.check(changes),
+            _ => Err(ScPortRefusal::not_changeable()),
         }
     }
 }
@@ -150,6 +201,25 @@ pub(super) struct ScChangeState {
     generation: u64,
     /// The verdict of the last VALIDATE_CHANGES; none before the first.
     validation: Option<BACnetHealth>,
+    /// The certificates in effect, as the Files held them when the port
+    /// was published or last activated.
+    activated: ScPortCertificatePems,
+    /// Which certificate Files differ from the copy in effect: the
+    /// operational certificate's, then the two issuers'.
+    differs: [bool; 3],
+    /// Another port of the database was lent the same link view, so this
+    /// one takes no changes (see the module docs).
+    shared: bool,
+}
+
+/// Where a File of `kind` is among the three certificates; none for the
+/// signing request's.
+fn slot(kind: CertificateKind) -> Option<usize> {
+    match kind {
+        CertificateKind::Operational => Some(0),
+        CertificateKind::Issuer(slot @ (1 | 2)) => Some(usize::from(slot)),
+        _ => None,
+    }
 }
 
 impl ScChangeState {
@@ -160,6 +230,8 @@ impl ScChangeState {
         self.initiate_off = false;
         self.accept_off = false;
         self.validation = None;
+        self.activated = ScPortCertificatePems::default();
+        self.differs = [false; 3];
         // At the top of the counter nothing more is accepted (`moved_on`),
         // and what waited is gone, so a decision made earlier finds
         // nothing to put into effect.
@@ -171,6 +243,32 @@ impl ScChangeState {
     /// told from the one a decision was made for.
     fn moved_on(&self) -> Result<u64, Error> {
         self.generation.checked_add(1).ok_or_else(refused)
+    }
+
+    /// Whether anything waits: a written enable, or a certificate File
+    /// that differs from the copy in effect.
+    fn waits(&self) -> bool {
+        !self.pending.is_empty() || self.differs != [false; 3]
+    }
+
+    /// The copy in effect of the certificate a File of `kind` holds.
+    fn activated(&self, kind: CertificateKind) -> Option<&[u8]> {
+        Some(match slot(kind)? {
+            0 => &self.activated.operational,
+            issuer => &self.activated.issuers[issuer - 1],
+        })
+    }
+
+    /// What waits, as the link is to judge it: the written enables and,
+    /// while a File differs, `files`, the three certificates as the Files
+    /// hold them. `None` when a File differs and `files` was not handed
+    /// over: there is then nothing a link could judge whole.
+    fn waiting(&self, files: Option<ScPortCertificatePems>) -> Option<ScPortChanges> {
+        let mut changes = self.pending.clone();
+        if self.differs != [false; 3] {
+            changes.certificates = Some(files?);
+        }
+        Some(changes)
     }
 
     /// SC_Direct_Connect_Initiate_Enable as it reads: the value waiting,
@@ -205,10 +303,11 @@ fn refused() -> Error {
 }
 
 impl ScPort {
-    /// Whether the port takes changes: its owner activates them and its
-    /// link can put them into effect.
+    /// Whether the port takes changes: its owner activates them, no
+    /// other port shares its link, and the link can put them into effect.
     pub(super) fn takes_changes(&self) -> bool {
         self.changes.activation
+            && !self.changes.shared
             && self
                 .status
                 .as_ref()
@@ -228,9 +327,102 @@ impl NetworkPortObject {
         self.claimed >= ProtocolRevision::R24 && self.sc_port().is_some_and(ScPort::takes_changes)
     }
 
+    /// Whether this port's certificate Files take writes now, which
+    /// their Read_Only says: the port takes changes and lends no hub.
+    pub(crate) fn sc_files_take_writes(&self) -> bool {
+        self.sc_takes_changes()
+            && (self.sc_port()).is_some_and(|sc| sc.profile.hub_function.is_none())
+    }
+
+    /// Whether `other` was lent the very link view this port was: the
+    /// same allocation, not an equal one.
+    pub(crate) fn sc_status_shared_with(&self, other: &Self) -> bool {
+        let lent = |port: &Self| port.sc_port().and_then(|sc| sc.status.clone());
+        matches!((lent(self), lent(other)), (Some(mine), Some(theirs)) if Arc::ptr_eq(&mine, &theirs))
+    }
+
+    /// Say whether another port of the database shares this port's link.
+    pub(crate) fn set_sc_shared(&mut self, shared: bool) {
+        if let Some(sc) = self.sc.as_deref_mut() {
+            sc.changes.shared = shared;
+        }
+    }
+
     /// Whether values written to a BACnet/SC port wait for activation.
-    pub(super) fn sc_changes_pending(&self) -> bool {
-        (self.sc_port()).is_some_and(|sc| !sc.changes.pending.is_empty())
+    pub(crate) fn sc_changes_pending(&self) -> bool {
+        (self.sc_port()).is_some_and(|sc| sc.changes.waits())
+    }
+
+    /// The copy in effect of the certificate this port's File of `kind`
+    /// holds; none for another port or the signing request's File.
+    pub(crate) fn sc_activated_certificate(&self, kind: CertificateKind) -> Option<&[u8]> {
+        self.sc_port()?.changes.activated(kind)
+    }
+
+    /// Take `pems` as the certificates in effect, as a publication's
+    /// Files hold them: nothing differs.
+    pub(crate) fn sc_certificates_published(&mut self, pems: ScPortCertificatePems) {
+        if let Some(sc) = self.sc.as_deref_mut() {
+            sc.changes.activated = pems;
+            sc.changes.differs = [false; 3];
+        }
+    }
+
+    /// What a write to this port's certificate File of `kind` would
+    /// change, when the port takes that change now: `None` for a port
+    /// that takes no changes, one that does not name `file` for that
+    /// certificate, and the signing request's File.
+    pub(crate) fn sc_certificate_target(
+        &self,
+        file: &ObjectIdentifier,
+        kind: CertificateKind,
+    ) -> Option<ScPortTarget> {
+        let sc = self.sc_port().filter(|_| self.sc_takes_changes())?;
+        let named = sc.profile.certificate_files.instances()[..3][slot(kind)?];
+        if named != file.instance_number() {
+            return None;
+        }
+        Some(ScPortTarget {
+            port: self.oid,
+            kind: ScPortChangeKind::of_file(kind)?,
+            hub_lent: sc.profile.hub_function.is_some(),
+        })
+    }
+
+    /// Whether `change` allows a write to this port's certificate File
+    /// `file` of `kind` now: the token is this port's owner's and names
+    /// this port and that File's kind, the port takes changes and lends
+    /// no hub, and its change generation can move on. The generation an
+    /// accepted write moves it to.
+    pub(crate) fn sc_certificate_change(
+        &self,
+        change: ScPortChange<'_>,
+        file: &ObjectIdentifier,
+        kind: CertificateKind,
+    ) -> Option<u64> {
+        let target = self.sc_certificate_target(file, kind)?;
+        let sc = self.sc_port()?;
+        let allowed = change.port == self.oid
+            && change.kind == target.kind
+            && sc.owned_by(change.owner)
+            && !target.hub_lent;
+        sc.changes.moved_on().ok().filter(|_| allowed)
+    }
+
+    /// A write to this port's certificate File of `kind` was made:
+    /// `differs` says whether the File now differs from the copy in
+    /// effect, and `generation` is what
+    /// [`sc_certificate_change`](Self::sc_certificate_change) gave.
+    pub(crate) fn sc_certificate_written(
+        &mut self,
+        kind: CertificateKind,
+        differs: bool,
+        generation: u64,
+    ) {
+        if let (Some(sc), Some(slot)) = (self.sc.as_deref_mut(), slot(kind)) {
+            sc.changes.differs[slot] = differs;
+            sc.changes.generation = generation;
+        }
     }
 
     /// What a write of `value` to `property` would change, when the port
@@ -291,12 +483,15 @@ impl NetworkPortObject {
     /// Make the change `change` allows, a write of `value` to `property`,
     /// at `now`. Refused, changing nothing, unless the token is this
     /// port's owner's and names this port and exactly this change.
+    /// `files` is what the port's certificate Files hold, which a
+    /// validation has the link judge when one of them differs.
     pub(crate) fn apply_sc_change(
         &mut self,
         change: ScPortChange<'_>,
         property: P,
         value: &PropertyValue,
         now: Option<(Date, Time)>,
+        files: Option<ScPortCertificatePems>,
     ) -> Result<(), Error> {
         let named = change.port == self.oid
             && matches!(self.sc_change_kind(property, value), Ok(Some(kind)) if kind == change.kind)
@@ -321,9 +516,9 @@ impl NetworkPortObject {
                 state.pending.direct_accept = (enable == state.accept_off).then_some(enable);
             }
             ScPortChangeKind::Command(NetworkPortCommand::VALIDATE_CHANGES) => {
-                let verdict = match &sc.status {
-                    Some(status) => status.check(&state.pending),
-                    None => Err(ScPortRefusal::not_changeable()),
+                let verdict = match (&sc.status, state.waiting(files)) {
+                    (Some(status), Some(waiting)) => status.check(&waiting),
+                    _ => Err(ScPortRefusal::not_changeable()),
                 };
                 state.validation = Some(BACnetHealth {
                     timestamp: now.unwrap_or(UNSPECIFIED_DATE_TIME),
@@ -352,27 +547,35 @@ impl NetworkPortObject {
                     ErrorCode::OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
                 ));
             }
-            // No row: an activation goes through `activate_sc_changes`.
-            ScPortChangeKind::Activate => return Err(refused()),
+            // No row: an activation goes through `activate_sc_changes`,
+            // and a certificate File's write through the database.
+            ScPortChangeKind::Activate
+            | ScPortChangeKind::OperationalCertificate
+            | ScPortChangeKind::IssuerCertificate(_) => return Err(refused()),
         }
         state.generation = moved_on;
         Ok(())
     }
 
     /// A copy of the values waiting on a BACnet/SC port, with the change
-    /// generation they were copied at; `None` when nothing waits.
-    pub(crate) fn sc_pending(&self) -> Option<ScPortPending> {
-        let sc = self.sc_port().filter(|sc| !sc.changes.pending.is_empty())?;
-        let pending = &sc.changes.pending;
+    /// generation they were copied at; `None` when nothing waits. `files`
+    /// is what the port's certificate Files hold.
+    pub(crate) fn sc_pending(&self, files: Option<ScPortCertificatePems>) -> Option<ScPortPending> {
+        let sc = self.sc_port().filter(|sc| sc.changes.waits())?;
+        let state = &sc.changes;
+        let differs = |slot: usize, kind| state.differs[slot].then_some(kind);
         let kinds = [
-            (pending.direct_initiate).map(|_| ScPortChangeKind::DirectInitiate),
-            (pending.direct_accept).map(|_| ScPortChangeKind::DirectAccept),
+            (state.pending.direct_initiate).map(|_| ScPortChangeKind::DirectInitiate),
+            (state.pending.direct_accept).map(|_| ScPortChangeKind::DirectAccept),
+            differs(0, ScPortChangeKind::OperationalCertificate),
+            differs(1, ScPortChangeKind::IssuerCertificate(1)),
+            differs(2, ScPortChangeKind::IssuerCertificate(2)),
         ];
         Some(ScPortPending {
             port: self.oid,
-            generation: sc.changes.generation,
+            generation: state.generation,
             kinds: kinds.into_iter().flatten().collect(),
-            changes: pending.clone(),
+            changes: state.waiting(files),
             status: sc.status.clone(),
         })
     }
@@ -384,11 +587,14 @@ impl NetworkPortObject {
     /// SERVICE_REQUEST_DENIED: nobody decided on what waits now. A link
     /// that refuses the values leaves them waiting, and is answered as a
     /// B/IP port's refusal is, PROPERTY / INVALID_CONFIGURATION_DATA
-    /// (Clause 16.4.1.3.1).
+    /// (Clause 16.4.1.3.1). `files` is what the port's certificate Files
+    /// hold: when one differs the link is given all three, and they
+    /// become the copy in effect only once it has taken them.
     pub(crate) fn activate_sc_changes(
         &mut self,
         change: ScPortChange<'_>,
         generation: u64,
+        files: Option<ScPortCertificatePems>,
     ) -> Result<(), Error> {
         let oid = self.oid;
         let decided = |sc: &ScPort| {
@@ -404,13 +610,14 @@ impl NetworkPortObject {
             ));
         };
         let state = &mut sc.changes;
-        if state.pending.is_empty() {
+        if !state.waits() {
             return Ok(());
         }
         let moved_on = state.moved_on()?;
-        let taken = match &sc.status {
-            Some(status) => status.activate(&state.pending),
-            None => Err(ScPortRefusal::not_changeable()),
+        let waiting = state.waiting(files);
+        let taken = match (&sc.status, &waiting) {
+            (Some(status), Some(waiting)) => status.activate(waiting),
+            _ => Err(ScPortRefusal::not_changeable()),
         };
         if let Err(refusal) = taken {
             log_debug!(object = %oid, details = %refusal.details, "BACnet/SC port activation refused");
@@ -424,6 +631,10 @@ impl NetworkPortObject {
         }
         if let Some(enable) = state.pending.direct_accept {
             state.accept_off = !enable;
+        }
+        if let Some(certificates) = waiting.and_then(|waiting| waiting.certificates) {
+            state.activated = certificates;
+            state.differs = [false; 3];
         }
         state.pending = ScPortChanges::default();
         state.generation = moved_on;

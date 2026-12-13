@@ -378,6 +378,17 @@ pub trait ServerPolicy: Send + Sync + 'static {
     /// alone never activates these changes, since a hub that relays the
     /// request sees it and can send it again.
     ///
+    /// A write to one of the port's certificate Files (AtomicWriteFile, or
+    /// its File_Size) is asked about here too, with
+    /// [`OperationalCertificate`](crate::sc_port_change::ScPortChangeKind::OperationalCertificate)
+    /// or
+    /// [`IssuerCertificate`](crate::sc_port_change::ScPortChangeKind::IssuerCertificate):
+    /// the device's identity, and whom it trusts. A policy that allows
+    /// every kind allows those; match the kinds it means to allow. The
+    /// policy is not asked about octets the TLS library does not take as
+    /// one certificate, nor about a port that lends a hub: both are
+    /// refused first.
+    ///
     /// Allow only a requester the device's identity can be trusted to: one
     /// whose [`principal`](ScPortChangeContext::principal) is a certificate
     /// the application knows. A request a hub relayed carries no

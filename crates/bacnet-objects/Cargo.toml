@@ -111,8 +111,10 @@ spinning_top = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
 # Safe Unix calls for the BACnet/SC port's stored state (#2852): the
-# effective user, and opening the file through its checked directory.
-[target.'cfg(unix)'.dependencies]
+# effective user, and opening the file through its checked directory. For
+# the systems bacnet-transport takes nix for; on any other Unix-like one
+# the file backend refuses every load and save.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "freebsd", target_os = "dragonfly", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 nix = { workspace = true, optional = true, features = ["fs", "user"] }
 
 [dev-dependencies]

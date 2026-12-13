@@ -12,7 +12,9 @@
 //! The targets build without a sanitizer (`scripts/ci/fuzz.sh`, #2233), and
 //! libFuzzer's per-allocation limit needs one, so [`Capped`], this crate's
 //! global allocator, keeps it. It also counts each thread's allocations
-//! ([`allocations`]), for a target that claims a path makes none.
+//! ([`allocations`]) and the octets they asked for
+//! ([`allocated_octets`]), for a target that claims a path makes none, or
+//! none larger than its input.
 //!
 //! The main targets run the file backends in their in-memory mode
 //! (`bacnet-objects`' hidden `test-support` feature, #2233): the same load,
@@ -90,6 +92,8 @@ thread_local! {
     /// The allocations and reallocations this thread has asked for. A
     /// constant start and nothing to drop, so reading it never allocates.
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+    /// The octets those allocations and reallocations asked for.
+    static ALLOCATED_OCTETS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// How many times this thread has asked [`Capped`] for memory, new or
@@ -98,11 +102,20 @@ pub fn allocations() -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
+/// How many octets this thread has asked [`Capped`] for, each request's
+/// whole size, new or grown: the difference across a call bounds what the
+/// call held at once.
+pub fn allocated_octets() -> u64 {
+    ALLOCATED_OCTETS.with(Cell::get)
+}
+
 impl Capped {
     fn check(size: usize) {
         // A thread being torn down has no counter left; nothing reads it
         // then.
         let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
+        let _ =
+            ALLOCATED_OCTETS.try_with(|octets| octets.set(octets.get().wrapping_add(size as u64)));
         if size >= ALLOCATION_LIMIT {
             use std::io::Write;
             // No formatting: nothing here may allocate.

@@ -274,10 +274,11 @@ impl Request<'_> {
         {
             return self.error(&error);
         }
-        // A BACnet/SC port's settings have a decision of their own (#2852).
-        // One comparison for every write; such a change is decided out of
-        // line, and the request's audit makes it under the guard.
-        if sc_port_gate::names_network_port(&self.req.service_request) {
+        // A BACnet/SC port's settings, and its certificate Files, have a
+        // decision of their own (#2852). Two comparisons for every write;
+        // such a change is decided out of line, and the request's audit
+        // makes it under the guard.
+        if sc_port_gate::names_sc_target(&self.req.service_request) {
             self.decide_sc_port(services, audit).await;
         }
         let MutationEffects {
@@ -578,9 +579,10 @@ impl Request<'_> {
 
     pub(super) async fn atomic_write_file<T: TransportPort + 'static>(
         &self,
-        db: &Arc<RwLock<ObjectDatabase>>,
+        services: &RequestServices<T>,
         audit: &mut super::super::audit_reporter::WriteAudit<'_, T>,
     ) -> Apdu {
+        let db = &services.db;
         if let Err(error) = self
             .authorize(|| {
                 AtomicWriteFileRequest::decode(&self.req.service_request)
@@ -589,6 +591,12 @@ impl Request<'_> {
             .await
         {
             return self.error(&error);
+        }
+        // A certificate File of a BACnet/SC port has a decision of its
+        // own, made here with no guard held (#2852); the audit makes or
+        // refuses the write under it. Any other File pays this test.
+        if (services.sc_ports).names_certificate_file(&self.req.service_request) {
+            self.decide_sc_file(services, audit).await;
         }
         let mut db = db.write().await;
         BACnetServer::<T>::atomic_write_file_response(

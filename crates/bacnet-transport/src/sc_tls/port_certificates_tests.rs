@@ -51,7 +51,7 @@ fn checked(
     direct_accept: bool,
 ) -> Result<ScNodeTlsConfig, Fault> {
     tls.with_port_certificates(certificates)?
-        .verified(direct_accept, UnixTime::now())
+        .verified(direct_accept)
 }
 
 fn fault(tls: &ScNodeTlsConfig, certificates: &ScPortCertificates<'_>) -> Fault {
@@ -273,8 +273,9 @@ fn a_certificate_outside_its_validity_period_is_expired() {
     }
 }
 
-/// The date is asked at the time given, so a check can be made for the
-/// moment of activation; and no other fault counts as the date alone.
+/// The date is judged at the time asked about (the system clock's, for
+/// every caller outside this module; a fixed year here); and no other
+/// fault counts as the date alone.
 #[test]
 fn the_verdict_is_for_the_time_given_and_only_the_date_is_the_date() {
     let (ca, leaf, tls) = site();
@@ -289,10 +290,10 @@ fn the_verdict_is_for_the_time_given_and_only_the_date_is_the_date() {
         .expect("an expired certificate still decodes and matches the key");
     let at =
         |year: u64| UnixTime::since_unix_epoch(Duration::from_secs((year - 1970) * 31_557_600));
-    assert_eq!(next.verdict(true, at(2020) /* mid-year */), Ok(()));
-    let late = next.verdict(true, at(2022)).unwrap_err();
+    assert_eq!(next.verdict_at(true, at(2020) /* mid-year */), Ok(()));
+    let late = next.verdict_at(true, at(2022)).unwrap_err();
     assert!(late.is_outside_validity());
-    let early = next.verdict(true, at(2019)).unwrap_err();
+    let early = next.verdict_at(true, at(2019)).unwrap_err();
     assert!(early.is_outside_validity());
 
     for other in [

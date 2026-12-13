@@ -21,9 +21,10 @@
 //! rows, read live from that hub.
 //!
 //! Revision 24 also has the port take writes to its direct-connect
-//! settings and its Command, which it takes only through a change token
-//! (`sc_change`), and to those Files, which it does not yet take. Until it
-//! does, the port refuses claims from 24 on itself
+//! settings, its Command and those Files, each of which it takes only
+//! through a change token (`sc_change`), from a link that can put them
+//! into effect. No link can yet, so the port refuses claims from 24 on
+//! itself
 //! ([`check_claim`](crate::traits::BACnetObject::check_claim)), with the
 //! error [`ProtocolRevision::check_data_link`] gives a BACnet/SC link, so
 //! any database that holds one refuses them, on a device whose link is not
@@ -171,9 +172,9 @@ impl NetworkPortObject {
     /// from claim 24. `false` for a port that is not a BACnet/SC port.
     ///
     /// The hub's TLS configuration is the application's, built through the
-    /// hub's own API, so a port with a lent hub is to refuse every change
-    /// to its certificates once the port takes such changes (#2852,
-    /// decision of 2026-12-07); this is what that refusal reads.
+    /// hub's own API, so a port with a lent hub refuses every write to its
+    /// certificate Files, whoever asks (#2852, decision of 2026-12-07);
+    /// this is what that refusal reads.
     pub fn sc_hub_lent(&self) -> bool {
         (self.sc_port()).is_some_and(|sc| sc.profile.hub_function.is_some())
     }

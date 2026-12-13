@@ -314,8 +314,8 @@ pub trait ScPortStatus: Send + Sync {
 }
 
 /// The values written to a BACnet/SC port that wait for activation
-/// (Addendum 135-2020cc, Clause 12.56.Y18 and Y19): `None` for a setting
-/// nothing was written to. A field added later keeps that rule.
+/// (Addendum 135-2020cc, Clause 12.56.Y18, Y19, Y24 and Y25): `None` for
+/// a setting nothing was written to. A field added later keeps that rule.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScPortChanges {
@@ -323,12 +323,57 @@ pub struct ScPortChanges {
     pub direct_initiate: Option<bool>,
     /// Whether the link is to accept direct connections.
     pub direct_accept: Option<bool>,
+    /// The certificates the link is to run on, while any of the port's
+    /// certificate Files differs from what is in effect: all three as the
+    /// Files hold them, the unchanged ones included, so the link judges
+    /// the set it would run on and not a part of it.
+    pub certificates: Option<ScPortCertificatePems>,
 }
 
 impl ScPortChanges {
     /// Whether nothing waits.
     pub fn is_empty(&self) -> bool {
-        self.direct_initiate.is_none() && self.direct_accept.is_none()
+        self.direct_initiate.is_none()
+            && self.direct_accept.is_none()
+            && self.certificates.is_none()
+    }
+}
+
+/// The PEM text of a BACnet/SC port's operational certificate and of its
+/// two issuer certificates, as its certificate Files hold them (Clauses
+/// 12.56.Y24 and Y25): each one PEM block labelled as a certificate, which
+/// any peer may read back. A File with nothing in it gives no octets.
+///
+/// What a File holds was written by a peer the device's policy allowed, so
+/// a link takes none of it on trust: it decodes and verifies each with its
+/// TLS library before it runs on any. `Debug` gives each one's length, not
+/// its text.
+#[non_exhaustive]
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ScPortCertificatePems {
+    /// The operational certificate File's octets.
+    pub operational: Vec<u8>,
+    /// The two issuer certificate Files' octets.
+    pub issuers: [Vec<u8>; 2],
+}
+
+impl ScPortCertificatePems {
+    /// The operational certificate File's octets and the two issuer
+    /// certificate Files'.
+    pub fn new(operational: Vec<u8>, issuers: [Vec<u8>; 2]) -> Self {
+        Self {
+            operational,
+            issuers,
+        }
+    }
+}
+
+impl core::fmt::Debug for ScPortCertificatePems {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ScPortCertificatePems")
+            .field("operational_octets", &self.operational.len())
+            .field("issuer_octets", &self.issuers.each_ref().map(Vec::len))
+            .finish()
     }
 }
 

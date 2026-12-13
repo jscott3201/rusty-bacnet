@@ -155,6 +155,7 @@ dependencies = [
  "bacnet-time",
  "bacnet-types",
  "bytes",
+ "nix",
  "tracing",
 ]
 

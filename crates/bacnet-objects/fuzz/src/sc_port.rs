@@ -20,8 +20,10 @@
 //! - a file that decodes is refused for any other object;
 //! - a decode that succeeds allocates only the three certificates, and one
 //!   that refuses at most those and its error (the crate's allocator
-//!   counts, [`crate::allocations`]), so a forged length reserves nothing
-//!   on either path;
+//!   counts, [`crate::allocations`]), and neither asks for more octets
+//!   than the file holds, plus the error's few
+//!   ([`crate::allocated_octets`]), so a forged length reserves nothing on
+//!   either path;
 //! - a snapshot that encodes decodes back equal.
 
 use bacnet_objects::network_port::ScPortSnapshot;
@@ -36,6 +38,10 @@ use crate::crc32;
 pub const SETUP_LEN: usize = 1;
 /// Write the file's checksum over its last four octets.
 pub const SEAL: u8 = 1 << 0;
+
+/// The most octets a refusal's error may ask for beyond the certificates
+/// read before it.
+const ERROR_OCTETS: usize = 1024;
 
 /// The Network Port the files are decoded for.
 pub fn object() -> ObjectIdentifier {
@@ -65,14 +71,25 @@ pub fn file(input: &[u8]) -> Vec<u8> {
 /// for the seed tests.
 pub fn check(input: &[u8]) -> Option<ScPortSnapshot> {
     let file = file(input);
-    let before = crate::allocations();
+    let before = (crate::allocations(), crate::allocated_octets());
     let decoded = decode(object(), &file);
-    let allocated = crate::allocations() - before;
+    let allocated = crate::allocations() - before.0;
+    let octets = crate::allocated_octets() - before.1;
     // Refused: at most the certificates read so far and the error's text.
     assert!(allocated <= 6, "a decode allocated {allocated} times");
+    assert!(
+        octets <= (file.len() + ERROR_OCTETS) as u64,
+        "a decode of {} octets asked for {octets}",
+        file.len()
+    );
     let snapshot = decoded.ok()?;
 
     assert!(allocated <= 3, "a decode allocated {allocated} times");
+    assert!(
+        octets <= file.len() as u64,
+        "a decode of {} octets asked for {octets}",
+        file.len()
+    );
     assert!(
         file.len() <= MAX_LEN,
         "a file past the format's size decoded"
