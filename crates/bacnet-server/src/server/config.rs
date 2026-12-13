@@ -342,12 +342,43 @@ impl ServerConfig {
         )
     }
 
-    /// Whether this server can put a change to its BACnet/SC ports into
-    /// effect and keep it (#2852): it answers ReinitializeDevice and has
-    /// storage for what it activates. Without both the ports' rows stay
-    /// read-only.
-    pub(crate) fn activates_sc_port_changes(&self) -> bool {
-        self.on_reinitialize.is_some() && self.sc_port_persistence.is_some()
+    /// The storage this server's start probes and its activations save
+    /// to (#2852): its `sc_port_persistence`, when it also answers
+    /// ReinitializeDevice. Without both, no BACnet/SC port takes changes.
+    pub(crate) fn sc_port_storage(
+        &self,
+    ) -> Option<&Arc<dyn bacnet_objects::network_port::ScPortPersistence>> {
+        self.on_reinitialize
+            .as_ref()
+            .and(self.sc_port_persistence.as_ref())
+    }
+
+    /// The one rule for whether this server puts changes to its BACnet/SC
+    /// ports into effect (#2852, design note §6.6): it answers
+    /// ReinitializeDevice, has storage ([`sc_port_storage`](Self::sc_port_storage)),
+    /// and `probed`, its start's save of each port that can take a change,
+    /// saved them all. `None` when no port can take one: then nothing was
+    /// saved, and nothing is activated.
+    pub(crate) fn sc_port_activation(
+        &self,
+        probed: Option<Result<(), super::sc_port_start::ProbeFailure>>,
+    ) -> crate::sc_port_change::ScPortActivation {
+        use super::sc_port_start::ProbeFailure;
+        use crate::sc_port_change::ScPortActivation;
+        if self.sc_port_storage().is_none() {
+            return ScPortActivation::NotConfigured;
+        }
+        match probed {
+            None => ScPortActivation::NoPortTakesChanges,
+            Some(Ok(())) => ScPortActivation::Activates,
+            Some(Err(ProbeFailure::NoCertificates(port))) => {
+                ScPortActivation::LinkNamesNoCertificates { port }
+            }
+            Some(Err(ProbeFailure::Storage(port, error))) => ScPortActivation::StorageRefused {
+                port,
+                error: error.to_string(),
+            },
+        }
     }
 }
 

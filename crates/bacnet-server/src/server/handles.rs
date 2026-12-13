@@ -281,6 +281,14 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         self.sc_ports.counters()
     }
 
+    /// Whether this server puts changes written to its BACnet/SC ports
+    /// into effect, and if not, why, as its start decided (#2852): see
+    /// [`ScPortActivation`](crate::sc_port_change::ScPortActivation). The
+    /// start also logs it, at warn when storage refused its save.
+    pub fn sc_port_activation(&self) -> crate::sc_port_change::ScPortActivation {
+        self.sc_ports.activation()
+    }
+
     /// Remove COV subscriptions using this current immediate MAC and routed source.
     /// Cleanup of an obsolete router leaves subscriptions renewed onto another route.
     /// Only removed entries release their contribution to the shared quota group.

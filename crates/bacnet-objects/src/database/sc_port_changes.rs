@@ -6,12 +6,13 @@
 //! [`network_port::sc_change`](crate::network_port) gives.
 use super::*;
 use crate::network_port::{
-    CertificateFile, ScCertificateWrite, ScPortChange, ScPortPending, ScPortPrepared,
-    ScPortSnapshot, ScPortTarget, ScPortVerdict, as_certificate_file,
+    CertificateFile, NetworkPortObject, ScCertificateWrite, ScPortAtStart, ScPortChange,
+    ScPortPending, ScPortPrepared, ScPortSnapshot, ScPortTarget, ScPortVerdict,
+    as_certificate_file,
 };
 use bacnet_types::enums::PropertyIdentifier as P;
 use bacnet_types::primitives::PropertyValue;
-use bacnet_types::sc_port::{ScPortCertificatePems, ScPortReconnect};
+use bacnet_types::sc_port::{ScPortCertificatePems, ScPortReconnect, ScPortRefusal, ScPortSwap};
 
 impl ObjectDatabase {
     /// Take the BACnet/SC ports held for the server that serves this
@@ -323,6 +324,74 @@ impl ObjectDatabase {
     #[doc(hidden)]
     pub fn sc_port_snapshot_internal(&self, oid: &ObjectIdentifier) -> Option<ScPortSnapshot> {
         self.builtin_sc_port(oid)?.sc_snapshot()
+    }
+
+    /// Each BACnet/SC port held, as a server's start finds it, to load its
+    /// storage for, check and probe with no guard held (`sc_start`).
+    #[doc(hidden)]
+    pub fn sc_ports_at_start_internal(&self) -> Vec<ScPortAtStart> {
+        (self.sc_port_oids().iter())
+            .filter_map(|oid| self.builtin_sc_port(oid)?.sc_at_start())
+            .collect()
+    }
+
+    /// Put `stored` in force on the BACnet/SC port `change` names, as its
+    /// server starts and before it is served: `swap`, what the link built
+    /// from `stored` ([`ScPortAtStart::restore`]), is made first; then
+    /// `stored` becomes the copy in effect and the two direct-connect
+    /// settings, and each of the port's certificate Files the database
+    /// holds (claim 24 and later) holds its certificate. All or none: a
+    /// token that is not the port's owner's or does not name its
+    /// [`Start`](crate::network_port::ScPortChangeKind::Start), a
+    /// certificate a File can't hold, or a refused swap changes nothing.
+    /// `expired`, the start's refusal of a date alone, is what the port's
+    /// Command_Validation_Result reads until the next VALIDATE_CHANGES.
+    /// The work on the link's connections comes back, for the start to
+    /// run once nothing is held.
+    #[doc(hidden)]
+    pub fn start_sc_port_internal(
+        &mut self,
+        change: ScPortChange<'_>,
+        stored: &ScPortSnapshot,
+        swap: Option<Box<dyn ScPortSwap>>,
+        expired: Option<&ScPortRefusal>,
+    ) -> Result<ScPortReconnect, Error> {
+        let port = change.port();
+        let instances = (self.builtin_sc_port(&port))
+            .and_then(NetworkPortObject::sc_profile_internal)
+            .map(|profile| profile.certificate_files.instances());
+        let [operational, first, second] = [
+            &stored.operational_certificate,
+            &stored.issuer_certificates[0],
+            &stored.issuer_certificates[1],
+        ];
+        let mut files = Vec::new();
+        if let Some([at_operational, at_first, at_second, _]) = instances {
+            for (instance, pem) in [(at_operational, operational), (at_first, first)]
+                .into_iter()
+                .chain([(at_second, second)])
+            {
+                let oid = ObjectIdentifier::new(ObjectType::FILE, instance)?;
+                let Some(file) = self.certificate_file(&oid) else {
+                    continue;
+                };
+                if file.named_by().0 == port {
+                    file.check_in_force(pem)?;
+                    files.push((oid, pem));
+                }
+            }
+        }
+        let now = crate::clock::current_datetime(self.clocks.clock.as_deref());
+        let reconnect = match self.builtin_sc_port_mut(&port) {
+            Some(held) => held.start_sc(change, stored, swap, expired, now)?,
+            None => return Err(crate::common::write_access_denied_error()),
+        };
+        for (oid, pem) in files {
+            if let Some(file) = self.certificate_file_mut(&oid) {
+                file.set_in_force(pem);
+            }
+        }
+        Ok(reconnect)
     }
 
     /// Put into effect what the link prepared for the BACnet/SC port

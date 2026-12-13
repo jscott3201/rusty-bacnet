@@ -156,7 +156,8 @@ fn waiting_certificates_wait_and_print_their_lengths() {
 }
 
 /// A link that does not say how it changes takes no change: preparing is
-/// refused, as checking is.
+/// refused, as checking is, and so is running a stored set from the start;
+/// it names no certificate it runs.
 #[test]
 fn a_link_prepares_nothing_by_default() {
     use super::{ScPortChanges, ScPortRefusal, ScPortSettings, ScPortStatus};
@@ -179,6 +180,9 @@ fn a_link_prepares_nothing_by_default() {
     assert_eq!(Fixed.check(&changes), Err(ScPortRefusal::not_changeable()));
     let refused = Fixed.prepare(&changes).map(drop);
     assert_eq!(refused, Err(ScPortRefusal::not_changeable()));
+    let refused = Fixed.restore(&changes).map(drop);
+    assert_eq!(refused, Err(ScPortRefusal::not_changeable()));
+    assert_eq!(Fixed.certificates(), None);
 }
 
 /// A link that implements only `prepare` checks through it: `check`

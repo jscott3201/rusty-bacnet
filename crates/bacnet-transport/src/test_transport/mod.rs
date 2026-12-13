@@ -222,6 +222,8 @@ pub struct TestTransport {
     bip_port: Option<BipPort>,
     /// See [`TestTransportBuilder::bip6_port`].
     bip6_port: Option<Bip6Port>,
+    /// See [`TestTransportBuilder::sc_port_status`].
+    sc_port_status: Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>>,
     /// See [`TestTransportBuilder::max_npdu_changes`].
     max_npdu_changes: Option<watch::Receiver<NpduLimits>>,
     /// See [`TestTransportBuilder::link_returns`].
@@ -273,6 +275,7 @@ impl TestTransport {
                 number_controls: None,
                 bip_port: None,
                 bip6_port: None,
+                sc_port_status: None,
                 data_link: None,
                 max_npdu_changes: None,
                 link_returns: None,
@@ -467,7 +470,8 @@ impl TransportPort for TestTransport {
     }
 
     fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
-        self.inner.as_ref().and_then(|i| i.sc_port_status())
+        (self.sc_port_status.clone())
+            .or_else(|| self.inner.as_ref().and_then(|i| i.sc_port_status()))
     }
 
     fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {

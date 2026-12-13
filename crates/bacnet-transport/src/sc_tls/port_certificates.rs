@@ -298,6 +298,16 @@ pub fn is_port_certificate(pem: &[u8]) -> bool {
         .is_some_and(|der| rustls::server::ParsedCertificate::try_from(&der).is_ok())
 }
 
+/// The SHA-256 fingerprint of the one certificate `pem` holds, as a
+/// certificate File may hold it: the digest of its DER, as `openssl x509
+/// -fingerprint -sha256` prints it. `None` for anything else. For logs
+/// that name a certificate without its text.
+pub fn certificate_sha256(pem: &[u8]) -> Option<[u8; 32]> {
+    let der = one_certificate(pem)?;
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, der.as_ref());
+    digest.as_ref().try_into().ok()
+}
+
 impl ScNodeTlsConfig {
     /// The configuration this node would run on `certificates`: the key it
     /// already holds, the operational certificate alone as its identity,
@@ -512,6 +522,42 @@ impl ScNodeTlsConfig {
             .and_then(|candidate| candidate.verified(accepts))
             .map(Some)
             .map_err(|fault| fault.refusal())
+    }
+
+    /// What a link's
+    /// [`ScPortStatus::restore`](bacnet_types::sc_port::ScPortStatus::restore)
+    /// builds to run, from the start, the set its port's storage holds
+    /// (`stored`, its certificates given): the configuration the candidate's
+    /// [`verified_or_outside_validity`](ScPortCertificateCandidate::verified_or_outside_validity)
+    /// gives, around the key this configuration holds with every other
+    /// setting carried over, and the refusal the operational certificate's
+    /// date alone makes, which the start reports and does not refuse on.
+    /// Every other fault refuses, as the port would report it
+    /// ([`ScPortCertificateFault::refusal`]); so do no certificates.
+    /// `direct_accept` says whether the link accepts direct connections;
+    /// the stored setting goes before it.
+    ///
+    /// Call it with no database guard held. The time is the system
+    /// clock's, read by the candidate.
+    pub fn restore_port_certificates(
+        &self,
+        stored: &ScPortChanges,
+        direct_accept: bool,
+    ) -> Result<(ScNodeTlsConfig, Option<ScPortRefusal>), ScPortRefusal> {
+        let accepts = stored.direct_accept.unwrap_or(direct_accept);
+        let malformed = ScPortCertificateFault::Malformed {
+            file: ScPortCertificateFile::Operational,
+        };
+        let stored = (stored.certificates.as_ref()).ok_or_else(|| malformed.refusal())?;
+        let certificates = ScPortCertificates {
+            operational: &stored.operational,
+            issuers: stored.issuers.each_ref().map(Vec::as_slice),
+        };
+        let (config, dated) = self
+            .with_port_certificates(&certificates)
+            .and_then(|candidate| candidate.verified_or_outside_validity(accepts))
+            .map_err(|fault| fault.refusal())?;
+        Ok((config, dated.as_ref().map(ScPortCertificateFault::refusal)))
     }
 
     /// The library's refusal in each role the port needs, the client's

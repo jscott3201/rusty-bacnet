@@ -141,7 +141,7 @@ impl<'a> Staged<'a> {
             return;
         };
         for (port, served) in unsettled {
-            if let Err(error) = save(gate, &storage, port, served).await {
+            if let Err(error) = save(&gate.saves, &storage, port, served).await {
                 gate.decisions.rollback_failed();
                 warn!(
                     %port,
@@ -156,16 +156,17 @@ impl<'a> Staged<'a> {
 }
 
 /// Save `snapshot` for `port` on the blocking pool, as the server's other
-/// storage calls run, with no guard held, counted in `gate`'s [`Saves`]
-/// until it ends.
-async fn save(
-    gate: &ScPortGate,
+/// storage calls run, with no guard held, counted in `saves` until it
+/// ends: every BACnet/SC port save the server makes, its start's probe
+/// included, comes through here.
+pub(in crate::server) async fn save(
+    saves: &Arc<Saves>,
     storage: &Arc<dyn ScPortPersistence>,
     port: ObjectIdentifier,
     snapshot: ScPortSnapshot,
 ) -> Result<(), Error> {
     let storage = Arc::clone(storage);
-    let running = gate.saves.start();
+    let running = saves.start();
     let saved = tokio::task::spawn_blocking(move || {
         // Counted until the save ends, or the closure is dropped unrun.
         let _running = running;
@@ -205,8 +206,12 @@ impl Saves {
     /// every save begun has ended, for at most [`SAVES_WAIT_AT_STOP`].
     /// Storage that hangs past that is logged at warn and left behind: its
     /// save may land after stop returns. Holds no lock; a stop cancelled
-    /// here waits again the next time.
+    /// here waits again the next time. With no save counted it returns at
+    /// once, arming no timer.
     pub(in crate::server) async fn wait_at_stop(&self) {
+        if self.running.load(Ordering::Acquire) == 0 {
+            return;
+        }
         let ended = async {
             loop {
                 let idle = self.idle.notified();
@@ -301,7 +306,7 @@ impl ScPortGate {
         for port in pending {
             let stored = port.stored().clone();
             staged.unsettled.push((port.port, stored.clone()));
-            if let Err(error) = save(self, storage, port.port, stored).await {
+            if let Err(error) = save(&self.saves, storage, port.port, stored).await {
                 warn!(port = %port.port, %error, "BACnet/SC port activation refused: storage failed");
                 // Storage goes back to the values in effect, the failed
                 // port's included: a save that failed part way may have

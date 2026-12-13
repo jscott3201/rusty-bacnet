@@ -116,10 +116,10 @@ pub(super) fn publish<T: TransportPort + 'static>(
 
 /// Publish the database's BACnet/SC ports once their link runs (#2852):
 /// each is lent the link's view, which a link that is not BACnet/SC
-/// doesn't have, and at claim 24 its certificate Files are added. The link
-/// keeps no certificate in a form the Files take yet, so they start empty.
-/// An endpoint publishes its own link's ports the same way, before it seats
-/// a server.
+/// doesn't have, and at claim 24 its certificate Files are added, empty
+/// until the server's start puts in force what storage holds or the link
+/// names ([`super::sc_port_start`]). An endpoint publishes its own link's
+/// ports the same way, before it seats a server.
 pub(super) fn publish_sc<T: TransportPort>(
     db: &mut ObjectDatabase,
     transport: &T,

@@ -9,13 +9,15 @@ use tracing::field::{Field, Visit};
 use tracing::subscriber::DefaultGuard;
 use tracing::{Event, Level, Metadata, Subscriber, span};
 
-/// One warning: its message, its `error` field, if any, and the
-/// `occurrences` a throttled warning reports.
+/// One warning: its message, its `error` field, if any, the
+/// `occurrences` a throttled warning reports, and every other field as
+/// `name=value`, in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Warning {
     pub(crate) message: String,
     pub(crate) error: String,
     pub(crate) occurrences: Option<u64>,
+    pub(crate) fields: Vec<String>,
 }
 
 /// The warnings `bacnet_server` logged while the guard was installed.
@@ -46,7 +48,7 @@ impl Visit for Fields<'_> {
         match field.name() {
             "message" => self.0.message = format!("{value:?}"),
             "error" => self.0.error = format!("{value:?}"),
-            _ => {}
+            name => self.0.fields.push(format!("{name}={value:?}")),
         }
     }
 }

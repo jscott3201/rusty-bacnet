@@ -106,6 +106,11 @@ pub enum ScPortChangeKind {
     OperationalCertificate,
     /// The same for the File of an issuer certificate, slot 1 or 2.
     IssuerCertificate(u8),
+    /// Putting in force, as the server starts, what the port's storage
+    /// holds or, with nothing stored, what its link runs on (design note
+    /// §6.6). The server's own act: no peer asks for it, and no policy is
+    /// asked.
+    Start,
 }
 
 impl ScPortChangeKind {
@@ -151,6 +156,21 @@ pub struct ScPortChange<'a> {
 }
 
 impl<'a> ScPortChange<'a> {
+    /// The port the change is for.
+    pub(crate) fn port(&self) -> ObjectIdentifier {
+        self.port
+    }
+
+    /// What the change is.
+    pub(super) fn kind(&self) -> ScPortChangeKind {
+        self.kind
+    }
+
+    /// The lease the token borrows.
+    pub(super) fn owner(&self) -> &'a Arc<()> {
+        self.owner
+    }
+
     /// The right to make the `kind` change to `port`, for the holder of
     /// `owner`, the lease
     /// [`own_sc_ports_internal`](crate::database::ObjectDatabase::own_sc_ports_internal)
@@ -351,8 +371,8 @@ pub(super) struct ScChangeState {
     activation: bool,
     /// The values written and waiting.
     pending: ScPortChanges,
-    /// Whether an activation turned direct initiate off since the port
-    /// was published.
+    /// Whether an activation, or the start from storage, turned direct
+    /// initiate off since the port was published.
     initiate_off: bool,
     /// The same for direct accept.
     accept_off: bool,
@@ -394,6 +414,35 @@ impl ScChangeState {
         // At the top of the counter nothing more is accepted (`moved_on`),
         // and what waited is gone, so a decision made earlier finds
         // nothing to put into effect.
+        self.generation = self.generation.saturating_add(1);
+    }
+
+    /// The server's start put `stored` in force (`sc_start`): its
+    /// certificates are the copy in effect, each enable reads as stored,
+    /// nothing waits, and the generation moves on, as at a publication.
+    /// `expired` is the start's refusal of the operational certificate's
+    /// date alone, which did not stop the start: Command_Validation_Result
+    /// reads it, dated `now`, until the next VALIDATE_CHANGES.
+    pub(super) fn started(
+        &mut self,
+        stored: &ScPortSnapshot,
+        expired: Option<&ScPortRefusal>,
+        now: Option<(Date, Time)>,
+    ) {
+        self.pending = ScPortChanges::default();
+        self.initiate_off = !stored.direct_initiate;
+        self.accept_off = !stored.direct_accept;
+        self.validation = expired.map(|refusal| BACnetHealth {
+            timestamp: now.unwrap_or(UNSPECIFIED_DATE_TIME),
+            result: refusal.error,
+            property: refusal.property,
+            details: Some(String::from(Details::of(&refusal.details).as_str())),
+        });
+        self.activated = ScPortCertificatePems::new(
+            stored.operational_certificate.clone(),
+            stored.issuer_certificates.clone(),
+        );
+        self.differs = [false; 3];
         self.generation = self.generation.saturating_add(1);
     }
 
@@ -465,8 +514,19 @@ impl ScPort {
     /// Whether the port takes changes: its owner activates them, no
     /// other port shares its link, and the link can put them into effect.
     pub(super) fn takes_changes(&self) -> bool {
-        self.changes.activation
-            && !self.changes.shared
+        self.changes.activation && self.could_take_changes()
+    }
+
+    /// Whether another port of the database was lent the same link view.
+    pub(super) fn shares_link(&self) -> bool {
+        self.changes.shared
+    }
+
+    /// Whether the port would take changes once a server that activates
+    /// them holds it: no other port shares its link, and the link can put
+    /// them into effect.
+    pub(super) fn could_take_changes(&self) -> bool {
+        !self.changes.shared
             && self
                 .status
                 .as_ref()
@@ -474,7 +534,7 @@ impl ScPort {
     }
 
     /// Whether `owner` is the lease this port was given.
-    fn owned_by(&self, owner: &Arc<()>) -> bool {
+    pub(super) fn owned_by(&self, owner: &Arc<()>) -> bool {
         (self.changes.owner.upgrade()).is_some_and(|current| Arc::ptr_eq(&current, owner))
     }
 
@@ -736,11 +796,13 @@ impl NetworkPortObject {
                     ErrorCode::OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED,
                 ));
             }
-            // No row: an activation goes through `activate_sc_changes`,
-            // and a certificate File's write through the database.
+            // No row: an activation goes through `activate_sc_changes`, a
+            // certificate File's write through the database, and a start
+            // through `start_sc`.
             ScPortChangeKind::Activate
             | ScPortChangeKind::OperationalCertificate
-            | ScPortChangeKind::IssuerCertificate(_) => return Err(refused()),
+            | ScPortChangeKind::IssuerCertificate(_)
+            | ScPortChangeKind::Start => return Err(refused()),
         }
         state.generation = moved_on;
         Ok(())
