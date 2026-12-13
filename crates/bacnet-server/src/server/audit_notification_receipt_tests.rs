@@ -7,13 +7,13 @@ use bacnet_types::enums::AuditOperation;
 
 use super::super::*;
 use super::{
-    MemoryPersistence, confirmed_request, count, database, dispatch, dispatch_confirmed,
+    HeldAuditStorage, confirmed_request, count, database, dispatch, dispatch_confirmed,
     notification, oid, request_bytes,
 };
 
 #[tokio::test]
 async fn durable_duplicate_is_silent_after_reopen_with_fresh_tracker() {
-    let persistence = Arc::new(MemoryPersistence::default());
+    let persistence = Arc::new(HeldAuditStorage::default());
     let sink = oid(ObjectType::AUDIT_LOG, 7);
     let db = database(Arc::clone(&persistence), 7);
     let authorizations = Arc::new(AtomicUsize::new(0));
@@ -42,7 +42,7 @@ async fn durable_duplicate_is_silent_after_reopen_with_fresh_tracker() {
     .await
     .unwrap();
     assert!(matches!(response, Apdu::SimpleAck(_)));
-    let durable_before = persistence.snapshot.lock().unwrap().clone().unwrap();
+    let durable_before = persistence.snapshot().unwrap();
     assert_eq!(count(&db, sink).await, (1, 1));
     drop(db);
 
@@ -63,15 +63,12 @@ async fn durable_duplicate_is_silent_after_reopen_with_fresh_tracker() {
 
     assert_eq!(authorizations.load(Ordering::Acquire), 1);
     assert_eq!(count(&reopened, sink).await, (1, 1));
-    assert_eq!(
-        persistence.snapshot.lock().unwrap().as_ref(),
-        Some(&durable_before)
-    );
+    assert_eq!(persistence.snapshot().as_ref(), Some(&durable_before));
 }
 
 #[tokio::test]
 async fn changed_exact_identity_fields_are_admitted_after_reopen() {
-    let persistence = Arc::new(MemoryPersistence::default());
+    let persistence = Arc::new(HeldAuditStorage::default());
     let sink = oid(ObjectType::AUDIT_LOG, 7);
     let db = database(Arc::clone(&persistence), 7);
     let authorizations = Arc::new(AtomicUsize::new(0));
@@ -162,21 +159,14 @@ async fn changed_exact_identity_fields_are_admitted_after_reopen() {
         expected_authorizations
     );
     assert_eq!(
-        persistence
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .completed_receipts
-            .len(),
+        persistence.committed().completed_receipts.len(),
         expected_authorizations
     );
 }
 
 #[tokio::test]
 async fn concurrent_exact_admission_authorizes_and_commits_once_without_locking_callback() {
-    let persistence = Arc::new(MemoryPersistence::default());
+    let persistence = Arc::new(HeldAuditStorage::default());
     let sink = oid(ObjectType::AUDIT_LOG, 7);
     let db = database(Arc::clone(&persistence), 7);
     let authorizations = Arc::new(AtomicUsize::new(0));
@@ -206,22 +196,12 @@ async fn concurrent_exact_admission_authorizes_and_commits_once_without_locking_
     assert_eq!(usize::from(left.is_ok()) + usize::from(right.is_ok()), 1);
     assert_eq!(authorizations.load(Ordering::Acquire), 1);
     assert_eq!(count(&db, sink).await, (1, 1));
-    assert_eq!(
-        persistence
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .completed_receipts
-            .len(),
-        1
-    );
+    assert_eq!(persistence.committed().completed_receipts.len(), 1);
 }
 
 #[tokio::test]
 async fn failed_confirmed_commit_writes_no_receipt_and_fresh_retry_succeeds() {
-    let persistence = Arc::new(MemoryPersistence::default());
+    let persistence = Arc::new(HeldAuditStorage::default());
     let sink = oid(ObjectType::AUDIT_LOG, 7);
     let db = database(Arc::clone(&persistence), 7);
     let config = ServerConfig {
@@ -232,7 +212,7 @@ async fn failed_confirmed_commit_writes_no_receipt_and_fresh_retry_succeeds() {
         ..ServerConfig::default()
     };
     let bytes = request_bytes(vec![notification(AuditOperation::WRITE)]);
-    let before = persistence.snapshot.lock().unwrap().clone().unwrap();
+    let before = persistence.snapshot().unwrap();
     persistence.fail.store(true, Ordering::Release);
 
     let response = dispatch(
@@ -247,8 +227,12 @@ async fn failed_confirmed_commit_writes_no_receipt_and_fresh_retry_succeeds() {
     .await
     .unwrap();
     assert!(matches!(response, Apdu::Error(_)));
-    assert_eq!(persistence.snapshot.lock().unwrap().as_ref(), Some(&before));
-    assert_eq!(count(&db, sink).await, (0, 0));
+    // No receipt, and no record; the number the failed batch took stays
+    // spent (#2921).
+    let mut before = before;
+    before.total_record_count += 1;
+    assert_eq!(persistence.snapshot().as_ref(), Some(&before));
+    assert_eq!(count(&db, sink).await, (0, 1));
 
     persistence.fail.store(false, Ordering::Release);
     let response = dispatch(
@@ -263,16 +247,6 @@ async fn failed_confirmed_commit_writes_no_receipt_and_fresh_retry_succeeds() {
     .await
     .unwrap();
     assert!(matches!(response, Apdu::SimpleAck(_)));
-    assert_eq!(count(&db, sink).await, (1, 1));
-    assert_eq!(
-        persistence
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .completed_receipts
-            .len(),
-        1
-    );
+    assert_eq!(count(&db, sink).await, (1, 2));
+    assert_eq!(persistence.committed().completed_receipts.len(), 1);
 }

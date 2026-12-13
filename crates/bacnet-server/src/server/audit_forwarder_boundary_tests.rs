@@ -8,14 +8,14 @@ async fn ready_capacity(capacity: u32) -> Fixture {
         10,
         Some(parent()),
         Some(DeviceBinding::local(oid(ObjectType::DEVICE, 20), [2]).unwrap()),
-        Arc::new(MemoryPersistence::default()),
+        Arc::new(HeldAuditStorage::default()),
         capacity,
     )
     .await
 }
 
 fn snapshot(f: &Fixture) -> AuditLogSnapshot {
-    f.store.snapshot.lock().unwrap().clone().unwrap()
+    f.store.snapshot().unwrap()
 }
 
 fn stored(snapshot: &AuditLogSnapshot, index: usize) -> &BACnetAuditNotification {
@@ -94,7 +94,6 @@ async fn audit_forwarding_full_ring_evicts_atomically_without_delivery_rollback(
             ));
             let accepted = snapshot(&f);
             assert_eq!(f.store.commits.load(Ordering::Acquire), commits + 1);
-            assert_eq!(accepted.generation, before.generation + 1);
             assert_eq!(accepted.total_record_count, before.total_record_count + 1);
             assert_eq!(accepted.records.len(), capacity as usize);
             assert_eq!(
@@ -144,6 +143,9 @@ async fn audit_forwarding_full_ring_evicts_atomically_without_delivery_rollback(
         assert_eq!(error.error_class, ErrorClass::DEVICE);
         assert_eq!(error.error_code, ErrorCode::OPERATIONAL_PROBLEM);
         settle().await;
+        // The number the failed batch took stays spent (#2921).
+        let mut before = before;
+        before.total_record_count += 1;
         assert_eq!(snapshot(&f), before);
         assert_live(&f, &before).await;
         assert_eq!(f.requests().len(), sends);
@@ -186,6 +188,9 @@ async fn audit_forwarding_partial_batch_is_one_commit_and_one_complete_wire_requ
         (ErrorClass::DEVICE, ErrorCode::OPERATIONAL_PROBLEM)
     );
     settle().await;
+    // The number the failed batch took stays spent (#2921).
+    let mut before = before;
+    before.total_record_count += 1;
     assert_eq!(snapshot(&f), before);
     assert_live(&f, &before).await;
     assert_eq!(f.requests().len(), 1);
@@ -199,9 +204,8 @@ async fn audit_forwarding_partial_batch_is_one_commit_and_one_complete_wire_requ
         Some(Apdu::SimpleAck(_))
     ));
     let accepted = snapshot(&f);
-    assert_eq!(accepted.generation, before.generation + 1);
     assert_eq!(f.store.commits.load(Ordering::Acquire), commits + 1);
-    assert_eq!(accepted.total_record_count, 2);
+    assert_eq!(accepted.total_record_count, 3);
     assert_eq!(accepted.records.len(), 2);
     assert_eq!(accepted.records[0].sequence_number, 1);
     assert_eq!(
@@ -212,7 +216,8 @@ async fn audit_forwarding_partial_batch_is_one_commit_and_one_complete_wire_requ
     merged.target_timestamp = target.target_timestamp;
     merged.current_value = target.current_value;
     assert_eq!(stored(&accepted, 0), &merged);
-    assert_eq!(accepted.records[1].sequence_number, 2);
+    // Number 2 was spent by the failed attempt.
+    assert_eq!(accepted.records[1].sequence_number, 3);
     assert_eq!(stored(&accepted, 1), &other);
     assert_eq!(accepted.completed_receipts.len(), 1);
     ack_last(&f).await;
@@ -228,8 +233,7 @@ async fn audit_forwarding_partial_batch_is_one_commit_and_one_complete_wire_requ
     ));
     let receipt_only = snapshot(&f);
     assert_eq!(receipt_only.records, accepted.records);
-    assert_eq!(receipt_only.total_record_count, 2);
-    assert_eq!(receipt_only.generation, accepted.generation + 1);
+    assert_eq!(receipt_only.total_record_count, 3);
     assert_eq!(receipt_only.completed_receipts.len(), 2);
     assert_eq!(f.store.commits.load(Ordering::Acquire), commits + 2);
     f.unconfirmed(data).await;
@@ -298,7 +302,7 @@ async fn audit_forwarding_window_boundary_changes_once_and_complete_match_is_sil
 async fn audit_forwarding_zero_capacity_commits_receipt_without_forward() {
     let mut f = ready_capacity(0).await;
     let data = payload(true);
-    let before = snapshot(&f);
+    let commits = f.store.commits.load(Ordering::Acquire);
     assert!(matches!(
         f.confirmed(201, &[3], data.clone()).await,
         Some(Apdu::SimpleAck(_))
@@ -306,7 +310,7 @@ async fn audit_forwarding_zero_capacity_commits_receipt_without_forward() {
     let accepted = snapshot(&f);
     assert!(accepted.records.is_empty());
     assert_eq!(accepted.total_record_count, 1);
-    assert_eq!(accepted.generation, before.generation + 1);
+    assert_eq!(f.store.commits.load(Ordering::Acquire), commits + 1);
     assert_eq!(accepted.completed_receipts.len(), 1);
     assert!(f.confirmed(201, &[3], data.clone()).await.is_none());
     assert_eq!(snapshot(&f), accepted);

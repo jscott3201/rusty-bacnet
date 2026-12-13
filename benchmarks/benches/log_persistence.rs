@@ -5,9 +5,10 @@
 //! its writer thread, which appends it to the log's journal; the journal
 //! is synchronized by default after 100 records, or on the once-a-second
 //! pass 60 seconds after the first record no synchronization covers, and
-//! folded into a new image at a checkpoint. An Audit Log still builds,
-//! checks, encodes and stores its whole state for every record or batch it
-//! takes.
+//! folded into a new image at a checkpoint. An Audit Log appends each
+//! record or batch it takes to its journal as one transaction, and its
+//! caller waits for that transaction's sync; its checkpoints follow the
+//! same rule.
 //!
 //! Each log is full when timing starts, so every record pushes the oldest
 //! out. Storage is [`CountingStorage`]: the stack's storage in memory, or
@@ -23,15 +24,15 @@
 //! - `records_with_commit`: 100 appends and the synchronization they ask
 //!   for, until the writer has nothing left to do: what each record costs
 //!   with its share of the synchronization and of the checkpoints.
-//! - `add_record` (Audit Log): an application's record, committed in place:
-//!   the caller waits for the whole commit.
+//! - `add_record` (Audit Log): an application's record, stored in place:
+//!   the caller waits for its transaction's sync.
 //! - `staged_batch_guard` (Audit Log): a one-notification batch as the
-//!   server takes it, the time under the guard only: staging it (copy,
-//!   search for a record to merge into, check) and taking the committed
-//!   state. The commit between is not timed.
+//!   server takes it, the time under the guard only: staging it (search
+//!   for a record to merge into, the transaction, the applier's check) and
+//!   taking the stored state. The sync between is not timed.
 //!
-//! The benchmark ids are those the suite had when each of the three logs
-//! wrote its whole image at every commit, so the figures compare.
+//! The benchmark ids are those the suite had when each log wrote its
+//! whole image at every commit, so the figures compare.
 //!
 //! Before timing each size the suite prints what storage was handed.
 #![allow(clippy::print_stderr)] // the suite prints the octets each commit wrote

@@ -3,7 +3,7 @@
 use bacnet_types::error::RemoteError;
 use std::net::Ipv4Addr;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
@@ -12,11 +12,13 @@ use bacnet_test_support::wait_until_for;
 
 use bacnet_client::client::BACnetClient;
 use bacnet_objects::{
-    audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot, AuditReporterObject},
+    audit::{AuditLogObject, AuditLogSnapshot, AuditReporterObject},
     binary::BinaryValueObject,
     database::ObjectDatabase,
     device::{DeviceConfig, DeviceObject},
     file::FileObject,
+    log_persistence::{LogStorage, MemoryLogFiles, MemoryLogStorage},
+    snapshot::audit_log,
 };
 use bacnet_server::server::{AuditReportersConfig, BACnetServer, DeviceBinding};
 use bacnet_services::audit::AuditLogQueryRequest;
@@ -34,26 +36,31 @@ use bacnet_types::{
     primitives::ObjectIdentifier,
 };
 
+/// The logger's Audit Log storage in memory, whose files a test reads as
+/// a start would.
 #[derive(Default)]
-struct MemoryPersistence(Mutex<Option<AuditLogSnapshot>>);
+struct MemoryPersistence(MemoryLogFiles);
 
 impl MemoryPersistence {
-    fn record_count(&self) -> usize {
-        self.0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map_or(0, |s| s.records.len())
+    fn storage(&self) -> Arc<dyn LogStorage> {
+        Arc::new(MemoryLogStorage::new(self.0.clone()))
     }
-}
 
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
+    /// What a start would serve from the files now.
+    fn snapshot(&self) -> Option<AuditLogSnapshot> {
+        let [first, second] = [self.0.slot(0), self.0.slot(1)];
+        let journal = self.0.journal().unwrap_or_default();
+        audit_log::recover(
+            oid(ObjectType::AUDIT_LOG, 1),
+            [first.as_deref(), second.as_deref()],
+            &journal,
+        )
+        .unwrap()
+        .snapshot
     }
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
+
+    fn record_count(&self) -> usize {
+        self.snapshot().map_or(0, |s| s.records.len())
     }
 }
 
@@ -123,7 +130,7 @@ async fn start_logger(
     let mut logger_db = database(20);
     logger_db
         .add(Box::new(
-            AuditLogObject::new(1, "log", 16, persistence.clone()).unwrap(),
+            AuditLogObject::new(1, "log", 16, persistence.storage()).unwrap(),
         ))
         .unwrap();
     BACnetServer::bip_builder()
@@ -482,7 +489,7 @@ async fn exercise(confirmed: bool, selected: bool, lists: bool, files: bool) {
                 result.unwrap();
             }
             wait_for_records(&logger, &persistence, 3 + step).await;
-            let snapshot = persistence.0.lock().unwrap().clone().unwrap();
+            let snapshot = persistence.snapshot().unwrap();
             let BACnetAuditLogDatum::AuditNotification(record) =
                 &snapshot.records[2 + step].record.datum
             else {
@@ -560,7 +567,7 @@ async fn exercise(confirmed: bool, selected: bool, lists: bool, files: bool) {
                 );
             }
             wait_for_records(&logger, &persistence, 3 + step).await;
-            let snapshot = persistence.0.lock().unwrap().clone().unwrap();
+            let snapshot = persistence.snapshot().unwrap();
             let BACnetAuditLogDatum::AuditNotification(record) =
                 &snapshot.records[2 + step].record.datum
             else {

@@ -1,6 +1,7 @@
 use bacnet_types::primitives::{BACnetTimeStamp, Date, Time};
 
 use super::*;
+use crate::log_persistence::store::delta::Pending;
 
 /// Mutable, object-owned receiver for one authorized Audit notification batch.
 ///
@@ -112,29 +113,28 @@ pub trait AuditLogNotificationSink: Send + Sync {
     }
 }
 
+/// Which record a notification merges into: one the log holds, by its
+/// index, or one this batch adds, by its place among them.
+#[derive(Clone, Copy)]
+enum Target {
+    Held(usize),
+    Added(usize),
+}
+
 impl AuditLogObject {
     fn store_notification_batch(
         &mut self,
         notifications: &[BACnetAuditNotification],
         apdu_timeout_ms: u32,
     ) -> Result<bool, Error> {
-        if !self.log_enable {
-            return Err(Error::protocol(
-                ErrorClass::SERVICES,
-                ErrorCode::SERVICE_REQUEST_DENIED,
-            ));
-        }
-        if notifications.is_empty() {
-            return Err(Error::invalid_argument(
-                "Audit notification batch must not be empty",
-            ));
-        }
-
-        let mut prospective = self.snapshot_for_next_generation()?;
-        let changed =
-            self.apply_notification_batch(&mut prospective, notifications, apdu_timeout_ms)?;
+        self.settle_staged();
+        let Some((changes, changed)) =
+            self.notification_changes(notifications, apdu_timeout_ms, None)?
+        else {
+            return Ok(false);
+        };
         if changed {
-            self.commit_and_apply(prospective)?;
+            self.commit_in_place(changes)?;
         }
         Ok(changed && self.buffer_size != 0)
     }
@@ -145,6 +145,31 @@ impl AuditLogObject {
         apdu_timeout_ms: u32,
         receipt: CompletedAuditReceipt,
     ) -> Result<(ConfirmedAuditNotificationOutcome, bool), Error> {
+        self.settle_staged();
+        let Some((changes, changed)) =
+            self.notification_changes(notifications, apdu_timeout_ms, Some(&receipt))?
+        else {
+            return Ok((ConfirmedAuditNotificationOutcome::Duplicate, false));
+        };
+        self.commit_in_place(changes)?;
+        Ok((
+            ConfirmedAuditNotificationOutcome::Stored,
+            changed && self.buffer_size != 0,
+        ))
+    }
+
+    /// The transaction a batch makes: each notification merged into the
+    /// newest record it matches, among the records the log will still
+    /// hold when it comes, or added as a new record, in wire order, and
+    /// then `receipt`. Returns it, and whether a record changed; `None`
+    /// for a confirmed batch whose receipt the log holds, which changes
+    /// nothing. Nothing in the log changes here.
+    pub(super) fn notification_changes(
+        &mut self,
+        notifications: &[BACnetAuditNotification],
+        apdu_timeout_ms: u32,
+        receipt: Option<&CompletedAuditReceipt>,
+    ) -> Result<Option<(Pending, bool)>, Error> {
         if !self.log_enable {
             return Err(Error::protocol(
                 ErrorClass::SERVICES,
@@ -156,61 +181,102 @@ impl AuditLogObject {
                 "Audit notification batch must not be empty",
             ));
         }
-        if receipt::contains(
-            &self.completed_receipts,
-            receipt.key(),
-            receipt.completed_at_unix_millis(),
-        )? {
-            return Ok((ConfirmedAuditNotificationOutcome::Duplicate, false));
+        if let Some(receipt) = receipt
+            && receipt::contains(
+                &self.completed_receipts,
+                receipt.key(),
+                receipt.completed_at_unix_millis(),
+            )?
+        {
+            return Ok(None);
         }
-
-        let mut prospective = self.snapshot_for_next_generation()?;
-        let changed =
-            self.apply_notification_batch(&mut prospective, notifications, apdu_timeout_ms)?;
-        let outcome = receipt::insert(&mut prospective.completed_receipts, receipt)?;
-        if outcome == ConfirmedAuditNotificationOutcome::Duplicate {
-            return Ok((outcome, false));
-        }
-        self.commit_and_apply(prospective)?;
-        Ok((outcome, changed && self.buffer_size != 0))
-    }
-
-    pub(super) fn apply_notification_batch(
-        &self,
-        prospective: &mut AuditLogSnapshot,
-        notifications: &[BACnetAuditNotification],
-        apdu_timeout_ms: u32,
-    ) -> Result<bool, Error> {
+        let window_ms = u64::from(apdu_timeout_ms) * 2;
+        let capacity = self.buffer_size as usize;
+        let held = self.buffer.len();
+        // The records the batch adds, and the held ones it merges into,
+        // each by its index, as they will then be.
+        let mut added: Vec<BACnetAuditLogRecord> = Vec::new();
+        let mut merged: Vec<(usize, BACnetAuditLogRecord)> = Vec::new();
         let mut changed = false;
         for notification in notifications {
-            if let Some(index) = matching_record_index(
-                &prospective.records,
-                notification,
-                u64::from(apdu_timeout_ms) * 2,
-            ) {
-                let BACnetAuditLogDatum::AuditNotification(stored) =
-                    &mut prospective.records[index].record.datum
-                else {
-                    unreachable!("matching_record_index only returns Audit notifications");
-                };
-                if stored.source_timestamp.is_some() && stored.target_timestamp.is_some() {
+            // What the log will hold when this one comes: the newest of
+            // the records the batch added so far, and the held records
+            // those have not pushed out.
+            let (first_held, first_added) = if capacity == 0 {
+                (held, added.len())
+            } else {
+                (
+                    (held + added.len()).saturating_sub(capacity).min(held),
+                    added.len().saturating_sub(capacity),
+                )
+            };
+            let matches =
+                |record: &BACnetAuditLogRecord| matching_record(record, notification, window_ms);
+            let target = (first_added..added.len())
+                .rev()
+                .find(|&index| matches(&added[index]))
+                .map(Target::Added)
+                .or_else(|| {
+                    (first_held..held).rev().find_map(|index| {
+                        let current = merged
+                            .iter()
+                            .find(|(at, _)| *at == index)
+                            .map_or(&self.buffer[index].record, |(_, record)| record);
+                        matches(current).then_some(Target::Held(index))
+                    })
+                });
+            let record = match target {
+                Some(Target::Added(index)) => &mut added[index],
+                Some(Target::Held(index)) => {
+                    let at = match merged.iter().position(|(at, _)| *at == index) {
+                        Some(at) => at,
+                        None => {
+                            merged.push((index, self.buffer[index].record.clone()));
+                            merged.len() - 1
+                        }
+                    };
+                    &mut merged[at].1
+                }
+                None => {
+                    let record = BACnetAuditLogRecord {
+                        timestamp: self.valid_timestamp()?,
+                        datum: BACnetAuditLogDatum::AuditNotification(notification.clone()),
+                    };
+                    validate_record(&record)?;
+                    added.push(record);
+                    changed = true;
                     continue;
                 }
-                merge_notification(stored, notification);
-                validate_record(&prospective.records[index].record)?;
-                changed = true;
-            } else {
-                let timestamp = self.valid_timestamp()?;
-                let record = BACnetAuditLogRecord {
-                    timestamp,
-                    datum: BACnetAuditLogDatum::AuditNotification(notification.clone()),
-                };
-                validate_record(&record)?;
-                append_record(prospective, record);
-                changed = true;
+            };
+            let BACnetAuditLogDatum::AuditNotification(stored) = &mut record.datum else {
+                unreachable!("matching_record only matches Audit notifications");
+            };
+            if stored.source_timestamp.is_some() && stored.target_timestamp.is_some() {
+                continue;
             }
+            merge_notification(stored, notification);
+            validate_record(record)?;
+            changed = true;
         }
-        Ok(changed)
+        let mut changes = Pending::default();
+        let mut building = changes.transaction();
+        // The merges first: every record they name is still held there.
+        for (index, record) in &merged {
+            persistence::codec::record_len(record, &mut self.scratch)?;
+            building.replace(self.buffer[*index].sequence_number, &self.scratch);
+        }
+        let mut prospect = self.prospect();
+        for record in &added {
+            prospect.append(&mut building, record, &mut self.scratch)?;
+        }
+        if let Some(receipt) = receipt {
+            building.receipt(receipt.completed_at_unix_millis(), receipt.key());
+        }
+        if !changed && receipt.is_none() {
+            return Ok(Some((Pending::default(), false)));
+        }
+        building.end().map_err(super::buffer::not_queued)?;
+        Ok(Some((changes, changed)))
     }
 }
 
@@ -280,18 +346,17 @@ impl AuditLogNotificationSink for AuditLogObject {
     }
 }
 
-fn matching_record_index(
-    records: &[BACnetAuditLogRecordResult],
+/// Whether `record` is the Audit notification `incoming` merges into.
+fn matching_record(
+    record: &BACnetAuditLogRecord,
     incoming: &BACnetAuditNotification,
     window_ms: u64,
-) -> Option<usize> {
-    records.iter().rposition(|result| {
-        let BACnetAuditLogDatum::AuditNotification(stored) = &result.record.datum else {
-            return false;
-        };
-        notification_identity_matches(stored, incoming)
-            && complementary_timestamps_match(stored, incoming, window_ms)
-    })
+) -> bool {
+    let BACnetAuditLogDatum::AuditNotification(stored) = &record.datum else {
+        return false;
+    };
+    notification_identity_matches(stored, incoming)
+        && complementary_timestamps_match(stored, incoming, window_ms)
 }
 
 fn notification_identity_matches(

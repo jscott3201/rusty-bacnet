@@ -16,7 +16,6 @@
 //! The catalogue builds without the standard library, like the crate.
 
 use crate::prelude::*;
-use crate::sync::Mutex;
 use alloc::sync::Arc;
 
 use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetStageLimitValue};
@@ -31,7 +30,7 @@ use crate::access_control::{
 };
 use crate::accumulator::{AccumulatorObject, PulseConverterObject};
 use crate::analog::{AnalogInputObject, AnalogOutputObject, AnalogValueObject};
-use crate::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot, AuditReporterObject};
+use crate::audit::{AuditLogObject, AuditReporterObject};
 use crate::averaging::AveragingObject;
 use crate::binary::{BinaryInputObject, BinaryOutputObject, BinaryValueObject};
 use crate::channel::ChannelObject;
@@ -46,6 +45,7 @@ use crate::group::{GlobalGroupObject, GroupObject, StructuredViewObject};
 use crate::life_safety::{LifeSafetyPointObject, LifeSafetyZoneObject};
 use crate::lighting::{BinaryLightingOutputObject, LightingOutputObject};
 use crate::load_control::LoadControlObject;
+use crate::log_persistence::{LogStorage, MemoryLogFiles, MemoryLogStorage};
 use crate::loop_obj::LoopObject;
 use crate::multistate::{MultiStateInputObject, MultiStateOutputObject, MultiStateValueObject};
 use crate::network_port::NetworkPortObject;
@@ -67,22 +67,6 @@ use crate::value_types::{
 /// Standard object types with no implementation in this crate, so no
 /// catalogue entry: Network Security (38), whose clause the standard deleted.
 pub const EXCLUDED_TYPES: &[ObjectType] = &[ObjectType::NETWORK_SECURITY];
-
-/// Audit Log storage that keeps the last committed snapshot in memory, so the
-/// catalogue's Audit Log needs no file system.
-#[derive(Default)]
-struct MemoryAuditLogPersistence(Mutex<Option<AuditLogSnapshot>>);
-
-impl AuditLogPersistence for MemoryAuditLogPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock() = Some(snapshot.clone());
-        Ok(())
-    }
-}
 
 /// A three-stage Staging configuration over two local outputs.
 pub(crate) fn staging_config() -> StagingConfig {
@@ -146,8 +130,8 @@ pub fn representatives() -> Vec<Box<dyn BACnetObject>> {
     let celsius = EngineeringUnits::DEGREES_CELSIUS;
     let alert_source =
         ObjectIdentifier::new(ObjectType::ANALOG_INPUT, 1).expect("a valid catalogue reference");
-    let audit_storage: Arc<dyn AuditLogPersistence> =
-        Arc::new(MemoryAuditLogPersistence::default());
+    // In memory, so the catalogue's Audit Log needs no file system.
+    let audit_storage: Arc<dyn LogStorage> = Arc::new(MemoryLogStorage::new(MemoryLogFiles::new()));
     let objects: Vec<Result<Box<dyn BACnetObject>, Error>> = vec![
         boxed(AnalogInputObject::new(1, "AI-1", celsius)),
         boxed(AnalogOutputObject::new(1, "AO-1", celsius)),

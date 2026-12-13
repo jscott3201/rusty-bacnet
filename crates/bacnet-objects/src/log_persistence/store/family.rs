@@ -29,7 +29,7 @@ use bacnet_types::error::PersistenceError;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use crate::prelude::*;
-use crate::snapshot::journal::{Entries, Image, SequenceCycle};
+use crate::snapshot::journal::{Entry, Image, SequenceCycle};
 
 /// One kind of image, and how the shared writer, start and replay treat
 /// the logs that keep it. A family is a type with no value.
@@ -108,8 +108,24 @@ pub(crate) trait Apply {
 
     /// Apply one transaction's `entries`, all of them or, when one does
     /// not fit the family's log, none: the label says why. The codec has
-    /// checked the entries against the counts before this is called.
-    fn apply(&mut self, entries: Entries<'_>) -> Result<(), &'static str>;
+    /// checked the entries against the counts before this is called. A
+    /// live log applies the entries it queued through here too, once
+    /// their sync has returned, so what it serves is what a replay of its
+    /// journal makes.
+    fn apply<'a>(&mut self, entries: impl Iterator<Item = Entry<'a>>) -> Result<(), &'static str>;
+
+    /// The image came from a slot of `octets` written in the family's
+    /// own schema version: a family that measures its state as an image
+    /// starts from that length rather than encoding the state.
+    fn slot_octets(&mut self, octets: usize) {
+        let _ = octets;
+    }
+
+    /// The octets the state takes as an image, for a family that keeps
+    /// that measure and has taken it.
+    fn image_octets(&self) -> Option<usize> {
+        None
+    }
 
     /// The state as a snapshot, its generation still the image's.
     fn into_snapshot(self) -> Self::Snapshot;

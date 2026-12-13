@@ -1,32 +1,17 @@
 use super::*;
 use PropertyIdentifier as P;
 use bacnet_objects::{
-    audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot},
+    audit::{AuditLogObject, test_support},
     traits::BACnetObject,
 };
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::error::RemoteError;
-use std::sync::{Arc, Mutex};
 
 type ExpectedRead = Result<&'static [u8], ErrorCode>;
 
-#[derive(Default)]
-struct MemoryPersistence(Mutex<Option<AuditLogSnapshot>>);
-
-impl AuditLogPersistence for MemoryPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        *self.0.lock().unwrap() = Some(snapshot.clone());
-        Ok(())
-    }
-}
-
 #[test]
 fn rpm_audit_log_indexed_reads_and_list_bytes_are_unchanged() {
-    let object = AuditLogObject::new(7, "AL-7", 4, Arc::new(MemoryPersistence::default())).unwrap();
+    let object = AuditLogObject::new(7, "AL-7", 4, test_support::memory()).unwrap();
     let oid = object.object_identifier();
     let mut db = ObjectDatabase::new();
     db.add(Box::new(object)).unwrap();

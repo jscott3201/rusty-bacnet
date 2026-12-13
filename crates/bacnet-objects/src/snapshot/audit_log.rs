@@ -1,5 +1,5 @@
-//! The Audit Log snapshot slot (`RBALOG01`), as `FileAuditLogPersistence`
-//! (with std) writes each of its two slots.
+//! The Audit Log snapshot slot (`RBALOG01`): each of the two image slots
+//! an Audit Log keeps beside its journal.
 //!
 //! A slot is a 26-octet header (the magic tag, the schema version, the
 //! object identifier, the generation and the payload length), the payload,
@@ -19,9 +19,11 @@
 //! consecutive: a log that found its journal damaged skips the numbers
 //! it cannot account for.
 //!
-//! The file backend keeps two slots and writes the one the generation's
-//! parity names. A backend of its own can do the same: hand both slots'
-//! octets to [`newest`], which makes the file backend's choice.
+//! Up to 0.16 the Audit Log's file backend kept the two slots alone and
+//! wrote the one the generation's parity names; [`newest`] makes its
+//! choice between them. The log now keeps its slots in a
+//! [`LogStorage`](crate::log_persistence::LogStorage) and writes version
+//! 5, which 0.16 refuses ([`VERSION_JOURNALED`]).
 
 use crate::prelude::*;
 use bacnet_types::primitives::ObjectIdentifier;
@@ -88,7 +90,7 @@ pub struct NewestSlot {
 }
 
 /// Pick the snapshot to load for `object` from a two-slot store's slots,
-/// `None` for a slot that holds nothing, as `FileAuditLogPersistence` picks
+/// `None` for a slot that holds nothing, as 0.16's file backend picked
 /// it.
 ///
 /// The slot of the higher generation that decodes wins, and a damaged slot

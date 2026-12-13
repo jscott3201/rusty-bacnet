@@ -13,8 +13,7 @@ use super::fixtures::{METADATA, address, noon, oid, property_error};
 use bacnet_objects::access_control::{AccessEventReport, CommittedAccessEvent};
 use bacnet_objects::analog::AnalogValueObject;
 use bacnet_objects::audit::{
-    AuditLogObject, AuditLogPersistence, AuditLogSnapshot, AuditReporterAuthority,
-    AuditReporterObject, ObjectAuditPolicy,
+    AuditLogObject, AuditReporterAuthority, AuditReporterObject, ObjectAuditPolicy,
 };
 use bacnet_objects::command::{CommandRun, RunPlan, WriteFailure};
 use bacnet_objects::command_source::CommandOrigin;
@@ -25,6 +24,7 @@ use bacnet_objects::event::{
     EventTransitionCommitError, TransitionOutcome,
 };
 use bacnet_objects::file::{FileConfiguration, FileObject, FileStorage};
+use bacnet_objects::log_persistence::{MemoryLogFiles, MemoryLogStorage};
 use bacnet_objects::log_reporting::BufferReadyReport;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::staging::StagingWritePlan;
@@ -67,17 +67,6 @@ pub fn take(log: &CallLog) -> Vec<String> {
     std::mem::take(&mut *log.lock().unwrap())
 }
 
-struct NoPersistence;
-
-impl AuditLogPersistence for NoPersistence {
-    fn load(&self, _: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(None)
-    }
-    fn commit(&self, _: &AuditLogSnapshot) -> Result<(), Error> {
-        Ok(())
-    }
-}
-
 /// Answers every method of the trait, none the way its default would. The
 /// capability hooks lend out objects the probe owns, so an adapter has to
 /// hand out the probe's own and not a copy.
@@ -94,8 +83,13 @@ pub struct Probe {
 
 impl Probe {
     pub fn new(object_type: ObjectType, log: CallLog) -> Self {
-        let mut audit_log =
-            AuditLogObject::new(3, "Probe log", 4, Arc::new(NoPersistence)).unwrap();
+        let mut audit_log = AuditLogObject::new(
+            3,
+            "Probe log",
+            4,
+            Arc::new(MemoryLogStorage::new(MemoryLogFiles::new())),
+        )
+        .unwrap();
         audit_log.set_member_of(Some(BACnetDeviceObjectReference {
             device_identifier: None,
             object_identifier: oid(ObjectType::AUDIT_LOG, 9),

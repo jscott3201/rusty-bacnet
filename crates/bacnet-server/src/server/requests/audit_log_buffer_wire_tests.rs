@@ -7,14 +7,14 @@
 use super::mutation_list_wire_tests::wire;
 use super::mutation_tests::{Fixture, apdu, assert_denied, oid, value, wpm};
 use super::*;
-use bacnet_objects::audit::{AuditLogObject, AuditLogPersistence, AuditLogSnapshot};
+use bacnet_objects::audit::AuditLogObject;
+pub(super) use bacnet_objects::audit::test_support::HeldAuditStorage;
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleError};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::primitives::{Date, Time};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex as StdMutex, mpsc};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub(super) const WAIT: Duration = Duration::from_secs(10);
@@ -33,50 +33,6 @@ pub(super) fn write_error(class: ErrorClass, code: ErrorCode) -> Vec<u8> {
         0x91,
         code.to_raw() as u8,
     ]
-}
-
-/// Audit Log storage whose commits can fail, or wait until the test lets
-/// each one go.
-#[derive(Default)]
-pub(super) struct HeldStorage {
-    snapshot: StdMutex<Option<AuditLogSnapshot>>,
-    pub(super) commits: AtomicUsize,
-    pub(super) fail: AtomicBool,
-    hold: StdMutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-}
-
-impl HeldStorage {
-    pub(super) fn hold(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
-        let (started, started_rx) = mpsc::channel();
-        let (go, go_rx) = mpsc::channel();
-        *self.hold.lock().unwrap() = Some((started, go_rx));
-        (started_rx, go)
-    }
-
-    pub(super) fn committed(&self) -> AuditLogSnapshot {
-        self.snapshot.lock().unwrap().clone().unwrap()
-    }
-}
-
-impl AuditLogPersistence for HeldStorage {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.snapshot.lock().unwrap().clone())
-    }
-
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        if let Some((started, go)) = &*self.hold.lock().unwrap() {
-            let _ = started.send(());
-            let _ = go.recv();
-        }
-        if self.fail.load(Ordering::SeqCst) {
-            return Err(Error::Transport(std::io::Error::other(
-                "injected commit failure",
-            )));
-        }
-        *self.snapshot.lock().unwrap() = Some(snapshot.clone());
-        self.commits.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
 }
 
 struct FixedClock;
@@ -108,7 +64,7 @@ pub(super) fn audit_log() -> ObjectIdentifier {
 
 /// `fixture` holding Audit Log 7, sized 10, kept in `storage`, with three
 /// status records.
-async fn install(fixture: &Fixture, storage: &Arc<HeldStorage>) {
+async fn install(fixture: &Fixture, storage: &Arc<HeldAuditStorage>) {
     let mut db = fixture.db.write().await;
     db.set_clock_reader(Some(Arc::new(FixedClock)));
     db.add(Box::new(
@@ -129,7 +85,7 @@ async fn install(fixture: &Fixture, storage: &Arc<HeldStorage>) {
     }
 }
 
-pub(super) async fn fixture(storage: &Arc<HeldStorage>) -> Arc<Fixture> {
+pub(super) async fn fixture(storage: &Arc<HeldAuditStorage>) -> Arc<Fixture> {
     let fixture = Fixture::new(None);
     install(&fixture, storage).await;
     Arc::new(fixture)
@@ -190,7 +146,7 @@ async fn held(fixture: &Fixture) -> Vec<u64> {
 
 #[tokio::test]
 async fn buffer_size_is_written_only_while_logging_is_off() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     assert_eq!(
         write(
@@ -257,7 +213,7 @@ async fn buffer_size_is_written_only_while_logging_is_off() {
 
 #[tokio::test]
 async fn record_count_stays_read_only_so_no_write_purges_the_log() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     let before = storage.committed();
     assert_eq!(
@@ -275,7 +231,7 @@ async fn record_count_stays_read_only_so_no_write_purges_the_log() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_buffer_size_commit_runs_while_the_database_stays_available() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     let (started, go) = storage.hold();
     let sending = tokio::spawn({
@@ -313,7 +269,7 @@ async fn a_buffer_size_commit_runs_while_the_database_stays_available() {
 
 #[tokio::test]
 async fn a_buffer_size_write_that_cannot_be_committed_is_refused_and_changes_nothing() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     let before = storage.committed();
     storage.fail.store(true, Ordering::SeqCst);
@@ -345,7 +301,7 @@ pub(super) fn log_attempts(first: BACnetPropertyValue, second: BACnetPropertyVal
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_write_property_multiple_turns_logging_off_then_resizes_in_one_commit_off_the_guard() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     assert_eq!(
         write(
@@ -424,7 +380,7 @@ async fn a_write_property_multiple_turns_logging_off_then_resizes_in_one_commit_
 
 #[tokio::test]
 async fn a_log_enable_write_that_cannot_be_committed_is_refused_and_changes_nothing() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     let before = storage.committed();
     storage.fail.store(true, Ordering::SeqCst);
@@ -442,12 +398,15 @@ async fn a_log_enable_write_that_cannot_be_committed_is_refused_and_changes_noth
         PropertyValue::Boolean(false)
     );
     assert_eq!(held(&fixture).await, [1, 2, 3]);
+    // The number the Enable record took stays spent (#2921).
+    let mut before = before;
+    before.total_record_count += 1;
     assert_eq!(storage.committed(), before);
 }
 
 #[tokio::test]
 async fn a_denied_buffer_size_write_stages_nothing() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = Fixture::new(Some(Arc::new(|_| false)));
     install(&fixture, &storage).await;
     let commits = storage.commits.load(Ordering::SeqCst);
@@ -466,7 +425,7 @@ async fn a_denied_buffer_size_write_stages_nothing() {
 
 #[tokio::test(start_paused = true)]
 async fn a_paused_clock_stands_still_while_a_buffer_size_commit_runs() {
-    let storage = Arc::new(HeldStorage::default());
+    let storage = Arc::new(HeldAuditStorage::default());
     let fixture = fixture(&storage).await;
     let (started, go) = storage.hold();
     let releasing = std::thread::spawn(move || {

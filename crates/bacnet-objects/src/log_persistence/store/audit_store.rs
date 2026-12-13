@@ -1,0 +1,296 @@
+//! The Audit Log's storage (#2921 part 2, PR 5c): the shared writer and
+//! start ([`super::writer`], [`super::start`]) under the
+//! [`AuditLogs`] family, as the log object drives them.
+//!
+//! The object builds each request's changes as one transaction under the
+//! database guard and hands it here ([`AuditStore::queue`]); nothing here
+//! calls storage on the caller's thread after the start. The writer's job
+//! for it appends the transaction and synchronizes the journal, and its
+//! ticket is the request's wait: the object takes the change, and the
+//! request is answered, only once that job came back `Ok`. The
+//! checkpoint the append makes due runs in a job of its own after it
+//! ([`Wake::answer_first`]), so no answer waits for one but at the
+//! journal's hard cap.
+//!
+//! A job that fails leaves the writer refusing until an image from memory
+//! lands. The object refuses records meanwhile, and asks for that image
+//! at once and then after a wait that doubles from a second to a minute
+//! ([`AuditStore::retry_due`]), as the three logs do.
+
+use alloc::sync::Arc;
+use core::sync::atomic::Ordering;
+use core::time::Duration;
+
+use bacnet_types::error::Error;
+use bacnet_types::primitives::ObjectIdentifier;
+
+use super::audit::AuditLogs;
+use super::delta::Pending;
+use super::start;
+use super::writer::{Queue, Wake, WriterSide};
+use super::{CloseStorage, FIRST_RETRY, LONGEST_RETRY};
+use crate::audit::AuditLogSnapshot;
+use crate::durable::{SaveTicket, SaveWait, SaveWriter, StorageRelease};
+use crate::log_persistence::storage::LogStorage;
+use crate::sync::{AtomicU64, Mutex};
+
+/// An Audit Log's storage once its start has come through.
+pub(crate) struct AuditStore {
+    oid: ObjectIdentifier,
+    writer: SaveWriter<Wake>,
+    /// Lets go of the storage once `writer`, declared before it and so
+    /// dropped first, has ended.
+    close: CloseStorage<AuditLogs>,
+    queue: Arc<Mutex<Queue<AuditLogs>>>,
+    /// The generation of the newest image storage holds.
+    generation: Arc<AtomicU64>,
+    /// The octets the state the log serves takes as an image, by the
+    /// measure a replay keeps ([`super::audit::Replaying::try_apply`]).
+    image_octets: usize,
+    /// The wait before the next image from memory, while refusing; `None`
+    /// before the first.
+    retry_delay: Option<Duration>,
+    /// When that wait ends, once a pass has started it.
+    retry_at: Option<Duration>,
+    released: bool,
+}
+
+/// An Audit Log's storage, opened and read, while the log takes the state
+/// it held; see [`AuditStore::open`].
+pub(crate) struct AuditOpening {
+    starting: start::Starting<AuditLogs>,
+    image_octets: Option<usize>,
+}
+
+/// What a start read.
+pub(crate) struct AuditRead {
+    /// The state storage held; `None` for a new log.
+    pub(crate) snapshot: Option<AuditLogSnapshot>,
+    /// Total_Record_Count for a log that starts as configured: past
+    /// every number a damaged journal shows was given out.
+    pub(crate) total_record_count: u64,
+}
+
+impl AuditStore {
+    /// Open `storage` and read it, as a start does ([`start`]). Nothing is
+    /// written before [`AuditOpening::finish`], so a log that refuses
+    /// what was read leaves its storage as it was found.
+    pub(crate) fn open(
+        oid: ObjectIdentifier,
+        storage: Arc<dyn LogStorage>,
+    ) -> Result<(AuditOpening, AuditRead), Error> {
+        let read = start::read::<AuditLogs>(oid, storage)?;
+        Ok((
+            AuditOpening {
+                starting: read.starting,
+                image_octets: read.image_octets,
+            },
+            AuditRead {
+                snapshot: read.snapshot,
+                total_record_count: read.total_record_count,
+            },
+        ))
+    }
+
+    fn started(
+        oid: ObjectIdentifier,
+        journal: super::writer::Journal<AuditLogs>,
+        image_octets: usize,
+    ) -> Self {
+        let generation = Arc::new(AtomicU64::new(journal.image_generation()));
+        let queue = Arc::new(Mutex::new(Queue::new(&journal)));
+        let side = Arc::new(WriterSide::new(
+            journal,
+            Arc::clone(&queue),
+            Arc::clone(&generation),
+        ));
+        let close = CloseStorage(Arc::clone(&side));
+        let writer = SaveWriter::new(
+            format!("bacnet-al-{}-save", oid.instance_number()),
+            move |wake: &Wake| side.run(wake),
+            move |_, result| {
+                if let Err(error) = result {
+                    log_warn!(
+                        audit_log = %oid,
+                        %error,
+                        "An Audit Log could not store a change: it refuses records until it \
+                         has been written again whole from memory, now and then on a backoff"
+                    );
+                }
+            },
+        );
+        Self {
+            oid,
+            writer,
+            close,
+            queue,
+            generation,
+            image_octets,
+            retry_delay: None,
+            retry_at: None,
+            released: false,
+        }
+    }
+
+    /// The generation of the newest image storage holds.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// The octets the served state takes as an image.
+    pub(crate) fn image_octets(&self) -> usize {
+        self.image_octets
+    }
+
+    /// The served state took a change that leaves it `octets` long.
+    pub(crate) fn set_image_octets(&mut self, octets: usize) {
+        self.image_octets = octets;
+    }
+
+    /// Whether storage failed and no image from memory that answers the
+    /// failure is queued: the log takes no change meanwhile. A change
+    /// queued behind such an image is appended once it lands, and fails
+    /// with it if it does not. Once the last image from memory has landed
+    /// the next failure starts the wait from a second again.
+    pub(crate) fn refusing(&mut self) -> bool {
+        let queue = Arc::clone(&self.queue);
+        let queue = queue.lock();
+        if queue.refusing {
+            return true;
+        }
+        if queue.resync.is_none() {
+            self.retry_delay = None;
+            self.retry_at = None;
+        }
+        false
+    }
+
+    /// Whether the log has let go of its storage.
+    pub(crate) fn is_released(&self) -> bool {
+        self.released
+    }
+
+    /// Queue `transaction`'s queued transactions as one, and a job that
+    /// appends it and synchronizes the journal: the ticket's outcome is
+    /// the change's. A job that runs the checkpoint follows it.
+    pub(crate) fn queue(&mut self, transaction: &Pending) -> SaveTicket {
+        self.queue.lock().pending.queue_as_one(transaction);
+        let ticket = self.writer.submit(Wake {
+            sync: true,
+            answer_first: true,
+            ..Wake::default()
+        });
+        self.writer.submit_coalescing(Wake {
+            checkpoint_only: true,
+            ..Wake::default()
+        });
+        ticket
+    }
+
+    /// Queue an image of `served` from memory in place of anything queued:
+    /// after a failure, or to put storage back to the state served after
+    /// a staged change was dropped. The image is synchronized whole.
+    pub(crate) fn resync(&mut self, served: AuditLogSnapshot) {
+        {
+            let mut queue = self.queue.lock();
+            queue.pending.clear();
+            queue.refusing = false;
+            queue.resync = Some(served);
+        }
+        self.writer.submit_coalescing(Wake::default());
+    }
+
+    /// Whether a refusing log writes its image again now: at once after
+    /// the failure is first seen, then at the server's pass once a wait
+    /// that doubles from a second to a minute has run, counted from the
+    /// pass at `now` that started it. `None` for `now` is a call off the
+    /// pass, which only the first image is due at.
+    pub(crate) fn retry_due(&mut self, now: Option<Duration>) -> bool {
+        let Some(delay) = self.retry_delay else {
+            self.retry_delay = Some(FIRST_RETRY);
+            self.retry_at = None;
+            return true;
+        };
+        let due = match (now, self.retry_at) {
+            (None, _) => false,
+            // A clock that moved back starts the wait again.
+            (Some(now), Some(at)) if at.saturating_sub(delay) <= now => now >= at,
+            (Some(now), _) => {
+                self.retry_at = Some(now.saturating_add(delay));
+                false
+            }
+        };
+        if due {
+            self.retry_delay = Some(delay.saturating_mul(2).min(LONGEST_RETRY));
+            self.retry_at = None;
+        }
+        due
+    }
+
+    /// A wait that ends once every job queued so far has run.
+    pub(crate) fn idle(&self) -> SaveWait {
+        self.writer.idle()
+    }
+
+    /// Let go of the storage: nothing more is queued. The rest is
+    /// returned to run off any guard: wait for the writer, then close the
+    /// storage, which frees its lock. Its outcome is an error when
+    /// storage failed and the image that answers the failure did not
+    /// land, so that storage may not hold the log as it was last served.
+    /// `None` when that was done before.
+    pub(crate) fn release(&mut self) -> Option<StorageRelease> {
+        if core::mem::replace(&mut self.released, true) {
+            return None;
+        }
+        let idle = self.writer.idle();
+        let side = Arc::clone(&self.close.0);
+        let queue = Arc::clone(&self.queue);
+        let _oid = self.oid;
+        Some(StorageRelease::new(move || {
+            idle.block();
+            let unsaved = {
+                let queue = queue.lock();
+                queue.refusing || queue.has_work()
+            };
+            side.close();
+            if unsaved {
+                return Err(crate::snapshot::backend_failed(
+                    "Audit Log storage failed, and the image that answers a failure did not \
+                     land: storage may not hold the log as it was last served",
+                )
+                .into());
+            }
+            Ok(())
+        }))
+    }
+}
+
+impl AuditOpening {
+    /// Put the storage in order as a start does ([`start`]) and set up the
+    /// writer. `live` is the state the log takes, which an image the start
+    /// writes holds. Returns the store and the state to serve: `live`, or
+    /// the image written from it under its new generation.
+    pub(crate) fn finish(
+        self,
+        oid: ObjectIdentifier,
+        live: AuditLogSnapshot,
+    ) -> Result<(AuditStore, AuditLogSnapshot), Error> {
+        let measured = self.image_octets;
+        // Copied only when the start writes an image of it.
+        let started = self
+            .starting
+            .finish(|| live.clone())
+            .map_err(start::Unfinished::into_error)?;
+        let (served, octets) = match started.written {
+            Some(written) => (written, started.journal.image_len()),
+            None => {
+                let octets = match measured {
+                    Some(octets) => octets,
+                    None => <AuditLogs as super::family::ImageFamily>::encode(&live)?.len(),
+                };
+                (live, octets)
+            }
+        };
+        Ok((AuditStore::started(oid, started.journal, octets), served))
+    }
+}

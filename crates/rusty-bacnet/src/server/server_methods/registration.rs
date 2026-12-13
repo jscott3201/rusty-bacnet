@@ -125,17 +125,29 @@ impl BACnetServer {
     }
 
     /// Add an Audit Log object to the server (before starting).
-    #[pyo3(signature = (instance, name, storage_path, buffer_size=100))]
+    ///
+    /// Its files sit beside `storage_path` (#2921): the two image slots,
+    /// which 0.16's files open as, the journal and the lock file. On a
+    /// file system without file locks it refuses to open unless
+    /// `allow_unlocked_storage` is true.
+    #[pyo3(signature = (instance, name, storage_path, buffer_size=100, allow_unlocked_storage=false))]
     fn add_audit_log(
         &self,
         instance: u32,
         name: &str,
         storage_path: &str,
         buffer_size: u32,
+        allow_unlocked_storage: bool,
     ) -> PyResult<()> {
         self.precheck_pending(ObjectType::AUDIT_LOG, instance, name)?;
-        let storage = Arc::new(FileAuditLogPersistence::new(storage_path).map_err(to_py_err)?);
-        let al = AuditLogObject::new(instance, name, buffer_size, storage).map_err(to_py_err)?;
+        let al = AuditLogObject::with_file(
+            instance,
+            name,
+            buffer_size,
+            storage_path,
+            allow_unlocked_storage,
+        )
+        .map_err(to_py_err)?;
         self.push_pending(Box::new(al))
     }
 

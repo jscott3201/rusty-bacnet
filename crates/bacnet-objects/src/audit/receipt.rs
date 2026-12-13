@@ -122,6 +122,7 @@ pub(super) fn contains(
     }))
 }
 
+#[cfg(test)]
 pub(crate) fn insert(
     receipts: &mut Vec<CompletedAuditReceipt>,
     receipt: CompletedAuditReceipt,

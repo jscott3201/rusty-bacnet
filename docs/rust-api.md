@@ -6274,8 +6274,8 @@ writes in the same file, with the same rules:
   `device_storage_path` ([The Device's storage](#the-devices-storage-2730));
 - Color and Color Temperature, with Present_Value and a written default,
   through `with_output_persistence`;
-- the Audit Log, in the snapshot its `AuditLogPersistence` commits, beside
-  its records, Enable and Buffer_Size (#2407).
+- the Audit Log, in the images and journal it keeps on its `LogStorage`,
+  beside its records, Enable and Buffer_Size (#2407, #2921).
 
 A write of Description is saved before it is answered, refused with DEVICE /
 OPERATIONAL_PROBLEM when the save fails, and staged by the server with the
@@ -7053,13 +7053,14 @@ backends do.
 `is_damage()` says whether a two-slot backend should pass over that copy
 for the other one, and `snapshot::log::newest(object, [slot0, slot1])`
 makes a log's whole choice between two slots, as
-`snapshot::audit_log::newest` does for `FileAuditLogPersistence`. `Error`
+`snapshot::audit_log::newest` does for the two slots 0.16 kept an Audit Log
+in. `Error`
 implements `From<PersistenceError>`, the mapping the file backends use.
 
 | Module | Snapshot | Tag and versions | File backend |
 | --- | --- | --- | --- |
 | `snapshot::log` | `LogSnapshot<R>` (Trend Log, Trend Log Multiple, Event Log) | `RBLOGS01`, version 4; versions 1 to 3 still load | `FileLogStorage` (one slot of the two, beside the journal) |
-| `snapshot::audit_log` | `AuditLogSnapshot` | `RBALOG01`, version 3; versions 1 and 2 still load | `FileAuditLogPersistence` (one slot of the two) |
+| `snapshot::audit_log` | `AuditLogSnapshot` | `RBALOG01`, version 5 beside a journal; versions 1 to 4 still load | `FileLogStorage` (one slot of the two, beside the journal) |
 | `snapshot::write_config` | `WriteConfigSnapshot` (Timer, Channel, an intrinsic reporter's reporting settings and an analog, binary or multi-state object's, an Access Door's or an Access Zone's event algorithm parameters, each with a written Description) | `RBNWCF01`, kinds 2 to 6; kind 1 still loads | `FileWriteConfigPersistence` |
 | `snapshot::notification_class` | `NotificationClassSnapshot` | `RBNNCL01`; `RBNNCL02` with a written Description | `FileNotificationClassPersistence` |
 | `snapshot::notification_forwarder` | `ForwarderSnapshot` | `RBNFWD01`; `RBNFWD02` with a written Description | `FileNotificationForwarderPersistence` |
@@ -12691,30 +12692,21 @@ both services. `RangeSpec::ByPosition::reference_index`,
 `RangeSpec::BySequenceNumber::reference_seq` and
 `ReadRangeAck::first_sequence_number` are `u64` for these logs (Clause 15.8).
 
-`AuditLogSnapshot::completed_receipts` is part of the public custom-persistence
-snapshot contract. `FileAuditLogPersistence` writes schema v3, reads schema v2
-and schema v1 (as an empty receipt list), rejects unknown future versions,
-and retains the
-existing two-slot generation/checksum recovery policy. When migrating a custom
-`AuditLogPersistence` implementation to 0.11.0, add `completed_receipts: Vec::new()`
-to newly constructed snapshots and when decoding an older format without
-receipts. Thereafter, `commit` must durably store the supplied receipt list
-and records in the same atomic snapshot, and `load` must restore both. Dropping
-or separately committing the receipts loses confirmed-request duplicate
-protection after a reopen. The built-in file backend needs no separate v1
-conversion: it writes the current schema on the next successful commit.
-
-Schema v1 and v2 files, which 0.11.0 and earlier wrote, store log-status
-records with their three bits reversed. The file backend restores each one
-when it loads such a file, so an old log-disabled record reads back as
-`LogStatus::LOG_DISABLED`, and the next commit saves the log as v3. A custom
-`AuditLogPersistence` that stored encoded records from those releases has to
-make the same correction: reverse the three bits of every log-status record
-it decodes.
-
-Back up both `.slot0` and `.slot1` files before the first commit under a newer schema. A reader that
-supports only an older schema cannot read newer snapshots; rolling back to such an implementation
-requires restoring a compatible backup and loses changes made after that backup.
+The Audit Log keeps its records, completed receipts and settings on a
+`LogStorage` (#2921): two image slots and a journal, as the other logs do
+([durable logs](#durable-logs-1541-2921)), with each change one journal
+transaction.
+`AuditLogObject::new` takes the storage; `AuditLogObject::with_file(..,
+base_path, allow_unlocked_storage)` keeps it in files beside `base_path`
+and takes `.lock`, refusing to open on a file system without file locks
+unless `allow_unlocked_storage` is true. An image is schema version 5,
+whose record numbers may skip those of a change storage failed to keep.
+Versions 1 to 4, which 0.16 and earlier wrote, still load, version 1 as an
+empty receipt list and versions 1 and 2 with their log-status bits put
+right; the first start writes the log again as version 5 in the other slot
+and starts a journal. 0.16 refuses that slot, so back up both `.slot0` and
+`.slot1` before the first start: going back to 0.16 means restoring them,
+and loses what was logged since.
 
 Unconfirmed receipt never emits a response and never stores a confirmed receipt.
 Query authorization, sustained rate limiting, and multi-log routing
@@ -12731,9 +12723,21 @@ represents receipt only; no Audit Reporting BIBB, including AR-L-A, is claimed.
 
 #### Commits off the database lock
 
-`AuditLogObject` makes every `AuditLogPersistence::commit` call on a writer
-thread of its own, one at a time, so a custom backend never sees two calls at
-once; dropping the object waits for queued commits. The bundled server stages
+`AuditLogObject` hands each change to a writer thread of its own as one
+journal transaction, which the writer appends and synchronizes; storage
+never sees two calls at once, and dropping the object waits for queued
+commits. A change is taken, and its request answered, once its sync has
+returned. The checkpoint that writes the image again runs after the answer,
+and gives way while another change waits; under a steady stream it runs
+once the journal reaches its hard cap, where one change waits for it. A
+change whose append or sync fails is refused with
+`DEVICE / OPERATIONAL_PROBLEM`, and the record numbers it took are spent:
+no later record takes them, so the numbers a log holds may skip. The log
+then writes its image again from memory, at once and then, while that
+fails, on the server's pass after a wait that doubles from 1 s to 60 s;
+it refuses changes meanwhile. A change that would leave the log longer than
+an image slot holds (64 MiB) is refused before it is stored. The bundled
+server stages
 each inbound notification batch, each network or `write_local` Enable or
 Buffer_Size change, and each `purge_audit_log`: the log builds the next
 snapshot and queues its commit, the server
@@ -12753,11 +12757,7 @@ while the writer thread commits.
 Application code that changes the log while holding the guard
 (`add_record`, or `write_property` through the database) still commits in
 place and waits for the commit there, after letting a staged commit land
-first. The file backend synchronizes a slot's directory the first time it
-creates that slot (on Unix; on Windows `std` cannot open a directory, so that
-step is skipped). The commit has landed by then, so a filesystem that cannot
-synchronize a directory is passed over and any other failure there is logged,
-not returned.
+first.
 
 #### Buffer_Size and purging
 

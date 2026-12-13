@@ -7,9 +7,7 @@ use std::path::Path;
 use bacnet_objects::access_control::{
     AccessRightsPersistence, AccessRightsSnapshot, FileAccessRightsPersistence,
 };
-use bacnet_objects::audit::{
-    AuditLogPersistence, AuditLogSnapshot, CompletedAuditReceipt, FileAuditLogPersistence,
-};
+use bacnet_objects::audit::{AuditLogSnapshot, CompletedAuditReceipt};
 use bacnet_objects::color::{
     ColorOutputPersistence, ColorOutputSnapshot, ColorOutputValue, FileColorOutputPersistence,
 };
@@ -63,21 +61,24 @@ pub fn described_trend_log(base: &Path) {
     commit_log(base, snapshot);
 }
 
+/// An Audit Log as 0.16 left it: schema version 3 in the slot its
+/// generation names, and no journal.
 pub fn audit_log(base: &Path) {
-    FileAuditLogPersistence::new(base)
-        .unwrap()
-        .commit(&audit_snapshot())
-        .expect("the sample commits");
+    commit_audit_log(base, &audit_snapshot());
 }
 
 /// An Audit Log with a written Description: schema version 4 (#2407).
 pub fn described_audit_log(base: &Path) {
     let mut snapshot = audit_snapshot();
     snapshot.description = Some("Lobby".into());
-    FileAuditLogPersistence::new(base)
-        .unwrap()
-        .commit(&snapshot)
-        .expect("the sample commits");
+    commit_audit_log(base, &snapshot);
+}
+
+fn commit_audit_log(base: &Path, snapshot: &AuditLogSnapshot) {
+    let image = bacnet_objects::snapshot::audit_log::encode(snapshot).expect("the sample encodes");
+    let mut slot = base.as_os_str().to_os_string();
+    slot.push(format!(".slot{}", snapshot.generation % 2));
+    std::fs::write(slot, image).expect("the sample is written");
 }
 
 pub fn notification_forwarder(path: &Path) {

@@ -241,27 +241,6 @@ fn a_tie_compares_octets_not_values() {
     assert_eq!(error.kind(), PersistenceErrorKind::Damaged);
 }
 
-/// The file backend writes what `encode` returns, and loads a slot
-/// `encode` wrote.
-// std: the file backend.
-#[cfg(feature = "std")]
-#[test]
-fn the_file_backend_writes_and_reads_the_public_octets() {
-    use crate::audit::{AuditLogPersistence, FileAuditLogPersistence};
-    use crate::snapshot::tests::file_backends::Scratch;
-
-    let scratch = Scratch::new();
-    let store = FileAuditLogPersistence::new(scratch.path("audit")).unwrap();
-    store.commit(&snapshot(3)).unwrap();
-    let [_, slot1] = store.slot_paths();
-    let written = std::fs::read(&slot1).unwrap();
-    assert_eq!(written, slot(3));
-    assert_eq!(audit_log::decode(object(), &written), Ok(snapshot(3)));
-    let [slot0, _] = store.slot_paths();
-    std::fs::write(&slot0, slot(4)).unwrap();
-    assert_eq!(store.load(object()).unwrap(), Some(snapshot(4)));
-}
-
 /// Version 5 (#2921) is the image of a log with a journal: it holds the
 /// written Description or says there is none, and a build that reads
 /// only up to version 4 refuses it by its version.

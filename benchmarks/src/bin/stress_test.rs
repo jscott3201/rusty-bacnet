@@ -145,8 +145,7 @@ enum Command {
         /// The Trend Logs' time trigger, in seconds (0 turns it off)
         #[arg(long, default_value = "60")]
         commit_interval: u64,
-        /// Don't count the octets handed to storage, which costs each save
-        /// a second encode
+        /// Leave the octets handed to storage out of the report
         #[arg(long)]
         no_octets: bool,
         #[arg(long, default_value = "10")]

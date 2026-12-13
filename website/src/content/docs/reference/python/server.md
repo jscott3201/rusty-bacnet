@@ -1054,8 +1054,18 @@ def add_audit_log(
     name: str,
     storage_path: str,
     buffer_size: int = 100,
+    allow_unlocked_storage: bool = False,
 ) -> None
 ```
+
+Register an Audit Log kept in files beside storage\_path.
+
+The log keeps two image slots (the files 0.16 wrote, which open as
+they are and are then written again in a form 0.16 refuses), a
+journal, and a lock file it holds while open, so a second opener is
+refused. Each record is synchronized before it is served or
+acknowledged. On a file system without file locks, registration
+raises BacnetError unless allow\_unlocked\_storage is True.
 
 ### BACnetServer.add_device_binding
 

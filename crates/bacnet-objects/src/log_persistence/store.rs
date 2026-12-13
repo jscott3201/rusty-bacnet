@@ -36,7 +36,8 @@ use crate::traits::BACnetObject;
 use crate::trend::CovSettings;
 
 pub(crate) mod audit;
-mod delta;
+pub(crate) mod audit_store;
+pub(crate) mod delta;
 pub(crate) mod family;
 pub(crate) mod logs;
 pub(crate) mod replay;
@@ -53,6 +54,8 @@ use writer::{Queue, Wake};
 mod audit_applier_tests;
 #[cfg(all(test, feature = "std"))]
 mod audit_tests;
+#[cfg(all(test, feature = "std"))]
+mod audit_writer_tests;
 #[cfg(all(test, feature = "std"))]
 mod policy_tests;
 
@@ -246,7 +249,7 @@ pub(crate) struct LogStore<R: SnapshotRecord> {
     saves: StagedSaves<Wake, ()>,
     /// Lets go of the storage once `saves`, declared before it and so
     /// dropped first, has ended the writer.
-    _close: CloseStorage<R>,
+    _close: CloseStorage<Logs<R>>,
     /// Writes of the reporting settings the log keeps made so far, so a
     /// staged step is taken only if no other came between (#1952).
     writes: u64,
@@ -287,9 +290,9 @@ pub(crate) struct LogStore<R: SnapshotRecord> {
 }
 
 /// Closes the writer's side when dropped.
-struct CloseStorage<R: SnapshotRecord>(Arc<writer::WriterSide<Logs<R>>>);
+pub(crate) struct CloseStorage<F: family::ImageFamily>(Arc<writer::WriterSide<F>>);
 
-impl<R: SnapshotRecord> Drop for CloseStorage<R> {
+impl<F: family::ImageFamily> Drop for CloseStorage<F> {
     fn drop(&mut self) {
         self.0.close();
     }
@@ -607,8 +610,8 @@ impl<R: SnapshotRecord> LogStore<R> {
             // The appender waits for the checkpoint: a rare hold, bounded
             // by one checkpoint. A failure shows at the next hook.
             let _ = self.wait_for(Wake {
-                sync: false,
                 checkpoint: true,
+                ..Wake::default()
             });
         } else if work {
             // At the hard cap too: the writer's append runs the checkpoint

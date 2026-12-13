@@ -20,27 +20,40 @@ use crate::durable::{DurableWrites, PendingWrite, SaveWait, StageStep};
 #[cfg_attr(not(feature = "durable-writes"), allow(unused_imports))]
 use crate::traits::BACnetObject;
 
+use super::test_support::stored;
 use super::{
-    AuditBatchStage, AuditLogNotificationSink, AuditLogObject, AuditLogPersistence,
-    AuditLogSnapshot, CompletedAuditReceipt, ConfirmedAuditNotificationOutcome, StagedAuditBatch,
+    AuditBatchStage, AuditLogNotificationSink, AuditLogObject, AuditLogSnapshot,
+    CompletedAuditReceipt, ConfirmedAuditNotificationOutcome, StagedAuditBatch,
 };
+use crate::log_persistence::{
+    LogLengths, LogLimits, LogPart, LogStorage, MemoryLogFiles, MemoryLogStorage,
+};
+use crate::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
 
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 
-/// Storage in memory whose commits can fail, or wait until the test lets
-/// each one go.
+/// Journal storage in memory whose saves (journal syncs and images
+/// finished) are counted, whose appends and syncs can fail, and whose
+/// saves can wait until the test lets each one go. A log built on it after
+/// the one before was dropped opens the same files, as a restart does.
 #[derive(Default)]
 pub(super) struct SlowPersistence {
-    snapshot: Mutex<Option<AuditLogSnapshot>>,
+    files: MemoryLogFiles,
+    open: Mutex<Option<MemoryLogStorage>>,
+    /// Journal syncs and images finished: each change a log stores is one
+    /// sync, and its first open and each image from memory one image.
     pub(super) commits: AtomicUsize,
+    /// Fail every append and journal sync while set; an image from memory
+    /// still lands.
     pub(super) fail: AtomicBool,
     hold: Mutex<Option<(mpsc::Sender<u64>, mpsc::Receiver<()>)>>,
 }
 
 impl SlowPersistence {
-    /// Make every later commit report its generation on the first channel
-    /// and wait for a message on the second.
-    // std: holds a commit open on the writer thread.
+    /// Make every later save report its number (the count of saves it
+    /// would make) on the first channel and wait for a message on the
+    /// second.
+    // std: holds a save open on the writer thread.
     #[cfg(feature = "std")]
     pub(super) fn hold(&self) -> (mpsc::Receiver<u64>, mpsc::Sender<()>) {
         let (started, started_rx) = mpsc::channel();
@@ -49,29 +62,121 @@ impl SlowPersistence {
         (started_rx, go)
     }
 
+    /// The saves so far.
+    pub(super) fn saves(&self) -> u64 {
+        self.commits.load(Ordering::SeqCst) as u64
+    }
+
+    /// What a start would serve from storage now, its generation set
+    /// aside: only an image's write moves it.
     pub(super) fn committed(&self) -> AuditLogSnapshot {
-        self.snapshot.lock().unwrap().clone().unwrap()
+        let stored = stored(&self.files, oid(ObjectType::AUDIT_LOG, 1))
+            .unwrap()
+            .expect("an image");
+        AuditLogSnapshot {
+            generation: 0,
+            ..stored
+        }
+    }
+
+    fn with<T>(
+        &self,
+        call: impl FnOnce(&MemoryLogStorage) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        call(
+            self.open
+                .lock()
+                .unwrap()
+                .as_ref()
+                .expect("the storage is open"),
+        )
+    }
+
+    /// Wait if the test holds saves, then fail if storage is down.
+    fn save(&self, can_fail: bool) -> Result<(), Error> {
+        if let Some((started, go)) = &*self.hold.lock().unwrap() {
+            let _ = started.send(self.saves() + 1);
+            let _ = go.recv();
+        }
+        if can_fail && self.fail.load(Ordering::SeqCst) {
+            return Err(Error::from(crate::snapshot::backend_failed(
+                "injected storage failure",
+            )));
+        }
+        Ok(())
     }
 }
 
-impl AuditLogPersistence for SlowPersistence {
-    fn load(&self, _expected_object: ObjectIdentifier) -> Result<Option<AuditLogSnapshot>, Error> {
-        Ok(self.snapshot.lock().unwrap().clone())
+impl LogStorage for SlowPersistence {
+    fn open(
+        &self,
+        blank_journal: &[u8; TRANSACTIONS_OFFSET],
+        limits: LogLimits,
+    ) -> Result<LogLengths, Error> {
+        let mut open = self.open.lock().unwrap();
+        // The log before has dropped; let go of what it held.
+        *open = None;
+        let storage = MemoryLogStorage::new(self.files.clone());
+        let lengths = storage.open(blank_journal, limits)?;
+        *open = Some(storage);
+        Ok(lengths)
     }
 
-    fn commit(&self, snapshot: &AuditLogSnapshot) -> Result<(), Error> {
-        if let Some((started, go)) = &*self.hold.lock().unwrap() {
-            let _ = started.send(snapshot.generation);
-            let _ = go.recv();
-        }
+    fn read(&self, part: LogPart, offset: usize, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.with(|storage| storage.read(part, offset, buffer))
+    }
+
+    fn append(&self, transactions: &[u8]) -> Result<(), Error> {
         if self.fail.load(Ordering::SeqCst) {
             return Err(Error::from(crate::snapshot::backend_failed(
-                "injected commit failure",
+                "injected append failure",
             )));
         }
-        *self.snapshot.lock().unwrap() = Some(snapshot.clone());
+        self.with(|storage| storage.append(transactions))
+    }
+
+    fn sync(&self) -> Result<(), Error> {
+        self.save(true)?;
+        self.with(|storage| storage.sync())?;
         self.commits.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn cut_journal(&self, len: usize) -> Result<(), Error> {
+        self.with(|storage| storage.cut_journal(len))
+    }
+
+    fn begin_image(&self, spare: usize) -> Result<(), Error> {
+        self.with(|storage| storage.begin_image(spare))
+    }
+
+    fn write_image(&self, chunk: &[u8]) -> Result<(), Error> {
+        self.with(|storage| storage.write_image(chunk))
+    }
+
+    fn finish_image(&self) -> Result<(), Error> {
+        self.save(false)?;
+        self.with(|storage| storage.finish_image())?;
+        self.commits.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn abandon_image(&self) -> Result<(), Error> {
+        self.with(|storage| storage.abandon_image())
+    }
+
+    fn empty_journal(&self, mark: &[u8; MARK_LEN]) -> Result<(), Error> {
+        self.with(|storage| storage.empty_journal(mark))
+    }
+
+    fn keep_damaged(&self, most: usize) -> Result<(), Error> {
+        self.with(|storage| storage.keep_damaged(most))
+    }
+
+    fn close(&self) {
+        if let Some(storage) = &*self.open.lock().unwrap() {
+            storage.close();
+        }
     }
 }
 
@@ -178,17 +283,16 @@ pub(super) fn block_on(future: impl Future<Output = ()>) {
 #[test]
 fn a_staged_batch_commits_while_the_log_serves_its_committed_state() {
     let (mut log, storage) = log();
-    let generation = log.generation();
+    let saves = storage.saves();
     let (started, go) = storage.hold();
     let batch =
         staged(log.stage_notification_batch(&[notification(1)], 3_000, Some(receipt(b"first"))));
 
-    // The commit runs on the writer thread and is held there. The log is
-    // free meanwhile and serves what it had committed.
-    assert_eq!(started.recv_timeout(WAIT).unwrap(), generation + 1);
+    // The journal's sync runs on the writer thread and is held there. The
+    // log is free meanwhile and serves what it had stored.
+    assert_eq!(started.recv_timeout(WAIT).unwrap(), saves + 1);
     assert!(!batch.saved().is_ready());
     assert!(log.records().is_empty());
-    assert_eq!(log.generation(), generation);
     assert!(
         !log.has_completed_confirmed_receipt(b"first", 1_725_000_000_000)
             .unwrap()
@@ -203,7 +307,7 @@ fn a_staged_batch_commits_while_the_log_serves_its_committed_state() {
     block_on(batch.saved());
     // The records and the receipt are durable before the log takes them.
     let committed = storage.committed();
-    assert_eq!(committed.generation, generation + 1);
+    assert_eq!(storage.saves(), saves + 1);
     assert_eq!(committed.records.len(), 1);
     assert_eq!(committed.completed_receipts.len(), 1);
     assert_eq!(
@@ -211,7 +315,6 @@ fn a_staged_batch_commits_while_the_log_serves_its_committed_state() {
         (ConfirmedAuditNotificationOutcome::Stored, true)
     );
     assert_eq!(log.records().len(), 1);
-    assert_eq!(log.generation(), generation + 1);
     assert!(
         log.has_completed_confirmed_receipt(b"first", 1_725_000_000_000)
             .unwrap()
@@ -221,20 +324,20 @@ fn a_staged_batch_commits_while_the_log_serves_its_committed_state() {
 #[test]
 fn a_staged_batch_whose_commit_fails_leaves_the_log_as_it_was() {
     let (mut log, storage) = log();
-    let generation = log.generation();
     storage.fail.store(true, Ordering::SeqCst);
     let batch =
         staged(log.stage_notification_batch(&[notification(1)], 3_000, Some(receipt(b"lost"))));
     block_on(batch.saved());
     assert!(log.finish_notification_batch(batch).is_err());
     assert!(log.records().is_empty());
-    assert_eq!(log.generation(), generation);
     assert!(
         !log.has_completed_confirmed_receipt(b"lost", 1_725_000_000_000)
             .unwrap()
     );
-    // The retransmission commits once storage is back.
+    // The retransmission is stored once storage is back and the image
+    // from memory that answers the failure has landed.
     storage.fail.store(false, Ordering::SeqCst);
+    log.wait_for_commits();
     let retry =
         staged(log.stage_notification_batch(&[notification(1)], 3_000, Some(receipt(b"lost"))));
     block_on(retry.saved());
@@ -242,7 +345,12 @@ fn a_staged_batch_whose_commit_fails_leaves_the_log_as_it_was() {
         log.finish_notification_batch(retry).unwrap(),
         (ConfirmedAuditNotificationOutcome::Stored, true)
     );
-    assert_eq!(log.generation(), generation + 1);
+    // The lost batch's number stays spent.
+    assert_eq!(log.records()[0].sequence_number, 2);
+    assert_eq!(
+        storage.committed().records,
+        Vec::from(log.records().clone())
+    );
 }
 
 // std: holds a commit open on the writer thread.
@@ -250,7 +358,7 @@ fn a_staged_batch_whose_commit_fails_leaves_the_log_as_it_was() {
 #[test]
 fn a_second_batch_waits_for_the_first_commit_then_builds_on_it() {
     let (mut log, storage) = log();
-    let generation = log.generation();
+    let saves = storage.saves();
     let (started, go) = storage.hold();
     let first = staged(log.stage_notification_batch(&[notification(1)], 3_000, None));
     started.recv_timeout(WAIT).unwrap();
@@ -277,8 +385,8 @@ fn a_second_batch_waits_for_the_first_commit_then_builds_on_it() {
         (ConfirmedAuditNotificationOutcome::Stored, true)
     );
     assert_eq!(log.records().len(), 2);
-    assert_eq!(log.generation(), generation + 2);
-    assert_eq!(storage.committed().generation, generation + 2);
+    assert_eq!(storage.saves(), saves + 2);
+    assert_eq!(storage.committed().records.len(), 2);
 }
 
 // std: holds a commit open on the writer thread.
@@ -286,14 +394,14 @@ fn a_second_batch_waits_for_the_first_commit_then_builds_on_it() {
 #[test]
 fn an_in_place_change_lets_a_staged_batch_land_first() {
     let (mut log, storage) = log();
-    let generation = log.generation();
+    let saves = storage.saves();
     let (started, go) = storage.hold();
     let batch =
         staged(log.stage_notification_batch(&[notification(1)], 3_000, Some(receipt(b"staged"))));
     started.recv_timeout(WAIT).unwrap();
     std::thread::scope(|scope| {
-        // An application record waits for the staged commit, then commits
-        // the next generation in place.
+        // An application record waits for the staged batch, then is
+        // stored in place.
         let adding = scope.spawn(|| {
             log.add_record(super::log_enable_record(
                 (
@@ -309,7 +417,7 @@ fn an_in_place_change_lets_a_staged_batch_land_first() {
             ))
         });
         go.send(()).unwrap();
-        assert_eq!(started.recv_timeout(WAIT).unwrap(), generation + 2);
+        assert_eq!(started.recv_timeout(WAIT).unwrap(), saves + 2);
         go.send(()).unwrap();
         assert_eq!(adding.join().unwrap().unwrap(), Some(2));
     });
@@ -317,7 +425,7 @@ fn an_in_place_change_lets_a_staged_batch_land_first() {
         log.finish_notification_batch(batch).unwrap(),
         (ConfirmedAuditNotificationOutcome::Stored, true)
     );
-    assert_eq!(log.generation(), generation + 2);
+    assert_eq!(storage.saves(), saves + 2);
     assert_eq!(storage.committed().records.len(), 2);
     assert_eq!(storage.committed().completed_receipts.len(), 1);
 }
@@ -362,7 +470,6 @@ pub(super) fn staged_write(step: StageStep) -> SaveWait {
 #[test]
 fn a_staged_log_enable_write_commits_off_the_lock_and_is_taken_by_the_write() {
     let (mut log, storage) = log();
-    let generation = log.generation();
     let (started, go) = storage.hold();
     let wait = staged_write(log.stage_write(
         PropertyIdentifier::ENABLE,
@@ -386,7 +493,6 @@ fn a_staged_log_enable_write_commits_off_the_lock_and_is_taken_by_the_write() {
     .unwrap();
     log.release_staged_write(&wait);
     assert!(!log.log_enable());
-    assert_eq!(log.generation(), generation + 1);
     assert_eq!(storage.commits.load(Ordering::SeqCst), 2);
     assert!(!storage.committed().log_enable);
 }
@@ -395,7 +501,6 @@ fn a_staged_log_enable_write_commits_off_the_lock_and_is_taken_by_the_write() {
 #[test]
 fn a_staged_log_enable_write_its_request_dropped_leaves_storage_with_the_served_log() {
     let (mut log, storage) = log();
-    let generation = log.generation();
     let wait = staged_write(log.stage_write(
         PropertyIdentifier::ENABLE,
         None,
@@ -418,7 +523,6 @@ fn a_staged_log_enable_write_its_request_dropped_leaves_storage_with_the_served_
         ..crate::traits::Clocks::default()
     });
     assert!(reopened.log_enable());
-    assert_eq!(reopened.generation(), generation + 1);
     reopened
         .write_property(
             PropertyIdentifier::ENABLE,
@@ -427,7 +531,7 @@ fn a_staged_log_enable_write_its_request_dropped_leaves_storage_with_the_served_
             None,
         )
         .unwrap();
-    assert_eq!(storage.committed().generation, generation + 2);
+    assert!(!storage.committed().log_enable);
 }
 
 #[test]
@@ -496,7 +600,6 @@ fn stage_log_disable(log: &mut AuditLogObject) -> SaveWait {
 #[test]
 fn a_log_dropped_with_a_staged_change_puts_storage_back_to_the_served_log() {
     let (mut log, storage) = log();
-    let generation = log.generation();
     let wait = stage_log_disable(&mut log);
     block_on(wait);
     assert!(!storage.committed().log_enable);
@@ -505,11 +608,10 @@ fn a_log_dropped_with_a_staged_change_puts_storage_back_to_the_served_log() {
     let committed = storage.committed();
     assert!(committed.log_enable);
     assert!(committed.records.is_empty());
-    // The first commit, the staged one and the put-back.
+    // The first image, the staged change's sync and the put-back's image.
     assert_eq!(storage.commits.load(Ordering::SeqCst), 3);
     let reopened = reopen(&storage);
     assert!(reopened.log_enable());
-    assert_eq!(reopened.generation(), generation + 1);
 }
 
 #[cfg(feature = "durable-writes")]
@@ -549,7 +651,6 @@ fn a_log_dropped_with_a_staged_change_whose_commit_failed_leaves_storage_alone()
 #[test]
 fn a_log_dropped_part_way_through_staged_changes_keeps_the_steps_taken() {
     let (mut log, storage) = log();
-    let generation = log.generation();
     let wait = staged_write(log.stage_writes(&[
         PendingWrite {
             property: PropertyIdentifier::ENABLE,
@@ -576,7 +677,6 @@ fn a_log_dropped_part_way_through_staged_changes_keeps_the_steps_taken() {
     let reopened = reopen(&storage);
     assert!(!reopened.log_enable());
     assert_eq!(reopened.buffer_size(), 10);
-    assert_eq!(reopened.generation(), generation + 2);
 }
 
 // std: holds a commit open on the writer thread.

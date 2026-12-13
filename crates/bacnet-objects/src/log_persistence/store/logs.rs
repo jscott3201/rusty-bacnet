@@ -21,7 +21,7 @@ use super::family::{Apply, ImageFamily, Policy};
 use crate::log_persistence::LogSnapshot;
 use crate::log_persistence::codec::{self, LogSettings, SnapshotRecord};
 use crate::prelude::*;
-use crate::snapshot::journal::{self, Entries, Entry, Image, SequenceCycle};
+use crate::snapshot::journal::{self, Entry, Image, SequenceCycle};
 
 /// The family of the logs whose records are `R`.
 pub(crate) struct Logs<R>(PhantomData<fn() -> R>);
@@ -137,7 +137,7 @@ impl<R: SnapshotRecord> Apply for Replaying<R> {
     /// journal holds no Replace and no Receipt, and never changes
     /// Buffer_Size: a start does that with an image. A Settings entry
     /// with no octets is a sync marker and changes nothing.
-    fn apply(&mut self, entries: Entries<'_>) -> Result<(), &'static str> {
+    fn apply<'a>(&mut self, entries: impl Iterator<Item = Entry<'a>>) -> Result<(), &'static str> {
         self.steps.clear();
         let mut changes_head = false;
         for entry in entries {

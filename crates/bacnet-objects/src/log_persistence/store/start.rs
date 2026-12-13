@@ -107,6 +107,9 @@ pub(super) struct Read<F: ImageFamily> {
     pub(super) total_record_count: u64,
     /// The start reports damage.
     pub(super) damaged: bool,
+    /// The octets the state read takes as an image, when the family's
+    /// applier measured it ([`super::family::Apply::image_octets`]).
+    pub(super) image_octets: Option<usize>,
 }
 
 /// A log's storage, opened and read, with nothing done yet about what
@@ -243,6 +246,7 @@ pub(super) fn read<F: ImageFamily>(
         snapshot: recovered.snapshot,
         total_record_count: recovered.total_record_count,
         damaged: matches!(finding, Finding::Damaged(_)),
+        image_octets: recovered.image_octets,
     })
 }
 

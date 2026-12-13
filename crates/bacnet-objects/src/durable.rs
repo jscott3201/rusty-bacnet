@@ -1,11 +1,10 @@
 //! Saving object state off the object database lock (#1270).
 //!
-//! The Audit Log, the Notification Forwarder, the Notification Class, the
-//! Access Rights object, the Timer and Channel, and the Load Control keep
-//! state in storage the application provides ([`AuditLogPersistence`],
-//! [`NotificationForwarderPersistence`], [`NotificationClassPersistence`],
-//! [`AccessRightsPersistence`], [`WriteConfigPersistence`] and
-//! [`LoadControlPersistence`]).
+//! The Notification Forwarder, the Notification Class, the Access Rights
+//! object, the Timer and Channel, and the Load Control keep state in
+//! storage the application provides ([`NotificationForwarderPersistence`],
+//! [`NotificationClassPersistence`], [`AccessRightsPersistence`],
+//! [`WriteConfigPersistence`] and [`LoadControlPersistence`]).
 //! A storage call can be slow, since the file backends write, synchronize and
 //! rename, so none of these objects makes one while its caller holds the
 //! database's write guard. They all follow the pattern this module provides.
@@ -13,6 +12,8 @@
 //! [`LogStorage`] through the same writer, synchronized on a cadence rather
 //! than per request (see [`crate::log_persistence`]); only a write of a
 //! reporting setting they keep stages its synchronized transaction (#1952).
+//! The Audit Log keeps a [`LogStorage`] too (#2921), and stages every change
+//! as one synchronized transaction of its journal.
 //!
 //! - Under the guard, the object copies the state to keep and queues the copy
 //!   on its save writer. The writer's own thread makes the storage calls, one
@@ -41,10 +42,9 @@
 //! Peers never see that gap: the request answers, and a confirmed Audit
 //! notification is acknowledged, only after the object serves the saved
 //! state. Code that watches storage directly does see it. A storage call
-//! that has returned, such as an in-memory [`AuditLogPersistence`] whose
-//! `commit` has stored a record, does not mean a read or an AuditLogQuery
-//! finds the record yet; wait on the served state, such as the log's
-//! Record_Count, instead.
+//! that has returned, such as an Audit Log's journal sync that has stored
+//! a record, does not mean a read or an AuditLogQuery finds the record
+//! yet; wait on the served state, such as the log's Record_Count, instead.
 //!
 //! A request that makes several writes to one object, as a
 //! WritePropertyMultiple can, stages them as one save of the state they
@@ -136,7 +136,6 @@
 //! object hands it its configuration and how a write changes it. The Access Rights object's stages indexed array writes too, keyed
 //! by the index as well as the value.
 //!
-//! [`AuditLogPersistence`]: crate::audit::AuditLogPersistence
 //! [`NotificationForwarderPersistence`]: crate::notification_forwarder::NotificationForwarderPersistence
 //! [`NotificationClassPersistence`]: crate::notification_class::NotificationClassPersistence
 //! [`AccessRightsPersistence`]: crate::access_control::AccessRightsPersistence
@@ -451,18 +450,6 @@ impl SaveTicket {
             Outcome::Pending => unreachable!("the event is set only after the outcome"),
         }
     }
-}
-
-/// Make a newly created file in `path`'s directory durable by synchronizing
-/// the directory ([`bacnet_types::durable::sync_parent`]), and log what came
-/// of it as [`log_directory_sync`] does.
-///
-/// Call it once the file is in place. By then the save has landed: memory
-/// takes the saved state, so storage and memory agree, and this never fails
-/// the save.
-#[cfg(feature = "std")]
-pub(crate) fn sync_parent_dir(path: &Path) {
-    log_directory_sync(path, bacnet_types::durable::sync_parent(path));
 }
 
 /// Log what the directory sync after a save in `path`'s directory came to;

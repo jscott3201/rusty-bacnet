@@ -42,9 +42,17 @@
 //! would fill behind it and the log could store nothing more. The log
 //! that wrote a journal never served such a state; a journal that leads
 //! there had its checksums made to pass by other means. The state's
-//! octets as an image are measured once, by encoding it before the
-//! first transaction applied, and kept exact by each step after, which
-//! costs a step the encoding of the records it drops.
+//! octets as an image are measured once and kept exact by each step
+//! after, which costs a step the encoding of the records it drops. The
+//! measure is the slot's length when the image came from a slot of
+//! version 5, which this build wrote as the state encodes (a slot that
+//! decodes to less, such as one whose too-deep records are dropped, only
+//! makes the measure larger), and otherwise the state encoded before the
+//! first transaction applied.
+//! The live log keeps the same measure, through the same steps
+//! ([`Replaying::try_apply`]), and refuses a change before it is queued
+//! when it would pass the limit: so a start never refuses a transaction
+//! the log acknowledged.
 
 use alloc::collections::VecDeque;
 
@@ -61,7 +69,7 @@ use crate::audit::{
     insert_removing,
 };
 use crate::prelude::*;
-use crate::snapshot::journal::{self, Entries, Entry, Image, SequenceCycle};
+use crate::snapshot::journal::{self, Entry, Image, SequenceCycle};
 use crate::write_config::description::MAX_OCTETS as MAX_DESCRIPTION_OCTETS;
 
 /// The Audit Log's family.
@@ -113,9 +121,6 @@ impl ImageFamily for AuditLogs {
 }
 
 /// The octets of a Settings entry for a written Description, or for none.
-// The log's side queues it once the Audit Log keeps a journal (#2921);
-// until then only the tests do.
-#[allow(dead_code)]
 pub(crate) fn encode_settings(description: Option<&str>) -> Vec<u8> {
     let text = description.unwrap_or_default();
     let mut settings = Vec::with_capacity(1 + text.len());
@@ -190,8 +195,12 @@ pub(crate) struct Replaying {
     /// The octets the state takes as an image, once a transaction has
     /// asked: measured by encoding it before the first one, and kept by
     /// each step after. `None` before that, and for a state that did not
-    /// encode.
+    /// encode. A state loaded from a slot of version 5 starts from the
+    /// slot's length instead ([`Apply::slot_octets`]).
     image_octets: Option<usize>,
+    /// What the last transaction tried left `image_octets` at, kept or
+    /// not.
+    after: usize,
 }
 
 /// The octets a record takes in an image beside its encoding: its number
@@ -221,10 +230,12 @@ impl Replaying {
             undo: Vec::new(),
             scratch: BytesMut::new(),
             image_octets: None,
+            after: 0,
         }
     }
 
-    /// The octets the state takes as an image, by encoding it.
+    /// The octets the state takes as an image, by encoding it: for an
+    /// image from an older version's slot, or from no slot.
     fn measure(&mut self) -> Option<usize> {
         self.head.records = core::mem::take(&mut self.records).into();
         let octets = AuditLogs::encode(&self.head).ok().map(|image| image.len());
@@ -263,7 +274,7 @@ impl Replaying {
     }
 
     /// Decode `entries` into steps, changing nothing.
-    fn decode(&mut self, entries: Entries<'_>) -> Result<(), &'static str> {
+    fn decode<'a>(&mut self, entries: impl Iterator<Item = Entry<'a>>) -> Result<(), &'static str> {
         self.steps.clear();
         for entry in entries {
             let step = match entry {
@@ -478,7 +489,77 @@ impl Apply for Replaying {
     /// Apply one transaction's `entries`, all of them or, when one does
     /// not fit an Audit Log, none: the label says why. See the
     /// [module](self) for what each entry does.
-    fn apply(&mut self, entries: Entries<'_>) -> Result<(), &'static str> {
+    fn apply<'a>(&mut self, entries: impl Iterator<Item = Entry<'a>>) -> Result<(), &'static str> {
+        self.run(entries, true)
+    }
+
+    /// A slot of this family's version holds the octets its state
+    /// encodes to (see the [module](self)), so its length is the measure,
+    /// and nothing is encoded.
+    fn slot_octets(&mut self, octets: usize) {
+        if self.image_octets.is_none() {
+            self.image_octets = Some(octets);
+        }
+    }
+
+    fn image_octets(&self) -> Option<usize> {
+        self.image_octets
+    }
+
+    /// The state as a snapshot, its generation still the image's.
+    fn into_snapshot(self) -> AuditLogSnapshot {
+        let mut snapshot = self.head;
+        snapshot.records = self.records.into();
+        snapshot
+    }
+}
+
+impl Replaying {
+    /// A live log's state, moved in to have entries applied to it:
+    /// everything but the records in `head`, and `image_octets`, the
+    /// octets it takes as an image, as the log keeps that measure.
+    pub(crate) fn live(
+        head: AuditLogSnapshot,
+        records: VecDeque<BACnetAuditLogRecordResult>,
+        image_octets: usize,
+    ) -> Self {
+        let mut live = Self::of(head);
+        live.records = records;
+        live.image_octets = Some(image_octets);
+        live
+    }
+
+    /// The state moved out again: everything but the records, the
+    /// records, and the octets it takes as an image.
+    pub(crate) fn into_live(
+        mut self,
+    ) -> (
+        AuditLogSnapshot,
+        VecDeque<BACnetAuditLogRecordResult>,
+        Option<usize>,
+    ) {
+        let records = core::mem::take(&mut self.records);
+        (self.head, records, self.image_octets)
+    }
+
+    /// Whether `entries` apply, and the octets the state would then take
+    /// as an image, with the state left as it is: the check a live log
+    /// makes before it queues a transaction, by the measure a replay of
+    /// it makes.
+    pub(crate) fn try_apply<'a>(
+        &mut self,
+        entries: impl Iterator<Item = Entry<'a>>,
+    ) -> Result<usize, &'static str> {
+        self.run(entries, false)?;
+        Ok(self.after)
+    }
+
+    /// Apply `entries`, and keep the result only when `keep` says so.
+    fn run<'a>(
+        &mut self,
+        entries: impl Iterator<Item = Entry<'a>>,
+        keep: bool,
+    ) -> Result<(), &'static str> {
         self.decode(entries)?;
         self.undo.clear();
         if self.image_octets.is_none() {
@@ -506,18 +587,12 @@ impl Apply for Replaying {
             // such a state.
             result = Err("transaction leaves an image longer than a slot holds");
         }
-        if result.is_err() {
+        self.after = self.image_octets.unwrap_or(0);
+        if result.is_err() || !keep {
             self.take_back();
             self.image_octets = before;
         }
         self.undo.clear();
         result
-    }
-
-    /// The state as a snapshot, its generation still the image's.
-    fn into_snapshot(self) -> AuditLogSnapshot {
-        let mut snapshot = self.head;
-        snapshot.records = self.records.into();
-        snapshot
     }
 }

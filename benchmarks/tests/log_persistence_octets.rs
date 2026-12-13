@@ -20,13 +20,14 @@
 //!   scheduling are pinned one by one ([`Parts`]), and the total is held
 //!   under the worst case those parts give ([`Parts::ceiling`]): every
 //!   record in a transaction of its own.
-//! - An Audit Log still hands storage its whole image for every record;
-//!   its figure is summed over a window of new records
-//!   ([`checkpoint_window`]) that will cover two checkpoint cycles once it
-//!   has a journal too. Its largest row would write tens of gigabytes, so
-//!   it is ignored by default; run it in release with `cargo test
-//!   --release -p bacnet-benchmarks --test log_persistence_octets --
-//!   --ignored` (it takes minutes, past nextest's time limit).
+//! - An Audit Log appends each record to its journal as a transaction of
+//!   its own, synchronized before `add_record` returns, with no marker
+//!   after it. Its parts are pinned exactly ([`AuditParts`]) over one
+//!   checkpoint cycle. Where the cycle ends does depend on the writer: a
+//!   checkpoint that comes due gives way to a record already waiting for
+//!   its sync, so under a steady stream of records the journal runs on to
+//!   its hard cap before the checkpoint runs. The total is held under the
+//!   cycle that ends soonest.
 //!
 //! Allocations are counted on the test's own thread by this binary's
 //! allocator: what the log allocates while the caller holds it, which under
@@ -39,14 +40,12 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use bacnet_benchmarks::logs::{
-    CountingStorage, Counts, DurableLog, JournalCounts, audit_filled, audit_record,
-    checkpoint_window, filled,
+    CountingStorage, Counts, DurableLog, JournalCounts, audit_filled, audit_record, filled,
 };
 use bacnet_objects::event_log::EventLogObject;
 use bacnet_objects::log_persistence::LogCommitCadence;
 use bacnet_objects::traits::Timed;
 use bacnet_objects::trend::{TrendLogMultipleObject, TrendLogObject};
-use bacnet_types::constructed::{BACnetAuditLogDatum, BACnetAuditLogRecordResult};
 
 thread_local! {
     /// Allocation calls and octets asked for, on this thread.
@@ -292,21 +291,89 @@ fn taken_sampled_slowly(size: u32) -> Taken {
     })
 }
 
-/// The same for an Audit Log of `size` records taking one record at a
-/// time; the first record's image sets the window.
-fn audit_octets_per_record(size: u32) -> u64 {
+/// What an Audit Log of `size` records hands storage over one checkpoint
+/// cycle, taking one record at a time.
+///
+/// Each record's sync returns before its checkpoint runs, and the next
+/// record's append waits for that checkpoint, so each end of the window
+/// is taken after the record that follows a checkpoint: the window then
+/// holds its records' transactions and one checkpoint whatever the
+/// writer's scheduling.
+fn audit_taken(size: u32) -> Taken {
     let storage = CountingStorage::memory();
     let (mut log, mut next) = audit_filled(1, size, &storage);
-    log.add_record(audit_record(next)).unwrap();
-    next += 1;
-    let window = checkpoint_window(storage.counts().octets, size);
-    for _ in 1..window {
+    let mut add = || {
         log.add_record(audit_record(next)).unwrap();
         next += 1;
+    };
+    let empties = storage.journal_counts().empties;
+    while storage.journal_counts().empties == empties {
+        add();
     }
-    let taken = storage.counts();
-    assert_eq!(taken.syncs, window);
-    taken.octets / window
+    let before = storage.counts();
+    let journal = storage.journal_counts();
+    let mut records = 0;
+    while storage.journal_counts().empties == journal.empties {
+        add();
+        records += 1;
+    }
+    Taken {
+        records,
+        counts: storage.counts().since(&before),
+        journal: storage.journal_counts().since(&journal),
+    }
+}
+
+/// An Audit Log's record entry and its image at one size, in octets.
+struct AuditParts {
+    entry: u64,
+    size: u32,
+    image: u64,
+}
+
+impl AuditParts {
+    /// Check what was `taken` over a checkpoint cycle part by part;
+    /// returns octets per record.
+    fn check(&self, taken: &Taken) -> u64 {
+        let what = format!("Audit Log of {}", self.size);
+        let Taken {
+            records,
+            counts,
+            journal,
+        } = taken;
+        // One checkpoint, no failure, no image written from memory.
+        assert_eq!(
+            (counts.images, counts.failures, journal.empties),
+            (1, 0, 1),
+            "{what}: {taken:?}"
+        );
+        // One transaction and one sync a record, and no marker.
+        assert_eq!(
+            (journal.transactions, journal.journal_syncs),
+            (*records, *records),
+            "{what}: {taken:?}"
+        );
+        assert_eq!(
+            journal.transaction_octets,
+            (self.entry + FRAMING) * records,
+            "{what}: entry octets, {taken:?}"
+        );
+        assert_eq!(journal.image_octets, self.image, "{what}: {taken:?}");
+        // No checkpoint before the journal was as long as it may get.
+        assert!(
+            journal.transaction_octets + 2 * (self.entry + FRAMING) >= self.cycle(),
+            "{what}: a checkpoint came early, {taken:?}"
+        );
+        assert_eq!(
+            counts.octets,
+            journal.transaction_octets + journal.image_octets + MARK,
+            "{what}: {taken:?}"
+        );
+        // Each record's sync, and the checkpoint's image and emptied
+        // journal.
+        assert_eq!(counts.syncs, records + 2, "{what}: {taken:?}");
+        counts.octets / records
+    }
 }
 
 /// Check today's `measured` figure for `what` against its `ceiling`,
@@ -350,6 +417,40 @@ const SLOW: Family = Family {
     sizes: [(1_000, 26_092), (10_000, 260_092)],
 };
 
+/// A WriteProperty's audit record: 91 octets of an image, 92 of a
+/// transaction (its entry's kind, number and length, 13 octets, and the
+/// encoded record). Ceiling: 225 octets per record at both sizes, where a
+/// checkpoint runs as soon as it is due, at the image's length; under a
+/// steady stream of records the journal runs to its 4 MiB hard cap first,
+/// and the figure is 114 and 136 (measured). One sync a record. 0.16 wrote
+/// the whole image for every record: 91,052 and 910,052.
+const AUDIT_1_000: AuditParts = AuditParts {
+    entry: 92,
+    size: 1_000,
+    image: 91_052,
+};
+/// See [`AUDIT_1_000`].
+const AUDIT_10_000: AuditParts = AuditParts {
+    entry: 92,
+    size: 10_000,
+    image: 910_052,
+};
+
+impl AuditParts {
+    /// Journal octets between two checkpoints, at least.
+    fn cycle(&self) -> u64 {
+        self.image.max(MIN_CHECKPOINT) - JOURNAL_HEAD
+    }
+
+    /// The most octets per record the window can cost: its fewest records
+    /// fill a cycle of journal, and the image is spread over them.
+    fn ceiling(&self) -> u64 {
+        let per_record = self.entry + FRAMING;
+        let records = self.cycle().div_ceil(per_record) - 1;
+        (records * per_record + self.image + MARK).div_ceil(records)
+    }
+}
+
 /// Check `family` at each size, `per_sync` records to a sync, as `taken`
 /// measures it.
 fn check_family(what: &str, family: &Family, per_sync: u64, taken: impl Fn(u32) -> Taken) {
@@ -366,17 +467,6 @@ fn check_family(what: &str, family: &Family, per_sync: u64, taken: impl Fn(u32) 
         );
     }
 }
-
-#[test]
-fn the_window_spans_two_checkpoint_cycles() {
-    // A 1,000-record Audit Log's image is past 64 KiB, so the image sets
-    // the checkpoint; under it the floor does.
-    assert_eq!(checkpoint_window(26_091, 1_000), 5_042);
-    assert_eq!(checkpoint_window(260_091, 10_000), 20_008);
-    assert_eq!(checkpoint_window(910_051, 10_000), 20_002);
-}
-
-// An Audit Log record takes 91 octets of an image.
 
 #[test]
 fn the_ceiling_is_every_record_in_a_transaction_of_its_own() {
@@ -422,25 +512,31 @@ fn a_slow_trend_log_hands_storage_each_record_with_its_marker() {
     check_family("Trend Log sampled slowly", &SLOW, 1, taken_sampled_slowly);
 }
 
-#[test]
-fn an_audit_log_hands_storage_its_whole_image_for_every_record() {
-    for (size, ceiling) in [(100, 9_300), (1_000, 92_800)] {
-        at_most(
-            &format!("Audit Log of {size}, octets per record"),
-            audit_octets_per_record(size),
-            ceiling,
-        );
-    }
+/// Check an Audit Log at `parts`' size over a checkpoint cycle.
+fn check_audit(parts: &AuditParts) {
+    let taken = audit_taken(parts.size);
+    let per_record = parts.check(&taken);
+    eprintln!(
+        "Audit Log of {}: {:.3} syncs per record over {} records",
+        parts.size,
+        taken.counts.syncs as f64 / taken.records as f64,
+        taken.records,
+    );
+    at_most(
+        &format!("Audit Log of {}, octets per record", parts.size),
+        per_record,
+        parts.ceiling(),
+    );
 }
 
 #[test]
-#[ignore = "today's code writes 18 GB over the window: run in release with --ignored"]
-fn a_full_audit_log_hands_storage_its_whole_image_for_every_record() {
-    at_most(
-        "Audit Log of 10000, octets per record",
-        audit_octets_per_record(10_000),
-        928_000,
-    );
+fn an_audit_log_hands_storage_each_record_and_an_image_per_checkpoint() {
+    check_audit(&AUDIT_1_000);
+}
+
+#[test]
+fn a_full_audit_log_hands_storage_each_record_and_an_image_per_checkpoint() {
+    check_audit(&AUDIT_10_000);
 }
 
 /// What an append that asks for a synchronization allocates on the
@@ -468,13 +564,6 @@ fn commit_append_allocations<L: DurableLog>(size: u32) -> (u64, u64) {
     // The record's transaction, its synchronization and the marker.
     assert_eq!((taken.journal_syncs, taken.transactions), (1, 2));
     allocated
-}
-
-/// Octets allocated for `size` copies of a record of `per_record` octets
-/// (its type's size and the heap blocks it owns), with 16 octets of slack
-/// per record and 4 KiB for the rest.
-fn copy_ceiling(size: u32, per_record: usize) -> u64 {
-    u64::from(size) * (per_record as u64 + 16) + 4_096
 }
 
 #[test]
@@ -517,32 +606,22 @@ fn the_append_that_synchronizes_allocates_for_its_record_alone() {
 }
 
 #[test]
-fn an_audit_record_copies_the_log_under_the_guard() {
-    // Each resident record is copied with its two encoded values; the
-    // commit itself runs on the writer thread, which the caller waits for.
-    let BACnetAuditLogDatum::AuditNotification(notification) = audit_record(0).datum else {
-        unreachable!("the Audit Log records a notification");
-    };
-    let values = [notification.target_value, notification.current_value]
-        .iter()
-        .flatten()
-        .map(Vec::len)
-        .sum::<usize>();
+fn an_audit_record_allocates_for_itself_alone() {
+    // The log builds the record's transaction and hands it to its writer,
+    // whatever its size; 0.16 copied every resident record with its two
+    // encoded values here. The writer's work is on its own thread.
+    // Measured: 55 calls and 7,119 octets at every size.
     for size in [100, 1_000, 10_000] {
         let storage = CountingStorage::memory();
         let (mut log, next) = audit_filled(1, size, &storage);
         let record = audit_record(next);
         let (added, (calls, octets)) = allocations(|| log.add_record(record));
         added.unwrap();
-        at_most(
-            &format!("Audit Log of {size}, allocation calls"),
-            calls,
-            2 * u64::from(size) + 64,
-        );
+        at_most(&format!("Audit Log of {size}, allocation calls"), calls, 64);
         at_most(
             &format!("Audit Log of {size}, octets allocated"),
             octets,
-            copy_ceiling(size, size_of::<BACnetAuditLogRecordResult>() + values),
+            8_192,
         );
     }
 }

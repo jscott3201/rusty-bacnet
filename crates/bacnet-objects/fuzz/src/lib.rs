@@ -27,7 +27,7 @@
 //! | Target | Formats |
 //! | --- | --- |
 //! | `log_restore`, `log_restore_file` | the Trend Log, Trend Log Multiple and Event Log images (`log_persistence/codec.rs`): schema version 4, which this build writes, and versions 1 to 3, which 0.16 and earlier wrote and a start writes again as version 4, a Trend Log's also with a written Description. The log starts from its two slots with no journal beside them (#2921) |
-//! | `audit_restore`, `audit_restore_file` | the Audit Log snapshot, schema versions 1 to 3, and version 4, with a written Description (#2407) |
+//! | `audit_restore`, `audit_restore_file` | the Audit Log snapshot, schema versions 1 to 3, version 4, with a written Description (#2407), and version 5, its image beside a journal (#2921) |
 //! | `object_file_restore`, `object_file_restore_file` | the one-file formats: Notification Forwarder, Notification Class, Tags, the two colour objects' output, Access Rights, the Timer's and Channel's write configuration, and an Analog Input's and an Alert Enrollment's written reporting settings, each kind of the write configuration also with a written Description (kind 5), as are the Notification Forwarder's, Notification Class's and Access Rights' (their version 2), a Lighting Output's Tags (version 2), a Device's Tags with a written zone (version 3, #2395) and the two colour objects' output (version 3), and an Analog Input's written event algorithm parameters (kind 6), plain and under kind 5, a Multi-state Input's, whose Alarm_Values is the kind's list row, the same two ways, an Access Door's, with the list rows of its Alarm_Values, Fault_Values and Masked_Alarm_Values, the same two ways, an Access Zone's, whose Alarm_Values is held to a zone's states, an Event Enrollment's, whose Event_Parameters and Fault_Parameters are rows held in their BACnet encoding and read by the decoders a write runs, plain and under kind 5, and a Multi-state Input's with State_Text beside its Alarm_Values (#2414), the same two ways, and a Load Control's shed request with Enable and a written Description (#2479), also with written Shed_Levels elements (version 2, #2502) |
 //!
 //! `log_journal_restore` is apart from these: it replays a log journal
@@ -63,7 +63,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_objects::access_control::FileAccessRightsPersistence;
-use bacnet_objects::audit::FileAuditLogPersistence;
 use bacnet_objects::color::FileColorOutputPersistence;
 use bacnet_objects::durable::MemoryFiles;
 use bacnet_objects::load_control::FileLoadControlPersistence;
@@ -204,7 +203,7 @@ fn files(format: &Format, rest: &[u8]) -> Vec<Option<Vec<u8>>> {
 /// for a two-slot format entry 1) holding them.
 struct Memory {
     files: MemoryFiles,
-    /// The two slots of one of the three logs, whose storage keeps them
+    /// The two slots of one of the four logs, whose storage keeps them
     /// beside a journal (#2921); `None` for every other format.
     log: Option<MemoryLogFiles>,
     count: usize,
@@ -234,9 +233,6 @@ impl Medium for Memory {
     fn log(&self) -> Arc<dyn LogStorage> {
         let files = self.log.clone().expect("a log format's medium");
         Arc::new(MemoryLogStorage::new(files))
-    }
-    fn audit(&self) -> FileAuditLogPersistence {
-        FileAuditLogPersistence::in_memory(self.files.clone())
     }
     fn forwarder(&self) -> FileNotificationForwarderPersistence {
         FileNotificationForwarderPersistence::in_memory(self.files.clone())

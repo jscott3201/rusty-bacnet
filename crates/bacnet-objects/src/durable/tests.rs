@@ -212,21 +212,6 @@ fn a_save_wait_wakes_its_task_when_the_save_runs() {
 }
 
 #[test]
-fn a_directory_sync_follows_a_rename() {
-    let dir = std::env::temp_dir().join(format!("rusty-bacnet-durable-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("state");
-    std::fs::write(dir.join("state.tmp"), b"x").unwrap();
-    std::fs::rename(dir.join("state.tmp"), &path).unwrap();
-    sync_parent_dir(&path);
-    // A bare file name syncs the working directory, and a directory that is
-    // gone is logged: the save it follows has landed either way.
-    sync_parent_dir(Path::new("state"));
-    let _ = std::fs::remove_dir_all(&dir);
-    sync_parent_dir(&path);
-}
-
-#[test]
 fn a_staged_lifetime_counts_from_the_end_of_the_save() {
     let (gate, handle) = gate();
     let mut writer = writer(&gate);

@@ -1,5 +1,5 @@
 use super::audit_notification_tests::{
-    MemoryPersistence, confirmed_request, notification, oid, request_bytes,
+    HeldAuditStorage, confirmed_request, notification, oid, request_bytes,
 };
 use super::*;
 use crate::server::test_transport::{SendMode, SentFrame, TestTransport};
@@ -63,7 +63,7 @@ const GROUP: &[u8] = &[0xE0];
 
 struct Fixture {
     server: BACnetServer<TestTransport>,
-    store: Arc<MemoryPersistence>,
+    store: Arc<HeldAuditStorage>,
     wire: Capture,
 }
 
@@ -78,7 +78,7 @@ async fn fixture(
     parent: Option<BACnetDeviceObjectReference>,
     binding: Option<DeviceBinding>,
 ) -> Fixture {
-    let store = Arc::new(MemoryPersistence::default());
+    let store = Arc::new(HeldAuditStorage::default());
     fixture_with(10, parent, binding, store).await
 }
 
@@ -86,7 +86,7 @@ async fn fixture_with(
     local: u32,
     parent: Option<BACnetDeviceObjectReference>,
     binding: Option<DeviceBinding>,
-    store: Arc<MemoryPersistence>,
+    store: Arc<HeldAuditStorage>,
 ) -> Fixture {
     fixture_with_capacity(local, parent, binding, store, 16).await
 }
@@ -95,7 +95,7 @@ async fn fixture_with_capacity(
     local: u32,
     parent: Option<BACnetDeviceObjectReference>,
     binding: Option<DeviceBinding>,
-    store: Arc<MemoryPersistence>,
+    store: Arc<HeldAuditStorage>,
     capacity: u32,
 ) -> Fixture {
     let mut log = AuditLogObject::new(7, "forwarder", capacity, store.clone()).unwrap();
@@ -301,7 +301,7 @@ async fn audit_forwarding_commits_before_one_send_and_preserves_notification_byt
         f.confirmed(201, &[3], data.clone()).await,
         Some(Apdu::SimpleAck(_))
     ));
-    let snapshot = f.store.snapshot.lock().unwrap().clone().unwrap();
+    let snapshot = f.store.snapshot().unwrap();
     assert_eq!(snapshot.records.len(), 1);
     assert_eq!(snapshot.completed_receipts.len(), 1);
     settle().await;
@@ -326,7 +326,7 @@ async fn audit_forwarding_commits_before_one_send_and_preserves_notification_byt
         PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
     );
     assert_eq!(
-        *f.store.snapshot.lock().unwrap(),
+        f.store.snapshot(),
         Some(snapshot),
         "forwarding never deletes records"
     );
@@ -343,17 +343,7 @@ async fn audit_forwarding_commits_before_one_send_and_preserves_notification_byt
     f.unconfirmed(data).await;
     settle().await;
     assert_eq!(f.requests().len(), 1);
-    assert_eq!(
-        f.store
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .completed_receipts
-            .len(),
-        2
-    );
+    assert_eq!(f.store.committed().completed_receipts.len(), 2);
     f.server.stop().await.unwrap();
 }
 
@@ -364,33 +354,14 @@ async fn audit_forwarding_unconfirmed_merge_failure_and_no_receipt() {
     f.unconfirmed(data.clone()).await;
     settle().await;
     assert_eq!(f.requests()[0].service_request, data);
-    assert!(
-        f.store
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .completed_receipts
-            .is_empty()
-    );
+    assert!(f.store.committed().completed_receipts.is_empty());
     let mut target = notification(AuditOperation::WRITE);
     target.target_timestamp = target.source_timestamp.take();
     f.unconfirmed(request_bytes(vec![target])).await;
     settle().await;
     assert_eq!(f.requests().len(), 2, "complementary merge changes content");
-    assert_eq!(
-        f.store
-            .snapshot
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .records
-            .len(),
-        1
-    );
-    let before = f.store.snapshot.lock().unwrap().clone();
+    assert_eq!(f.store.committed().records.len(), 1);
+    let before = f.store.snapshot();
     f.store.fail.store(true, Ordering::Release);
     let bad = request_bytes(vec![notification(AuditOperation::GENERAL)]);
     assert!(matches!(
@@ -400,7 +371,11 @@ async fn audit_forwarding_unconfirmed_merge_failure_and_no_receipt() {
     f.unconfirmed(bad).await;
     settle().await;
     assert_eq!(f.requests().len(), 2);
-    assert_eq!(*f.store.snapshot.lock().unwrap(), before);
+    // Storage holds what it held, but for the numbers the two failed
+    // batches took, which stay spent (#2921).
+    let mut before = before.unwrap();
+    before.total_record_count += 2;
+    assert_eq!(f.store.snapshot(), Some(before));
     f.server.stop().await.unwrap();
 }
 
@@ -505,7 +480,7 @@ async fn audit_forwarding_saturation_deadline_shutdown_are_bounded_without_retry
 
 #[tokio::test]
 async fn immediate_audit_forwarder_raw_1474_emits_header_1024() {
-    let store = Arc::new(MemoryPersistence::default());
+    let store = Arc::new(HeldAuditStorage::default());
     let mut log = AuditLogObject::new(7, "forwarder", 16, store.clone()).unwrap();
     log.set_member_of(Some(parent()));
     let (server, wire) = start_with_apdu(

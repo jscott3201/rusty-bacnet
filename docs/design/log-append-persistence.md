@@ -2352,6 +2352,14 @@ For this family, by its policy:
   moves nothing. With no octets there is no copy; octets that are no
   journal (erased flash) are kept as one. The three logs' count stays
   where the image left it.
+  A damaged newer slot beside a blank journal loses two journals'
+  numbers: those the damaged image had folded in, and those written
+  after it. The bound covers both through its margin only. No Audit
+  record encodes in under 14 octets (its timestamp takes 12 and its
+  datum's tags 2), so no Append entry is under 27, and each of the two
+  journals, which ran beside an image no longer than the longest slot
+  and so under no larger a cap, held at most (cap − header) / 27
+  records: fewer together than (cap − header) / 13.
 - **A last transaction torn as it was written.** Its header verified,
   so it carries its number. That number is no longer free: the counter
   goes past it (`replay.rs`), so the image the start writes is not
@@ -2489,3 +2497,106 @@ The blank journal's count (§18.4) is in one place, `recover` in
   3 or 4 slot loads, and the first image written is version 5), not
   through the object.
 
+
+## 19. As built (PR 5c, second part, first PR): the Audit Log on its journal
+
+The Audit Log runs the family of §18. The second part is cut in two
+PRs at the object's constructor: this one moves the object, removes the
+old persistence and moves every caller with it, since the object no
+longer takes an `AuditLogPersistence` and keeping that trait beside
+`LogStorage` would be the shim the greenfield rule forbids. The next PR
+adds what the log does while storage refuses, below.
+
+### 19.1 A change, its sync and its answer
+
+`AuditStore` (`store/audit_store.rs`) holds the writer and the start
+for one log. The object builds each change, or each request's changes,
+as one transaction under its own state, tries it on the applier
+(`Replaying::try_apply`, the measure a replay takes, so a change that
+would leave the image past 64 MiB is refused before it is queued, not
+met by a start as damage), and queues it with a job that appends it and
+synchronizes the journal (`Wake::answer_first`). The job's outcome is
+the request's: the change is applied to the state served, and the
+request answered, only once that job came back `Ok`.
+
+- **Acknowledged on the sync.** A pass now names the step that failed
+  (`Stage`: resync, append, sync, checkpoint). A checkpoint that fails
+  after the pass synchronized the journal fails the job no more: what
+  it was asked to store is stored. The writer refuses from then on, as
+  after any failure, and logs the failure itself.
+- **No answer behind a checkpoint.** The checkpoint an append makes due
+  runs in a job of its own after the answer (`Wake::checkpoint_only`),
+  and gives way while a change waits (`Queue::presses`). Under a
+  steady stream of changes it therefore runs only when the journal
+  reaches its hard cap (4 MiB for a new log), where the append runs it
+  through first and that one change waits for a whole image. That is
+  the price of never holding an answer behind a checkpoint otherwise;
+  PR 6 measures it.
+- **Numbers.** A change whose job fails is refused with DEVICE /
+  OPERATIONAL_PROBLEM and its record numbers are spent: the object
+  moves Total_Record_Count past them, so no later record takes one.
+  A change refused before it is queued spends none. The numbers a log
+  holds may therefore skip; version 5 allows it (§18.2), and a start
+  checks a log's state with the journaled rule. ReadRange by sequence
+  number computes the place of a number as if none were skipped,
+  checks it, and searches the ring when it holds another, as it does
+  past a gap; AuditLogQuery reads newest first below the number given,
+  so a gap changes nothing for it.
+
+### 19.2 After a failure
+
+The first change after a failure asks for an image of the state served,
+from memory, and is queued behind it, failing with it if it fails.
+While that image fails the log refuses changes, and the server's pass
+(`Timed::advance_monotonic_time`) writes it again after a wait that
+doubles from 1 s to 60 s. Once one lands the wait starts from a second
+again at the next failure. Each refusal is DEVICE / OPERATIONAL_PROBLEM,
+as before; nothing is held yet (§19.5).
+
+### 19.3 Storage, the lock and the upgrade
+
+`AuditLogObject::new` takes an `Arc<dyn LogStorage>`;
+`AuditLogObject::with_file(.., base_path, allow_unlocked_storage)` makes
+a `FileLogStorage` with `LockPolicy::Require`, or
+`WarnIfUnsupported` when the application opts in (maintainer decision
+2026-12-11), and Python's `add_audit_log(..., allow_unlocked_storage=False)`
+passes it. 0.16 kept the log in `<path>.slot0` and `.slot1` and had no
+lock file; those slots open as they are, the start writes the log again
+as version 5 in the other slot and starts `<path>.journal`, and the log
+holds `<path>.lock` from then on. 0.16 refuses the version 5 slot. A
+log lets go of its storage at stop as the three logs do
+(`holds_storage_lock`, `release_storage`, `StorageRelease::finish`); a
+release whose image from memory did not land says so. A log that let go
+refuses records, where the three logs take them unstored: an Audit Log
+acknowledges nothing it has not stored.
+
+### 19.4 Measured
+
+From `benchmarks/tests/log_persistence_octets.rs`, a record of 92 octets
+in its journal entry, over one checkpoint cycle: 114 octets handed to
+storage per record in a log of 1,000 records and 136 in one of 10,000
+(the image written at the checkpoint spread over the records before
+it), with one journal sync per record and two more per checkpoint.
+`add_record` makes 55 allocation calls, 7,119 octets, on the caller's
+thread, at 100, 1,000 and 10,000 records alike; 0.16 copied every
+record held.
+
+### 19.5 The next PR
+
+- The memory queue for unconfirmed notifications that arrive while the
+  log refuses (maintainer decision 2026-12-12), its bound one named
+  constant, its records numbered and written when storage is back, and
+  dropped and counted with a warning past the bound.
+- Reliability UNRELIABLE_OTHER while the log refuses or a copy is owed.
+- A start whose damaged-journal copy fails: today the log refuses to
+  open (`Unfinished::CopyOwed` becomes an error). The next PR keeps the
+  `Starting`, serves what was read, and retries the copy on the same
+  timer and at each start; a copy that can never be kept (`NumbersSpent`)
+  sets Reliability.
+
+### 19.6 Not verified
+
+- **Windows and Linux** were not run by the author; cross-target clippy
+  only.
+- **The cost of a checkpoint run through at the hard cap** under a
+  steady stream is not measured (§19.1).
