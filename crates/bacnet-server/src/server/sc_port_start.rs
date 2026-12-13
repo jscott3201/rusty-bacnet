@@ -1,0 +1,347 @@
+//! A server's BACnet/SC ports at its start (#2852, design note §6.6): what
+//! each port's storage holds is put in force before the database is
+//! served, and the start decides, once, whether the server puts written
+//! changes into effect ([`ScPortActivation`]).
+//!
+//! **Every start that publishes a port passes here**: a server on a link of
+//! its own (each builder, and `BACnetServer::start`), and a server seated
+//! on an endpoint's node, whose node published the ports. Its place in
+//! the start is after the link's start and before target Audit installs,
+//! while the database is still the start's own (the start's phases). A
+//! restart, WARMSTART's included, is a new start, made by the application
+//! the handler belongs to, and passes here again.
+//!
+//! **The order, for each port** ([`prepare`], no guard held, nothing
+//! shared yet):
+//!
+//! 1. Load what storage holds, on the blocking pool. A load that fails
+//!    refuses the start.
+//! 2. With a set stored, have the link check it and build what would run
+//!    it ([`ScPortAtStart::restore`]): the TLS library's start verdict, by
+//!    the system clock. Any refusal refuses the start, naming the port and
+//!    the reason, and nothing falls back to the certificates the link was
+//!    built with. A certificate whose only fault is its date runs all the
+//!    same; the start logs it at warn and Command_Validation_Result shows
+//!    it. Stored state wins: when it differs from what the link was built
+//!    with, both sets' fingerprints are logged at warn.
+//! 3. The probe: for a port that can take changes on a server with storage
+//!    and a ReinitializeDevice handler, save what is now in force (what
+//!    was stored, or with nothing stored, what the link was built with)
+//!    through the server's one counted save. The first that fails turns
+//!    activation off for every port, at warn, with the storage's words.
+//!
+//! Then, holding the database ([`Prepared::install`]), the server takes
+//! its ports ([`own_sc_ports_internal`](bacnet_objects::database::ObjectDatabase::own_sc_ports_internal),
+//! with the start's [`ScPortActivation`]) and puts each set in force with
+//! its own token: the link's swap, the copy in effect, the direct-connect
+//! settings and the certificate Files. The links' reconnects run once
+//! nothing is held.
+
+use std::sync::Arc;
+
+use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::network_port::{
+    ScPortAtStart, ScPortChange, ScPortChangeKind, ScPortPersistence, ScPortSnapshot,
+};
+use bacnet_types::error::{Error, Refusal};
+use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::sc_port::{ScPortCertificatePems, ScPortReconnect, ScPortRefusal, ScPortRestore};
+use tracing::{info, warn};
+
+use super::ServerConfig;
+use super::sc_port_activation::{Saves, save};
+use crate::sc_port_change::ScPortActivation;
+
+/// What the start hands the server for its BACnet/SC ports: the lease its
+/// tokens borrow (none when it holds no such port), what it decided about
+/// activation, and the count of its saves, its probe's included.
+#[derive(Default)]
+pub(in crate::server) struct StartedScPorts {
+    pub(in crate::server) owner: Option<Arc<()>>,
+    pub(in crate::server) activation: ScPortActivation,
+    pub(in crate::server) saves: Arc<Saves>,
+}
+
+/// One port, checked and probed with no guard held.
+struct Ready {
+    port: ObjectIdentifier,
+    /// What goes in force: what storage holds or, with nothing stored,
+    /// what the link was built with; none when the link names nothing.
+    in_force: Option<ScPortSnapshot>,
+    /// What the link built from what storage holds; none when nothing was
+    /// stored.
+    restored: Option<ScPortRestore>,
+}
+
+/// Every port, ready to be put in force ([`install`](Self::install)).
+pub(in crate::server) struct Prepared {
+    ports: Vec<Ready>,
+    activation: ScPortActivation,
+    saves: Arc<Saves>,
+}
+
+/// The whole start for `db`, the start's own: [`prepare`], then
+/// [`Prepared::install`], then the links' reconnects. A refusal names the
+/// port and why.
+pub(in crate::server) async fn start(
+    db: &mut ObjectDatabase,
+    config: &ServerConfig,
+) -> Result<StartedScPorts, Error> {
+    let ports = db.sc_ports_at_start_internal();
+    let prepared = prepare(ports, config).await?;
+    let (started, reconnects) = prepared.install(db)?;
+    for reconnect in reconnects {
+        reconnect.run();
+    }
+    Ok(started)
+}
+
+/// Load, check and probe each of `ports` with no guard held: see the
+/// module.
+pub(in crate::server) async fn prepare(
+    ports: Vec<ScPortAtStart>,
+    config: &ServerConfig,
+) -> Result<Prepared, Error> {
+    let saves = Arc::new(Saves::default());
+    let mut ready = Vec::with_capacity(ports.len());
+    for port in &ports {
+        ready.push(ready_port(port, config.sc_port_persistence.as_ref()).await?);
+    }
+    let mut probed = None;
+    if let Some(storage) = config.sc_port_storage() {
+        for (port, ready) in ports.iter().zip(&ready) {
+            if !port.takes_changes {
+                continue;
+            }
+            let saved = match ready.in_force.clone() {
+                Some(snapshot) => save(&saves, storage, port.port, snapshot).await,
+                None => Err(Error::invalid_config(
+                    "the link names no certificates it runs, so storage can't be given them",
+                )),
+            };
+            probed = Some(saved.map_err(|error| (port.port, error)));
+            if matches!(probed, Some(Err(_))) {
+                break;
+            }
+        }
+    }
+    let activation = config.sc_port_activation(probed);
+    match &activation {
+        ScPortActivation::Activates => info!("BACnet/SC port changes can be activated"),
+        ScPortActivation::StorageRefused { port, error } => warn!(
+            %port,
+            %error,
+            "BACnet/SC port changes can't be activated on this storage: the start's save \
+             failed, so each port's settings, Command and certificate Files stay read-only"
+        ),
+        _ => {}
+    }
+    Ok(Prepared {
+        ports: ready,
+        activation,
+        saves,
+    })
+}
+
+/// `port` loaded, checked against its link and, with a set stored, built
+/// on by it.
+async fn ready_port(
+    port: &ScPortAtStart,
+    storage: Option<&Arc<dyn ScPortPersistence>>,
+) -> Result<Ready, Error> {
+    let at = port.port;
+    let stored = match storage {
+        Some(storage) => load(storage, at)
+            .await
+            .map_err(|error| refused(at, format!("its storage could not be read: {error}")))?,
+        None => None,
+    };
+    let Some(stored) = stored else {
+        return Ok(Ready {
+            port: at,
+            in_force: port.configured(),
+            restored: None,
+        });
+    };
+    if port.shares_link {
+        return Err(refused(
+            at,
+            "it shares its link with another port, which runs one set of values".into(),
+        ));
+    }
+    let restored = port.restore(&stored).map_err(|refusal| {
+        refused(
+            at,
+            format!("the stored values were refused: {}", described(&refusal)),
+        )
+    })?;
+    if let Some(expired) = &restored.outside_validity {
+        warn!(
+            port = %at,
+            refusal = %described(expired),
+            "BACnet/SC port: the stored operational certificate is outside its validity \
+             period; it runs all the same"
+        );
+    }
+    let configured = port.link_certificates();
+    let stored_pems = ScPortCertificatePems::new(
+        stored.operational_certificate.clone(),
+        stored.issuer_certificates.clone(),
+    );
+    if configured.as_ref() != Some(&stored_pems) {
+        warn!(
+            port = %at,
+            stored = %fingerprints(Some(&stored_pems)),
+            configured = %fingerprints(configured.as_ref()),
+            "BACnet/SC port: the stored certificates differ from those the link was built \
+             with; the stored ones run until the port's storage is cleared"
+        );
+    }
+    Ok(Ready {
+        port: at,
+        in_force: Some(stored),
+        restored: Some(restored),
+    })
+}
+
+impl Prepared {
+    /// With `db` held: take its BACnet/SC ports for the server, with the
+    /// start's activation, and put each port's set in force with the
+    /// server's own token. The links' reconnects come back, to run once
+    /// nothing is held.
+    pub(in crate::server) fn install(
+        self,
+        db: &mut ObjectDatabase,
+    ) -> Result<(StartedScPorts, Vec<ScPortReconnect>), Error> {
+        let Self {
+            ports,
+            activation,
+            saves,
+        } = self;
+        let owner = db.own_sc_ports_internal(activation.activates());
+        let mut reconnects = Vec::new();
+        for Ready {
+            port,
+            in_force,
+            restored,
+        } in ports
+        {
+            let Some(in_force) = in_force else {
+                continue;
+            };
+            let (swap, expired) = match restored {
+                Some(restored) => (Some(restored.swap), restored.outside_validity),
+                None => (None, None),
+            };
+            let Some(owner) = &owner else {
+                if swap.is_none() {
+                    // What the link was built with runs already.
+                    continue;
+                }
+                return Err(refused(
+                    port,
+                    "another server holds the port, so its stored values can't be put in \
+                     force"
+                        .into(),
+                ));
+            };
+            let token = ScPortChange::new_internal(owner, port, ScPortChangeKind::Start);
+            let reconnect = db
+                .start_sc_port_internal(token, &in_force, swap, expired.as_ref())
+                .map_err(|error| {
+                    refused(
+                        port,
+                        format!("its values could not be put in force: {error}"),
+                    )
+                })?;
+            reconnects.push(reconnect);
+        }
+        let started = StartedScPorts {
+            owner,
+            activation,
+            saves,
+        };
+        Ok((started, reconnects))
+    }
+}
+
+/// What `storage` holds for `port`, read on the blocking pool.
+async fn load(
+    storage: &Arc<dyn ScPortPersistence>,
+    port: ObjectIdentifier,
+) -> Result<Option<ScPortSnapshot>, Error> {
+    let storage = Arc::clone(storage);
+    match tokio::task::spawn_blocking(move || storage.load(port)).await {
+        Ok(loaded) => loaded,
+        Err(_) => Err(Error::invalid_config("the load panicked")),
+    }
+}
+
+/// The start's refusal for `port`, saying why: the configured values
+/// never stand in for what is stored (§6.6).
+fn refused(port: ObjectIdentifier, why: String) -> Error {
+    Error::InvalidConfig(Refusal::text(format!(
+        "BACnet/SC port {}: {why}; the start is refused, and the certificates the link \
+         was built with do not stand in: correct or clear the port's storage",
+        port.instance_number()
+    )))
+}
+
+/// `refusal` in a few words, the link's escaped and cut short, as the
+/// activation's logs show them.
+fn described(refusal: &ScPortRefusal) -> String {
+    let (class, code) = refusal.error;
+    let mut words: &str = &refusal.details;
+    if words.len() > MAX_WORDS {
+        let mut end = MAX_WORDS;
+        while !words.is_char_boundary(end) {
+            end -= 1;
+        }
+        words = &words[..end];
+    }
+    match refusal.property {
+        Some(property) => format!("{class} / {code} for {property}: {words:?}"),
+        None => format!("{class} / {code}: {words:?}"),
+    }
+}
+
+/// The most octets of a link's words a start's refusal or log shows.
+const MAX_WORDS: usize = 512;
+
+/// The SHA-256 fingerprint of each certificate of `pems`, operational
+/// first, for a log line: `-` for an empty slot, `?` for one the TLS
+/// library does not take as one certificate.
+fn fingerprints(pems: Option<&ScPortCertificatePems>) -> String {
+    let Some(pems) = pems else {
+        return String::from("(the link names none)");
+    };
+    let [first, second] = &pems.issuers;
+    [&pems.operational, first, second]
+        .map(|pem| fingerprint(pem))
+        .join(" ")
+}
+
+#[cfg(feature = "sc-tls")]
+fn fingerprint(pem: &[u8]) -> String {
+    use std::fmt::Write as _;
+    if pem.is_empty() {
+        return String::from("-");
+    }
+    match bacnet_transport::sc_tls::certificate_sha256(pem) {
+        Some(digest) => digest.iter().fold(String::new(), |mut hex, octet| {
+            let _ = write!(hex, "{octet:02x}");
+            hex
+        }),
+        None => String::from("?"),
+    }
+}
+
+/// Without a TLS library nothing here can take the digest: the length
+/// stands in, which says only whether a slot is empty.
+#[cfg(not(feature = "sc-tls"))]
+fn fingerprint(pem: &[u8]) -> String {
+    match pem.is_empty() {
+        true => String::from("-"),
+        false => format!("({} octets)", pem.len()),
+    }
+}

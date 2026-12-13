@@ -12,13 +12,14 @@ use super::*;
 use crate::policy::FnPolicy;
 use crate::sc_port_change::{ScPortChangeContext, ScPortChangeKind as Kind, ScPortKindCounters};
 use bacnet_objects::command::CommandObject;
-use bacnet_objects::network_port::NetworkPortObject;
+use bacnet_objects::network_port::{NetworkPortObject, ScPortSnapshot};
 use bacnet_services::device_mgmt::ReinitializeDeviceRequest;
 use bacnet_types::constructed::{BACnetActionCommand, BACnetActionList};
 use bacnet_types::enums::{NetworkPortCommand as Command, ReinitializedState as State};
 use bacnet_types::protocol_revision::ProtocolRevision;
 use bacnet_types::sc_port::{
-    ScPortChanges, ScPortReconnect, ScPortRefusal, ScPortSettings, ScPortStatus, ScPortSwap,
+    ScPortCertificatePems, ScPortChanges, ScPortReconnect, ScPortRefusal, ScPortRestore,
+    ScPortSettings, ScPortStatus, ScPortSwap,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
@@ -51,6 +52,14 @@ struct Link {
     /// does: with its TLS library, over the configuration it runs on.
     #[cfg(feature = "sc-tls")]
     tls: std::sync::OnceLock<bacnet_transport::sc_tls::ScNodeTlsConfig>,
+    /// The certificates it says it was built with; none until set.
+    built_with: std::sync::OnceLock<ScPortCertificatePems>,
+    /// How often a start had it build on a stored set.
+    restores: AtomicUsize,
+    /// Set, a start's restore is refused with this.
+    refuse_restore: std::sync::Mutex<Option<ScPortRefusal>>,
+    /// Set, a start's restore reports this as its date's refusal.
+    expired: std::sync::Mutex<Option<ScPortRefusal>>,
 }
 
 impl ScPortStatus for Link {
@@ -92,12 +101,40 @@ impl ScPortStatus for Link {
         if self.refuse.load(Ordering::SeqCst) {
             return Err(ScPortRefusal::not_changeable());
         }
-        Ok(Box::new(Swap {
+        Ok(self.swap())
+    }
+    fn certificates(&self) -> Option<ScPortCertificatePems> {
+        self.built_with.get().cloned()
+    }
+    fn restore(&self, stored: &ScPortChanges) -> Result<ScPortRestore, ScPortRefusal> {
+        self.guards.note("restore");
+        self.restores.fetch_add(1, Ordering::SeqCst);
+        *self.asked.lock().unwrap() = Some(stored.clone());
+        // A real link builds through its TLS library's start verdict.
+        #[cfg(feature = "sc-tls")]
+        let dated = match self.tls.get() {
+            Some(tls) => tls.restore_port_certificates(stored, true)?.1,
+            None => None,
+        };
+        #[cfg(not(feature = "sc-tls"))]
+        let dated = None;
+        if let Some(refusal) = self.refuse_restore.lock().unwrap().clone() {
+            return Err(refusal);
+        }
+        let dated = dated.or_else(|| self.expired.lock().unwrap().clone());
+        Ok(ScPortRestore::new(self.swap(), dated))
+    }
+}
+
+impl Link {
+    /// What it would swap in.
+    fn swap(&self) -> Box<dyn ScPortSwap> {
+        Box::new(Swap {
             refuse: Arc::clone(&self.refuse_swap),
             activated: Arc::clone(&self.activated),
             reconnected: Arc::clone(&self.reconnected),
             guards: self.guards.clone(),
-        }))
+        })
     }
 }
 
@@ -178,10 +215,19 @@ struct Built {
     hub: bool,
     /// What the certificate Files hold when published.
     pems: bacnet_objects::database::ScCertificatePems,
+    /// Set, the ports are left for the test to take as a start takes
+    /// them (`Site::start`), and this is what the link names as the
+    /// certificates it was built with, and what storage holds beforehand.
+    start: Option<(Option<ScPortCertificatePems>, Option<ScPortSnapshot>)>,
 }
 
 async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
-    let Built { second, hub, pems } = built;
+    let Built {
+        second,
+        hub,
+        pems,
+        start,
+    } = built;
     let mut reporter = reporter();
     let mut operations = AuditOperationFlags::empty();
     operations.insert(AuditOperation::WRITE);
@@ -255,7 +301,17 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
         Ok(())
     }));
     config.sc_port_persistence = Some(store.clone());
-    f.server.own_sc_ports_for_test().await;
+    match start {
+        None => f.server.own_sc_ports_for_test().await,
+        Some((built_with, stored)) => {
+            if let Some(built_with) = built_with {
+                link.built_with.set(built_with).unwrap();
+            }
+            if let Some(stored) = stored {
+                store.put(port(), stored);
+            }
+        }
+    }
     Site {
         f,
         link,
@@ -762,62 +818,6 @@ async fn an_activation_decided_for_an_older_generation_is_refused() {
     site.stop().await;
 }
 
-/// §6.5: a link that refuses the waiting values at the check refuses the
-/// request as a B/IP port's check does, before the handler, and the
-/// values keep waiting.
-#[tokio::test]
-async fn a_failed_check_activates_nothing() {
-    let site = site(Some(policy(|_| true))).await;
-    assert_eq!(site.write(ACCEPT, off()).await, None);
-    site.link.refuse.store(true, Ordering::SeqCst);
-    let invalid = (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA);
-    assert_eq!(site.reinitialize(State::WARMSTART).await, Some(invalid));
-    assert_eq!(site.restarts.load(Ordering::SeqCst), 0);
-    assert_eq!(site.link.activated.load(Ordering::SeqCst), 0);
-    assert_eq!(site.read(PENDING).await, PropertyValue::Boolean(true));
-    assert_eq!(site.read(ACCEPT).await, off());
-    site.stop().await;
-}
-
-/// §6.4's test on every WriteProperty: a request whose first parameter is
-/// a Network Port or a File identifier matches, whatever the instance, and
-/// no other object type, tag or shorter request does.
-#[test]
-fn the_write_test_matches_network_port_and_file_identifiers_only() {
-    let names = |oid: ObjectIdentifier| {
-        let request = WritePropertyRequest {
-            object_identifier: oid,
-            property_identifier: PropertyIdentifier::DESCRIPTION,
-            property_array_index: None,
-            property_value: vec![0x00],
-            priority: None,
-        };
-        let mut octets = BytesMut::new();
-        request.encode(&mut octets).unwrap();
-        sc_port_gate::names_sc_target(&octets)
-    };
-    let oid =
-        |kind: u32, instance| ObjectIdentifier::new(ObjectType::from_raw(kind), instance).unwrap();
-    let wanted = [ObjectType::NETWORK_PORT, ObjectType::FILE].map(ObjectType::to_raw);
-    for kind in 0..1024 {
-        for instance in [0, 1, 0x3F_FFFF] {
-            assert_eq!(names(oid(kind, instance)), wanted.contains(&kind), "{kind}");
-        }
-    }
-    // Another tag ahead of the same octets, and requests too short to
-    // hold an identifier.
-    for head in [[0x0E, 0x00], [0x02, 0x80]] {
-        assert!(sc_port_gate::names_sc_target(&[
-            0x0C, head[0], head[1], 0, 1
-        ]));
-        assert!(!sc_port_gate::names_sc_target(&[
-            0x1C, head[0], head[1], 0, 1
-        ]));
-        assert!(!sc_port_gate::names_sc_target(&[0x0C, head[0], head[1]]));
-    }
-    assert!(!sc_port_gate::names_sc_target(&[]));
-}
-
 #[path = "sc_port_activation_tests.rs"]
 mod activation;
 #[cfg(feature = "sc-tls")]
@@ -827,3 +827,5 @@ mod files;
 mod files_unjudged;
 #[path = "sc_port_change_guard_tests.rs"]
 mod guard;
+#[path = "sc_port_start_tests.rs"]
+mod start;

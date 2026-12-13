@@ -531,3 +531,20 @@ fn what_every_request_holds_keeps_its_shape() {
     assert!(!std::mem::needs_drop::<Decided>());
     assert_eq!(size_of::<AfterReply>(), size_of::<Vec<()>>());
 }
+
+/// §6.5: a link that refuses the waiting values at the check refuses the
+/// request as a B/IP port's check does, before the handler, and the
+/// values keep waiting.
+#[tokio::test]
+async fn a_failed_check_activates_nothing() {
+    let site = site(Some(policy(|_| true))).await;
+    assert_eq!(site.write(ACCEPT, off()).await, None);
+    site.link.refuse.store(true, Ordering::SeqCst);
+    let invalid = (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA);
+    assert_eq!(site.reinitialize(State::WARMSTART).await, Some(invalid));
+    assert_eq!(site.restarts.load(Ordering::SeqCst), 0);
+    assert_eq!(site.link.activated.load(Ordering::SeqCst), 0);
+    assert_eq!(site.read(PENDING).await, PropertyValue::Boolean(true));
+    assert_eq!(site.read(ACCEPT).await, off());
+    site.stop().await;
+}

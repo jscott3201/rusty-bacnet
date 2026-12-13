@@ -159,6 +159,22 @@ impl CertificateFile {
         self.file.data()
     }
 
+    /// Whether this File can hold `pem`, what a server's start puts in
+    /// force for its port (`sc_start`): nothing, or one PEM block of the
+    /// File's kind, as a publication checks it.
+    pub(crate) fn check_in_force(&self, pem: &[u8]) -> Result<(), Error> {
+        match pem.is_empty() {
+            true => Ok(()),
+            false => check_pem(pem, self.kind.label()),
+        }
+    }
+
+    /// Hold `pem`, which [`check_in_force`](Self::check_in_force) passed,
+    /// whatever Read_Only reads: the start's, not a peer's write.
+    pub(crate) fn set_in_force(&mut self, pem: &[u8]) {
+        self.file.set_data(pem.to_vec());
+    }
+
     /// Say whether a write to a File of this File's port can take effect
     /// now, which Read_Only follows. The signing request's File stays
     /// read-only.
