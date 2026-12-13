@@ -27,11 +27,13 @@ use super::{
 use crate::clock::{ClockFrame, ClockReader};
 use crate::log_persistence::storage::without_os_locks;
 use crate::log_persistence::tests::Counted;
-use crate::log_persistence::{LogLengths, LogLimits, LogPart, LogStorage, MemoryLogFiles};
+use crate::log_persistence::{
+    LockPolicy, LogLengths, LogLimits, LogPart, LogStorage, MemoryLogFiles,
+};
 use crate::snapshot::journal::{MARK_LEN, TRANSACTIONS_OFFSET};
 use crate::traits::{BACnetObject, Timed};
 
-const INSTANCE: u32 = 1;
+pub(super) const INSTANCE: u32 = 1;
 
 fn oid() -> ObjectIdentifier {
     ObjectIdentifier::new(ObjectType::AUDIT_LOG, INSTANCE).unwrap()
@@ -68,7 +70,7 @@ impl ClockReader for FixedClock {
     }
 }
 
-fn clocked(mut log: AuditLogObject) -> AuditLogObject {
+pub(super) fn clocked(mut log: AuditLogObject) -> AuditLogObject {
     log.bind_clocks(&crate::traits::Clocks {
         clock: Some(Arc::new(FixedClock)),
         ..crate::traits::Clocks::default()
@@ -79,7 +81,7 @@ fn clocked(mut log: AuditLogObject) -> AuditLogObject {
 /// A notification `id` tells apart, its comment `padding` octets long. A
 /// second one sent the same, as a forwarder sends it again, merges into
 /// the record the first made and changes nothing.
-fn notification(id: u8, padding: usize) -> BACnetAuditNotification {
+pub(super) fn notification(id: u8, padding: usize) -> BACnetAuditNotification {
     let device = |instance| {
         BACnetRecipient::Device(ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap())
     };
@@ -104,7 +106,7 @@ fn notification(id: u8, padding: usize) -> BACnetAuditNotification {
     }
 }
 
-fn record(id: u8, padding: usize) -> BACnetAuditLogRecord {
+pub(super) fn record(id: u8, padding: usize) -> BACnetAuditLogRecord {
     BACnetAuditLogRecord {
         timestamp: (date(), time(1)),
         datum: BACnetAuditLogDatum::AuditNotification(notification(id, padding)),
@@ -113,7 +115,7 @@ fn record(id: u8, padding: usize) -> BACnetAuditLogRecord {
 
 /// What a log serves, as a snapshot whose generation, storage's own, is
 /// set aside.
-fn served(log: &AuditLogObject) -> AuditLogSnapshot {
+pub(super) fn served(log: &AuditLogObject) -> AuditLogSnapshot {
     AuditLogSnapshot {
         generation: 0,
         ..log.current_snapshot()
@@ -128,7 +130,7 @@ fn stored_in(files: &MemoryLogFiles) -> AuditLogSnapshot {
     }
 }
 
-fn numbers(log: &AuditLogObject) -> Vec<u64> {
+pub(super) fn numbers(log: &AuditLogObject) -> Vec<u64> {
     log.records()
         .iter()
         .map(|record| record.sequence_number)
@@ -138,19 +140,19 @@ fn numbers(log: &AuditLogObject) -> Vec<u64> {
 /// Storage that counts and fails as [`Counted`] does, whose images can
 /// also be failed, or held at their start, on request: a checkpoint and
 /// an image from memory both begin one.
-struct Images {
-    inner: Arc<Counted>,
+pub(super) struct Images {
+    pub(super) inner: Arc<Counted>,
     /// Fail the start of every image while set.
-    fail: AtomicBool,
+    pub(super) fail: AtomicBool,
     /// Images failed so far.
-    failed: AtomicUsize,
+    pub(super) failed: AtomicUsize,
     /// The next image's start reports on the first and waits for the
     /// second.
     hold: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
 impl Images {
-    fn on(files: &MemoryLogFiles) -> Arc<Self> {
+    pub(super) fn on(files: &MemoryLogFiles) -> Arc<Self> {
         Arc::new(Self {
             inner: Counted::on(files),
             fail: AtomicBool::new(false),
@@ -159,7 +161,7 @@ impl Images {
         })
     }
 
-    fn hold(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    pub(super) fn hold(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (reached, reached_rx) = mpsc::channel();
         let (go, go_rx) = mpsc::channel();
         *self.hold.lock().unwrap() = Some((reached, go_rx));
@@ -237,7 +239,7 @@ fn journal_len(files: &MemoryLogFiles) -> usize {
 
 /// Add records of one length until the next one makes a checkpoint due;
 /// returns the next record's id.
-fn fill_to_a_checkpoint(log: &mut AuditLogObject, files: &MemoryLogFiles) -> u8 {
+pub(super) fn fill_to_a_checkpoint(log: &mut AuditLogObject, files: &MemoryLogFiles) -> u8 {
     let checkpoint = crate::log_persistence::store::MIN_CHECKPOINT_OCTETS;
     let mut id = 0;
     loop {
@@ -399,7 +401,8 @@ fn a_change_no_slot_could_hold_is_refused_before_it_is_queued() {
 // Power cuts and failed calls at every step
 // ---------------------------------------------------------------------------
 
-/// One change to the log through the object.
+/// One change to the log through the object: in place, or staged as the
+/// server stages it, its job awaited before the request finishes it.
 #[derive(Clone, Copy, Debug)]
 enum Op {
     Add(u8, usize),
@@ -409,6 +412,8 @@ enum Op {
     Resize(u64),
     Describe(&'static str),
     Purge,
+    StagedBatch(u8),
+    StagedEnable(bool),
 }
 
 fn script() -> Vec<Op> {
@@ -423,10 +428,30 @@ fn script() -> Vec<Op> {
         Op::Enable(true),
         Op::Purge,
     ];
-    // Enough to make a checkpoint due, and more after it.
-    ops.extend((10..30).map(|id| Op::Add(id, 4_096)));
-    ops.extend([Op::Confirmed(40), Op::Add(41, 0)]);
+    // Enough to make a checkpoint due, and more after it, staged changes
+    // among them.
+    ops.extend((10..20).map(|id| Op::Add(id, 4_096)));
+    ops.push(Op::StagedBatch(35));
+    ops.extend((20..30).map(|id| Op::Add(id, 4_096)));
+    ops.extend([
+        Op::Confirmed(40),
+        Op::StagedEnable(false),
+        Op::StagedEnable(true),
+        Op::StagedBatch(42),
+        Op::Add(41, 0),
+    ]);
     ops
+}
+
+/// The server's pass, each a hundred seconds after the one before on this
+/// thread: any image from memory a failure is owed is due at it.
+fn pass(log: &mut AuditLogObject) {
+    thread_local!(static NOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let now = NOW.with(|now| {
+        now.set(now.get() + 100);
+        now.get()
+    });
+    log.advance_monotonic_time(Duration::from_secs(now));
 }
 
 fn make(log: &mut AuditLogObject, op: Op) -> Result<(), Error> {
@@ -453,6 +478,41 @@ fn make(log: &mut AuditLogObject, op: Op) -> Result<(), Error> {
             PropertyValue::CharacterString(text.into()),
         ),
         Op::Purge => log.purge().map(drop),
+        Op::StagedBatch(id) => {
+            match log.stage_notification_batch(&[notification(id, 0)], 2_000, None)? {
+                super::AuditBatchStage::Staged(batch) => {
+                    super::staging_tests::block_on(batch.saved());
+                    // The server's pass may come before the request is back.
+                    pass(log);
+                    log.finish_notification_batch(batch).map(drop)
+                }
+                super::AuditBatchStage::Done(..) => Ok(()),
+                super::AuditBatchStage::Busy(_) => panic!("nothing else is staged"),
+            }
+        }
+        Op::StagedEnable(on) => {
+            use crate::durable::{DurableWrites, PendingWrite, StageStep};
+            let value = PropertyValue::Boolean(on);
+            let staged = log.stage_writes(&[PendingWrite {
+                property: PropertyIdentifier::ENABLE,
+                array_index: None,
+                value: value.clone(),
+            }]);
+            let wait = match staged {
+                StageStep::Staged(wait) => Some(wait),
+                _ => None,
+            };
+            if let Some(wait) = &wait {
+                super::staging_tests::block_on(wait.clone());
+                log.wait_for_commits();
+                pass(log);
+            }
+            let made = write(log, PropertyIdentifier::ENABLE, value);
+            if let Some(wait) = &wait {
+                log.release_staged_write(wait);
+            }
+            made
+        }
     }
 }
 
@@ -662,7 +722,8 @@ fn files_0_16_kept_open_through_the_object_and_are_locked_from_then_on() {
     assert!(!refused_by_0_16(&image));
     std::fs::write(base.beside(".slot1"), &image).unwrap();
 
-    let mut log = AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), false).unwrap();
+    let mut log =
+        AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), LockPolicy::Require).unwrap();
     assert_eq!(
         served(&log),
         AuditLogSnapshot {
@@ -676,13 +737,14 @@ fn files_0_16_kept_open_through_the_object_and_are_locked_from_then_on() {
     assert!(base.beside(".journal").exists());
     assert!(base.beside(".lock").exists());
 
-    let second = AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), false);
+    let second = AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), LockPolicy::Require);
     assert!(refusal(second).contains("already open"));
 
     assert_eq!(log.add_record(record(4, 0)).unwrap(), Some(4));
     let before = served(&log);
     drop(log);
-    let reopened = AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), false).unwrap();
+    let reopened =
+        AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), LockPolicy::Require).unwrap();
     assert_eq!(served(&reopened), before);
 }
 
@@ -693,18 +755,27 @@ fn files_0_16_kept_open_through_the_object_and_are_locked_from_then_on() {
 #[test]
 fn storage_without_locks_opens_only_when_the_application_allows_it() {
     let base = TempBase::new("unlocked");
-    let refused =
-        without_os_locks(|| AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), false));
+    let refused = without_os_locks(|| {
+        AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), LockPolicy::Require)
+    });
     assert!(refusal(refused).contains("requires a file lock"));
     assert!(!base.beside(".journal").exists());
     assert!(!base.beside(".slot0").exists());
 
-    let mut allowed =
-        without_os_locks(|| AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), true))
-            .unwrap();
+    let mut allowed = without_os_locks(|| {
+        AuditLogObject::with_file(
+            INSTANCE,
+            "AL-1",
+            4,
+            base.path(),
+            LockPolicy::WarnIfUnsupported,
+        )
+    })
+    .unwrap();
     assert_eq!(allowed.add_record(record(1, 0)).unwrap(), Some(1));
     drop(allowed);
-    let locked = AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), false).unwrap();
+    let locked =
+        AuditLogObject::with_file(INSTANCE, "AL-1", 4, base.path(), LockPolicy::Require).unwrap();
     assert_eq!(numbers(&locked), [1]);
 }
 

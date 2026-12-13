@@ -432,8 +432,15 @@ fn audit_log_buffer_is_read_by_sequence_number_across_a_spent_number() {
         (false, true, false),
         Some(2),
     );
-    // The spent number is no record's.
+    // The spent number is no record's, so a read from it selects nothing
+    // whichever way it counts (#2921 review, lead decision 2026-12-13).
     assert_page(&read(&db, sequence(3, 2)), &[], (false, false, false), None);
+    assert_page(
+        &read(&db, sequence(3, -2)),
+        &[],
+        (false, false, false),
+        None,
+    );
 
     let query = |start| {
         let mut query = BytesMut::new();

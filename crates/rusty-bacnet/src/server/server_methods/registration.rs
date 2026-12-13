@@ -140,14 +140,13 @@ impl BACnetServer {
         allow_unlocked_storage: bool,
     ) -> PyResult<()> {
         self.precheck_pending(ObjectType::AUDIT_LOG, instance, name)?;
-        let al = AuditLogObject::with_file(
-            instance,
-            name,
-            buffer_size,
-            storage_path,
-            allow_unlocked_storage,
-        )
-        .map_err(to_py_err)?;
+        let lock = if allow_unlocked_storage {
+            bacnet_objects::log_persistence::LockPolicy::WarnIfUnsupported
+        } else {
+            bacnet_objects::log_persistence::LockPolicy::Require
+        };
+        let al = AuditLogObject::with_file(instance, name, buffer_size, storage_path, lock)
+            .map_err(to_py_err)?;
         self.push_pending(Box::new(al))
     }
 

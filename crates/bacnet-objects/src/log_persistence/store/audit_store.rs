@@ -105,16 +105,28 @@ impl AuditStore {
             Arc::clone(&generation),
         ));
         let close = CloseStorage(Arc::clone(&side));
+        let told = Arc::clone(&queue);
         let writer = SaveWriter::new(
             format!("bacnet-al-{}-save", oid.instance_number()),
             move |wake: &Wake| side.run(wake),
             move |_, result| {
-                if let Err(error) = result {
+                let Err(error) = result else { return };
+                // A job fails either with storage, which the writer then
+                // refuses, or because an image from memory took its
+                // change's place before it was stored ([`Wake::queued_at`]).
+                if told.lock().refusing {
                     log_warn!(
                         audit_log = %oid,
                         %error,
                         "An Audit Log could not store a change: it refuses records until it \
                          has been written again whole from memory, now and then on a backoff"
+                    );
+                } else {
+                    log_warn!(
+                        audit_log = %oid,
+                        %error,
+                        "An Audit Log refused a change that an image of the state it serves \
+                         took the place of before it was stored"
                     );
                 }
             },
@@ -173,12 +185,19 @@ impl AuditStore {
 
     /// Queue `transaction`'s queued transactions as one, and a job that
     /// appends it and synchronizes the journal: the ticket's outcome is
-    /// the change's. A job that runs the checkpoint follows it.
+    /// the change's, and an image from memory that drops the transaction
+    /// before the writer takes it fails the job ([`Wake::queued_at`]). A
+    /// job that runs the checkpoint follows it.
     pub(crate) fn queue(&mut self, transaction: &Pending) -> SaveTicket {
-        self.queue.lock().pending.queue_as_one(transaction);
+        let dropped = {
+            let mut queue = self.queue.lock();
+            queue.pending.queue_as_one(transaction);
+            queue.dropped
+        };
         let ticket = self.writer.submit(Wake {
             sync: true,
             answer_first: true,
+            queued_at: Some(dropped),
             ..Wake::default()
         });
         self.writer.submit_coalescing(Wake {
@@ -190,10 +209,15 @@ impl AuditStore {
 
     /// Queue an image of `served` from memory in place of anything queued:
     /// after a failure, or to put storage back to the state served after
-    /// a staged change was dropped. The image is synchronized whole.
+    /// a staged change was dropped. The image is synchronized whole. A
+    /// change it drops fails its job, so the log must not call this while
+    /// a change it may take is queued or staged.
     pub(crate) fn resync(&mut self, served: AuditLogSnapshot) {
         {
             let mut queue = self.queue.lock();
+            if !queue.pending.is_empty() {
+                queue.dropped = queue.dropped.wrapping_add(1);
+            }
             queue.pending.clear();
             queue.refusing = false;
             queue.resync = Some(served);
@@ -226,6 +250,13 @@ impl AuditStore {
             self.retry_at = None;
         }
         due
+    }
+
+    /// For tests: have the writer wait `late` before it takes the queue in
+    /// each pass that takes it, as a thread woken late does.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn set_late(&self, late: core::time::Duration) {
+        self.queue.lock().late = late;
     }
 
     /// A wait that ends once every job queued so far has run.

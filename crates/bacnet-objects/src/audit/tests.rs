@@ -232,7 +232,14 @@ fn invalid_records() -> Vec<BACnetAuditLogRecord> {
 #[test]
 fn audit_restart_restores_exact_typed_state() {
     let base = temp_base("restart");
-    let mut log = AuditLogObject::with_file(1, "AL-1", 3, &base, false).unwrap();
+    let mut log = AuditLogObject::with_file(
+        1,
+        "AL-1",
+        3,
+        &base,
+        crate::log_persistence::LockPolicy::Require,
+    )
+    .unwrap();
     assert_eq!(
         log.add_record(record(1, BACnetAuditLogDatum::TimeChange(1.5)))
             .unwrap(),
@@ -249,7 +256,14 @@ fn audit_restart_restores_exact_typed_state() {
     let expected = log.records().clone();
     drop(log);
 
-    let reopened = AuditLogObject::with_file(1, "AL-1", 3, &base, false).unwrap();
+    let reopened = AuditLogObject::with_file(
+        1,
+        "AL-1",
+        3,
+        &base,
+        crate::log_persistence::LockPolicy::Require,
+    )
+    .unwrap();
     assert_eq!(reopened.records(), &expected);
     assert_eq!(reopened.buffer_size(), 3);
     assert!(reopened.log_enable());
@@ -420,7 +434,16 @@ fn identity_capacity_and_sequence_validation_fail_closed() {
 #[cfg(feature = "std")]
 #[test]
 fn an_empty_base_path_is_refused() {
-    assert!(AuditLogObject::with_file(1, "AL-1", 1, "", false).is_err());
+    assert!(
+        AuditLogObject::with_file(
+            1,
+            "AL-1",
+            1,
+            "",
+            crate::log_persistence::LockPolicy::Require
+        )
+        .is_err()
+    );
 }
 
 #[test]

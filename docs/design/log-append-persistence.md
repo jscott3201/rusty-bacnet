@@ -2541,7 +2541,11 @@ request answered, only once that job came back `Ok`.
   number computes the place of a number as if none were skipped,
   checks it, and searches the ring when it holds another, as it does
   past a gap; AuditLogQuery reads newest first below the number given,
-  so a gap changes nothing for it.
+  so a gap changes nothing for it. A ReadRange whose reference number
+  is a spent one names no record and returns nothing, whichever way it
+  counts (lead decision on the review); the object's rustdoc and the
+  migration note tell a client that resumes from a number to start
+  again from the last one it read, by time, or with AuditLogQuery.
 
 ### 19.2 After a failure
 
@@ -2553,14 +2557,53 @@ doubles from 1 s to 60 s. Once one lands the wait starts from a second
 again at the next failure. Each refusal is DEVICE / OPERATIONAL_PROBLEM,
 as before; nothing is held yet (§19.5).
 
+That image takes the place of whatever is queued, so it must never
+drop a change the log may still answer for (review B1). Two guards:
+
+- **No image while a change is staged.** The pass writes none while a
+  staged change is open: its job may have stored it (its sync returned
+  before the checkpoint failed) or may yet, and an image of the state
+  served, which lacks it, would take it out of storage before the
+  request takes it. The pass after it settles, or outlives its
+  lifetime, writes the image.
+- **A dropped change fails its job.** `AuditStore::resync` counts the
+  times it drops queued transactions (`Queue::dropped`), and each
+  change's job carries the count from when it was queued
+  (`Wake::queued_at`). A job that finds the count moved fails, even
+  though the image it wrote landed, so its change is refused and its
+  numbers spent; it does not set the writer refusing, since storage
+  is sound. The log then queues another image at once, taken after
+  the numbers were spent, because the journal's appends must follow on
+  from the image's count: without it the next change's numbers would
+  leave a gap a start reads as damage.
+
+Tested through the object in `audit/journal_staged_tests.rs` (a staged
+batch whose job runs after a failed checkpoint and a pass; a staged
+write stored before its checkpoint failed, then a pass; a stray image
+queued ahead of a staged batch), and the power-cut and failed-call
+matrices of `audit/journal_tests.rs` now run staged batches and staged
+Enable writes, with a pass between each job and its request's finish.
+
+Total_Record_Count can go back across a restart in one case: the
+log spent numbers in memory (a failed change) and the image that
+carries the new count never lands before the device stops. The next
+start then serves the count storage holds, and gives out again the
+numbers spent in memory. None of them was ever a record served or
+acknowledged, so no client can hold one, and no stored record shares a
+number; fixing it would need a sync of the count on every failure,
+which is the image that just failed.
+
 ### 19.3 Storage, the lock and the upgrade
 
 `AuditLogObject::new` takes an `Arc<dyn LogStorage>`;
-`AuditLogObject::with_file(.., base_path, allow_unlocked_storage)` makes
-a `FileLogStorage` with `LockPolicy::Require`, or
-`WarnIfUnsupported` when the application opts in (maintainer decision
-2026-12-11), and Python's `add_audit_log(..., allow_unlocked_storage=False)`
-passes it. 0.16 kept the log in `<path>.slot0` and `.slot1` and had no
+`AuditLogObject::with_file(.., base_path, lock)` makes a
+`FileLogStorage` with the `LockPolicy` given, as the three logs'
+storage takes it: `Require` refuses to open on a file system without
+locks, `WarnIfUnsupported` opens with a warning (maintainer decision
+2026-12-11). Python's `add_audit_log(..., allow_unlocked_storage=False)`
+maps the keyword onto the policy. A backend of the application's own
+opens whether or not it can keep other writers out; the next PR has
+it say which (§19.5). 0.16 kept the log in `<path>.slot0` and `.slot1` and had no
 lock file; those slots open as they are, the start writes the log again
 as version 5 in the other slot and starts `<path>.journal`, and the log
 holds `<path>.lock` from then on. 0.16 refuses the version 5 slot. A
@@ -2581,12 +2624,35 @@ it), with one journal sync per record and two more per checkpoint.
 thread, at 100, 1,000 and 10,000 records alike; 0.16 copied every
 record held.
 
+Under a steady stream of changes the writer reads a chunk of the
+journal that a checkpoint then has no use for (the review's note on
+the chunk read). It is left as it is, for PR 6 to measure with the
+other checkpoint costs.
+
 ### 19.5 The next PR
 
+- **First: a backend declares how it keeps other writers out**
+  (maintainer decision on the review: "Backend declares its
+  exclusion"). `LogStorage::open` reports one of three cases, an OS
+  lock held, a single-writer device by design, or none, in a small
+  public enum such as `WriterExclusion { Locked, SingleWriter, None }`.
+  Every backend states its case, with no default: `FileLogStorage`
+  reports `Locked`, or `None` when it fell back under
+  `WarnIfUnsupported`; the memory and test backends state theirs; the
+  medium engine gives a `Medium` a way to say. The Audit Log refuses
+  `None` with a clear error unless the application chose
+  `WarnIfUnsupported`; the three other logs warn and carry on. It is a
+  breaking change to the trait, with a migration line for custom
+  backends. It moved out of this PR because this one passed the
+  1,500-line bound with the review's fixes (about 1,535 non-test
+  inserted lines against dev before it).
 - The memory queue for unconfirmed notifications that arrive while the
-  log refuses (maintainer decision 2026-12-12), its bound one named
-  constant, its records numbered and written when storage is back, and
-  dropped and counted with a warning past the bound.
+  log refuses (maintainer decision 2026-12-12), its records numbered
+  and written when storage is back. Its bound is one named constant
+  of 1 MiB in encoded octets (lead decision on the review). Past it
+  the newest notifications are dropped, counted and warned about,
+  which keeps the records from the start of the outage and follows the
+  maintainer's words that further ones are dropped.
 - Reliability UNRELIABLE_OTHER while the log refuses or a copy is owed.
 - A start whose damaged-journal copy fails: today the log refuses to
   open (`Unfinished::CopyOwed` becomes an error). The next PR keeps the

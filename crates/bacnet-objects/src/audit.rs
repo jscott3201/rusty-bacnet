@@ -131,6 +131,16 @@ pub trait AuditLogStorage: Send + Sync {
 /// for the layout, and `with_file` (with `std`) for files beside a
 /// path.
 ///
+/// # Record numbers can skip
+///
+/// A record storage failed to keep spends its number, and no later record
+/// takes it, so after a storage failure the buffer's numbers can skip one
+/// or more. A ReadRange by sequence number whose reference is a skipped
+/// number names no record and returns no items, whatever its count. A
+/// client that reads on from a number it keeps should start again from
+/// the last number it actually read, or read by time, or use
+/// AuditLogQuery, which steps over the gap.
+///
 /// # Unwind safety
 ///
 /// The log is neither `UnwindSafe` nor `RefUnwindSafe`, by decision (#1452).
@@ -197,7 +207,7 @@ impl AuditLogObject {
     /// Whether the storage takes a lock is its own affair: a
     /// `FileLogStorage` the application builds with
     /// `LockPolicy::WarnIfUnsupported` opens on a file system without lock
-    /// support, where `with_file` refuses to open unless asked not to.
+    /// support, as `with_file` does when given that policy.
     pub fn new(
         instance: u32,
         name: impl Into<String>,
@@ -264,23 +274,22 @@ impl AuditLogObject {
     /// has them open, so that a second opener, in this process or
     /// another, is refused.
     ///
-    /// On a file system that has no file locks the log refuses to open,
-    /// with [`Error::InvalidConfig`], unless `allow_unlocked_storage` is
-    /// true: it then opens with a warning, and a second process opening
-    /// the same files is no longer refused.
+    /// On a file system that has no file locks, `lock` says what happens,
+    /// as for the storage of the three other logs:
+    /// [`LockPolicy::Require`](crate::log_persistence::LockPolicy::Require)
+    /// refuses to open, with [`Error::InvalidConfig`], and
+    /// [`LockPolicy::WarnIfUnsupported`](crate::log_persistence::LockPolicy::WarnIfUnsupported)
+    /// opens with a warning, after which a second process opening the
+    /// same files is no longer refused. Pass `Require` unless the
+    /// application knows it is the only process that opens them.
     #[cfg(feature = "std")]
     pub fn with_file(
         instance: u32,
         name: impl Into<String>,
         buffer_size: u32,
         base_path: impl AsRef<std::path::Path>,
-        allow_unlocked_storage: bool,
+        lock: crate::log_persistence::LockPolicy,
     ) -> Result<Self, Error> {
-        let lock = if allow_unlocked_storage {
-            crate::log_persistence::LockPolicy::WarnIfUnsupported
-        } else {
-            crate::log_persistence::LockPolicy::Require
-        };
         let storage = crate::log_persistence::FileLogStorage::new(base_path, lock)?;
         Self::new(instance, name, buffer_size, Arc::new(storage))
     }
@@ -891,6 +900,9 @@ mod buffer_tests;
 mod journal_family_tests;
 
 // std: threads, and files.
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/journal_staged_tests.rs"]
+mod journal_staged_tests;
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/journal_tests.rs"]
 mod journal_tests;

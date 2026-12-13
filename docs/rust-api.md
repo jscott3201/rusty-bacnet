@@ -12697,10 +12697,14 @@ The Audit Log keeps its records, completed receipts and settings on a
 ([durable logs](#durable-logs-1541-2921)), with each change one journal
 transaction.
 `AuditLogObject::new` takes the storage; `AuditLogObject::with_file(..,
-base_path, allow_unlocked_storage)` keeps it in files beside `base_path`
-and takes `.lock`, refusing to open on a file system without file locks
-unless `allow_unlocked_storage` is true. An image is schema version 5,
-whose record numbers may skip those of a change storage failed to keep.
+base_path, lock)` keeps it in files beside `base_path` and takes `.lock`.
+On a file system without file locks, `LockPolicy::Require` refuses to open
+and `LockPolicy::WarnIfUnsupported` opens with a warning, as for
+`FileLogStorage`. An image is schema version 5, whose record numbers may
+skip those of a change storage failed to keep: a ReadRange by sequence
+number that starts at a skipped number returns no items, so a client
+reading on from a number should start again from the last number it read,
+read by time, or use AuditLogQuery.
 Versions 1 to 4, which 0.16 and earlier wrote, still load, version 1 as an
 empty receipt list and versions 1 and 2 with their log-status bits put
 right; the first start writes the log again as version 5 in the other slot

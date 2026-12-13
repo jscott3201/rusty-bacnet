@@ -104,6 +104,9 @@ pub(super) struct Queue<F: ImageFamily> {
     pub(super) hard_cap: usize,
     /// The writer takes nothing until an image from memory has landed.
     pub(super) refusing: bool,
+    /// How many times an image from memory has dropped queued
+    /// transactions in its place ([`Wake::queued_at`]).
+    pub(super) dropped: u64,
     /// For tests: how long the writer waits before it takes the queue,
     /// as a thread woken late does. The log runs ahead of it meanwhile.
     #[cfg(all(test, feature = "std"))]
@@ -120,6 +123,7 @@ impl<F: ImageFamily> Queue<F> {
             journal_len: journal.journal_len,
             hard_cap: journal.hard_cap(),
             refusing: false,
+            dropped: 0,
             #[cfg(all(test, feature = "std"))]
             late: core::time::Duration::ZERO,
         }
@@ -162,6 +166,12 @@ pub(crate) struct Wake {
     /// Take nothing from the queue: only run the checkpoint that is
     /// due, giving way as any does. Nothing while the writer refuses.
     pub(super) checkpoint_only: bool,
+    /// For a job whose outcome answers for the transactions queued with
+    /// it: the queue's [`dropped`](Queue::dropped) count then. If an image
+    /// from memory has dropped queued transactions since, the job fails,
+    /// since its own may have been among them: a job that only wrote the
+    /// image never says it stored them.
+    pub(super) queued_at: Option<u64>,
 }
 
 impl Wake {
@@ -173,6 +183,7 @@ impl Wake {
             checkpoint: false,
             answer_first: false,
             checkpoint_only: false,
+            queued_at: None,
         }
     }
 }
@@ -202,6 +213,18 @@ impl From<Failed> for Error {
     fn from(failed: Failed) -> Self {
         failed.error
     }
+}
+
+/// The outcome of a job whose transactions an image from memory dropped
+/// before the writer took them. Built apart from the pass, which never
+/// returns it.
+#[cold]
+#[inline(never)]
+fn dropped_for_an_image() -> Error {
+    crate::snapshot::backend_failed(
+        "the change was dropped for an image from memory before it was stored",
+    )
+    .into()
 }
 
 /// Tag a step's error with its stage.
@@ -262,10 +285,15 @@ impl<F: ImageFamily> WriterSide<F> {
         // The queue's buffers are swapped for the pair this pass emptied
         // last, not taken: the log's side then queues its next records
         // into space it has used before, and allocates nothing for them.
-        let (resync, sync) = {
+        let (resync, sync, dropped) = {
             let mut queue = self.queue.lock();
             core::mem::swap(&mut queue.pending, &mut journal.taken);
-            (queue.resync.take(), core::mem::take(&mut queue.sync))
+            let dropped = wake.queued_at.is_some_and(|at| at != queue.dropped);
+            (
+                queue.resync.take(),
+                core::mem::take(&mut queue.sync),
+                dropped,
+            )
         };
         let pending = core::mem::take(&mut journal.taken);
         let synced = sync || wake.sync;
@@ -273,7 +301,11 @@ impl<F: ImageFamily> WriterSide<F> {
         let result = journal.pass(resync, &pending, synced, wake.checkpoint, &presses);
         journal.taken = pending;
         journal.taken.recycle();
-        self.finish(journal, result, synced)
+        let result = self.finish(journal, result, synced);
+        if dropped && result.is_ok() {
+            return Err(dropped_for_an_image());
+        }
+        result
     }
 
     /// What a pass that `synced` the journal came to, told to the queue.

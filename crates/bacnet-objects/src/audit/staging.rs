@@ -263,7 +263,8 @@ impl AuditLogObject {
 
     /// Take queued transactions `run` of `changes` if their job succeeded;
     /// or, if it failed, skip the record numbers they took and ask for the
-    /// image from memory that answers the failure, and return its error.
+    /// image from memory that answers the failure
+    /// ([`answer_failure`](Self::answer_failure)), and return its error.
     fn settle_job(
         &mut self,
         changes: &Pending,
@@ -278,9 +279,25 @@ impl AuditLogObject {
             }
             Err(error) => {
                 self.skip_numbers(changes);
-                let _ = self.refused();
+                self.answer_failure();
                 Err(error)
             }
+        }
+    }
+
+    /// After a job failed, storage must count past the numbers its change
+    /// spent before it journals anything more. A writer that refuses gets
+    /// the image from memory that answers it as [`refused`](Self::refused)
+    /// says. One that does not, because an image dropped the change and
+    /// landed in its place, gets another now, taken after the numbers
+    /// were spent: else the next change's numbers would not follow on from
+    /// the image's count, and a start would take them for damage.
+    fn answer_failure(&mut self) {
+        if self.store.refusing() {
+            let _ = self.refused();
+        } else if self.staged.is_none() {
+            let served = self.current_snapshot();
+            self.store.resync(served);
         }
     }
 
@@ -525,9 +542,16 @@ impl AuditLogObject {
     /// The server's pass at `now`: settle what finished, and while storage
     /// has failed, write the served state again from memory when the
     /// backoff says so.
+    ///
+    /// Not while a change is staged: its job may have stored it already
+    /// (a checkpoint after its sync can fail), or may yet, and an image
+    /// of the state served, which lacks it, would take it out of storage
+    /// before its request takes it, so that the request would be answered
+    /// for a change storage no longer holds. A later pass writes the image
+    /// once the change has settled, or outlived its lifetime.
     pub(super) fn storage_pass(&mut self, now: core::time::Duration) {
         self.settle_finished();
-        if self.store.refusing() && self.store.retry_due(Some(now)) {
+        if self.staged.is_none() && self.store.refusing() && self.store.retry_due(Some(now)) {
             let served = self.current_snapshot();
             self.store.resync(served);
         }
