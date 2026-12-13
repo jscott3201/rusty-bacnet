@@ -643,3 +643,6 @@ fn a_write_is_measured_before_it_is_parsed() {
     assert_eq!(answer(relabelled.as_bytes()), Some(Answer::NotACertificate));
     assert_eq!(answer(&certificate("node")), None);
 }
+
+#[path = "sc_port_activation_tls_tests.rs"]
+mod activation;

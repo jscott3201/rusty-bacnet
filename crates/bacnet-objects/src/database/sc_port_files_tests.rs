@@ -7,7 +7,7 @@ use super::*;
 use crate::file::FileWriteStart as Start;
 use crate::network_port::{
     NetworkPortObject, ScCertificateFiles, ScCertificateWrite as Write, ScHubFunction,
-    ScPortChange, ScPortChangeKind as Kind, ScPortProfile,
+    ScPortChange, ScPortChangeKind as Kind, ScPortPrepared, ScPortProfile,
 };
 use bacnet_types::constructed::BACnetSCHubFunctionConnection;
 use bacnet_types::enums::{
@@ -15,20 +15,39 @@ use bacnet_types::enums::{
 };
 use bacnet_types::primitives::PropertyValue;
 use bacnet_types::sc_port::{
-    MAX_CERTIFICATE_PEM_OCTETS, ScHubFunctionStatus, ScPortChanges, ScPortRefusal, ScPortSettings,
-    ScPortStatus,
+    MAX_CERTIFICATE_PEM_OCTETS, ScHubFunctionStatus, ScPortChanges, ScPortReconnect, ScPortRefusal,
+    ScPortSettings, ScPortStatus, ScPortSwap,
 };
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-/// A link that takes changes and keeps what it was asked to check and to
-/// put into effect.
+/// A link that takes changes and keeps what it was asked to check and
+/// what it put into effect.
 #[derive(Default)]
 struct Link {
     fixed: bool,
     refuse: AtomicBool,
+    /// Set, the link refuses a prepared swap.
+    refuse_swap: Arc<AtomicBool>,
     checked: Mutex<Vec<ScPortChanges>>,
-    activated: Mutex<Vec<ScPortChanges>>,
+    activated: Arc<Mutex<Vec<ScPortChanges>>>,
+}
+
+/// What [`Link`] prepared: the values, kept once swapped in.
+struct Swap {
+    changes: ScPortChanges,
+    refuse: Arc<AtomicBool>,
+    activated: Arc<Mutex<Vec<ScPortChanges>>>,
+}
+
+impl ScPortSwap for Swap {
+    fn swap(self: Box<Self>) -> Result<ScPortReconnect, ScPortRefusal> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(ScPortRefusal::not_changeable());
+        }
+        self.activated.lock().unwrap().push(self.changes);
+        Ok(ScPortReconnect::none())
+    }
 }
 
 impl ScPortStatus for Link {
@@ -53,12 +72,13 @@ impl ScPortStatus for Link {
             false => Ok(()),
         }
     }
-    fn activate(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
-        if self.refuse.load(Ordering::SeqCst) {
-            return Err(ScPortRefusal::not_changeable());
-        }
-        self.activated.lock().unwrap().push(changes.clone());
-        Ok(())
+    fn prepare(&self, changes: &ScPortChanges) -> Result<Box<dyn ScPortSwap>, ScPortRefusal> {
+        self.check(changes)?;
+        Ok(Box::new(Swap {
+            changes: changes.clone(),
+            refuse: Arc::clone(&self.refuse_swap),
+            activated: Arc::clone(&self.activated),
+        }))
     }
 }
 
@@ -200,7 +220,7 @@ impl Site {
         let owner = self.owner.clone().expect("SC ports held");
         let change = ScPortChange::new_internal(&owner, port(), kind);
         let value = PropertyValue::Unsigned(size);
-        (self.db).apply_sc_port_change_internal(change, &file(instance), P::FILE_SIZE, &value)
+        (self.db).apply_sc_port_change_internal(change, &file(instance), P::FILE_SIZE, &value, None)
     }
 
     fn data(&self, instance: u32) -> Vec<u8> {
@@ -246,10 +266,18 @@ impl Site {
         )
     }
 
-    fn activate(&mut self, generation: u64) -> Result<(), Error> {
+    /// What the link prepared for what waits now, with no guard held.
+    fn prepared(&self) -> ScPortPrepared {
+        let mut pending = self.db.sc_ports_pending_internal();
+        pending.remove(0).prepare().expect("the link prepares")
+    }
+
+    fn activate(&mut self, prepared: ScPortPrepared) -> Result<(), Error> {
         let owner = self.owner.clone().expect("SC ports held");
         let change = ScPortChange::new_internal(&owner, port(), Kind::Activate);
-        (self.db).activate_sc_port_changes_internal(change, &port(), generation)
+        (self.db)
+            .activate_sc_port_changes_internal(change, prepared)
+            .map(ScPortReconnect::run)
     }
 }
 
@@ -330,8 +358,13 @@ fn a_certificate_write_needs_the_token_for_exactly_its_file() {
             (site.db).apply_sc_certificate_write_internal(token(), &file(instance), Write::Size(0));
         assert_eq!(code(refused), WRITE_DENIED, "{kind:?} on File {instance}");
         let size = PropertyValue::Unsigned(0);
-        let refused =
-            (site.db).apply_sc_port_change_internal(token(), &file(instance), P::FILE_SIZE, &size);
+        let refused = (site.db).apply_sc_port_change_internal(
+            token(),
+            &file(instance),
+            P::FILE_SIZE,
+            &size,
+            None,
+        );
         assert_eq!(code(refused), WRITE_DENIED, "{kind:?} on File {instance}");
     }
     assert_eq!(site.state(), before);
@@ -349,12 +382,12 @@ fn a_certificate_write_needs_the_token_for_exactly_its_file() {
     let token = ScPortChange::new_internal(&owner, port(), Kind::OperationalCertificate);
     let archive = PropertyValue::Boolean(true);
     let refused =
-        (site.db).apply_sc_port_change_internal(token, &file(FILES[0]), P::ARCHIVE, &archive);
+        (site.db).apply_sc_port_change_internal(token, &file(FILES[0]), P::ARCHIVE, &archive, None);
     assert_eq!(code(refused), WRITE_DENIED);
     let token = ScPortChange::new_internal(&owner, port(), Kind::OperationalCertificate);
     let text = PropertyValue::CharacterString("0".into());
     let refused =
-        (site.db).apply_sc_port_change_internal(token, &file(FILES[0]), P::FILE_SIZE, &text);
+        (site.db).apply_sc_port_change_internal(token, &file(FILES[0]), P::FILE_SIZE, &text, None);
     assert_eq!(
         code(refused),
         (ErrorClass::PROPERTY, ErrorCode::INVALID_DATA_TYPE)
@@ -555,13 +588,15 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
     site.write(Kind::IssuerCertificate(2), FILES[2], &new)
         .unwrap();
 
-    // VALIDATE_CHANGES hands the link the set, changing nothing.
+    // VALIDATE_CHANGES hands the link the set on a copy, changing
+    // nothing.
     let owner = site.owner().clone();
     let validate = Kind::Command(Command::VALIDATE_CHANGES);
     let token = ScPortChange::new_internal(&owner, port(), validate);
     let value = PropertyValue::Enumerated(Command::VALIDATE_CHANGES.to_raw());
+    let verdict = site.db.sc_port_copy_internal(&port()).unwrap().validate();
     (site.db)
-        .apply_sc_port_change_internal(token, &port(), P::COMMAND, &value)
+        .apply_sc_port_change_internal(token, &port(), P::COMMAND, &value, Some(verdict))
         .unwrap();
     let set = |link: &Mutex<Vec<ScPortChanges>>| {
         let asked = link.lock().unwrap();
@@ -578,23 +613,24 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
     assert_eq!(set(&site.link.checked), Some(expected.clone()));
     assert!(site.in_effect(FILES[2]).is_empty());
 
-    // The ahead pass's copy carries the same set to the link's check.
+    // The ahead pass's copy carries the same set to the link's
+    // preparation.
     let waiting = site.db.sc_ports_pending_internal();
     assert_eq!(waiting[0].kinds, [Kind::IssuerCertificate(2)]);
-    waiting[0].check().unwrap();
+    let refused = waiting[0].prepare().unwrap();
     assert_eq!(site.link.checked.lock().unwrap().len(), 2);
     assert_eq!(set(&site.link.checked), Some(expected.clone()));
-    let decided = waiting[0].generation;
+    let decided = site.prepared();
 
-    // A link that refuses: the Files, the copy in effect and what waits
-    // stay.
-    site.link.refuse.store(true, Ordering::SeqCst);
+    // A link that refuses the swap: the Files, the copy in effect and
+    // what waits stay.
+    site.link.refuse_swap.store(true, Ordering::SeqCst);
     let invalid = (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA);
-    assert_eq!(code(site.activate(decided)), invalid);
+    assert_eq!(code(site.activate(refused)), invalid);
     assert!(site.in_effect(FILES[2]).is_empty());
     assert!(site.pending());
     assert_eq!(site.data(FILES[2]), new);
-    site.link.refuse.store(false, Ordering::SeqCst);
+    site.link.refuse_swap.store(false, Ordering::SeqCst);
 
     // A write after the decision: what waits is no longer what was
     // decided on.
@@ -608,8 +644,8 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
 
     // Decided for what waits now: the link takes the set, and it is in
     // effect.
-    let generation = site.generation();
-    site.activate(generation).unwrap();
+    let prepared = site.prepared();
+    site.activate(prepared).unwrap();
     let expected = bacnet_types::sc_port::ScPortCertificatePems::new(
         expected.operational.clone(),
         [expected.issuers[0].clone(), newer.clone()],
@@ -625,10 +661,10 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     let off = PropertyValue::Boolean(false);
     (site.db)
-        .apply_sc_port_change_internal(token, &port(), row, &off)
+        .apply_sc_port_change_internal(token, &port(), row, &off, None)
         .unwrap();
-    let generation = site.generation();
-    site.activate(generation).unwrap();
+    let prepared = site.prepared();
+    site.activate(prepared).unwrap();
     assert_eq!(set(&site.link.activated), None);
 }
 

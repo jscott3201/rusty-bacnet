@@ -473,15 +473,35 @@ impl ScNodeTlsConfig {
         changes: &ScPortChanges,
         direct_accept: bool,
     ) -> Result<(), ScPortRefusal> {
+        self.prepare_port_changes(changes, direct_accept).map(drop)
+    }
+
+    /// What a link's
+    /// [`ScPortStatus::prepare`](bacnet_types::sc_port::ScPortStatus::prepare)
+    /// builds to put a port's waiting values into effect: the checks of
+    /// [`check_port_changes`](Self::check_port_changes), and with
+    /// certificates waiting the configuration they pass for, from the
+    /// candidate's [`verified`](ScPortCertificateCandidate::verified). It is
+    /// built around the key this configuration holds, with every other
+    /// setting carried over ([`with_port_certificates`](Self::with_port_certificates)).
+    /// `None` when no certificate waits: the configuration in effect stays.
+    ///
+    /// Call it with no database guard held. The time is the system clock's,
+    /// as for the check.
+    pub fn prepare_port_changes(
+        &self,
+        changes: &ScPortChanges,
+        direct_accept: bool,
+    ) -> Result<Option<ScNodeTlsConfig>, ScPortRefusal> {
         let accepts = changes.direct_accept.unwrap_or(direct_accept);
         let Some(written) = &changes.certificates else {
             // Nothing changes but, perhaps, the role: a port that begins
             // to accept needs the certificate in effect to serve.
             return match changes.direct_accept {
-                Some(true) => {
-                    (self.port_certificate_verdict(true)).map_err(|fault| fault.refusal())
-                }
-                _ => Ok(()),
+                Some(true) => (self.port_certificate_verdict(true))
+                    .map(|()| None)
+                    .map_err(|fault| fault.refusal()),
+                _ => Ok(None),
             };
         };
         let certificates = ScPortCertificates {
@@ -489,7 +509,8 @@ impl ScNodeTlsConfig {
             issuers: written.issuers.each_ref().map(Vec::as_slice),
         };
         self.with_port_certificates(&certificates)
-            .and_then(|candidate| candidate.verdict(accepts))
+            .and_then(|candidate| candidate.verified(accepts))
+            .map(Some)
             .map_err(|fault| fault.refusal())
     }
 

@@ -355,6 +355,58 @@ fn the_dry_run_reads_the_system_clock() {
     );
 }
 
+/// What a link prepares for an activation (#2852 PR 3b-3): the dry run's
+/// answer in every case, and with certificates waiting the configuration
+/// they passed for, by the system clock, which runs on the held key. With
+/// none waiting the configuration in effect stays.
+#[test]
+fn a_preparation_answers_as_the_dry_run_and_hands_out_the_verified_configuration() {
+    use bacnet_types::enums::{ErrorClass, ErrorCode};
+    use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges};
+
+    let (ca, leaf, tls) = site();
+    let waiting = |operational: String| {
+        let mut changes = ScPortChanges::default();
+        let issuers = [ca.pem().into_bytes(), Vec::new()];
+        changes.certificates = Some(ScPortCertificatePems::new(
+            operational.into_bytes(),
+            issuers,
+        ));
+        changes
+    };
+    let year_long = Duration::from_secs(365 * 24 * 3600);
+    let old = reissued(
+        &ca,
+        &leaf,
+        Spec::names(["node"]).valid_for((2020, 1, 1), year_long),
+    );
+    let now = reissued(&ca, &leaf, Spec::names(["node"]));
+    let mut accept = ScPortChanges::default();
+    accept.direct_accept = Some(true);
+    for changes in [
+        ScPortChanges::default(),
+        accept,
+        waiting(now.pem()),
+        waiting(old.pem()),
+        waiting(Ca::new().leaf(Spec::names(["node"])).pem()),
+    ] {
+        let prepared = tls.prepare_port_changes(&changes, true);
+        assert_eq!(
+            prepared.as_ref().map(Option::is_some).map_err(Clone::clone),
+            (tls.check_port_changes(&changes, true)).map(|()| changes.certificates.is_some())
+        );
+    }
+    let built = (tls.prepare_port_changes(&waiting(now.pem()), true))
+        .unwrap()
+        .expect("certificates waited");
+    assert_eq!(built.port_certificate_verdict(true), Ok(()));
+    let refused = tls.prepare_port_changes(&waiting(old.pem()), true);
+    assert_eq!(
+        refused.unwrap_err().error,
+        (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_EXPIRED)
+    );
+}
+
 /// Every public check judges the dates by the system clock, read inside
 /// it: a set valid only in 2020 passes each check at a time in 2020, and
 /// each public check, which takes no time, finds it expired. The start's

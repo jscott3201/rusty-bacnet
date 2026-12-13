@@ -466,6 +466,7 @@ pub use notification_transactions::{
 mod requests;
 #[cfg(feature = "sc-tls")]
 mod sc_builder;
+mod sc_port_activation;
 mod sc_port_files;
 mod sc_port_gate;
 #[cfg(test)]

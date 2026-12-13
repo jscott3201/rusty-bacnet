@@ -1762,6 +1762,110 @@ still refused.
   post-quantum track.
 - 3c's client command writes File_Size 0 before a certificate.
 
+### 6.15 As built (PR 3b-3, part 1)
+
+3b-3 is cut in two. This first part is the activation with durable
+storage and the validation moved off the guard; the second is the start
+from stored certificates, the storage probe at start, the application's
+port API and the audit hashes. It stays closed: no real link says it can
+change.
+
+**Where the note was wrong or silent, and what was built.**
+
+- *A link prepares, then swaps.* `ScPortStatus::activate` is gone. A
+  link's `prepare(&changes)` checks what waits and builds all it would
+  run on, with no guard held; what it returns (`ScPortSwap`) is swapped
+  in under the guard, at once and with no verification, and hands back
+  the work on the connections (`ScPortReconnect`), which the server runs
+  after the reply. A link that runs on rustls prepares through
+  `ScNodeTlsConfig::prepare_port_changes`: the candidate's `verified`,
+  by the system clock, around the held key with every other setting
+  carried over. The object takes the values as the copy in effect only
+  when the swap is made for exactly the values prepared
+  (`ScPortPrepared`: port, generation and values), and only on a port
+  that still takes changes.
+- *Storage is required.* A port takes changes only on a server with a
+  ReinitializeDevice handler and an `ScPortPersistence`
+  (`ServerConfig::sc_port_persistence`, set from `ServerBuilder` or
+  `ScServerBuilder`); with either missing its rows are read-only, as
+  3a made them without the handler. A written value could otherwise
+  never survive a restart.
+- *The order of an activation, reconciled.* §6.5 stages the save off
+  the guard before the hold; the 3b-2 review put the save after the
+  generation check under the guard. Both hold with no storage call under
+  the write guard: the first pass (`ScPortGate::stage_activation`)
+  copies what waits under a read guard, asks the policy and has the
+  link prepare with no guard, then takes the gate's turn (one activation
+  at a time, so no two interleave a save and a roll-back), checks the
+  generations again under a read guard, and saves on the blocking pool.
+  The one hold of the write guard then checks the generations a last
+  time and runs the B/IP check, the handler, the B/IP activation and the
+  swaps. After the hold, with neither the guard nor the
+  DeviceCommunicationControl slot held, storage is put back to the
+  values in effect wherever they differ (`Staged::settle`), and only
+  then is the reply returned and the turn given up. A failed save, or a
+  refusal after it, answers an Error with storage back in step; a
+  failed roll-back is logged at warn and counted
+  (`ScPortDecisionCounters::storage_rollback_failures`). The roll-back
+  target is the values in effect, which is what the earlier storage held
+  once a start loads from it.
+- *What a stop part way leaves.* Before the save: nothing changed.
+  During it: the file backend replaces the file whole, so the old or the
+  new state. After the save and before the swap (a crash, or a request
+  dropped at stop), or after a refusal and before the roll-back: storage
+  holds the values this request saved, which its link checked and
+  prepared and the policy allowed for that generation, while the
+  requester was never told they took. The next start runs them and
+  checks them again first (§6.6). This is the worst case §6.5 already
+  accepts for a failed roll-back, and the one a lost SimpleACK
+  followed by a restart gives. A commit marker would not remove it: it
+  needs a second storage call after the swap, whose failure or a crash
+  before it leaves the mirror case (values in effect that storage does
+  not hold). After the swap: storage and the copy in effect agree.
+- *Ports activated ahead of a later port's refusal* stay in effect, as
+  3b-1 built it; their storage holds them, and their links reconnect
+  even though the reply is an Error. A swap is refused only when a link
+  changed since its preparation.
+- *Reconnect.* The links swapped reconnect once: when the reply has
+  been handed off, ahead of the handler's after-reply hooks, or two
+  seconds later by a timer if it never is.
+- *VALIDATE_CHANGES* has the link check a copy made under a read guard
+  after the policy's decision, with no guard held (`ScPortVerdict`); the
+  port records the verdict only while its generation is still the
+  copy's, else OBJECT / BUSY and nothing recorded. A
+  WritePropertyMultiple that writes a value and then validates in the
+  same request therefore gets BUSY for the validation: the copy was made
+  before its writes. Validate in a request of its own.
+- *An aborted certificate write is not recorded.* The AtomicWriteFile
+  budget is checked before the write, so nothing changed; an Abort has
+  no class and code for a record's result, and a record would have to
+  invent one the wire never carried. The decision, when one was made,
+  is logged and counted, as for every File.
+- *`own_chain_acceptance`* is documented as a diagnostic only, never
+  asked for a validation, activation or start, and never with the lent
+  BACnet clock. The link's status and record code lives in
+  `bacnet_transport::sc`, outside `sc_tls`, so it cannot reach
+  `acceptance::of`, which takes a time and is private to `sc_tls`.
+  Nothing built here calls either.
+
+**For the later parts.**
+
+- *3b-3, part 2.* Start builds the link's configuration from stored
+  certificates through `verified_or_outside_validity` (the candidate
+  leaves no other way), reports a set refused at start and runs what
+  §6.6 states instead; publishes the Files and the copy in effect with
+  the stored PEMs; probes the storage at start (a save of the loaded or
+  the builder's state) and says when SC port changes cannot be activated
+  on it; adds the application's port API (§6.4's table) through the
+  same staged path and turn; and adds the GENERAL record's SHA-256 of
+  each activated File, from the copy in effect
+  (`sc_port_snapshot_internal`).
+- *3b-4.* The live link's `prepare` and swap (fresh resumption state,
+  the reconnect sweep, the listener and discovery turned back on) and
+  the hub-chain check. Its `prepare` lives where the configuration does,
+  under `sc_tls`, beside `acceptance::of`: it must ask through the
+  candidate only.
+
 ## 7. Identity
 
 ### 7.1 One helper

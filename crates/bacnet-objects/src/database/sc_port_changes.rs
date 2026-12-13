@@ -6,19 +6,21 @@
 //! [`network_port::sc_change`](crate::network_port) gives.
 use super::*;
 use crate::network_port::{
-    CertificateFile, ScCertificateWrite, ScPortChange, ScPortPending, ScPortTarget,
-    as_certificate_file,
+    CertificateFile, ScCertificateWrite, ScPortChange, ScPortPending, ScPortPrepared,
+    ScPortSnapshot, ScPortTarget, ScPortVerdict, as_certificate_file,
 };
 use bacnet_types::enums::PropertyIdentifier as P;
 use bacnet_types::primitives::PropertyValue;
-use bacnet_types::sc_port::ScPortCertificatePems;
+use bacnet_types::sc_port::{ScPortCertificatePems, ScPortReconnect};
 
 impl ObjectDatabase {
     /// Take the BACnet/SC ports held for the server that serves this
     /// database: the lease its change tokens borrow, or `None` when no
-    /// such port is held. `activation` says whether the server answers
-    /// ReinitializeDevice; without it the ports' rows stay read-only,
-    /// since a written value could never take effect.
+    /// such port is held. `activation` says whether the server can put a
+    /// change into effect and keep it: it answers ReinitializeDevice and
+    /// has storage for what it activates. Without it the ports' rows stay
+    /// read-only, since a written value could never take effect, or not
+    /// last past a restart.
     ///
     /// One owner at a time: while the lease given for any of the ports is
     /// alive this gives `None` and changes nothing, so nothing that holds
@@ -115,6 +117,13 @@ impl ObjectDatabase {
     /// PROPERTY / WRITE_ACCESS_DENIED and changes nothing. A write of
     /// File_Size to a certificate File is
     /// [`apply_sc_certificate_write_internal`](Self::apply_sc_certificate_write_internal)'s.
+    ///
+    /// A write of VALIDATE_CHANGES to Command records `verdict`, the
+    /// link's, made ahead of the guard on
+    /// [`sc_port_copy_internal`](Self::sc_port_copy_internal)'s copy; the
+    /// link is not asked here. Without one it is refused, and with one
+    /// whose generation has moved since the copy it is refused with
+    /// OBJECT / BUSY, recording nothing.
     #[doc(hidden)]
     pub fn apply_sc_port_change_internal(
         &mut self,
@@ -122,6 +131,7 @@ impl ObjectDatabase {
         oid: &ObjectIdentifier,
         property: P,
         value: &PropertyValue,
+        verdict: Option<ScPortVerdict>,
     ) -> Result<(), Error> {
         if oid.object_type() == ObjectType::FILE {
             return match (property, value) {
@@ -135,9 +145,8 @@ impl ObjectDatabase {
             };
         }
         let now = crate::clock::current_datetime(self.clocks.clock.as_deref());
-        let files = self.sc_waiting_pems(oid).filter(|_| property == P::COMMAND);
         match self.builtin_sc_port_mut(oid) {
-            Some(port) => port.apply_sc_change(change, property, value, now, files),
+            Some(port) => port.apply_sc_change(change, property, value, now, verdict),
             None => Err(crate::common::write_access_denied_error()),
         }
     }
@@ -287,7 +296,8 @@ impl ObjectDatabase {
     }
 
     /// A copy of what waits on each BACnet/SC port, for an activation to
-    /// decide on and check with no guard held; empty when nothing waits.
+    /// decide on, check and prepare with no guard held; empty when nothing
+    /// waits.
     #[doc(hidden)]
     pub fn sc_ports_pending_internal(&self) -> Vec<ScPortPending> {
         self.sc_port_oids()
@@ -296,23 +306,45 @@ impl ObjectDatabase {
             .collect()
     }
 
-    /// Put what waits on the BACnet/SC port `change` names into effect, if
-    /// the port's change generation is still `generation`, the one the
-    /// activation was decided for. A generation that has moved, another
-    /// owner's token or one for another port or kind is refused with
-    /// SERVICES / SERVICE_REQUEST_DENIED; a link that refuses the values
-    /// with PROPERTY / INVALID_CONFIGURATION_DATA. Either way they stay
-    /// waiting and the link is not touched.
+    /// A copy of what waits on the BACnet/SC port `oid`, whether or not
+    /// anything does, for a VALIDATE_CHANGES to have the link judge with
+    /// no guard held ([`ScPortPending::validate`]); `None` unless `oid` is
+    /// such a port and takes changes now.
+    #[doc(hidden)]
+    pub fn sc_port_copy_internal(&self, oid: &ObjectIdentifier) -> Option<ScPortPending> {
+        self.builtin_sc_port(oid)?
+            .sc_copy(self.sc_waiting_pems(oid))
+    }
+
+    /// What the storage of the BACnet/SC port `oid` is to hold for the
+    /// values in effect now: the certificates in effect, and each
+    /// direct-connect setting as the link runs it. `None` for anything
+    /// else.
+    #[doc(hidden)]
+    pub fn sc_port_snapshot_internal(&self, oid: &ObjectIdentifier) -> Option<ScPortSnapshot> {
+        self.builtin_sc_port(oid)?.sc_snapshot()
+    }
+
+    /// Put into effect what the link prepared for the BACnet/SC port
+    /// `change` names ([`ScPortPending::prepare`]), if the port's change
+    /// generation is still the one the values were copied at and the
+    /// values are still what waits. A generation that has moved, values
+    /// that differ, a port that no longer takes changes, another owner's
+    /// token or one for another port or kind is refused with SERVICES /
+    /// SERVICE_REQUEST_DENIED; a link that refuses the swap with PROPERTY /
+    /// INVALID_CONFIGURATION_DATA. Either way the values stay waiting and
+    /// the link runs as it did. The work on the link's connections comes
+    /// back, to run once the reply is out.
     #[doc(hidden)]
     pub fn activate_sc_port_changes_internal(
         &mut self,
         change: ScPortChange<'_>,
-        port: &ObjectIdentifier,
-        generation: u64,
-    ) -> Result<(), Error> {
-        let files = self.sc_waiting_pems(port);
-        match self.builtin_sc_port_mut(port) {
-            Some(port) => port.activate_sc_changes(change, generation, files),
+        prepared: ScPortPrepared,
+    ) -> Result<ScPortReconnect, Error> {
+        let port = prepared.port();
+        let files = self.sc_waiting_pems(&port);
+        match self.builtin_sc_port_mut(&port) {
+            Some(port) => port.activate_sc_changes(change, prepared, files),
             None => Err(Error::protocol(
                 ErrorClass::SERVICES,
                 ErrorCode::SERVICE_REQUEST_DENIED,

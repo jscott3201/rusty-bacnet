@@ -228,8 +228,9 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let serving = Some(outputs.db().serve_internal());
         // This server alone may change the BACnet/SC ports it serves, and
         // puts a written value into effect only when it answers
-        // ReinitializeDevice (#2852).
-        let sc_owner = (outputs.db()).own_sc_ports_internal(config.on_reinitialize.is_some());
+        // ReinitializeDevice and can keep what it activates (#2852).
+        let activates = config.activates_sc_port_changes();
+        let sc_owner = (outputs.db()).own_sc_ports_internal(activates);
         let sc_ports = Arc::new(super::sc_port_gate::ScPortGate::new(sc_owner, outputs.db()));
         let db = outputs.share();
         let cov_counters = Arc::new(crate::cov::AtomicCovCounters::default());

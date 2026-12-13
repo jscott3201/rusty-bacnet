@@ -384,6 +384,15 @@ impl ScNodeTlsConfig {
     /// ([`ScTlsConfigError::Tls`]); none is expected for a configuration
     /// that was built.
     ///
+    /// **A diagnostic only** (#2852). It is never asked for a decision on
+    /// a BACnet/SC port's certificates: a VALIDATE_CHANGES verdict, an
+    /// activation and a start each ask through
+    /// [`with_port_certificates`](Self::with_port_certificates) and
+    /// [`port_certificate_verdict`](Self::port_certificate_verdict), which
+    /// read the system clock themselves. Never pass it a time from the
+    /// BACnet clock the database lends a link to date its records with: a
+    /// peer allowed to set that clock would choose the verdict.
+    ///
     /// ```
     /// use bacnet_transport::sc::ScAuthenticationPolicy;
     /// use bacnet_transport::sc_tls::ScNodeTlsConfig;

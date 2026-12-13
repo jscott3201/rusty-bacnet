@@ -113,6 +113,14 @@ pub struct ServerConfig {
     /// with [`Error::protocol`]: a panic or an [`Error::reject`] is answered
     /// SERVICES / OTHER.
     pub on_reinitialize: Option<ReinitializeHandler>,
+    /// Storage for the certificates and direct-connect settings activated
+    /// on this server's BACnet/SC port (#2852; default: none). A
+    /// BACnet/SC port takes changes only on a server with both this and
+    /// [`on_reinitialize`](Self::on_reinitialize): an activation saves
+    /// what it puts into effect here, durably, before it takes effect, and
+    /// with no storage a written value could not survive a restart. See
+    /// [`ScPortPersistence`](bacnet_objects::network_port::ScPortPersistence).
+    pub sc_port_persistence: Option<Arc<dyn bacnet_objects::network_port::ScPortPersistence>>,
     /// Told of each ReinitializeDevice the server accepts, after its own
     /// Audit record, under the same database guard: a node's source Audit
     /// on its seat records it too (#2617). Set by the node, not by an
@@ -273,6 +281,10 @@ impl std::fmt::Debug for ServerConfig {
                 &self.on_reinitialize.as_ref().map(|_| "<callback>"),
             )
             .field("policy", &self.policy.as_ref().map(|_| "<policy>"))
+            .field(
+                "sc_port_persistence",
+                &self.sc_port_persistence.as_ref().map(|_| "<storage>"),
+            )
             .field("audit_notification_sink", &self.audit_notification_sink)
             .field("dcc_password", &self.dcc_password.as_ref().map(|_| "***"))
             .field("dcc_policy", &self.dcc_policy)
@@ -329,6 +341,14 @@ impl ServerConfig {
             self.notification_retries,
         )
     }
+
+    /// Whether this server can put a change to its BACnet/SC ports into
+    /// effect and keep it (#2852): it answers ReinitializeDevice and has
+    /// storage for what it activates. Without both the ports' rows stay
+    /// read-only.
+    pub(crate) fn activates_sc_port_changes(&self) -> bool {
+        self.on_reinitialize.is_some() && self.sc_port_persistence.is_some()
+    }
 }
 
 impl Default for ServerConfig {
@@ -354,6 +374,7 @@ impl Default for ServerConfig {
             time_sync_policy: TimeSyncPolicy::default(),
             on_time_sync: None,
             on_reinitialize: None,
+            sc_port_persistence: None,
             accepted_reinitialize_audit: None,
             mutation_policy: MutationPolicy::default(),
             policy: None,

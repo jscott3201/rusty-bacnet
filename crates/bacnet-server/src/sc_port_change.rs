@@ -131,10 +131,19 @@ pub struct ScPortDecisionCounters {
     pub operational_certificate: ScPortKindCounters,
     /// Writes to an issuer certificate's File, either slot.
     pub issuer_certificate: ScPortKindCounters,
+    /// Saves that were to put a port's storage back in step with the
+    /// values in effect after an activation was refused, and failed
+    /// (design note §6.5). Until the next start the storage then holds
+    /// the refused activation's values, which passed its checks and its
+    /// `Activate` decision; each failure is also logged at warn.
+    pub storage_rollback_failures: u64,
 }
 
 #[derive(Default)]
-pub(crate) struct ScPortDecisions([[AtomicU64; 2]; 6]);
+pub(crate) struct ScPortDecisions {
+    rows: [[AtomicU64; 2]; 6],
+    rollback_failures: AtomicU64,
+}
 
 impl ScPortDecisions {
     pub(crate) fn record(&self, kind: ScPortChangeKind, allowed: bool) {
@@ -148,11 +157,12 @@ impl ScPortDecisions {
             // A kind added later is counted once it has a row here.
             _ => return,
         };
-        let _ = self.0[row][usize::from(!allowed)].try_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |n| Some(n.saturating_add(1)),
-        );
+        saturating_add(&self.rows[row][usize::from(!allowed)]);
+    }
+
+    /// Count a roll-back save that failed.
+    pub(crate) fn rollback_failed(&self) {
+        saturating_add(&self.rollback_failures);
     }
 
     pub(crate) fn snapshot(&self) -> ScPortDecisionCounters {
@@ -163,7 +173,7 @@ impl ScPortDecisions {
             activate,
             operational_certificate,
             issuer_certificate,
-        ] = self.0.each_ref().map(|row| {
+        ] = self.rows.each_ref().map(|row| {
             let [allow_total, deny_total] = row.each_ref().map(|n| n.load(Ordering::Relaxed));
             ScPortKindCounters {
                 allow_total,
@@ -177,6 +187,13 @@ impl ScPortDecisions {
             activate,
             operational_certificate,
             issuer_certificate,
+            storage_rollback_failures: self.rollback_failures.load(Ordering::Relaxed),
         }
     }
+}
+
+fn saturating_add(counter: &AtomicU64) {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        Some(n.saturating_add(1))
+    });
 }

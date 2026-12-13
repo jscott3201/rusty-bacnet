@@ -154,3 +154,56 @@ fn waiting_certificates_wait_and_print_their_lengths() {
     );
     assert!(shown.contains(&lengths), "{shown}");
 }
+
+/// A link that does not say how it changes takes no change: preparing is
+/// refused, as checking is.
+#[test]
+fn a_link_prepares_nothing_by_default() {
+    use super::{ScPortChanges, ScPortRefusal, ScPortSettings, ScPortStatus};
+    use crate::enums::ScHubConnectorState;
+
+    struct Fixed;
+    impl ScPortStatus for Fixed {
+        fn hub_connector_state(&self) -> ScHubConnectorState {
+            ScHubConnectorState::CONNECTED_TO_PRIMARY
+        }
+        fn vmac(&self) -> Option<[u8; 6]> {
+            None
+        }
+        fn settings(&self) -> Option<ScPortSettings> {
+            None
+        }
+    }
+    let changes = ScPortChanges::default();
+    assert!(!Fixed.can_change());
+    assert_eq!(Fixed.check(&changes), Err(ScPortRefusal::not_changeable()));
+    let refused = Fixed.prepare(&changes).map(drop);
+    assert_eq!(refused, Err(ScPortRefusal::not_changeable()));
+}
+
+/// An activation's reconnect runs its work once when run, and none when
+/// dropped; its `Debug` output says only whether there is work.
+#[test]
+fn a_reconnect_runs_its_work_once_when_run() {
+    use super::ScPortReconnect;
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counted = || {
+        let runs = Arc::clone(&runs);
+        ScPortReconnect::new(move || {
+            runs.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    counted().run();
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    drop(counted());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    ScPortReconnect::none().run();
+    assert_eq!(format!("{:?}", counted()), "ScPortReconnect(true)");
+    assert_eq!(
+        format!("{:?}", ScPortReconnect::none()),
+        "ScPortReconnect(false)"
+    );
+}

@@ -350,6 +350,9 @@ the policy refuses cannot warm-start the device either. Allow only a requester
 whose `principal()` is a certificate you trust with the device's identity; a
 request a hub relayed carries none. Objects that write for a peer (Command,
 Channel, Schedule, Timer) and the local write API cannot change these rows.
+The rows take writes only on a server with a ReinitializeDevice handler and
+storage for what it activates (`sc_port_persistence`), which an activation
+saves before the change takes effect.
 `BACnetServer::sc_port_decision_counters()` counts the decisions by kind.
 
 The rows take writes only at Protocol_Revision 24, which a device with a
