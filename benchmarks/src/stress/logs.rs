@@ -252,7 +252,8 @@ async fn append(
                         wait.await;
                         continue;
                     }
-                    Ok(AuditBatchStage::Done(..)) | Err(_) => return false,
+                    // Held in memory while storage refuses: not stored.
+                    Ok(AuditBatchStage::Done(..) | AuditBatchStage::Held) | Err(_) => return false,
                 };
                 staged.saved().await;
                 let mut guard = db.write().await;
