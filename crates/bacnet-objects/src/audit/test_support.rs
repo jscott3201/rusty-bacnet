@@ -105,6 +105,10 @@ mod held {
         /// memory still lands, so the change after a failed one reaches
         /// storage again.
         pub fail: AtomicBool,
+        /// Fail the start of every image while set: a log whose storage
+        /// failed then goes on refusing records until it is cleared and
+        /// an image lands.
+        pub fail_images: AtomicBool,
         /// The journal synchronizations that succeeded.
         pub commits: AtomicUsize,
         hold: std::sync::Mutex<Option<Hold>>,
@@ -210,6 +214,9 @@ mod held {
         }
 
         fn begin_image(&self, spare: usize) -> Result<(), Error> {
+            if self.fail_images.load(Ordering::SeqCst) {
+                return Err(crate::snapshot::backend_failed("injected image failure").into());
+            }
             self.with(|storage| storage.begin_image(spare))
         }
 
