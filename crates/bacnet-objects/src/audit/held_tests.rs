@@ -21,7 +21,7 @@ use crate::traits::Timed;
 
 /// A log whose storage refuses: the checkpoint a record made due failed,
 /// and every image fails until `images.fail` is cleared.
-fn refusing(files: &MemoryLogFiles) -> (AuditLogObject, Arc<Images>, u8) {
+pub(super) fn refusing(files: &MemoryLogFiles) -> (AuditLogObject, Arc<Images>, u8) {
     let images = Images::on(files);
     let mut log = clocked(
         AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone(), LockPolicy::Require).unwrap(),

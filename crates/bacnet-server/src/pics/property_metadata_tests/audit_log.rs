@@ -22,6 +22,7 @@ fn pics_audit_log_property_metadata_is_exact() {
         (P::TOTAL_RECORD_COUNT, false, false),
         (P::STATUS_FLAGS, false, false),
         (P::EVENT_STATE, false, false),
+        (P::RELIABILITY, true, false),
         (P::PROPERTY_LIST, false, false),
     ];
     let object =

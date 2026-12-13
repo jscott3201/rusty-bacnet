@@ -585,6 +585,7 @@ impl AuditLogObject {
             self.store.resync(served);
         }
         let _ = self.stage_held();
+        self.store.note_fault();
     }
 
     /// Block until every queued job has run.

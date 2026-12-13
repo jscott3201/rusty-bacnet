@@ -12722,7 +12722,9 @@ holds at most `MAX_HELD_NOTIFICATION_OCTETS` (1 MiB of encoded
 notifications); past it the newest are dropped, counted by
 `held_notifications_dropped()`. A restart loses what is held. Confirmed
 notifications are still refused with DEVICE / OPERATIONAL_PROBLEM, and
-local calls with their error.
+local calls with their error. Every Audit Log serves Reliability:
+UNRELIABLE_OTHER while its storage fails it, with Status_Flags' FAULT set,
+and otherwise what its forwarding reports, or NO_FAULT_DETECTED.
 
 Unconfirmed receipt never emits a response and never stores a confirmed receipt.
 Query authorization, sustained rate limiting, and multi-log routing

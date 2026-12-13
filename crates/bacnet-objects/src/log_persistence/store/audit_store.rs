@@ -53,6 +53,8 @@ pub(crate) struct AuditStore {
     /// When that wait ends, once a pass has started it.
     retry_at: Option<Duration>,
     released: bool,
+    /// The storage fault last seen by [`note_fault`](Self::note_fault).
+    faulted: bool,
     /// Debug builds: the change jobs queued and not yet run, so
     /// [`resync`](Self::resync) can check its rule.
     #[cfg(debug_assertions)]
@@ -147,6 +149,7 @@ impl AuditStore {
             retry_delay: None,
             retry_at: None,
             released: false,
+            faulted: false,
             #[cfg(debug_assertions)]
             unsettled: alloc::vec::Vec::new(),
         }
@@ -183,6 +186,24 @@ impl AuditStore {
             self.retry_at = None;
         }
         false
+    }
+
+    /// Whether storage fails the log, for its Reliability: it failed and
+    /// no image from memory has landed since.
+    pub(crate) fn storage_fault(&self) -> bool {
+        self.queue.lock().refusing
+    }
+
+    /// Say when the storage fault clears; the writer warns as it starts.
+    pub(crate) fn note_fault(&mut self) {
+        let faulted = self.storage_fault();
+        if core::mem::replace(&mut self.faulted, faulted) && !faulted {
+            log_warn!(
+                audit_log = %self.oid,
+                "An Audit Log's storage is sound again: it takes records, and its Reliability \
+                 no longer reports the fault"
+            );
+        }
     }
 
     /// Whether the log has let go of its storage.

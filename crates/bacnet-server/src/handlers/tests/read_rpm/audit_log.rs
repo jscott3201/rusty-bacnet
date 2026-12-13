@@ -59,21 +59,23 @@ fn rpm_audit_log_indexed_reads_and_list_bytes_are_unchanged() {
         (P::TOTAL_RECORD_COUNT, None, Ok(&[0x21, 0])),
         (P::STATUS_FLAGS, None, Ok(&[0x82, 4, 0])),
         (P::EVENT_STATE, None, Ok(&[0x91, 0])),
+        // Every log serves Reliability, for its storage (#2921).
+        (P::RELIABILITY, None, Ok(&[0x91, 0])),
         (
             P::PROPERTY_LIST,
             None,
             Ok(&[
                 0x91, 28, 0x91, 133, 0x91, 126, 0x91, 131, 0x91, 141, 0x91, 145, 0x91, 111, 0x91,
-                36,
+                36, 0x91, 103,
             ]),
         ),
-        (P::PROPERTY_LIST, Some(0), Ok(&[0x21, 8])),
+        (P::PROPERTY_LIST, Some(0), Ok(&[0x21, 9])),
         (P::PROPERTY_LIST, Some(1), Ok(&[0x91, 28])),
         (P::PROPERTY_LIST, Some(4), Ok(&[0x91, 131])),
         (P::PROPERTY_LIST, Some(8), Ok(&[0x91, 36])),
         (
             P::PROPERTY_LIST,
-            Some(9),
+            Some(10),
             Err(ErrorCode::INVALID_ARRAY_INDEX),
         ),
         (
@@ -89,8 +91,7 @@ fn rpm_audit_log_indexed_reads_and_list_bytes_are_unchanged() {
             Some(1),
             Err(ErrorCode::PROPERTY_IS_NOT_AN_ARRAY),
         ),
-        // Unserved Clause 12.64 rows stay unknown, including Reliability.
-        (P::RELIABILITY, None, Err(ErrorCode::UNKNOWN_PROPERTY)),
+        // Unserved Clause 12.64 rows stay unknown.
         (P::MEMBER_OF, None, Err(ErrorCode::UNKNOWN_PROPERTY)),
     ];
     assert_indexed_cases(&db, oid, cases);

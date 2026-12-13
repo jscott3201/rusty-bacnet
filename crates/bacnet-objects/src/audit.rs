@@ -620,9 +620,7 @@ impl BACnetObject for AuditLogObject {
                 let mut flags = self.status_flags;
                 flags.set(
                     StatusFlags::FAULT,
-                    self.forwarding.as_ref().is_some_and(|forwarding| {
-                        forwarding.status().reliability() != Reliability::NO_FAULT_DETECTED
-                    }),
+                    self.served_reliability() != Reliability::NO_FAULT_DETECTED,
                 );
                 Ok(PropertyValue::BitString {
                     unused_bits: 4,
@@ -642,16 +640,9 @@ impl BACnetObject for AuditLogObject {
             {
                 Ok(PropertyValue::Boolean(true))
             }
-            p if self.forwarding.is_some() && p == PropertyIdentifier::RELIABILITY => {
-                Ok(PropertyValue::Enumerated(
-                    self.forwarding
-                        .as_ref()
-                        .unwrap()
-                        .status()
-                        .reliability()
-                        .to_raw(),
-                ))
-            }
+            p if p == PropertyIdentifier::RELIABILITY => Ok(PropertyValue::Enumerated(
+                self.served_reliability().to_raw(),
+            )),
             p if p == PropertyIdentifier::EVENT_STATE => {
                 Ok(PropertyValue::Enumerated(EventState::NORMAL.to_raw()))
             }
@@ -921,3 +912,6 @@ mod journal_staged_tests;
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/journal_tests.rs"]
 mod journal_tests;
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/storage_fault_tests.rs"]
+mod storage_fault_tests;
