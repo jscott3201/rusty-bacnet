@@ -2631,6 +2631,8 @@ other checkpoint costs.
 
 ### 19.5 The next PR
 
+Built in the next PR; see §20.
+
 - **First: a backend declares how it keeps other writers out**
   (maintainer decision on the review: "Backend declares its
   exclusion"). `LogStorage::open` reports one of three cases, an OS
@@ -2666,3 +2668,136 @@ other checkpoint costs.
   only.
 - **The cost of a checkpoint run through at the hard cap** under a
   steady stream is not measured (§19.1).
+
+## 20. As built (PR 5c, second part, second PR): while storage fails the Audit Log
+
+This PR builds §19.5 in its order, plus two points from the review of
+the first PR. Each item is one commit.
+
+### 20.1 A backend says how it keeps other writers out
+
+`LogStorage::open` returns `LogOpened`: the parts' lengths and a
+`WriterExclusion` (`Locked`, `SingleWriter` or `None`), which every
+backend states, with no default. `FileLogStorage` reports `Locked`, or
+`None` where the file system has no locks and
+`LockPolicy::WarnIfUnsupported` let it open; the memory and fault
+backends report `Locked`; a `Medium` says through `take_lock`.
+`LockPolicy` moves out of the std-only lock module into the storage
+module. The start reads the report: the three logs warn of `None` and
+open, and the Audit Log refuses it (`InvalidConfig`, storage closed)
+unless given `WarnIfUnsupported`, which `AuditLogObject::new` now takes.
+The warning moves from the file lock to the start, which names the log.
+Breaking for custom backends, with a migration note.
+
+### 20.2 Unconfirmed notifications held in memory
+
+While the log refuses records, a peer's unconfirmed batch is held in
+memory (`audit/held.rs`), unnumbered and unstored, and staging it
+returns `AuditBatchStage::Held`. The bound is
+`MAX_HELD_NOTIFICATION_OCTETS`, 1 MiB measured as each notification's
+encoding. Past it the newest are dropped: a notification that does not
+fit is not held, and is counted in `held_notifications_dropped()`. A
+warning names the count each time it reaches a power of two, which
+limits the rate. Once storage is back the held batch is staged as one
+job ahead of any newer batch, at the server's pass or the next staging.
+If that job fails, its notifications go back to the front of the queue.
+
+Nothing held is answered as stored. A confirmed batch is never held and
+keeps DEVICE / OPERATIONAL_PROBLEM; the server's request path refuses a
+`Held` it gets for a confirmed batch; local and Python calls keep their
+error; the server's reporter delivers over the network and keeps its
+failure queue. A restart loses what is held: they were never stored.
+
+### 20.3 Reliability
+
+Clause 12.64.7 makes the Audit Log's Reliability optional and names only
+forwarding causes for it; 12.64.5 has Status_Flags' FAULT follow it when
+it is present. Every Audit Log now serves it (§16.7 point 7, option
+(a)), as an optional read-only row after Event_State (Table 12-83's
+order): UNRELIABLE_OTHER while storage fails the log, else what the
+forwarding reports, else NO_FAULT_DETECTED. A storage fault wins over a
+forwarding one. Property_List, the RPM selectors and the PICS rows of
+every Audit Log gain the row, a change a client can see.
+
+The storage fault is a flag the writer sets after each pass
+(`Queue::fault`, from the journal's refusing state), so it clears only
+when an image lands. The refusal flag alone reads false while an image
+from memory is queued or being written, which made the value blink
+and the clearing warning fire at each retry; a test holds an image at
+its start and reads the fault. The writer warns as the fault starts,
+and the server's pass warns when it clears.
+
+### 20.4 A copy that cannot be kept
+
+`AuditOpening::finish` no longer turns `Unfinished::CopyOwed` into an
+error. It warns, and the store keeps the start (`WriterSide::owing`):
+the log serves what was loaded, the files stay as found under the lock,
+records are refused with an error that names the owed copy, unconfirmed
+notifications are held (§20.2), and Reliability reads UNRELIABLE_OTHER.
+
+The retry is the image from memory a refusing log already asks for, on
+its backoff: at once, then waits doubling from 1 s to 60 s, each
+counted from the pass that starts it. The writer finishes the start
+with that image as the live state, which keeps the copy first and then
+writes the image. A copy that fails again keeps the start and fails
+what was queued behind the image. One that lands installs the journal,
+the pass goes on with what was queued, the fault clears, and what was
+held is stored. Each start tries the copy too, by construction. A call
+during a try keeps the backoff, where §19.2's reset would start it
+from a second. A release while the copy is owed has written nothing,
+so it does not report unsaved state.
+
+Spent copy numbers (`NumbersSpent`) are a copy that fails like any
+other, so they hold the fault until the operator takes the highest copy
+away and the next try lands. They do not clear while the copy is still
+owed. The file backend logs the event at each try, at most once a
+minute once the backoff is full.
+
+A start whose copy was kept but whose image then fails
+(`Unfinished::Failed`) has closed its storage, as a refused start
+does. The log warns, keeps the fault and refuses records until the next
+start, which copies the journal again. Keeping the storage open would
+need `finish_copied` to hand back its journal at each of its six
+failure points. It is left as a follow-up.
+
+### 20.5 From the review of the first PR
+
+- A tied slot (both slots at one generation) whose image does not
+  encode is damage, passed over for the other slot. It no longer
+  refuses the start (`snapshot::tie`, used by both families' `newest`
+  and by `replay::recover`).
+- A debug build checks that an image from memory is queued over one
+  change job at most (`AuditStore::resync`). That is the rule §19.2's
+  guards rely on.
+
+### 20.6 Tests
+
+Through the object: `audit/exclusion_tests.rs` (a backend reporting
+`None` under each policy, a file storage without locks),
+`audit/held_tests.rs` (held ahead of newer batches, the
+bound with one under and one over, drop-newest, a failed job held
+again), `audit/storage_fault_tests.rs` (the fault set and cleared for
+each cause, held during an image write and a copy try; the copy
+retried on the doubling backoff to its cap; spent numbers; a start
+failing after its copy; release while owed). Each new rule was checked
+by a mutation that a test then failed. `MemoryLogFiles::set_damaged`
+(test support) adds or removes a copy as an operator would.
+
+### 20.7 Observed, not changed
+
+In the Audit Log's plain refusing state, `AuditStore::refusing` resets
+the backoff when it finds no image queued
+and no refusal. While the writer is writing an image it has taken from
+the queue, both hold, so a call in that window starts the next wait
+from a second. Retries come sooner than the doubling says, never later.
+The owed copy guards against it (§20.4); the plain path is unchanged.
+
+### 20.8 Not verified
+
+- **Windows and Linux** were not run by the author.
+- **A server-level test of `Held`**: the request path is covered by
+  reading and by the object's tests, not by a test through the server.
+- **Held notifications and forwarding**: a held batch is stored by the
+  server's pass, not by the request path that builds the forward to a
+  parent log (`ForwardBatch::after_commit`), so it is most likely not
+  forwarded. Not tested either way.
