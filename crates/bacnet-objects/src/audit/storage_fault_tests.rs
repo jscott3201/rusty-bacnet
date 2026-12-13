@@ -269,3 +269,36 @@ fn spent_copy_numbers_are_a_fault_until_the_highest_copy_is_taken_away() {
     assert_eq!(files.damaged(), [(1, journal)]);
     log.add_record(record(4, 0)).unwrap();
 }
+
+/// An image the log queues while a try of the copy runs is not lost to
+/// the try's failure: the writer leaves the log taking changes behind it,
+/// and finishes the start with it next. That image holds numbers the one
+/// the failed try took did not.
+#[test]
+fn an_image_queued_during_a_failing_copy_try_is_the_next_try() {
+    let (files, _) = damaged_journal();
+    let (mut log, images) = owing(&files);
+    let (reached, go) = images.hold();
+    log.advance_monotonic_time(Duration::from_secs(0));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the first try");
+    let newer = log.current_snapshot();
+    log.store.resync(newer);
+    let (again, go_again) = images.hold();
+    go.send(()).unwrap();
+    again
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the queued image's try");
+    assert!(
+        !log.store.refusing(),
+        "the queued image answers the failed try"
+    );
+    images.fail_copies.store(false, Ordering::SeqCst);
+    go_again.send(()).unwrap();
+    log.wait_for_commits();
+    // The start's own try, the pass's, and the queued image's.
+    assert_eq!(images.copies.load(Ordering::SeqCst), 3);
+    assert_eq!(fault(&log), (Reliability::NO_FAULT_DETECTED, false));
+    log.add_record(record(3, 0)).unwrap();
+}

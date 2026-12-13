@@ -291,24 +291,31 @@ impl<F: ImageFamily> WriterSide<F> {
     /// Finish the start that owes a copy, with the image queued as the
     /// state it writes: `None` once it has finished, or when there is no
     /// such start, for the pass to go on; the job's outcome otherwise.
+    ///
+    /// The image is taken under the queue's lock in one step, and an image
+    /// the log queues while the start runs is left for the next pass: it
+    /// holds numbers the one taken does not.
     fn finish_owed(&self, slot: &mut Option<Journal<F>>, wake: &Wake) -> Option<Result<(), Error>> {
         let mut owed = self.owed.lock();
-        let starting = owed.take()?;
-        let queued = self.queue.lock().resync.take();
-        let live = match queued {
-            Some(live) if !wake.checkpoint_only => live,
-            other => {
-                // Nothing to finish with: a change queued alone, which
-                // the log refuses before it queues, or a checkpoint.
-                self.queue.lock().resync = other;
-                *owed = Some(starting);
-                return Some(if wake.checkpoint_only {
-                    Ok(())
-                } else {
-                    Err(refusing())
-                });
-            }
+        if owed.is_none() {
+            return None;
+        }
+        // A checkpoint has nothing to finish with, and leaves a queued
+        // image to the wake that asked for it.
+        if wake.checkpoint_only {
+            return Some(Ok(()));
+        }
+        let live = {
+            let mut queue = self.queue.lock();
+            let Some(live) = queue.resync.take() else {
+                // A change with no image ahead of it, which the log does
+                // not queue: refused, as a writer that refuses does.
+                refuse(&mut queue);
+                return Some(Err(refusing()));
+            };
+            live
         };
+        let starting = owed.take()?;
         let oid = starting.journal().oid;
         let finished = starting.finish(move || live);
         let mut queue = self.queue.lock();
@@ -324,9 +331,11 @@ impl<F: ImageFamily> WriterSide<F> {
                 None
             }
             Err(unfinished) => {
-                // What was queued behind the image fails with it.
-                queue.pending.clear();
-                queue.refusing = true;
+                // What was queued behind the image fails with it; an image
+                // queued since answers the failure, with what is behind it.
+                if queue.resync.is_none() {
+                    refuse(&mut queue);
+                }
                 Some(Err(match unfinished {
                     Unfinished::CopyOwed(starting, error) => {
                         *owed = Some(starting);
@@ -536,6 +545,17 @@ fn refusing() -> Error {
         "log storage failed earlier; nothing is appended until an image from memory lands",
     )
     .into()
+}
+
+/// The writer refuses until an image from memory lands, and what is
+/// queued fails: its jobs find the count of drops moved
+/// ([`Wake::queued_at`]), so no later image answers for them.
+fn refuse<F: ImageFamily>(queue: &mut Queue<F>) {
+    if !queue.pending.is_empty() {
+        queue.dropped = queue.dropped.wrapping_add(1);
+    }
+    queue.pending.clear();
+    queue.refusing = true;
 }
 
 impl<F: ImageFamily> Journal<F> {
