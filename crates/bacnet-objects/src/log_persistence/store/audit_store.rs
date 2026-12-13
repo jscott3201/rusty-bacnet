@@ -210,17 +210,18 @@ impl AuditStore {
     /// Whether storage failed and no image from memory that answers the
     /// failure is queued: the log takes no change meanwhile. A change
     /// queued behind such an image is appended once it lands, and fails
-    /// with it if it does not. Once the last image from memory has landed
-    /// the next failure starts the wait from a second again; while a
-    /// damaged journal's copy is owed none has, so a call while the writer
-    /// tries the copy keeps the wait.
+    /// with it if it does not. Once an image from memory has landed, and
+    /// none is queued or owed, the next failure starts the wait from a
+    /// second again. An image the writer has taken and is still writing
+    /// has not landed: a call meanwhile, such as the server's pass on slow
+    /// storage, keeps the wait, which then doubles if the image fails.
     pub(crate) fn refusing(&mut self) -> bool {
         let queue = Arc::clone(&self.queue);
         let queue = queue.lock();
         if queue.refusing {
             return true;
         }
-        if queue.resync.is_none() && !queue.copy_owed {
+        if !queue.fault && queue.resync.is_none() && !queue.copy_owed {
             self.retry_delay = None;
             self.retry_at = None;
         }

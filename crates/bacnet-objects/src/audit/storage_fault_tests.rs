@@ -302,3 +302,32 @@ fn an_image_queued_during_a_failing_copy_try_is_the_next_try() {
     assert_eq!(fault(&log), (Reliability::NO_FAULT_DETECTED, false));
     log.add_record(record(3, 0)).unwrap();
 }
+
+/// A pass that falls inside the write of an image that then fails keeps
+/// the backoff: the next try waits its doubled second, and is not made
+/// at once. (The writer's `set_late` waits before it takes the queue,
+/// while the image is still queued; the hold here waits inside the
+/// write, after the take, which is the window.)
+#[test]
+fn a_pass_during_a_failing_image_keeps_the_backoff() {
+    let files = MemoryLogFiles::new();
+    let (mut log, images, _) = refusing(&files);
+    let failed = || images.failed.load(Ordering::SeqCst);
+    let (reached, go) = images.hold();
+    // The first pass writes the image at once.
+    log.advance_monotonic_time(Duration::from_secs(100));
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the image was begun");
+    log.advance_monotonic_time(Duration::from_secs(150));
+    go.send(()).unwrap();
+    log.wait_for_commits();
+    let tried = failed();
+    // The pass at 200 starts the wait of a second; the one at 300 tries.
+    log.advance_monotonic_time(Duration::from_secs(200));
+    log.wait_for_commits();
+    assert_eq!(failed(), tried, "not due yet");
+    log.advance_monotonic_time(Duration::from_secs(300));
+    log.wait_for_commits();
+    assert_eq!(failed(), tried + 1);
+}

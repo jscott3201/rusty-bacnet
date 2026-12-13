@@ -2783,14 +2783,18 @@ failing after its copy; release while owed). Each new rule was checked
 by a mutation that a test then failed. `MemoryLogFiles::set_damaged`
 (test support) adds or removes a copy as an operator would.
 
-### 20.7 Observed, not changed
+### 20.7 The backoff while an image is written
 
-In the Audit Log's plain refusing state, `AuditStore::refusing` resets
-the backoff when it finds no image queued
-and no refusal. While the writer is writing an image it has taken from
-the queue, both hold, so a call in that window starts the next wait
-from a second. Retries come sooner than the doubling says, never later.
-The owed copy guards against it (§20.4); the plain path is unchanged.
+`AuditStore::refusing` reset the backoff whenever it found no image
+queued and no refusal. Both hold while the writer writes an image it has
+already taken from the queue, and the server's pass calls it every
+time, so on storage slow enough that a pass falls inside each write the
+wait never doubled: every failed image was retried at the next pass,
+which rewrote the whole image about once a pass. It now resets only once
+no fault stands (`Queue::fault`, cleared when an image lands), no image
+is queued and no copy is owed. A test holds an image inside its write,
+runs a pass, fails the image, and finds the next try waits its doubled
+second.
 
 ### 20.8 Not verified
 
