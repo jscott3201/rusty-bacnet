@@ -507,6 +507,12 @@ fn check_log<R: log::LogRecord + Debug>(
             .unwrap_or_else(|error| panic!("a loaded snapshot doesn't encode again: {error:?}"));
         let again = log::decode::<R>(oid, &copy).expect("the copy loads");
         assert!(same(&again, snapshot), "the copy loads {again:?}");
+        // `Debug` text prints every NaN alike: the copy's octets hold each
+        // float's bits.
+        assert!(
+            log::encode(&again).as_ref() == Ok(&copy),
+            "the copy encodes to other octets"
+        );
     }
     let size = match &loaded {
         Ok(Some(snapshot)) => snapshot.buffer_size.clamp(1, 64),
@@ -591,6 +597,12 @@ fn check_audit(medium: &impl Medium) -> Outcome {
             });
             let again = audit_log::decode(oid, &copy).expect("the copy loads");
             assert!(same(&again, snapshot), "the copy loads {again:?}");
+            // `Debug` text prints every NaN alike: the copy's octets hold
+            // each float's bits.
+            assert!(
+                audit_log::encode(&again).as_ref() == Ok(&copy),
+                "the copy encodes to other octets"
+            );
         }
     }
     let capacity = match &loaded {

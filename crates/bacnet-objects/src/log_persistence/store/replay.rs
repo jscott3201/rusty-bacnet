@@ -158,8 +158,13 @@ fn marker_after(journal: &[u8], from: usize, last_number: u64) -> bool {
 ///
 /// Refuses what a start refuses: a sound image or journal of another
 /// object or of a version this build does not read, two slots that both
-/// hold octets and both fail to load, as 0.16 refuses them, and, for a
+/// hold octets and both fail to load, as 0.16 refuses them, two slots of
+/// one generation whose images encode to different octets, and, for a
 /// family that says so, a journal too long to read.
+///
+/// A tie between the slots is decided by the octets the two images
+/// encode to, not by comparing values: a record holding a NaN matches
+/// itself, and -0.0 differs from +0.0, as `audit_log::newest` decides.
 pub(crate) fn recover<F: ImageFamily>(
     object: ObjectIdentifier,
     slots: [SlotRead<'_>; 2],
@@ -201,7 +206,7 @@ pub(crate) fn recover<F: ImageFamily>(
                 match newest.as_ref().map(|current| &current.snapshot) {
                     Some(current) if F::generation(current) > generation => {}
                     Some(current) if F::generation(current) == generation => {
-                        if *current != snapshot {
+                        if F::encode(current)? != F::encode(&snapshot)? {
                             return Err(crate::snapshot::damaged(
                                 "slots hold different snapshots of one generation",
                             )

@@ -550,12 +550,18 @@ fn check_audit(journal: &[u8], setup: &Setup, replayed: &Replayed) {
     let slot = audit_log::encode_journaled(&image).expect("an image of the setup");
     let read = |journal: &[u8]| audit_log::recover(object(), [Some(&slot), None], journal);
     let recovery = read(journal).expect("a journal the walk took");
-    assert_eq!(read(journal).as_ref(), Ok(&recovery), "read twice");
+    let twice = read(journal).expect("a journal read once");
+    assert!(same_reading(&twice, &recovery), "read twice: {twice:?}");
     let snapshot = recovery.snapshot.as_ref().expect("the image loads");
     assert_eq!(recovery.total_record_count, snapshot.total_record_count);
     assert_eq!(snapshot.generation, image.generation);
     let again = audit_log::encode_journaled(snapshot).expect("a state an image holds");
-    assert_eq!(audit_log::decode(object(), &again).as_ref(), Ok(snapshot));
+    let loaded = audit_log::decode(object(), &again).expect("the image loads back");
+    assert!(
+        format!("{loaded:?}") == format!("{snapshot:?}")
+            && audit_log::encode_journaled(&loaded).as_ref() == Ok(&again),
+        "the image loads back as {loaded:?}"
+    );
 
     let from = image.total_record_count;
     if recovery.damaged && replayed.head == Head::Blank && replayed.damage.is_none() {
@@ -583,6 +589,20 @@ fn check_audit(journal: &[u8], setup: &Setup, replayed: &Replayed) {
             "every transaction handed out was applied"
         );
     }
+}
+
+/// Whether two readings of one log are the same, a float by its bits: an
+/// audit record can hold a REAL (a time change), and a NaN is not equal
+/// to itself. Their `Debug` text holds every field, and prints every NaN
+/// alike, so the snapshots' image octets are compared as well.
+fn same_reading(left: &audit_log::Recovery, right: &audit_log::Recovery) -> bool {
+    let image = |reading: &audit_log::Recovery| {
+        reading
+            .snapshot
+            .as_ref()
+            .map(|snapshot| audit_log::encode_journaled(snapshot).expect("a state an image holds"))
+    };
+    format!("{left:?}") == format!("{right:?}") && image(left) == image(right)
 }
 
 /// Replay `journal` both ways as a store would, keeping nothing, and fail
@@ -613,3 +633,32 @@ fn check_allocations(journal: &[u8], setup: &Setup) {
 
 #[cfg(test)]
 mod seeds;
+
+/// [`same_reading`] holds two readings of one image the same, a NaN
+/// record too, and tells apart floats whose bits differ.
+#[test]
+fn same_reading_compares_floats_by_their_bits() {
+    let reading = |value: f32| {
+        let mut snapshot = AuditLogSnapshot {
+            object_identifier: object(),
+            generation: 1,
+            capacity: 4,
+            log_enable: true,
+            total_record_count: 1,
+            records: vec![audit_record(1)],
+            completed_receipts: Vec::new(),
+            description: None,
+        };
+        snapshot.records[0].record.datum = BACnetAuditLogDatum::TimeChange(value);
+        let slot = audit_log::encode_journaled(&snapshot).unwrap();
+        audit_log::recover(object(), [Some(&slot), None], &[]).unwrap()
+    };
+    let nan = reading(f32::NAN);
+    assert!(same_reading(&nan, &reading(f32::NAN)));
+    assert!(!same_reading(
+        &nan,
+        &reading(f32::from_bits(f32::NAN.to_bits() | 1))
+    ));
+    assert!(!same_reading(&reading(-0.0), &reading(0.0)));
+    assert!(!same_reading(&nan, &reading(1.0)));
+}

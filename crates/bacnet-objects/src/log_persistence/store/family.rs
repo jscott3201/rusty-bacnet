@@ -35,7 +35,7 @@ use crate::snapshot::journal::{Entry, Image, SequenceCycle};
 /// the logs that keep it. A family is a type with no value.
 pub(crate) trait ImageFamily: 'static {
     /// A whole image in memory: what a slot decodes to.
-    type Snapshot: PartialEq + Send + 'static;
+    type Snapshot: Send + 'static;
     /// That image with a journal's transactions being applied to it.
     type Replaying: Apply<Snapshot = Self::Snapshot>;
 
