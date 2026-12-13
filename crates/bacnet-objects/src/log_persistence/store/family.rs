@@ -49,6 +49,13 @@ pub(crate) trait ImageFamily: 'static {
     const MAX_IMAGE_OCTETS: usize;
     /// The cycle the family's record numbers run round.
     const CYCLE: SequenceCycle;
+    /// The least the journal's hard cap ever is. The cap is twice the
+    /// length a checkpoint is due at, which for a small image is 128 KiB.
+    /// A family whose side must fit every change into one transaction
+    /// (it has no image from memory to fall back on for a long one) names
+    /// the longest transaction here, so that an emptied journal always
+    /// has room for it.
+    const MIN_HARD_CAP: usize;
     /// Where the writer and the start differ for this family.
     const POLICY: Policy;
 
@@ -132,13 +139,32 @@ pub(crate) struct Policy {
     /// the copy and moves Total_Record_Count past what the torn octets
     /// show.
     pub(crate) torn_write_is_damage: bool,
-    /// A start that cannot keep its copy of a damaged journal is refused,
-    /// with the files as they were found, in place of going on with a
-    /// warning.
+    /// A start that cannot keep its copy of a damaged journal does not
+    /// go on with a warning: it is handed back unfinished, with the files
+    /// as they were found and the storage still open and locked, for the
+    /// family's side to refuse records and try the copy again
+    /// ([`super::start::Unfinished`]).
     pub(crate) copy_failure_refuses: bool,
     /// A journal longer than a journal may be refuses the start, in place
     /// of being set aside as damage.
     pub(crate) over_cap_journal_refuses: bool,
+    /// A journal with no header beside an image of this build is damage:
+    /// the log wrote that journal before its first image, and every
+    /// record since the image was in it. There is nothing to read a
+    /// number from, so Total_Record_Count moves on by the most records a
+    /// journal under the log's hard cap can hold: no lost record's
+    /// number is given out again, and a reader sees the gap. The three
+    /// logs warn and carry on, the count where the image left it, which
+    /// is the same loss without the report a damaged start makes.
+    pub(crate) blank_journal_is_damage: bool,
+    /// The writer never joins two queued transactions into one. Each is
+    /// one request's change, which the log answers for by itself: joined,
+    /// one request's entry that does not fit at a replay would take the
+    /// other request's with it, since a transaction applies whole or not
+    /// at all, and damage to the one would lose both. The three logs'
+    /// queued transactions are cadence's worth of records each, and a
+    /// writer that ran behind appends a run of them as one.
+    pub(crate) one_transaction_a_change: bool,
 }
 
 impl Policy {
@@ -148,5 +174,18 @@ impl Policy {
         torn_write_is_damage: false,
         copy_failure_refuses: false,
         over_cap_journal_refuses: false,
+        blank_journal_is_damage: false,
+        one_transaction_a_change: false,
+    };
+
+    /// The policy of a log that synchronizes every transaction before it
+    /// answers for it: every switch.
+    pub(crate) const ACKNOWLEDGED: Self = Self {
+        no_sync_markers: true,
+        torn_write_is_damage: true,
+        copy_failure_refuses: true,
+        over_cap_journal_refuses: true,
+        blank_journal_is_damage: true,
+        one_transaction_a_change: true,
     };
 }

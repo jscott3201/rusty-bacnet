@@ -247,6 +247,18 @@ impl<F: ImageFamily> WriterSide<F> {
     }
 }
 
+/// The most a family's journal ever holds beside an image of
+/// `image_len` octets: twice the length a checkpoint is due at (the
+/// image's size, and never under 64 KiB), or the family's floor if that
+/// is more, and never more than a slot may.
+pub(super) fn hard_cap_beside<F: ImageFamily>(image_len: usize) -> usize {
+    image_len
+        .max(MIN_CHECKPOINT_OCTETS)
+        .saturating_mul(2)
+        .max(F::MIN_HARD_CAP)
+        .min(F::MAX_IMAGE_OCTETS)
+}
+
 /// What a checkpoint came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Checkpoint {
@@ -335,10 +347,9 @@ impl<F: ImageFamily> Journal<F> {
         self.image_len.max(MIN_CHECKPOINT_OCTETS)
     }
 
-    /// The most the journal ever holds: twice that, and never more than a
-    /// slot may.
+    /// The most the journal ever holds; see [`hard_cap_beside`].
     pub(super) fn hard_cap(&self) -> usize {
-        self.due().saturating_mul(2).min(F::MAX_IMAGE_OCTETS)
+        hard_cap_beside::<F>(self.image_len)
     }
 
     /// The next number of the counter, spent as it is taken. A counter at
@@ -351,7 +362,8 @@ impl<F: ImageFamily> Journal<F> {
         Ok(self.counter)
     }
 
-    fn pass(
+    /// One pass over what the queue held; see the [module](self).
+    pub(super) fn pass(
         &mut self,
         resync: Option<F::Snapshot>,
         pending: &Pending,
@@ -389,18 +401,35 @@ impl<F: ImageFamily> Journal<F> {
     /// run as long as fits, with a checkpoint before each run the journal
     /// has no room for. Only one change of the log longer than a whole
     /// journal is refused.
+    ///
+    /// A run is never longer than one transaction may be
+    /// ([`journal::MAX_TRANSACTION_LEN`]), however much room the journal
+    /// has: two queued transactions that each fit one would otherwise be
+    /// joined into one the codec refuses, after its number was spent. And
+    /// a family whose policy says so gets a transaction for each one
+    /// queued.
     pub(super) fn append(&mut self, pending: &Pending) -> Result<(), Error> {
         let queued = pending.transactions();
         let mut from = 0;
         while from < queued {
+            // The most a run may end at: the next one alone, or the rest.
+            let most = if F::POLICY.one_transaction_a_change {
+                from + 1
+            } else {
+                queued
+            };
             let mut room = self.hard_cap().saturating_sub(self.journal_len);
-            if pending.run_octets(from..queued) > room && self.last_number != self.image_generation
-            {
+            let wanted = pending
+                .run_octets(from..most)
+                .min(journal::MAX_TRANSACTION_LEN);
+            if wanted > room && self.last_number != self.image_generation {
                 // At the hard cap the checkpoint runs through first.
                 self.checkpoint(&|| false)?;
                 room = self.hard_cap().saturating_sub(self.journal_len);
             }
-            let to = pending.fitting(from, room);
+            let to = pending
+                .fitting(from, room.min(journal::MAX_TRANSACTION_LEN))
+                .min(most);
             if to == from {
                 return Err(Error::limit_reached(
                     "log journal transaction is longer than the journal may be",

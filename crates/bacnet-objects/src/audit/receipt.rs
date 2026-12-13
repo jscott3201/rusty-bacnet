@@ -122,16 +122,36 @@ pub(super) fn contains(
     }))
 }
 
-pub(super) fn insert(
+pub(crate) fn insert(
     receipts: &mut Vec<CompletedAuditReceipt>,
     receipt: CompletedAuditReceipt,
 ) -> Result<ConfirmedAuditNotificationOutcome, Error> {
+    insert_removing(receipts, receipt, &mut Vec::new())
+}
+
+/// [`insert`], with every receipt it takes out of the list pushed onto
+/// `removed` beside the index it was taken from, in the order taken:
+/// those past their retention, then the oldest of a full list. Putting
+/// them back last first, each at its index, after taking off the one
+/// stored, leaves the list as it was. They are taken out whatever the
+/// outcome.
+pub(crate) fn insert_removing(
+    receipts: &mut Vec<CompletedAuditReceipt>,
+    receipt: CompletedAuditReceipt,
+    removed: &mut Vec<(usize, CompletedAuditReceipt)>,
+) -> Result<ConfirmedAuditNotificationOutcome, Error> {
     validate_key(receipt.key())?;
     let now = receipt.completed_at_unix_millis();
-    receipts.retain(|stored| {
-        now >= stored.completed_at_unix_millis()
+    let mut index = 0;
+    while let Some(stored) = receipts.get(index) {
+        if now >= stored.completed_at_unix_millis()
             && now - stored.completed_at_unix_millis() < COMPLETED_AUDIT_RECEIPT_RETENTION_MILLIS
-    });
+        {
+            index += 1;
+        } else {
+            removed.push((index, receipts.remove(index)));
+        }
+    }
     if receipts.iter().any(|stored| stored.key() == receipt.key()) {
         return Ok(ConfirmedAuditNotificationOutcome::Duplicate);
     }
@@ -142,7 +162,7 @@ pub(super) fn insert(
             .min_by_key(|(index, stored)| (stored.completed_at_unix_millis(), *index))
             .map(|(index, _)| index)
             .expect("a full receipt list is nonempty");
-        receipts.remove(oldest);
+        removed.push((oldest, receipts.remove(oldest)));
     }
     receipts.push(receipt);
     Ok(ConfirmedAuditNotificationOutcome::Stored)

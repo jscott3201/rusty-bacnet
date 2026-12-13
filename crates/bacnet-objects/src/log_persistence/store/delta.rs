@@ -1,6 +1,14 @@
-//! What a log hands its writer: the difference between the log as it is
-//! and the state it last handed over, as the entries of one journal
-//! transaction.
+//! What a log hands its writer: the entries of journal transactions,
+//! queued in order ([`Pending`]), and for the Trend Log, the Trend Log
+//! Multiple and the Event Log the function that makes them ([`push`]):
+//! the difference between the log as it is and the state it last handed
+//! over, as the entries of one transaction.
+//!
+//! There is one queue for every image family, as there is one journal
+//! entry type: it holds whichever of the journal's entries a family's
+//! side queues, record numbers in 64 bits. An Audit Log's side builds
+//! its transactions an entry at a time ([`Pending::transaction`]), since
+//! it knows each change as it makes it.
 //!
 //! The buffer keeps no list of its changes, so the difference is read off
 //! the log itself. The records it took since the last hand-over are the
@@ -27,12 +35,20 @@ use crate::snapshot::journal::{self, Entry};
 #[derive(Clone, Debug)]
 enum Queued {
     Append {
-        sequence_number: u32,
+        sequence_number: u64,
+        record: Range<usize>,
+    },
+    Replace {
+        sequence_number: u64,
         record: Range<usize>,
     },
     Purge,
     State(journal::LogState),
     Settings(Range<usize>),
+    Receipt {
+        completed_at_unix_millis: u64,
+        key: Range<usize>,
+    },
 }
 
 /// The transactions queued for the writer, in order: entries, the octets
@@ -167,8 +183,22 @@ impl Pending {
                 sequence_number,
                 record,
             } => Entry::Append {
-                sequence_number: u64::from(*sequence_number),
+                sequence_number: *sequence_number,
                 record: self.arena.get(record.clone()).unwrap_or_default(),
+            },
+            Queued::Replace {
+                sequence_number,
+                record,
+            } => Entry::Replace {
+                sequence_number: *sequence_number,
+                record: self.arena.get(record.clone()).unwrap_or_default(),
+            },
+            Queued::Receipt {
+                completed_at_unix_millis,
+                key,
+            } => Entry::Receipt {
+                completed_at_unix_millis: *completed_at_unix_millis,
+                key: self.arena.get(key.clone()).unwrap_or_default(),
             },
             Queued::Purge => Entry::Purge,
             Queued::State(state) => Entry::State(*state),
@@ -191,9 +221,167 @@ impl Pending {
         self.queued(run).iter().rev().find_map(|entry| match entry {
             Queued::Append {
                 sequence_number, ..
-            } => Some(u64::from(*sequence_number)),
+            } => Some(*sequence_number),
             _ => None,
         })
+    }
+
+    /// Start a transaction to queue an entry at a time.
+    #[allow(dead_code)]
+    pub(crate) fn transaction(&mut self) -> Building<'_> {
+        let (arena, octets) = (self.arena.len(), self.octets);
+        Building {
+            pending: self,
+            arena,
+            octets,
+            unfit: false,
+        }
+    }
+}
+
+/// One transaction being queued an entry at a time. Dropped before
+/// [`end`](Self::end), it queues nothing.
+// The Audit Log's side queues through it once that log keeps a journal
+// (#2921); until then only the tests do.
+#[allow(dead_code)]
+pub(crate) struct Building<'a> {
+    pending: &'a mut Pending,
+    /// The queue's arena and octets before this transaction.
+    arena: usize,
+    octets: usize,
+    /// An entry was pushed that the journal cannot keep.
+    unfit: bool,
+}
+
+/// A transaction longer than the journal takes in one
+/// ([`journal::MAX_TRANSACTION_LEN`]), or one with no entry.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotQueued {
+    /// No entry was pushed.
+    Empty,
+    /// Its octets pass the transaction cap.
+    TooLong,
+    /// One of its entries is one the journal cannot keep: a record or
+    /// settings past their cap, a record numbered 0, a receipt key that
+    /// is empty or past its cap.
+    Entry,
+}
+
+#[allow(dead_code)]
+impl Building<'_> {
+    /// Queue `entry`, or mark the transaction as one the journal cannot
+    /// keep: each entry is held to its own caps here, as the codec holds
+    /// it when the writer builds the transaction.
+    fn entry(&mut self, entry: Queued, checked: &Entry<'_>) {
+        match checked.checked_len() {
+            Ok(length) => self.pending.push(entry, length),
+            Err(_) => self.unfit = true,
+        }
+    }
+
+    /// A record added under `sequence_number`; `record` is its encoding.
+    pub(crate) fn append(&mut self, sequence_number: u64, record: &[u8]) {
+        let checked = Entry::Append {
+            sequence_number,
+            record,
+        };
+        let record = self.pending.keep(record);
+        self.entry(
+            Queued::Append {
+                sequence_number,
+                record,
+            },
+            &checked,
+        );
+    }
+
+    /// The record held under `sequence_number` replaced by `record`.
+    pub(crate) fn replace(&mut self, sequence_number: u64, record: &[u8]) {
+        let checked = Entry::Replace {
+            sequence_number,
+            record,
+        };
+        let record = self.pending.keep(record);
+        self.entry(
+            Queued::Replace {
+                sequence_number,
+                record,
+            },
+            &checked,
+        );
+    }
+
+    /// Every held record dropped.
+    pub(crate) fn purge(&mut self) {
+        self.entry(Queued::Purge, &Entry::Purge);
+    }
+
+    /// The counts and switches after a change to any of them.
+    pub(crate) fn state(&mut self, state: journal::LogState) {
+        self.entry(Queued::State(state), &Entry::State(state));
+    }
+
+    /// The family's settings, encoded as its applier reads them.
+    pub(crate) fn settings(&mut self, settings: &[u8]) {
+        let checked = Entry::Settings(settings);
+        let settings = self.pending.keep(settings);
+        self.entry(Queued::Settings(settings), &checked);
+    }
+
+    /// A completed confirmed receipt.
+    pub(crate) fn receipt(&mut self, completed_at_unix_millis: u64, key: &[u8]) {
+        let checked = Entry::Receipt {
+            completed_at_unix_millis,
+            key,
+        };
+        let key = self.pending.keep(key);
+        self.entry(
+            Queued::Receipt {
+                completed_at_unix_millis,
+                key,
+            },
+            &checked,
+        );
+    }
+
+    /// The octets the transaction takes in the journal so far, framed.
+    pub(crate) fn octets(&self) -> usize {
+        (self.pending.octets - self.octets).saturating_add(FRAMING)
+    }
+
+    /// Queue the transaction, and return the octets it takes in the
+    /// journal; or queue nothing, when one of its entries is one the
+    /// journal cannot keep, when it holds no entry, or when it is longer
+    /// than one transaction may be. A family that refuses such a change
+    /// refuses it here, before its writer sees it: what this queues, the
+    /// codec builds.
+    pub(crate) fn end(self) -> Result<usize, NotQueued> {
+        if self.unfit {
+            return Err(NotQueued::Entry);
+        }
+        if self.pending.open_entries() == 0 {
+            return Err(NotQueued::Empty);
+        }
+        let octets = self.octets();
+        if octets > journal::MAX_TRANSACTION_LEN {
+            return Err(NotQueued::TooLong);
+        }
+        self.pending.end_transaction();
+        // Nothing for the drop to take back.
+        let mut ended = self;
+        ended.arena = ended.pending.arena.len();
+        ended.octets = ended.pending.octets;
+        Ok(octets)
+    }
+}
+
+impl Drop for Building<'_> {
+    fn drop(&mut self) {
+        // An entry that was not queued may have left its octets.
+        if self.pending.octets != self.octets || self.pending.arena.len() != self.arena {
+            self.pending.give_up(self.arena, self.octets);
+        }
     }
 }
 
@@ -210,8 +398,8 @@ pub(crate) enum Delta {
 }
 
 /// The number after `sequence_number`: 1 after 2^32 - 1, never 0.
-fn next_sequence(sequence_number: u32) -> u32 {
-    if sequence_number == u32::MAX {
+fn next_sequence(sequence_number: u64) -> u64 {
+    if sequence_number >= u64::from(u32::MAX) {
         1
     } else {
         sequence_number + 1
@@ -255,7 +443,7 @@ pub(crate) fn push<R: SnapshotRecord>(
     if purged {
         pending.push(Queued::Purge, 1);
     }
-    let mut sequence_number = handed.total_record_count;
+    let mut sequence_number = u64::from(handed.total_record_count);
     for record in buffer.records().range(held - new..) {
         sequence_number = next_sequence(sequence_number);
         scratch.clear();

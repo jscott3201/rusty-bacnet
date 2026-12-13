@@ -35,6 +35,7 @@ use crate::sync::{AtomicU64, Mutex};
 use crate::traits::BACnetObject;
 use crate::trend::CovSettings;
 
+pub(crate) mod audit;
 mod delta;
 pub(crate) mod family;
 pub(crate) mod logs;
@@ -48,6 +49,10 @@ use logs::Logs;
 use writer::{Queue, Wake};
 
 // std: the helpers these use are gated with the file backend's.
+#[cfg(all(test, feature = "std"))]
+mod audit_applier_tests;
+#[cfg(all(test, feature = "std"))]
+mod audit_tests;
 #[cfg(all(test, feature = "std"))]
 mod policy_tests;
 
@@ -313,7 +318,10 @@ impl<R: SnapshotRecord> Opening<R> {
     ) -> Result<LogStore<R>, Error> {
         let oid = self.oid;
         let live = || state.snapshot(oid, buffer.records().iter().cloned().collect());
-        let started = self.starting.finish(live)?;
+        let started = self
+            .starting
+            .finish(live)
+            .map_err(start::Unfinished::into_error)?;
         let handed = started
             .written
             .as_ref()

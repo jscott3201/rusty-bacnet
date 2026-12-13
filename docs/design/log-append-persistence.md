@@ -1802,8 +1802,10 @@ is unchanged: it is the back-pressure of §6.6.
 
 ### 16.7 The Audit Log: what the second part has to build
 
-Of what follows, the image family is built (§17) and nothing of the
-Audit Log is. It is here so that the Audit Log's part starts from what
+Of what follows, the image family is built (§17), and so is the Audit
+Log's family with its image and its reading (§18, which also records
+where a choice below was taken differently). The object, the server and
+the bindings are not. It is here so that the Audit Log's part starts from what
 the parts before it found, and so that its open choices can be taken
 before it is built.
 
@@ -2191,3 +2193,299 @@ release tasks and the wait for the guard after it.
   storage holds.
 - **The set side of each switch** is held by the test family only. No
   log runs under it until the Audit Log does.
+
+## 18. As built (PR 5c, first part): the Audit Log's family
+
+The Audit Log's part was cut once more, at the seam §16.7 named, because
+the whole of it passes the size a review can hold. This part is the
+family, its image, the queue's entries, the policy the review of §17
+asked for, and the reading of an Audit Log's files without a file. It is
+closed and unused: `AuditLogObject` still saves whole images through
+`AuditLogPersistence`, and no log runs under the new policy outside the
+tests. The second part puts the object on `LogStorage` and removes that
+trait (§18.9). Paths are in
+`crates/bacnet-objects/src/log_persistence/store/` unless a crate is
+named.
+
+### 18.1 The family
+
+`AuditLogs` (`audit.rs`) is the second `ImageFamily`. Its image is
+`AuditLogSnapshot`, always written as version 5 (§18.2), in a slot of at
+most 64 MiB; its numbers run round 64 bits; its policy is
+`Policy::ACKNOWLEDGED`, every switch on the side of a log that has
+answered for what it stored.
+
+Its applier reads a whole transaction before it changes anything: every
+entry is decoded first (a record must decode and encode back to the
+same octets), and the changes are then made with a list of what each
+one replaced, so a transaction with an entry that does not fit is taken
+back whole and is damage. What each entry does:
+
+| Entry | Applied as |
+|---|---|
+| Append | the record under its number; with no room, the oldest is dropped |
+| Replace | the held record of that number takes the new octets; a number not held does not fit |
+| Purge | every record dropped; the count stays |
+| State | Buffer_Size (dropping the oldest past it) and Enable; its count must be the log's (the journal codec's rule), and a size past 10,000 or a field an Audit Log lacks does not fit |
+| Settings | one octet, 0 for no written Description or 1 followed by its UTF-8 text; an empty entry (the three logs' marker) does not fit |
+| Receipt | inserted as the live path inserts it (retention, then the oldest of 256); one the log already holds does not fit |
+
+`audit/journal_family_tests.rs` holds each row to the function the log
+itself makes that change with.
+
+A transaction that leaves a state no slot holds (an image past 64 MiB)
+does not fit either. Without that a replay could build a state that no
+checkpoint can write: the checkpoint fails into the writer's refusal,
+the image from memory fails the same way, and the journal fills behind
+it. The journal and the image are each bounded by the slot, so the two
+together reach twice that; the log that wrote a journal never served
+such a state, but checksums alone do not say who wrote one. The applier
+measures the image once, by encoding it before the first transaction
+it applies, and keeps the figure exact through each step (a step pays
+for encoding the records it drops). A start with an empty journal pays
+nothing. The three logs' applier has no such bound; their image is
+written from memory after a refusal, which their side bounds.
+
+The undo of a Receipt keeps what taking it took out of the list (those
+past their retention, the oldest of a full list) with the index each
+was at, and not a copy of the list.
+
+### 18.2 Version 5, and numbers that skip
+
+Version 5 of the image is version 4's payload with one difference: the
+Description is preceded by an octet saying whether there is one, so a
+log with a journal can hold "none written" as a state and not as the
+absence of a field. `decode` reads versions 1 to 5. `encode` (the
+public one the old persistence uses) still writes 3 or 4, so nothing a
+0.16 build must read changes in this part; version 5 is written only by
+the family. A build that reads up to version 4 refuses a version 5
+image by its version, with its checksum sound: that is the downgrade
+refusal, and `an_image_of_0_16_is_written_again_as_version_5_which_0_16_refuses`
+holds it by the pre-5 reader's rule.
+
+The check on record numbers is looser for version 5 only: they must
+rise (forward by less than half the cycle), and the newest is at or
+before Total_Record_Count. A log that skipped numbers (damage, §18.4; a
+failed append, lead decision 5) holds such records. Below version 5
+the numbers are consecutive and end at the count, on encode and on
+decode, as before: no build that reads those versions takes anything
+else, so nothing it would refuse is written under an older version's
+number.
+
+For the same reason the journal codec no longer decides whether a
+Replace names a held record by counting back from the total
+(`snapshot/journal/replay.rs`): with skipped numbers that count is
+wrong. It still refuses a Replace into an empty log or ahead of the
+count; which numbers are held is the applier's check.
+
+### 18.3 One queue for both families
+
+The writer's input stays one type, `delta::Pending`. Its entries are
+now the journal's: Append and Replace with 64-bit numbers, Purge, State,
+Settings and Receipt. The other choice was a queue type for each family
+behind the trait; it was not taken because the journal has one entry
+enum for both, the writer's swap of buffers (§16.6) and its accounting
+stay one piece of code, and the three logs' side pays nothing but the
+wider number (their golden files and digests are unchanged, §18.7).
+
+The three logs fill the queue through `delta::push` as before. The
+Audit Log's side fills it through `Pending::transaction()`, which takes
+one entry at a time and ends in `end()`. Three things are refused
+there, before anything is queued and with nothing left in the queue: a
+transaction longer than the journal's limit of 4 MiB, an empty one, and
+one with an entry the codec would refuse (a record or settings past
+1 MiB, a record numbered 0, a receipt key that is empty or past its
+cap). Each entry is held to the codec's own check as it is pushed, so
+what `end()` queues, the writer's codec builds. This answers the
+review's point about an oversize batch: for this family it never
+reaches `Journal::append`, so it cannot set the writer refusing or
+force an image from memory.
+
+The writer, for its part, never joins queued transactions into one
+longer than that limit, for any family (`Journal::append`). The first
+cut of this part did not hold that: the room for a run was the
+journal's alone, so two queued transactions of 3 MiB in a log whose
+hard cap is 6 MiB or more were joined into one the codec refused, after
+its number was spent, and both failed. The three logs never came near
+it only because their queue is bounded at 1 MiB.
+
+For the acknowledged family the writer joins nothing at all
+(`Policy::one_transaction_a_change`): one request's change is one
+transaction. A transaction applies whole or not at all, so joined, one
+request's entry that does not fit at a replay would take another
+request's change with it, and damage to the one would lose both. With
+one stage at a time (lead decision 3) more than one is seldom queued,
+so joining would save little. The three logs' writer still joins a run
+it fell behind on.
+
+That limit is new for the Audit Log. Today a batch is bounded only by
+the image; from the second part on, the changes of one request have to
+fit one transaction of 4 MiB. One record is at most 1 MiB, so a record
+always fits; a notification carrying more than about four of the
+largest records does not, and is refused whole.
+
+`MIN_HARD_CAP` is the family's floor under the journal's hard cap: for
+the Audit Log, the header and one transaction of the limit. Without it
+a new log's cap (twice 64 KiB) is under one large record, which could
+then never be appended. The three logs' floor is 0: their cap is as it
+was.
+
+### 18.4 What a start reads as damage
+
+For this family, by its policy:
+
+- **A blank journal beside an image** (`blank_journal_is_damage`, new).
+  The three logs replace a lost journal with a warning. Here every
+  transaction in it was acknowledged, so it is `DamageCause::Blank`:
+  reported, and answered by an image. There is nothing to read a later
+  number from, so the count moves by the journal's bound (maintainer,
+  2026-12-12: "Move the count by the journal's bound"): the most
+  records a journal under this log's hard cap can have held, which is
+  the hard cap less the header, divided by the 13 octets of the
+  shortest Append entry (its kind, number and length, with a record of
+  no octets, and no transaction framing counted). The hard cap is taken
+  beside the longest slot found, sound or not, since the newest image
+  sets it and may be the one that failed to load. For a new log that
+  is 4 MiB over 13, about 322,000 numbers. No lost record's number is
+  given out again and a reader sees the gap. The image and the journal
+  header the start writes end it: the next start finds a journal and
+  moves nothing. With no octets there is no copy; octets that are no
+  journal (erased flash) are kept as one. The three logs' count stays
+  where the image left it.
+- **A last transaction torn as it was written.** Its header verified,
+  so it carries its number. That number is no longer free: the counter
+  goes past it (`replay.rs`), so the image the start writes is not
+  numbered as the transaction kept in the damaged copy is. The record
+  count moves past what the torn transaction's header covered, as §15.4
+  has it.
+- **The same under a mark older than the image**, where a checkpoint
+  wrote its image and not yet the mark. Whole transactions there are
+  the image's already and the journal is emptied. A torn one's number
+  was never verified with its body, so nothing says the image holds it,
+  and the journal is kept as damage. The fuzz target found this case
+  read as a journal to empty; its input is the seed
+  `audit-torn-write-under-an-older-mark`. A failed append answered by
+  an image from memory, with the power lost before the mark, reads this
+  way too: a report with nothing lost.
+- **A count read out of damage moves the count forward only**, for
+  every family. A mark for a later image, or a later transaction, can
+  name a count more than half the cycle on, which is behind in numbers
+  that come round. The count then stays where the replay left it. Taken
+  as read, an Audit Log image under such a count does not encode, and
+  the log could not start; the fuzz target found that too (seed
+  `audit-count-behind-out-of-damage`). The three logs renumber, so for
+  them this only stops a jump of more than 2^31.
+- **A tail that was never a whole header** stays an ordinary cut, with
+  no copy (lead decision 13); under this policy the cut is logged at
+  info with the number of octets dropped.
+- **A journal past its limit** refuses the start, and **no marker rule**
+  is applied, both as §17.2.
+
+A journal cut at the end of a whole transaction reads as a clean end
+under every rule here. Telling it from one belongs to tamper evidence
+(#3061).
+
+### 18.5 A copy that cannot be kept
+
+`Starting::finish` now returns `Unfinished` on failure. For a family
+whose policy refuses on a failed copy, `Unfinished::CopyOwed` hands the
+whole start back, with the storage open and locked, the slots and the
+journal as found, and the error. Calling `finish` on it again tries the
+copy again and nothing before it. Dropping it closes the storage. The
+three logs get `Unfinished::Failed` or start, as before.
+
+This is the piece lead decision 8 needs: the second part holds the
+`Starting` while the log serves what was loaded, and retries from its
+pass on a timer of its own.
+
+### 18.6 Reading without files
+
+`snapshot::audit_log::recover(object, slots, journal)` is the public,
+I/O-free reading of an Audit Log's files as a start reads them: the
+state, the count to go on from, and whether damage was found.
+`VERSION_JOURNALED` names version 5. The fuzz target
+`log_journal_restore` reads its journal that way too, beside a version 5
+image built from its setup, when the setup has 64-bit numbers and an
+image; the oracle is in the target's module documentation
+(`crates/bacnet-objects/fuzz/src/journal.rs`). Five seeds cover a sound
+journal of the family's entries and each thing only this family reads
+as damage, and two more are the inputs of the two faults the target
+found in this part (§18.4).
+
+### 18.7 The three logs
+
+Nothing they write has changed, but for the bound on a count read out
+of damage (§18.4): the golden files and digests of §17.3 pass unchanged. Two runs were added and pinned by the code before this
+part: a storage call that fails and the image from memory that answers
+it, and a start on a journal whose image already holds its transactions
+(whole, and with a torn tail), for each of the three logs.
+`policy_tests.rs` holds the new switches from both sides. The warning a
+damaged start logs says that the count stayed, when nothing was
+skipped.
+
+### 18.8 Tests of the family
+
+`audit_tests.rs` drives the family through the shared writer with a
+stand-in for the object, one call at a time and no thread. A script of
+every kind of change is run with a power cut armed at each storage
+step in turn; after each cut, a start on what storage then holds must
+load every change that was acknowledged before the cut, and must hand
+out no record number or transaction number that storage has seen. The
+same script is run with each step failing instead, which is the skipped
+number of lead decision 5.
+
+### 18.9 Left for the second part
+
+Not built, and not decided beyond the decisions already recorded on the
+issue:
+
+- `AuditLogObject` on `LogStorage`: staging as transactions, one stage
+  and one sync a request, the refusing state, the number of a failed
+  append skipped on the object's side.
+- The memory queue for unconfirmed notifications that arrive while the
+  log refuses, and its bound in records and octets. The bound is not
+  chosen in this part, because nothing here holds a notification.
+- Reliability while a copy is owed or storage has failed; the copy's
+  retries from the pass; the error each source of records gets.
+- The lock: a file constructor of the Audit Log's own that takes the
+  allow-unlocked option, and a storage with no lock and no option
+  refused.
+- `logs_at_stop`, `holds_storage_lock` and `StorageRelease::finish` for
+  the Audit Log.
+- Removing `AuditLogPersistence` and `FileAuditLogPersistence`, the
+  server and the bindings, the Python option, the changelog's breaking
+  entries and the migration note.
+- The measurements (octets and syncs a record, allocation calls).
+
+Conditions on the second part, from this part and its review:
+
+- **Acknowledge on the sync, not at the end of the pass.** When a
+  pass's sync returns and the checkpoint after it fails, the pass
+  reports the failure today, though the transaction is in storage. The
+  change must not then be reported as unstored: a notification sent
+  again would be stored twice, and its numbers skipped twice. The pass
+  has to say which stage failed.
+- **No reply held behind a checkpoint.** The request is answered after
+  the sync; the checkpoint follows.
+- **A copy that can never succeed** (the damaged copies' numbers spent)
+  sets Reliability, and is not only a warning.
+- **The upgrade from `FileAuditLogPersistence`'s file layout and lock**
+  is tested through the object.
+- **ReadRange by sequence number over a buffer whose numbers skip** has
+  to be read against the gap and tested with one. AuditLogQuery copes
+  already.
+
+The blank journal's count (§18.4) is in one place, `recover` in
+`store/replay.rs`, beside the other counts read out of damage.
+
+### 18.10 Not verified
+
+- **Windows and Linux** were not run by the author; cross-target clippy
+  only.
+- **No log runs the family.** Everything here is held by tests that
+  drive the writer directly, by the fuzz target and by the applier's
+  comparison with the live functions.
+- **The upgrade from a 0.16 image** is tested at the family (a version
+  3 or 4 slot loads, and the first image written is version 5), not
+  through the object.
+

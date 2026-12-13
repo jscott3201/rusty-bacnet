@@ -42,9 +42,10 @@ fn record_numbers_wrap_at_the_end_of_each_cycle() {
         assert_eq!((replayed.total_record_count, replayed.damage), (2, None));
         assert_eq!(strict(&octets, start, cycle, 5, 2), Ok(3));
 
-        // The record before those, pushed out, is no longer held; nor is
-        // 0, or a number past the newest.
-        for gone in [last - 1, 0, 3] {
+        // Neither 0 nor a number past the newest names a record. (One
+        // pushed out is the caller's to refuse: the counts cannot tell
+        // which numbers a log that skipped some still holds.)
+        for gone in [0u64, 3] {
             // By hand: the builder refuses the number 0.
             let mut body = vec![2];
             body.extend_from_slice(&gone.to_be_bytes());
