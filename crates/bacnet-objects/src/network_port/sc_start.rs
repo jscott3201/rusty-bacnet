@@ -56,11 +56,12 @@ impl ScPortAtStart {
     /// `None` when the link names no certificates.
     pub fn configured(&self) -> Option<ScPortSnapshot> {
         let certificates = self.status.as_ref()?.certificates()?;
+        let [initiate, accept] = self.built_enables();
         Some(ScPortSnapshot::new(
             certificates.operational,
             certificates.issuers,
-            self.settings.direct_initiate,
-            self.settings.direct_accept_uris.is_some(),
+            initiate,
+            accept,
         ))
     }
 
@@ -97,6 +98,15 @@ impl ScPortAtStart {
             stored.issuer_certificates.clone(),
         ));
         status.restore(&changes)
+    }
+
+    /// Direct initiate and direct accept as the link was built for them,
+    /// to compare with what storage holds.
+    pub fn built_enables(&self) -> [bool; 2] {
+        [
+            self.settings.direct_initiate,
+            self.settings.direct_accept_uris.is_some(),
+        ]
     }
 
     /// The certificates the port's link names, to compare with what

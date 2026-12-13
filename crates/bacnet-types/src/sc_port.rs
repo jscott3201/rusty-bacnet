@@ -340,12 +340,16 @@ pub trait ScPortStatus: Send + Sync {
     /// report; every other fault refuses, and so does a setting turned on
     /// for a function the link was not built with.
     ///
-    /// Called once the link has started, with no database guard held and
-    /// before the port is served; the swap is made at once, and its
-    /// reconnect run then. A link must not have let a connection through
-    /// on other trust than `stored` before this: a removed issuer stays
-    /// removed. The default refuses: a link that can't change can't run a
-    /// stored set, and a start never falls back to other certificates.
+    /// The order the server gives today: called once the link has
+    /// started, with no database guard held, before the database is
+    /// served; the swap is made at once, and its reconnect run then. The
+    /// link may already have connected on what it was built with by then,
+    /// so the stored set is in force before any request is served, not
+    /// before the link's first connection. Putting it in force before the
+    /// first connection (the hub dial and direct accept) is the order a
+    /// later change must give before any real link implements this. The
+    /// default refuses: a link that can't change can't run a stored set,
+    /// and a start never falls back to other certificates.
     fn restore(&self, stored: &ScPortChanges) -> Result<ScPortRestore, ScPortRefusal> {
         let _ = stored;
         Err(ScPortRefusal::not_changeable())

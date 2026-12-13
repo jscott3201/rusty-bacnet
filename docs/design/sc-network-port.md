@@ -1980,20 +1980,39 @@ refuses the start.
 - *The probe.* For each port that could take a change (claim 24 or
   later, a link of its own that can change) on a server with a handler
   and storage, the start saves what is now in force through the one
-  counted save. The first failure turns activation off for every port.
-  The one rule is `ServerConfig::sc_port_activation` (it replaced
+  counted save. The first failure turns activation off for every port:
+  a save the storage refused (`StorageRefused`, with its words), or a
+  link that names no certificates, for which storage is never asked
+  (`LinkNamesNoCertificates`). The one rule is
+  `ServerConfig::sc_port_activation` (it replaced
   `activates_sc_port_changes`); the outcome is logged (warn with the
-  storage's words when refused) and readable through
-  `BACnetServer::sc_port_activation()` (`ScPortActivation`). With no
-  port that could take a change, activation stays off, so a link that
-  begins to say it can change takes nothing before the next start. A
-  probe that saves the built set leaves storage holding it, so from then
-  on the stored set wins over a reconfigured one until storage is
-  cleared, as §6.6 already says for a new key.
+  reason when refused) and readable through
+  `BACnetServer::sc_port_activation()` (`ScPortActivation`). It follows
+  what the server holds: a start whose ports another lease holds reports
+  `NoPortTakesChanges` even when its probe saved. With no port that
+  could take a change, activation stays off, so a link that begins to
+  say it can change takes nothing before the next start. A probe that
+  saves the built set leaves storage holding it, so from then on the
+  stored set wins over a reconfigured one until storage is cleared, as
+  §6.6 already says for a new key. That holds for the enables too: a
+  link rebuilt without direct initiate or accept then refuses the start
+  (the stored enable is on, but the link was not built for it) until the
+  storage is cleared; turning the enable off through the port (a write
+  and an activation, or the API) before the rebuild avoids it.
+- *The warning that stored values differ* names both certificate sets'
+  fingerprints and both pairs of enables.
 - *Saves at stop.* The count of saves is made at start and handed to the
   gate, so the probe's save and the activations' are one count; the
   start awaits its own. `wait_at_stop` returns at once with none counted
-  (the part 1 review's note).
+  (the part 1 review's note). A start dropped while its probe saves
+  leaves that save running uncounted on the blocking pool; on a restart
+  in the same process it can land after the new start's load. That is
+  harmless unless storage was empty and the built set changed between
+  the two starts.
+- *Not verified.* The probe's stop at its first failure across several
+  ports, and swaps across several ports in one start, have no test: two
+  SC ports on one link always share it today, and a shared port takes no
+  change.
 
 **For 3b-3, part 2b.** The application's port API (§6.4's table), Rust
 and Python, through the same staged path and turn, refused once stop has
@@ -2011,6 +2030,19 @@ effect; `sc_port_activation` and a storage setter in Python.
   take the stored set before it first connects: load and restore in the
   builder ahead of the dial, or hold its connections until the start's
   restore. Until then a stored set on a real link refuses the start.
+  This is a hard gate on whichever PR first implements `restore` on a
+  real link: the stored set is in force before the link's first connect,
+  the hub dial and direct accept both (Decision (lead, 2026-12-13): a
+  follow-up, not part 2a; today the window opens only with a stored set
+  on a real link, which refuses the start before any request is
+  served).
+- *A port with a lent hub.* Its certificate writes are refused (the
+  hub's TLS configuration is the application's), but a stored set on it
+  is not refused at start. A blanket refusal would refuse every restart
+  once the probe or an enable-only activation has saved the port, so
+  the rule needs a choice: refuse a stored set whose certificates differ
+  from the link's, or take only the enables from storage and the
+  certificates from the link.
 - *The live link's* `restore`, `certificates`, `prepare` and swap, and
   the hub-chain check (§6.15).
 - *Reconnect* captures its own runtime `Handle` instead of calling

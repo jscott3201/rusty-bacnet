@@ -62,6 +62,15 @@ pub(in crate::server) struct StartedScPorts {
     pub(in crate::server) saves: Arc<Saves>,
 }
 
+/// Why the start's probe could not give storage a port's values.
+pub(crate) enum ProbeFailure {
+    /// The port's link names no certificates it runs, so there was nothing
+    /// to keep: storage was not asked.
+    NoCertificates(ObjectIdentifier),
+    /// The port's storage refused the save, with its error.
+    Storage(ObjectIdentifier, Error),
+}
+
 /// One port, checked and probed with no guard held.
 struct Ready {
     port: ObjectIdentifier,
@@ -114,28 +123,19 @@ pub(in crate::server) async fn prepare(
                 continue;
             }
             let saved = match ready.in_force.clone() {
-                Some(snapshot) => save(&saves, storage, port.port, snapshot).await,
-                None => Err(Error::invalid_config(
-                    "the link names no certificates it runs, so storage can't be given them",
-                )),
+                Some(snapshot) => save(&saves, storage, port.port, snapshot)
+                    .await
+                    .map_err(|error| ProbeFailure::Storage(port.port, error)),
+                None => Err(ProbeFailure::NoCertificates(port.port)),
             };
-            probed = Some(saved.map_err(|error| (port.port, error)));
-            if matches!(probed, Some(Err(_))) {
+            let failed = saved.is_err();
+            probed = Some(saved);
+            if failed {
                 break;
             }
         }
     }
     let activation = config.sc_port_activation(probed);
-    match &activation {
-        ScPortActivation::Activates => info!("BACnet/SC port changes can be activated"),
-        ScPortActivation::StorageRefused { port, error } => warn!(
-            %port,
-            %error,
-            "BACnet/SC port changes can't be activated on this storage: the start's save \
-             failed, so each port's settings, Command and certificate Files stay read-only"
-        ),
-        _ => {}
-    }
     Ok(Prepared {
         ports: ready,
         activation,
@@ -188,13 +188,17 @@ async fn ready_port(
         stored.operational_certificate.clone(),
         stored.issuer_certificates.clone(),
     );
-    if configured.as_ref() != Some(&stored_pems) {
+    let stored_enables = [stored.direct_initiate, stored.direct_accept];
+    let built_enables = port.built_enables();
+    if configured.as_ref() != Some(&stored_pems) || stored_enables != built_enables {
         warn!(
             port = %at,
             stored = %fingerprints(Some(&stored_pems)),
             configured = %fingerprints(configured.as_ref()),
-            "BACnet/SC port: the stored certificates differ from those the link was built \
-             with; the stored ones run until the port's storage is cleared"
+            stored_enables = %enables(stored_enables),
+            built_enables = %enables(built_enables),
+            "BACnet/SC port: the stored values differ from those the link was built with; \
+             the stored ones run until the port's storage is cleared"
         );
     }
     Ok(Ready {
@@ -219,6 +223,13 @@ impl Prepared {
             saves,
         } = self;
         let owner = db.own_sc_ports_internal(activation.activates());
+        // What the server reports is what it holds: with the ports held by
+        // another lease it activates nothing.
+        let activation = match (&owner, activation) {
+            (None, ScPortActivation::Activates) => ScPortActivation::NoPortTakesChanges,
+            (_, activation) => activation,
+        };
+        log_activation(&activation);
         let mut reconnects = Vec::new();
         for Ready {
             port,
@@ -265,6 +276,27 @@ impl Prepared {
     }
 }
 
+/// Say what the start decided about activation: at info when changes can
+/// be activated, at warn with the reason when a probe failed.
+fn log_activation(activation: &ScPortActivation) {
+    const READ_ONLY: &str = "each port's settings, Command and certificate Files stay read-only";
+    match activation {
+        ScPortActivation::Activates => info!("BACnet/SC port changes can be activated"),
+        ScPortActivation::StorageRefused { port, error } => warn!(
+            %port,
+            %error,
+            "BACnet/SC port changes can't be activated on this storage: the start's save \
+             failed, so {READ_ONLY}"
+        ),
+        ScPortActivation::LinkNamesNoCertificates { port } => warn!(
+            %port,
+            "BACnet/SC port changes can't be activated: the port's link names no certificates \
+             it runs, so the start had nothing to keep and storage was not asked; {READ_ONLY}"
+        ),
+        _ => {}
+    }
+}
+
 /// What `storage` holds for `port`, read on the blocking pool.
 async fn load(
     storage: &Arc<dyn ScPortPersistence>,
@@ -307,6 +339,12 @@ fn described(refusal: &ScPortRefusal) -> String {
 
 /// The most octets of a link's words a start's refusal or log shows.
 const MAX_WORDS: usize = 512;
+
+/// Direct initiate and direct accept, on or off, for a log line.
+fn enables([initiate, accept]: [bool; 2]) -> String {
+    let word = |on: bool| if on { "on" } else { "off" };
+    format!("initiate {}, accept {}", word(initiate), word(accept))
+}
 
 /// The SHA-256 fingerprint of each certificate of `pems`, operational
 /// first, for a log line: `-` for an empty slot, `?` for one the TLS

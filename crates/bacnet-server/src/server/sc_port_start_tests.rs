@@ -129,7 +129,37 @@ async fn a_start_runs_what_storage_holds() {
     };
     assert_ne!(field("stored"), field("configured"));
     assert!(!field("configured").contains("none"), "{differs:?}");
+    assert_eq!(field("stored_enables"), "initiate off, accept on");
+    assert_eq!(field("built_enables"), "initiate on, accept on");
     server.stop().await.unwrap();
+}
+
+/// The warning says when only a stored enable differs from the built
+/// one, the certificates alike, and is silent when nothing differs.
+#[tokio::test]
+async fn a_stored_enable_that_differs_is_logged() {
+    let differs = |warned: &[crate::server::warn_spy::Warning]| {
+        (warned.iter()).any(|warning| {
+            warning
+                .message
+                .contains("differ from those the link was built with")
+        })
+    };
+    let built = built_with();
+    let same = ScPortSnapshot::new(built.operational.clone(), built.issuers.clone(), true, true);
+    let (spy, _guard) = WarnSpy::install();
+    let mut site = site_at_start(Some(built_with()), Some(same.clone())).await;
+    site.f.server.start_sc_ports_for_test().await.unwrap();
+    assert!(!differs(&spy.warnings()), "{:?}", spy.warnings());
+    site.stop().await;
+
+    let mut off = same;
+    off.direct_initiate = false;
+    let (spy, _guard) = WarnSpy::install();
+    let mut site = site_at_start(Some(built_with()), Some(off)).await;
+    site.f.server.start_sc_ports_for_test().await.unwrap();
+    assert!(differs(&spy.warnings()), "{:?}", spy.warnings());
+    site.stop().await;
 }
 
 /// §6.6: a stored set the link refuses refuses the start, naming the
@@ -377,15 +407,26 @@ async fn a_probe_that_fails_leaves_the_port_read_only() {
     );
     site.stop().await;
 
+    // A link that names no certificates: storage is never asked, and
+    // the log says so rather than blame the storage.
+    let (spy, _guard) = WarnSpy::install();
     let mut site = site_at_start(None, None).await;
     site.f.server.start_sc_ports_for_test().await.unwrap();
-    let activation = site.f.server.sc_port_activation();
-    assert!(
-        matches!(&activation, ScPortActivation::StorageRefused { error, .. }
-            if error.contains("names no certificates")),
-        "{activation:?}"
+    assert_eq!(
+        site.f.server.sc_port_activation(),
+        ScPortActivation::LinkNamesNoCertificates { port: port() }
     );
     assert_eq!(site.store.saves(), 0);
+    let warned = spy.warnings();
+    assert!(
+        (warned.iter()).any(|warning| warning.message.contains("names no certificates")
+            && warning.message.contains("storage was not asked")),
+        "{warned:?}"
+    );
+    assert!(
+        !(warned.iter()).any(|warning| warning.message.contains("on this storage")),
+        "{warned:?}"
+    );
     site.stop().await;
 
     let mut site = site_at_start(Some(built_with()), None).await;
@@ -442,7 +483,8 @@ async fn an_expired_stored_certificate_runs_and_is_shown() {
 /// The start's token is the server's own: with the ports held by an
 /// earlier lease, a stored set can't be put in force and the start is
 /// refused, the link untouched; with nothing stored, what the link runs
-/// stays and nothing is refused. A port that shares its link with
+/// stays, nothing is refused, and the server says it activates nothing.
+/// A port that shares its link with
 /// another can't run a stored set either.
 #[tokio::test]
 async fn a_stored_set_needs_the_ports_and_a_link_of_their_own() {
@@ -456,9 +498,16 @@ async fn a_stored_set_needs_the_ports_and_a_link_of_their_own() {
     assert_eq!(site.link.activated.load(Ordering::SeqCst), 0);
     site.stop().await;
 
+    // Nothing stored: the start goes on, but holding no port it reports
+    // that it activates nothing, though its probe saved.
     let mut site = site_at_start(Some(built_with()), None).await;
     site.f.server.own_sc_ports_for_test().await;
     site.f.server.start_sc_ports_for_test().await.unwrap();
+    assert_eq!(site.store.saves(), 1);
+    assert_eq!(
+        site.f.server.sc_port_activation(),
+        ScPortActivation::NoPortTakesChanges
+    );
     site.stop().await;
 
     let built = Built {
