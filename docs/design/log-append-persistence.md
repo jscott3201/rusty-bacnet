@@ -2672,7 +2672,8 @@ Built in the next PR; see §20.
 ## 20. As built (PR 5c, second part, second PR): while storage fails the Audit Log
 
 This PR builds §19.5 in its order, plus two points from the review of
-the first PR. Each item is one commit.
+the first PR. Each item is one commit, and so is each fix from this
+PR's own review (§20.2, §20.7, §20.8).
 
 ### 20.1 A backend says how it keeps other writers out
 
@@ -2691,11 +2692,18 @@ Breaking for custom backends, with a migration note.
 
 ### 20.2 Unconfirmed notifications held in memory
 
-While the log refuses records, a peer's unconfirmed batch is held in
-memory (`audit/held.rs`), unnumbered and unstored, and staging it
-returns `AuditBatchStage::Held`. The bound is
-`MAX_HELD_NOTIFICATION_OCTETS`, 1 MiB measured as each notification's
-encoding. Past it the newest are dropped: a notification that does not
+While storage fails the log (`AuditStore::storage_fault`: the writer's
+fault, cleared only when an image from memory lands, or an owed copy),
+a peer's unconfirmed batch is held in memory (`audit/held.rs`),
+unnumbered and unstored, and staging it returns `AuditBatchStage::Held`.
+That covers the time an image is queued or being written: a batch then
+is held, not staged behind an image that may fail, and a failed image
+spends no held number. The bound is `MAX_HELD_NOTIFICATION_OCTETS`,
+1 MiB measured as each notification's encoding. Memory use is several
+times that: each held notification is kept decoded, a struct with its
+own allocations, and its length sits in a `VecDeque<usize>` beside it;
+a build without std sizes its heap for that. Past the bound the newest
+are dropped: a notification that does not
 fit is not held, and is counted in `held_notifications_dropped()`. A
 warning names the count each time it reaches a power of two, which
 limits the rate. Once an image has landed, what is held is staged
@@ -2704,7 +2712,21 @@ chunks of at most one peer batch (256 notifications or 64 KiB, the
 server's caps on one request), since each notification is checked
 against the records held under the database guard; the next chunk
 follows once the one before has settled. If a chunk's job fails, its
-notifications go back to the front of the queue.
+notifications go back to the front of the queue, their numbers spent.
+Records taken while an image is queued or written, local ones and
+confirmed batches (also during the try of an owed copy), are staged
+behind that image and so numbered ahead of earlier held notifications.
+Held notifications the log no longer takes once storage is back (Enable
+turned off, or they no longer fit) are dropped and counted, with a
+warning of their own.
+
+Held notifications, once stored, are not forwarded to a parent log,
+although Clause 12.64.13 has a log with Member_Of send on every record
+it collects. The server builds a forward on the request path, from the
+batch it answers for; a held batch leaves that path before it is
+stored, and the server's pass that stores it builds none. Maintainer
+decision 2026-12-13: documented here, forwarding them is a follow-up
+issue.
 
 Nothing held is answered as stored. A confirmed batch is never held and
 keeps DEVICE / OPERATIONAL_PROBLEM; the server's request path refuses a
@@ -2779,13 +2801,21 @@ failure points. It is left as a follow-up.
 Through the object: `audit/exclusion_tests.rs` (a backend reporting
 `None` under each policy, a file storage without locks),
 `audit/held_tests.rs` (held ahead of newer batches, the
-bound with one under and one over, drop-newest, a failed job held
-again), `audit/storage_fault_tests.rs` (the fault set and cleared for
+bound with one under and one over, drop-newest, held while an image is
+written and through failed images with no number spent, a failed job
+held again, chunks at 256 notifications and at exactly 64 KiB),
+`audit/storage_fault_tests.rs` (the fault set and cleared for
 each cause, held during an image write and a copy try; the copy
 retried on the doubling backoff to its cap; spent numbers; a start
-failing after its copy; release while owed). Each new rule was checked
-by a mutation that a test then failed. `MemoryLogFiles::set_damaged`
-(test support) adds or removes a copy as an operator would.
+failing after its copy; release while owed; an image queued during a
+failing copy try; a pass during a failing image keeping the backoff).
+Through the server, `unconfirmed_audit_notification_tests.rs` holds an
+unconfirmed batch with no reply while the log refuses, refuses a
+confirmed one with DEVICE / OPERATIONAL_PROBLEM, and finds the held
+one stored by the server's passes once storage is back. Each new rule
+was checked by a mutation that a test then failed.
+`MemoryLogFiles::set_damaged` and `HeldAuditStorage::fail_images` (test
+support) add or remove a copy as an operator would, and fail images.
 
 ### 20.7 The backoff while an image is written
 
@@ -2803,9 +2833,12 @@ second.
 ### 20.8 Not verified
 
 - **Windows and Linux** were not run by the author.
-- **A server-level test of `Held`**: the request path is covered by
-  reading and by the object's tests, not by a test through the server.
-- **Held notifications and forwarding**: a held batch is stored by the
-  server's pass, not by the request path that builds the forward to a
-  parent log (`ForwardBatch::after_commit`), so it is most likely not
-  forwarded. Not tested either way.
+- **Held notifications and forwarding**: not forwarded, by decision
+  (§20.2); no test pins that they are not.
+- **The owed start's two windows**: `finish_owed` returns at once on a
+  checkpoint, and refuses only when no image is queued under the same
+  lock that takes one. Both windows were between two locks in one
+  function; the writer's hooks (`set_late`, an image or copy hold) stop
+  before or after the function, not inside it, so no test interleaves a
+  `resync` there. A test does cover an image queued during a failing
+  copy try.

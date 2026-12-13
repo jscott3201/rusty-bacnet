@@ -9,8 +9,16 @@
 //! arrival order, unnumbered and not stored. Once an image from memory
 //! has landed they are staged a peer batch at a time, numbered and
 //! written as any batch is, ahead of whatever arrives after them. Until
-//! then nothing held is served, forwarded or answered for as stored, and
-//! a restart loses them.
+//! then nothing held is served or answered for as stored, and a restart
+//! loses them. Records taken while an image is queued or being written
+//! (local ones, and confirmed batches) are numbered ahead of them.
+//!
+//! Held notifications, once stored, are not forwarded to a parent log,
+//! although Clause 12.64.13 has a log with Member_Of send on every record
+//! it collects: the server builds a forward on the request path, from the
+//! batch it answers for, and a held batch leaves that path before it is
+//! stored (maintainer decision 2026-12-13; a follow-up issue covers
+//! forwarding them).
 //!
 //! The queue is bounded by the octets its notifications encode to
 //! ([`MAX_HELD_NOTIFICATION_OCTETS`]). Past it the newest notifications
@@ -36,7 +44,13 @@ use super::staging::{AuditBatchStage, StagedKind};
 use crate::durable::SaveWait;
 
 /// The most octets of encoded notifications an Audit Log holds in memory
-/// while it refuses records: 1 MiB. Past it the newest are dropped.
+/// while storage fails it: 1 MiB. Past it the newest are dropped.
+///
+/// The bound counts each notification's encoding, not the memory it
+/// takes: a held notification is kept decoded, as a struct with
+/// allocations of its own, beside its length in a `VecDeque<usize>`, so
+/// a full queue takes several times this in RAM. Size a heap for that,
+/// on a build without std especially.
 pub const MAX_HELD_NOTIFICATION_OCTETS: usize = 1 << 20;
 
 /// The most notifications one chunk of what is held stages: one peer

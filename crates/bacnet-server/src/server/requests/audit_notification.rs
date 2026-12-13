@@ -168,10 +168,12 @@ async fn store_staged(
                     continue;
                 }
                 AuditBatchStage::Staged(staged) => staged,
-                // The log refuses records and holds this unconfirmed batch
-                // unstored: nothing to forward. A confirmed batch is never
-                // held; one a sink held anyway is refused, never
-                // acknowledged unstored.
+                // Storage fails the log, which holds this unconfirmed batch
+                // unstored. A server pass stores it later and builds no
+                // forward: held notifications are not forwarded to a
+                // parent log (#2921, decision 2026-12-13). A confirmed
+                // batch is never held; one a sink held anyway is refused,
+                // never acknowledged unstored.
                 AuditBatchStage::Held => {
                     if receipt.is_some() {
                         return Err(Error::protocol(

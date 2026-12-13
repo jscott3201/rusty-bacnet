@@ -12714,13 +12714,17 @@ and starts a journal. 0.16 refuses that slot, so back up both `.slot0` and
 `.slot1` before the first start: going back to 0.16 means restoring them,
 and loses what was logged since.
 
-While its storage refuses records (it failed, and no image from memory has
-landed since), the log holds a peer's unconfirmed notifications in memory,
-unnumbered and not stored, and stores them ahead of newer ones once storage
-is back: staging such a batch returns `AuditBatchStage::Held`. The queue
-holds at most `MAX_HELD_NOTIFICATION_OCTETS` (1 MiB of encoded
-notifications); past it the newest are dropped, counted by
-`held_notifications_dropped()`. A restart loses what is held. Confirmed
+While its storage fails it (it failed, and no image from memory has landed
+since, or a damaged journal's copy is owed), the log holds a peer's
+unconfirmed notifications in memory, unnumbered and not stored: staging
+such a batch returns `AuditBatchStage::Held`. Once an image has landed they
+are stored, a peer batch at a time, ahead of batches that come after them;
+records taken while that image was queued or written are numbered first.
+Held notifications, once stored, are not forwarded to a parent log. The
+queue holds at most `MAX_HELD_NOTIFICATION_OCTETS` (1 MiB of encoded
+notifications, several times that in RAM, as they are kept decoded); past
+it the newest are dropped, counted by `held_notifications_dropped()`. A
+restart loses what is held. Confirmed
 notifications are still refused with DEVICE / OPERATIONAL_PROBLEM, and
 local calls with their error. Every Audit Log serves Reliability:
 UNRELIABLE_OTHER while its storage fails it, with Status_Flags' FAULT set,
