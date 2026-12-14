@@ -229,11 +229,13 @@ async fn a_stored_set_that_drops_the_hub_s_issuer_keeps_every_handshake_from_com
 }
 
 /// The hub-chain check (§6.5): the new configuration's own hub verifier,
-/// on the chain the hub last presented, refuses issuers that don't verify
-/// the hub, as CERTIFICATE_INVALID on the issuer Files; with the hub's
-/// issuer kept, the same operational certificate passes. A chain from a
-/// refused attempt is checked too, and with no chain held the check can't
-/// run and the activation goes ahead.
+/// on the chain the hub last presented, refuses issuers that would cut off
+/// a hub the running trust took, as CERTIFICATE_INVALID on the issuer
+/// Files; with the hub's issuer kept, the same operational certificate
+/// passes. A hub reissued under issuers not yet trusted is refused under
+/// the running trust, so its chain refuses nothing: the operator's new
+/// issuer verifies it, and a set that doesn't goes ahead too. With no
+/// chain held the check can't run and the activation goes ahead.
 #[tokio::test]
 async fn the_new_issuers_must_verify_the_hub_s_chain() {
     let site = Site::new();
@@ -260,18 +262,56 @@ async fn the_new_issuers_must_verify_the_hub_s_chain() {
     both.issuers[1] = site.first.pem().into_bytes();
     assert!(port.prepare(&written(both)).is_ok());
 
-    // A hub reissued under the second CA is refused under the first, and
-    // its chain is what the operator's new issuer is checked against.
+    // A hub reissued under the second CA is refused under the first: the
+    // operator's new issuer goes ahead, and so does a set that would refuse
+    // the reissued hub too, since the running trust refuses it already.
     let reissued = site.hub(&site.second).await;
     let reissued_url = url(reissued.local_addr().unwrap());
     let refused = ScPortTls::new(site.node(&[&site.first]));
     assert!(bounded(refused.dial_hub(&reissued_url)).await.is_err());
-    let mut first_only = site.set_of(&site.first);
-    first_only.operational = site.node.pem().into_bytes();
-    assert!(refused.prepare(&written(first_only)).is_err());
     let mut with_second = site.set_of(&site.first);
     with_second.issuers[1] = site.second.pem().into_bytes();
     assert!(refused.prepare(&written(with_second)).is_ok());
+    let first_only = site.set_of(&site.first);
+    assert!(refused.prepare(&written(first_only)).is_ok());
+}
+
+/// Only a chain a dial under the running configuration took can refuse a
+/// change. A stranger who answers once at the hub's address leaves a chain
+/// that refuses nothing, so it can't block an activation; a resumed dial
+/// of the real hub gives back the chain of the session it resumes; a chain
+/// taken before the latest swap refuses nothing until a dial under the new
+/// configuration takes it again.
+#[tokio::test]
+async fn only_a_hub_the_running_trust_took_can_refuse_a_change() {
+    let site = Site::new();
+    let hub = site.hub(&site.first).await;
+    let hub_url = url(hub.local_addr().unwrap());
+    let stranger = site.hub(&Ca::new()).await;
+    let stranger_url = url(stranger.local_addr().unwrap());
+    let port = ScPortTls::new(site.node(&[&site.first]));
+    let mut keeps = site.set_of(&site.second);
+    keeps.issuers[1] = site.first.pem().into_bytes();
+    let drops = site.set_of(&site.second);
+    let refuses = |set: &ScPortCertificatePems| port.prepare(&written(set.clone())).is_err();
+
+    bounded(port.dial_hub(&hub_url)).await.unwrap();
+    assert!(refuses(&drops), "the hub the running trust took is cut off");
+    assert!(bounded(port.dial_hub(&stranger_url)).await.is_err());
+    assert!(!refuses(&keeps), "a stranger's chain blocks an activation");
+    assert!(!refuses(&drops));
+
+    let resumed = bounded(port.dial_hub(&hub_url)).await.unwrap();
+    assert_eq!(
+        resumed.peer_info().handshake_kind(),
+        ScHandshakeKind::Resumed
+    );
+    assert!(refuses(&drops), "a resumed dial gives the hub's chain");
+
+    port.prepare(&written(keeps)).unwrap().swap().unwrap().run();
+    assert!(!refuses(&drops), "taken before the swap");
+    bounded(port.dial_hub(&hub_url)).await.unwrap();
+    assert!(refuses(&drops), "taken again under the new configuration");
 }
 
 /// The swap installs new TLS configurations: a session from before it is
@@ -365,9 +405,11 @@ async fn the_sweep_makes_the_hub_connection_again() {
 }
 
 /// A link takes changes only once started, bound to the port's
-/// configuration, with reconnects on and no direct function; without
-/// reconnects it still runs a stored set, and a connector of the
-/// application's own unbinds it.
+/// configuration, with reconnects on (a retry limit of none is off) and
+/// no direct function, and refuses a direct-connect setting turned on;
+/// without reconnects it still runs a stored set, and a connector, a
+/// failover socket or a failover dial of the application's own unbinds
+/// it.
 #[tokio::test]
 async fn a_link_takes_changes_only_with_every_piece_in_place() {
     let site = Site::new();
@@ -391,6 +433,23 @@ async fn a_link_takes_changes_only_with_every_piece_in_place() {
     assert!(monitor.can_change());
     ready.stop().await.unwrap();
 
+    let mut ready = built(true).await;
+    let _rx = bounded(ready.start()).await.unwrap();
+    let monitor = ready.link_monitor();
+    for (on, property) in [
+        (true, PropertyIdentifier::SC_DIRECT_CONNECT_INITIATE_ENABLE),
+        (false, PropertyIdentifier::SC_DIRECT_CONNECT_ACCEPT_ENABLE),
+    ] {
+        let mut changes = written(site.set_of(&site.first));
+        changes.direct_initiate = Some(on);
+        changes.direct_accept = Some(!on);
+        let Err(refusal) = monitor.prepare(&changes) else {
+            panic!("a setting turned on is refused: the link holds no direct connection");
+        };
+        assert_eq!(refusal.property, Some(property));
+    }
+    ready.stop().await.unwrap();
+
     let mut once = built(false).await;
     let _rx = bounded(once.start()).await.unwrap();
     let monitor = once.link_monitor();
@@ -399,6 +458,17 @@ async fn a_link_takes_changes_only_with_every_piece_in_place() {
     let refusal = monitor.prepare(&written(site.set_of(&site.first)));
     assert!(refusal.is_err());
     once.stop().await.unwrap();
+
+    // No retries at all: the link never reconnects, so takes no changes.
+    let mut none = built(false).await.with_reconnect(ScReconnectConfig {
+        max_retries: Some(0),
+        ..reconnects()
+    });
+    let _rx = bounded(none.start()).await.unwrap();
+    let monitor = none.link_monitor();
+    assert!(!monitor.settings().unwrap().reconnects);
+    assert!(!monitor.can_change());
+    none.stop().await.unwrap();
 
     let mut foreign = built(true).await.with_connector(|| async {
         Err::<super::super::TlsWebSocket, _>(bacnet_types::error::Error::invalid_config(
@@ -410,6 +480,23 @@ async fn a_link_takes_changes_only_with_every_piece_in_place() {
     assert!(!monitor.can_change());
     assert_eq!(monitor.certificates(), None);
     foreign.stop().await.unwrap();
+
+    // A failover hub, given as a socket or a dial, unbinds it too.
+    let other = ScPortTls::new(site.node(&[&site.first]));
+    let socket = bounded(other.dial_hub(hub_url)).await.unwrap();
+    let by_socket = built(true).await.with_failover(socket);
+    let by_dial = built(true).await.with_failover_connector(|| async {
+        Err::<super::super::TlsWebSocket, _>(bacnet_types::error::Error::invalid_config(
+            "a failover dial of its own",
+        ))
+    });
+    for mut failover in [by_socket, by_dial] {
+        let _rx = bounded(failover.start()).await.unwrap();
+        let monitor = failover.link_monitor();
+        assert!(!monitor.can_change());
+        assert_eq!(monitor.certificates(), None);
+        failover.stop().await.unwrap();
+    }
 
     let mut direct = built(true).await.with_direct_tls(site.node(&[&site.first]));
     let _rx = bounded(direct.start()).await.unwrap();

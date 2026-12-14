@@ -340,6 +340,10 @@ pub(in crate::server) async fn restore_before_dial(
     let Some((at, stored)) = stored else {
         return Ok(());
     };
+    // The start refuses a port that was lent the same link view as
+    // another; nothing is lent yet, but every BACnet/SC port of a builder's
+    // database is published on its one link, so any second port shares it.
+    // Counting ports can refuse more than the start would, never less.
     if ports.len() > 1 {
         return Err(refused(
             at,

@@ -365,3 +365,55 @@ async fn a_refused_disconnect_request_is_not_a_fatal_result() {
     );
     assert!(logs.matching("BACnet/SC fatal BVLC-Result").is_empty());
 }
+
+/// An activation's sweep sent just before `stop` is ready in the same poll
+/// as the stop's Disconnecting (#2852): the stop wins, and still waits for
+/// its Disconnect-ACK, where a sweep taken would end that wait. The
+/// select's order is random, so the race runs enough times that a sweep
+/// taken first would show.
+#[cfg(feature = "sc-tls")]
+#[tokio::test(start_paused = true)]
+async fn a_sweep_ready_beside_a_stop_leaves_the_stop_waiting_for_its_ack() {
+    use bacnet_test_pki::{Ca, Spec};
+    use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges};
+    use bacnet_types::sync::MutexExt;
+
+    let ca = Ca::new();
+    let node = ca.leaf(Spec::names(["node"]));
+    for round in 0..16 {
+        let tls = crate::sc_tls::ScNodeTlsConfig::from_der(
+            vec![ca.der()],
+            vec![node.der()],
+            node.key().der(),
+        );
+        let port = crate::sc_tls::ScPortTls::new(tls.unwrap());
+        let (socket, probe) = recorder();
+        let mut transport = ScTransport::new(socket, NODE_VMAC).with_device_uuid([1; 16]);
+        *transport.observer.port_tls.locked() = Some(port.clone());
+        let (started, ()) = tokio::join!(transport.start(), hub_accept(&probe.hub, [0x10; 6]));
+        let _rx = started.unwrap();
+        let hub = probe.hub;
+        let answer = tokio::spawn(async move {
+            let request = disconnect_request(&hub).await;
+            tokio::time::sleep(ANSWER_AFTER).await;
+            send_ack(&hub, request.message_id).await;
+            hub
+        });
+        // Every task idle: the receive loop waits in its select, with the
+        // sweep's branch on.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        let renewed = ca.certify(node.key(), Spec::names(["node"]));
+        let mut changes = ScPortChanges::default();
+        changes.certificates = Some(ScPortCertificatePems::new(
+            renewed.pem().into_bytes(),
+            [ca.pem().into_bytes(), Vec::new()],
+        ));
+        port.prepare(&changes).unwrap().swap().unwrap().run();
+        let began = Instant::now();
+        transport.stop().await.unwrap();
+        let took = began.elapsed();
+        assert!(took >= ANSWER_AFTER, "round {round}: {took:?}");
+        let _hub = answer.await.unwrap();
+    }
+}

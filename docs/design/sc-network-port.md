@@ -1036,16 +1036,34 @@ late-finishing handshake is closed.
 chain a hub presents on each attempt, successful or refused, bounded by
 the peer chain limit (`attempt_capture.rs`, #2891); today that copy goes
 only into the attempt's refusal or the session's peer details
-(`sc_tls.rs:220-240`). PR 3 keeps the last one on the link. Step 3 runs the new configuration's own
-hub verifier on it, with the host of the hub URL the link dials, so the
-name check, key pins, chain limit and authentication policy all take
-part. Keeping the chain of a refused attempt matters for recovery: a hub
-reissued under a new CA is refused under the old trust, and the operator
-who installs the new issuer needs the check to see that hub's chain.
-When no chain is held (after a restart, before the first attempt), the
-check cannot run; the activation goes ahead, and the log and
-Command_Validation_Result's detail say the hub was not checked. A
-failover hub we have no chain for is treated the same.
+(`sc_tls.rs:220-240`). PR 3 keeps the last one on the link, with
+whether the configuration that attempt ran under took it and which
+configuration that was. Step 3 runs the new configuration's own hub
+verifier on it, with the host of the hub URL the link dials, so the name
+check, key pins and chain limit take part. The authentication policy
+does not: it judges the handshake after the verifier, in `connect`, and
+a port change leaves it as it was.
+
+The check refuses only a change that would cut off a hub the running
+configuration took (Decision (lead, 2026-12-14)). A chain the running
+configuration took, on an attempt made since the latest swap, must pass
+the new verifier, or the activation is refused. A chain it did not take
+never refuses: anyone who answers once at the hub's address (a spoofed
+name, a misconfigured replacement) leaves such a chain, and if it could
+refuse, it would block every later activation, the one that removes a
+compromised CA included. So a refused chain is checked under the new
+configuration all the same: when it passes, the change goes ahead (a hub
+reissued under a new CA, refused under the old trust, which the operator
+installs the new issuer for); when it fails too, the change goes ahead
+and the link logs at info that the hub's last chain is refused under the
+running trust and the new one alike, so the change makes the hub no
+worse. A chain taken before the latest swap counts as not taken. A
+resumed handshake gives the chain of the session it resumes, which the
+TLS library keeps with the ticket, and every session it resumes was made
+under the running configuration. When no chain is held (after a restart, before the first attempt),
+the check cannot run; the activation goes ahead, and the log says the
+hub was not checked. A failover hub we have no chain for is treated the
+same.
 
 **No fallback** (decided, §10.1). If the device cannot reach its hub
 after an activation, it stays on the activated configuration, reports
@@ -2197,11 +2215,16 @@ and one store per port follow in part 2.
   hub verifier stack, the one its hub dial installs below the observing
   wrapper (chain limit, the library's chain and date checks, the name
   check and pins), now kept in `ClientConfigs`, asked about the chain the
-  hub last presented, at the dialled name, by the system clock. A
-  failure is CERTIFICATE_INVALID on Issuer_Certificate_Files. The chain
-  is kept from accepted and refused attempts alike; a resumed handshake
-  carries none, so the earlier one stays. With none held the activation
-  goes ahead and the link logs at info that the hub was not checked.
+  hub last presented, at the dialled name, by the system clock. The
+  chain is kept from accepted and refused attempts alike, each with its
+  dial's verdict (the dial came through) and generation, and the
+  rule of §6.5 applies: a failure is CERTIFICATE_INVALID on
+  Issuer_Certificate_Files only for a chain taken under the running
+  generation; any other failure goes ahead with an info log. A dial the
+  hub refused after this end's verifier passed counts as not taken, which
+  can only let a change through. A resumed dial gives the chain of the
+  session it resumes (tested). With none held the activation goes ahead and
+  the link logs at info that the hub was not checked.
 - *The swap* checks that no swap was made since the preparation, then
   replaces the configuration and the certificates and moves the
   generation on. Every configuration it installs has new TLS
@@ -2219,8 +2242,11 @@ and one store per port follow in part 2.
   more: a spare reconnect, never a connection on the old trust.
 - *Stop and an activation.* The swap is synchronous under the guard and
   the reconnect a watch send, so neither waits on the link. The sweep's
-  branch is off while stop's Disconnect-Request is out, and a sweep
-  after stop reaches no receiver. A stop during the recovery a sweep
+  branch is off while stop's Disconnect-Request is out, and checks the
+  state again when it is taken, as the heartbeat's does, so a sweep
+  ready in the same poll as a stop's Disconnecting leaves the stop
+  waiting for its Disconnect-ACK (tested on Tokio's paused clock). A
+  sweep after stop reaches no receiver. A stop during the recovery a sweep
   started ends it as any stop ends recovery.
 
 **Where the note was silent, and what was decided here.**
@@ -2231,6 +2257,10 @@ and one store per port follow in part 2.
 - *Reconnects are required.* A link without them would lose its hub at
   the first activation and never dial again, so it takes no change; it
   still restores a stored set before its first dial.
+- *The swap does not check the hub chain again.* A dial that keeps a
+  new chain between `prepare` and the swap is not seen by that
+  activation: the window is inside one activation call, and the next
+  activation checks the new chain.
 - *The PEM text of a built link* is what this stack writes from DER, not
   the text the application loaded: comparisons with storage are of whole
   files, so a stored set from another writer whose text differs only in

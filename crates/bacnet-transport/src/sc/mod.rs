@@ -612,7 +612,11 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                         }
                         // An activation changed the TLS configuration: give up the
                         // connection made under the old one, and dial again (#2852).
+                        // A stop that began since the guard was read wins.
                         Some(()) = port_status::swept(&mut sweeps), if !disconnecting => {
+                            if *connection_states.borrow() == ScConnectionState::Disconnecting {
+                                continue;
+                            }
                             current_reusable = false;
                             recovery::retire(&ws_clone, &mut primary_ws, &conn, &state_tx, &restore_disconnect_task).await;
                             observer.disconnected(Cause::LocalClose);

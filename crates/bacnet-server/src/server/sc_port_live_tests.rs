@@ -3,8 +3,9 @@
 //! builder's first dial (Decision (lead, 2026-12-13)), so a hub the built
 //! trust would take and the stored trust would not never completes a
 //! handshake; a stored set the link refuses refuses the build before any
-//! connection; and a stored set that passes runs from the first dial, the
-//! start finding it in force.
+//! connection, as do storage that can't be read and a set stored for a
+//! port that shares the link; and a stored set that passes runs from the
+//! first dial, the start finding it in force.
 use super::*;
 use crate::server::warn_spy::WarnSpy;
 use bacnet_objects::DeviceIdentity;
@@ -58,11 +59,24 @@ impl Site {
 
     /// Port 2's builder, over `store`, toward `hub`.
     fn builder(&self, hub: SocketAddr, store: &Arc<Store>) -> sc_builder::ScServerBuilder {
-        let identity = DeviceIdentity::new(2852, 0)
+        self.builder_of(&[2], hub, store)
+    }
+
+    /// The builder of a device with the BACnet/SC ports `instances`, all
+    /// on the one link.
+    fn builder_of(
+        &self,
+        instances: &[u32],
+        hub: SocketAddr,
+        store: &Arc<Store>,
+    ) -> sc_builder::ScServerBuilder {
+        let mut identity = DeviceIdentity::new(2852, 0)
             .unwrap()
-            .with_device_uuid(sc_builder::TEST_DEVICE_UUID)
-            .with_network_port(NetworkPortEntry::sc(2, 20, VMAC))
-            .unwrap();
+            .with_device_uuid(sc_builder::TEST_DEVICE_UUID);
+        for &instance in instances {
+            let entry = NetworkPortEntry::sc(instance, 10 * instance, VMAC);
+            identity = identity.with_network_port(entry).unwrap();
+        }
         BACnetServer::sc_builder()
             .device(identity)
             .hub_url(&format!("wss://127.0.0.1:{}", hub.port()))
@@ -162,23 +176,48 @@ async fn a_stored_set_the_link_refuses_refuses_the_build_before_any_connection()
 }
 
 /// A stored set that passes runs from the builder's first dial: the hub,
-/// issued by the first CA, takes the node on the second CA's certificate,
-/// the start finds the set in force and changes nothing, and the
-/// difference from what the builder was given is logged once.
+/// issued by the first CA, admits the node only on the stored operational
+/// certificate (a certificate binding names its SHA-256), so the one it
+/// was given is refused; the start finds the set in force and changes
+/// nothing, and the difference from what the builder was given is logged
+/// once.
 #[tokio::test]
 async fn a_stored_set_that_passes_runs_from_the_first_dial() {
+    use bacnet_transport::sc_hub::{ScHubCertificateBinding, ScHubCertificateBindings};
     let (spy, _guard) = WarnSpy::install();
     let site = Site::new();
+    let stored = site.stored([&site.second, &site.first]);
+    let digest = bacnet_transport::sc_tls::certificate_sha256(&stored.operational_certificate);
+    let binding = ScHubCertificateBinding::new(
+        sc_builder::TEST_DEVICE_UUID,
+        vec![VMAC],
+        vec![digest.unwrap()],
+    );
+    let bindings = ScHubCertificateBindings::new(vec![binding.unwrap()]).unwrap();
     let leaf = site.first.leaf(Spec::names(["127.0.0.1"]));
     let cas = vec![site.first.der(), site.second.der()];
     let tls = ScHubTlsConfig::from_der(cas, leaf.chain(), leaf.key().der()).unwrap();
+    let tls = tls.with_certificate_bindings(bindings);
     let hub = bounded(ScHub::start("127.0.0.1:0", tls, [0x10; 6], [0x10; 16]))
         .await
         .unwrap();
+    let hub_addr = hub.local_addr().unwrap();
+
+    let empty = Arc::new(Store::default());
+    assert!(
+        bounded(site.builder(hub_addr, &empty).build())
+            .await
+            .is_err()
+    );
+    assert_eq!(bounded(hub.status()).await.admin_denied, 1);
+
     let store = Arc::new(Store::default());
-    store.put(port(), site.stored([&site.second, &site.first]));
-    let builder = site.builder(hub.local_addr().unwrap(), &store);
-    let mut server = bounded(builder.build()).await.unwrap();
+    store.put(port(), stored);
+    let mut server = bounded(site.builder(hub_addr, &store).build())
+        .await
+        .unwrap();
+    let status = bounded(hub.status()).await;
+    assert_eq!((status.admin_denied, status.client_count), (1, 1));
     let differ = spy
         .warnings()
         .into_iter()
@@ -186,4 +225,31 @@ async fn a_stored_set_that_passes_runs_from_the_first_dial() {
         .count();
     assert_eq!(differ, 1);
     server.stop().await.unwrap();
+}
+
+/// Storage that can't be read refuses the build before any connection,
+/// as does a set stored for a port that shares the link with another:
+/// the builder refuses any set once the link has more than one port.
+#[tokio::test]
+async fn unreadable_storage_and_a_shared_link_refuse_the_build_before_any_connection() {
+    let site = Site::new();
+    let (hub, counts) = counting_hub(&site.first).await;
+    let unreadable = Arc::new(Store::default());
+    unreadable.fail_loads("the disk is gone");
+    let shared = Arc::new(Store::default());
+    shared.put(port(), site.stored([&site.second, &site.first]));
+    for (builder, why) in [
+        (
+            site.builder(hub, &unreadable),
+            "its storage could not be read",
+        ),
+        (site.builder_of(&[2, 3], hub, &shared), "it shares its link"),
+    ] {
+        let Err(error) = bounded(builder.build()).await else {
+            panic!("refused: {why}");
+        };
+        let text = Error::from(error).to_string();
+        assert!(text.contains(&format!("BACnet/SC port 2: {why}")), "{text}");
+    }
+    assert_eq!(counts[0].load(Ordering::SeqCst), 0);
 }

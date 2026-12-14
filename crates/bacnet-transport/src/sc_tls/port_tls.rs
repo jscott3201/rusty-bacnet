@@ -82,8 +82,23 @@ struct State {
     /// Whether a hub dial has begun.
     dialled: bool,
     /// The chain the hub presented on the latest attempt that got one,
-    /// accepted or refused, and the name it was dialled at.
-    hub_chain: Option<(Vec<CertificateDer<'static>>, ServerName<'static>)>,
+    /// accepted or refused. A resumed dial gives the chain of the session
+    /// it resumes, which the TLS library keeps with the ticket.
+    hub_chain: Option<HubChain>,
+}
+
+/// The chain a hub presented on one dial, and what that dial made of it.
+#[derive(Clone)]
+struct HubChain {
+    chain: Vec<CertificateDer<'static>>,
+    /// The name the hub was dialled at.
+    name: ServerName<'static>,
+    /// The generation of the configuration the dial ran under.
+    generation: u64,
+    /// Whether that configuration took the hub: the dial came through. A
+    /// dial the hub itself refused after this end's check passed counts
+    /// as not taken, which only lets an activation go ahead.
+    accepted: bool,
 }
 
 impl ScPortTls {
@@ -175,8 +190,9 @@ impl ScPortTls {
     }
 
     /// Dial the hub at `url` with the configuration in effect, keep the
-    /// chain the hub presented, and close a connection whose configuration
-    /// a swap replaced while it was being made.
+    /// chain the hub presented and whether the dial took it, and close a
+    /// connection whose configuration a swap replaced while it was being
+    /// made.
     pub(crate) async fn dial_hub(&self, url: &str) -> Result<TlsWebSocket, Error> {
         let (config, generation) = {
             let mut state = self.shared.state.locked();
@@ -198,7 +214,12 @@ impl ScPortTls {
         });
         let mut state = self.shared.state.locked();
         if let (Some(chain), Ok(name)) = (chain.filter(|chain| !chain.is_empty()), name) {
-            state.hub_chain = Some((chain, name));
+            state.hub_chain = Some(HubChain {
+                chain,
+                name,
+                generation,
+                accepted: dialled.is_ok(),
+            });
         }
         if dialled.is_ok() && state.generation != generation {
             return Err(ScConnectError::websocket(
@@ -237,7 +258,11 @@ impl ScPortTls {
 
     /// Check `changes` and build what would run them, with no guard held:
     /// the candidate's verdict on the certificates, then the hub-chain
-    /// check under the new configuration (design note §6.5).
+    /// check under the new configuration (design note §6.5). The check
+    /// refuses only a change that would cut off a hub the running
+    /// configuration took: a chain its dial did not take (a stranger at
+    /// the hub's address, or a hub reissued under issuers this end does
+    /// not trust yet), or one taken before the latest swap, never refuses.
     pub(crate) fn prepare(
         &self,
         changes: &ScPortChanges,
@@ -255,7 +280,18 @@ impl ScPortTls {
             return Ok(Box::new(Unchanged));
         };
         match &hub_chain {
-            Some((chain, name)) => check_hub_chain(&config, chain, name)?,
+            Some(kept) => {
+                let taken = kept.accepted && kept.generation == generation;
+                match check_hub_chain(&config, &kept.chain, &kept.name) {
+                    Ok(()) => {}
+                    Err(refusal) if taken => return Err(refusal),
+                    Err(_) => info!(
+                        "BACnet/SC port: the new issuers would refuse the hub's last certificate \
+                         chain, which the running configuration did not take either; the change \
+                         goes ahead"
+                    ),
+                }
+            }
             None => info!(
                 "BACnet/SC port: no hub certificate chain is held yet, so the new issuers \
                  were not checked against the hub's"
