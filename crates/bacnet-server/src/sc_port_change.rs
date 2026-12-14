@@ -245,3 +245,144 @@ fn saturating_add(counter: &AtomicU64) {
         Some(n.saturating_add(1))
     });
 }
+
+/// One change the application stages on one of its server's BACnet/SC
+/// ports with [`ScPortControl::stage`](crate::server::ScPortControl::stage)
+/// (#2852, design note §6.4): it waits, as a peer's granted write waits,
+/// until an activation puts it into effect. Its `Debug` gives the length of
+/// a certificate, never its octets.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScPortStage {
+    /// SC_Direct_Connect_Initiate_Enable.
+    DirectInitiate(bool),
+    /// SC_Direct_Connect_Accept_Enable.
+    DirectAccept(bool),
+    /// The operational certificate File's data: one PEM certificate, or
+    /// nothing to empty the File.
+    OperationalCertificate(Vec<u8>),
+    /// An issuer certificate File's data, as for the operational one.
+    IssuerCertificate {
+        /// The issuer slot, 1 or 2.
+        slot: u8,
+        /// One PEM certificate, or nothing to empty the slot.
+        pem: Vec<u8>,
+    },
+}
+
+impl ScPortStage {
+    /// The kind of change this is.
+    pub fn kind(&self) -> ScPortChangeKind {
+        match self {
+            Self::DirectInitiate(_) => ScPortChangeKind::DirectInitiate,
+            Self::DirectAccept(_) => ScPortChangeKind::DirectAccept,
+            Self::OperationalCertificate(_) => ScPortChangeKind::OperationalCertificate,
+            Self::IssuerCertificate { slot, .. } => ScPortChangeKind::IssuerCertificate(*slot),
+        }
+    }
+}
+
+impl std::fmt::Debug for ScPortStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DirectInitiate(on) => f.debug_tuple("DirectInitiate").field(on).finish(),
+            Self::DirectAccept(on) => f.debug_tuple("DirectAccept").field(on).finish(),
+            Self::OperationalCertificate(pem) => f
+                .debug_struct("OperationalCertificate")
+                .field("octets", &pem.len())
+                .finish(),
+            Self::IssuerCertificate { slot, pem } => f
+                .debug_struct("IssuerCertificate")
+                .field("slot", slot)
+                .field("octets", &pem.len())
+                .finish(),
+        }
+    }
+}
+
+/// Why the application's call on a BACnet/SC port
+/// ([`ScPortControl`](crate::server::ScPortControl)) was refused. A
+/// refused call changed nothing on the port, except as
+/// [`Refused`](Self::Refused) says for an activation.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ScPortApiError {
+    /// The server is stopping or has stopped.
+    Stopped,
+    /// The server's database holds no BACnet/SC port at this instance.
+    UnknownPort {
+        /// The instance asked for.
+        instance: u32,
+    },
+    /// The server's start decided that changes to its BACnet/SC ports
+    /// can't be put into effect, and why
+    /// ([`BACnetServer::sc_port_activation`](crate::server::BACnetServer::sc_port_activation)):
+    /// a change staged could never take effect, so none is taken.
+    ActivationOff(ScPortActivation),
+    /// The port takes no changes: it claims a revision below 24, shares
+    /// its link with another port, or its link can't change.
+    TakesNoChanges {
+        /// The port's instance.
+        instance: u32,
+    },
+    /// The port lends a hub, whose certificates are the application's to
+    /// change through the hub's own configuration.
+    HubLent {
+        /// The port's instance.
+        instance: u32,
+    },
+    /// Nothing waits on the port, so an activation would put nothing into
+    /// effect.
+    NothingWaits {
+        /// The port's instance.
+        instance: u32,
+    },
+    /// Refused as a peer's request would be, with its class and code: a
+    /// certificate the TLS library does not take (SECURITY /
+    /// CERTIFICATE_MALFORMED), or any certificate on a build without
+    /// `sc-tls`, which has no TLS library to judge one (SERVICES /
+    /// FILE_ACCESS_DENIED), one too long for its File (OBJECT /
+    /// FILE_FULL), a set the link refuses (PROPERTY /
+    /// INVALID_CONFIGURATION_DATA), a change that moved on since it was
+    /// copied (SERVICES / SERVICE_REQUEST_DENIED, or OBJECT / BUSY for a
+    /// validation), or storage's error. For an activation, storage is back
+    /// in step with the values in effect before this comes back, as after
+    /// a refused ReinitializeDevice.
+    Refused(bacnet_types::error::Error),
+}
+
+impl std::fmt::Display for ScPortApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stopped => f.write_str("the server is stopping or stopped"),
+            Self::UnknownPort { instance } => {
+                write!(f, "the server holds no BACnet/SC port {instance}")
+            }
+            Self::ActivationOff(activation) => write!(
+                f,
+                "BACnet/SC port changes can't be activated on this server: {activation:?}"
+            ),
+            Self::TakesNoChanges { instance } => {
+                write!(f, "BACnet/SC port {instance} takes no changes")
+            }
+            Self::HubLent { instance } => write!(
+                f,
+                "BACnet/SC port {instance} lends a hub, whose certificates are the \
+                 application's to change through the hub"
+            ),
+            Self::NothingWaits { instance } => {
+                write!(f, "nothing waits on BACnet/SC port {instance}")
+            }
+            Self::Refused(error) => write!(f, "refused: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ScPortApiError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Refused(error) => Some(error),
+            _ => None,
+        }
+    }
+}

@@ -342,6 +342,20 @@ impl ScPortGate {
         })
     }
 
+    /// Log a change the application makes through its own API
+    /// (`sc_port_api`). No policy is asked, since the application owns
+    /// the device, and no allow is counted. A call refused for want of a
+    /// decision (a write that landed meanwhile moved the generation, or
+    /// the target changed under the guard) still counts in `deny_total`,
+    /// as any change reached with no decision made for it does.
+    pub(super) fn made_by_application(&self, port: ObjectIdentifier, kind: ScPortChangeKind) {
+        info!(
+            port = port.instance_number(),
+            ?kind,
+            "BACnet/SC port change made by the application"
+        );
+    }
+
     /// Say why octets written to a certificate File are refused with the
     /// policy unasked. Never the octets.
     pub(super) fn refuse_unasked(&self, target: &ScPortTarget, reason: &'static str) {
