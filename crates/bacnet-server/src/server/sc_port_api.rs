@@ -147,6 +147,9 @@ impl<T: TransportPort + 'static> ScPortControl<'_, T> {
     {
         super::local_writes::local_runtime().map_err(ScPortApiError::Refused)?;
         let server = self.server;
+        // Stop seals the broadcaster and closes the task set in one step,
+        // under `&mut self`, so the closed set below refuses as well: this
+        // is defence in depth, and where the call's network comes from.
         let network = server
             .active_network()
             .map_err(|_| ScPortApiError::Stopped)?;
@@ -166,7 +169,14 @@ impl<T: TransportPort + 'static> ScPortControl<'_, T> {
         server.request_tasks.spawn(async move {
             let _ = answer.send(work(call).await);
         });
-        answered.await.unwrap_or(Err(ScPortApiError::Stopped))
+        match answered.await {
+            Ok(answer) => answer,
+            // Dropped unrun or aborted by stop.
+            Err(_) if !server.broadcaster.is_open() => Err(ScPortApiError::Stopped),
+            // The task panicked (a link's check, say): refused, as a save
+            // that panics is (`sc_port_activation`).
+            Err(_) => Err(refused(ErrorClass::SERVICES, ErrorCode::OTHER)),
+        }
     }
 }
 
@@ -241,6 +251,10 @@ impl<T: TransportPort + 'static> Call<T> {
                     .stage_row(kind, property, PropertyValue::Boolean(on))
                     .await;
             }
+            ScPortStage::IssuerCertificate { slot, .. } if !matches!(slot, 1 | 2) => {
+                // A port has two issuer slots.
+                return Err(refused(ErrorClass::PROPERTY, ErrorCode::VALUE_OUT_OF_RANGE));
+            }
             ScPortStage::OperationalCertificate(pem)
             | ScPortStage::IssuerCertificate { pem, .. } => (
                 PropertyIdentifier::FILE_SIZE,
@@ -298,7 +312,17 @@ impl<T: TransportPort + 'static> Call<T> {
         let mut audit = self.audit();
         audit.sc_port_writes(ScPortWrites::new(&self.gate, decisions));
         // File_Size 0 first, as a peer replacing a certificate writes it,
-        // then the certificate, in this one hold of the guard.
+        // then the certificate, in this one hold of the guard. A data write
+        // refused after File_Size 0 committed would leave the File empty
+        // with a change waiting; it can't be reached today: both writes
+        // are to the one target recognised above, both decisions are
+        // Allowed, and the octets were measured and judged ahead, so the
+        // File takes them once it is empty.
+        //
+        // No COV or event fanout follows, as it follows `write_local`:
+        // neither a Network Port nor a certificate File takes a COV
+        // subscription or reports events. A port that gains COV must
+        // revisit this.
         if unfit.is_none() {
             write(&mut db, &mut audit, file, property, value)?;
         }
@@ -412,8 +436,8 @@ impl<T: TransportPort + 'static> Call<T> {
                 }
                 Err(refused) => (Err(refused), None),
             };
-            for port in activated {
-                audit.sc_port_activation(&mut db, port, &Ok(()));
+            for (port, in_effect) in &activated {
+                audit.sc_port_activation(&mut db, *port, &Ok(()), Some(in_effect));
             }
             let outcome = run.map_err(|refusal| record(&mut audit, &mut db, self.port, refusal));
             let staged = staged.map(|mut staged| {
@@ -471,7 +495,7 @@ fn record<T: TransportPort + 'static>(
     (port, error): Refused,
 ) -> Error {
     let refused = Err(error);
-    audit.sc_port_activation(db, port.unwrap_or(called), &refused);
+    audit.sc_port_activation(db, port.unwrap_or(called), &refused, None);
     match refused {
         Err(error) => error,
         Ok(()) => unreachable!("a refusal"),

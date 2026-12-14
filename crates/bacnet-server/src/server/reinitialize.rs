@@ -495,8 +495,8 @@ pub(in crate::server) async fn guarded<'a>(
                     sc.gate
                         .activate(&mut db, &mut held, &mut activated, &mut reconnects)
                 })();
-                for port in &activated {
-                    report(Report::ScPort(*port, &Ok(())), &mut db);
+                for (port, in_effect) in &activated {
+                    report(Report::ScPort(*port, &Ok(()), Some(in_effect)), &mut db);
                 }
                 // Under the guard: which ports a refusal left with storage
                 // ahead, and what goes back.
@@ -515,7 +515,7 @@ pub(in crate::server) async fn guarded<'a>(
                 Err((port, error)) => {
                     let refused = Err(error);
                     if let Some(port) = port {
-                        report(Report::ScPort(port, &refused), &mut db);
+                        report(Report::ScPort(port, &refused, None), &mut db);
                     }
                     refused.map(|()| hooks)
                 }
@@ -582,9 +582,9 @@ pub(in crate::server) struct ScPorts<'a> {
 pub(in crate::server) enum Report<'a> {
     /// The request was accepted.
     Accepted(&'a ReinitializeContext),
-    /// A BACnet/SC port's waiting values were put into effect, or their
-    /// activation was refused.
-    ScPort(ObjectIdentifier, &'a Result<(), Error>),
+    /// A BACnet/SC port's waiting values were put into effect, with the
+    /// digests of what is now in effect, or their activation was refused.
+    ScPort(ObjectIdentifier, &'a Result<(), Error>, Option<&'a str>),
 }
 
 /// Full-server acceptance also owns the DCC restart transition and the
@@ -645,7 +645,9 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
         |report, db| {
             let context = match report {
                 Report::Accepted(context) => context,
-                Report::ScPort(port, result) => return audit.sc_port_activation(db, port, result),
+                Report::ScPort(port, result, in_effect) => {
+                    return audit.sc_port_activation(db, port, result, in_effect);
+                }
             };
             if matches!(
                 context.state,

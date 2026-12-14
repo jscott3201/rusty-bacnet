@@ -48,12 +48,14 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
     /// the port, under the port's audit policy.
     ///
     /// Called under the database guard, once the swap is made or
-    /// refused.
+    /// refused, with the digests the activation took for a port it
+    /// activated.
     pub(in crate::server) fn sc_port_activation(
         &mut self,
         db: &mut ObjectDatabase,
         port: ObjectIdentifier,
         result: &Result<(), Error>,
+        in_effect: Option<&str>,
     ) {
         self.before_lifecycle(
             db,
@@ -64,9 +66,16 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         );
         if let Some(pending) = self.pending.as_mut() {
             let instance = port.instance_number();
-            let in_effect = (db.sc_port_snapshot_internal(&port))
-                .map(|snapshot| super::sc_port_start::in_effect(&snapshot))
-                .unwrap_or_default();
+            // Taken by the activation for a port it activated; read here
+            // for a refusal.
+            let read;
+            let in_effect = match in_effect {
+                Some(in_effect) => in_effect,
+                None => {
+                    read = super::sc_port_activation::in_effect_on(db, port);
+                    &*read
+                }
+            };
             pending.notification.target_comment = Some(format!(
                 "BACnet/SC Network Port {instance}: activation of pending changes; {in_effect}"
             ));

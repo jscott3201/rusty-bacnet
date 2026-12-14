@@ -44,6 +44,8 @@ struct Link {
     reconnected: Arc<AtomicUsize>,
     /// Set, the link takes no changes.
     fixed: AtomicBool,
+    /// Set, its check panics.
+    panics: AtomicBool,
     /// What it was last asked to check or to prepare.
     asked: std::sync::Mutex<Option<ScPortChanges>>,
     /// Whether each check, preparation and swap found the database free.
@@ -79,6 +81,10 @@ impl ScPortStatus for Link {
         !self.fixed.load(Ordering::SeqCst)
     }
     fn check(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
+        assert!(
+            !self.panics.load(Ordering::SeqCst),
+            "the link's check panics"
+        );
         self.guards.note("check");
         *self.asked.lock().unwrap() = Some(changes.clone());
         #[cfg(feature = "sc-tls")]

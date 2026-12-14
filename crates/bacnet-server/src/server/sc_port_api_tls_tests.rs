@@ -151,3 +151,39 @@ async fn a_port_that_lends_a_hub_takes_no_certificate() {
     assert!(!site.pending().await);
     site.stop().await;
 }
+
+/// The activation's GENERAL record, naming three digests, fits a 480-octet
+/// APDU, the smallest a BACnet/SC device would plausibly take, confirmed or
+/// not: a record that did not fit would be dropped when it is encoded.
+#[tokio::test]
+async fn an_activation_record_with_three_digests_fits_a_small_apdu() {
+    let ca = Ca::new();
+    let leaf = ca.leaf(Spec::names(["node"]));
+    let site = tls_site(&ca, &leaf).await;
+    let other = Ca::new().pem().into_bytes();
+    let second = ScPortStage::IssuerCertificate {
+        slot: 2,
+        pem: other,
+    };
+    site.api().stage(second).await.unwrap();
+    let reissued = ca.certify(leaf.key(), Spec::names(["node"]));
+    let staged = ScPortStage::OperationalCertificate(reissued.pem().into_bytes());
+    site.api().stage(staged).await.unwrap();
+    site.api().activate().await.unwrap();
+    let records = site.records().await;
+    let general = |record: &&BACnetAuditNotification| record.operation == AuditOperation::GENERAL;
+    let mut record = records.iter().rfind(general).unwrap().clone();
+    assert!(
+        !record.target_comment.as_ref().unwrap().contains(" -"),
+        "{record:?}"
+    );
+    // The longest instance a port can have.
+    let comment = record.target_comment.take().unwrap();
+    record.target_comment = Some(comment.replace("Port 2:", "Port 4194302:"));
+    for confirmed in [true, false] {
+        let encoded =
+            crate::server::audit_reporter::encode_notification(&record, confirmed, 480, 0);
+        assert!(encoded.is_some(), "{} octets", comment.len());
+    }
+    site.stop().await;
+}

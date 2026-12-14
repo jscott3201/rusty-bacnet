@@ -8,6 +8,7 @@
 use super::*;
 use crate::sc_port_change::{ScPortActivation, ScPortApiError, ScPortStage};
 use bacnet_types::constructed::BACnetHealth;
+use std::task::Poll;
 
 const SUCCESS: (ErrorClass, ErrorCode) = (ErrorClass::OBJECT, ErrorCode::SUCCESS);
 
@@ -151,8 +152,11 @@ async fn a_call_that_would_do_nothing_is_refused() {
         slot: 3,
         pem: Vec::new(),
     };
-    let slot = site.api().stage(slot).await.unwrap_err();
-    assert!(matches!(slot, ScPortApiError::Refused(_)), "{slot:?}");
+    let ScPortApiError::Refused(slot) = site.api().stage(slot).await.unwrap_err() else {
+        panic!("refused as out of range");
+    };
+    let range = (ErrorClass::PROPERTY, ErrorCode::VALUE_OUT_OF_RANGE);
+    assert_eq!(bacnet_device_core::reply::error_fields(&slot), range);
     site.stop().await;
 
     // Two ports on one link: neither takes a change.
@@ -247,6 +251,9 @@ async fn an_activation_overtaken_by_a_write_is_refused() {
             panic!("refused as undecided");
         };
         assert_eq!(bacnet_device_core::reply::error_fields(&refused), DENIED);
+        // No policy was asked, but a refusal for want of a decision counts.
+        let activate = site.f.server.sc_port_decision_counters().activate;
+        assert_eq!((activate.allow_total, activate.deny_total), (0, 1));
         assert_eq!(site.link.activated.load(Ordering::SeqCst), 0);
         assert_eq!(site.read(PENDING).await, PropertyValue::Boolean(true));
         assert!(site.initiates().await);
@@ -307,8 +314,7 @@ async fn a_roll_back_that_fails_counts_through_the_api() {
 
 /// The activation's save is the counted one: a caller that stops polling
 /// leaves its task running, stop aborts the task as it aborts a request,
-/// and then waits for the save it began. (Real time: a save running holds
-/// a paused clock still.)
+/// finds the save counted and waits for it to land.
 #[tokio::test]
 async fn stop_waits_for_a_save_an_api_activation_left_running() {
     let site = site(None).await;
@@ -322,15 +328,42 @@ async fn stop_waits_for_a_save_an_api_activation_left_running() {
         done = site.api().activate() => panic!("activated: {done:?}"),
         () = site.store.begun() => {}
     }
-    let store = Arc::clone(&site.store);
+    let (store, saves) = (
+        Arc::clone(&site.store),
+        Arc::clone(&site.f.server.sc_ports.saves),
+    );
+    saves.at_stop.arm();
     let stopping = site.stop();
     tokio::pin!(stopping);
     tokio::select! {
-        () = &mut stopping => panic!("stop returned while a save was running"),
-        () = tokio::time::sleep(Duration::from_millis(300)) => {}
+        () = &mut stopping => panic!("stop returned without waiting for the save"),
+        () = saves.at_stop.reached() => {}
     }
+    saves.at_stop.resume();
+    let polled = std::future::poll_fn(|context| Poll::Ready(stopping.as_mut().poll(context)));
+    assert!(
+        polled.await.is_pending(),
+        "stop returned while the save was held"
+    );
     assert_eq!(store.saves(), 0);
     drop(held);
     stopping.await;
     assert_eq!(store.saves(), 1, "stop returned before the save landed");
+}
+
+/// A call whose task panics (here the link's check) is refused, not
+/// reported as a stop, and the server goes on taking calls.
+#[tokio::test]
+async fn a_call_that_panics_is_refused_not_stopped() {
+    let site = site(None).await;
+    site.link.panics.store(true, Ordering::SeqCst);
+    let refused = site.api().validate().await.unwrap_err();
+    let ScPortApiError::Refused(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    let other = (ErrorClass::SERVICES, ErrorCode::OTHER);
+    assert_eq!(bacnet_device_core::reply::error_fields(&refused), other);
+    site.link.panics.store(false, Ordering::SeqCst);
+    assert_eq!(result(&site.api().validate().await.unwrap()), SUCCESS);
+    site.stop().await;
 }

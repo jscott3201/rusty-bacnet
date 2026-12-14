@@ -2022,36 +2022,7 @@ the GENERAL record's SHA-256 of each activated File, from the copy in
 effect; `sc_port_activation` and a storage setter in Python. Built in
 part 2b, except the Python side: §6.17.
 
-**For 3b-4.**
-
-- *The stored set before the first handshake.* A real link connects
-  before the start's step runs (`ScServerBuilder` dials before it starts
-  the server, an own link starts in `network.start()`, a node's link
-  before the seat). Swapping afterwards would let connections made on the
-  built trust stand, a removed issuer included, so the live link must
-  take the stored set before it first connects: load and restore in the
-  builder ahead of the dial, or hold its connections until the start's
-  restore. Until then a stored set on a real link refuses the start.
-  This is a hard gate on whichever PR first implements `restore` on a
-  real link: the stored set is in force before the link's first connect,
-  the hub dial and direct accept both (Decision (lead, 2026-12-13): a
-  follow-up, not part 2a; today the window opens only with a stored set
-  on a real link, which refuses the start before any request is
-  served).
-- *A port with a lent hub.* Its certificate writes are refused (the
-  hub's TLS configuration is the application's), but a stored set on it
-  is not refused at start. A blanket refusal would refuse every restart
-  once the probe or an enable-only activation has saved the port, so
-  the rule needs a choice: refuse a stored set whose certificates differ
-  from the link's, or take only the enables from storage and the
-  certificates from the link.
-- *The live link's* `restore`, `certificates`, `prepare` and swap, and
-  the hub-chain check (§6.15).
-- *Reconnect* captures its own runtime `Handle` instead of calling
-  `tokio::spawn`, and its doc says the fallback never runs during runtime
-  shutdown.
-- *Link-wide activation* needs one store per port:
-  `FileScPortPersistence` refuses a second port.
+**For 3b-4.** Carried forward to §6.17.
 
 ### 6.17 As built (PR 3b-3, part 2b)
 
@@ -2085,7 +2056,10 @@ change, so on a real link every call is refused as activation off.
   the generation check (`check_staged`) and the swap, and the roll-back
   of storage after a refusal, then the reconnect with nothing held.
 - *Logged and audited.* Each call is logged at info as the
-  application's; no policy decision is counted. A stage and a
+  application's. No policy is asked and no allow is counted, but a call
+  refused for want of a decision (a write that landed meanwhile, or a
+  target that changed under the guard) counts in `deny_total`, as any
+  change reached with no decision does. A stage and a
   validation are recorded as the writes they are, an activation as the
   GENERAL record a ReinitializeDevice's makes, all from the local
   device with no invoke ID. A refused certificate is recorded as the
@@ -2115,12 +2089,19 @@ change, so on a real link every call is refused as activation off.
 - An activation with nothing waiting is refused (`NothingWaits`), where a
   ReinitializeDevice ACTIVATE_CHANGES with nothing waiting is still
   acknowledged.
-- A stage writes through the database alone, as `write_local` does not:
-  no COV or event fanout follows, since none of these rows or Files is
-  reported.
+- A stage writes through the database alone: no COV or event fanout
+  follows, as it follows `write_local`. Neither the Network Port nor a
+  certificate File takes a COV subscription (SubscribeCOV and
+  SubscribeCOVProperty refuse them), both have no event state, and
+  neither saves through durable writes. A Network Port that gains COV
+  must revisit this.
+- A task that panics (a link's check, say) is refused with SERVICES /
+  OTHER, as a save that panics is; `Stopped` only when stop has begun.
+- An issuer slot other than 1 or 2 is refused with PROPERTY /
+  VALUE_OUT_OF_RANGE.
 - The generation is checked twice under the write guard, by the gate
-  and by the port's own activation; either alone refuses a write that
-  landed after the save.
+  (`check_staged`, which counts the refusal) and by the port's own
+  activation; either alone refuses a write that landed after the save.
 
 **For Python (the next PR).** The port API on `BACnetServer` through
 `py_async`, `sc_port_activation` readable, and a storage setter (§6.4's
