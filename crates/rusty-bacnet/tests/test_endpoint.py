@@ -418,6 +418,7 @@ class BipLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     "confirmed_full_drops",
                     "answer_full_drops",
                     "policy_full_drops",
+                    "number_control_full_drops",
                     "client_seat_apdus",
                     "client_seat_full_drops",
                     "client_seat_control_full_drops",

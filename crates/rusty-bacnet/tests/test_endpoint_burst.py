@@ -20,6 +20,7 @@ FULL_DROP_KEYS = (
     "confirmed_full_drops",
     "answer_full_drops",
     "policy_full_drops",
+    "number_control_full_drops",
 )
 
 

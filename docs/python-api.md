@@ -8612,6 +8612,9 @@ queue refuses counts in `client_seat_full_drops`), `answer_full_drops`
 queue from the endpoint's own: 64 slots at the default capacity, 4 at 16)
 and `policy_full_drops`
 (malformed or refused APDUs), and logged at most once every 10 seconds.
+`number_control_full_drops` counts the network-number controls
+(What-Is-Network-Number and Network-Number-Is) the full queue of the
+endpoint's network-number owner had no room for.
 `queue_capacity` (default 256) sizes each queue; from 2 up each keeps at
 least one slot in reserve, and a capacity of 1 keeps none. A dropped answer
 costs its call an APDU timeout before a retry (the endpoints default to

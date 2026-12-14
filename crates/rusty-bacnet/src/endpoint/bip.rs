@@ -683,6 +683,10 @@ impl PyBipEndpoint {
                 dict.set_item("confirmed_full_drops", snapshot.0.confirmed_full_drops)?;
                 dict.set_item("answer_full_drops", snapshot.0.answer_full_drops)?;
                 dict.set_item("policy_full_drops", snapshot.0.policy_full_drops)?;
+                dict.set_item(
+                    "number_control_full_drops",
+                    snapshot.0.number_control_full_drops,
+                )?;
                 snapshot.4.add_to(&dict)?;
                 Ok(dict.into_any().unbind())
             })
