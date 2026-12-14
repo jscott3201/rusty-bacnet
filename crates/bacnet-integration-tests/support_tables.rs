@@ -87,7 +87,7 @@ const PYTHON_METHOD_SUFFIXES: &[&str] = &[
 /// fails on a method that is neither here nor named after a service, and on
 /// an entry here the stub no longer has.
 const PYTHON_OTHER_METHODS: &[&str] = &[
-    "__init__",
+    "__new__",
     "__aenter__",
     "__aexit__",
     "stop",

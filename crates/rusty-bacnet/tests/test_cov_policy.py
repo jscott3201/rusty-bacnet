@@ -229,7 +229,7 @@ class CovPolicyConstructorTests(unittest.TestCase):
                   if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)}
         self.assertEqual(fields, KEYS)
         init = next(node for node in classes["BACnetServer"].body
-                    if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+                    if isinstance(node, ast.FunctionDef) and node.name == "__new__")
         argument = next(arg for arg in init.args.kwonlyargs if arg.arg == "cov_policy")
         assert argument.annotation is not None
         self.assertEqual(ast.unparse(argument.annotation), "CovPolicy | None")

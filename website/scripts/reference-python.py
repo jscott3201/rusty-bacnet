@@ -307,6 +307,9 @@ def render_class(node: ast.ClassDef, group: str, errors: set[str], source_lines:
             if isinstance(following, ast.Expr) and isinstance(following.value, ast.Constant) and isinstance(following.value.value, str):
                 note = " ".join(filter(None, [note, " ".join(following.value.value.split())]))
             fields.append((stmt.target.id, code(stmt.annotation), note))
+        elif kind == "enum" and isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            # An IntEnum's members, `NAME = value` as the typing spec writes them.
+            constants.append(stmt.targets[0].id)
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if stmt.name in SKIPPED_DUNDERS:
                 continue

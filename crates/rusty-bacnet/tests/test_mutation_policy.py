@@ -34,7 +34,7 @@ class MutationPolicyConfigurationTests(unittest.TestCase):
         )
         constructor = next(
             n for n in server.body
-            if isinstance(n, ast.FunctionDef) and n.name == "__init__"
+            if isinstance(n, ast.FunctionDef) and n.name == "__new__"
         )
         index = next(
             i for i, arg in enumerate(constructor.args.kwonlyargs)

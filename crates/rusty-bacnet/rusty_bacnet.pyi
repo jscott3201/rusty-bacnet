@@ -12,7 +12,17 @@ import ipaddress
 import os
 import pathlib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any, Awaitable, Literal, NotRequired, Optional, TypedDict, Union
+from typing import (
+    Any,
+    Awaitable,
+    Literal,
+    NotRequired,
+    Optional,
+    TypedDict,
+    Union,
+    final,
+    type_check_only,
+)
 
 UNSPECIFIED: Literal[255]
 """What an unspecified date or time field holds, the year included: dates
@@ -25,6 +35,7 @@ year 255 AD, not a wildcard."""
 # Enum types
 # ---------------------------------------------------------------------------
 
+@final
 class ObjectType:
     """BACnet object type enumeration (Clause 12).
 
@@ -107,13 +118,14 @@ class ObjectType:
         """The constant's name (``"ANALOG_INPUT"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class PropertyIdentifier:
     """BACnet property identifier enumeration (Clause 12).
 
@@ -657,7 +669,7 @@ class PropertyIdentifier:
         """The constant's name (``"ACKED_TRANSITIONS"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
@@ -675,14 +687,14 @@ class ErrorClass(enum.IntEnum):
     0 to 65535 raises ValueError.
     """
 
-    DEVICE: ErrorClass
-    OBJECT: ErrorClass
-    PROPERTY: ErrorClass
-    RESOURCES: ErrorClass
-    SECURITY: ErrorClass
-    SERVICES: ErrorClass
-    VT: ErrorClass
-    COMMUNICATION: ErrorClass
+    DEVICE = 0
+    OBJECT = 1
+    PROPERTY = 2
+    RESOURCES = 3
+    SECURITY = 4
+    SERVICES = 5
+    VT = 6
+    COMMUNICATION = 7
 
     @classmethod
     def from_raw(cls, value: int) -> ErrorClass:
@@ -704,235 +716,235 @@ class ErrorCode(enum.IntEnum):
     0 to 65535 raises ValueError.
     """
 
-    OTHER: ErrorCode
-    AUTHENTICATION_FAILED: ErrorCode
-    CONFIGURATION_IN_PROGRESS: ErrorCode
-    DEVICE_BUSY: ErrorCode
-    DYNAMIC_CREATION_NOT_SUPPORTED: ErrorCode
-    FILE_ACCESS_DENIED: ErrorCode
-    INCOMPATIBLE_SECURITY_LEVELS: ErrorCode
-    INCONSISTENT_PARAMETERS: ErrorCode
-    INCONSISTENT_SELECTION_CRITERION: ErrorCode
-    INVALID_DATA_TYPE: ErrorCode
-    INVALID_FILE_ACCESS_METHOD: ErrorCode
-    INVALID_FILE_START_POSITION: ErrorCode
-    INVALID_OPERATOR_NAME: ErrorCode
-    INVALID_PARAMETER_DATA_TYPE: ErrorCode
-    INVALID_TIMESTAMP: ErrorCode
-    KEY_GENERATION_ERROR: ErrorCode
-    MISSING_REQUIRED_PARAMETER: ErrorCode
-    NO_OBJECTS_OF_SPECIFIED_TYPE: ErrorCode
-    NO_SPACE_FOR_OBJECT: ErrorCode
-    NO_SPACE_TO_ADD_LIST_ELEMENT: ErrorCode
-    NO_SPACE_TO_WRITE_PROPERTY: ErrorCode
-    NO_VT_SESSIONS_AVAILABLE: ErrorCode
-    PROPERTY_IS_NOT_A_LIST: ErrorCode
-    OBJECT_DELETION_NOT_PERMITTED: ErrorCode
-    OBJECT_IDENTIFIER_ALREADY_EXISTS: ErrorCode
-    OPERATIONAL_PROBLEM: ErrorCode
-    PASSWORD_FAILURE: ErrorCode
-    READ_ACCESS_DENIED: ErrorCode
-    SECURITY_NOT_SUPPORTED: ErrorCode
-    SERVICE_REQUEST_DENIED: ErrorCode
-    TIMEOUT: ErrorCode
-    UNKNOWN_OBJECT: ErrorCode
-    UNKNOWN_PROPERTY: ErrorCode
-    UNKNOWN_VT_CLASS: ErrorCode
-    UNKNOWN_VT_SESSION: ErrorCode
-    UNSUPPORTED_OBJECT_TYPE: ErrorCode
-    VALUE_OUT_OF_RANGE: ErrorCode
-    VT_SESSION_ALREADY_CLOSED: ErrorCode
-    VT_SESSION_TERMINATION_FAILURE: ErrorCode
-    WRITE_ACCESS_DENIED: ErrorCode
-    CHARACTER_SET_NOT_SUPPORTED: ErrorCode
-    INVALID_ARRAY_INDEX: ErrorCode
-    COV_SUBSCRIPTION_FAILED: ErrorCode
-    NOT_COV_PROPERTY: ErrorCode
-    OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED: ErrorCode
-    INVALID_CONFIGURATION_DATA: ErrorCode
-    DATATYPE_NOT_SUPPORTED: ErrorCode
-    DUPLICATE_NAME: ErrorCode
-    DUPLICATE_OBJECT_ID: ErrorCode
-    PROPERTY_IS_NOT_AN_ARRAY: ErrorCode
-    ABORT_BUFFER_OVERFLOW: ErrorCode
-    ABORT_INVALID_APDU_IN_THIS_STATE: ErrorCode
-    ABORT_PREEMPTED_BY_HIGHER_PRIORITY_TASK: ErrorCode
-    ABORT_SEGMENTATION_NOT_SUPPORTED: ErrorCode
-    ABORT_PROPRIETARY: ErrorCode
-    ABORT_OTHER: ErrorCode
-    INVALID_TAG: ErrorCode
-    NETWORK_DOWN: ErrorCode
-    REJECT_BUFFER_OVERFLOW: ErrorCode
-    REJECT_INCONSISTENT_PARAMETERS: ErrorCode
-    REJECT_INVALID_PARAMETER_DATA_TYPE: ErrorCode
-    REJECT_INVALID_TAG: ErrorCode
-    REJECT_MISSING_REQUIRED_PARAMETER: ErrorCode
-    REJECT_PARAMETER_OUT_OF_RANGE: ErrorCode
-    REJECT_TOO_MANY_ARGUMENTS: ErrorCode
-    REJECT_UNDEFINED_ENUMERATION: ErrorCode
-    REJECT_UNRECOGNIZED_SERVICE: ErrorCode
-    REJECT_PROPRIETARY: ErrorCode
-    REJECT_OTHER: ErrorCode
-    UNKNOWN_DEVICE: ErrorCode
-    UNKNOWN_ROUTE: ErrorCode
-    VALUE_NOT_INITIALIZED: ErrorCode
-    INVALID_EVENT_STATE: ErrorCode
-    NO_ALARM_CONFIGURED: ErrorCode
-    LOG_BUFFER_FULL: ErrorCode
-    LOGGED_VALUE_PURGED: ErrorCode
-    NO_PROPERTY_SPECIFIED: ErrorCode
-    NOT_CONFIGURED_FOR_TRIGGERED_LOGGING: ErrorCode
-    UNKNOWN_SUBSCRIPTION: ErrorCode
-    PARAMETER_OUT_OF_RANGE: ErrorCode
-    LIST_ELEMENT_NOT_FOUND: ErrorCode
-    BUSY: ErrorCode
-    COMMUNICATION_DISABLED: ErrorCode
-    SUCCESS: ErrorCode
-    ACCESS_DENIED: ErrorCode
-    BAD_DESTINATION_ADDRESS: ErrorCode
-    BAD_DESTINATION_DEVICE_ID: ErrorCode
-    BAD_SIGNATURE: ErrorCode
-    BAD_SOURCE_ADDRESS: ErrorCode
-    BAD_TIMESTAMP: ErrorCode
-    CANNOT_USE_KEY: ErrorCode
-    CANNOT_VERIFY_MESSAGE_ID: ErrorCode
-    CORRECT_KEY_REVISION: ErrorCode
-    DESTINATION_DEVICE_ID_REQUIRED: ErrorCode
-    DUPLICATE_MESSAGE: ErrorCode
-    ENCRYPTION_NOT_CONFIGURED: ErrorCode
-    ENCRYPTION_REQUIRED: ErrorCode
-    INCORRECT_KEY: ErrorCode
-    INVALID_KEY_DATA: ErrorCode
-    KEY_UPDATE_IN_PROGRESS: ErrorCode
-    MALFORMED_MESSAGE: ErrorCode
-    NOT_KEY_SERVER: ErrorCode
-    SECURITY_NOT_CONFIGURED: ErrorCode
-    SOURCE_SECURITY_REQUIRED: ErrorCode
-    TOO_MANY_KEYS: ErrorCode
-    UNKNOWN_AUTHENTICATION_TYPE: ErrorCode
-    UNKNOWN_KEY: ErrorCode
-    UNKNOWN_KEY_REVISION: ErrorCode
-    UNKNOWN_SOURCE_MESSAGE: ErrorCode
-    NOT_ROUTER_TO_DNET: ErrorCode
-    ROUTER_BUSY: ErrorCode
-    UNKNOWN_NETWORK_MESSAGE: ErrorCode
-    MESSAGE_TOO_LONG: ErrorCode
-    SECURITY_ERROR: ErrorCode
-    ADDRESSING_ERROR: ErrorCode
-    WRITE_BDT_FAILED: ErrorCode
-    READ_BDT_FAILED: ErrorCode
-    REGISTER_FOREIGN_DEVICE_FAILED: ErrorCode
-    READ_FDT_FAILED: ErrorCode
-    DELETE_FDT_ENTRY_FAILED: ErrorCode
-    DISTRIBUTE_BROADCAST_FAILED: ErrorCode
-    UNKNOWN_FILE_SIZE: ErrorCode
-    ABORT_APDU_TOO_LONG: ErrorCode
-    ABORT_APPLICATION_EXCEEDED_REPLY_TIME: ErrorCode
-    ABORT_OUT_OF_RESOURCES: ErrorCode
-    ABORT_TSM_TIMEOUT: ErrorCode
-    ABORT_WINDOW_SIZE_OUT_OF_RANGE: ErrorCode
-    FILE_FULL: ErrorCode
-    INCONSISTENT_CONFIGURATION: ErrorCode
-    INCONSISTENT_OBJECT_TYPE: ErrorCode
-    INTERNAL_ERROR: ErrorCode
-    NOT_CONFIGURED: ErrorCode
-    OUT_OF_MEMORY: ErrorCode
-    VALUE_TOO_LONG: ErrorCode
-    ABORT_INSUFFICIENT_SECURITY: ErrorCode
-    ABORT_SECURITY_ERROR: ErrorCode
-    DUPLICATE_ENTRY: ErrorCode
-    INVALID_VALUE_IN_THIS_STATE: ErrorCode
-    INVALID_OPERATION_IN_THIS_STATE: ErrorCode
-    LIST_ITEM_NOT_NUMBERED: ErrorCode
-    LIST_ITEM_NOT_TIMESTAMPED: ErrorCode
-    INVALID_DATA_ENCODING: ErrorCode
-    BVLC_FUNCTION_UNKNOWN: ErrorCode
-    BVLC_PROPRIETARY_FUNCTION_UNKNOWN: ErrorCode
-    HEADER_ENCODING_ERROR: ErrorCode
-    HEADER_NOT_UNDERSTOOD: ErrorCode
-    MESSAGE_INCOMPLETE: ErrorCode
-    NOT_A_BACNET_SC_HUB: ErrorCode
-    PAYLOAD_EXPECTED: ErrorCode
-    UNEXPECTED_DATA: ErrorCode
-    NODE_DUPLICATE_VMAC: ErrorCode
-    HTTP_UNEXPECTED_RESPONSE_CODE: ErrorCode
-    HTTP_NO_UPGRADE: ErrorCode
-    HTTP_RESOURCE_NOT_LOCAL: ErrorCode
-    HTTP_PROXY_AUTHENTICATION_FAILED: ErrorCode
-    HTTP_RESPONSE_TIMEOUT: ErrorCode
-    HTTP_RESPONSE_SYNTAX_ERROR: ErrorCode
-    HTTP_RESPONSE_VALUE_ERROR: ErrorCode
-    HTTP_RESPONSE_MISSING_HEADER: ErrorCode
-    HTTP_WEBSOCKET_HEADER_ERROR: ErrorCode
-    HTTP_UPGRADE_REQUIRED: ErrorCode
-    HTTP_UPGRADE_ERROR: ErrorCode
-    HTTP_TEMPORARY_UNAVAILABLE: ErrorCode
-    HTTP_NOT_A_SERVER: ErrorCode
-    HTTP_ERROR: ErrorCode
-    WEBSOCKET_SCHEME_NOT_SUPPORTED: ErrorCode
-    WEBSOCKET_UNKNOWN_CONTROL_MESSAGE: ErrorCode
-    WEBSOCKET_CLOSE_ERROR: ErrorCode
-    WEBSOCKET_CLOSED_BY_PEER: ErrorCode
-    WEBSOCKET_ENDPOINT_LEAVES: ErrorCode
-    WEBSOCKET_PROTOCOL_ERROR: ErrorCode
-    WEBSOCKET_DATA_NOT_ACCEPTED: ErrorCode
-    WEBSOCKET_CLOSED_ABNORMALLY: ErrorCode
-    WEBSOCKET_DATA_INCONSISTENT: ErrorCode
-    WEBSOCKET_DATA_AGAINST_POLICY: ErrorCode
-    WEBSOCKET_FRAME_TOO_LONG: ErrorCode
-    WEBSOCKET_EXTENSION_MISSING: ErrorCode
-    WEBSOCKET_REQUEST_UNAVAILABLE: ErrorCode
-    WEBSOCKET_ERROR: ErrorCode
-    TLS_CLIENT_CERTIFICATE_ERROR: ErrorCode
-    TLS_SERVER_CERTIFICATE_ERROR: ErrorCode
-    TLS_CLIENT_AUTHENTICATION_FAILED: ErrorCode
-    TLS_SERVER_AUTHENTICATION_FAILED: ErrorCode
-    TLS_CLIENT_CERTIFICATE_EXPIRED: ErrorCode
-    TLS_SERVER_CERTIFICATE_EXPIRED: ErrorCode
-    TLS_CLIENT_CERTIFICATE_REVOKED: ErrorCode
-    TLS_SERVER_CERTIFICATE_REVOKED: ErrorCode
-    TLS_ERROR: ErrorCode
-    DNS_UNAVAILABLE: ErrorCode
-    DNS_NAME_RESOLUTION_FAILED: ErrorCode
-    DNS_RESOLVER_FAILURE: ErrorCode
-    DNS_ERROR: ErrorCode
-    TCP_CONNECT_TIMEOUT: ErrorCode
-    TCP_CONNECTION_REFUSED: ErrorCode
-    TCP_CLOSED_BY_LOCAL: ErrorCode
-    TCP_CLOSED_OTHER: ErrorCode
-    TCP_ERROR: ErrorCode
-    IP_ADDRESS_NOT_REACHABLE: ErrorCode
-    IP_ERROR: ErrorCode
-    CERTIFICATE_EXPIRED: ErrorCode
-    CERTIFICATE_INVALID: ErrorCode
-    CERTIFICATE_MALFORMED: ErrorCode
-    CERTIFICATE_REVOKED: ErrorCode
-    UNKNOWN_CERTIFICATE_KEY: ErrorCode
-    REFERENCED_PORT_IN_ERROR: ErrorCode
-    NOT_ENABLED: ErrorCode
-    ADJUST_SCOPE_REQUIRED: ErrorCode
-    AUTH_SCOPE_REQUIRED: ErrorCode
-    BIND_SCOPE_REQUIRED: ErrorCode
-    CONFIG_SCOPE_REQUIRED: ErrorCode
-    CONTROL_SCOPE_REQUIRED: ErrorCode
-    EXTENDED_SCOPE_REQUIRED: ErrorCode
-    INCORRECT_CLIENT: ErrorCode
-    INSTALL_SCOPE_REQUIRED: ErrorCode
-    INSUFFICIENT_SCOPE: ErrorCode
-    NO_DEFAULT_SCOPE: ErrorCode
-    NO_POLICY: ErrorCode
-    REVOKED_TOKEN: ErrorCode
-    OVERRIDE_SCOPE_REQUIRED: ErrorCode
-    INACTIVE_TOKEN: ErrorCode
-    UNKNOWN_AUDIENCE: ErrorCode
-    UNKNOWN_CLIENT: ErrorCode
-    UNKNOWN_SCOPE: ErrorCode
-    VIEW_SCOPE_REQUIRED: ErrorCode
-    INCORRECT_AUDIENCE: ErrorCode
-    INCORRECT_CLIENT_ORIGIN: ErrorCode
-    INVALID_ARRAY_SIZE: ErrorCode
-    INCORRECT_ISSUER: ErrorCode
-    INVALID_TOKEN: ErrorCode
+    OTHER = 0
+    AUTHENTICATION_FAILED = 1
+    CONFIGURATION_IN_PROGRESS = 2
+    DEVICE_BUSY = 3
+    DYNAMIC_CREATION_NOT_SUPPORTED = 4
+    FILE_ACCESS_DENIED = 5
+    INCOMPATIBLE_SECURITY_LEVELS = 6
+    INCONSISTENT_PARAMETERS = 7
+    INCONSISTENT_SELECTION_CRITERION = 8
+    INVALID_DATA_TYPE = 9
+    INVALID_FILE_ACCESS_METHOD = 10
+    INVALID_FILE_START_POSITION = 11
+    INVALID_OPERATOR_NAME = 12
+    INVALID_PARAMETER_DATA_TYPE = 13
+    INVALID_TIMESTAMP = 14
+    KEY_GENERATION_ERROR = 15
+    MISSING_REQUIRED_PARAMETER = 16
+    NO_OBJECTS_OF_SPECIFIED_TYPE = 17
+    NO_SPACE_FOR_OBJECT = 18
+    NO_SPACE_TO_ADD_LIST_ELEMENT = 19
+    NO_SPACE_TO_WRITE_PROPERTY = 20
+    NO_VT_SESSIONS_AVAILABLE = 21
+    PROPERTY_IS_NOT_A_LIST = 22
+    OBJECT_DELETION_NOT_PERMITTED = 23
+    OBJECT_IDENTIFIER_ALREADY_EXISTS = 24
+    OPERATIONAL_PROBLEM = 25
+    PASSWORD_FAILURE = 26
+    READ_ACCESS_DENIED = 27
+    SECURITY_NOT_SUPPORTED = 28
+    SERVICE_REQUEST_DENIED = 29
+    TIMEOUT = 30
+    UNKNOWN_OBJECT = 31
+    UNKNOWN_PROPERTY = 32
+    UNKNOWN_VT_CLASS = 34
+    UNKNOWN_VT_SESSION = 35
+    UNSUPPORTED_OBJECT_TYPE = 36
+    VALUE_OUT_OF_RANGE = 37
+    VT_SESSION_ALREADY_CLOSED = 38
+    VT_SESSION_TERMINATION_FAILURE = 39
+    WRITE_ACCESS_DENIED = 40
+    CHARACTER_SET_NOT_SUPPORTED = 41
+    INVALID_ARRAY_INDEX = 42
+    COV_SUBSCRIPTION_FAILED = 43
+    NOT_COV_PROPERTY = 44
+    OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED = 45
+    INVALID_CONFIGURATION_DATA = 46
+    DATATYPE_NOT_SUPPORTED = 47
+    DUPLICATE_NAME = 48
+    DUPLICATE_OBJECT_ID = 49
+    PROPERTY_IS_NOT_AN_ARRAY = 50
+    ABORT_BUFFER_OVERFLOW = 51
+    ABORT_INVALID_APDU_IN_THIS_STATE = 52
+    ABORT_PREEMPTED_BY_HIGHER_PRIORITY_TASK = 53
+    ABORT_SEGMENTATION_NOT_SUPPORTED = 54
+    ABORT_PROPRIETARY = 55
+    ABORT_OTHER = 56
+    INVALID_TAG = 57
+    NETWORK_DOWN = 58
+    REJECT_BUFFER_OVERFLOW = 59
+    REJECT_INCONSISTENT_PARAMETERS = 60
+    REJECT_INVALID_PARAMETER_DATA_TYPE = 61
+    REJECT_INVALID_TAG = 62
+    REJECT_MISSING_REQUIRED_PARAMETER = 63
+    REJECT_PARAMETER_OUT_OF_RANGE = 64
+    REJECT_TOO_MANY_ARGUMENTS = 65
+    REJECT_UNDEFINED_ENUMERATION = 66
+    REJECT_UNRECOGNIZED_SERVICE = 67
+    REJECT_PROPRIETARY = 68
+    REJECT_OTHER = 69
+    UNKNOWN_DEVICE = 70
+    UNKNOWN_ROUTE = 71
+    VALUE_NOT_INITIALIZED = 72
+    INVALID_EVENT_STATE = 73
+    NO_ALARM_CONFIGURED = 74
+    LOG_BUFFER_FULL = 75
+    LOGGED_VALUE_PURGED = 76
+    NO_PROPERTY_SPECIFIED = 77
+    NOT_CONFIGURED_FOR_TRIGGERED_LOGGING = 78
+    UNKNOWN_SUBSCRIPTION = 79
+    PARAMETER_OUT_OF_RANGE = 80
+    LIST_ELEMENT_NOT_FOUND = 81
+    BUSY = 82
+    COMMUNICATION_DISABLED = 83
+    SUCCESS = 84
+    ACCESS_DENIED = 85
+    BAD_DESTINATION_ADDRESS = 86
+    BAD_DESTINATION_DEVICE_ID = 87
+    BAD_SIGNATURE = 88
+    BAD_SOURCE_ADDRESS = 89
+    BAD_TIMESTAMP = 90
+    CANNOT_USE_KEY = 91
+    CANNOT_VERIFY_MESSAGE_ID = 92
+    CORRECT_KEY_REVISION = 93
+    DESTINATION_DEVICE_ID_REQUIRED = 94
+    DUPLICATE_MESSAGE = 95
+    ENCRYPTION_NOT_CONFIGURED = 96
+    ENCRYPTION_REQUIRED = 97
+    INCORRECT_KEY = 98
+    INVALID_KEY_DATA = 99
+    KEY_UPDATE_IN_PROGRESS = 100
+    MALFORMED_MESSAGE = 101
+    NOT_KEY_SERVER = 102
+    SECURITY_NOT_CONFIGURED = 103
+    SOURCE_SECURITY_REQUIRED = 104
+    TOO_MANY_KEYS = 105
+    UNKNOWN_AUTHENTICATION_TYPE = 106
+    UNKNOWN_KEY = 107
+    UNKNOWN_KEY_REVISION = 108
+    UNKNOWN_SOURCE_MESSAGE = 109
+    NOT_ROUTER_TO_DNET = 110
+    ROUTER_BUSY = 111
+    UNKNOWN_NETWORK_MESSAGE = 112
+    MESSAGE_TOO_LONG = 113
+    SECURITY_ERROR = 114
+    ADDRESSING_ERROR = 115
+    WRITE_BDT_FAILED = 116
+    READ_BDT_FAILED = 117
+    REGISTER_FOREIGN_DEVICE_FAILED = 118
+    READ_FDT_FAILED = 119
+    DELETE_FDT_ENTRY_FAILED = 120
+    DISTRIBUTE_BROADCAST_FAILED = 121
+    UNKNOWN_FILE_SIZE = 122
+    ABORT_APDU_TOO_LONG = 123
+    ABORT_APPLICATION_EXCEEDED_REPLY_TIME = 124
+    ABORT_OUT_OF_RESOURCES = 125
+    ABORT_TSM_TIMEOUT = 126
+    ABORT_WINDOW_SIZE_OUT_OF_RANGE = 127
+    FILE_FULL = 128
+    INCONSISTENT_CONFIGURATION = 129
+    INCONSISTENT_OBJECT_TYPE = 130
+    INTERNAL_ERROR = 131
+    NOT_CONFIGURED = 132
+    OUT_OF_MEMORY = 133
+    VALUE_TOO_LONG = 134
+    ABORT_INSUFFICIENT_SECURITY = 135
+    ABORT_SECURITY_ERROR = 136
+    DUPLICATE_ENTRY = 137
+    INVALID_VALUE_IN_THIS_STATE = 138
+    INVALID_OPERATION_IN_THIS_STATE = 139
+    LIST_ITEM_NOT_NUMBERED = 140
+    LIST_ITEM_NOT_TIMESTAMPED = 141
+    INVALID_DATA_ENCODING = 142
+    BVLC_FUNCTION_UNKNOWN = 143
+    BVLC_PROPRIETARY_FUNCTION_UNKNOWN = 144
+    HEADER_ENCODING_ERROR = 145
+    HEADER_NOT_UNDERSTOOD = 146
+    MESSAGE_INCOMPLETE = 147
+    NOT_A_BACNET_SC_HUB = 148
+    PAYLOAD_EXPECTED = 149
+    UNEXPECTED_DATA = 150
+    NODE_DUPLICATE_VMAC = 151
+    HTTP_UNEXPECTED_RESPONSE_CODE = 152
+    HTTP_NO_UPGRADE = 153
+    HTTP_RESOURCE_NOT_LOCAL = 154
+    HTTP_PROXY_AUTHENTICATION_FAILED = 155
+    HTTP_RESPONSE_TIMEOUT = 156
+    HTTP_RESPONSE_SYNTAX_ERROR = 157
+    HTTP_RESPONSE_VALUE_ERROR = 158
+    HTTP_RESPONSE_MISSING_HEADER = 159
+    HTTP_WEBSOCKET_HEADER_ERROR = 160
+    HTTP_UPGRADE_REQUIRED = 161
+    HTTP_UPGRADE_ERROR = 162
+    HTTP_TEMPORARY_UNAVAILABLE = 163
+    HTTP_NOT_A_SERVER = 164
+    HTTP_ERROR = 165
+    WEBSOCKET_SCHEME_NOT_SUPPORTED = 166
+    WEBSOCKET_UNKNOWN_CONTROL_MESSAGE = 167
+    WEBSOCKET_CLOSE_ERROR = 168
+    WEBSOCKET_CLOSED_BY_PEER = 169
+    WEBSOCKET_ENDPOINT_LEAVES = 170
+    WEBSOCKET_PROTOCOL_ERROR = 171
+    WEBSOCKET_DATA_NOT_ACCEPTED = 172
+    WEBSOCKET_CLOSED_ABNORMALLY = 173
+    WEBSOCKET_DATA_INCONSISTENT = 174
+    WEBSOCKET_DATA_AGAINST_POLICY = 175
+    WEBSOCKET_FRAME_TOO_LONG = 176
+    WEBSOCKET_EXTENSION_MISSING = 177
+    WEBSOCKET_REQUEST_UNAVAILABLE = 178
+    WEBSOCKET_ERROR = 179
+    TLS_CLIENT_CERTIFICATE_ERROR = 180
+    TLS_SERVER_CERTIFICATE_ERROR = 181
+    TLS_CLIENT_AUTHENTICATION_FAILED = 182
+    TLS_SERVER_AUTHENTICATION_FAILED = 183
+    TLS_CLIENT_CERTIFICATE_EXPIRED = 184
+    TLS_SERVER_CERTIFICATE_EXPIRED = 185
+    TLS_CLIENT_CERTIFICATE_REVOKED = 186
+    TLS_SERVER_CERTIFICATE_REVOKED = 187
+    TLS_ERROR = 188
+    DNS_UNAVAILABLE = 189
+    DNS_NAME_RESOLUTION_FAILED = 190
+    DNS_RESOLVER_FAILURE = 191
+    DNS_ERROR = 192
+    TCP_CONNECT_TIMEOUT = 193
+    TCP_CONNECTION_REFUSED = 194
+    TCP_CLOSED_BY_LOCAL = 195
+    TCP_CLOSED_OTHER = 196
+    TCP_ERROR = 197
+    IP_ADDRESS_NOT_REACHABLE = 198
+    IP_ERROR = 199
+    CERTIFICATE_EXPIRED = 200
+    CERTIFICATE_INVALID = 201
+    CERTIFICATE_MALFORMED = 202
+    CERTIFICATE_REVOKED = 203
+    UNKNOWN_CERTIFICATE_KEY = 204
+    REFERENCED_PORT_IN_ERROR = 205
+    NOT_ENABLED = 206
+    ADJUST_SCOPE_REQUIRED = 207
+    AUTH_SCOPE_REQUIRED = 208
+    BIND_SCOPE_REQUIRED = 209
+    CONFIG_SCOPE_REQUIRED = 210
+    CONTROL_SCOPE_REQUIRED = 211
+    EXTENDED_SCOPE_REQUIRED = 212
+    INCORRECT_CLIENT = 213
+    INSTALL_SCOPE_REQUIRED = 214
+    INSUFFICIENT_SCOPE = 215
+    NO_DEFAULT_SCOPE = 216
+    NO_POLICY = 217
+    REVOKED_TOKEN = 218
+    OVERRIDE_SCOPE_REQUIRED = 219
+    INACTIVE_TOKEN = 220
+    UNKNOWN_AUDIENCE = 221
+    UNKNOWN_CLIENT = 222
+    UNKNOWN_SCOPE = 223
+    VIEW_SCOPE_REQUIRED = 224
+    INCORRECT_AUDIENCE = 225
+    INCORRECT_CLIENT_ORIGIN = 226
+    INVALID_ARRAY_SIZE = 227
+    INCORRECT_ISSUER = 228
+    INVALID_TOKEN = 229
 
     @classmethod
     def from_raw(cls, value: int) -> ErrorCode:
@@ -954,17 +966,17 @@ class RejectReason(enum.IntEnum):
     0 to 255 raises ValueError.
     """
 
-    OTHER: RejectReason
-    BUFFER_OVERFLOW: RejectReason
-    INCONSISTENT_PARAMETERS: RejectReason
-    INVALID_PARAMETER_DATA_TYPE: RejectReason
-    INVALID_TAG: RejectReason
-    MISSING_REQUIRED_PARAMETER: RejectReason
-    PARAMETER_OUT_OF_RANGE: RejectReason
-    TOO_MANY_ARGUMENTS: RejectReason
-    UNDEFINED_ENUMERATION: RejectReason
-    UNRECOGNIZED_SERVICE: RejectReason
-    INVALID_DATA_ENCODING: RejectReason
+    OTHER = 0
+    BUFFER_OVERFLOW = 1
+    INCONSISTENT_PARAMETERS = 2
+    INVALID_PARAMETER_DATA_TYPE = 3
+    INVALID_TAG = 4
+    MISSING_REQUIRED_PARAMETER = 5
+    PARAMETER_OUT_OF_RANGE = 6
+    TOO_MANY_ARGUMENTS = 7
+    UNDEFINED_ENUMERATION = 8
+    UNRECOGNIZED_SERVICE = 9
+    INVALID_DATA_ENCODING = 10
 
     @classmethod
     def from_raw(cls, value: int) -> RejectReason:
@@ -986,19 +998,19 @@ class AbortReason(enum.IntEnum):
     0 to 255 raises ValueError.
     """
 
-    OTHER: AbortReason
-    BUFFER_OVERFLOW: AbortReason
-    INVALID_APDU_IN_THIS_STATE: AbortReason
-    PREEMPTED_BY_HIGHER_PRIORITY_TASK: AbortReason
-    SEGMENTATION_NOT_SUPPORTED: AbortReason
-    SECURITY_ERROR: AbortReason
-    INSUFFICIENT_SECURITY: AbortReason
-    WINDOW_SIZE_OUT_OF_RANGE: AbortReason
-    APPLICATION_EXCEEDED_REPLY_TIME: AbortReason
-    OUT_OF_RESOURCES: AbortReason
-    TSM_TIMEOUT: AbortReason
-    APDU_TOO_LONG: AbortReason
-    INCONSISTENT_ATTRIBUTES: AbortReason
+    OTHER = 0
+    BUFFER_OVERFLOW = 1
+    INVALID_APDU_IN_THIS_STATE = 2
+    PREEMPTED_BY_HIGHER_PRIORITY_TASK = 3
+    SEGMENTATION_NOT_SUPPORTED = 4
+    SECURITY_ERROR = 5
+    INSUFFICIENT_SECURITY = 6
+    WINDOW_SIZE_OUT_OF_RANGE = 7
+    APPLICATION_EXCEEDED_REPLY_TIME = 8
+    OUT_OF_RESOURCES = 9
+    TSM_TIMEOUT = 10
+    APDU_TOO_LONG = 11
+    INCONSISTENT_ATTRIBUTES = 12
 
     @classmethod
     def from_raw(cls, value: int) -> AbortReason:
@@ -1022,8 +1034,8 @@ class Polarity(enum.IntEnum):
     ValueError.
     """
 
-    NORMAL: Polarity
-    REVERSE: Polarity
+    NORMAL = 0
+    REVERSE = 1
 
     @classmethod
     def from_raw(cls, value: int) -> Polarity:
@@ -1045,433 +1057,433 @@ class EngineeringUnits(enum.IntEnum):
     0 to 4294967295 raises ValueError.
     """
 
-    METERS_PER_SECOND_PER_SECOND: EngineeringUnits
-    SQUARE_METERS: EngineeringUnits
-    SQUARE_CENTIMETERS: EngineeringUnits
-    SQUARE_FEET: EngineeringUnits
-    SQUARE_INCHES: EngineeringUnits
-    CURRENCY1: EngineeringUnits
-    CURRENCY2: EngineeringUnits
-    CURRENCY3: EngineeringUnits
-    CURRENCY4: EngineeringUnits
-    CURRENCY5: EngineeringUnits
-    CURRENCY6: EngineeringUnits
-    CURRENCY7: EngineeringUnits
-    CURRENCY8: EngineeringUnits
-    CURRENCY9: EngineeringUnits
-    CURRENCY10: EngineeringUnits
-    MILLIAMPERES: EngineeringUnits
-    AMPERES: EngineeringUnits
-    AMPERES_PER_METER: EngineeringUnits
-    AMPERES_PER_SQUARE_METER: EngineeringUnits
-    AMPERE_SQUARE_METERS: EngineeringUnits
-    DECIBELS: EngineeringUnits
-    DECIBELS_MILLIVOLT: EngineeringUnits
-    DECIBELS_VOLT: EngineeringUnits
-    FARADS: EngineeringUnits
-    HENRYS: EngineeringUnits
-    OHMS: EngineeringUnits
-    OHM_METER_SQUARED_PER_METER: EngineeringUnits
-    OHM_METERS: EngineeringUnits
-    MILLIOHMS: EngineeringUnits
-    KILOOHMS: EngineeringUnits
-    MEGAOHMS: EngineeringUnits
-    MICROSIEMENS: EngineeringUnits
-    MILLISIEMENS: EngineeringUnits
-    SIEMENS: EngineeringUnits
-    SIEMENS_PER_METER: EngineeringUnits
-    TESLAS: EngineeringUnits
-    VOLTS: EngineeringUnits
-    MILLIVOLTS: EngineeringUnits
-    KILOVOLTS: EngineeringUnits
-    MEGAVOLTS: EngineeringUnits
-    VOLT_AMPERES: EngineeringUnits
-    KILOVOLT_AMPERES: EngineeringUnits
-    MEGAVOLT_AMPERES: EngineeringUnits
-    VOLT_AMPERES_REACTIVE: EngineeringUnits
-    KILOVOLT_AMPERES_REACTIVE: EngineeringUnits
-    MEGAVOLT_AMPERES_REACTIVE: EngineeringUnits
-    VOLTS_PER_KELVIN: EngineeringUnits
-    VOLTS_PER_METER: EngineeringUnits
-    DEGREES_PHASE: EngineeringUnits
-    POWER_FACTOR: EngineeringUnits
-    WEBERS: EngineeringUnits
-    AMPERE_SECONDS: EngineeringUnits
-    VOLT_AMPERE_HOURS: EngineeringUnits
-    KILOVOLT_AMPERE_HOURS: EngineeringUnits
-    MEGAVOLT_AMPERE_HOURS: EngineeringUnits
-    VOLT_AMPERE_REACTIVE_HOURS: EngineeringUnits
-    KILOVOLT_AMPERE_REACTIVE_HOURS: EngineeringUnits
-    MEGAVOLT_AMPERE_REACTIVE_HOURS: EngineeringUnits
-    VOLT_SQUARE_HOURS: EngineeringUnits
-    AMPERE_SQUARE_HOURS: EngineeringUnits
-    JOULES: EngineeringUnits
-    KILOJOULES: EngineeringUnits
-    KILOJOULES_PER_KILOGRAM: EngineeringUnits
-    MEGAJOULES: EngineeringUnits
-    WATT_HOURS: EngineeringUnits
-    KILOWATT_HOURS: EngineeringUnits
-    MEGAWATT_HOURS: EngineeringUnits
-    WATT_REACTIVE_HOURS: EngineeringUnits
-    KILOWATT_REACTIVE_HOURS: EngineeringUnits
-    MEGAWATT_REACTIVE_HOURS: EngineeringUnits
-    BTUS: EngineeringUnits
-    KILO_BTUS: EngineeringUnits
-    MEGA_BTUS: EngineeringUnits
-    THERMS: EngineeringUnits
-    TON_HOURS: EngineeringUnits
-    JOULES_PER_KILOGRAM_DRY_AIR: EngineeringUnits
-    KILOJOULES_PER_KILOGRAM_DRY_AIR: EngineeringUnits
-    MEGAJOULES_PER_KILOGRAM_DRY_AIR: EngineeringUnits
-    BTUS_PER_POUND_DRY_AIR: EngineeringUnits
-    BTUS_PER_POUND: EngineeringUnits
-    JOULES_PER_KELVIN: EngineeringUnits
-    KILOJOULES_PER_KELVIN: EngineeringUnits
-    MEGAJOULES_PER_KELVIN: EngineeringUnits
-    JOULES_PER_KILOGRAM_KELVIN: EngineeringUnits
-    NEWTON: EngineeringUnits
-    CYCLES_PER_HOUR: EngineeringUnits
-    CYCLES_PER_MINUTE: EngineeringUnits
-    HERTZ: EngineeringUnits
-    KILOHERTZ: EngineeringUnits
-    MEGAHERTZ: EngineeringUnits
-    PER_HOUR: EngineeringUnits
-    GRAMS_OF_WATER_PER_KILOGRAM_DRY_AIR: EngineeringUnits
-    PERCENT_RELATIVE_HUMIDITY: EngineeringUnits
-    MICROMETERS: EngineeringUnits
-    MILLIMETERS: EngineeringUnits
-    CENTIMETERS: EngineeringUnits
-    KILOMETERS: EngineeringUnits
-    METERS: EngineeringUnits
-    INCHES: EngineeringUnits
-    FEET: EngineeringUnits
-    CANDELAS: EngineeringUnits
-    CANDELAS_PER_SQUARE_METER: EngineeringUnits
-    WATTS_PER_SQUARE_FOOT: EngineeringUnits
-    WATTS_PER_SQUARE_METER: EngineeringUnits
-    LUMENS: EngineeringUnits
-    LUXES: EngineeringUnits
-    FOOT_CANDLES: EngineeringUnits
-    MILLIGRAMS: EngineeringUnits
-    GRAMS: EngineeringUnits
-    KILOGRAMS: EngineeringUnits
-    POUNDS_MASS: EngineeringUnits
-    TONS: EngineeringUnits
-    GRAMS_PER_SECOND: EngineeringUnits
-    GRAMS_PER_MINUTE: EngineeringUnits
-    KILOGRAMS_PER_SECOND: EngineeringUnits
-    KILOGRAMS_PER_MINUTE: EngineeringUnits
-    KILOGRAMS_PER_HOUR: EngineeringUnits
-    POUNDS_MASS_PER_SECOND: EngineeringUnits
-    POUNDS_MASS_PER_MINUTE: EngineeringUnits
-    POUNDS_MASS_PER_HOUR: EngineeringUnits
-    TONS_PER_HOUR: EngineeringUnits
-    MILLIWATTS: EngineeringUnits
-    WATTS: EngineeringUnits
-    KILOWATTS: EngineeringUnits
-    MEGAWATTS: EngineeringUnits
-    BTUS_PER_HOUR: EngineeringUnits
-    KILO_BTUS_PER_HOUR: EngineeringUnits
-    JOULES_PER_HOUR: EngineeringUnits
-    HORSEPOWER: EngineeringUnits
-    TONS_REFRIGERATION: EngineeringUnits
-    PASCALS: EngineeringUnits
-    HECTOPASCALS: EngineeringUnits
-    KILOPASCALS: EngineeringUnits
-    MILLIBARS: EngineeringUnits
-    BARS: EngineeringUnits
-    POUNDS_FORCE_PER_SQUARE_INCH: EngineeringUnits
-    MILLIMETERS_OF_WATER: EngineeringUnits
-    CENTIMETERS_OF_WATER: EngineeringUnits
-    INCHES_OF_WATER: EngineeringUnits
-    MILLIMETERS_OF_MERCURY: EngineeringUnits
-    CENTIMETERS_OF_MERCURY: EngineeringUnits
-    INCHES_OF_MERCURY: EngineeringUnits
-    DEGREES_CELSIUS: EngineeringUnits
-    KELVIN: EngineeringUnits
-    KELVIN_PER_HOUR: EngineeringUnits
-    KELVIN_PER_MINUTE: EngineeringUnits
-    DEGREES_FAHRENHEIT: EngineeringUnits
-    DEGREE_DAYS_CELSIUS: EngineeringUnits
-    DEGREE_DAYS_FAHRENHEIT: EngineeringUnits
-    DELTA_DEGREES_FAHRENHEIT: EngineeringUnits
-    DELTA_KELVIN: EngineeringUnits
-    YEARS: EngineeringUnits
-    MONTHS: EngineeringUnits
-    WEEKS: EngineeringUnits
-    DAYS: EngineeringUnits
-    HOURS: EngineeringUnits
-    MINUTES: EngineeringUnits
-    SECONDS: EngineeringUnits
-    HUNDREDTHS_SECONDS: EngineeringUnits
-    MILLISECONDS: EngineeringUnits
-    NEWTON_METERS: EngineeringUnits
-    MILLIMETERS_PER_SECOND: EngineeringUnits
-    MILLIMETERS_PER_MINUTE: EngineeringUnits
-    METERS_PER_SECOND: EngineeringUnits
-    METERS_PER_MINUTE: EngineeringUnits
-    METERS_PER_HOUR: EngineeringUnits
-    KILOMETERS_PER_HOUR: EngineeringUnits
-    FEET_PER_SECOND: EngineeringUnits
-    FEET_PER_MINUTE: EngineeringUnits
-    MILES_PER_HOUR: EngineeringUnits
-    CUBIC_FEET: EngineeringUnits
-    CUBIC_METERS: EngineeringUnits
-    IMPERIAL_GALLONS: EngineeringUnits
-    MILLILITERS: EngineeringUnits
-    LITERS: EngineeringUnits
-    US_GALLONS: EngineeringUnits
-    CUBIC_FEET_PER_SECOND: EngineeringUnits
-    CUBIC_FEET_PER_MINUTE: EngineeringUnits
-    MILLION_STANDARD_CUBIC_FEET_PER_MINUTE: EngineeringUnits
-    CUBIC_FEET_PER_HOUR: EngineeringUnits
-    CUBIC_FEET_PER_DAY: EngineeringUnits
-    STANDARD_CUBIC_FEET_PER_DAY: EngineeringUnits
-    MILLION_STANDARD_CUBIC_FEET_PER_DAY: EngineeringUnits
-    THOUSAND_CUBIC_FEET_PER_DAY: EngineeringUnits
-    THOUSAND_STANDARD_CUBIC_FEET_PER_DAY: EngineeringUnits
-    POUNDS_MASS_PER_DAY: EngineeringUnits
-    CUBIC_METERS_PER_SECOND: EngineeringUnits
-    CUBIC_METERS_PER_MINUTE: EngineeringUnits
-    CUBIC_METERS_PER_HOUR: EngineeringUnits
-    CUBIC_METERS_PER_DAY: EngineeringUnits
-    IMPERIAL_GALLONS_PER_MINUTE: EngineeringUnits
-    MILLILITERS_PER_SECOND: EngineeringUnits
-    LITERS_PER_SECOND: EngineeringUnits
-    LITERS_PER_MINUTE: EngineeringUnits
-    LITERS_PER_HOUR: EngineeringUnits
-    US_GALLONS_PER_MINUTE: EngineeringUnits
-    US_GALLONS_PER_HOUR: EngineeringUnits
-    DEGREES_ANGULAR: EngineeringUnits
-    DEGREES_CELSIUS_PER_HOUR: EngineeringUnits
-    DEGREES_CELSIUS_PER_MINUTE: EngineeringUnits
-    DEGREES_FAHRENHEIT_PER_HOUR: EngineeringUnits
-    DEGREES_FAHRENHEIT_PER_MINUTE: EngineeringUnits
-    JOULE_SECONDS: EngineeringUnits
-    KILOGRAMS_PER_CUBIC_METER: EngineeringUnits
-    KILOWATT_HOURS_PER_SQUARE_METER: EngineeringUnits
-    KILOWATT_HOURS_PER_SQUARE_FOOT: EngineeringUnits
-    WATT_HOURS_PER_CUBIC_METER: EngineeringUnits
-    JOULES_PER_CUBIC_METER: EngineeringUnits
-    MEGAJOULES_PER_SQUARE_METER: EngineeringUnits
-    MEGAJOULES_PER_SQUARE_FOOT: EngineeringUnits
-    MOLE_PERCENT: EngineeringUnits
-    NO_UNITS: EngineeringUnits
-    NEWTON_SECONDS: EngineeringUnits
-    NEWTONS_PER_METER: EngineeringUnits
-    PARTS_PER_MILLION: EngineeringUnits
-    PARTS_PER_BILLION: EngineeringUnits
-    PASCAL_SECONDS: EngineeringUnits
-    PERCENT: EngineeringUnits
-    PERCENT_OBSCURATION_PER_FOOT: EngineeringUnits
-    PERCENT_OBSCURATION_PER_METER: EngineeringUnits
-    PERCENT_PER_SECOND: EngineeringUnits
-    PER_MINUTE: EngineeringUnits
-    PER_SECOND: EngineeringUnits
-    PSI_PER_DEGREE_FAHRENHEIT: EngineeringUnits
-    RADIANS: EngineeringUnits
-    RADIANS_PER_SECOND: EngineeringUnits
-    REVOLUTIONS_PER_MINUTE: EngineeringUnits
-    SQUARE_METERS_PER_NEWTON: EngineeringUnits
-    WATTS_PER_METER_PER_KELVIN: EngineeringUnits
-    WATTS_PER_SQUARE_METER_KELVIN: EngineeringUnits
-    PER_MILLE: EngineeringUnits
-    GRAMS_PER_GRAM: EngineeringUnits
-    KILOGRAMS_PER_KILOGRAM: EngineeringUnits
-    GRAMS_PER_KILOGRAM: EngineeringUnits
-    MILLIGRAMS_PER_GRAM: EngineeringUnits
-    MILLIGRAMS_PER_KILOGRAM: EngineeringUnits
-    GRAMS_PER_MILLILITER: EngineeringUnits
-    GRAMS_PER_LITER: EngineeringUnits
-    MILLIGRAMS_PER_LITER: EngineeringUnits
-    MICROGRAMS_PER_LITER: EngineeringUnits
-    GRAMS_PER_CUBIC_METER: EngineeringUnits
-    MILLIGRAMS_PER_CUBIC_METER: EngineeringUnits
-    MICROGRAMS_PER_CUBIC_METER: EngineeringUnits
-    NANOGRAMS_PER_CUBIC_METER: EngineeringUnits
-    GRAMS_PER_CUBIC_CENTIMETER: EngineeringUnits
-    BECQUERELS: EngineeringUnits
-    KILOBECQUERELS: EngineeringUnits
-    MEGABECQUERELS: EngineeringUnits
-    GRAY: EngineeringUnits
-    MILLIGRAY: EngineeringUnits
-    MICROGRAY: EngineeringUnits
-    SIEVERTS: EngineeringUnits
-    MILLISIEVERTS: EngineeringUnits
-    MICROSIEVERTS: EngineeringUnits
-    MICROSIEVERTS_PER_HOUR: EngineeringUnits
-    MILLIREMS: EngineeringUnits
-    MILLIREMS_PER_HOUR: EngineeringUnits
-    DECIBELS_A: EngineeringUnits
-    NEPHELOMETRIC_TURBIDITY_UNIT: EngineeringUnits
-    PH: EngineeringUnits
-    GRAMS_PER_SQUARE_METER: EngineeringUnits
-    MINUTES_PER_KELVIN: EngineeringUnits
-    DEGREES_LOVIBOND: EngineeringUnits
-    ALCOHOL_BY_VOLUME: EngineeringUnits
-    INTERNATIONAL_BITTERING_UNITS: EngineeringUnits
-    EUROPEAN_BITTERNESS_UNITS: EngineeringUnits
-    DEGREES_PLATO: EngineeringUnits
-    SPECIFIC_GRAVITY: EngineeringUnits
-    EUROPEAN_BREWING_CONVENTION: EngineeringUnits
-    PER_DAY: EngineeringUnits
-    PER_MILLISECOND: EngineeringUnits
-    YARDS: EngineeringUnits
-    MILES: EngineeringUnits
-    NAUTICAL_MILES: EngineeringUnits
-    NANOGRAMS: EngineeringUnits
-    MICROGRAMS: EngineeringUnits
-    METRIC_TONNES: EngineeringUnits
-    SHORT_TONS: EngineeringUnits
-    LONG_TONS: EngineeringUnits
-    GRAMS_PER_HOUR: EngineeringUnits
-    GRAMS_PER_DAY: EngineeringUnits
-    KILOGRAMS_PER_DAY: EngineeringUnits
-    SHORT_TONS_PER_SECOND: EngineeringUnits
-    SHORT_TONS_PER_MINUTE: EngineeringUnits
-    SHORT_TONS_PER_HOUR: EngineeringUnits
-    SHORT_TONS_PER_DAY: EngineeringUnits
-    METRIC_TONNES_PER_SECOND: EngineeringUnits
-    METRIC_TONNES_PER_MINUTE: EngineeringUnits
-    METRIC_TONNES_PER_HOUR: EngineeringUnits
-    METRIC_TONNES_PER_DAY: EngineeringUnits
-    LONG_TONS_PER_SECOND: EngineeringUnits
-    LONG_TONS_PER_MINUTE: EngineeringUnits
-    LONG_TONS_PER_HOUR: EngineeringUnits
-    LONG_TONS_PER_DAY: EngineeringUnits
-    BTUS_PER_SECOND: EngineeringUnits
-    BTUS_PER_MINUTE: EngineeringUnits
-    BTUS_PER_DAY: EngineeringUnits
-    KILO_BTUS_PER_SECOND: EngineeringUnits
-    KILO_BTUS_PER_MINUTE: EngineeringUnits
-    KILO_BTUS_PER_DAY: EngineeringUnits
-    MEGA_BTUS_PER_SECOND: EngineeringUnits
-    MEGA_BTUS_PER_MINUTE: EngineeringUnits
-    MEGA_BTUS_PER_HOUR: EngineeringUnits
-    MEGA_BTUS_PER_DAY: EngineeringUnits
-    JOULES_PER_SECOND: EngineeringUnits
-    JOULES_PER_MINUTE: EngineeringUnits
-    JOULES_PER_DAY: EngineeringUnits
-    KILOJOULES_PER_SECOND: EngineeringUnits
-    KILOJOULES_PER_MINUTE: EngineeringUnits
-    KILOJOULES_PER_HOUR: EngineeringUnits
-    KILOJOULES_PER_DAY: EngineeringUnits
-    MEGAJOULES_PER_SECOND: EngineeringUnits
-    MEGAJOULES_PER_MINUTE: EngineeringUnits
-    MEGAJOULES_PER_HOUR: EngineeringUnits
-    MEGAJOULES_PER_DAY: EngineeringUnits
-    DEGREES_CELSIUS_PER_DAY: EngineeringUnits
-    KELVIN_PER_DAY: EngineeringUnits
-    DEGREES_FAHRENHEIT_PER_DAY: EngineeringUnits
-    DELTA_DEGREES_CELSIUS: EngineeringUnits
-    MILLION_CUBIC_FEET_PER_MINUTE: EngineeringUnits
-    MILLION_CUBIC_FEET_PER_DAY: EngineeringUnits
-    IMPERIAL_GALLONS_PER_SECOND: EngineeringUnits
-    IMPERIAL_GALLONS_PER_HOUR: EngineeringUnits
-    IMPERIAL_GALLONS_PER_DAY: EngineeringUnits
-    LITERS_PER_DAY: EngineeringUnits
-    US_GALLONS_PER_SECOND: EngineeringUnits
-    US_GALLONS_PER_DAY: EngineeringUnits
-    PERCENT_PER_MINUTE: EngineeringUnits
-    PERCENT_PER_HOUR: EngineeringUnits
-    PERCENT_PER_DAY: EngineeringUnits
-    PER_MILLION: EngineeringUnits
-    PER_BILLION: EngineeringUnits
-    MICROGRAMS_PER_GRAM: EngineeringUnits
-    NANOGRAMS_PER_GRAM: EngineeringUnits
-    MICROGRAMS_PER_KILOGRAM: EngineeringUnits
-    NANOGRAMS_PER_KILOGRAM: EngineeringUnits
-    MILLIGRAMS_PER_MILLILITER: EngineeringUnits
-    MICROGRAMS_PER_MILLILITER: EngineeringUnits
-    NANOGRAMS_PER_MILLILITER: EngineeringUnits
-    KILOGRAMS_PER_LITER: EngineeringUnits
-    NANOGRAMS_PER_LITER: EngineeringUnits
-    MILLIGRAMS_PER_CUBIC_CENTIMETER: EngineeringUnits
-    MICROGRAMS_PER_CUBIC_CENTIMETER: EngineeringUnits
-    NANOGRAMS_PER_CUBIC_CENTIMETER: EngineeringUnits
-    BTU_PER_HOUR_PER_WATT: EngineeringUnits
-    BTU_PER_WATT_HOUR_SEASONAL: EngineeringUnits
-    COEFFICIENT_OF_PERFORMANCE: EngineeringUnits
-    COEFFICIENT_OF_PERFORMANCE_SEASONAL: EngineeringUnits
-    KILOWATT_PER_TON_REFRIGERATION: EngineeringUnits
-    LUMENS_PER_WATT: EngineeringUnits
-    POUND_FORCE_FEET: EngineeringUnits
-    POUND_FORCE_INCHES: EngineeringUnits
-    OUNCE_FORCE_INCHES: EngineeringUnits
-    POUNDS_FORCE_PER_SQUARE_INCH_ABSOLUTE: EngineeringUnits
-    POUNDS_FORCE_PER_SQUARE_INCH_GAUGE: EngineeringUnits
-    MICROSIEMENS_PER_CENTIMETER: EngineeringUnits
-    MILLISIEMENS_PER_CENTIMETER: EngineeringUnits
-    MILLISIEMENS_PER_METER: EngineeringUnits
-    MILLIONS_OF_US_GALLONS: EngineeringUnits
-    MILLIONS_OF_IMPERIAL_GALLONS: EngineeringUnits
-    MILLILITERS_PER_MINUTE: EngineeringUnits
-    MILS_PER_YEAR: EngineeringUnits
-    MILLIMETERS_PER_YEAR: EngineeringUnits
-    PULSES_PER_MINUTE: EngineeringUnits
-    ACTIVE_ENERGY_PULSE_VALUE: EngineeringUnits
-    REACTIVE_ENERGY_PULSE_VALUE: EngineeringUnits
-    APPARENT_ENERGY_PULSE_VALUE: EngineeringUnits
-    VOLT_SQUARED_HOUR_PULSE_VALUE: EngineeringUnits
-    AMPERE_SQUARED_HOUR_PULSE_VALUE: EngineeringUnits
-    CUBIC_METER_PULSE_VALUE: EngineeringUnits
-    GIGAWATTS: EngineeringUnits
-    GIGAJOULES: EngineeringUnits
-    TERAJOULES: EngineeringUnits
-    GIGAWATT_HOURS: EngineeringUnits
-    GIGAWATT_REACTIVE_HOURS: EngineeringUnits
-    BITS_PER_SECOND: EngineeringUnits
-    KILOBITS_PER_SECOND: EngineeringUnits
-    MEGABITS_PER_SECOND: EngineeringUnits
-    GIGABITS_PER_SECOND: EngineeringUnits
-    BYTES_PER_SECOND: EngineeringUnits
-    KILOBYTES_PER_SECOND: EngineeringUnits
-    MEGABYTES_PER_SECOND: EngineeringUnits
-    GIGABYTES_PER_SECOND: EngineeringUnits
-    VOLUME1: EngineeringUnits
-    VOLUME2: EngineeringUnits
-    VOLUME3: EngineeringUnits
-    VOLUME4: EngineeringUnits
-    VOLUME5: EngineeringUnits
-    VOLUME6: EngineeringUnits
-    VOLUME7: EngineeringUnits
-    VOLUME8: EngineeringUnits
-    VOLUME9: EngineeringUnits
-    VOLUME10: EngineeringUnits
-    VOLUMETRIC_FLOW1: EngineeringUnits
-    VOLUMETRIC_FLOW2: EngineeringUnits
-    VOLUMETRIC_FLOW3: EngineeringUnits
-    VOLUMETRIC_FLOW4: EngineeringUnits
-    VOLUMETRIC_FLOW5: EngineeringUnits
-    VOLUMETRIC_FLOW6: EngineeringUnits
-    VOLUMETRIC_FLOW7: EngineeringUnits
-    VOLUMETRIC_FLOW8: EngineeringUnits
-    VOLUMETRIC_FLOW9: EngineeringUnits
-    VOLUMETRIC_FLOW10: EngineeringUnits
-    SITE_UNIT1: EngineeringUnits
-    SITE_UNIT2: EngineeringUnits
-    SITE_UNIT3: EngineeringUnits
-    SITE_UNIT4: EngineeringUnits
-    SITE_UNIT5: EngineeringUnits
-    SITE_UNIT6: EngineeringUnits
-    SITE_UNIT7: EngineeringUnits
-    SITE_UNIT8: EngineeringUnits
-    SITE_UNIT9: EngineeringUnits
-    SITE_UNIT10: EngineeringUnits
-    PARTICLES_PER_CUBIC_FOOT: EngineeringUnits
-    PARTICLES_PER_CUBIC_METER: EngineeringUnits
-    PICOCURIES_PER_LITER: EngineeringUnits
-    BECQUERELS_PER_CUBIC_METER: EngineeringUnits
-    GRAINS_OF_WATER_PER_POUND_DRY_AIR: EngineeringUnits
-    DEGREE_HOURS_CELSIUS: EngineeringUnits
-    DEGREE_HOURS_FAHRENHEIT: EngineeringUnits
-    DEGREE_MINUTES_CELSIUS: EngineeringUnits
-    DEGREE_MINUTES_FAHRENHEIT: EngineeringUnits
-    DEGREE_SECONDS_CELSIUS: EngineeringUnits
-    DEGREE_SECONDS_FAHRENHEIT: EngineeringUnits
-    MICROSECONDS: EngineeringUnits
-    NANOSECONDS: EngineeringUnits
-    PICOSECONDS: EngineeringUnits
+    METERS_PER_SECOND_PER_SECOND = 166
+    SQUARE_METERS = 0
+    SQUARE_CENTIMETERS = 116
+    SQUARE_FEET = 1
+    SQUARE_INCHES = 115
+    CURRENCY1 = 105
+    CURRENCY2 = 106
+    CURRENCY3 = 107
+    CURRENCY4 = 108
+    CURRENCY5 = 109
+    CURRENCY6 = 110
+    CURRENCY7 = 111
+    CURRENCY8 = 112
+    CURRENCY9 = 113
+    CURRENCY10 = 114
+    MILLIAMPERES = 2
+    AMPERES = 3
+    AMPERES_PER_METER = 167
+    AMPERES_PER_SQUARE_METER = 168
+    AMPERE_SQUARE_METERS = 169
+    DECIBELS = 199
+    DECIBELS_MILLIVOLT = 200
+    DECIBELS_VOLT = 201
+    FARADS = 170
+    HENRYS = 171
+    OHMS = 4
+    OHM_METER_SQUARED_PER_METER = 237
+    OHM_METERS = 172
+    MILLIOHMS = 145
+    KILOOHMS = 122
+    MEGAOHMS = 123
+    MICROSIEMENS = 190
+    MILLISIEMENS = 202
+    SIEMENS = 173
+    SIEMENS_PER_METER = 174
+    TESLAS = 175
+    VOLTS = 5
+    MILLIVOLTS = 124
+    KILOVOLTS = 6
+    MEGAVOLTS = 7
+    VOLT_AMPERES = 8
+    KILOVOLT_AMPERES = 9
+    MEGAVOLT_AMPERES = 10
+    VOLT_AMPERES_REACTIVE = 11
+    KILOVOLT_AMPERES_REACTIVE = 12
+    MEGAVOLT_AMPERES_REACTIVE = 13
+    VOLTS_PER_KELVIN = 176
+    VOLTS_PER_METER = 177
+    DEGREES_PHASE = 14
+    POWER_FACTOR = 15
+    WEBERS = 178
+    AMPERE_SECONDS = 238
+    VOLT_AMPERE_HOURS = 239
+    KILOVOLT_AMPERE_HOURS = 240
+    MEGAVOLT_AMPERE_HOURS = 241
+    VOLT_AMPERE_REACTIVE_HOURS = 242
+    KILOVOLT_AMPERE_REACTIVE_HOURS = 243
+    MEGAVOLT_AMPERE_REACTIVE_HOURS = 244
+    VOLT_SQUARE_HOURS = 245
+    AMPERE_SQUARE_HOURS = 246
+    JOULES = 16
+    KILOJOULES = 17
+    KILOJOULES_PER_KILOGRAM = 125
+    MEGAJOULES = 126
+    WATT_HOURS = 18
+    KILOWATT_HOURS = 19
+    MEGAWATT_HOURS = 146
+    WATT_REACTIVE_HOURS = 203
+    KILOWATT_REACTIVE_HOURS = 204
+    MEGAWATT_REACTIVE_HOURS = 205
+    BTUS = 20
+    KILO_BTUS = 147
+    MEGA_BTUS = 148
+    THERMS = 21
+    TON_HOURS = 22
+    JOULES_PER_KILOGRAM_DRY_AIR = 23
+    KILOJOULES_PER_KILOGRAM_DRY_AIR = 149
+    MEGAJOULES_PER_KILOGRAM_DRY_AIR = 150
+    BTUS_PER_POUND_DRY_AIR = 24
+    BTUS_PER_POUND = 117
+    JOULES_PER_KELVIN = 127
+    KILOJOULES_PER_KELVIN = 151
+    MEGAJOULES_PER_KELVIN = 152
+    JOULES_PER_KILOGRAM_KELVIN = 128
+    NEWTON = 153
+    CYCLES_PER_HOUR = 25
+    CYCLES_PER_MINUTE = 26
+    HERTZ = 27
+    KILOHERTZ = 129
+    MEGAHERTZ = 130
+    PER_HOUR = 131
+    GRAMS_OF_WATER_PER_KILOGRAM_DRY_AIR = 28
+    PERCENT_RELATIVE_HUMIDITY = 29
+    MICROMETERS = 194
+    MILLIMETERS = 30
+    CENTIMETERS = 118
+    KILOMETERS = 193
+    METERS = 31
+    INCHES = 32
+    FEET = 33
+    CANDELAS = 179
+    CANDELAS_PER_SQUARE_METER = 180
+    WATTS_PER_SQUARE_FOOT = 34
+    WATTS_PER_SQUARE_METER = 35
+    LUMENS = 36
+    LUXES = 37
+    FOOT_CANDLES = 38
+    MILLIGRAMS = 196
+    GRAMS = 195
+    KILOGRAMS = 39
+    POUNDS_MASS = 40
+    TONS = 41
+    GRAMS_PER_SECOND = 154
+    GRAMS_PER_MINUTE = 155
+    KILOGRAMS_PER_SECOND = 42
+    KILOGRAMS_PER_MINUTE = 43
+    KILOGRAMS_PER_HOUR = 44
+    POUNDS_MASS_PER_SECOND = 119
+    POUNDS_MASS_PER_MINUTE = 45
+    POUNDS_MASS_PER_HOUR = 46
+    TONS_PER_HOUR = 156
+    MILLIWATTS = 132
+    WATTS = 47
+    KILOWATTS = 48
+    MEGAWATTS = 49
+    BTUS_PER_HOUR = 50
+    KILO_BTUS_PER_HOUR = 157
+    JOULES_PER_HOUR = 247
+    HORSEPOWER = 51
+    TONS_REFRIGERATION = 52
+    PASCALS = 53
+    HECTOPASCALS = 133
+    KILOPASCALS = 54
+    MILLIBARS = 134
+    BARS = 55
+    POUNDS_FORCE_PER_SQUARE_INCH = 56
+    MILLIMETERS_OF_WATER = 206
+    CENTIMETERS_OF_WATER = 57
+    INCHES_OF_WATER = 58
+    MILLIMETERS_OF_MERCURY = 59
+    CENTIMETERS_OF_MERCURY = 60
+    INCHES_OF_MERCURY = 61
+    DEGREES_CELSIUS = 62
+    KELVIN = 63
+    KELVIN_PER_HOUR = 181
+    KELVIN_PER_MINUTE = 182
+    DEGREES_FAHRENHEIT = 64
+    DEGREE_DAYS_CELSIUS = 65
+    DEGREE_DAYS_FAHRENHEIT = 66
+    DELTA_DEGREES_FAHRENHEIT = 120
+    DELTA_KELVIN = 121
+    YEARS = 67
+    MONTHS = 68
+    WEEKS = 69
+    DAYS = 70
+    HOURS = 71
+    MINUTES = 72
+    SECONDS = 73
+    HUNDREDTHS_SECONDS = 158
+    MILLISECONDS = 159
+    NEWTON_METERS = 160
+    MILLIMETERS_PER_SECOND = 161
+    MILLIMETERS_PER_MINUTE = 162
+    METERS_PER_SECOND = 74
+    METERS_PER_MINUTE = 163
+    METERS_PER_HOUR = 164
+    KILOMETERS_PER_HOUR = 75
+    FEET_PER_SECOND = 76
+    FEET_PER_MINUTE = 77
+    MILES_PER_HOUR = 78
+    CUBIC_FEET = 79
+    CUBIC_METERS = 80
+    IMPERIAL_GALLONS = 81
+    MILLILITERS = 197
+    LITERS = 82
+    US_GALLONS = 83
+    CUBIC_FEET_PER_SECOND = 142
+    CUBIC_FEET_PER_MINUTE = 84
+    MILLION_STANDARD_CUBIC_FEET_PER_MINUTE = 254
+    CUBIC_FEET_PER_HOUR = 191
+    CUBIC_FEET_PER_DAY = 248
+    STANDARD_CUBIC_FEET_PER_DAY = 47808
+    MILLION_STANDARD_CUBIC_FEET_PER_DAY = 47809
+    THOUSAND_CUBIC_FEET_PER_DAY = 47810
+    THOUSAND_STANDARD_CUBIC_FEET_PER_DAY = 47811
+    POUNDS_MASS_PER_DAY = 47812
+    CUBIC_METERS_PER_SECOND = 85
+    CUBIC_METERS_PER_MINUTE = 165
+    CUBIC_METERS_PER_HOUR = 135
+    CUBIC_METERS_PER_DAY = 249
+    IMPERIAL_GALLONS_PER_MINUTE = 86
+    MILLILITERS_PER_SECOND = 198
+    LITERS_PER_SECOND = 87
+    LITERS_PER_MINUTE = 88
+    LITERS_PER_HOUR = 136
+    US_GALLONS_PER_MINUTE = 89
+    US_GALLONS_PER_HOUR = 192
+    DEGREES_ANGULAR = 90
+    DEGREES_CELSIUS_PER_HOUR = 91
+    DEGREES_CELSIUS_PER_MINUTE = 92
+    DEGREES_FAHRENHEIT_PER_HOUR = 93
+    DEGREES_FAHRENHEIT_PER_MINUTE = 94
+    JOULE_SECONDS = 183
+    KILOGRAMS_PER_CUBIC_METER = 186
+    KILOWATT_HOURS_PER_SQUARE_METER = 137
+    KILOWATT_HOURS_PER_SQUARE_FOOT = 138
+    WATT_HOURS_PER_CUBIC_METER = 250
+    JOULES_PER_CUBIC_METER = 251
+    MEGAJOULES_PER_SQUARE_METER = 139
+    MEGAJOULES_PER_SQUARE_FOOT = 140
+    MOLE_PERCENT = 252
+    NO_UNITS = 95
+    NEWTON_SECONDS = 187
+    NEWTONS_PER_METER = 188
+    PARTS_PER_MILLION = 96
+    PARTS_PER_BILLION = 97
+    PASCAL_SECONDS = 253
+    PERCENT = 98
+    PERCENT_OBSCURATION_PER_FOOT = 143
+    PERCENT_OBSCURATION_PER_METER = 144
+    PERCENT_PER_SECOND = 99
+    PER_MINUTE = 100
+    PER_SECOND = 101
+    PSI_PER_DEGREE_FAHRENHEIT = 102
+    RADIANS = 103
+    RADIANS_PER_SECOND = 184
+    REVOLUTIONS_PER_MINUTE = 104
+    SQUARE_METERS_PER_NEWTON = 185
+    WATTS_PER_METER_PER_KELVIN = 189
+    WATTS_PER_SQUARE_METER_KELVIN = 141
+    PER_MILLE = 207
+    GRAMS_PER_GRAM = 208
+    KILOGRAMS_PER_KILOGRAM = 209
+    GRAMS_PER_KILOGRAM = 210
+    MILLIGRAMS_PER_GRAM = 211
+    MILLIGRAMS_PER_KILOGRAM = 212
+    GRAMS_PER_MILLILITER = 213
+    GRAMS_PER_LITER = 214
+    MILLIGRAMS_PER_LITER = 215
+    MICROGRAMS_PER_LITER = 216
+    GRAMS_PER_CUBIC_METER = 217
+    MILLIGRAMS_PER_CUBIC_METER = 218
+    MICROGRAMS_PER_CUBIC_METER = 219
+    NANOGRAMS_PER_CUBIC_METER = 220
+    GRAMS_PER_CUBIC_CENTIMETER = 221
+    BECQUERELS = 222
+    KILOBECQUERELS = 223
+    MEGABECQUERELS = 224
+    GRAY = 225
+    MILLIGRAY = 226
+    MICROGRAY = 227
+    SIEVERTS = 228
+    MILLISIEVERTS = 229
+    MICROSIEVERTS = 230
+    MICROSIEVERTS_PER_HOUR = 231
+    MILLIREMS = 47814
+    MILLIREMS_PER_HOUR = 47815
+    DECIBELS_A = 232
+    NEPHELOMETRIC_TURBIDITY_UNIT = 233
+    PH = 234
+    GRAMS_PER_SQUARE_METER = 235
+    MINUTES_PER_KELVIN = 236
+    DEGREES_LOVIBOND = 47816
+    ALCOHOL_BY_VOLUME = 47817
+    INTERNATIONAL_BITTERING_UNITS = 47818
+    EUROPEAN_BITTERNESS_UNITS = 47819
+    DEGREES_PLATO = 47820
+    SPECIFIC_GRAVITY = 47821
+    EUROPEAN_BREWING_CONVENTION = 47822
+    PER_DAY = 47823
+    PER_MILLISECOND = 47824
+    YARDS = 47825
+    MILES = 47826
+    NAUTICAL_MILES = 47827
+    NANOGRAMS = 47828
+    MICROGRAMS = 47829
+    METRIC_TONNES = 47830
+    SHORT_TONS = 47831
+    LONG_TONS = 47832
+    GRAMS_PER_HOUR = 47833
+    GRAMS_PER_DAY = 47834
+    KILOGRAMS_PER_DAY = 47835
+    SHORT_TONS_PER_SECOND = 47836
+    SHORT_TONS_PER_MINUTE = 47837
+    SHORT_TONS_PER_HOUR = 47838
+    SHORT_TONS_PER_DAY = 47839
+    METRIC_TONNES_PER_SECOND = 47840
+    METRIC_TONNES_PER_MINUTE = 47841
+    METRIC_TONNES_PER_HOUR = 47842
+    METRIC_TONNES_PER_DAY = 47843
+    LONG_TONS_PER_SECOND = 47844
+    LONG_TONS_PER_MINUTE = 47845
+    LONG_TONS_PER_HOUR = 47846
+    LONG_TONS_PER_DAY = 47847
+    BTUS_PER_SECOND = 47848
+    BTUS_PER_MINUTE = 47849
+    BTUS_PER_DAY = 47850
+    KILO_BTUS_PER_SECOND = 47851
+    KILO_BTUS_PER_MINUTE = 47852
+    KILO_BTUS_PER_DAY = 47853
+    MEGA_BTUS_PER_SECOND = 47854
+    MEGA_BTUS_PER_MINUTE = 47855
+    MEGA_BTUS_PER_HOUR = 47856
+    MEGA_BTUS_PER_DAY = 47857
+    JOULES_PER_SECOND = 47858
+    JOULES_PER_MINUTE = 47859
+    JOULES_PER_DAY = 47860
+    KILOJOULES_PER_SECOND = 47861
+    KILOJOULES_PER_MINUTE = 47862
+    KILOJOULES_PER_HOUR = 47863
+    KILOJOULES_PER_DAY = 47864
+    MEGAJOULES_PER_SECOND = 47865
+    MEGAJOULES_PER_MINUTE = 47866
+    MEGAJOULES_PER_HOUR = 47867
+    MEGAJOULES_PER_DAY = 47868
+    DEGREES_CELSIUS_PER_DAY = 47869
+    KELVIN_PER_DAY = 47870
+    DEGREES_FAHRENHEIT_PER_DAY = 47871
+    DELTA_DEGREES_CELSIUS = 47872
+    MILLION_CUBIC_FEET_PER_MINUTE = 47873
+    MILLION_CUBIC_FEET_PER_DAY = 47874
+    IMPERIAL_GALLONS_PER_SECOND = 47875
+    IMPERIAL_GALLONS_PER_HOUR = 47876
+    IMPERIAL_GALLONS_PER_DAY = 47877
+    LITERS_PER_DAY = 47878
+    US_GALLONS_PER_SECOND = 47879
+    US_GALLONS_PER_DAY = 47880
+    PERCENT_PER_MINUTE = 47881
+    PERCENT_PER_HOUR = 47882
+    PERCENT_PER_DAY = 47883
+    PER_MILLION = 47884
+    PER_BILLION = 47885
+    MICROGRAMS_PER_GRAM = 47886
+    NANOGRAMS_PER_GRAM = 47887
+    MICROGRAMS_PER_KILOGRAM = 47888
+    NANOGRAMS_PER_KILOGRAM = 47889
+    MILLIGRAMS_PER_MILLILITER = 47890
+    MICROGRAMS_PER_MILLILITER = 47891
+    NANOGRAMS_PER_MILLILITER = 47892
+    KILOGRAMS_PER_LITER = 47893
+    NANOGRAMS_PER_LITER = 47894
+    MILLIGRAMS_PER_CUBIC_CENTIMETER = 47895
+    MICROGRAMS_PER_CUBIC_CENTIMETER = 47896
+    NANOGRAMS_PER_CUBIC_CENTIMETER = 47897
+    BTU_PER_HOUR_PER_WATT = 47898
+    BTU_PER_WATT_HOUR_SEASONAL = 47899
+    COEFFICIENT_OF_PERFORMANCE = 47900
+    COEFFICIENT_OF_PERFORMANCE_SEASONAL = 47901
+    KILOWATT_PER_TON_REFRIGERATION = 47902
+    LUMENS_PER_WATT = 47903
+    POUND_FORCE_FEET = 47904
+    POUND_FORCE_INCHES = 47905
+    OUNCE_FORCE_INCHES = 47906
+    POUNDS_FORCE_PER_SQUARE_INCH_ABSOLUTE = 47907
+    POUNDS_FORCE_PER_SQUARE_INCH_GAUGE = 47908
+    MICROSIEMENS_PER_CENTIMETER = 47909
+    MILLISIEMENS_PER_CENTIMETER = 47910
+    MILLISIEMENS_PER_METER = 47911
+    MILLIONS_OF_US_GALLONS = 47912
+    MILLIONS_OF_IMPERIAL_GALLONS = 47913
+    MILLILITERS_PER_MINUTE = 47914
+    MILS_PER_YEAR = 47915
+    MILLIMETERS_PER_YEAR = 47916
+    PULSES_PER_MINUTE = 47917
+    ACTIVE_ENERGY_PULSE_VALUE = 47918
+    REACTIVE_ENERGY_PULSE_VALUE = 47919
+    APPARENT_ENERGY_PULSE_VALUE = 47920
+    VOLT_SQUARED_HOUR_PULSE_VALUE = 47921
+    AMPERE_SQUARED_HOUR_PULSE_VALUE = 47922
+    CUBIC_METER_PULSE_VALUE = 47923
+    GIGAWATTS = 47924
+    GIGAJOULES = 47925
+    TERAJOULES = 47926
+    GIGAWATT_HOURS = 47927
+    GIGAWATT_REACTIVE_HOURS = 47928
+    BITS_PER_SECOND = 47929
+    KILOBITS_PER_SECOND = 47930
+    MEGABITS_PER_SECOND = 47931
+    GIGABITS_PER_SECOND = 47932
+    BYTES_PER_SECOND = 47933
+    KILOBYTES_PER_SECOND = 47934
+    MEGABYTES_PER_SECOND = 47935
+    GIGABYTES_PER_SECOND = 47936
+    VOLUME1 = 47937
+    VOLUME2 = 47938
+    VOLUME3 = 47939
+    VOLUME4 = 47940
+    VOLUME5 = 47941
+    VOLUME6 = 47942
+    VOLUME7 = 47943
+    VOLUME8 = 47944
+    VOLUME9 = 47945
+    VOLUME10 = 47946
+    VOLUMETRIC_FLOW1 = 47947
+    VOLUMETRIC_FLOW2 = 47948
+    VOLUMETRIC_FLOW3 = 47949
+    VOLUMETRIC_FLOW4 = 47950
+    VOLUMETRIC_FLOW5 = 47951
+    VOLUMETRIC_FLOW6 = 47952
+    VOLUMETRIC_FLOW7 = 47953
+    VOLUMETRIC_FLOW8 = 47954
+    VOLUMETRIC_FLOW9 = 47955
+    VOLUMETRIC_FLOW10 = 47956
+    SITE_UNIT1 = 47958
+    SITE_UNIT2 = 47959
+    SITE_UNIT3 = 47960
+    SITE_UNIT4 = 47961
+    SITE_UNIT5 = 47962
+    SITE_UNIT6 = 47963
+    SITE_UNIT7 = 47964
+    SITE_UNIT8 = 47965
+    SITE_UNIT9 = 47966
+    SITE_UNIT10 = 47967
+    PARTICLES_PER_CUBIC_FOOT = 47968
+    PARTICLES_PER_CUBIC_METER = 47969
+    PICOCURIES_PER_LITER = 47970
+    BECQUERELS_PER_CUBIC_METER = 47971
+    GRAINS_OF_WATER_PER_POUND_DRY_AIR = 47972
+    DEGREE_HOURS_CELSIUS = 47973
+    DEGREE_HOURS_FAHRENHEIT = 47974
+    DEGREE_MINUTES_CELSIUS = 47975
+    DEGREE_MINUTES_FAHRENHEIT = 47976
+    DEGREE_SECONDS_CELSIUS = 47977
+    DEGREE_SECONDS_FAHRENHEIT = 47978
+    MICROSECONDS = 47979
+    NANOSECONDS = 47980
+    PICOSECONDS = 47981
 
     @classmethod
     def from_raw(cls, value: int) -> EngineeringUnits:
@@ -1482,6 +1494,7 @@ class EngineeringUnits(enum.IntEnum):
         ...
 
 
+@final
 class AuditOperation:
     """BACnet audit operation.
 
@@ -1515,13 +1528,14 @@ class AuditOperation:
         """The constant's name (``"READ"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class EnableDisable:
     """BACnet DeviceCommunicationControl enable/disable options (Clause 16.1)."""
 
@@ -1537,13 +1551,14 @@ class EnableDisable:
         """The constant's name (``"ENABLE"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class ReinitializedState:
     """BACnet ReinitializeDevice state options (Clause 16.4)."""
 
@@ -1564,13 +1579,14 @@ class ReinitializedState:
         """The constant's name (``"COLDSTART"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class Segmentation:
     """BACnet segmentation support options (Clause 20.1.2.4)."""
 
@@ -1587,13 +1603,14 @@ class Segmentation:
         """The constant's name (``"SEGMENTED_BOTH"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class EventState:
     """BACnet event state enumeration (Clause 12)."""
 
@@ -1612,13 +1629,14 @@ class EventState:
         """The constant's name (``"NORMAL"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class AcknowledgmentFilter:
     """GetEnrollmentSummary acknowledgment filter (Clause 13.11.1.1)."""
 
@@ -1634,13 +1652,14 @@ class AcknowledgmentFilter:
         """The constant's name (``"ALL"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class EnrollmentSummaryEventStateFilter:
     """GetEnrollmentSummary event-state filter (Clause 13.11.1.1)."""
 
@@ -1658,13 +1677,14 @@ class EnrollmentSummaryEventStateFilter:
         """The constant's name (``"OFFNORMAL"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class EventType:
     """BACnet event type enumeration (Clause 12.12.6)."""
 
@@ -1697,13 +1717,14 @@ class EventType:
         """The constant's name (``"CHANGE_OF_BITSTRING"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class NotifyType:
     """BACnetNotifyType (Clause 21): whether a transition is reported as an alarm or an event."""
 
@@ -1719,13 +1740,14 @@ class NotifyType:
         """The constant's name (``"ALARM"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class MessagePriority:
     """BACnet text message priority (Clause 16.5)."""
 
@@ -1740,13 +1762,14 @@ class MessagePriority:
         """The constant's name (``"NORMAL"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class VTClass:
     """BACnet virtual terminal class for VT-Open (Clause 17.2)."""
 
@@ -1766,13 +1789,14 @@ class VTClass:
         """The constant's name (``"DEFAULT_TERMINAL"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class LifeSafetyOperation:
     """BACnet life safety operation codes (Clause 12.15.13, Table 12-54)."""
 
@@ -1795,13 +1819,14 @@ class LifeSafetyOperation:
         """The constant's name (``"NONE"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
         ...
 
 
+@final
 class Reliability:
     """BACnet reliability (Clause 12), for ``BACnetServer.set_reliability_local``.
 
@@ -1842,7 +1867,7 @@ class Reliability:
         """The constant's name (``"NO_SENSOR"``), or None for a value without one."""
         ...
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int]]:
         """Rebuild with ``from_raw(to_raw())``, for ``copy`` and ``pickle``."""
@@ -1853,6 +1878,7 @@ class Reliability:
 # Core types
 # ---------------------------------------------------------------------------
 
+@final
 class ObjectIdentifier:
     """BACnet Object Identifier (10-bit type + 22-bit instance number).
 
@@ -1864,7 +1890,7 @@ class ObjectIdentifier:
     an equal identifier through this constructor.
     """
 
-    def __init__(self, object_type: ObjectType, instance: int) -> None: ...
+    def __new__(cls, object_type: ObjectType, instance: int) -> ObjectIdentifier: ...
 
     @property
     def object_type(self) -> ObjectType: ...
@@ -1873,10 +1899,11 @@ class ObjectIdentifier:
     def instance(self) -> int: ...
 
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
 
 
+@final
 class BACnetTimeStamp:
     """Lossless BACnetTimeStamp CHOICE.
 
@@ -1925,9 +1952,10 @@ class BACnetTimeStamp:
         ...
 
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
 
 
+@type_check_only
 class ActionCommand(TypedDict):
     """One write in a Command object's action list (``BACnetActionCommand``).
 
@@ -1956,6 +1984,7 @@ class ActionCommand(TypedDict):
     write_successful: NotRequired[bool]
 
 
+@type_check_only
 class DeviceObjectPropertyReference(TypedDict):
     """A property (``BACnetDeviceObjectPropertyReference``), in this device or
     the one ``device_identifier`` names: a Channel or Trend Log Multiple
@@ -1986,6 +2015,7 @@ class DeviceObjectPropertyReference(TypedDict):
     device_identifier: NotRequired[ObjectIdentifier | None]
 
 
+@type_check_only
 class AccessRule(TypedDict):
     """One element of an Access Rights rule array (``BACnetAccessRule``).
 
@@ -2004,6 +2034,7 @@ class AccessRule(TypedDict):
     ]
 
 
+@type_check_only
 class AssignedAccessRights(TypedDict):
     """One credential assignment; both keys are required.
 
@@ -2015,6 +2046,7 @@ class AssignedAccessRights(TypedDict):
     enable: bool
 
 
+@type_check_only
 class AccessRulePosition(TypedDict):
     """A rule's original one-based position within its positive or negative array."""
 
@@ -2023,6 +2055,7 @@ class AccessRulePosition(TypedDict):
     index: int
 
 
+@type_check_only
 class UnresolvedAccessRights(TypedDict):
     """An unresolved assignment, retaining its reference and original one-based index."""
 
@@ -2031,6 +2064,7 @@ class UnresolvedAccessRights(TypedDict):
     reason: Literal["remote", "wildcard_device", "not_access_rights", "missing", "unreadable"]
 
 
+@type_check_only
 class AccessRightsEvaluation(TypedDict):
     """Plain mapping of the native rights stage; every key is always present.
 
@@ -2058,6 +2092,7 @@ AuthenticationPolicy = tuple[
 ]
 
 
+@type_check_only
 class NameValue(TypedDict):
     """One Tags element (``BACnetNameValue``): a tag name, which may not
     hold a semicolon, and a primitive value, or ``None`` (or no ``value``
@@ -2074,6 +2109,7 @@ BACnetDate = tuple[int, int, int, int]
 BACnetTime = tuple[int, int, int, int]
 
 
+@type_check_only
 class ShedLevel(TypedDict):
     """A Load Control shed level (``BACnetShedLevel``), the form a typed
     read of Requested_Shed_Level gives: a ``percent`` or a ``level`` with an
@@ -2090,17 +2126,20 @@ ShedStatus = tuple[Literal["waiting", "shedding", "compliant"], ShedLevel, ShedL
 TimeValue = tuple[BACnetTime, PropertyValue]
 
 
+@type_check_only
 class CalendarDate(TypedDict):
     kind: Literal["date"]
     date: BACnetDate
 
 
+@type_check_only
 class CalendarDateRange(TypedDict):
     kind: Literal["date_range"]
     start_date: BACnetDate
     end_date: BACnetDate
 
 
+@type_check_only
 class CalendarWeekNDay(TypedDict):
     kind: Literal["week_n_day"]
     # Each 255 for any.
@@ -2113,6 +2152,7 @@ class CalendarWeekNDay(TypedDict):
 CalendarEntry = CalendarDate | CalendarDateRange | CalendarWeekNDay
 
 
+@type_check_only
 class SpecialEvent(TypedDict):
     """One Exception_Schedule event (``BACnetSpecialEvent``): its period, a
     calendar entry or a Calendar's ``ObjectIdentifier``, its time-values and
@@ -2123,6 +2163,7 @@ class SpecialEvent(TypedDict):
     priority: int
 
 
+@type_check_only
 class AuditReporterConfiguration(TypedDict):
     """Owned pre-start target Reporter settings; no Python callbacks."""
     instance: int
@@ -2134,6 +2175,7 @@ class AuditReporterConfiguration(TypedDict):
     # Paired Maximum_Send_Delay/Send_Now: None absent; 0..3600 whole seconds.
     maximum_send_delay: NotRequired[int | None]
 
+@type_check_only
 class AuditRecipientDevice(TypedDict):
     """Audit recipient selected by Device object identifier."""
 
@@ -2141,6 +2183,7 @@ class AuditRecipientDevice(TypedDict):
     object_identifier: ObjectIdentifier
 
 
+@type_check_only
 class AuditRecipientAddress(TypedDict):
     """Audit recipient selected by BACnet network and MAC address."""
 
@@ -2153,6 +2196,7 @@ class AuditRecipientAddress(TypedDict):
 AuditRecipientInput = AuditRecipientDevice | AuditRecipientAddress
 
 
+@type_check_only
 class Destination(TypedDict):
     """One Recipient_List destination (``BACnetDestination``) for
     ``add_notification_forwarder(recipients=...)``.
@@ -2178,11 +2222,13 @@ class Destination(TypedDict):
     transitions: NotRequired[int]
 
 
+@type_check_only
 class AuditPropertyReference(TypedDict):
     property_identifier: PropertyIdentifier
     property_array_index: NotRequired[int | None]
 
 
+@type_check_only
 class AuditNotificationInput(TypedDict):
     source_device: AuditRecipientInput
     operation: AuditOperation
@@ -2203,10 +2249,12 @@ class AuditNotificationInput(TypedDict):
     result: NotRequired[tuple[ErrorClass, ErrorCode] | None]
 
 
+@type_check_only
 class AuditNotificationRequestInput(TypedDict):
     notifications: list[AuditNotificationInput]
 
 
+@type_check_only
 class AuditLogQueryByTargetInput(TypedDict):
     kind: Literal["by_target"]
     target_device_identifier: ObjectIdentifier
@@ -2221,6 +2269,7 @@ class AuditLogQueryByTargetInput(TypedDict):
     operations: NotRequired[int | None]
 
 
+@type_check_only
 class AuditLogQueryBySourceInput(TypedDict):
     kind: Literal["by_source"]
     source_device_identifier: ObjectIdentifier
@@ -2235,6 +2284,7 @@ class AuditLogQueryBySourceInput(TypedDict):
 AuditLogQueryParametersInput = AuditLogQueryByTargetInput | AuditLogQueryBySourceInput
 
 
+@type_check_only
 class AuditLogQueryRequestInput(TypedDict):
     audit_log: ObjectIdentifier
     query_parameters: AuditLogQueryParametersInput
@@ -2250,11 +2300,13 @@ BACnetDateTime = tuple[
 ]
 
 
+@type_check_only
 class AuditPropertyReferenceResult(TypedDict):
     property_identifier: PropertyIdentifier
     property_array_index: int | None
 
 
+@type_check_only
 class AuditNotification(TypedDict):
     """Canonical return mapping for a decoded Audit notification."""
 
@@ -2277,6 +2329,7 @@ class AuditNotification(TypedDict):
     result: tuple[ErrorClass, ErrorCode] | None
 
 
+@type_check_only
 class AtomicReadFileStreamResult(TypedDict):
     """What ``atomic_read_file`` returns for stream access."""
 
@@ -2286,6 +2339,7 @@ class AtomicReadFileStreamResult(TypedDict):
     data: bytes
 
 
+@type_check_only
 class AtomicReadFileRecordResult(TypedDict):
     """What ``atomic_read_file`` returns for record access."""
 
@@ -2299,6 +2353,7 @@ class AtomicReadFileRecordResult(TypedDict):
 AtomicReadFileResult = Union[AtomicReadFileStreamResult, AtomicReadFileRecordResult]
 
 
+@type_check_only
 class AtomicWriteFileStreamResult(TypedDict):
     """What ``atomic_write_file`` returns for stream access."""
 
@@ -2306,6 +2361,7 @@ class AtomicWriteFileStreamResult(TypedDict):
     start_position: int
 
 
+@type_check_only
 class AtomicWriteFileRecordResult(TypedDict):
     """What ``atomic_write_file`` returns for record access."""
 
@@ -2316,22 +2372,26 @@ class AtomicWriteFileRecordResult(TypedDict):
 AtomicWriteFileResult = Union[AtomicWriteFileStreamResult, AtomicWriteFileRecordResult]
 
 
+@type_check_only
 class AuditLogStatusDatum(TypedDict):
     kind: Literal["log_status"]
     # BACnetLogStatus, named LOG_DISABLED, BUFFER_PURGED, LOG_INTERRUPTED.
     log_status: BitString
 
 
+@type_check_only
 class AuditNotificationDatum(TypedDict):
     kind: Literal["audit_notification"]
     audit_notification: AuditNotification
 
 
+@type_check_only
 class AuditTimeChangeDatum(TypedDict):
     kind: Literal["time_change"]
     time_change: float
 
 
+@type_check_only
 class AuditOtherDatum(TypedDict):
     """A datum under a tag the standard doesn't assign, as received (#2483)."""
 
@@ -2344,22 +2404,26 @@ class AuditOtherDatum(TypedDict):
 AuditLogDatum = AuditLogStatusDatum | AuditNotificationDatum | AuditTimeChangeDatum | AuditOtherDatum
 
 
+@type_check_only
 class AuditLogRecord(TypedDict):
     timestamp: BACnetDateTime
     datum: AuditLogDatum
 
 
+@type_check_only
 class AuditLogRecordResult(TypedDict):
     sequence_number: int
     record: AuditLogRecord
 
 
+@type_check_only
 class AuditLogQueryAck(TypedDict):
     audit_log: ObjectIdentifier
     records: list[AuditLogRecordResult]
     no_more_items: bool
 
 
+@final
 class BitString:
     """A BACnet bit string (#2080): the wire form plus its bits and names.
 
@@ -2370,12 +2434,12 @@ class BitString:
     take part.
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         unused_bits: int,
         data: bytes,
         property: Optional[PropertyIdentifier] = None,
-    ) -> None:
+    ) -> BitString:
         """A bit string from its wire form. With ``property``, the bits are
         named as that property's bit-string type names them (Status_Flags,
         Event_Enable, Acked_Transitions, Limit_Enable,
@@ -2404,7 +2468,7 @@ class BitString:
     def __iter__(self) -> Iterator[bool]:
         """The bits as bools, bit 0 first."""
         ...
-    def __getitem__(self, index: int) -> bool:
+    def __getitem__(self, index: int, /) -> bool:
         """Bit ``index`` (negative counts from the last bit); IndexError
         past the end."""
         ...
@@ -2412,7 +2476,7 @@ class BitString:
         """``BitString(5, b'\\xa0')``: ``eval`` rebuilds an equal value.
         ``names`` isn't shown."""
         ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __reduce__(self) -> tuple[Any, tuple[int, bytes, list[str] | None]]: ...
 
@@ -2425,6 +2489,7 @@ def enum_name(property: PropertyIdentifier, value: int) -> str | None:
     ...
 
 
+@final
 class PropertyReadContext:
     """The object, property and array index the ACK of a ReadProperty or
     ReadPropertyMultiple named, which can differ from the request (a
@@ -2442,6 +2507,7 @@ class PropertyReadContext:
     def array_index(self) -> int | None: ...
 
 
+@final
 class PropertyDecodeResult:
     """What ``decode_property_as`` made of some octets: ``value`` (with
     ``value_names`` when names were given) when ``status`` is ``"decoded"``,
@@ -2492,6 +2558,7 @@ def decode_property_as(
     ...
 
 
+@final
 class PropertyValue:
     """A decoded BACnet property value with tag and Python-native value.
 
@@ -2771,10 +2838,11 @@ class PropertyValue:
         ...
 
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
 
 
+@final
 class TagNode:
     """One tagged element of a value read as its tags (#2618), frozen:
     ``PropertyValue.tagged`` values hold a list of them.
@@ -2823,10 +2891,11 @@ class TagNode:
         constructed, 3 members>``. A long value is cut short, and contents
         are counted, not shown."""
         ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
 
 
+@final
 class DiscoveredDevice:
     """A device discovered via Who-Is / I-Am."""
 
@@ -2864,6 +2933,7 @@ class DiscoveredDevice:
     def __repr__(self) -> str: ...
 
 
+@final
 class Inventory223Experimental:
     """A device's objects as the experimental Standard 223 export read them
     (``BACnetClient.export_223_experimental``). Device text is kept exactly
@@ -2906,6 +2976,7 @@ class Inventory223Experimental:
     def __repr__(self) -> str: ...
 
 
+@final
 class Object223Experimental:
     """One object of an ``Inventory223Experimental``: a point, or an object
     whose read failed, which has only its identifier and ``error``."""
@@ -2962,6 +3033,7 @@ class Object223Experimental:
     def __repr__(self) -> str: ...
 
 
+@final
 class Value:
     """One value a high-level call read or sent (#2561): typed (``value``),
     as text (``text``), as plain data (``data``) and as octets (``raw``).
@@ -3013,10 +3085,11 @@ class Value:
         ...
 
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
 
 
+@final
 class Reading:
     """One property as a bulk read read it (#2561): ``value``, or ``error``
     when the device gave none. Exactly one of the two is None. Refuses
@@ -3065,6 +3138,7 @@ class Reading:
     def __repr__(self) -> str: ...
 
 
+@final
 class Readings:
     """What ``Device.read_many`` or ``Device.read_object`` read (#2561): a
     ``Reading`` each property, in the order asked for, and whether the
@@ -3108,10 +3182,11 @@ class Readings:
 
     def __len__(self) -> int: ...
     def __iter__(self) -> Iterator[Reading]: ...
-    def __getitem__(self, index: int) -> Reading: ...
+    def __getitem__(self, index: int, /) -> Reading: ...
     def __repr__(self) -> str: ...
 
 
+@final
 class ObjectList:
     """A device's Object_List as read (``Device.objects``, #2561).
     Iterating it gives the ``ObjectIdentifier``s; ``len``, an index and
@@ -3138,11 +3213,12 @@ class ObjectList:
 
     def __len__(self) -> int: ...
     def __iter__(self) -> Iterator[ObjectIdentifier]: ...
-    def __getitem__(self, index: int) -> ObjectIdentifier: ...
-    def __contains__(self, object: ObjectIdentifier | str) -> bool: ...
+    def __getitem__(self, index: int, /) -> ObjectIdentifier: ...
+    def __contains__(self, object: ObjectIdentifier | str, /) -> bool: ...
     def __repr__(self) -> str: ...
 
 
+@final
 class DeviceSummary:
     """A device's summary (``Device.summary``, #2561): its instance, and
     the Device object's identifying properties (name, vendor, model,
@@ -3175,6 +3251,7 @@ class DeviceSummary:
     def __repr__(self) -> str: ...
 
 
+@final
 class Point:
     """One object of a device as ``Device.inventory`` and ``Device.points``
     read it (#2561): where it is, what it is called, its units or state
@@ -3338,6 +3415,7 @@ class Point:
     def __repr__(self) -> str: ...
 
 
+@final
 class Inventory:
     """What ``Device.inventory`` read (#2561): the device's summary and a
     ``Point`` for each object of the types asked for, in Object_List
@@ -3392,10 +3470,11 @@ class Inventory:
 
     def __len__(self) -> int: ...
     def __iter__(self) -> Iterator[Point]: ...
-    def __getitem__(self, index: int) -> Point: ...
+    def __getitem__(self, index: int, /) -> Point: ...
     def __repr__(self) -> str: ...
 
 
+@final
 class PointIterator:
     """A device's points, read as they are iterated: what ``await
     device.points(...)`` returns (#2561). Each ``__anext__`` gives the
@@ -3422,6 +3501,7 @@ class PointIterator:
     def __repr__(self) -> str: ...
 
 
+@final
 class Watch:
     """A watch of a device's points: what ``await device.watch(points)``
     returns (#2561). An async iterator of ``WatchUpdate``s, each point's
@@ -3583,6 +3663,7 @@ class Watch:
     def __repr__(self) -> str: ...
 
 
+@final
 class WatchUpdate:
     """One change of a watched point, as a ``Watch`` hands it out (#2561):
     the point, its latest value, and how its watch goes. Frozen; refuses
@@ -3706,6 +3787,7 @@ class WatchUpdate:
     def __repr__(self) -> str: ...
 
 
+@final
 class WatchReason:
     """Why a watched point isn't subscribed: polled, unreachable or given
     up (#2561). ``kind`` names it; the fields that kind carries are set,
@@ -3782,6 +3864,7 @@ class WatchReason:
     def __repr__(self) -> str: ...
 
 
+@final
 class WatchMove:
     """Where a followed device moved, as a watch took it (#2795): its own
     reads named the device at ``to``, and its old address no longer
@@ -3814,6 +3897,7 @@ class WatchMove:
     def __repr__(self) -> str: ...
 
 
+@final
 class Discovered:
     """One device that answered a ``BACnetClient.discover()`` (#2561). A
     ``BACnetClient.device()`` target, which pins the handle to ``address``.
@@ -3852,6 +3936,7 @@ class Discovered:
     def __repr__(self) -> str: ...
 
 
+@final
 class PriorityView:
     """An object's commands as read: its Priority_Array's sixteen slots,
     the slot in control, Relinquish_Default and Present_Value
@@ -3895,6 +3980,7 @@ class PriorityView:
     def __repr__(self) -> str: ...
 
 
+@final
 class Written:
     """A write the device acknowledged, as it was sent (#2561): what
     ``Device.write`` returns, and a ``BacnetReadBackError``'s and a
@@ -3948,6 +4034,7 @@ class Written:
     def __repr__(self) -> str: ...
 
 
+@final
 class WritePreview:
     """What ``Device.write`` of the same arguments would do, read first and
     sent nowhere (``Device.preview_write``, #2561). Refuses ``copy`` and
@@ -4041,6 +4128,7 @@ class WritePreview:
     def __repr__(self) -> str: ...
 
 
+@final
 class Device:
     """One device, as a ``BACnetClient`` reaches it: what ``await
     client.device(target)`` returns (#2561). Its methods are the high-level
@@ -4407,6 +4495,7 @@ class Device:
     def __repr__(self) -> str: ...
 
 
+@final
 class WritePolicy:
     """Which command priorities a ``BACnetClient``'s ``relinquish`` may use,
     given with its ``write_policy=`` keyword (#2561).
@@ -4449,11 +4538,12 @@ class WritePolicy:
         """The priorities refused, 1 first."""
         ...
 
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __repr__(self) -> str: ...
 
 
+@final
 class CovNotification:
     """A Change-of-Value notification about one object received from a remote
     device: a ConfirmedCOVNotification or UnconfirmedCOVNotification, which
@@ -4498,6 +4588,7 @@ class CovNotification:
     def __repr__(self) -> str: ...
 
 
+@final
 class CovNotificationMultiple:
     """A Change-of-Value notification about several objects received from a
     remote device: a ConfirmedCOVNotificationMultiple or
@@ -4555,6 +4646,7 @@ class CovNotificationMultiple:
     def __repr__(self) -> str: ...
 
 
+@final
 class CovNotificationIterator:
     """Async iterator yielding ``CovNotification`` and
     ``CovNotificationMultiple`` objects, in the order they arrived; ``kind``
@@ -4577,6 +4669,7 @@ class CovNotificationIterator:
         ...
 
 
+@final
 class IHave:
     """An I-Have this client received (#1850), frozen."""
 
@@ -4601,6 +4694,7 @@ class IHave:
         ...
 
 
+@final
 class IHaveIterator:
     """Async iterator over every I-Have from one ``i_have_events()`` call. The
     client never waits for it: one more than 256 behind loses the oldest and
@@ -4620,6 +4714,7 @@ class IHaveIterator:
         ...
 
 
+@final
 class DiscoveredRouter:
     """A router heard from during ``discover_routers()`` (#1850), frozen."""
 
@@ -4633,6 +4728,7 @@ class DiscoveredRouter:
         ...
 
 
+@final
 class RoutingTableEntry:
     """One entry of a router's routing table (#2612), frozen. Refuses
     ``copy`` and ``pickle``."""
@@ -4653,6 +4749,7 @@ class RoutingTableEntry:
         ...
 
 
+@final
 class RoutingTable:
     """A router's routing table, as ``BACnetClient.routing_table()`` read it
     (#2612), frozen. Refuses ``copy`` and ``pickle``."""
@@ -4681,6 +4778,7 @@ class RoutingTable:
         ...
 
 
+@final
 class RoutedPathLimit:
     """One routed path, a router on the local link and a destination
     network, with the size limit the client holds for it, as
@@ -4728,6 +4826,7 @@ class RoutedPathLimit:
     def __repr__(self) -> str: ...
 
 
+@final
 class NetworkReport:
     """A network-layer report this client received (#1850), frozen. Fields
     that don't apply to its ``kind`` are None."""
@@ -4772,6 +4871,7 @@ class NetworkReport:
         ...
 
 
+@final
 class NetworkReportIterator:
     """Async iterator over the network reports from one ``network_reports()``
     call. The client never waits for it: one more than 64 behind loses the
@@ -4806,6 +4906,7 @@ class BacnetError(Exception):
     """
     ...
 
+@type_check_only
 class ObjectPropertyReference(TypedDict):
     """The object, property and array index a structured error names."""
     object_identifier: ObjectIdentifier
@@ -5245,6 +5346,7 @@ def refresh_logging() -> None:
 # B/IP modes (#938)
 # ---------------------------------------------------------------------------
 
+@final
 class ForeignDevice:
     """A foreign-device registration, for the ``foreign_device=`` keyword of
     ``BACnetClient``, ``BACnetServer`` and ``BipEndpoint`` (B/IP), and of
@@ -5280,7 +5382,7 @@ class ForeignDevice:
     its broadcasts raise BacnetError.
     """
 
-    def __init__(self, bbmd: str, ttl: int = 300, renewal: Optional[float] = None) -> None: ...
+    def __new__(cls, bbmd: str, ttl: int = 300, renewal: Optional[float] = None) -> ForeignDevice: ...
     @property
     def bbmd(self) -> str: ...
     @property
@@ -5288,6 +5390,7 @@ class ForeignDevice:
     @property
     def renewal(self) -> Optional[float]: ...
 
+@final
 class Bbmd:
     """A BBMD set-up, for the ``bbmd=`` keyword of ``BACnetClient``,
     ``BACnetServer`` and ``BipEndpoint`` (B/IP only).
@@ -5320,8 +5423,8 @@ class Bbmd:
     range.
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         bdt: Optional[Sequence[str | tuple[str, str]]] = None,
         *,
         accept_foreign_devices: bool = False,
@@ -5330,7 +5433,7 @@ class Bbmd:
         alone_on_subnet: bool = False,
         nat_global_address: Optional[str] = None,
         nat_private_ranges: Optional[Sequence[str]] = None,
-    ) -> None: ...
+    ) -> Bbmd: ...
     @property
     def bdt(self) -> list[tuple[str, str]]: ...
     @property
@@ -5346,6 +5449,7 @@ class Bbmd:
     @property
     def nat_private_ranges(self) -> list[str]: ...
 
+@final
 class Multicast:
     """A B/IP multicast group (Annex J.8), for the ``multicast=`` keyword of
     ``BACnetClient``, ``BACnetServer`` and ``BipEndpoint`` (B/IP only).
@@ -5378,7 +5482,7 @@ class Multicast:
     untested.
     """
 
-    def __init__(self, group: str, *, ttl: int = 1, port: Optional[int] = None) -> None: ...
+    def __new__(cls, group: str, *, ttl: int = 1, port: Optional[int] = None) -> Multicast: ...
     @property
     def group(self) -> str: ...
     @property
@@ -5386,6 +5490,7 @@ class Multicast:
     @property
     def port(self) -> Optional[int]: ...
 
+@type_check_only
 class ForeignRegistrationStatus(TypedDict):
     """A foreign device's registration, as ``foreign_registration()``
     reports it. ``registered`` is whether a lease is live; the lease starts
@@ -5429,6 +5534,7 @@ class ForeignRegistrationStatus(TypedDict):
     waiting_for_bbmd: bool
 
 
+@type_check_only
 class Bip6ForeignRegistrationStatus(TypedDict):
     """A B/IPv6 foreign device's registration, as ``foreign_registration()``
     reports it on a ``transport="ipv6"`` owner (#2365). ``bbmd`` is the
@@ -5478,6 +5584,7 @@ class Bip6ForeignRegistrationStatus(TypedDict):
     unanswered: int
 
 
+@type_check_only
 class BdtEntry(TypedDict):
     """One entry of a Network Port's BBMD_Broadcast_Distribution_Table, as
     a read of the property gives it (#2690). ``address`` is the BBMD in
@@ -5492,6 +5599,7 @@ class BdtEntry(TypedDict):
     address: str | None
     broadcast_mask: str | None
 
+@type_check_only
 class FdtEntry(TypedDict):
     """A Foreign Device Table entry, as ``read_fdt()`` returns it, and as
     a read of a Network Port's BBMD_Foreign_Device_Table gives each entry
@@ -5502,6 +5610,7 @@ class FdtEntry(TypedDict):
     ttl: int
     seconds_remaining: int
 
+@type_check_only
 class ScHubConnection(TypedDict):
     """A BACnet/SC Network Port's record of its connection to one hub, as a
     read of SC_Primary_Hub_Connection_Status or
@@ -5518,6 +5627,7 @@ class ScHubConnection(TypedDict):
     error: tuple[ErrorClass, ErrorCode] | None
     error_details: str | None
 
+@type_check_only
 class ScHubFunctionConnection(TypedDict):
     """One connection a BACnet/SC port's hub function accepted, as a read
     of SC_Hub_Function_Connection_Status gives each element (#2852): the
@@ -5534,6 +5644,7 @@ class ScHubFunctionConnection(TypedDict):
     error: tuple[ErrorClass, ErrorCode] | None
     error_details: str | None
 
+@type_check_only
 class ScDirectConnection(TypedDict):
     """One direct connection of a BACnet/SC port, as a read of
     SC_Direct_Connect_Connection_Status gives each element (#2852): the
@@ -5550,6 +5661,7 @@ class ScDirectConnection(TypedDict):
     error: tuple[ErrorClass, ErrorCode] | None
     error_details: str | None
 
+@type_check_only
 class ScFailedConnectionRequest(TypedDict):
     """One connection request a BACnet/SC port or its hub function refused,
     as a read of SC_Failed_Connection_Requests gives each element (#2852):
@@ -5562,6 +5674,7 @@ class ScFailedConnectionRequest(TypedDict):
     error: tuple[ErrorClass, ErrorCode]
     error_details: str | None
 
+@type_check_only
 class Health(TypedDict):
     """A ``BACnetHealth`` value, as a read of a Network Port's
     Current_Health or Command_Validation_Result gives it (#2852): when,
@@ -5596,6 +5709,7 @@ class _DeviceWriteBatchResult(TypedDict):
     error: BacnetError | None
 
 
+@final
 class ScReconnect:
     """Frozen SC client retry settings, copied when passed to BACnetClient.
 
@@ -5610,10 +5724,10 @@ class ScReconnect:
     restoration still run). None keeps going while a hub can be dialled and
     needs initial_delay_ms >= 1000, else ValueError.
     """
-    def __init__(
-        self, *, initial_delay_ms: int = 10000,
+    def __new__(
+        cls, *, initial_delay_ms: int = 10000,
         max_delay_ms: int = 600000, max_retries: int | None = 10,
-    ) -> None: ...
+    ) -> ScReconnect: ...
     @property
     def initial_delay_ms(self) -> int: ...
     @property
@@ -5622,6 +5736,7 @@ class ScReconnect:
     def max_retries(self) -> int | None: ...
 
 
+@final
 class ScCertificateMetadata:
     """Frozen informational metadata; ASCII-escaped fields are at most 1024 bytes."""
     @property
@@ -5644,6 +5759,7 @@ class ScCertificateMetadata:
         certificate order (#2022); other name forms are left out."""
         ...
 
+@final
 class ScSubjectAltName:
     """One Subject Alternative Name exactly as the certificate wrote it:
     no case folding, wildcards such as ``*.example.com`` as written. Compare
@@ -5656,6 +5772,7 @@ class ScSubjectAltName:
         """A ``str``, or an ``ipaddress`` address for an ``ip`` name."""
         ...
 
+@final
 class ScInspectionFinding:
     """Frozen local interpretation finding; never a TLS acceptance decision."""
     @property
@@ -5663,6 +5780,7 @@ class ScInspectionFinding:
     @property
     def kind(self) -> Literal["malformed", "duplicate", "unsupported", "truncated"]: ...
 
+@final
 class ScExtensionInspection:
     """Frozen bounded display. Read certificate findings alongside these values."""
     @property
@@ -5672,6 +5790,7 @@ class ScExtensionInspection:
     @property
     def values(self) -> tuple[str, ...]: ...
 
+@final
 class ScInspectedCertificate:
     """Frozen exact DER fingerprint and optional interpretation, without retained DER."""
     @property
@@ -5703,6 +5822,7 @@ class ScInspectedCertificate:
     @property
     def findings(self) -> tuple[ScInspectionFinding, ...]: ...
 
+@final
 class ScKeyFilePermissions:
     """Frozen Unix read-mode observations from the opened key file; no ACL audit."""
     @property
@@ -5710,6 +5830,7 @@ class ScKeyFilePermissions:
     @property
     def world_readable(self) -> bool: ...
 
+@final
 class ScPemInspection:
     """Frozen owned offline data. No credential bytes, client or TLS policy is retained."""
     @property
@@ -5761,6 +5882,7 @@ def inspect_sc_pem_files(
     """
     ...
 
+@final
 class ScPeerCertificate:
     """Frozen original DER and optional display interpretation."""
     @property
@@ -5770,6 +5892,7 @@ class ScPeerCertificate:
     @property
     def inspection_error(self) -> Literal["certificate_parse_failed"] | None: ...
 
+@final
 class ScUntrustedPeerInfo:
     """Frozen, owned untrusted certificates from one failed outbound TLS attempt.
 
@@ -5816,11 +5939,13 @@ policy and is outside the profile every BACnet/SC device must support, so
 both ends of a connection must be set up for it.
 """
 
+@type_check_only
 class ScCertificateAlgorithms(TypedDict):
     """One certificate's two algorithms, by name."""
     public_key: str
     signature: str
 
+@type_check_only
 class ScTlsReport(TypedDict):
     """What one BACnet/SC TLS connection negotiated (#2871). The same names
     are used by the ``bacnet`` tool and its MCP server.
@@ -5878,6 +6003,7 @@ class ScTlsReport(TypedDict):
     has no name here; ``"not-observed"`` on a resumed session, which
     carries none (the peer signed when the session began)."""
 
+@type_check_only
 class ScKeyExchangeFailure(TypedDict):
     """A handshake refused by this end's key-exchange policy (#2871).
 
@@ -5892,6 +6018,7 @@ class ScKeyExchangeFailure(TypedDict):
     detail: str
     hint: str
 
+@type_check_only
 class ScPeerChainRefusal(TypedDict):
     """A peer's certificate chain this end refused for its length (#2891,
     #2889). Refused on the count alone, before any certificate in it was
@@ -5901,6 +6028,7 @@ class ScPeerChainRefusal(TypedDict):
     limit: int
     """This end's ``sc_peer_chain_limit``."""
 
+@type_check_only
 class ScHubSession(TypedDict):
     """One registered hub client and what its TLS handshake negotiated."""
     vmac: str
@@ -5910,6 +6038,7 @@ class ScHubSession(TypedDict):
     peer_address: str
     tls: ScTlsReport
 
+@final
 class ScPeerInfo:
     """Frozen historical observation; does not retain a client or socket."""
     @property
@@ -5956,6 +6085,7 @@ class ScPeerInfo:
     @property
     def certificates(self) -> tuple[ScPeerCertificate, ...]: ...
 
+@final
 class ScEvent:
     """One SC hub-connector event (#1829), frozen. Fields that don't apply
     to the event's kind are None.
@@ -6056,6 +6186,7 @@ class ScEvent:
         """Seconds waited before the round containing this ``reconnect_attempt``."""
         ...
 
+@final
 class ScLinkStatus:
     """A frozen snapshot of the SC hub link (#1829)."""
     @property
@@ -6079,6 +6210,7 @@ class ScLinkStatus:
         this connection; None until one is answered."""
         ...
 
+@final
 class ScEventIterator:
     """Async iterator over ``ScEvent`` from one ``connection_events()`` call.
 
@@ -6099,6 +6231,7 @@ class ScEventIterator:
         connector, or dropped on the way to a read, as when its event loop closed first."""
         ...
 
+@final
 class Frame:
     """One frame the owner's transport sent or received, frozen at capture.
 
@@ -6172,6 +6305,7 @@ class Frame:
         """Direction, link, peer and length; never the octets."""
         ...
 
+@final
 class FrameSummary:
     """Frozen offline header summary. Missing fields are None.
 
@@ -6185,7 +6319,7 @@ class FrameSummary:
     fields and nothing else.
     """
     def __repr__(self) -> str: ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     @property
     def link_message(self) -> str:
@@ -6224,6 +6358,7 @@ class FrameSummary:
     @property
     def device(self) -> int | None: ...
 
+@final
 class FieldNode:
     """One immutable decoded field, with its source span.
 
@@ -6247,7 +6382,7 @@ class FieldNode:
         """A short description, not code: ``<FieldNode 'Invoke ID: 7' 8..9,
         0 children>``. A long label is cut short; no octets are shown."""
         ...
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
 
 def decode_frame_tree(octets: bytes, link: Literal["bip", "ipv6", "sc", "mstp"]) -> tuple[FieldNode, ...]:
@@ -6278,6 +6413,7 @@ def decode_frame(octets: bytes, link: Literal["bip", "ipv6", "sc", "mstp"]) -> F
     """
     ...
 
+@final
 class FrameIterator:
     """Bounded raw-frame subscription. A full queue drops new arrivals.
 
@@ -6299,6 +6435,7 @@ class FrameIterator:
         no ``missed_before`` has reported yet. Readable after close."""
         ...
 
+@final
 class IAmArrival:
     """One I-Am the owner's link handed it, frozen at arrival (#2612).
 
@@ -6315,7 +6452,7 @@ class IAmArrival:
 
     The tap shows frames before the stack filters them, so a record does
     not prove the discovery table took the I-Am."""
-    def __eq__(self, other: object) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
     def __repr__(self) -> str:
         """The instance, ``device_address`` and ``link_sender``."""
@@ -6432,6 +6569,7 @@ class IAmArrival:
         left out is no loss and adds nothing."""
         ...
 
+@final
 class IAmArrivalIterator:
     """A bounded subscription to the I-Ams the owner's link hands it,
     with ``FrameIterator``'s semantics: the queue holds frames of every kind
@@ -6468,6 +6606,7 @@ class IAmArrivalIterator:
         leaves nothing out. Readable after close."""
         ...
 
+@final
 class BACnetClient:
     """Async BACnet client for reading/writing properties on remote devices.
 
@@ -6553,8 +6692,8 @@ class BACnetClient:
     derived from it. See "Selecting an interface" in docs/python-api.md.
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         interface: str = "0.0.0.0",
         port: int = 0xBAC0,
         broadcast_address: str = "255.255.255.255",
@@ -6605,7 +6744,7 @@ class BACnetClient:
         watch_lifetime: int = 300,
         watch_poll_interval: float = 10.0,
         watch_subscribe: bool = True,
-    ) -> None:
+    ) -> BACnetClient:
         """``watch_lifetime`` (default 300), ``watch_poll_interval`` (default
         10.0) and ``watch_subscribe`` (default True): what a
         ``Device.watch`` takes unless it names its own ``lifetime``,
@@ -8299,6 +8438,7 @@ class BACnetClient:
 # Server
 # ---------------------------------------------------------------------------
 
+@type_check_only
 class CovCounters(TypedDict):
     """COV telemetry, zero at each start; fields are sampled one by one, not atomically."""
     subscriptions_active: int
@@ -8317,6 +8457,7 @@ class CovCounters(TypedDict):
     timed_changes_dropped: int
     untimed_references_oversized: int
 
+@type_check_only
 class CovPolicy(TypedDict, total=False):
     """BACnetServer(cov_policy=...) COV limits, checked at construction; omitted keys keep their defaults."""
     max_subscriptions_global: int
@@ -8330,6 +8471,7 @@ class CovPolicy(TypedDict, total=False):
     max_notification_bytes_per_event: int
     max_confirmed_in_flight_per_peer: int
 
+@type_check_only
 class TimeSyncPolicy(TypedDict, total=False):
     """BACnetServer(time_sync_policy=...) inbound clock limits, checked at construction; omitted keys keep their defaults."""
     enabled: bool
@@ -8365,10 +8507,12 @@ PasswordThrottle = TypedDict(
     total=False,
 )
 
+@type_check_only
 class ForwarderSaveCounters(TypedDict):
     """One Notification Forwarder's Subscribed_Recipients save totals, saturating at 2**64-1."""
     failed_saves: int
 
+@type_check_only
 class EventNotificationCounters(TypedDict):
     """Undelivered event notifications, and confirmed ones that waited for an invoke ID or COV fanouts that stopped waiting; zero at each start; independent u64 totals, saturating at 2**64-1."""
     notification_class_missing: int
@@ -8391,6 +8535,7 @@ class EventNotificationCounters(TypedDict):
     lanes_full: int
     cov_wait_expired: int
 
+@type_check_only
 class DccOutcomeCounters(TypedDict):
     """Independent u64 lifetime totals, saturating at 2**64-1; not an audit log."""
     accepted_total: int
@@ -8400,11 +8545,13 @@ class DccOutcomeCounters(TypedDict):
     malformed_total: int
     throttled_total: int
 
+@type_check_only
 class ReinitOutcomeCounters(TypedDict):
     """ReinitializeDevice password refusals (#2915): independent u64 lifetime totals, saturating at 2**64-1; not an audit log."""
     password_failure_total: int
     throttled_total: int
 
+@type_check_only
 class ScNpduDropCounts(TypedDict):
     """Owned, queue-wide lifetime counters for one started SC transport."""
 
@@ -8414,6 +8561,7 @@ class ScNpduDropCounts(TypedDict):
     closed_drops: int
 
 
+@type_check_only
 class RequestAdmissionCounters(TypedDict):
     """Independent counter samples, not a transactionally atomic aggregate."""
     recovery_active: int
@@ -8438,6 +8586,7 @@ class RequestAdmissionCounters(TypedDict):
     segmented_global_overloaded_total: int
     segmented_peer_overloaded_total: int
 
+@final
 class ReinitializeRequest:
     """A ReinitializeDevice request handed to ``on_reinitialize`` and
     ``after_reinitialize`` (#1566). The addresses are what the request
@@ -8469,6 +8618,7 @@ class ReinitializeRequest:
     def __repr__(self) -> str: ...
 
 
+@final
 class ShedRequest:
     """A Load Control shed request handed to the ``shed`` callable of
     ``BACnetServer.add_load_control`` (#2479). Not copyable or picklable."""
@@ -8528,6 +8678,7 @@ SimpleACK has been handed to the transport (on MS/TP: queued for the token);
 a returned coroutine runs as a task."""
 
 
+@final
 class MutationContext:
     """One mutation a ``mutation_policy`` callable is asked to allow
     (#1966): a frozen, redacted copy of the request. It holds the target's
@@ -8646,6 +8797,7 @@ element the request never reaches, when an earlier one fails as it is
 written."""
 
 
+@final
 class BACnetServer:
     """BACnet server that hosts objects and responds to client requests.
 
@@ -8708,8 +8860,8 @@ class BACnetServer:
     derived from it. See "Selecting an interface" in docs/python-api.md.
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         device_instance: int,
         device_name: str = "BACnet Device",
         interface: str = "0.0.0.0",
@@ -8793,7 +8945,7 @@ class BACnetServer:
         sc_hub_name_check: ScHubNameCheck | None = None,
         sc_hub_key_pins: Sequence[str] | None = None,
         sc_authentication: ScAuthenticationPolicy | None = None,
-    ) -> None:
+    ) -> BACnetServer:
         """``sc_key_exchange`` (#2871, SC only, else ValueError): the TLS
         key-exchange policy of every hub dial, an ``ScKeyExchangePolicy``
         name; any other value raises ValueError. None, the default, is
@@ -10480,7 +10632,7 @@ class BACnetServer:
         preloaded records.
         """
         ...
-    def add_bip_network_port(self, instance: int, name: str, *, ip_address: str = "0.0.0.0", udp_port: int = 47808, network_number: int = 0, apdu_length: int = 1476, subnet_mask: str = "0.0.0.0", default_gateway: str = "0.0.0.0", dns_servers: Optional[List[str]] = None) -> None:
+    def add_bip_network_port(self, instance: int, name: str, *, ip_address: str = "0.0.0.0", udp_port: int = 47808, network_number: int = 0, apdu_length: int = 1476, subnet_mask: str = "0.0.0.0", default_gateway: str = "0.0.0.0", dns_servers: Optional[list[str]] = None) -> None:
         """Add a configured, unbound IPV4 (B/IP) Network Port snapshot.
 
         Every configuration row is read-only and nothing binds a socket.
@@ -10492,7 +10644,7 @@ class BACnetServer:
         RuntimeError once the server has started.
         """
         ...
-    def add_bip6_network_port(self, instance: int, name: str, *, ip_address: str = "::", udp_port: int = 47808, network_number: int = 0, apdu_length: int = 1476, prefix_length: int = 64, default_gateway: str = "::", dns_servers: Optional[List[str]] = None, multicast_address: str = "ff05::bac0", vmac: Optional[bytes] = None) -> None:
+    def add_bip6_network_port(self, instance: int, name: str, *, ip_address: str = "::", udp_port: int = 47808, network_number: int = 0, apdu_length: int = 1476, prefix_length: int = 64, default_gateway: str = "::", dns_servers: Optional[list[str]] = None, multicast_address: str = "ff05::bac0", vmac: Optional[bytes] = None) -> None:
         """Add a configured, unbound IPV6 (B/IPv6) Network Port snapshot.
 
         The B/IPv6 counterpart of ``add_bip_network_port``: every row is
@@ -11228,6 +11380,7 @@ class BACnetServer:
 # SC Hub
 # ---------------------------------------------------------------------------
 
+@type_check_only
 class ScHubOutcomeCounts(TypedDict):
     """Per-start saturating outcomes; selected refusals are not delivered NAK counts."""
     uuid_replacements: int
@@ -11272,6 +11425,7 @@ class ScHubOutcomeCounts(TypedDict):
     under the hub's ``control_rate_limit`` (#2034), dropped before relay,
     unicast or broadcast alike. APDUs are never charged."""
 
+@type_check_only
 class ScHubStatus(TypedDict):
     """Bounded hub snapshot: counts and kind labels only (no keys/VMAC maps)."""
     key_exchange_policy: ScKeyExchangePolicy
@@ -11296,15 +11450,16 @@ class ScHubStatus(TypedDict):
     broadcast_global_exhausted: int
     outcomes: ScHubOutcomeCounts
 
+@final
 class ScHubCertificateBinding:
     """Frozen installation group; exact leaf DER SHA-256, with redacted repr.
 
     Inputs are copied. UUID must be nonzero; VMAC and digest lists must be
     nonempty and distinct; reserved VMACs are invalid. Raises ValueError.
     """
-    def __init__(
-        self, *, uuid: bytes, allowed_vmacs: Sequence[bytes], leaf_sha256: Sequence[bytes],
-    ) -> None: ...
+    def __new__(
+        cls, *, uuid: bytes, allowed_vmacs: Sequence[bytes], leaf_sha256: Sequence[bytes],
+    ) -> ScHubCertificateBinding: ...
     @property
     def uuid(self) -> bytes: ...
     @property
@@ -11312,6 +11467,7 @@ class ScHubCertificateBinding:
     @property
     def leaf_sha256(self) -> tuple[bytes, ...]: ...
 
+@final
 class ScHub:
     """BACnet/SC Hub for relaying messages between SC nodes.
 
@@ -11422,8 +11578,8 @@ class ScHub:
     without awaiting close only seals admission and cannot guarantee cleanup.
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         listen: str,
         cert: str,
         key: str,
@@ -11456,7 +11612,7 @@ class ScHub:
         key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
         peer_chain_limit: int = 4,
         authentication: ScAuthenticationPolicy = "any-supported",
-    ) -> None: ...
+    ) -> ScHub: ...
 
     def start(self) -> Awaitable[None]:
         """Start the SC hub."""
@@ -11501,6 +11657,7 @@ class ScHub:
 # Core types: a station behind a router (#2612)
 # ---------------------------------------------------------------------------
 
+@final
 class RoutedTarget:
     """A station on another BACnet network (#2612), where ``BACnetClient``'s
     ``read_property``, ``read_property_multiple``, ``read_range``,
@@ -11565,14 +11722,14 @@ class RoutedTarget:
     however they were written; copies and pickles.
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         network: int,
         address: str | bytes,
         router: str | bytes | None = None,
         *,
         one_station: bool = False,
-    ) -> None: ...
+    ) -> RoutedTarget: ...
     @property
     def network(self) -> int: ...
     @property
@@ -11596,6 +11753,7 @@ class RoutedTarget:
 # Endpoint (RB-19): one transport above both roles
 # ---------------------------------------------------------------------------
 
+@type_check_only
 class EndpointStatus(TypedDict):
     """Bounded endpoint snapshot: liveness, identity, transport, leases, policy counts.
 
@@ -11646,6 +11804,7 @@ class EndpointStatus(TypedDict):
     gives it and isn't counted. A segmented one counts once, though each
     segment counts in ``server_seat_apdus``."""
 
+@type_check_only
 class ReadRangeResult(TypedDict):
     object_id: ObjectIdentifier
     property_id: PropertyIdentifier
@@ -11673,12 +11832,14 @@ LogCursor = Union[
 ]
 """Where ``read_log_page`` starts; a list of the same two items works too."""
 
+@type_check_only
 class LogGap(TypedDict):
     """A page whose first record isn't the one asked for."""
     expected: int
     first: int
     skipped: int | None
 
+@type_check_only
 class LogPage(TypedDict):
     """One page of ``read_log_page``.
 
@@ -11694,16 +11855,19 @@ class LogPage(TypedDict):
     done: bool
     wrapped: bool
 
+@type_check_only
 class ReadPropertyResult(TypedDict):
     property_id: PropertyIdentifier
     array_index: int | None
     value: PropertyValue | bytes | None
     error: tuple[ErrorClass, ErrorCode] | None
 
+@type_check_only
 class ReadAccessResult(TypedDict):
     object_id: ObjectIdentifier
     results: list[ReadPropertyResult]
 
+@final
 class BipEndpoint:
     """B/IP endpoint: one UDP socket that both initiates and executes.
 
@@ -11765,8 +11929,8 @@ class BipEndpoint:
     # local Network Number controls. Only explicit
     # registration supplies configured provenance; an unregistered owner starts unknown.
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         device_instance: int,
         device_name: str = "BACnet Device",
         vendor_id: int = 555,
@@ -11802,7 +11966,7 @@ class BipEndpoint:
         source_audit_reporter: Optional[ObjectIdentifier] = None,
         audit_recipient: Optional[AuditRecipientInput] = None,
         audit_device_bindings: Optional[list[tuple[ObjectIdentifier, str | RoutedTarget]]] = None,
-    ) -> None:
+    ) -> BipEndpoint:
         """``mutation_policy`` (#2617): who may change the endpoint's
         objects, as ``BACnetServer``'s keyword of the same name takes it:
         ``"permissive"`` (any peer), ``"deny_all"`` (no peer, COV
@@ -12114,6 +12278,7 @@ class BipEndpoint:
         ``protocol_revision`` (#2846)."""
         ...
 
+@final
 class ScEndpoint:
     """SC endpoint: one hub connection that both initiates and executes.
 
@@ -12126,8 +12291,8 @@ class ScEndpoint:
     ValueError at construction (#2171).
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         device_instance: int,
         sc_hub: str,
         sc_vmac: Union[bytes, bytearray],
@@ -12170,7 +12335,7 @@ class ScEndpoint:
         sc_hub_name_check: ScHubNameCheck = "required",
         sc_hub_key_pins: Sequence[str] | None = None,
         sc_authentication: ScAuthenticationPolicy = "any-supported",
-    ) -> None:
+    ) -> ScEndpoint:
         """``read_work_limit``, ``min_request_interval_ms``,
         ``on_reinitialize``, ``after_reinitialize``, ``reinit_password``,
         ``mutation_policy``, ``cov_policy``, ``time_sync_policy`` and
@@ -12428,6 +12593,7 @@ class ScEndpoint:
         ``protocol_revision`` (#2846)."""
         ...
 
+@final
 class MstpEndpoint:
     """MS/TP endpoint: one serial owner that both initiates and executes.
 
@@ -12439,8 +12605,8 @@ class MstpEndpoint:
     ValueError at construction (#2171).
     """
 
-    def __init__(
-        self,
+    def __new__(
+        cls,
         device_instance: int,
         serial_port: str,
         device_name: str = "BACnet Device",
@@ -12476,7 +12642,7 @@ class MstpEndpoint:
         source_audit_reporter: Optional[ObjectIdentifier] = None,
         audit_recipient: Optional[AuditRecipientInput] = None,
         audit_device_bindings: Optional[list[tuple[ObjectIdentifier, str | RoutedTarget]]] = None,
-    ) -> None:
+    ) -> MstpEndpoint:
         """``read_work_limit``, ``min_request_interval_ms``,
         ``on_reinitialize``, ``after_reinitialize``, ``reinit_password``,
         ``mutation_policy``, ``cov_policy``, ``time_sync_policy`` and
@@ -12695,6 +12861,7 @@ class MstpEndpoint:
 # Owned B/IP routing (#1858)
 # ---------------------------------------------------------------------------
 
+@final
 class BipRouterPort:
     """Immutable unopened B/IP port configuration; network_number is 1..65534.
 
@@ -12718,7 +12885,7 @@ class BipRouterPort:
     isolated port alone changes nothing. It limits transit only and is no
     trust level for a port; see "Isolated ports" in docs/python-api.md.
     """
-    def __init__(self, network_number: int, *, interface: str = "0.0.0.0", port: int = 47808, broadcast_address: str = "255.255.255.255", bbmd: Bbmd | None = None, foreign_device: ForeignDevice | None = None, isolated: bool = False) -> None: ...
+    def __new__(cls, network_number: int, *, interface: str = "0.0.0.0", port: int = 47808, broadcast_address: str = "255.255.255.255", bbmd: Bbmd | None = None, foreign_device: ForeignDevice | None = None, isolated: bool = False) -> BipRouterPort: ...
     @property
     def network_number(self) -> int: ...
     @property
@@ -12734,6 +12901,7 @@ class BipRouterPort:
         """Whether the router keeps this port apart from its other isolated ports."""
         ...
 
+@final
 class RouterPortInfo:
     """Frozen owned snapshot of an actual started B/IP port."""
     @property
@@ -12745,6 +12913,7 @@ class RouterPortInfo:
     @property
     def address(self) -> str: ...
 
+@final
 class RouterRoute:
     """Frozen copied route; reachability is effective when captured."""
     @property
@@ -12758,6 +12927,7 @@ class RouterRoute:
     @property
     def reachability(self) -> Literal["reachable", "busy", "unreachable"]: ...
 
+@final
 class RouterCleanupFailure:
     """Frozen cause details from the retained native cleanup outcome."""
     @property
@@ -12785,6 +12955,7 @@ class BacnetRouterCloseError(BacnetError):
     """A settled cleanup failure. The router retains it and prevents restart."""
     failures: tuple[RouterCleanupFailure, ...]
 
+@type_check_only
 class RouterControlTotals(TypedDict):
     """One wire-control class's decisions since the router started:
     ``deny_total`` counts every denial, ``policy_deny_total`` those the
@@ -12793,6 +12964,7 @@ class RouterControlTotals(TypedDict):
     deny_total: int
     policy_deny_total: int
 
+@type_check_only
 class RouterControlCounters(TypedDict):
     """The router's wire-control decisions by class, the Rust
     ``ControlDecisionCounters`` field names: route announcements
@@ -12809,6 +12981,7 @@ class RouterControlCounters(TypedDict):
     i_could_be: RouterControlTotals
     init_query: RouterControlTotals
 
+@type_check_only
 class RouterCounters(TypedDict):
     """``BACnetRouter.counters()``: every Rust router ``Counters`` field
     under its own name, totals since this start that saturate at 2**64-1
@@ -12839,6 +13012,7 @@ class RouterCounters(TypedDict):
     isolated_refusals: int
     control: RouterControlCounters
 
+@final
 class BACnetRouter:
     """Own B/IP forwarding across one to 255 uniquely numbered ports.
 
@@ -12863,15 +13037,15 @@ class BACnetRouter:
     is supported only after successful cleanup. Destruction requests best-effort
     cleanup on the shared runtime; it is not an awaited cleanup guarantee.
     """
-    def __init__(
-        self,
+    def __new__(
+        cls,
         ports: Sequence[BipRouterPort],
         *,
         application: Optional[Literal["client", "client_and_server"]] = None,
         remote_table_updates: bool = False,
         next_hop_rejects: bool = False,
         control_policy: Literal["permissive", "hardened"] = "permissive",
-    ) -> None:
+    ) -> BACnetRouter:
         """An ``application`` other than None, ``"client"`` or
         ``"client_and_server"`` raises ValueError.
 

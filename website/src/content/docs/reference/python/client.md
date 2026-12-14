@@ -105,11 +105,11 @@ Properties:
 - `watch_poll_interval: float`: The poll interval of a `Device.watch` that names none, in seconds, as `watch_poll_interval=` set it.
 - `watch_subscribe: bool`: Whether a `Device.watch` that doesn't say subscribes its points for COV (False: polls them), as `watch_subscribe=` set it.
 
-### BACnetClient.__init__
+### BACnetClient.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     interface: str = "0.0.0.0",
     port: int = 0xBAC0,
     broadcast_address: str = "255.255.255.255",
@@ -160,7 +160,7 @@ def __init__(
     watch_lifetime: int = 300,
     watch_poll_interval: float = 10.0,
     watch_subscribe: bool = True,
-) -> None
+) -> BACnetClient
 ```
 
 `watch_lifetime` (default 300), `watch_poll_interval` (default
@@ -2067,16 +2067,16 @@ Properties:
 - `max_delay_ms: int`
 - `max_retries: int | None`
 
-### ScReconnect.__init__
+### ScReconnect.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     *,
     initial_delay_ms: int = 10000,
     max_delay_ms: int = 600000,
     max_retries: int | None = 10,
-) -> None
+) -> ScReconnect
 ```
 
 ## ScCertificateMetadata

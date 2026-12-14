@@ -33,7 +33,7 @@ class AdmissionSignatureTests(unittest.TestCase):
         tree = ast.parse(stub.read_text())
         classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
         server = classes["BACnetServer"]
-        constructor = next(n for n in server.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+        constructor = next(n for n in server.body if isinstance(n, ast.FunctionDef) and n.name == "__new__")
         defaults = dict(zip((a.arg for a in constructor.args.kwonlyargs), constructor.args.kw_defaults))
         signature = inspect.signature(BACnetServer)
         for name, value in [("max_confirmed_in_flight", 64), ("max_unconfirmed_in_flight", 32),

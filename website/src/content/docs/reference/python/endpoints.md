@@ -72,11 +72,11 @@ Properties:
 - `vendor_id: int`
 - `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
-### BipEndpoint.__init__
+### BipEndpoint.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     device_instance: int,
     device_name: str = "BACnet Device",
     vendor_id: int = 555,
@@ -112,7 +112,7 @@ def __init__(
     source_audit_reporter: Optional[ObjectIdentifier] = None,
     audit_recipient: Optional[AuditRecipientInput] = None,
     audit_device_bindings: Optional[list[tuple[ObjectIdentifier, str | RoutedTarget]]] = None,
-) -> None
+) -> BipEndpoint
 ```
 
 `mutation_policy` (#2617): who may change the endpoint's
@@ -679,11 +679,11 @@ Properties:
 - `vendor_id: int`
 - `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
-### ScEndpoint.__init__
+### ScEndpoint.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     device_instance: int,
     sc_hub: str,
     sc_vmac: Union[bytes, bytearray],
@@ -726,7 +726,7 @@ def __init__(
     sc_hub_name_check: ScHubNameCheck = "required",
     sc_hub_key_pins: Sequence[str] | None = None,
     sc_authentication: ScAuthenticationPolicy = "any-supported",
-) -> None
+) -> ScEndpoint
 ```
 
 `read_work_limit`, `min_request_interval_ms`,
@@ -1229,11 +1229,11 @@ Properties:
 - `vendor_id: int`
 - `protocol_revision: int`: The Protocol\_Revision the Device claims: the constructor's `protocol_revision` (#2846).
 
-### MstpEndpoint.__init__
+### MstpEndpoint.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     device_instance: int,
     serial_port: str,
     device_name: str = "BACnet Device",
@@ -1269,7 +1269,7 @@ def __init__(
     source_audit_reporter: Optional[ObjectIdentifier] = None,
     audit_recipient: Optional[AuditRecipientInput] = None,
     audit_device_bindings: Optional[list[tuple[ObjectIdentifier, str | RoutedTarget]]] = None,
-) -> None
+) -> MstpEndpoint
 ```
 
 `read_work_limit`, `min_request_interval_ms`,

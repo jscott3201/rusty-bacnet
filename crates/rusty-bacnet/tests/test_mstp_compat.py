@@ -168,12 +168,12 @@ def stub_signature(class_name: str) -> tuple[list[str], list[str]]:
         node
         for node in class_node.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name == "__init__"
+        and node.name == "__new__"
     )
     positional = [
         arg.arg
         for arg in [*init.args.posonlyargs, *init.args.args]
-        if arg.arg != "self"
+        if arg.arg not in ("self", "cls")
     ]
     keyword_only = [arg.arg for arg in init.args.kwonlyargs]
     return positional, keyword_only

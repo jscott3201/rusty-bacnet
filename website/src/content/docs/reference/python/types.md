@@ -27,10 +27,10 @@ Properties:
 - `object_type: ObjectType`
 - `instance: int`
 
-### ObjectIdentifier.__init__
+### ObjectIdentifier.__new__
 
 ```python
-def __init__(self, object_type: ObjectType, instance: int) -> None
+def __new__(cls, object_type: ObjectType, instance: int) -> ObjectIdentifier
 ```
 
 ## BACnetTimeStamp
@@ -99,15 +99,15 @@ Properties:
 - `bits: list[bool]`: One bool per bit, bit 0 first.
 - `names: list[str] | None`: The set bits by name when the type is known, else None. A set bit without a name (a vendor or reserved position) is left out.
 
-### BitString.__init__
+### BitString.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     unused_bits: int,
     data: bytes,
     property: Optional[PropertyIdentifier] = None,
-) -> None
+) -> BitString
 ```
 
 A bit string from its wire form. With `property`, the bits are
@@ -134,7 +134,7 @@ The bits as bools, bit 0 first.
 ### BitString.__getitem__
 
 ```python
-def __getitem__(self, index: int) -> bool
+def __getitem__(self, index: int, /) -> bool
 ```
 
 Bit `index` (negative counts from the last bit); IndexError
@@ -636,7 +636,7 @@ def __iter__(self) -> Iterator[Reading]
 ### Readings.__getitem__
 
 ```python
-def __getitem__(self, index: int) -> Reading
+def __getitem__(self, index: int, /) -> Reading
 ```
 
 ## ObjectList
@@ -667,13 +667,13 @@ def __iter__(self) -> Iterator[ObjectIdentifier]
 ### ObjectList.__getitem__
 
 ```python
-def __getitem__(self, index: int) -> ObjectIdentifier
+def __getitem__(self, index: int, /) -> ObjectIdentifier
 ```
 
 ### ObjectList.__contains__
 
 ```python
-def __contains__(self, object: ObjectIdentifier | str) -> bool
+def __contains__(self, object: ObjectIdentifier | str, /) -> bool
 ```
 
 ## DeviceSummary
@@ -791,7 +791,7 @@ def __iter__(self) -> Iterator[Point]
 ### Inventory.__getitem__
 
 ```python
-def __getitem__(self, index: int) -> Point
+def __getitem__(self, index: int, /) -> Point
 ```
 
 ## PointIterator
@@ -1817,10 +1817,15 @@ Properties:
 - `ttl: int`
 - `renewal: Optional[float]`
 
-### ForeignDevice.__init__
+### ForeignDevice.__new__
 
 ```python
-def __init__(self, bbmd: str, ttl: int = 300, renewal: Optional[float] = None) -> None
+def __new__(
+    cls,
+    bbmd: str,
+    ttl: int = 300,
+    renewal: Optional[float] = None,
+) -> ForeignDevice
 ```
 
 ## Bbmd
@@ -1865,11 +1870,11 @@ Properties:
 - `nat_global_address: Optional[str]`
 - `nat_private_ranges: list[str]`
 
-### Bbmd.__init__
+### Bbmd.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     bdt: Optional[Sequence[str | tuple[str, str]]] = None,
     *,
     accept_foreign_devices: bool = False,
@@ -1878,7 +1883,7 @@ def __init__(
     alone_on_subnet: bool = False,
     nat_global_address: Optional[str] = None,
     nat_private_ranges: Optional[Sequence[str]] = None,
-) -> None
+) -> Bbmd
 ```
 
 ## Multicast
@@ -1919,10 +1924,10 @@ Properties:
 - `ttl: int`
 - `port: Optional[int]`
 
-### Multicast.__init__
+### Multicast.__new__
 
 ```python
-def __init__(self, group: str, *, ttl: int = 1, port: Optional[int] = None) -> None
+def __new__(cls, group: str, *, ttl: int = 1, port: Optional[int] = None) -> Multicast
 ```
 
 ## RoutedTarget
@@ -1996,17 +2001,17 @@ Properties:
 - `router: bytes | None`: The router's MAC on the local link, or None for the route the client knows.
 - `one_station: bool`: Whether the address is marked one station: `b"\xff"` and two octets beginning `0x00` or `0xFF` (but `b"\x00\x00"` and `b"\xff\xff"`) are a station.
 
-### RoutedTarget.__init__
+### RoutedTarget.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     network: int,
     address: str | bytes,
     router: str | bytes | None = None,
     *,
     one_station: bool = False,
-) -> None
+) -> RoutedTarget
 ```
 
 ## UNSPECIFIED

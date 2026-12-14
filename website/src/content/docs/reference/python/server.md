@@ -79,11 +79,11 @@ Properties:
 
 - `protocol_revision: int`: The Protocol\_Revision this server's device claims (#2846): the constructor's `protocol_revision`, 22 unless given; on an endpoint's server, the endpoint's. The Device's Protocol\_Revision reads the same.
 
-### BACnetServer.__init__
+### BACnetServer.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     device_instance: int,
     device_name: str = "BACnet Device",
     interface: str = "0.0.0.0",
@@ -167,7 +167,7 @@ def __init__(
     sc_hub_name_check: ScHubNameCheck | None = None,
     sc_hub_key_pins: Sequence[str] | None = None,
     sc_authentication: ScAuthenticationPolicy | None = None,
-) -> None
+) -> BACnetServer
 ```
 
 `sc_key_exchange` (#2871, SC only, else ValueError): the TLS
@@ -2297,7 +2297,7 @@ def add_bip_network_port(
     apdu_length: int = 1476,
     subnet_mask: str = "0.0.0.0",
     default_gateway: str = "0.0.0.0",
-    dns_servers: Optional[List[str]] = None,
+    dns_servers: Optional[list[str]] = None,
 ) -> None
 ```
 
@@ -2325,7 +2325,7 @@ def add_bip6_network_port(
     apdu_length: int = 1476,
     prefix_length: int = 64,
     default_gateway: str = "::",
-    dns_servers: Optional[List[str]] = None,
+    dns_servers: Optional[list[str]] = None,
     multicast_address: str = "ff05::bac0",
     vmac: Optional[bytes] = None,
 ) -> None
@@ -3288,11 +3288,11 @@ share its budget, and so do clients that share a certificate.
 Disconnect/Ack/close exchange and consumes the hub; dropping the hub
 without awaiting close only seals admission and cannot guarantee cleanup.
 
-### ScHub.__init__
+### ScHub.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     listen: str,
     cert: str,
     key: str,
@@ -3325,7 +3325,7 @@ def __init__(
     key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
     peer_chain_limit: int = 4,
     authentication: ScAuthenticationPolicy = "any-supported",
-) -> None
+) -> ScHub
 ```
 
 ### ScHub.start
@@ -3471,16 +3471,16 @@ Properties:
 - `allowed_vmacs: tuple[bytes, ...]`
 - `leaf_sha256: tuple[bytes, ...]`
 
-### ScHubCertificateBinding.__init__
+### ScHubCertificateBinding.__new__
 
 ```python
-def __init__(
-    self,
+def __new__(
+    cls,
     *,
     uuid: bytes,
     allowed_vmacs: Sequence[bytes],
     leaf_sha256: Sequence[bytes],
-) -> None
+) -> ScHubCertificateBinding
 ```
 
 ## CovCounters

@@ -154,7 +154,7 @@ class RoutedTargetTests(unittest.TestCase):
 
     def test_stub_matches_runtime(self):
         classes = stub_classes(installed_stub())
-        node = stub_method(classes["RoutedTarget"], "__init__")
+        node = stub_method(classes["RoutedTarget"], "__new__")
         self.assertEqual(runtime_arg_kinds(rb.RoutedTarget), stub_arg_kinds(node))
         self.assertEqual([ast.unparse(arg.annotation) for arg in node.args.args[1:]],
                          ["int", "str | bytes", "str | bytes | None"])

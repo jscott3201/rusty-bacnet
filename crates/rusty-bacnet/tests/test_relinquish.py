@@ -612,7 +612,7 @@ def stub_parameters(method: ast.FunctionDef) -> list[tuple[str, inspect._Paramet
         *[(arg.arg, inspect.Parameter.POSITIONAL_OR_KEYWORD) for arg in method.args.args],
         *[(arg.arg, inspect.Parameter.KEYWORD_ONLY) for arg in method.args.kwonlyargs],
     ]
-    return [(name, kind) for name, kind in kinds if name != "self"]
+    return [(name, kind) for name, kind in kinds if name not in ("self", "cls")]
 
 
 def runtime_parameters(callable_: object) -> list[tuple[str, inspect._ParameterKind]]:
@@ -643,7 +643,7 @@ class StubParityTests(unittest.TestCase):
         runtime = runtime_parameters(BACnetClient)
         self.assertEqual(runtime[-6], ("write_policy", inspect.Parameter.KEYWORD_ONLY))
         self.assertIsNone(inspect.signature(BACnetClient).parameters["write_policy"].default)
-        self.assertEqual(runtime, stub_parameters(stub_method("BACnetClient", "__init__")))
+        self.assertEqual(runtime, stub_parameters(stub_method("BACnetClient", "__new__")))
         self.assertEqual(runtime_parameters(WritePolicy), [])
         self.assertEqual(stub_parameters(stub_method("WritePolicy", "__init__")), [])
         self.assertEqual(
