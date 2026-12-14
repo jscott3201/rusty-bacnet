@@ -24,7 +24,7 @@ use std::time::Duration;
 /// the client seat's tests take it from here too.
 #[allow(dead_code)]
 #[path = "../tests/support/wire.rs"]
-pub(in crate::session) mod wire;
+pub(in crate::node) mod wire;
 use wire::Wire;
 
 const NODE: u8 = 1;
@@ -556,7 +556,7 @@ fn a_session_with_its_server_drops_where_no_runtime_runs() {
 }
 
 /// Refused builds and starts hand the database back (#2766).
-#[path = "session_hand_back_tests.rs"]
+#[path = "node_hand_back_tests.rs"]
 mod hand_back;
 
 /// Binary Input `instance`.

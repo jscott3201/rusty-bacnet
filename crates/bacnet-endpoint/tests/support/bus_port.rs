@@ -17,7 +17,7 @@
 //! `max_npdu` keeps its default, 1497 octets each way,
 //! which is what a running `BipTransport` reports.
 //!
-//! The crate's unit tests include this file once, as `session::bus_port`,
+//! The crate's unit tests include this file once, as `node::bus_port`,
 //! and integration tests include it by path, like `port_retry.rs`.
 use bacnet_transport::bvll::encode_bip_mac;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};

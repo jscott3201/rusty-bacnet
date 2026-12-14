@@ -5,7 +5,7 @@
 //! VMAC-sized MAC is refused by name. A start holds an identity given on
 //! any path to the same rule.
 use crate::identity::{DeviceIdentity, NetworkPortEntry};
-use crate::session::Node;
+use crate::node::Node;
 use bacnet_transport::link::{LinkSpec, Prebuilt, ScSocketLink};
 use bacnet_transport::sc::{LoopbackWebSocket, ScTransport};
 use bacnet_types::MacAddr;

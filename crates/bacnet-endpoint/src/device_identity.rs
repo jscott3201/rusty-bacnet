@@ -1,5 +1,5 @@
 //! Resolve Device declarations while the session still owns an unstarted link.
-use crate::session::Node;
+use crate::node::Node;
 use bacnet_objects::object_profile::FileTagsPersistence;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
@@ -220,9 +220,9 @@ fn segment_timeouts_differ(set: Duration, stated: Duration) -> Error {
 }
 
 #[cfg(test)]
-#[path = "session_storage_tests.rs"]
+#[path = "node_storage_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "session_request_settings_tests.rs"]
+#[path = "node_request_settings_tests.rs"]
 mod request_settings_tests;

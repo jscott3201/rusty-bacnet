@@ -229,11 +229,11 @@ async fn a_reset_waiting_as_the_session_starts_is_recorded() {
     let mut session = server_session_on(port, db, &sink, builder, config()).await;
     let service = ConfirmedServiceChoice::REINITIALIZE_DEVICE;
     send(&peer, &mac, confirmed(service, warmstart(), 3)).await;
-    let pauses = crate::session::server_seat::StartPauses {
+    let pauses = crate::node::server_seat::StartPauses {
         after_build: Duration::from_millis(20),
         ..Default::default()
     };
-    let start = crate::session::server_seat::START_PAUSES.scope(pauses, session.start());
+    let start = crate::node::server_seat::START_PAUSES.scope(pauses, session.start());
     Box::pin(start).await.unwrap();
     let reply = decode_apdu(receive(&mut replies).await.apdu).unwrap();
     assert!(

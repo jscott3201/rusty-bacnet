@@ -131,7 +131,7 @@ impl SourceAudit {
         });
         let claimed = database.protocol_revision();
         let installed = database.with_object_adapter(&selected, |slot| {
-            crate::session::source_reporter::install(slot, &runtime.owner, claimed)
+            crate::node::source_reporter::install(slot, &runtime.owner, claimed)
         });
         match installed {
             Ok(installed) => installed.expect("preflight Reporter")?,

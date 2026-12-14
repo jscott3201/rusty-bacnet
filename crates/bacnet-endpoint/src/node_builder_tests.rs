@@ -3,7 +3,7 @@
 //! from build to the next node over the same objects. On the in-memory
 //! link with broadcasts, under paused time.
 use super::*;
-use crate::session::server_seat::tests::wire::{self, Wire};
+use crate::node::server_seat::tests::wire::{self, Wire};
 use crate::{DeviceIdentity, Node};
 use bacnet_client::client::{BACnetClient, Broadcast};
 use bacnet_endpoint_core::coordinator::LeaseOwner;

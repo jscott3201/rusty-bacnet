@@ -152,5 +152,5 @@ pub(super) fn handle_ingress_policy(shared: &Arc<SessionShared>, outcome: Policy
 }
 
 #[cfg(test)]
-#[path = "session_dispatch_tests.rs"]
+#[path = "node_dispatch_tests.rs"]
 mod tests;

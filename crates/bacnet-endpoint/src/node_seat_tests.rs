@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use bacnet_test_support::{bounded_for, wait_until_for};
 
-use crate::session::server_seat::tests::wire::{self, Wire};
+use crate::node::server_seat::tests::wire::{self, Wire};
 use crate::{Node, read_only_server};
 use bacnet_transport::link::Prebuilt;
 

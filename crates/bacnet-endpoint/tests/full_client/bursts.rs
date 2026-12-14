@@ -5,7 +5,7 @@
 //! the answers to the node's own requests or its replies to a peer.
 use super::*;
 use bacnet_encoding::apdu::SimpleAck;
-use bacnet_endpoint::session::PolicyCountersSnapshot;
+use bacnet_endpoint::node::PolicyCountersSnapshot;
 use bacnet_transport::bvll::encode_bip_mac;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_types::enums::{ConfirmedServiceChoice, PropertyIdentifier};

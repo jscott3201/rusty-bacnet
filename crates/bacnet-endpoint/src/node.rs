@@ -91,14 +91,14 @@ pub use node_counters::NodeCounters;
 #[path = "source_profile.rs"]
 mod source_profile;
 pub(crate) use source_profile::RoutedBindings;
-#[path = "session_seat.rs"]
+#[path = "node_seat.rs"]
 mod seat;
-#[path = "session_server_seat.rs"]
+#[path = "node_server_seat.rs"]
 mod server_seat;
 pub use server_seat::read_only_server;
 #[path = "source_reporter.rs"]
 pub(crate) mod source_reporter;
-#[path = "session_start.rs"]
+#[path = "node_start.rs"]
 mod startup;
 
 mod frame_observation;
@@ -968,7 +968,7 @@ struct DispatchParts {
     local_network: LocalNetworkNumber,
 }
 
-#[path = "session_dispatch.rs"]
+#[path = "node_dispatch.rs"]
 mod dispatch;
 use dispatch::{DispatchEvent, handle_ingress_policy, handle_terminal, next_event};
 

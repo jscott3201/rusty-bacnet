@@ -14,7 +14,7 @@ use bacnet_transport::bvll::BvlcResultCode;
 use bacnet_transport::link::{BipLink, LinkNode, Prebuilt};
 use bacnet_types::error::Error;
 
-use crate::session::Node;
+use crate::node::Node;
 
 /// How long a registration may take to reach its BBMD (#2917): under the
 /// resend of an unanswered one (the 3 s BVLC timeout, then as long again),

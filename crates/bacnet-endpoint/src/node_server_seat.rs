@@ -294,5 +294,5 @@ async fn start_pause(which: fn(&StartPauses) -> std::time::Duration) {
 }
 
 #[cfg(test)]
-#[path = "session_server_tests.rs"]
+#[path = "node_server_tests.rs"]
 pub(super) mod tests;

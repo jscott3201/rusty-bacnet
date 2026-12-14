@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::bus_port::bus_port;
+use crate::node::bus_port::bus_port;
 use crate::source_audit::slots::SLOTS;
 
 /// How long the absolute deadlines may take to reclaim every invoke ID: the

@@ -3,7 +3,7 @@
 //! segment timeout stays its identity's. One set in the settings must equal
 //! the identity's, or the build is refused; a silent client uses its own.
 use super::*;
-use crate::session::RequestSettings;
+use crate::node::RequestSettings;
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::Segmentation;

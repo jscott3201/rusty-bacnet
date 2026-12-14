@@ -207,7 +207,7 @@ impl<T: TransportPort + 'static> Node<T> {
 
 /// A seat nobody reads while a burst arrives (#2635).
 #[cfg(test)]
-#[path = "session_seat_tests.rs"]
+#[path = "node_seat_tests.rs"]
 mod tests;
 
 /// A stopped client's invoke IDs stay leased while its frame may still go

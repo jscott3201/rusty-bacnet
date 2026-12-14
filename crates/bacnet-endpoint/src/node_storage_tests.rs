@@ -4,7 +4,7 @@
 //! node's build refuses the path beside a database of the node's, on a
 //! silent client, and on its server's builder, which takes none of its
 //! own.
-use crate::session::server_seat::tests::wire::Wire;
+use crate::node::server_seat::tests::wire::Wire;
 use crate::{Node, NodeBuilder, read_only_server};
 use bacnet_client::client::BACnetClient;
 use bacnet_objects::object_profile::{FileTagsPersistence, TagsPersistence};

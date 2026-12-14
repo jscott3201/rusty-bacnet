@@ -41,12 +41,12 @@ impl Controller {
 /// An audited node, unstarted, whose server takes DeviceCommunicationControl
 /// without a password, and the peer that sets it.
 async fn controlled(sink: &NetworkLayer<TestTransport>) -> (Node<TestTransport>, Controller) {
-    let link = crate::session::bus_port::bus_port();
+    let link = crate::node::bus_port::bus_port();
     let node = link.local_mac().to_vec();
     let server = allowing().dcc_policy(DccPolicy::LegacyPermissive);
     let session = session_with(link, database(false), sink, server).await;
     let client = BACnetClient::generic_builder()
-        .transport(crate::session::bus_port::bus_port())
+        .transport(crate::node::bus_port::bus_port())
         .apdu_timeout_ms(1_000)
         .apdu_retries(0)
         .build()
@@ -353,7 +353,7 @@ async fn a_request_its_link_stranded_is_recorded_as_cut_off() {
     let refusing = Arc::new(AtomicBool::new(false));
     let to_peer = peer.local_mac().to_vec();
     let link = TestTransport::builder()
-        .inner(crate::session::bus_port::bus_port())
+        .inner(crate::node::bus_port::bus_port())
         .unicast(SendMode::Forward)
         .broadcast(SendMode::Forward)
         .on_send({

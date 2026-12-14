@@ -34,7 +34,7 @@ mod tests {
 
     use bacnet_transport::link::{BipLink, Prebuilt};
 
-    use crate::session::Node;
+    use crate::node::Node;
 
     /// A B/IP link's session hands out receivers on its own socket's tap
     /// while it runs, malformed datagrams included, and none before start
