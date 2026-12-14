@@ -5,4 +5,4 @@ section: Migration notes
   lifetime=60, poll_interval=2.5)` is `dev.watch(points, lifetime_ms=60_000,
   poll_interval_ms=2500)`, and `watch.lifetime` / `watch.poll_interval` are
   `watch.lifetime_ms` / `watch.poll_interval_ms`, ints of milliseconds. The
-  old names are gone and raise TypeError.
+  old keywords raise TypeError and the old attributes AttributeError.

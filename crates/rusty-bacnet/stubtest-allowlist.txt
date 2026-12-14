@@ -7,14 +7,8 @@
 # PyO3 runtime shapes stubtest can't see past.
 #
 # The package re-exports its compiled module (`from .rusty_bacnet import *`),
-# which has no stub of its own, and copies that module's `__all__`, which the
-# stub leaves out: every public name in the stub is exported.
+# which has no stub of its own.
 rusty_bacnet.rusty_bacnet
-rusty_bacnet.__all__
-# PyO3 writes a default that isn't a literal (`vec![]`, a Rust enum value) as
-# `...` in the text signature, so the runtime default reads as Ellipsis.
-rusty_bacnet.BACnetClient.atomic_write_file
-rusty_bacnet.BACnetServer.__new__
 # The exceptions are made with PyO3's create_exception!, and their fields are
 # set on each instance when raised; the class attribute is None.
 rusty_bacnet.BacnetAmbiguousDeviceError.candidates

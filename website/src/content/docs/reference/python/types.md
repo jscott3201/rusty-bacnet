@@ -27,10 +27,10 @@ Properties:
 - `object_type: ObjectType`
 - `instance: int`
 
-### ObjectIdentifier.__new__
+### ObjectIdentifier()
 
 ```python
-def __new__(cls, object_type: ObjectType, instance: int) -> ObjectIdentifier
+ObjectIdentifier(object_type: ObjectType, instance: int)
 ```
 
 ## BACnetTimeStamp
@@ -99,15 +99,10 @@ Properties:
 - `bits: list[bool]`: One bool per bit, bit 0 first.
 - `names: list[str] | None`: The set bits by name when the type is known, else None. A set bit without a name (a vendor or reserved position) is left out.
 
-### BitString.__new__
+### BitString()
 
 ```python
-def __new__(
-    cls,
-    unused_bits: int,
-    data: bytes,
-    property: Optional[PropertyIdentifier] = None,
-) -> BitString
+BitString(unused_bits: int, data: bytes, property: Optional[PropertyIdentifier] = None)
 ```
 
 A bit string from its wire form. With `property`, the bits are
@@ -1549,10 +1544,10 @@ Properties:
 
 - `refused: tuple[int, ...]`: The priorities refused, 1 first.
 
-### WritePolicy.__init__
+### WritePolicy()
 
 ```python
-def __init__(self) -> None
+WritePolicy()
 ```
 
 The default policy, refusing `GUARDED`.
@@ -1821,15 +1816,10 @@ Properties:
 - `ttl: int`
 - `renewal: Optional[float]`
 
-### ForeignDevice.__new__
+### ForeignDevice()
 
 ```python
-def __new__(
-    cls,
-    bbmd: str,
-    ttl: int = 300,
-    renewal: Optional[float] = None,
-) -> ForeignDevice
+ForeignDevice(bbmd: str, ttl: int = 300, renewal: Optional[float] = None)
 ```
 
 ## Bbmd
@@ -1874,11 +1864,10 @@ Properties:
 - `nat_global_address: Optional[str]`
 - `nat_private_ranges: list[str]`
 
-### Bbmd.__new__
+### Bbmd()
 
 ```python
-def __new__(
-    cls,
+Bbmd(
     bdt: Optional[Sequence[str | tuple[str, str]]] = None,
     *,
     accept_foreign_devices: bool = False,
@@ -1887,7 +1876,7 @@ def __new__(
     alone_on_subnet: bool = False,
     nat_global_address: Optional[str] = None,
     nat_private_ranges: Optional[Sequence[str]] = None,
-) -> Bbmd
+)
 ```
 
 ## Multicast
@@ -1928,10 +1917,10 @@ Properties:
 - `ttl: int`
 - `port: Optional[int]`
 
-### Multicast.__new__
+### Multicast()
 
 ```python
-def __new__(cls, group: str, *, ttl: int = 1, port: Optional[int] = None) -> Multicast
+Multicast(group: str, *, ttl: int = 1, port: Optional[int] = None)
 ```
 
 ## RoutedTarget
@@ -2005,17 +1994,16 @@ Properties:
 - `router: bytes | None`: The router's MAC on the local link, or None for the route the client knows.
 - `one_station: bool`: Whether the address is marked one station: `b"\xff"` and two octets beginning `0x00` or `0xFF` (but `b"\x00\x00"` and `b"\xff\xff"`) are a station.
 
-### RoutedTarget.__new__
+### RoutedTarget()
 
 ```python
-def __new__(
-    cls,
+RoutedTarget(
     network: int,
     address: str | bytes,
     router: str | bytes | None = None,
     *,
     one_station: bool = False,
-) -> RoutedTarget
+)
 ```
 
 ## UNSPECIFIED

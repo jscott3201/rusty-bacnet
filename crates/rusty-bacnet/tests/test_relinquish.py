@@ -645,7 +645,7 @@ class StubParityTests(unittest.TestCase):
         self.assertIsNone(inspect.signature(BACnetClient).parameters["write_policy"].default)
         self.assertEqual(runtime, stub_parameters(stub_method("BACnetClient", "__new__")))
         self.assertEqual(runtime_parameters(WritePolicy), [])
-        self.assertEqual(stub_parameters(stub_method("WritePolicy", "__init__")), [])
+        self.assertEqual(stub_parameters(stub_method("WritePolicy", "__new__")), [])
         self.assertEqual(
             runtime_parameters(WritePolicy.allow_priorities),
             stub_parameters(stub_method("WritePolicy", "allow_priorities")),

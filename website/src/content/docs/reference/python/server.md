@@ -79,11 +79,10 @@ Properties:
 
 - `protocol_revision: int`: The Protocol\_Revision this server's device claims (#2846): the constructor's `protocol_revision`, 22 unless given; on an endpoint's server, the endpoint's. The Device's Protocol\_Revision reads the same.
 
-### BACnetServer.__new__
+### BACnetServer()
 
 ```python
-def __new__(
-    cls,
+BACnetServer(
     device_instance: int,
     device_name: str = "BACnet Device",
     interface: str = "0.0.0.0",
@@ -101,7 +100,7 @@ def __new__(
     dcc_password: Optional[str] = None,
     reinit_password: Optional[str] = None,
     *,
-    mutation_policy: Literal["permissive", "deny_all"] | MutationHandler = "permissive",
+    mutation_policy: Literal["permissive", "deny_all"] | MutationHandler = ...,
     dcc_policy: str = "deny_all",
     dcc_source_restriction: list[tuple[int | None, bytes]] | None = None,
     dcc_disable_rate_limit: tuple[int, int] | None = None,
@@ -151,7 +150,7 @@ def __new__(
     device_storage_path: Optional[str] = None,
     share_port_by_address: bool = False,
     share_wildcard_port: bool = False,
-    segmentation_supported: Segmentation = Segmentation.SEGMENTED_BOTH,
+    segmentation_supported: Segmentation = ...,
     apdu_segment_timeout_ms: int = 5000,
     bbmd: Optional[Bbmd] = None,
     foreign_device: Optional[ForeignDevice] = None,
@@ -167,7 +166,7 @@ def __new__(
     sc_hub_name_check: ScHubNameCheck | None = None,
     sc_hub_key_pins: Sequence[str] | None = None,
     sc_authentication: ScAuthenticationPolicy | None = None,
-) -> BACnetServer
+)
 ```
 
 `sc_key_exchange` (#2871, SC only, else ValueError): the TLS
@@ -3288,11 +3287,10 @@ share its budget, and so do clients that share a certificate.
 Disconnect/Ack/close exchange and consumes the hub; dropping the hub
 without awaiting close only seals admission and cannot guarantee cleanup.
 
-### ScHub.__new__
+### ScHub()
 
 ```python
-def __new__(
-    cls,
+ScHub(
     listen: str,
     cert: str,
     key: str,
@@ -3325,7 +3323,7 @@ def __new__(
     key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
     peer_chain_limit: int = 4,
     authentication: ScAuthenticationPolicy = "any-supported",
-) -> ScHub
+)
 ```
 
 ### ScHub.start
@@ -3471,16 +3469,15 @@ Properties:
 - `allowed_vmacs: tuple[bytes, ...]`
 - `leaf_sha256: tuple[bytes, ...]`
 
-### ScHubCertificateBinding.__new__
+### ScHubCertificateBinding()
 
 ```python
-def __new__(
-    cls,
+ScHubCertificateBinding(
     *,
     uuid: bytes,
     allowed_vmacs: Sequence[bytes],
     leaf_sha256: Sequence[bytes],
-) -> ScHubCertificateBinding
+)
 ```
 
 ## CovCounters

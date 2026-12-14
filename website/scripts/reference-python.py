@@ -225,6 +225,24 @@ def signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     return "\n".join(decorators + [text])
 
 
+def constructor(name: str, node: ast.FunctionDef) -> str:
+    """A `__new__(cls, ...)` as the call `Name(...)`, without `cls` or the return type."""
+    args = ast.arguments(
+        posonlyargs=node.args.posonlyargs,
+        args=[a for a in node.args.args if a.arg != "cls"],
+        vararg=node.args.vararg,
+        kwonlyargs=node.args.kwonlyargs,
+        kw_defaults=node.args.kw_defaults,
+        kwarg=node.args.kwarg,
+        defaults=node.args.defaults,
+    )
+    params = parameters(args)
+    text = f"{name}({', '.join(params)})"
+    if len(text) > WIDTH:
+        text = f"{name}(\n" + "".join(f"    {p},\n" for p in params) + ")"
+    return text
+
+
 def parameter(arg: ast.arg, default: ast.expr | None, star: str = "") -> str:
     """One parameter as PEP 8 writes it: `name: T = default`, or `name=default`."""
     text = star + arg.arg
@@ -343,9 +361,15 @@ def render_class(node: ast.ClassDef, group: str, errors: set[str], source_lines:
             out.append(line)
         out.append("")
     for method in methods:
-        out.append(f"### {node.name}.{method.name}")
-        out.append("")
-        out += ["```python", signature(method), "```", ""]
+        if method.name == "__new__":
+            # A PyO3 constructor: shown as the call that makes one.
+            out.append(f"### {node.name}()")
+            out.append("")
+            out += ["```python", constructor(node.name, method), "```", ""]
+        else:
+            out.append(f"### {node.name}.{method.name}")
+            out.append("")
+            out += ["```python", signature(method), "```", ""]
         doc = docstring_markdown(ast.get_docstring(method))
         if doc:
             out += doc + [""]

@@ -105,11 +105,10 @@ Properties:
 - `watch_poll_interval_ms: int`: The poll interval of a `Device.watch` that names none, in milliseconds, as `watch_poll_interval_ms=` set it.
 - `watch_subscribe: bool`: Whether a `Device.watch` that doesn't say subscribes its points for COV (False: polls them), as `watch_subscribe=` set it.
 
-### BACnetClient.__new__
+### BACnetClient()
 
 ```python
-def __new__(
-    cls,
+BACnetClient(
     interface: str = "0.0.0.0",
     port: int = 0xBAC0,
     broadcast_address: str = "255.255.255.255",
@@ -160,7 +159,7 @@ def __new__(
     watch_lifetime_ms: int = 300000,
     watch_poll_interval_ms: int = 10000,
     watch_subscribe: bool = True,
-) -> BACnetClient
+)
 ```
 
 `watch_lifetime_ms` (default 300000), `watch_poll_interval_ms`
@@ -1620,7 +1619,7 @@ def atomic_write_file(
     file_identifier: ObjectIdentifier,
     access_method: str,
     start_position: int = 0,
-    file_data: bytes = b"",
+    file_data: bytes = ...,
     start_record: int = 0,
     record_count: int = 0,
     file_record_data: Optional[list[bytes]] = None,
@@ -1633,7 +1632,7 @@ Returns the decoded acknowledgment: `access_method`, then
 access, where the device says the write took place. An
 acknowledgment in the other access method raises BacnetError.
 `address` is a `str` or a `RoutedTarget`, as for
-`atomic_read_file` (#2613).
+`atomic_read_file` (#2613). `file_data` defaults to no octets.
 
 ### BACnetClient.add_list_element
 
@@ -2071,16 +2070,15 @@ Properties:
 - `max_delay_ms: int`
 - `max_retries: int | None`
 
-### ScReconnect.__new__
+### ScReconnect()
 
 ```python
-def __new__(
-    cls,
+ScReconnect(
     *,
     initial_delay_ms: int = 10000,
     max_delay_ms: int = 600000,
     max_retries: int | None = 10,
-) -> ScReconnect
+)
 ```
 
 ## ScCertificateMetadata

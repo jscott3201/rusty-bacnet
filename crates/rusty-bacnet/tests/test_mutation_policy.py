@@ -44,7 +44,9 @@ class MutationPolicyConfigurationTests(unittest.TestCase):
             ast.unparse(constructor.args.kwonlyargs[index].annotation),
             "Literal['permissive', 'deny_all'] | MutationHandler",
         )
-        self.assertEqual(ast.literal_eval(constructor.args.kw_defaults[index]), "permissive")
+        # The runtime default is a Rust value PyO3 shows as `...`, so the stub
+        # writes `...` too (stubtest compares them, #2930); it is "permissive".
+        self.assertIs(ast.literal_eval(constructor.args.kw_defaults[index]), ...)
 
     def test_invalid_mode_precedes_transport_preparation(self):
         for transport in ("bip", "ipv6", "sc", "mstp"):

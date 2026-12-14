@@ -1287,7 +1287,16 @@ python -m pip install "maturin==$MATURIN_VERSION"
 maturin develop -m crates/rusty-bacnet/Cargo.toml --locked
 python -m unittest discover -s crates/rusty-bacnet/tests
 cargo nextest run -p rusty-bacnet --locked --profile ci
+# Linux only (ci.yml's Python bindings job): the hand-written stub against
+# the extension just built (#2930)
+python -m pip install --require-hashes --only-binary :all: -r crates/rusty-bacnet/stubtest-requirements.txt
+python -m mypy.stubtest rusty_bacnet --allowlist crates/rusty-bacnet/stubtest-allowlist.txt
 ```
+
+When stubtest reports a difference, fix the stub (`rusty_bacnet.pyi`) to match
+the module first. Add an entry to `stubtest-allowlist.txt` only for what the
+stub can't express, under a group whose comment says why; stubtest also fails
+on an entry that no longer matches anything, so a fixed one leaves the list.
 
 The CLI's default-feature tests build `bacnet-cli` with its default features,
 which the Tests job's build can't reuse, so they run in the shorter job.
