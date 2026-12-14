@@ -1462,8 +1462,8 @@ for `lifetime` seconds at a time (1 to 28800), renewed before
 each lifetime ends; a point the device won't subscribe, or every
 point with `subscribe=False`, is polled, with the device's other
 polled points, every `poll_interval` seconds (1 to 3600). A
-keyword left None takes the client's (`watch_lifetime`,
-`watch_poll_interval`, `watch_subscribe`); watches with equal
+keyword left None takes the client's (`watch_lifetime_ms`,
+`watch_poll_interval_ms`, `watch_subscribe`); watches with equal
 settings share their subscriptions (#2603).
 
 A handle made from an instance (`follows`) watches its device

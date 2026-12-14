@@ -502,9 +502,9 @@ builders change in the PR that reshapes each (§9), not before.
 ## 7. Python
 
 Python keeps `_ms` integer keywords. Every timer in the bindings is an
-integer of milliseconds once #2930's first part has moved `watch_lifetime`
-and `watch_poll_interval`, and a `timedelta` grammar beside it would be a
-second one.
+integer of milliseconds since #2930's first part moved `watch_lifetime` and
+`watch_poll_interval` to `watch_lifetime_ms` and `watch_poll_interval_ms`,
+and a `timedelta` grammar beside it would be a second one.
 
 | Python keyword | Becomes |
 |---|---|

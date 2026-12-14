@@ -627,27 +627,45 @@ class ArgumentTests(Lab):
             self.assertEqual(self.relay.count(SUBSCRIBE_COV), 0)
 
     def test_the_client_refuses_watch_settings_when_made(self) -> None:
+        # Both timers are ints of milliseconds (#2930); neither takes 0, and
+        # a lifetime is whole seconds, since a part second would be dropped.
         for keywords, error, text in (
-            ({"watch_lifetime": 0}, ValueError, "watch_lifetime is 1 to 28800"),
-            ({"watch_lifetime": 28801}, ValueError, "watch_lifetime is 1 to 28800"),
-            ({"watch_lifetime": 1.5}, TypeError, "watch_lifetime is an int"),
-            ({"watch_poll_interval": 0.5}, ValueError, "watch_poll_interval is 1"),
-            ({"watch_poll_interval": True}, TypeError, "watch_poll_interval is a number"),
+            ({"watch_lifetime_ms": 0}, ValueError, "watch_lifetime_ms is 1000 to 28800000 ms"),
+            ({"watch_lifetime_ms": 999}, ValueError, "watch_lifetime_ms is 1000 to"),
+            ({"watch_lifetime_ms": 1500}, ValueError, "in whole seconds, not 1500"),
+            ({"watch_lifetime_ms": 28_801_000}, ValueError, "watch_lifetime_ms is 1000 to"),
+            ({"watch_lifetime_ms": -1000}, ValueError, "not -1000"),
+            ({"watch_lifetime_ms": 2**64}, ValueError, "watch_lifetime_ms is 1000 to"),
+            ({"watch_lifetime_ms": 1000.0}, TypeError, "watch_lifetime_ms is an int of milliseconds"),
+            ({"watch_lifetime_ms": True}, TypeError, "watch_lifetime_ms is an int"),
+            ({"watch_poll_interval_ms": 0}, ValueError, "watch_poll_interval_ms is 1000 to 3600000 ms"),
+            ({"watch_poll_interval_ms": 999}, ValueError, "not 999"),
+            ({"watch_poll_interval_ms": 3_600_001}, ValueError, "watch_poll_interval_ms is 1000"),
+            ({"watch_poll_interval_ms": 2.5}, TypeError, "watch_poll_interval_ms is an int"),
+            ({"watch_poll_interval_ms": True}, TypeError, "watch_poll_interval_ms is an int"),
             ({"watch_subscribe": 0}, TypeError, "watch_subscribe is a bool"),
         ):
             with self.subTest(keywords=keywords):
                 with self.assertRaisesRegex(error, text):
                     client(**keywords)
+        # The old names are gone, not aliases.
+        for gone in ("watch_lifetime", "watch_poll_interval"):
+            with self.subTest(gone=gone), self.assertRaises(TypeError):
+                client(**{gone: 300})
+            self.assertFalse(hasattr(BACnetClient, gone))
         c = client()
-        self.assertEqual((c.watch_lifetime, c.watch_poll_interval, c.watch_subscribe),
-                         (300, 10.0, True))
+        self.assertEqual((c.watch_lifetime_ms, c.watch_poll_interval_ms, c.watch_subscribe),
+                         (300_000, 10_000, True))
         parameters = inspect.signature(BACnetClient).parameters
         self.assertEqual([parameters[name].default for name in
-                          ("watch_lifetime", "watch_poll_interval", "watch_subscribe")],
-                         [300, 10.0, True])
-        c = client(watch_lifetime=28800, watch_poll_interval=2.5, watch_subscribe=False)
-        self.assertEqual((c.watch_lifetime, c.watch_poll_interval, c.watch_subscribe),
-                         (28800, 2.5, False))
+                          ("watch_lifetime_ms", "watch_poll_interval_ms", "watch_subscribe")],
+                         [300_000, 10_000, True])
+        c = client(watch_lifetime_ms=28_800_000, watch_poll_interval_ms=2_500,
+                   watch_subscribe=False)
+        self.assertEqual((c.watch_lifetime_ms, c.watch_poll_interval_ms, c.watch_subscribe),
+                         (28_800_000, 2_500, False))
+        c = client(watch_lifetime_ms=1_000, watch_poll_interval_ms=3_600_000)
+        self.assertEqual((c.watch_lifetime_ms, c.watch_poll_interval_ms), (1_000, 3_600_000))
 
     async def test_a_watch_and_its_updates_refuse_copy_and_pickle(self) -> None:
         self.relay.refuse_cov = True
@@ -803,7 +821,7 @@ class ChangeTests(Lab):
         return await active(self.server) == 0
 
     async def test_polling_only_sends_no_subscription(self) -> None:
-        async with client(watch_subscribe=False, watch_poll_interval=1) as c:
+        async with client(watch_subscribe=False, watch_poll_interval_ms=1000) as c:
             dev = await c.device(self.address)
             watch = await dev.watch(["ai:1"])
             self.assertEqual((watch.subscribe, watch.poll_interval), (False, 1.0))
@@ -822,7 +840,7 @@ class ChangeTests(Lab):
         self.assertEqual(self.relay.count(SUBSCRIBE_COV), 2, "ai:2's and its cancel")
 
     async def test_watches_of_equal_settings_share_a_subscription(self) -> None:
-        async with client(watch_lifetime=120) as c:
+        async with client(watch_lifetime_ms=120_000) as c:
             dev = await c.device(self.address)
             first = await dev.watch(["ai:1"])
             second = await dev.watch(["ai:1"], lifetime=120)

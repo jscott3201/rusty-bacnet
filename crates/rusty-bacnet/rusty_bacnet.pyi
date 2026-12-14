@@ -4446,8 +4446,8 @@ class Device:
         each lifetime ends; a point the device won't subscribe, or every
         point with ``subscribe=False``, is polled, with the device's other
         polled points, every ``poll_interval`` seconds (1 to 3600). A
-        keyword left None takes the client's (``watch_lifetime``,
-        ``watch_poll_interval``, ``watch_subscribe``); watches with equal
+        keyword left None takes the client's (``watch_lifetime_ms``,
+        ``watch_poll_interval_ms``, ``watch_subscribe``); watches with equal
         settings share their subscriptions (#2603).
 
         A handle made from an instance (``follows``) watches its device
@@ -6741,18 +6741,22 @@ class BACnetClient:
         write_policy: Optional[WritePolicy] = None,
         resolve_scope: Literal["local", "global"] | int | None = None,
         accept_complex_ack_for_simple_services: bool = False,
-        watch_lifetime: int = 300,
-        watch_poll_interval: float = 10.0,
+        watch_lifetime_ms: int = 300000,
+        watch_poll_interval_ms: int = 10000,
         watch_subscribe: bool = True,
     ) -> BACnetClient:
-        """``watch_lifetime`` (default 300), ``watch_poll_interval`` (default
-        10.0) and ``watch_subscribe`` (default True): what a
+        """``watch_lifetime_ms`` (default 300000), ``watch_poll_interval_ms``
+        (default 10000) and ``watch_subscribe`` (default True): what a
         ``Device.watch`` takes unless it names its own ``lifetime``,
         ``poll_interval`` or ``subscribe`` (#2603). Watches with equal
-        settings share their subscriptions. A lifetime is 1 to 28800 s
-        (eight hours, the longest every device must take), a poll interval
-        1 to 3600 s, ``watch_subscribe=False`` polls every point; another
-        value raises ValueError, another type TypeError.
+        settings share their subscriptions. Both timers are ints of
+        milliseconds, like every other timer here (#2930). A lifetime is
+        1000 to 28800000 ms (eight hours, the longest every device must
+        take) in whole seconds, since a subscription's lifetime is a count
+        of seconds; a poll interval is 1000 to 3600000 ms. Neither takes 0:
+        a subscription always lapses, and a poll interval of 0 would poll
+        the device without a pause. ``watch_subscribe=False`` polls every
+        point. Another value raises ValueError, another type TypeError.
 
         ``write_policy`` (default None, which is ``WritePolicy()``): the
         priorities ``Device.write`` and ``relinquish`` may use. The default
@@ -7005,15 +7009,15 @@ class BACnetClient:
         ...
 
     @property
-    def watch_lifetime(self) -> int:
+    def watch_lifetime_ms(self) -> int:
         """The COV lifetime of a ``Device.watch`` that names none, in
-        seconds, as ``watch_lifetime=`` set it."""
+        milliseconds, as ``watch_lifetime_ms=`` set it."""
         ...
 
     @property
-    def watch_poll_interval(self) -> float:
+    def watch_poll_interval_ms(self) -> int:
         """The poll interval of a ``Device.watch`` that names none, in
-        seconds, as ``watch_poll_interval=`` set it."""
+        milliseconds, as ``watch_poll_interval_ms=`` set it."""
         ...
 
     @property

@@ -224,16 +224,49 @@ impl Overrides {
     }
 }
 
-/// `BACnetClient`'s `watch_lifetime` keyword (300 when not given): an int
-/// of seconds, 1 to 28800.
-pub(crate) fn watch_lifetime_arg(value: &Bound<'_, PyAny>) -> PyResult<u32> {
-    lifetime_arg("watch_lifetime", value).map(Lifetime::secs)
+/// `BACnetClient`'s `watch_lifetime_ms` keyword (300000 when not given): an
+/// int of milliseconds in whole seconds, 1000 to 28800000. A lifetime goes
+/// on the wire in seconds, so a part second, which would be dropped, is
+/// refused (#2886), and so is 0: no lifetime means one that never lapses.
+pub(crate) fn watch_lifetime_ms_arg(value: &Bound<'_, PyAny>) -> PyResult<u64> {
+    let name = "watch_lifetime_ms";
+    let ms = ms_arg(name, value)?;
+    let max = u64::from(Lifetime::MAX.secs()) * 1000;
+    if ms == 0 || ms > max || ms % 1000 != 0 {
+        return Err(PyValueError::new_err(format!(
+            "{name} is 1000 to {max} ms in whole seconds, not {value}: a COV lifetime is a \
+             count of seconds, a watch's subscriptions always lapse, and no device need take \
+             one longer than 8 hours"
+        )));
+    }
+    Ok(ms)
 }
 
-/// `BACnetClient`'s `watch_poll_interval` keyword (10.0 when not given): an
-/// int or float of seconds, 1 to 3600.
-pub(crate) fn watch_poll_arg(value: &Bound<'_, PyAny>) -> PyResult<f64> {
-    poll_arg("watch_poll_interval", value).map(|every| every.as_secs_f64())
+/// `BACnetClient`'s `watch_poll_interval_ms` keyword (10000 when not
+/// given): an int of milliseconds, 1000 to 3600000. 0 is refused like any
+/// interval under the 1 s floor: it would poll the device without a pause.
+pub(crate) fn watch_poll_ms_arg(value: &Bound<'_, PyAny>) -> PyResult<u64> {
+    let name = "watch_poll_interval_ms";
+    let ms = ms_arg(name, value)?;
+    let (floor, ceiling) = (POLL_FLOOR.as_millis(), MAX_POLL.as_millis());
+    if !(floor..=ceiling).contains(&u128::from(ms)) {
+        return Err(PyValueError::new_err(format!(
+            "{name} is {floor} to {ceiling} ms, not {value}"
+        )));
+    }
+    Ok(ms)
+}
+
+/// An int argument `name` of milliseconds; a negative or oversized one is
+/// left to the caller's range check as `u64::MAX`.
+fn ms_arg(name: &str, value: &Bound<'_, PyAny>) -> PyResult<u64> {
+    if !value.is_instance_of::<PyInt>() || value.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err(format!(
+            "{name} is an int of milliseconds, not {}",
+            value.get_type().name()?
+        )));
+    }
+    Ok(value.extract::<u64>().unwrap_or(u64::MAX))
 }
 
 /// `BACnetClient`'s `watch_subscribe` keyword (True when not given): a
@@ -245,15 +278,15 @@ pub(crate) fn watch_subscribe_arg(value: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// A client's watch settings from its `watch_*` keywords, each checked as
 /// it was taken.
 pub(crate) fn client_settings(
-    lifetime: u32,
-    poll_interval: f64,
+    lifetime_ms: u64,
+    poll_interval_ms: u64,
     subscribe: bool,
 ) -> PyResult<WatchSettings> {
-    let lifetime =
-        Lifetime::new(lifetime).map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let secs = u32::try_from(lifetime_ms / 1000).unwrap_or(u32::MAX);
+    let lifetime = Lifetime::new(secs).map_err(|error| PyValueError::new_err(error.to_string()))?;
     Ok(WatchSettings::default()
         .with_lifetime(lifetime)
-        .with_poll_every(Duration::from_secs_f64(poll_interval))
+        .with_poll_every(Duration::from_millis(poll_interval_ms))
         .with_subscribe(subscribe))
 }
 
