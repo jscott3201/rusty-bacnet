@@ -48,7 +48,7 @@ use std::time::Duration;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::{
-    ScPortChangeKind, ScPortPersistence, ScPortPrepared, ScPortSnapshot,
+    ScPortChangeKind, ScPortPending, ScPortPersistence, ScPortPrepared, ScPortSnapshot,
 };
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
@@ -191,6 +191,9 @@ pub(in crate::server) async fn save(
 pub(in crate::server) struct Saves {
     running: AtomicUsize,
     idle: Notify,
+    /// Holds a stop that found a save counted, before it waits.
+    #[cfg(test)]
+    pub(in crate::server) at_stop: super::sc_port_gate::test_pause::Pause,
 }
 
 /// One save's place in the count.
@@ -212,6 +215,8 @@ impl Saves {
         if self.running.load(Ordering::Acquire) == 0 {
             return;
         }
+        #[cfg(test)]
+        self.at_stop.wait().await;
         let ended = async {
             loop {
                 let idle = self.idle.notified();
@@ -263,10 +268,6 @@ impl ScPortGate {
         let pending = db.read().await.sc_ports_pending_internal();
         #[cfg(test)]
         self.after_ahead_pass.wait().await;
-        let mut staged = Staged::none(self);
-        if pending.is_empty() {
-            return Ok(staged);
-        }
         let kind = ScPortChangeKind::Activate;
         for port in &pending {
             let (waiting, generation) = (port.kinds.clone(), Some(port.generation));
@@ -274,6 +275,26 @@ impl ScPortGate {
                 return Err((Some(port.port), denied()));
             }
         }
+        self.stage(db, pending, storage).await
+    }
+
+    /// The rest of an activation's first pass, once each of `pending`'s
+    /// activations is decided, by the policy or by the application's own
+    /// call (`sc_port_api`): each link prepares its copy, the gate's turn
+    /// is taken, the generations are checked again under a read guard,
+    /// and each port's storage is given what it is to hold, through the
+    /// one counted [`save`]. No guard is held but those reads.
+    pub(in crate::server) async fn stage(
+        &self,
+        db: &RwLock<ObjectDatabase>,
+        pending: Vec<ScPortPending>,
+        storage: Option<&Arc<dyn ScPortPersistence>>,
+    ) -> Result<Staged<'_>, Refused> {
+        let mut staged = Staged::none(self);
+        if pending.is_empty() {
+            return Ok(staged);
+        }
+        let kind = ScPortChangeKind::Activate;
         for port in &pending {
             match port.prepare() {
                 Ok(prepared) => staged.prepared.push(prepared),
@@ -337,12 +358,7 @@ impl ScPortGate {
         staged: &Staged<'_>,
     ) -> Result<(), Refused> {
         let kind = ScPortChangeKind::Activate;
-        for prepared in &staged.prepared {
-            let port = prepared.port();
-            if db.sc_port_generation_internal(&port) != Some(prepared.generation()) {
-                return Err((Some(port), self.refuse_undecided(port, kind)));
-            }
-        }
+        self.check_staged(db, staged)?;
         // Each decision is for its port as it stands, so what is left to
         // ask is whether every port with values waiting has one.
         for port in db.sc_ports_pending_internal() {
@@ -353,15 +369,35 @@ impl ScPortGate {
         Ok(())
     }
 
+    /// Under the write guard: every activation staged must still be for
+    /// the change generation its port has now, else it is refused as
+    /// undecided. The application's own activation of one port asks only
+    /// this (`sc_port_api`): it decides for that port and no other.
+    pub(in crate::server) fn check_staged(
+        &self,
+        db: &ObjectDatabase,
+        staged: &Staged<'_>,
+    ) -> Result<(), Refused> {
+        let kind = ScPortChangeKind::Activate;
+        for prepared in &staged.prepared {
+            let port = prepared.port();
+            if db.sc_port_generation_internal(&port) != Some(prepared.generation()) {
+                return Err((Some(port), self.refuse_undecided(port, kind)));
+            }
+        }
+        Ok(())
+    }
+
     /// Under the write guard, swap in what each link prepared, in order,
     /// stopping at the first the port or its link refuses: the ports
-    /// activated, each link's reconnect, and that refusal. The caller
-    /// reports each port.
+    /// activated, each with the digests of what is now in effect (taken
+    /// once, for the log line here and the caller's Audit record), each
+    /// link's reconnect, and that refusal. The caller reports each port.
     pub(in crate::server) fn activate(
         &self,
         db: &mut ObjectDatabase,
         staged: &mut Staged<'_>,
-        activated: &mut Vec<ObjectIdentifier>,
+        activated: &mut Vec<Activated>,
         reconnects: &mut Vec<ScPortReconnect>,
     ) -> Result<(), Refused> {
         for prepared in staged.prepared.drain(..) {
@@ -372,13 +408,16 @@ impl ScPortGate {
             };
             match reconnect {
                 Ok(reconnect) => {
+                    // The line the Audit record's comment carries (§6.10).
+                    let in_effect = in_effect_on(db, port);
                     info!(
                         port = port.instance_number(),
+                        certificates = %in_effect,
                         "BACnet/SC port changes activated"
                     );
                     // Its storage holds what it now runs: never saved again.
                     staged.unsettled.retain(|(saved, _)| *saved != port);
-                    activated.push(port);
+                    activated.push((port, in_effect));
                     reconnects.push(reconnect);
                 }
                 Err(error) => return Err((Some(port), error)),
@@ -386,6 +425,18 @@ impl ScPortGate {
         }
         Ok(())
     }
+}
+
+/// A port an activation put into effect, and the digests of what is in
+/// effect on it now ([`in_effect_on`]).
+pub(in crate::server) type Activated = (ObjectIdentifier, Box<str>);
+
+/// The digests of each certificate in effect on `port`, read from its
+/// copy in effect, for an activation's log line and Audit record (§6.10).
+pub(in crate::server) fn in_effect_on(db: &ObjectDatabase, port: ObjectIdentifier) -> Box<str> {
+    (db.sc_port_snapshot_internal(&port))
+        .map(|in_force| super::sc_port_start::in_effect(&in_force).into_boxed_str())
+        .unwrap_or_default()
 }
 
 /// The reconnects of the links an activation swapped, run once: by the

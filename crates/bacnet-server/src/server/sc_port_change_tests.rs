@@ -44,6 +44,8 @@ struct Link {
     reconnected: Arc<AtomicUsize>,
     /// Set, the link takes no changes.
     fixed: AtomicBool,
+    /// Set, its check panics.
+    panics: AtomicBool,
     /// What it was last asked to check or to prepare.
     asked: std::sync::Mutex<Option<ScPortChanges>>,
     /// Whether each check, preparation and swap found the database free.
@@ -79,6 +81,10 @@ impl ScPortStatus for Link {
         !self.fixed.load(Ordering::SeqCst)
     }
     fn check(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
+        assert!(
+            !self.panics.load(Ordering::SeqCst),
+            "the link's check panics"
+        );
         self.guards.note("check");
         *self.asked.lock().unwrap() = Some(changes.clone());
         #[cfg(feature = "sc-tls")]
@@ -820,6 +826,8 @@ async fn an_activation_decided_for_an_older_generation_is_refused() {
 
 #[path = "sc_port_activation_tests.rs"]
 mod activation;
+#[path = "sc_port_api_tests.rs"]
+mod api;
 #[cfg(feature = "sc-tls")]
 #[path = "sc_port_file_tests.rs"]
 mod files;

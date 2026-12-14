@@ -226,7 +226,13 @@ impl Prepared {
         // What the server reports is what it holds: with the ports held by
         // another lease it activates nothing.
         let activation = match (&owner, activation) {
-            (None, ScPortActivation::Activates) => ScPortActivation::NoPortTakesChanges,
+            (None, ScPortActivation::Activates) => {
+                warn!(
+                    "BACnet/SC port changes can't be activated: another server holds this \
+                     database's ports, so this one takes none of their changes"
+                );
+                ScPortActivation::NoPortTakesChanges
+            }
             (_, activation) => activation,
         };
         log_activation(&activation);
@@ -357,6 +363,24 @@ fn fingerprints(pems: Option<&ScPortCertificatePems>) -> String {
     [&pems.operational, first, second]
         .map(|pem| fingerprint(pem))
         .join(" ")
+}
+
+/// The SHA-256 fingerprint of each certificate `snapshot` holds, named,
+/// for an activation's Audit record and log line: what is in effect on a
+/// port, read from its copy in effect (`sc_port_snapshot_internal`).
+/// Without a TLS library it gives each one's length.
+pub(in crate::server) fn in_effect(snapshot: &ScPortSnapshot) -> String {
+    #[cfg(feature = "sc-tls")]
+    const SAYS: &str = "SHA-256 in effect";
+    #[cfg(not(feature = "sc-tls"))]
+    const SAYS: &str = "certificates in effect (no TLS library to take a digest)";
+    let [first, second] = &snapshot.issuer_certificates;
+    format!(
+        "{SAYS}: operational {}, issuer 1 {}, issuer 2 {}",
+        fingerprint(&snapshot.operational_certificate),
+        fingerprint(first),
+        fingerprint(second)
+    )
 }
 
 #[cfg(feature = "sc-tls")]

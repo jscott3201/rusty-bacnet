@@ -1998,7 +1998,8 @@ refuses the start.
   link rebuilt without direct initiate or accept then refuses the start
   (the stored enable is on, but the link was not built for it) until the
   storage is cleared; turning the enable off through the port (a write
-  and an activation, or the API) before the rebuild avoids it.
+  and an activation, or the port API's `stage` and `activate`, §6.17)
+  before the rebuild avoids it.
 - *The warning that stored values differ* names both certificate sets'
   fingerprints and both pairs of enables.
 - *Saves at stop.* The count of saves is made at start and handed to the
@@ -2018,7 +2019,95 @@ refuses the start.
 and Python, through the same staged path and turn, refused once stop has
 sealed the server, with `storage_rollback_failures` readable through it;
 the GENERAL record's SHA-256 of each activated File, from the copy in
-effect; `sc_port_activation` and a storage setter in Python.
+effect; `sc_port_activation` and a storage setter in Python. Built in
+part 2b, except the Python side: §6.17.
+
+**For 3b-4.** Carried forward to §6.17.
+
+### 6.17 As built (PR 3b-3, part 2b)
+
+This part is the application's port API in Rust and the digests in the
+activation's Audit record. It stays closed: no real link says it can
+change, so on a real link every call is refused as activation off.
+
+**What was built.**
+
+- *The port API* is `BACnetServer::sc_port(instance)`, a `Copy` handle
+  (`ScPortControl`) with `stage(ScPortStage)`, `validate()`,
+  `activate()` and `storage_rollback_failures()`. Each call runs as a
+  task in the server's request task set, so a caller that stops polling
+  holds up no request and stop aborts it as it aborts a request; once
+  stop has sealed the server a call is refused (`ScPortApiError::Stopped`).
+- *No second path.* A staged value is written under the write guard
+  through the request's own commit (`ScPortWrites`), with a decision the
+  application's call makes in place of the policy's: the target is
+  judged again under the guard and the change is made with the gate's
+  token or refused. The token's rule is not touched. A certificate is
+  judged before the guard by the TLS library, as an AtomicWriteFile's
+  octets are (`sc_port_files::unfit`), and replaces the File as a peer
+  replaces it: File_Size 0, then the data, in one hold of the guard.
+  A validation is the link's verdict on a copy made under a read guard,
+  taken with no guard held, and recorded as a write of
+  VALIDATE_CHANGES records it; the call returns the port's
+  Command_Validation_Result. An activation runs the first pass that
+  follows a ReinitializeDevice's decision (`ScPortGate::stage`, split
+  out of `stage_activation`: the link prepares, the turn, the
+  generation check, the one counted save), then under the write guard
+  the generation check (`check_staged`) and the swap, and the roll-back
+  of storage after a refusal, then the reconnect with nothing held.
+- *Logged and audited.* Each call is logged at info as the
+  application's. No policy is asked and no allow is counted, but a call
+  refused for want of a decision (a write that landed meanwhile, or a
+  target that changed under the guard) counts in `deny_total`, as any
+  change reached with no decision does. A stage and a
+  validation are recorded as the writes they are, an activation as the
+  GENERAL record a ReinitializeDevice's makes, all from the local
+  device with no invoke ID. A refused certificate is recorded as the
+  failed write of the File's data, which keeps what it held.
+- *One rule decides.* Each call is refused while
+  `ServerConfig::sc_port_activation` says no change can be activated
+  (`ScPortApiError::ActivationOff` carries the reason), so nothing is
+  left waiting that could never take effect. An instance with no
+  BACnet/SC port, a port that takes no changes, a port that lends a hub
+  (for a certificate) and an activation with nothing waiting are each
+  refused with their own variant (#2886). Every other refusal is the
+  class and code a peer's request would get.
+- *The digests.* The activation's GENERAL record (both routes) names the
+  SHA-256 of each certificate in effect once the swap is made or
+  refused, read from the port's copy in effect
+  (`sc_port_snapshot_internal`), never from the request or what waited:
+  a refused activation names the earlier set. The activation's info line
+  carries the same text. Without `sc-tls` the record gives each
+  certificate's length instead, labelled as such.
+- *The start's warning.* A start whose ports another lease holds logs
+  at warn why it reports `NoPortTakesChanges`.
+
+**Where the note was silent, and what was decided here.**
+
+- A validation is refused like the other calls while activation is off:
+  the wire's Command is not writable then either.
+- An activation with nothing waiting is refused (`NothingWaits`), where a
+  ReinitializeDevice ACTIVATE_CHANGES with nothing waiting is still
+  acknowledged.
+- A stage writes through the database alone: no COV or event fanout
+  follows, as it follows `write_local`. Neither the Network Port nor a
+  certificate File takes a COV subscription (SubscribeCOV and
+  SubscribeCOVProperty refuse them), both have no event state, and
+  neither saves through durable writes. A Network Port that gains COV
+  must revisit this.
+- A task that panics (a link's check, say) is refused with SERVICES /
+  OTHER, as a save that panics is; `Stopped` only when stop has begun.
+- An issuer slot other than 1 or 2 is refused with PROPERTY /
+  VALUE_OUT_OF_RANGE.
+- The generation is checked twice under the write guard, by the gate
+  (`check_staged`, which counts the refusal) and by the port's own
+  activation; either alone refuses a write that landed after the save.
+
+**For Python (the next PR).** The port API on `BACnetServer` through
+`py_async`, `sc_port_activation` readable, and a storage setter (§6.4's
+Python row also names an `sc_port_change_policy` keyword). Until 3b-4,
+a Python server runs only links that take no changes, so its calls are
+refused as activation off.
 
 **For 3b-4.**
 

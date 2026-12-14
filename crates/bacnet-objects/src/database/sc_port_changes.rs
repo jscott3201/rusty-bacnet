@@ -7,7 +7,7 @@
 use super::*;
 use crate::network_port::{
     CertificateFile, NetworkPortObject, ScCertificateWrite, ScPortAtStart, ScPortChange,
-    ScPortPending, ScPortPrepared, ScPortSnapshot, ScPortTarget, ScPortVerdict,
+    ScPortChangeKind, ScPortPending, ScPortPrepared, ScPortSnapshot, ScPortTarget, ScPortVerdict,
     as_certificate_file,
 };
 use bacnet_types::enums::PropertyIdentifier as P;
@@ -81,6 +81,31 @@ impl ObjectDatabase {
         let (port, kind) = self.certificate_file(file)?.named_by();
         self.builtin_sc_port(&port)?
             .sc_certificate_target(file, kind)
+    }
+
+    /// The File the BACnet/SC port `port` names for a certificate change
+    /// of `kind` (the operational certificate, or an issuer's slot), as
+    /// its declaration names it; `None` for any other kind or object.
+    /// Whether a write to it can be made is
+    /// [`sc_certificate_file_internal`](Self::sc_certificate_file_internal)'s
+    /// to say.
+    #[doc(hidden)]
+    pub fn sc_certificate_file_of_internal(
+        &self,
+        port: &ObjectIdentifier,
+        kind: ScPortChangeKind,
+    ) -> Option<ObjectIdentifier> {
+        let [operational, first, second, _] = (self.builtin_sc_port(port)?)
+            .sc_profile_internal()?
+            .certificate_files
+            .instances();
+        let instance = match kind {
+            ScPortChangeKind::OperationalCertificate => operational,
+            ScPortChangeKind::IssuerCertificate(1) => first,
+            ScPortChangeKind::IssuerCertificate(2) => second,
+            _ => return None,
+        };
+        ObjectIdentifier::new(ObjectType::FILE, instance).ok()
     }
 
     /// The certificate File of a BACnet/SC port at `oid`, if that is what

@@ -137,3 +137,6 @@ async fn storage_holds_certificates_and_never_the_key() {
     assert!(!warned.contains("BEGIN"), "{warned}");
     site.stop().await;
 }
+
+#[path = "sc_port_api_tls_tests.rs"]
+mod api;
