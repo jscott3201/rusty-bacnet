@@ -11,6 +11,7 @@ alone.
 import asyncio
 import inspect
 import sys
+import threading
 import unittest
 
 from rusty_bacnet import (
@@ -148,6 +149,45 @@ class EndpointMutationPolicyTests(unittest.IsolatedAsyncioTestCase):
                                             PropertyValue.character_string("denied"))
             self.assert_denied(caught)
             self.assertEqual(await self.description(client, address), before)
+
+    async def test_a_blocked_callable_stalls_neither_another_peer_nor_close(self):
+        # #2050: the callable waits on another thread, as one calling
+        # run_coroutine_threadsafe(...).result() would. The endpoint's
+        # server asks it off the request's task (#2032), so another peer's
+        # read and close() both go ahead meanwhile, and the write it held
+        # is never made.
+        entered, release = threading.Event(), threading.Event()
+
+        def policy(context):
+            entered.set()
+            release.wait(10)
+            return True
+
+        endpoint, client, address = await self.serve(mutation_policy=policy)
+        self.addCleanup(release.set)
+        async with asyncio.timeout(10):
+            before = await self.description(client, address)
+        other = BACnetClient(interface="127.0.0.1", port=0,
+                             broadcast_address="127.0.0.1", apdu_timeout_ms=2000)
+        await other.__aenter__()
+
+        async def stop_other():
+            await other.stop()
+        self.addAsyncCleanup(stop_other)
+        writing = asyncio.ensure_future(client.write_property(
+            address, DEVICE, DESCRIPTION, PropertyValue.character_string("held")))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+            async with asyncio.timeout(5):
+                self.assertEqual(await self.description(other, address), before)
+                self.assertFalse(writing.done())
+                await endpoint.close()
+                # Closed while the callable was still blocked.
+                self.assertFalse(release.is_set())
+        finally:
+            release.set()
+            writing.cancel()
+            await asyncio.gather(writing, return_exceptions=True)
 
     async def test_failures_deny_without_side_effects(self):
         async def coroutine_policy(context):

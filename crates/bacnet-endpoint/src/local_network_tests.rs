@@ -33,6 +33,8 @@ use tokio::time::{Duration, timeout};
 
 #[path = "local_network_answer_tests.rs"]
 mod answering;
+#[path = "local_network_drop_tests.rs"]
+mod drops;
 #[path = "local_network_learning_tests.rs"]
 mod learning;
 #[path = "local_network_server_tests.rs"]

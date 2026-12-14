@@ -16162,8 +16162,11 @@ the node (#2635). What finds no room is dropped and counted by class in
 `answer_full_drops`, `policy_full_drops`; `EndpointIngress::full_drop_counters`
 underneath). One log line per `DROP_LOG_INTERVAL` (10 s) reports the drops
 since the last: at debug level when they were all unconfirmed requests (a
-large discovery is routine), as a warning otherwise; the drops after the
-last line are reported when the node stops.
+large discovery is routine), as a warning otherwise; drops that come within
+the interval are reported when it ends, or when the node stops first
+(#2640). The network-number controls the full queue of the node's
+network-number owner had no room for are counted there too, in
+`number_control_full_drops` (#2640).
 
 Each queue keeps a reserve, a quarter of it and at least one slot from a
 capacity of two up, that the traffic it can best spare may not take:

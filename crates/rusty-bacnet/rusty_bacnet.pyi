@@ -11926,6 +11926,10 @@ class EndpointStatus(TypedDict):
     confirmed_full_drops: int
     answer_full_drops: int
     policy_full_drops: int
+    number_control_full_drops: int
+    """Network-number controls (What-Is-Network-Number and
+    Network-Number-Is) the full queue of the node's network-number owner
+    had no room for (#2640), over the node's run."""
     client_seat_apdus: int
     """APDUs handed to the client on the link (#2617), over the node's run."""
     client_seat_full_drops: int

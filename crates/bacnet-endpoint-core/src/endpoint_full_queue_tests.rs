@@ -3,7 +3,7 @@
 //! least, drops are logged at a rate that can't flood, and classification
 //! never ends by the volume of traffic.
 use super::*;
-use bacnet_test_support::wait_until;
+use bacnet_test_support::{wait_until, wait_until_for};
 
 /// `apdu` with a one-use reply sender, as MS/TP hands up a request whose
 /// sender waits for the reply.
@@ -57,8 +57,10 @@ async fn full_queue_drops_log_at_most_once_per_interval_with_a_count() {
 }
 
 /// A capacity-1 endpoint nothing reads, and four Who-Is: the first is
-/// queued, the first drop is logged, and two drops wait for a line.
-async fn endpoint_with_an_unreported_tail() -> (EndpointIngress<TestTransport>, IngressReceivers) {
+/// queued, the first drop is logged, and two drops wait for a line. The
+/// link stays open while its handle is kept.
+async fn endpoint_with_an_unreported_tail()
+-> (EndpointIngress<TestTransport>, IngressReceivers, Link) {
     let (transport, handle) = test_transport();
     let mut endpoint = EndpointIngress::new(transport, 1);
     let mut ingress = endpoint.start().await.unwrap();
@@ -68,23 +70,39 @@ async fn endpoint_with_an_unreported_tail() -> (EndpointIngress<TestTransport>, 
     inject(&handle, &[0x80]).await;
     receive(&mut ingress.policy_outcomes).await;
     assert_eq!(endpoint.full_drop_counters().unconfirmed_full_drops, 3);
-    (endpoint, ingress)
+    (endpoint, ingress, handle)
 }
 
 /// The drops after the last line are reported when classification ends,
 /// at stop (#2635).
 #[tokio::test(start_paused = true)]
 async fn stop_reports_the_drops_no_line_has_reported() {
-    let (mut endpoint, _ingress) = endpoint_with_an_unreported_tail().await;
+    let (mut endpoint, _ingress, _link) = endpoint_with_an_unreported_tail().await;
     let drops = Arc::clone(&endpoint.drops);
     endpoint.stop().await.unwrap();
     assert_eq!(drops.flush(), None, "the session task reported the tail");
 }
 
+/// Drops that come within the interval are reported when it ends, with no
+/// further drop and no stop to bring their line (#2640).
+#[tokio::test(start_paused = true)]
+async fn the_drops_a_line_waits_for_are_reported_when_its_interval_ends() {
+    let (mut endpoint, _ingress, _link) = endpoint_with_an_unreported_tail().await;
+    let drops = Arc::clone(&endpoint.drops);
+    tokio::time::sleep(DROP_LOG_INTERVAL - Duration::from_millis(1)).await;
+    assert!(drops.due().is_some(), "not before the interval ends");
+    wait_until_for(Duration::from_millis(5), "the tail's line", async || {
+        drops.due().is_none()
+    })
+    .await;
+    assert_eq!(drops.flush(), None, "nothing left for the stop");
+    endpoint.stop().await.unwrap();
+}
+
 /// And when the endpoint is dropped without a stop, its task aborted.
 #[tokio::test(start_paused = true)]
 async fn drop_reports_the_drops_no_line_has_reported() {
-    let (endpoint, _ingress) = endpoint_with_an_unreported_tail().await;
+    let (endpoint, _ingress, _link) = endpoint_with_an_unreported_tail().await;
     let drops = Arc::clone(&endpoint.drops);
     drop(endpoint);
     assert_eq!(drops.flush(), None, "Drop reported the tail");

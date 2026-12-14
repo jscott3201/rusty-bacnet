@@ -8,7 +8,8 @@
 //! The classifier never waits for a queue, and a full one never ends the
 //! node: what finds no room is dropped and counted by class
 //! ([`IngressDropCounters`]), and logged at most once per
-//! [`DROP_LOG_INTERVAL`]. Dropping an envelope releases its one-use reply
+//! [`DROP_LOG_INTERVAL`]: drops that come within the interval are logged
+//! when it ends (#2640). Dropping an envelope releases its one-use reply
 //! sender, which on MS/TP has the MAC send Reply Postponed at once, as the
 //! policy owner does for an outcome it takes.
 //!
@@ -196,6 +197,15 @@ pub(super) struct IngressDrops {
     answer: AtomicU64,
     policy: AtomicU64,
     logged: Mutex<DropLog>,
+    /// Told when a drop finds its kind's interval still running, so that
+    /// the deferred task ([`Self::report_deferred`]) reports it once the
+    /// interval ends.
+    deferred: tokio::sync::Notify,
+    /// That task, from the ingress's start to its stop or drop. It is held
+    /// here, not in the classifier's future nor in the ingress, whose sizes
+    /// every APDU's work is measured at (#2640). Its own reference to this
+    /// state is let go when it is aborted.
+    deferred_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl IngressDrops {
@@ -226,9 +236,65 @@ impl IngressDrops {
     }
 
     /// Log the drops no line has reported yet, if any: when classification
-    /// ends, so the tail of a burst is reported without a timer.
+    /// ends, so the tail of a burst is reported at once.
     pub(super) fn flush(&self) -> Option<DropReport> {
         self.report(true)
+    }
+
+    /// When the drops no line has reported yet may go out: once the
+    /// interval of the last line of their kind is over. `None` when there
+    /// are none.
+    pub(super) fn due(&self) -> Option<tokio::time::Instant> {
+        let log = self.logged.locked();
+        let since = self.counters().since(&log.reported);
+        let dropped = since.total();
+        if dropped == 0 {
+            return None;
+        }
+        let last = if dropped != since.unconfirmed_full_drops {
+            log.warn
+        } else {
+            log.debug
+        };
+        Some(last.map_or_else(tokio::time::Instant::now, |at| at + DROP_LOG_INTERVAL))
+    }
+
+    /// Report the drops a line waits for when their interval ends, not at
+    /// the next drop or at stop (#2640). It sleeps only while drops wait,
+    /// and wakes once per wait: a drop that has to wait tells it.
+    async fn report_deferred(self: Arc<Self>) {
+        loop {
+            self.deferred.notified().await;
+            while let Some(due) = self.due() {
+                tokio::time::sleep_until(due).await;
+                let _ = self.report(false);
+            }
+        }
+    }
+
+    /// Start the deferred task; the ingress does so once, as it starts.
+    pub(super) fn start_deferred(self: &Arc<Self>) {
+        let task = tokio::spawn(Arc::clone(self).report_deferred());
+        *self.deferred_task.locked() = Some(task);
+    }
+
+    /// Abort the deferred task and wait until it is gone, so a stopped
+    /// ingress leaves no task of its own alive. The classifier's last flush
+    /// and a late wake of the task both take the log's lock, so the tail is
+    /// reported once.
+    pub(super) async fn stop_deferred(&self) {
+        let task = self.deferred_task.locked().take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
+    /// Abort the deferred task without waiting, as a dropped ingress does.
+    pub(super) fn abort_deferred(&self) {
+        if let Some(task) = self.deferred_task.locked().take() {
+            task.abort();
+        }
     }
 
     fn report(&self, force: bool) -> Option<DropReport> {
@@ -243,6 +309,8 @@ impl IngressDrops {
         let warned = dropped != since.unconfirmed_full_drops;
         let last = if warned { log.warn } else { log.debug };
         if !force && last.is_some_and(|at| now.duration_since(at) < DROP_LOG_INTERVAL) {
+            drop(log);
+            self.deferred.notify_one();
             return None;
         }
         // A warning covers the unconfirmed drops too, so it also counts as

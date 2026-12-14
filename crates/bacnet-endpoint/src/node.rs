@@ -210,6 +210,12 @@ pub struct ClassifierCounters {
     /// Refused APDUs (malformed, unknown PDU type, a confirmed request from
     /// a group address) the full policy queue had no room for.
     pub policy_full_drops: u64,
+    /// Network-number controls (What-Is-Network-Number and
+    /// Network-Number-Is) the full queue of the node's network-number owner
+    /// had no room for (#2640). A window of answers to the node's question
+    /// that may have lost one decides nothing (#2826). Always zero before
+    /// start, and on a link that takes no local number controls.
+    pub number_control_full_drops: u64,
 }
 
 struct PolicyCounters {
@@ -704,6 +710,9 @@ impl<T: TransportPort + 'static> Node<T> {
             confirmed_full_drops: drops.confirmed_full_drops,
             answer_full_drops: drops.answer_full_drops,
             policy_full_drops: drops.policy_full_drops,
+            number_control_full_drops: self.egress.as_ref().map_or(0, |egress| {
+                egress.local_network_number().turned_away_count()
+            }),
         }
     }
 
