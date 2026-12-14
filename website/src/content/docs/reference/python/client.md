@@ -165,8 +165,8 @@ def __new__(
 
 `watch_lifetime_ms` (default 300000), `watch_poll_interval_ms`
 (default 10000) and `watch_subscribe` (default True): what a
-`Device.watch` takes unless it names its own `lifetime`,
-`poll_interval` or `subscribe` (#2603). Watches with equal
+`Device.watch` takes unless it names its own `lifetime_ms`,
+`poll_interval_ms` or `subscribe` (#2603). Watches with equal
 settings share their subscriptions. Both timers are ints of
 milliseconds, like every other timer here (#2930). A lifetime is
 1000 to 28800000 ms (eight hours, the longest every device must

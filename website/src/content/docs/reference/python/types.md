@@ -838,10 +838,10 @@ latest value and how its watch goes; `async with` closes it on the
 way out.
 
 The watch runs on one of its client's watch hubs, which every watch of
-the same settings (`lifetime`, `poll_interval`, `subscribe`)
-shares (#2603): a point two of them hold is one subscription. Each
-point is read, then subscribed for COV for `lifetime` seconds at a
-time and renewed before each lifetime ends; a point the device won't
+the same settings (`lifetime_ms`, `poll_interval_ms`,
+`subscribe`) shares (#2603): a point two of them hold is one
+subscription. Each point is read, then subscribed for COV for
+`lifetime_ms` at a time and renewed before each lifetime ends; a point the device won't
 subscribe, or every point when `subscribe` is False, is polled with
 the device's other polled points. An update comes with each value read
 or notified and each change of a point's state. A consumer that falls
@@ -880,8 +880,8 @@ Properties:
 - `address: str`: Where the device answered when the watch was made, as text `BACnetClient.device` reads back. A watch of a handle made from an address keeps every point there; one of a handle made from an instance follows the device, and each update's `address` says where it answers now.
 - `follows: bool`: True when the watch follows its device's instance from address to address (a handle made from an instance), False when it watches one address.
 - `points: tuple[tuple[ObjectIdentifier, PropertyIdentifier, Optional[int]], ...]`: The points watched, in the order named, added ones last, each once, as `(object, property, array_index)`: Present\_Value for a point named by its object alone.
-- `lifetime: int`: Each subscription's lifetime, in seconds.
-- `poll_interval: float`: The least time between two polls of the device, in seconds.
+- `lifetime_ms: int`: Each subscription's lifetime, in milliseconds (whole seconds).
+- `poll_interval_ms: int`: The least time between two polls of the device, in milliseconds.
 - `subscribe: bool`: Whether points are subscribed for COV where the device takes it; False polls every point.
 - `folded: int`: Changes folded into a later update of the same point because the watch hadn't handed the earlier one out yet, as of the last update handed out.
 - `closed: bool`: True once the watch has ended: closed, or its client stopped.
@@ -1443,8 +1443,8 @@ def watch(
     self,
     points: Iterable[str | ObjectIdentifier | tuple[ObjectIdentifier | str, PropertyIdentifier | str] | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]],
     *,
-    lifetime: Optional[int] = None,
-    poll_interval: Optional[float] = None,
+    lifetime_ms: Optional[int] = None,
+    poll_interval_ms: Optional[int] = None,
     subscribe: Optional[bool] = None,
 ) -> Awaitable[Watch]
 ```
@@ -1458,10 +1458,13 @@ Each item of `points` is what `read_many` takes: text
 (its Present\_Value), or an `(object, property)` or `(object, property, index)` tuple; each point once. A Present\_Value is
 watched by SubscribeCOV on its object, any other property or element
 by SubscribeCOVProperty. Each point is read once, then subscribed
-for `lifetime` seconds at a time (1 to 28800), renewed before
-each lifetime ends; a point the device won't subscribe, or every
-point with `subscribe=False`, is polled, with the device's other
-polled points, every `poll_interval` seconds (1 to 3600). A
+for `lifetime_ms` at a time (1000 to 28800000 ms, whole seconds),
+renewed before each lifetime ends; a point the device won't
+subscribe, or every point with `subscribe=False`, is polled, with
+the device's other polled points, every `poll_interval_ms` (1000
+to 3600000 ms). Both are ints of milliseconds, checked as the
+client's `watch_lifetime_ms` and `watch_poll_interval_ms` are
+(#2930). A
 keyword left None takes the client's (`watch_lifetime_ms`,
 `watch_poll_interval_ms`, `watch_subscribe`); watches with equal
 settings share their subscriptions (#2603).
@@ -1483,8 +1486,9 @@ Its iterator then raises `StopAsyncIteration`, and its
 subscriptions are cancelled, waiting up to 5 s for the device's
 answers. Raised: TypeError or ValueError for a bad argument when
 the call is made (one str, no points, more than 4096, ALL, REQUIRED
-or OPTIONAL, a lifetime outside 1 to 28800, a `poll_interval`
-outside 1 to 3600; a bool for either, and anything but a bool for
+or OPTIONAL, a `lifetime_ms` that isn't 1000 to 28800000 in
+whole seconds, a `poll_interval_ms` outside 1000 to 3600000;
+anything but an int for either, and anything but a bool for
 `subscribe`); on await what any call raises on a stopped client,
 and `BacnetLookupError` for a following handle whose device can't
 be placed, and `RuntimeError` when the client already runs

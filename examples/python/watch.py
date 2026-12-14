@@ -52,8 +52,8 @@ async def main():
         changes = asyncio.ensure_future(change_values(server))
         seen = 0
         changed = False
-        # A point the device won't subscribe is polled every `poll_interval`
-        # seconds instead (`subscribe=False` polls every point).
+        # A point the device won't subscribe is polled every
+        # `poll_interval_ms` instead (`subscribe=False` polls every point).
         async with await ahu.watch(["ai:1", "bv:1"]) as watch:
             async for update in watch:
                 if update.moved is not None and update.state == "starting":

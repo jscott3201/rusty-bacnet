@@ -582,10 +582,10 @@ impl PyDevice {
     /// index)` tuple; each point once. A Present_Value is watched by
     /// SubscribeCOV on its object, any other property or element by
     /// SubscribeCOVProperty. Each point is read once, then subscribed for
-    /// `lifetime` seconds at a time (1 to 28800), renewed before each
+    /// `lifetime_ms` at a time (1000 to 28800000, whole seconds), renewed before each
     /// lifetime ends; a point the device won't subscribe, or every point
     /// with `subscribe=False`, is polled, with the device's other polled
-    /// points, every `poll_interval` seconds (1 to 3600). A keyword left
+    /// points, every `poll_interval_ms` (1000 to 3600000). A keyword left
     /// None takes the client's (`watch_lifetime_ms`, `watch_poll_interval_ms`,
     /// `watch_subscribe`); watches with equal settings share their
     /// subscriptions.
@@ -606,27 +606,27 @@ impl PyDevice {
     /// Its iterator then raises StopAsyncIteration, and its subscriptions
     /// are cancelled, waiting up to 5 s for the device's answers. Raised: a
     /// bad argument TypeError or ValueError (one str, no points, more than
-    /// 4096, ALL, REQUIRED or OPTIONAL, a lifetime outside 1 to 28800, a
-    /// poll_interval outside 1 to 3600, a subscribe that isn't a bool)
+    /// 4096, ALL, REQUIRED or OPTIONAL, a timer that isn't an int of
+    /// milliseconds in range, a subscribe that isn't a bool)
     /// before the Future is made; on await what any call raises on a
     /// stopped client, BacnetLookupError for a following handle whose
     /// device can't be placed, and RuntimeError when the client already
     /// holds watches of 256 different settings. Nothing is sent until the
     /// watch starts.
     #[pyo3(
-        signature = (points, *, lifetime=None, poll_interval=None, subscribe=None),
-        text_signature = "($self, points, *, lifetime=None, poll_interval=None, subscribe=None)"
+        signature = (points, *, lifetime_ms=None, poll_interval_ms=None, subscribe=None),
+        text_signature = "($self, points, *, lifetime_ms=None, poll_interval_ms=None, subscribe=None)"
     )]
     fn watch<'py>(
         &self,
         py: Python<'py>,
         points: &Bound<'py, PyAny>,
-        lifetime: Option<&Bound<'py, PyAny>>,
-        poll_interval: Option<&Bound<'py, PyAny>>,
+        lifetime_ms: Option<&Bound<'py, PyAny>>,
+        poll_interval_ms: Option<&Bound<'py, PyAny>>,
         subscribe: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let wanted = super::watch::points_arg(points)?;
-        let overrides = super::watch::Overrides::new(lifetime, poll_interval, subscribe)?;
+        let overrides = super::watch::Overrides::new(lifetime_ms, poll_interval_ms, subscribe)?;
         let core = Arc::clone(&self.core);
         future_into_py(py, super::watch::open(core, wanted, overrides))
     }

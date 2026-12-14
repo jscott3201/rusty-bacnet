@@ -3509,10 +3509,10 @@ class Watch:
     way out.
 
     The watch runs on one of its client's watch hubs, which every watch of
-    the same settings (``lifetime``, ``poll_interval``, ``subscribe``)
-    shares (#2603): a point two of them hold is one subscription. Each
-    point is read, then subscribed for COV for ``lifetime`` seconds at a
-    time and renewed before each lifetime ends; a point the device won't
+    the same settings (``lifetime_ms``, ``poll_interval_ms``,
+    ``subscribe``) shares (#2603): a point two of them hold is one
+    subscription. Each point is read, then subscribed for COV for
+    ``lifetime_ms`` at a time and renewed before each lifetime ends; a point the device won't
     subscribe, or every point when ``subscribe`` is False, is polled with
     the device's other polled points. An update comes with each value read
     or notified and each change of a point's state. A consumer that falls
@@ -3570,13 +3570,13 @@ class Watch:
         ...
 
     @property
-    def lifetime(self) -> int:
-        """Each subscription's lifetime, in seconds."""
+    def lifetime_ms(self) -> int:
+        """Each subscription's lifetime, in milliseconds (whole seconds)."""
         ...
 
     @property
-    def poll_interval(self) -> float:
-        """The least time between two polls of the device, in seconds."""
+    def poll_interval_ms(self) -> int:
+        """The least time between two polls of the device, in milliseconds."""
         ...
 
     @property
@@ -4428,8 +4428,8 @@ class Device:
             | tuple[ObjectIdentifier | str, PropertyIdentifier | str, int]
         ],
         *,
-        lifetime: Optional[int] = None,
-        poll_interval: Optional[float] = None,
+        lifetime_ms: Optional[int] = None,
+        poll_interval_ms: Optional[int] = None,
         subscribe: Optional[bool] = None,
     ) -> Awaitable[Watch]:
         """Watch ``points`` of the device, as a ``Watch``: an async
@@ -4442,10 +4442,13 @@ class Device:
         property, index)`` tuple; each point once. A Present_Value is
         watched by SubscribeCOV on its object, any other property or element
         by SubscribeCOVProperty. Each point is read once, then subscribed
-        for ``lifetime`` seconds at a time (1 to 28800), renewed before
-        each lifetime ends; a point the device won't subscribe, or every
-        point with ``subscribe=False``, is polled, with the device's other
-        polled points, every ``poll_interval`` seconds (1 to 3600). A
+        for ``lifetime_ms`` at a time (1000 to 28800000 ms, whole seconds),
+        renewed before each lifetime ends; a point the device won't
+        subscribe, or every point with ``subscribe=False``, is polled, with
+        the device's other polled points, every ``poll_interval_ms`` (1000
+        to 3600000 ms). Both are ints of milliseconds, checked as the
+        client's ``watch_lifetime_ms`` and ``watch_poll_interval_ms`` are
+        (#2930). A
         keyword left None takes the client's (``watch_lifetime_ms``,
         ``watch_poll_interval_ms``, ``watch_subscribe``); watches with equal
         settings share their subscriptions (#2603).
@@ -4467,8 +4470,9 @@ class Device:
         subscriptions are cancelled, waiting up to 5 s for the device's
         answers. Raised: TypeError or ValueError for a bad argument when
         the call is made (one str, no points, more than 4096, ALL, REQUIRED
-        or OPTIONAL, a lifetime outside 1 to 28800, a ``poll_interval``
-        outside 1 to 3600; a bool for either, and anything but a bool for
+        or OPTIONAL, a ``lifetime_ms`` that isn't 1000 to 28800000 in
+        whole seconds, a ``poll_interval_ms`` outside 1000 to 3600000;
+        anything but an int for either, and anything but a bool for
         ``subscribe``); on await what any call raises on a stopped client,
         and ``BacnetLookupError`` for a following handle whose device can't
         be placed, and ``RuntimeError`` when the client already runs
@@ -6747,8 +6751,8 @@ class BACnetClient:
     ) -> BACnetClient:
         """``watch_lifetime_ms`` (default 300000), ``watch_poll_interval_ms``
         (default 10000) and ``watch_subscribe`` (default True): what a
-        ``Device.watch`` takes unless it names its own ``lifetime``,
-        ``poll_interval`` or ``subscribe`` (#2603). Watches with equal
+        ``Device.watch`` takes unless it names its own ``lifetime_ms``,
+        ``poll_interval_ms`` or ``subscribe`` (#2603). Watches with equal
         settings share their subscriptions. Both timers are ints of
         milliseconds, like every other timer here (#2930). A lifetime is
         1000 to 28800000 ms (eight hours, the longest every device must

@@ -510,7 +510,7 @@ showing them, since a device can put control characters in its names.
 
 ### Watching
 
-#### `watch(points, *, lifetime=None, poll_interval=None, subscribe=None) -> Watch`
+#### `watch(points, *, lifetime_ms=None, poll_interval_ms=None, subscribe=None) -> Watch`
 
 Watches points of the device and hands out their changes as an async
 iterator of `WatchUpdate`s. Each item of `points` is what `read_many`
@@ -531,11 +531,12 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
 ```
 
 - Each point is read once (its value, Status_Flags, units, name and state
-  texts), then subscribed for `lifetime` seconds at a time (1 to 28800,
-  eight hours, the longest every device must take) and renewed before each
-  lifetime ends. A point the device won't subscribe, or every point with
-  `subscribe=False`, is polled, with the device's other polled points,
-  every `poll_interval` seconds (1 to 3600). A device that refuses COV
+  texts), then subscribed for `lifetime_ms` at a time (1000 to 28800000
+  ms in whole seconds: eight hours, the longest every device must take)
+  and renewed before each lifetime ends. A point the device won't
+  subscribe, or every point with `subscribe=False`, is polled, with the
+  device's other polled points, every `poll_interval_ms` (1000 to 3600000
+  ms). Both are ints of milliseconds, like every other timer (#2930). A device that refuses COV
   altogether is remembered, and its later points are polled without
   asking.
 - A keyword left None takes the client's: `BACnetClient(watch_lifetime_ms=300000,
@@ -608,15 +609,16 @@ async with await ahu.watch(["ai:1", "ao:2", "bv:3"]) as watch:
   landed comes first next time. Concurrent steps complete one at a time,
   each with the next update.
 - Raised when the call is made: `TypeError` or `ValueError` for one str,
-  no points, more than 4096, `ALL`, `REQUIRED` or `OPTIONAL`, a lifetime
-  outside 1 to 28800, a `poll_interval` outside 1 to 3600, a bool for
+  no points, more than 4096, `ALL`, `REQUIRED` or `OPTIONAL`, a
+  `lifetime_ms` that isn't 1000 to 28800000 in whole seconds, a
+  `poll_interval_ms` outside 1000 to 3600000, anything but an int for
   either, or a `subscribe` that isn't a bool. On await: what any call
   raises on a stopped client, `BacnetLookupError` for a following handle
   whose device can't be placed, and `RuntimeError` past 256 settings.
   Nothing is sent until the watch starts.
 - `.address` (where the device answered when the watch was made),
   `.follows`, `.points` (`(object, property, array_index)` tuples, added
-  ones last), `.lifetime`, `.poll_interval`, `.subscribe`, `.folded`,
+  ones last), `.lifetime_ms`, `.poll_interval_ms`, `.subscribe`, `.folded`,
   `.closed`, `len()`.
 
 
