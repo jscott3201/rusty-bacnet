@@ -296,3 +296,7 @@ async fn start_pause(which: fn(&StartPauses) -> std::time::Duration) {
 #[cfg(test)]
 #[path = "node_server_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "node_blocked_policy_tests.rs"]
+mod blocked_policy_tests;
