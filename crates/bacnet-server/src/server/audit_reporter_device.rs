@@ -36,13 +36,19 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
     }
 
     /// Report an activation of the values written to the BACnet/SC port
-    /// `port`, carried out or refused (#2852). Table 19-5 has no operation
-    /// for it, so the record is a GENERAL one, the table's entry for what
-    /// no other operation covers, on the port, with a comment that says
-    /// what was asked and a Result when it was refused. It goes through
-    /// the Reporter that monitors the port, under the port's audit policy.
+    /// `port`, carried out or refused (#2852), by a ReinitializeDevice or
+    /// the application's port API. Table 19-5 has no operation for it, so
+    /// the record is a GENERAL one, the table's entry for what no other
+    /// operation covers, on the port, with a comment that says what was
+    /// asked and names the SHA-256 fingerprint of each certificate in
+    /// effect after it (design note §6.10), and a Result when it was
+    /// refused. The fingerprints are read from the port's copy in effect,
+    /// never from the request or what waited: after a refusal they are
+    /// still the earlier set's. It goes through the Reporter that monitors
+    /// the port, under the port's audit policy.
     ///
-    /// Called under the database guard.
+    /// Called under the database guard, once the swap is made or
+    /// refused.
     pub(in crate::server) fn sc_port_activation(
         &mut self,
         db: &mut ObjectDatabase,
@@ -58,8 +64,11 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         );
         if let Some(pending) = self.pending.as_mut() {
             let instance = port.instance_number();
+            let in_effect = (db.sc_port_snapshot_internal(&port))
+                .map(|snapshot| super::sc_port_start::in_effect(&snapshot))
+                .unwrap_or_default();
             pending.notification.target_comment = Some(format!(
-                "BACnet/SC Network Port {instance}: activation of pending changes"
+                "BACnet/SC Network Port {instance}: activation of pending changes; {in_effect}"
             ));
         }
         self.lifecycle_completed(db, result);

@@ -10,7 +10,7 @@
 //! start takes them (`start_sc_ports_for_test`), at claim 24, where the
 //! Files and the rows that take changes are.
 use super::*;
-use crate::sc_port_change::ScPortActivation;
+use crate::sc_port_change::{ScPortActivation, ScPortApiError, ScPortStage};
 use crate::server::test_transport::TestTransport;
 use crate::server::warn_spy::WarnSpy;
 use bacnet_objects::DeviceIdentity;
@@ -395,6 +395,13 @@ async fn a_probe_that_fails_leaves_the_port_read_only() {
     assert!(error.contains("the disk is full"), "{error}");
     let denied = (ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED);
     assert_eq!(site.write(INITIATE, off()).await, Some(denied));
+    // The application's port API is refused for the same reason (#2886).
+    let refused = site.api().stage(ScPortStage::DirectInitiate(false)).await;
+    let Err(ScPortApiError::ActivationOff(ScPortActivation::StorageRefused { .. })) = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(site.store.saves(), 1, "the probe's alone");
     // What the link was built with is in force all the same.
     assert_eq!(site.file_holds(0).await, built_with().operational);
     let warned = spy.warnings();
@@ -499,7 +506,8 @@ async fn a_stored_set_needs_the_ports_and_a_link_of_their_own() {
     site.stop().await;
 
     // Nothing stored: the start goes on, but holding no port it reports
-    // that it activates nothing, though its probe saved.
+    // that it activates nothing, though its probe saved, and says why.
+    let (spy, _guard) = WarnSpy::install();
     let mut site = site_at_start(Some(built_with()), None).await;
     site.f.server.own_sc_ports_for_test().await;
     site.f.server.start_sc_ports_for_test().await.unwrap();
@@ -508,6 +516,13 @@ async fn a_stored_set_needs_the_ports_and_a_link_of_their_own() {
         site.f.server.sc_port_activation(),
         ScPortActivation::NoPortTakesChanges
     );
+    let warned = spy.warnings();
+    let held = |warning: &crate::server::warn_spy::Warning| {
+        warning
+            .message
+            .contains("another server holds this database's ports")
+    };
+    assert!(warned.iter().any(held), "{warned:?}");
     site.stop().await;
 
     let built = Built {

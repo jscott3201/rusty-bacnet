@@ -48,7 +48,7 @@ use std::time::Duration;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::{
-    ScPortChangeKind, ScPortPersistence, ScPortPrepared, ScPortSnapshot,
+    ScPortChangeKind, ScPortPending, ScPortPersistence, ScPortPrepared, ScPortSnapshot,
 };
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
@@ -263,10 +263,6 @@ impl ScPortGate {
         let pending = db.read().await.sc_ports_pending_internal();
         #[cfg(test)]
         self.after_ahead_pass.wait().await;
-        let mut staged = Staged::none(self);
-        if pending.is_empty() {
-            return Ok(staged);
-        }
         let kind = ScPortChangeKind::Activate;
         for port in &pending {
             let (waiting, generation) = (port.kinds.clone(), Some(port.generation));
@@ -274,6 +270,26 @@ impl ScPortGate {
                 return Err((Some(port.port), denied()));
             }
         }
+        self.stage(db, pending, storage).await
+    }
+
+    /// The rest of an activation's first pass, once each of `pending`'s
+    /// activations is decided, by the policy or by the application's own
+    /// call (`sc_port_api`): each link prepares its copy, the gate's turn
+    /// is taken, the generations are checked again under a read guard,
+    /// and each port's storage is given what it is to hold, through the
+    /// one counted [`save`]. No guard is held but those reads.
+    pub(in crate::server) async fn stage(
+        &self,
+        db: &RwLock<ObjectDatabase>,
+        pending: Vec<ScPortPending>,
+        storage: Option<&Arc<dyn ScPortPersistence>>,
+    ) -> Result<Staged<'_>, Refused> {
+        let mut staged = Staged::none(self);
+        if pending.is_empty() {
+            return Ok(staged);
+        }
+        let kind = ScPortChangeKind::Activate;
         for port in &pending {
             match port.prepare() {
                 Ok(prepared) => staged.prepared.push(prepared),
@@ -337,17 +353,31 @@ impl ScPortGate {
         staged: &Staged<'_>,
     ) -> Result<(), Refused> {
         let kind = ScPortChangeKind::Activate;
-        for prepared in &staged.prepared {
-            let port = prepared.port();
-            if db.sc_port_generation_internal(&port) != Some(prepared.generation()) {
-                return Err((Some(port), self.refuse_undecided(port, kind)));
-            }
-        }
+        self.check_staged(db, staged)?;
         // Each decision is for its port as it stands, so what is left to
         // ask is whether every port with values waiting has one.
         for port in db.sc_ports_pending_internal() {
             if !(staged.prepared.iter()).any(|prepared| prepared.port() == port.port) {
                 return Err((Some(port.port), self.refuse_undecided(port.port, kind)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Under the write guard: every activation staged must still be for
+    /// the change generation its port has now, else it is refused as
+    /// undecided. The application's own activation of one port asks only
+    /// this (`sc_port_api`): it decides for that port and no other.
+    pub(in crate::server) fn check_staged(
+        &self,
+        db: &ObjectDatabase,
+        staged: &Staged<'_>,
+    ) -> Result<(), Refused> {
+        let kind = ScPortChangeKind::Activate;
+        for prepared in &staged.prepared {
+            let port = prepared.port();
+            if db.sc_port_generation_internal(&port) != Some(prepared.generation()) {
+                return Err((Some(port), self.refuse_undecided(port, kind)));
             }
         }
         Ok(())
@@ -372,8 +402,13 @@ impl ScPortGate {
             };
             match reconnect {
                 Ok(reconnect) => {
+                    // The line the Audit record's comment carries (§6.10).
+                    let in_effect = (db.sc_port_snapshot_internal(&port))
+                        .map(|in_force| super::sc_port_start::in_effect(&in_force))
+                        .unwrap_or_default();
                     info!(
                         port = port.instance_number(),
+                        certificates = %in_effect,
                         "BACnet/SC port changes activated"
                     );
                     // Its storage holds what it now runs: never saved again.

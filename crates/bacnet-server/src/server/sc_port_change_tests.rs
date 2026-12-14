@@ -820,6 +820,8 @@ async fn an_activation_decided_for_an_older_generation_is_refused() {
 
 #[path = "sc_port_activation_tests.rs"]
 mod activation;
+#[path = "sc_port_api_tests.rs"]
+mod api;
 #[cfg(feature = "sc-tls")]
 #[path = "sc_port_file_tests.rs"]
 mod files;

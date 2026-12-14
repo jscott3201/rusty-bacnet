@@ -135,7 +135,7 @@ pub(in crate::server) enum Answer {
 
 impl Answer {
     /// The refusal of a change so answered; none when it was allowed.
-    fn refusal(self) -> Option<Error> {
+    pub(super) fn refusal(self) -> Option<Error> {
         let (class, code) = match self {
             Self::Allowed => return None,
             Self::Denied => return Some(denied()),
@@ -340,6 +340,17 @@ impl ScPortGate {
             answer,
             verdict: None,
         })
+    }
+
+    /// Log a change the application makes through its own API
+    /// (`sc_port_api`). No policy is asked, since the application owns
+    /// the device, so nothing is counted as a policy's decision.
+    pub(super) fn made_by_application(&self, port: ObjectIdentifier, kind: ScPortChangeKind) {
+        info!(
+            port = port.instance_number(),
+            ?kind,
+            "BACnet/SC port change made by the application"
+        );
     }
 
     /// Say why octets written to a certificate File are refused with the
