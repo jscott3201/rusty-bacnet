@@ -26,7 +26,7 @@ const ONE_STATION: &str = "audited operation requires direct B/IP IPv4 unicast o
 async fn a_read_is_planned_at_admission_when_the_database_is_free() {
     let mut endpoint = source(false).await;
     endpoint.unclocked().await;
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let (first, second) = (Station::local(&mac(30)), Station::local(&mac(31)));
     let mut reads = [read_of(&client, &first), read_of(&client, &second)];
@@ -73,8 +73,8 @@ async fn a_read_is_planned_at_admission_when_the_database_is_free() {
 #[tokio::test(start_paused = true)]
 async fn a_refused_plan_reaches_its_caller_on_either_path() {
     let mut endpoint = source(false).await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let station = broadcast();
     let mut free = read_of(&client, &station);
@@ -109,10 +109,10 @@ async fn a_refused_plan_reaches_its_caller_on_either_path() {
 #[tokio::test(start_paused = true)]
 async fn a_refused_spawn_ends_the_read_with_the_shutdown_error() {
     let mut endpoint = source(false).await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
-    pool(&endpoint.session).close();
+    pool(&endpoint.node).close();
     let station = direct_read();
     let shutdown = |result: Result<ReadPropertyACK, Error>| {
         matches!(result, Err(Error::State(bacnet_types::error::Lifecycle::Closed, message))
@@ -144,7 +144,7 @@ async fn a_refused_spawn_ends_the_read_with_the_shutdown_error() {
 #[tokio::test(start_paused = true)]
 async fn a_stop_just_after_the_task_was_handed_the_guard() {
     let mut endpoint = source(false).await;
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let station = direct_read();
     let guard = db.write().await;
@@ -152,7 +152,7 @@ async fn a_stop_just_after_the_task_was_handed_the_guard() {
     assert!(poll_once(&mut parked).is_pending());
     tokio::time::sleep(Duration::from_millis(1)).await;
     drop(guard);
-    bounded_for(STEP, endpoint.session.stop()).await.unwrap();
+    bounded_for(STEP, endpoint.node.stop()).await.unwrap();
     assert!(matches!(
         bounded_for(STEP, parked).await,
         Err(Error::RequestCutOff { sent: true })

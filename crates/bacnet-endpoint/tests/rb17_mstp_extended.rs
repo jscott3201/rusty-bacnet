@@ -48,27 +48,26 @@ fn npdu(length: usize, expecting_reply: bool, tag: u8) -> Vec<u8> {
 #[tokio::test]
 async fn the_option_lifts_the_identity_bound_to_1476() {
     let (serial, _peer) = LoopbackSerial::pair();
-    let standard = opened(MstpLink::new(serial, SESSION_MAC));
+    let standard = opened(MstpLink::new(serial, NODE_MAC));
     assert!(!standard.config().extended_frames);
     assert_eq!(standard.max_npdu_length(), MAX_STANDARD_MPDU_DATA);
     assert_eq!(standard.local_receive_apdu_capacity(), 480);
 
     for (extended, expected) in [(false, 480), (true, 1476)] {
         let (serial, _peer) = LoopbackSerial::pair();
-        let mut session =
-            Node::builder(MstpLink::new(serial, SESSION_MAC).extended_frames(extended))
-                .device(identity(Frames::Extended))
-                .server(read_only_server())
-                .build()
-                .await
-                .unwrap();
-        session.start().await.unwrap();
-        assert_eq!(session.identity().unwrap().max_apdu_length(), expected);
-        session.stop().await.unwrap();
+        let mut node = Node::builder(MstpLink::new(serial, NODE_MAC).extended_frames(extended))
+            .device(identity(Frames::Extended))
+            .server(read_only_server())
+            .build()
+            .await
+            .unwrap();
+        node.start().await.unwrap();
+        assert_eq!(node.identity().unwrap().max_apdu_length(), expected);
+        node.stop().await.unwrap();
     }
 
     let (serial, _peer) = LoopbackSerial::pair();
-    let extended = opened(MstpLink::new(serial, SESSION_MAC).extended_frames(true));
+    let extended = opened(MstpLink::new(serial, NODE_MAC).extended_frames(true));
     assert!(extended.config().extended_frames);
     assert_eq!(extended.max_npdu_length(), MAX_EXTENDED_MPDU_DATA);
     assert_eq!(extended.local_receive_apdu_capacity(), 1476);
@@ -78,7 +77,7 @@ async fn the_option_lifts_the_identity_bound_to_1476() {
     let id = identity(Frames::Extended);
     assert_eq!(id.max_apdu_length(), 1476);
     assert!(
-        Node::builder(MstpLink::new(serial, SESSION_MAC).extended_frames(true))
+        Node::builder(MstpLink::new(serial, NODE_MAC).extended_frames(true))
             .database(db_with_analog(&id, 1, 1.0))
             .device(id)
             .server(read_only_server())
@@ -168,7 +167,7 @@ async fn long_answer_impl(mode: MstpExecutionMode) {
     let request = read_apdu(5, 1, PropertyIdentifier::OBJECT_NAME, 1476);
     h.peer_deliver(&MstpFrame {
         frame_type: FrameType::BACNET_DATA_EXPECTING_REPLY,
-        destination: SESSION_MAC,
+        destination: NODE_MAC,
         source: PEER_MAC,
         data: local_npdu(request, true),
     })

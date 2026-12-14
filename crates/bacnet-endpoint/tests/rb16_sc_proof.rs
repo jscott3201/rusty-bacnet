@@ -200,7 +200,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
         .server(read_only_server())
         .build()
         .await
-        .expect("hub session must build");
+        .expect("hub node must build");
     endpoint.start().await.unwrap();
     assert!(endpoint.is_running());
     // Second start errs (start-once, one connection).

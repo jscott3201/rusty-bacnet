@@ -14,7 +14,7 @@ async fn an_audited_write_the_router_refuses_is_recorded_with_the_reason() {
         .with_apdu_timeout(std::time::Duration::from_secs(3))
         .with_apdu_retries(0);
     let mut site = Site::start_with(false, &[AuditOperation::WRITE], requests).await;
-    let full = site.session.client().unwrap();
+    let full = site.node.client().unwrap();
     let station = bacnet_client::client::Station::routed(&ROUTER_NEAR, NOWHERE, &STATION);
     let started = tokio::time::Instant::now();
     let result = full

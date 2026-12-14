@@ -54,7 +54,7 @@ impl Endpoint {
     fn the_client(&self) -> Arc<BACnetClient<TestTransport>> {
         Arc::clone(
             self.client
-                .get_or_init(|| Arc::new(self.session.client().unwrap())),
+                .get_or_init(|| Arc::new(self.node.client().unwrap())),
         )
     }
 
@@ -135,8 +135,8 @@ async fn a_caller_that_stops_polling_holds_no_database_guard_on_threads() {
 
 async fn a_parked_caller_holds_up_nothing() {
     let mut endpoint = source(false).await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let guard = db.write().await;
     let station = direct_read();
@@ -174,8 +174,8 @@ async fn a_parked_caller_holds_up_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_buffered_read_waiting_for_the_database_holds_up_no_body_read() {
     let mut endpoint = source(false).await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let (go, gate) = tokio::sync::oneshot::channel::<()>();
     let (body, mut bodies) = mpsc::unbounded_channel();
@@ -245,8 +245,8 @@ async fn a_buffered_read_waiting_for_the_database_holds_up_no_body_read() {
 async fn a_caller_gone_while_its_read_waits_for_the_database_sends_nothing() {
     let mut endpoint = source(false).await;
     endpoint.unclocked().await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let station = direct_read();
     let guard = db.write().await;
@@ -272,7 +272,7 @@ async fn a_caller_gone_while_its_read_waits_for_the_database_sends_nothing() {
     assert!(db.try_write().is_ok(), "no guard is held");
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(endpoint.sent.try_recv().is_err(), "nothing was sent");
-    assert_eq!(endpoint.session.coordinator.active_count().unwrap(), 0);
+    assert_eq!(endpoint.node.coordinator.active_count().unwrap(), 0);
     let audit = audited_read(&mut endpoint, direct_read(), SINK).await;
     assert_eq!(
         audit.source_timestamp,
@@ -292,14 +292,14 @@ async fn a_caller_gone_while_its_read_waits_for_the_database_sends_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_stop_ends_a_read_whose_caller_stopped_polling() {
     let mut endpoint = source(false).await;
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
     let station = direct_read();
     let guard = db.write().await;
     let mut parked = read_of(&client, &station);
     assert!(poll_once(&mut parked).is_pending());
     tokio::time::sleep(Duration::from_millis(1)).await;
-    let stop = endpoint.session.stop();
+    let stop = endpoint.node.stop();
     tokio::pin!(stop);
     assert!(timeout(Duration::from_millis(10), &mut stop).await.is_err());
     drop(guard);
@@ -319,7 +319,7 @@ async fn a_stop_ends_a_read_whose_caller_stopped_polling() {
 #[tokio::test(start_paused = true)]
 async fn a_read_the_reporter_does_not_select_stays_its_callers() {
     let mut endpoint = source(false).await;
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     db.write()
         .await
         .get_mut(&oid(ObjectType::AUDIT_REPORTER, 1))
@@ -342,16 +342,16 @@ async fn a_read_the_reporter_does_not_select_stays_its_callers() {
         drop(guard);
         let (route, _) = endpoint.request().await;
         assert_eq!(route, local(PEER));
-        assert_eq!(endpoint.session.coordinator.active_count().unwrap(), 1);
+        assert_eq!(endpoint.node.coordinator.active_count().unwrap(), 1);
         read.abort();
         let _ = read.await;
         wait_until_for(WAIT, "the transaction ended with its caller", async || {
-            endpoint.session.coordinator.held_count() == 1
+            endpoint.node.coordinator.held_count() == 1
         })
         .await;
-        let hold = endpoint.session.client_config.requests.apdu_timeout();
+        let hold = endpoint.node.client_config.requests.apdu_timeout();
         wait_until_for(hold + WAIT, "its invoke ID came back", async || {
-            endpoint.session.coordinator.active_count().unwrap() == 0
+            endpoint.node.coordinator.active_count().unwrap() == 0
         })
         .await;
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -370,9 +370,9 @@ async fn a_read_the_reporter_does_not_select_stays_its_callers() {
 #[tokio::test(start_paused = true)]
 async fn a_parked_i_am_holds_up_no_database_writer() {
     let mut endpoint = source(false).await;
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let guard = db.write().await;
-    let mut parked = Box::pin(endpoint.session.broadcast_i_am());
+    let mut parked = Box::pin(endpoint.node.broadcast_i_am());
     let mut cx = Context::from_waker(Waker::noop());
     assert!(parked.as_mut().poll(&mut cx).is_pending());
     let writer = tokio::spawn({
@@ -400,9 +400,9 @@ async fn a_parked_i_am_holds_up_no_database_writer() {
 /// calls' are, though it may now hold a boxed task across an await (#2781):
 /// checked when this compiles.
 #[allow(dead_code)]
-fn the_i_am_is_send_and_sync<T: TransportPort + 'static>(session: &Node<T>) {
+fn the_i_am_is_send_and_sync<T: TransportPort + 'static>(node: &Node<T>) {
     fn check(_: impl Send + Sync) {}
-    check(session.broadcast_i_am());
+    check(node.broadcast_i_am());
 }
 
 #[path = "source_audit_plan_tests.rs"]

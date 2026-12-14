@@ -173,7 +173,7 @@ async fn endpoint_number_foreign_client_wire_and_alternate_sender() {
 /// its port (#2617): the client then sends nothing, through its seat or
 /// through its link.
 #[tokio::test]
-async fn a_session_stopped_or_dropped_under_a_live_client_releases_its_port() {
+async fn a_node_stopped_or_dropped_under_a_live_client_releases_its_port() {
     use bacnet_client::client::Broadcast;
     use bacnet_transport::port::TransportPort;
     for bare_drop in [false, true] {

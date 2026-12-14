@@ -34,7 +34,7 @@ fn reliability(object: &dyn BACnetObject) -> PropertyValue {
 
 // Move a builder-validated value into the existing counting fixture solely to
 // observe preflight/start/send ordering. There is no generic public setter.
-async fn configured_session(
+async fn configured_node(
     builder: NodeBuilder<Prebuilt<TestTransport>>,
     db: ObjectDatabase,
     selection: ObjectIdentifier,
@@ -44,9 +44,9 @@ async fn configured_session(
         .build()
         .await
         .unwrap();
-    let mut session = built(builder, db, selection).await;
-    session.source_audit_bindings = std::mem::take(&mut checked.source_audit_bindings);
-    session
+    let mut node = built(builder, db, selection).await;
+    node.source_audit_bindings = std::mem::take(&mut checked.source_audit_bindings);
+    node
 }
 
 #[tokio::test]
@@ -114,11 +114,11 @@ async fn bindings_need_a_source_selection_and_provision_alone_stays_inert() {
         refused.contains("need source_audit_reporter()"),
         "{refused}"
     );
-    let (builder, _peer, observed) = session();
-    let mut session = builder.database(database()).build().await.unwrap();
-    session.start().await.unwrap();
+    let (builder, _peer, observed) = node();
+    let mut node = builder.database(database()).build().await.unwrap();
+    node.start().await.unwrap();
     assert!(!bacnet_objects::property_metadata::has_property(
-        &session
+        &node
             .database
             .as_ref()
             .unwrap()
@@ -130,7 +130,7 @@ async fn bindings_need_a_source_selection_and_provision_alone_stays_inert() {
         PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT
     ));
     assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -147,7 +147,7 @@ async fn recipient_preserves_all_source_preflight_failures_and_retry() {
         "conflicting source",
         "unknown source",
     ] {
-        let (builder, _peer, observed) = session();
+        let (builder, _peer, observed) = node();
         let mut db = database();
         let expected = match case {
             // A Reporter without a database is the build's refusal now:
@@ -223,27 +223,27 @@ async fn recipient_preserves_all_source_preflight_failures_and_retry() {
             assert_eq!(observed.starts.load(Ordering::SeqCst), 0);
             continue;
         }
-        let mut session = configured_session(builder, db, selection).await;
-        let bindings = session.source_audit_bindings.clone();
+        let mut node = configured_node(builder, db, selection).await;
+        let bindings = node.source_audit_bindings.clone();
         // Reuses pointer/source/deletion assertions and exact start/send counters.
-        rejected(&mut session, &observed, expected).await;
-        assert_eq!(session.source_audit_bindings, bindings);
+        rejected(&mut node, &observed, expected).await;
+        assert_eq!(node.source_audit_bindings, bindings);
         // A node starts once its settings are right: the next one.
-        let (builder, _peer, observed) = super::session();
-        let mut session = configured_session(builder, database(), selected()).await;
-        session.start().await.unwrap();
-        session.stop().await.unwrap();
-        assert_eq!(session.source_audit_bindings, bindings);
+        let (builder, _peer, observed) = super::node();
+        let mut node = configured_node(builder, database(), selected()).await;
+        node.start().await.unwrap();
+        node.stop().await.unwrap();
+        assert_eq!(node.source_audit_bindings, bindings);
         assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
         assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
-        assert_eq!(session.active_leases(), 0);
+        assert_eq!(node.active_leases(), 0);
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn retained_config_sets_availability_without_clearing_failure_or_sending() {
     for configured in [false, true] {
-        let (builder, _peer, observed) = session();
+        let (builder, _peer, observed) = node();
         let db = database();
         let reporter = db.get(&selected()).unwrap().audit_reporter().unwrap();
         let status = reporter.status_internal();
@@ -253,23 +253,23 @@ async fn retained_config_sets_availability_without_clearing_failure_or_sending()
         let expected = PropertyValue::Enumerated(Reliability::COMMUNICATION_FAILURE.to_raw());
         let epoch = status.begin_delivery();
         let auditing_failure_epoch = status.auditing_failure_epoch();
-        let mut session = configured_session(builder, db, selected()).await;
-        let bindings = session.source_audit_bindings.clone();
-        session.start().await.unwrap();
+        let mut node = configured_node(builder, db, selected()).await;
+        let bindings = node.source_audit_bindings.clone();
+        node.start().await.unwrap();
         tokio::time::advance(Duration::from_secs(60)).await;
         tokio::task::yield_now().await;
-        assert_eq!(session.source_audit_bindings, bindings);
+        assert_eq!(node.source_audit_bindings, bindings);
         assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
-        assert_eq!(session.active_leases(), 0);
+        assert_eq!(node.active_leases(), 0);
         {
-            let db = session.database.as_ref().unwrap().read().await;
+            let db = node.database.as_ref().unwrap().read().await;
             assert_eq!(reliability(db.get(&selected()).unwrap()), expected);
         }
-        let weak = Arc::downgrade(session.database.as_ref().unwrap());
-        session.stop().await.unwrap();
-        assert_eq!(session.source_audit_bindings, bindings);
-        assert_eq!(session.active_leases(), 0);
-        drop(session);
+        let weak = Arc::downgrade(node.database.as_ref().unwrap());
+        node.stop().await.unwrap();
+        assert_eq!(node.source_audit_bindings, bindings);
+        assert_eq!(node.active_leases(), 0);
+        drop(node);
         assert!(weak.upgrade().is_none());
         assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
         assert_eq!(observed.stops.load(Ordering::SeqCst), 1);
@@ -281,17 +281,17 @@ async fn retained_config_sets_availability_without_clearing_failure_or_sending()
 
 #[tokio::test(start_paused = true)]
 async fn drop_without_stop_adds_no_recipient_work_or_retained_database() {
-    let (builder, _peer, observed) = session();
-    let mut session = configured_session(builder, database(), selected()).await;
-    session.start().await.unwrap();
-    let weak = Arc::downgrade(session.database.as_ref().unwrap());
-    let coordinator = session.coordinator();
-    drop(session);
+    let (builder, _peer, observed) = node();
+    let mut node = configured_node(builder, database(), selected()).await;
+    node.start().await.unwrap();
+    let weak = Arc::downgrade(node.database.as_ref().unwrap());
+    let coordinator = node.coordinator();
+    drop(node);
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(60)).await;
     bacnet_test_support::wait_until_for(
         Duration::from_secs(2),
-        "the dropped session lets go of the database",
+        "the dropped node lets go of the database",
         async || weak.upgrade().is_none(),
     )
     .await;
@@ -329,18 +329,18 @@ async fn direct_bip_ipv4_start_stop_silently() {
         let configuration_error =
             PropertyValue::Enumerated(Reliability::CONFIGURATION_ERROR.to_raw());
         assert_eq!(reliability(reporter), configuration_error);
-        let mut session = builder()
+        let mut node = builder()
             .database(db)
             .source_audit_device_binding(destination(), address)
             .build()
             .await
             .unwrap();
-        let bindings = session.source_audit_bindings.clone();
-        session.start().await.unwrap();
-        assert!(session.server().is_some());
-        assert_eq!(session.source_audit_bindings, bindings);
+        let bindings = node.source_audit_bindings.clone();
+        node.start().await.unwrap();
+        assert!(node.server().is_some());
+        assert_eq!(node.source_audit_bindings, bindings);
         {
-            let db = session.database.as_ref().unwrap().read().await;
+            let db = node.database.as_ref().unwrap().read().await;
             assert!(source(&db, selected()));
             assert!(!source(&db, target()));
             let reporter = db.get(&selected()).unwrap().audit_reporter().unwrap();
@@ -389,10 +389,10 @@ async fn direct_bip_ipv4_start_stop_silently() {
                 .await
                 .is_err()
         );
-        assert_eq!(session.active_leases(), 0);
-        session.stop().await.unwrap();
-        assert_eq!(session.source_audit_bindings, bindings);
-        drop(session);
+        assert_eq!(node.active_leases(), 0);
+        node.stop().await.unwrap();
+        assert_eq!(node.source_audit_bindings, bindings);
+        drop(node);
         assert!(
             matches!(peer.try_recv_from(&mut bytes), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
         );
@@ -406,7 +406,7 @@ async fn direct_bip_ipv4_start_stop_silently() {
 /// the source Audit's one, as it plans its routes. (Before #2617 PR 5b it
 /// ran on a client-only session, whose ingress alone read it besides: 2.)
 async fn reads_without_source() -> usize {
-    let (builder, _peer, observed) = session();
+    let (builder, _peer, observed) = node();
     let mut node = builder.database(database()).build().await.unwrap();
     node.start().await.unwrap();
     let reads = observed.bip_reads.load(Ordering::SeqCst);
@@ -417,15 +417,14 @@ async fn reads_without_source() -> usize {
 #[tokio::test]
 async fn source_post_start_broadcast_fact_invalidates_device_route_without_callbacks() {
     let unsourced = reads_without_source().await;
-    let (builder, _peer, observed) = session();
-    let mut session = built(builder, database(), selected()).await;
-    session
-        .source_audit_bindings
+    let (builder, _peer, observed) = node();
+    let mut node = built(builder, database(), selected()).await;
+    node.source_audit_bindings
         .push((destination(), "192.168.1.255:47808".parse().unwrap()));
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     assert_eq!(observed.bip_reads.load(Ordering::SeqCst), unsourced + 1);
     {
-        let mut db = session.database.as_ref().unwrap().write().await;
+        let mut db = node.database.as_ref().unwrap().write().await;
         let reporter = db.get(&selected()).unwrap().audit_reporter().unwrap();
         assert_eq!(
             reliability(reporter),
@@ -456,12 +455,12 @@ async fn source_post_start_broadcast_fact_invalidates_device_route_without_callb
     }
     assert_eq!(observed.bip_reads.load(Ordering::SeqCst), unsourced + 1);
     assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn source_post_start_address_rejection_joins_ingress_and_is_terminal() {
-    let (builder, _peer, observed) = session();
+    let (builder, _peer, observed) = node();
     let mut db = database();
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
@@ -474,25 +473,25 @@ async fn source_post_start_address_rejection_joins_ingress_and_is_terminal() {
             },
         ))
         .unwrap();
-    let mut session = built(builder, db, selected()).await;
-    let refused = session.start().await.unwrap_err();
+    let mut node = built(builder, db, selected()).await;
+    let refused = node.start().await.unwrap_err();
     assert_eq!(observed.starts.load(Ordering::SeqCst), 1);
     assert_eq!(
         observed.stops.load(Ordering::SeqCst),
         1,
         "post-start failure must join ingress before returning"
     );
-    assert!(!session.is_running());
+    assert!(!node.is_running());
     assert_eq!(
-        session.lifecycle.load(Ordering::Acquire),
+        node.lifecycle.load(Ordering::Acquire),
         Lifecycle::Stopped as u8
     );
-    assert!(session.client().is_err() && session.server().is_none());
-    assert_eq!(session.active_leases(), 0);
+    assert!(node.client().is_err() && node.server().is_none());
+    assert_eq!(node.active_leases(), 0);
     // The terminal start hands the database back (#2766).
     let db = refused.into_parts().1.expect("the database comes back");
     assert!(!source(&db, selected()));
-    assert!(session.start().await.unwrap_err().database().is_none());
+    assert!(node.start().await.unwrap_err().database().is_none());
 }
 
 /// The link's broadcast address is no route at any port (#2348), as the
@@ -503,14 +502,13 @@ async fn source_post_start_address_rejection_joins_ingress_and_is_terminal() {
 #[tokio::test]
 async fn source_refuses_the_link_broadcast_address_at_any_port() {
     let other_port = || bacnet_types::MacAddr::from_slice(&[192, 168, 1, 255, 0xBA, 0xC1]);
-    let (builder, _peer, observed) = session();
-    let mut session = built(builder, database(), selected()).await;
-    session
-        .source_audit_bindings
+    let (builder, _peer, observed) = node();
+    let mut node = built(builder, database(), selected()).await;
+    node.source_audit_bindings
         .push((destination(), "192.168.1.255:47809".parse().unwrap()));
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     {
-        let db = session.database.as_ref().unwrap().read().await;
+        let db = node.database.as_ref().unwrap().read().await;
         let reporter = db.get(&selected()).unwrap().audit_reporter().unwrap();
         assert_eq!(
             reliability(reporter),
@@ -518,11 +516,11 @@ async fn source_refuses_the_link_broadcast_address_at_any_port() {
         );
     }
     assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 
-    let (builder, _peer, observed) = self::session();
-    let mut session = configured_session(builder, database(), selected()).await;
-    session.start().await.unwrap();
+    let (builder, _peer, observed) = self::node();
+    let mut node = configured_node(builder, database(), selected()).await;
+    node.start().await.unwrap();
     let mut bytes = bytes::BytesMut::new();
     bacnet_encoding::constructed::encode_recipient(
         &mut bytes,
@@ -535,7 +533,7 @@ async fn source_refuses_the_link_broadcast_address_at_any_port() {
     )
     .unwrap();
     {
-        let mut db = session.database.as_ref().unwrap().write().await;
+        let mut db = node.database.as_ref().unwrap().write().await;
         let device = db.get_mut(&oid(ObjectType::DEVICE, 123)).unwrap();
         let before = device
             .read_property(PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT, None)
@@ -558,5 +556,5 @@ async fn source_refuses_the_link_broadcast_address_at_any_port() {
         );
     }
     assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }

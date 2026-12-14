@@ -39,9 +39,9 @@ async fn preflight(reported: bool, refused: Vec<(Vec<u8>, Option<u8>)>) {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     let mut endpoint = if reported {
-        session(write_database(false), &sink).await
+        node(write_database(false), &sink).await
     } else {
-        bare_session().await
+        bare_node().await
     };
     endpoint.start().await.unwrap();
     if reported {
@@ -119,12 +119,12 @@ async fn preflight(reported: bool, refused: Vec<(Vec<u8>, Option<u8>)>) {
 async fn source_write_before_admission_cancel_and_after_admission_retry_are_bounded() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(write_database(false), &sink).await;
-    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
-    session.start().await.unwrap();
-    unclocked(&session).await;
-    let client = client_of(&session);
-    let db = Arc::clone(session.database.as_ref().unwrap());
+    let mut node = node(write_database(false), &sink).await;
+    node.client_config.requests = node.client_config.requests.with_apdu_retries(1);
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
+    let db = Arc::clone(node.database.as_ref().unwrap());
     let guard = db.write().await;
     let pending = start_write(
         &client,
@@ -133,26 +133,17 @@ async fn source_write_before_admission_cancel_and_after_admission_retry_are_boun
         None,
     );
     wait_until_for(WAIT, "a source operation is in use", async || {
-        session
-            .source_audit
-            .as_ref()
-            .unwrap()
-            .available_operations()
-            != 64
+        node.source_audit.as_ref().unwrap().available_operations() != 64
     })
     .await;
     pending.abort();
     let _ = pending.await;
     drop(guard);
     assert_eq!(
-        session
-            .source_audit
-            .as_ref()
-            .unwrap()
-            .available_operations(),
+        node.source_audit.as_ref().unwrap().available_operations(),
         64
     );
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     assert!(requests.try_recv().is_err());
     assert!(records.try_recv().is_err());
     let pending = start_write(
@@ -180,8 +171,8 @@ async fn source_write_before_admission_cancel_and_after_admission_retry_are_boun
             .await
             .is_err()
     );
-    assert_eq!(session.active_leases(), 0);
-    session.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -212,9 +203,9 @@ async fn source_write_empty_recipient_list_success_and_empty_scalar_remote_error
     )
     .await
     .unwrap();
-    let mut session = session(write_database(false), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(write_database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     for (object, property, success) in [
         (
             oid(ObjectType::NOTIFICATION_CLASS, 1),
@@ -239,7 +230,7 @@ async fn source_write_empty_recipient_list_success_and_empty_scalar_remote_error
         assert!(record.current_value.is_none());
         assert_eq!(record.result.is_none(), success);
     }
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     remote.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -248,10 +239,10 @@ async fn source_write_empty_recipient_list_success_and_empty_scalar_remote_error
 async fn source_write_wrong_service_error_cannot_finish_or_steal_retry_identity() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(write_database(false), &sink).await;
-    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(write_database(false), &sink).await;
+    node.client_config.requests = node.client_config.requests.with_apdu_retries(1);
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let pending = start_write(
         &client,
         peer.local_mac(),
@@ -282,7 +273,7 @@ async fn source_write_wrong_service_error_cannot_finish_or_steal_retry_identity(
     assert_eq!(record.invoke_id, Some(invoke));
     assert_eq!(record.result, None);
     assert!(records.try_recv().is_err());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

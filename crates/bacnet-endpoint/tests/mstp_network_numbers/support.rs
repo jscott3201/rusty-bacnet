@@ -235,15 +235,15 @@ impl Owner {
                     .unwrap(),
             )),
             Role::Endpoint => {
-                let mut session = Node::builder(Prebuilt::new(transport))
+                let mut node = Node::builder(Prebuilt::new(transport))
                     .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
                     .database(db)
                     .server(read_only_server())
                     .build()
                     .await
                     .unwrap();
-                link.bounded(session.start()).await.unwrap();
-                Self::Endpoint(Box::new(session))
+                link.bounded(node.start()).await.unwrap();
+                Self::Endpoint(Box::new(node))
             }
             Role::Client => Self::Client(Box::new(
                 link.bounded(BACnetClient::start(ClientConfig::default(), transport))

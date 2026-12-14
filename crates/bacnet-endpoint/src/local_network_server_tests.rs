@@ -63,7 +63,7 @@ impl Endpoint {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_full_server_serves_the_sessions_registered_port() {
+async fn the_full_server_serves_the_nodes_registered_port() {
     let port = oid(ObjectType::NETWORK_PORT, 2);
     // No configured number: the session learns it.
     let identity = crate::DeviceIdentity::new(123, 42)
@@ -79,13 +79,13 @@ async fn the_full_server_serves_the_sessions_registered_port() {
     })
     .await;
     endpoint.start(true).await;
-    assert!(endpoint.session.server().is_some());
+    assert!(endpoint.node.server().is_some());
     assert_eq!(
         endpoint
             .read_port(PropertyIdentifier::OBJECT_IDENTIFIER, 5)
             .await,
         encoded(PropertyValue::ObjectIdentifier(port)),
-        "the wildcard names the session's port"
+        "the wildcard names the node's port"
     );
     assert_eq!(
         endpoint
@@ -94,7 +94,7 @@ async fn the_full_server_serves_the_sessions_registered_port() {
         encoded(PropertyValue::Unsigned(THIS_NETWORK.into())),
         "the learned number is in the server's database"
     );
-    let counters = endpoint.session.policy_counters();
+    let counters = endpoint.node.policy_counters();
     assert_eq!(counters.no_server_role, 0);
     endpoint.stop().await;
 }

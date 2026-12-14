@@ -291,22 +291,22 @@ impl Consumer {
                     .unwrap(),
             ))
         } else {
-            let mut session = Node::builder(Prebuilt::new(port))
+            let mut node = Node::builder(Prebuilt::new(port))
                 .device(node())
                 .database(database("original"))
                 .server(read_only_server())
                 .build()
                 .await
                 .unwrap();
-            session.start().await.unwrap();
-            Self::Endpoint(Box::new(session))
+            node.start().await.unwrap();
+            Self::Endpoint(Box::new(node))
         }
     }
     pub async fn stop(&mut self) {
         match self {
             Self::Client(client) => client.stop().await.unwrap(),
-            Self::Endpoint(session) => {
-                session.stop().await.unwrap();
+            Self::Endpoint(node) => {
+                node.stop().await.unwrap();
             }
         }
     }

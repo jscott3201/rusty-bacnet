@@ -156,14 +156,14 @@ async fn the_servers_answers_carry_no_data_attributes() {
     use bacnet_transport::port::DataAttribute;
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = Node::builder(Prebuilt::new(port))
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(node())
         .database(database("attributes"))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let mut peer = f.peer(ca.tls("A"), None).await;
     let attributes = vec![DataAttribute {
         option_type: 3,
@@ -187,6 +187,6 @@ async fn the_servers_answers_carry_no_data_attributes() {
     );
     assert!(f.attributes.lock().unwrap().is_empty());
     f.barrier(&mut peer, 62).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     f.listener.stop().await;
 }

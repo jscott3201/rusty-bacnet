@@ -32,7 +32,7 @@ impl Scratch {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(std::env::temp_dir().join(format!(
-            "rusty-session-storage-{}-{}",
+            "rusty-node-storage-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         )))
@@ -52,7 +52,7 @@ impl Drop for Scratch {
 /// A session on node [`NODE`] of `wire`, with Device [`NODE_DEVICE`] and
 /// no database, a server that lets peers write, and its Device kept at
 /// `path`.
-fn session(wire: &Wire, path: &Path) -> NodeBuilder<Prebuilt<TestTransport>> {
+fn storing_node(wire: &Wire, path: &Path) -> NodeBuilder<Prebuilt<TestTransport>> {
     Node::builder(Prebuilt::new(wire.port(NODE).build()))
         .device(identity())
         .device_storage_path(path)
@@ -90,11 +90,11 @@ async fn description(wire: &Wire, write: Option<&str>) -> String {
 /// A peer's written Description is saved before it is answered, and a
 /// session started again on the path serves it.
 #[tokio::test(start_paused = true)]
-async fn a_session_started_again_on_the_path_serves_the_written_description() {
+async fn a_node_started_again_on_the_path_serves_the_written_description() {
     let scratch = Scratch::new();
     let path = scratch.file();
     let wire = Wire::new();
-    let mut node = session(&wire, &path).start().await.unwrap();
+    let mut node = storing_node(&wire, &path).start().await.unwrap();
     assert_eq!(description(&wire, Some("Lobby")).await, "Lobby");
     let device = ObjectIdentifier::new(ObjectType::DEVICE, NODE_DEVICE).unwrap();
     let saved = FileTagsPersistence::new(&path)
@@ -106,7 +106,7 @@ async fn a_session_started_again_on_the_path_serves_the_written_description() {
     drop(node);
 
     let wire = Wire::new();
-    let mut node = session(&wire, &path).start().await.unwrap();
+    let mut node = storing_node(&wire, &path).start().await.unwrap();
     assert_eq!(description(&wire, None).await, "Lobby");
     node.stop().await.unwrap();
 }
@@ -128,7 +128,7 @@ async fn a_path_the_node_cannot_use_is_refused_at_build() {
     let path = scratch.file();
     let wire = Wire::new();
 
-    let given = session(&wire, &path).database(identity().build_database().unwrap());
+    let given = storing_node(&wire, &path).database(identity().build_database().unwrap());
     let error = refused(given).await;
     assert!(error.contains("given a database"), "{error}");
 

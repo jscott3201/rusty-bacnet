@@ -54,9 +54,9 @@ async fn node_of(kind: Kind) -> (Node<TestTransport>, TestTransportHandle) {
             .server(read_only_server()),
         Kind::Silent => node.silent_client(),
     };
-    let mut session = node.build().await.unwrap();
-    session.start().await.unwrap();
-    (session, handle)
+    let mut node = node.build().await.unwrap();
+    node.start().await.unwrap();
+    (node, handle)
 }
 
 /// A WriteProperty with the one octet `data` to the peer, in a task.
@@ -105,11 +105,11 @@ fn exhausted(result: &Result<bytes::Bytes, Error>) -> bool {
 /// client seated with every other invoke ID of its `share` in use: the
 /// stopped client, the next one, the first request and its invoke ID.
 async fn stopped_with_a_frame_queued(
-    session: &Node<TestTransport>,
+    node: &Node<TestTransport>,
     link: &TestTransportHandle,
     share: usize,
 ) -> (Client, Client, Request, u8) {
-    let first = Arc::new(session.client().unwrap());
+    let first = Arc::new(node.client().unwrap());
     link.block_next_send();
     let queued = request(&first, 0x01);
     link.wait_blocked().await;
@@ -121,7 +121,7 @@ async fn stopped_with_a_frame_queued(
         "its frame is still in the link's send"
     );
 
-    let second = Arc::new(session.client().unwrap());
+    let second = Arc::new(node.client().unwrap());
     for _ in 1..share {
         drop(request(&second, 0x02));
     }
@@ -136,9 +136,8 @@ async fn stopped_with_a_frame_queued(
 #[tokio::test(start_paused = true)]
 async fn the_next_client_never_shares_an_invoke_id_with_a_stopped_clients_queued_frame() {
     let share = client_share(Kind::Device);
-    let (mut session, link) = node_of(Kind::Device).await;
-    let (_first, second, queued, held_id) =
-        stopped_with_a_frame_queued(&session, &link, share).await;
+    let (mut node, link) = node_of(Kind::Device).await;
+    let (_first, second, queued, held_id) = stopped_with_a_frame_queued(&node, &link, share).await;
 
     assert_eq!(requests_sent(&link.sent()).len(), share);
     assert_eq!(
@@ -148,10 +147,7 @@ async fn the_next_client_never_shares_an_invoke_id_with_a_stopped_clients_queued
     );
     let refused = request(&second, PROBE).await.unwrap();
     assert!(exhausted(&refused), "{refused:?}");
-    let server = session
-        .coordinator()
-        .room(LeaseOwner::Notification)
-        .unwrap();
+    let server = node.coordinator().room(LeaseOwner::Notification).unwrap();
     assert_eq!(
         (server.available, server.reserve_left),
         (NOTIFICATION_RESERVE, Some(NOTIFICATION_RESERVE)),
@@ -167,7 +163,7 @@ async fn the_next_client_never_shares_an_invoke_id_with_a_stopped_clients_queued
     );
     settle().await;
     assert_eq!(frames_with(&link.sent(), held_id), 1);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// The same on a node with the client role alone, where the client's share
@@ -176,16 +172,15 @@ async fn the_next_client_never_shares_an_invoke_id_with_a_stopped_clients_queued
 #[tokio::test(start_paused = true)]
 async fn the_last_free_invoke_id_is_not_leased_while_it_is_held() {
     let share = client_share(Kind::Silent);
-    let (mut session, link) = node_of(Kind::Silent).await;
-    let (_first, second, queued, held_id) =
-        stopped_with_a_frame_queued(&session, &link, share).await;
+    let (mut node, link) = node_of(Kind::Silent).await;
+    let (_first, second, queued, held_id) = stopped_with_a_frame_queued(&node, &link, share).await;
 
-    assert_eq!(session.active_leases(), 256);
+    assert_eq!(node.active_leases(), 256);
     let refused = request(&second, PROBE).await.unwrap();
     assert!(exhausted(&refused), "{refused:?}");
     assert_eq!(frames_with(&link.sent(), held_id), 1);
     assert!(!queued.is_finished());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// The timed hold runs from the end of the request's send, not from the
@@ -197,9 +192,8 @@ async fn the_last_free_invoke_id_is_not_leased_while_it_is_held() {
 #[tokio::test(start_paused = true)]
 async fn a_stopped_clients_invoke_ids_come_back_one_apdu_timeout_after_its_send() {
     let share = client_share(Kind::Silent);
-    let (mut session, link) = node_of(Kind::Silent).await;
-    let (first, second, queued, held_id) =
-        stopped_with_a_frame_queued(&session, &link, share).await;
+    let (mut node, link) = node_of(Kind::Silent).await;
+    let (first, second, queued, held_id) = stopped_with_a_frame_queued(&node, &link, share).await;
     let hold = first.apdu_timeout();
 
     // Past the timeout a hold from the stop would have had, the send is
@@ -235,7 +229,7 @@ async fn a_stopped_clients_invoke_ids_come_back_one_apdu_timeout_after_its_send(
     assert_eq!(probes, [held_id], "the hold has ended");
 
     probe.abort();
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// Nothing leaks: once the hold has passed, the stopped client's IDs are
@@ -244,8 +238,8 @@ async fn a_stopped_clients_invoke_ids_come_back_one_apdu_timeout_after_its_send(
 /// active one: that goes with the request too.
 #[tokio::test(start_paused = true)]
 async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
-    let (mut session, link) = node_of(Kind::Device).await;
-    let client = Arc::new(session.client().unwrap());
+    let (mut node, link) = node_of(Kind::Device).await;
+    let client = Arc::new(node.client().unwrap());
     let hold = client.apdu_timeout();
     let mut open: Vec<Request> = (0..2).map(|data| request(&client, data)).collect();
     let routed = Arc::clone(&client);
@@ -256,7 +250,7 @@ async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
             .await
     }));
     link.sent().wait_for_len(3).await;
-    assert_eq!(session.active_leases(), 3);
+    assert_eq!(node.active_leases(), 3);
 
     client.stop().await.unwrap();
     for request in open {
@@ -266,11 +260,11 @@ async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
             "{ended:?}"
         );
     }
-    assert_eq!(session.active_leases(), 3, "held from the stop");
+    assert_eq!(node.active_leases(), 3, "held from the stop");
     tokio::time::sleep(hold).await;
     settle().await;
-    assert_eq!(session.active_leases(), 0);
-    session.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
+    node.stop().await.unwrap();
 }
 
 /// A node that stops under a seated client with a request open holds
@@ -278,15 +272,15 @@ async fn every_held_invoke_id_is_free_once_the_hold_has_passed() {
 /// leave, and the seat's close has nothing left to wait for.
 #[tokio::test(start_paused = true)]
 async fn a_stopped_node_holds_nothing_of_its_clients_open_request() {
-    let (mut session, link) = node_of(Kind::Device).await;
-    let client = Arc::new(session.client().unwrap());
+    let (mut node, link) = node_of(Kind::Device).await;
+    let client = Arc::new(node.client().unwrap());
     let open = request(&client, 0x09);
     link.sent().wait_for_len(1).await;
-    assert_eq!(session.active_leases(), 1);
+    assert_eq!(node.active_leases(), 1);
 
     let before = tokio::time::Instant::now();
-    session.stop().await.unwrap();
-    assert_eq!(session.active_leases(), 0, "free as the stop returns");
+    node.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0, "free as the stop returns");
     assert_eq!(
         tokio::time::Instant::now(),
         before,
@@ -301,9 +295,9 @@ async fn a_stopped_node_holds_nothing_of_its_clients_open_request() {
 #[tokio::test(start_paused = true)]
 async fn a_nodes_stop_or_drop_ends_a_stopped_clients_hold_there() {
     for dropped in [false, true] {
-        let (mut session, link) = node_of(Kind::Device).await;
-        let coordinator = session.coordinator();
-        let client = Arc::new(session.client().unwrap());
+        let (mut node, link) = node_of(Kind::Device).await;
+        let coordinator = node.coordinator();
+        let client = Arc::new(node.client().unwrap());
         link.block_next_send();
         let queued = request(&client, 0x01);
         link.wait_blocked().await;
@@ -316,9 +310,9 @@ async fn a_nodes_stop_or_drop_ends_a_stopped_clients_hold_there() {
 
         let before = tokio::time::Instant::now();
         if dropped {
-            drop(session);
+            drop(node);
         } else {
-            session.stop().await.unwrap();
+            node.stop().await.unwrap();
         }
         assert_eq!(coordinator.active_count().unwrap(), 0, "dropped: {dropped}");
         assert_eq!(tokio::time::Instant::now(), before);
@@ -330,8 +324,8 @@ async fn a_nodes_stop_or_drop_ends_a_stopped_clients_hold_there() {
 /// in the link's send, holds the invoke ID as a stop does.
 #[tokio::test(start_paused = true)]
 async fn a_dropped_clients_open_request_holds_its_invoke_id_too() {
-    let (mut session, link) = node_of(Kind::Device).await;
-    let client = session.client().unwrap();
+    let (mut node, link) = node_of(Kind::Device).await;
+    let client = node.client().unwrap();
     let hold = client.apdu_timeout();
     link.block_next_send();
     {
@@ -346,11 +340,11 @@ async fn a_dropped_clients_open_request_holds_its_invoke_id_too() {
     }
     drop(client);
     settle().await;
-    assert_eq!(session.active_leases(), 1, "held from the drop");
+    assert_eq!(node.active_leases(), 1, "held from the drop");
     tokio::time::sleep(hold).await;
     settle().await;
-    assert_eq!(session.active_leases(), 0);
-    session.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
+    node.stop().await.unwrap();
 }
 
 /// A routed request whose router said it was busy (reason 2), then the
@@ -366,8 +360,8 @@ async fn a_dropped_clients_open_request_holds_its_invoke_id_too() {
 async fn a_busy_routers_note_does_not_keep_a_stopped_requests_invoke_id() {
     const ROUTER: &[u8] = &[0x0C];
     const DNET: u16 = 7;
-    let (mut session, link) = node_of(Kind::Device).await;
-    let client = Arc::new(session.client().unwrap());
+    let (mut node, link) = node_of(Kind::Device).await;
+    let client = Arc::new(node.client().unwrap());
     let hold = client.apdu_timeout();
 
     // A routed request, its `frame`th frame of the test on the link, and
@@ -417,7 +411,7 @@ async fn a_busy_routers_note_does_not_keep_a_stopped_requests_invoke_id() {
         "the reject was noted: {ran_out:?}"
     );
     let frames = link.sent().len();
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
 
     let [open] = busy_request(frames + 1).await;
     client.stop().await.unwrap();
@@ -426,12 +420,12 @@ async fn a_busy_routers_note_does_not_keep_a_stopped_requests_invoke_id() {
         matches!(ended, Err(Error::RequestCutOff { sent: true })),
         "{ended:?}"
     );
-    assert_eq!(session.active_leases(), 1);
+    assert_eq!(node.active_leases(), 1);
     tokio::time::sleep(hold).await;
     settle().await;
-    assert_eq!(session.active_leases(), 0, "the client is still alive");
+    assert_eq!(node.active_leases(), 0, "the client is still alive");
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A segmented request waiting for its first SegmentACK, the client's
@@ -449,14 +443,14 @@ async fn a_segmented_request_dropped_after_the_stop_gives_its_invoke_id_back() {
         .unwrap()
         .with_max_apdu(50)
         .unwrap();
-    let mut session = Node::builder(Prebuilt::new(transport))
+    let mut node = Node::builder(Prebuilt::new(transport))
         .device(identity)
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let client = session.client().unwrap();
+    node.start().await.unwrap();
+    let client = node.client().unwrap();
     let hold = client.apdu_timeout();
     {
         let (data, sent) = ([0x41; 200], link.sent());
@@ -472,13 +466,13 @@ async fn a_segmented_request_dropped_after_the_stop_gives_its_invoke_id_back() {
         };
         assert!(first.segmented);
         client.stop().await.unwrap();
-        assert_eq!(session.active_leases(), 1);
+        assert_eq!(node.active_leases(), 1);
     }
     settle().await;
-    assert_eq!(session.active_leases(), 1, "held from the request's end");
+    assert_eq!(node.active_leases(), 1, "held from the request's end");
     tokio::time::sleep(hold).await;
     settle().await;
-    assert_eq!(session.active_leases(), 0, "the client is still alive");
+    assert_eq!(node.active_leases(), 0, "the client is still alive");
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }

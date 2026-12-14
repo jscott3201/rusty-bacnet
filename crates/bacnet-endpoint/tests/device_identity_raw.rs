@@ -33,15 +33,15 @@ async fn raw_identity_1474_floors_only_the_endpoint_request_header() {
     );
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut incoming = peer.start().await.unwrap();
-    let mut session = Node::builder(Prebuilt::new(transport))
+    let mut node = Node::builder(Prebuilt::new(transport))
         .device(identity)
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    assert_eq!(session.identity().unwrap().max_apdu_length(), 1474);
-    session.broadcast_i_am().await.unwrap();
+    node.start().await.unwrap();
+    assert_eq!(node.identity().unwrap().max_apdu_length(), 1474);
+    node.broadcast_i_am().await.unwrap();
     let iam = incoming.recv().await.unwrap();
     let Apdu::UnconfirmedRequest(iam) =
         decode_apdu(decode_npdu(iam.npdu).unwrap().payload).unwrap()
@@ -55,7 +55,7 @@ async fn raw_identity_1474_floors_only_the_endpoint_request_header() {
         1474
     );
     let oid = ObjectIdentifier::new(ObjectType::DEVICE, 22).unwrap();
-    let client = session.client().unwrap();
+    let client = node.client().unwrap();
     let response = async {
         let incoming = incoming.recv().await.unwrap();
         let Apdu::ConfirmedRequest(request) =
@@ -114,6 +114,6 @@ async fn raw_identity_1474_floors_only_the_endpoint_request_header() {
     })
     .await;
     assert_eq!(read.unwrap().property_value, [0x21, 17]);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
 }

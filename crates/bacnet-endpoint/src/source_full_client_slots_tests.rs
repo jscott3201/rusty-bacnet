@@ -13,14 +13,14 @@ use tokio::time::Instant;
 async fn a_request_past_its_lanes_share_waits_for_that_lane() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.client_config.requests = session
+    let mut node = node(database(false), &sink).await;
+    node.client_config.requests = node
         .client_config
         .requests
         .with_apdu_timeout(std::time::Duration::from_secs(60));
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let source = Arc::clone(session.source_audit.as_ref().unwrap());
+    node.start().await.unwrap();
+    let client = client_of(&node);
+    let source = Arc::clone(node.source_audit.as_ref().unwrap());
     let reads: Vec<_> = (0..=LANE_SHARE)
         .map(|_| {
             start_read(
@@ -75,7 +75,7 @@ async fn a_request_past_its_lanes_share_waits_for_that_lane() {
     })
     .await;
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -87,14 +87,14 @@ async fn a_request_past_its_lanes_share_waits_for_that_lane() {
 async fn past_the_64_slots_a_request_waits_for_one() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.client_config.requests = session
+    let mut node = node(database(false), &sink).await;
+    node.client_config.requests = node
         .client_config
         .requests
         .with_apdu_timeout(std::time::Duration::from_secs(4));
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let source = Arc::clone(session.source_audit.as_ref().unwrap());
+    node.start().await.unwrap();
+    let client = client_of(&node);
+    let source = Arc::clone(node.source_audit.as_ref().unwrap());
     let silent_reads: Vec<_> = (0..SLOTS)
         .map(|n| {
             start_read(
@@ -136,7 +136,7 @@ async fn past_the_64_slots_a_request_waits_for_one() {
         assert!(bounded_for(WAIT, read).await.unwrap().is_err());
     }
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -150,14 +150,14 @@ async fn a_stop_ends_the_wait_for_a_slot() {
     let (peer, mut requests) = network().await;
     let (other, mut others) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.client_config.requests = session
+    let mut node = node(database(false), &sink).await;
+    node.client_config.requests = node
         .client_config
         .requests
         .with_apdu_timeout(std::time::Duration::from_secs(60));
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let source = Arc::clone(session.source_audit.as_ref().unwrap());
+    node.start().await.unwrap();
+    let client = client_of(&node);
+    let source = Arc::clone(node.source_audit.as_ref().unwrap());
     let mut reads: Vec<_> = (0..SLOTS)
         .map(|n| {
             start_read(
@@ -185,7 +185,7 @@ async fn a_stop_ends_the_wait_for_a_slot() {
         ));
     }
     tokio::time::sleep(Duration::from_millis(30)).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     for read in reads {
         assert!(bounded_for(WAIT, read).await.unwrap().is_err());
     }
@@ -193,7 +193,7 @@ async fn a_stop_ends_the_wait_for_a_slot() {
     assert!(requests.try_recv().is_err(), "past the share, nothing sent");
     assert!(others.try_recv().is_err(), "past the 64, nothing sent");
     assert!(records.try_recv().is_err());
-    assert_eq!(session.coordinator.active_count().unwrap(), 0);
+    assert_eq!(node.coordinator.active_count().unwrap(), 0);
     drop(client);
     peer.stop().await.unwrap();
     other.stop().await.unwrap();
@@ -208,17 +208,17 @@ async fn a_stop_ends_the_wait_for_a_slot() {
 async fn the_turn_at_the_destination_travels_with_an_audited_request() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.client_config.requests = session
+    let mut node = node(database(false), &sink).await;
+    node.client_config.requests = node
         .client_config
         .requests
         .with_min_request_interval(std::time::Duration::from_secs(5));
-    session.client_config.requests = session
+    node.client_config.requests = node
         .client_config
         .requests
         .with_apdu_timeout(std::time::Duration::from_secs(60));
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let first = start_read(
         &client,
         peer.local_mac(),
@@ -258,7 +258,7 @@ async fn the_turn_at_the_destination_travels_with_an_audited_request() {
     send(&peer, &second_request.source_mac, ack(invoke, &rp)).await;
     assert!(bounded_for(WAIT, second).await.unwrap().is_ok());
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -270,17 +270,17 @@ async fn the_turn_at_the_destination_travels_with_an_audited_request() {
 async fn a_request_the_node_does_not_audit_is_paced_too() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.client_config.requests = session
+    let mut node = node(database(false), &sink).await;
+    node.client_config.requests = node
         .client_config
         .requests
         .with_min_request_interval(std::time::Duration::from_secs(1));
-    session.client_config.requests = session
+    node.client_config.requests = node
         .client_config
         .requests
         .with_apdu_timeout(std::time::Duration::from_secs(60));
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = start_read(
         &client,
         peer.local_mac(),
@@ -317,7 +317,7 @@ async fn a_request_the_node_does_not_audit_is_paced_too() {
     send(&peer, &request.source_mac, answer).await;
     assert!(bounded_for(WAIT, subscribe).await.unwrap().is_ok());
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

@@ -186,15 +186,14 @@ async fn serve<T: bacnet_transport::port::TransportPort + 'static>(
     transport: T,
     ports: &[NetworkPortEntry],
 ) -> Result<(), String> {
-    let mut session = Node::builder(Prebuilt::new(transport))
+    let mut node = Node::builder(Prebuilt::new(transport))
         .device(identity(ports))
         .server(bacnet_server::server::BACnetServer::generic_builder())
         .build()
         .await
         .map_err(|error| error.to_string())?;
-    session.start().await.map_err(|error| error.to_string())?;
-    session
-        .stop()
+    node.start().await.map_err(|error| error.to_string())?;
+    node.stop()
         .await
         .map(drop)
         .map_err(|error| error.to_string())
@@ -214,7 +213,7 @@ fn moving_link() -> bacnet_transport::test_transport::TestTransport {
 /// with, before its link starts; the server it seats on the running link
 /// does not check again against the VMAC the connection ended up with.
 #[tokio::test]
-async fn a_seated_server_leaves_the_sc_ports_to_the_session() {
+async fn a_seated_server_leaves_the_sc_ports_to_the_node() {
     serve(moving_link(), &[NetworkPortEntry::sc(2, 20, VMAC)])
         .await
         .unwrap();

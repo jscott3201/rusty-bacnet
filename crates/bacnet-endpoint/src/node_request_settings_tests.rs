@@ -22,7 +22,7 @@ fn node(
     }
 }
 
-async fn session(
+async fn built(
     requests: RequestSettings,
     identity: Option<crate::DeviceIdentity>,
 ) -> Node<LoopbackTransport> {
@@ -54,7 +54,7 @@ fn identity() -> crate::DeviceIdentity {
 }
 
 #[tokio::test]
-async fn a_session_makes_the_request_settings_checks() {
+async fn a_node_makes_the_request_settings_checks() {
     assert_eq!(
         refused(RequestSettings::new().with_apdu_timeout(Duration::ZERO)),
         "APDU timeout 0 ms: must be 1 ms to 4294967295 ms"
@@ -79,14 +79,14 @@ async fn a_session_makes_the_request_settings_checks() {
 
 /// The client role takes the session's settings whole.
 #[tokio::test]
-async fn the_client_role_waits_by_the_sessions_settings() {
+async fn the_client_role_waits_by_the_nodes_settings() {
     let requests = RequestSettings::new()
         .with_apdu_timeout(Duration::from_millis(1_234))
         .with_apdu_retries(1)
         .with_segment_timeout(Duration::from_millis(900))
         .with_min_request_interval(Duration::from_millis(20));
-    let session = session(requests, None).await;
-    assert_eq!(session.client_config.requests, requests);
+    let node = built(requests, None).await;
+    assert_eq!(node.client_config.requests, requests);
 }
 
 /// With an identity that segments, the client's segment timeout is the
@@ -97,18 +97,18 @@ async fn a_nodes_segment_timeout_is_its_identitys() {
     let requests = RequestSettings::new()
         .with_apdu_timeout(Duration::from_millis(1_234))
         .with_apdu_retries(1);
-    let session = session(requests, Some(identity())).await;
-    let client = session.client_config.requests;
+    let node = built(requests, Some(identity())).await;
+    let client = node.client_config.requests;
     assert_eq!(client.segment_timeout(), Duration::from_millis(7_300));
     assert_eq!(client.apdu_timeout(), Duration::from_millis(1_234));
     assert_eq!(client.apdu_retries(), 1);
-    assert!(session.check_segment_timeout().is_ok());
+    assert!(node.check_segment_timeout().is_ok());
 
     // An identity that does not segment leaves the client none: its APDU
     // timeout.
     let unsegmented = identity().with_segmentation(Segmentation::NO_SEGMENTATION);
-    let session = self::session(requests, Some(unsegmented)).await;
-    assert!(!session.client_config.requests.segment_timeout_is_set());
+    let node = self::built(requests, Some(unsegmented)).await;
+    assert!(!node.client_config.requests.segment_timeout_is_set());
 }
 
 /// A segment timeout set in the settings must be the identity's: the build
@@ -125,11 +125,11 @@ async fn a_segment_timeout_that_differs_from_the_identitys_is_refused() {
 
     // The same one is taken, and so is one on a node with no identity.
     let agrees = RequestSettings::new().with_segment_timeout(Duration::from_millis(7_300));
-    let mut session = self::session(agrees, Some(identity())).await;
-    session.start().await.expect("the settings agree");
-    session.stop().await.unwrap();
+    let mut node = self::built(agrees, Some(identity())).await;
+    node.start().await.expect("the settings agree");
+    node.stop().await.unwrap();
 
-    let mut silent = self::session(differs, None).await;
+    let mut silent = self::built(differs, None).await;
     assert_eq!(
         silent.client_config.requests.segment_timeout(),
         Duration::from_millis(900)

@@ -99,17 +99,17 @@ async fn bip_builder_keeps_only_the_last_mode() {
 /// (Before #2617 PR 5b a server-only session with no Device, which its
 /// start refused; a node that serves has a Device now.)
 #[tokio::test]
-async fn bip_builder_builds_unstarted_session() {
-    let session = Node::builder(link())
+async fn bip_builder_builds_unstarted_node() {
+    let node = Node::builder(link())
         .device(bacnet_endpoint::DeviceIdentity::new(1001, 42).unwrap())
         .server(read_only_server())
         .build()
         .await
-        .expect("unstarted B/IP session must build");
+        .expect("unstarted B/IP node must build");
     // Unstarted session owns no leases and no policy outcomes yet.
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     // Only an SC session has an SC link (#1946).
-    assert!(session.link().sc.is_none());
+    assert!(node.link().sc.is_none());
 }
 
 /// Whether a silent client on an SC link over a loopback socket builds:
@@ -153,15 +153,15 @@ async fn sc_builder_validates_heartbeat_and_reconnect() {
 }
 
 #[tokio::test]
-async fn sc_loopback_builder_constructs_typed_session() {
+async fn sc_loopback_builder_constructs_typed_node() {
     let (ws_client, _ws_hub) = LoopbackWebSocket::pair();
-    let session = Node::builder(ScSocketLink::new(ws_client, [0x02; 6], [0x22; 16]))
+    let node = Node::builder(ScSocketLink::new(ws_client, [0x02; 6], [0x22; 16]))
         .silent_client()
         .build()
         .await
-        .expect("typed SC loopback session must build");
-    assert_eq!(session.active_leases(), 0);
-    let status = session
+        .expect("typed SC loopback node must build");
+    assert_eq!(node.active_leases(), 0);
+    let status = node
         .link()
         .sc
         .as_ref()

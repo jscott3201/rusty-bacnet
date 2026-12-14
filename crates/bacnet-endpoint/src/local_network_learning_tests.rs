@@ -22,7 +22,7 @@ impl Endpoint {
     }
 
     fn slot(&self) -> &bacnet_network::network_number::LocalNetworkNumber {
-        self.session.egress.as_ref().unwrap().local_network_number()
+        self.node.egress.as_ref().unwrap().local_network_number()
     }
 
     /// Hand the session a Network-Number-Is broadcast from station `from`
@@ -250,7 +250,7 @@ async fn an_answer_at_the_windows_close_never_moves_the_number() {
 /// refused, for what the node missed meanwhile, and so is the window of the
 /// second question, whose answers the queue may have dropped.
 #[tokio::test(start_paused = true)]
-async fn an_answer_lost_to_the_sessions_full_queue_refuses_the_number() {
+async fn an_answer_lost_to_the_nodes_full_queue_refuses_the_number() {
     let mut endpoint = Endpoint::started(Kind::Device, false).await;
     endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
     endpoint.hears(ROUTER, THIS_NETWORK, 1).await;

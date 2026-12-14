@@ -66,26 +66,26 @@ fn database() -> ObjectDatabase {
 /// A session on node [`NODE`] of `wire`, with Device [`NODE_DEVICE`], the
 /// [`database`] and a full server from `builder`, not started, and its send
 /// log.
-async fn session(
+async fn node(
     wire: &Wire,
     builder: ServerBuilder<TestTransport>,
 ) -> (Node<TestTransport>, SendLog) {
     let port = wire.port(NODE);
     let sent = port.sent();
-    let session = Node::builder(Prebuilt::new(port.build()))
+    let node = Node::builder(Prebuilt::new(port.build()))
         .device(crate::DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
         .database(database())
         .server(builder)
         .build()
         .await
         .unwrap();
-    (session, sent)
+    (node, sent)
 }
 
 /// [`session`] with the read-only server. (Before #2617 PR 5b a session
 /// given no builder ran it; a node given none runs the standalone default.)
-async fn default_session(wire: &Wire) -> (Node<TestTransport>, SendLog) {
-    session(wire, read_only_server()).await
+async fn default_node(wire: &Wire) -> (Node<TestTransport>, SendLog) {
+    node(wire, read_only_server()).await
 }
 
 /// A standalone client on node [`PEER`].
@@ -134,10 +134,10 @@ async fn present_value(peer: &BACnetClient<TestTransport>) -> f32 {
 #[tokio::test(start_paused = true)]
 async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
     let wire = Wire::new();
-    let (mut session, _) = default_session(&wire).await;
-    session.start().await.unwrap();
+    let (mut node, _) = default_node(&wire).await;
+    node.start().await.unwrap();
     let peer = peer(&wire).await;
-    let node = Wire::mac(NODE);
+    let node_mac = Wire::mac(NODE);
     let device = ObjectIdentifier::new(ObjectType::DEVICE, NODE_DEVICE).unwrap();
     let before = present_value(&peer).await;
 
@@ -146,27 +146,27 @@ async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
     real.extend_from_slice(&5.0f32.to_be_bytes());
     let pv = PropertyIdentifier::PRESENT_VALUE;
     assert!(denied(
-        peer.write_property(&node, av7(), pv, None, real.clone(), Some(8))
+        peer.write_property(&node_mac, av7(), pv, None, real.clone(), Some(8))
             .await
     ));
     // A character string, "x".
     let text = vec![0x72, 0x00, b'x'];
     let description = PropertyIdentifier::DESCRIPTION;
     assert!(denied(
-        peer.write_property(&node, device, description, None, text, None)
+        peer.write_property(&node_mac, device, description, None, text, None)
             .await
     ));
     let created = peer
         .create_object(
-            &node,
+            &node_mac,
             ObjectSpecifier::Type(ObjectType::ANALOG_VALUE),
             vec![],
         )
         .await;
     assert!(denied(created));
-    assert!(denied(peer.delete_object(&node, av7()).await));
+    assert!(denied(peer.delete_object(&node_mac, av7()).await));
     assert_eq!(present_value(&peer).await, before, "nothing changed");
-    let server = session.server().unwrap();
+    let server = node.server().unwrap();
     assert!(
         server.read_local(&av7(), pv, None).await.is_ok(),
         "still there"
@@ -179,7 +179,7 @@ async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
         peer.discovered_devices()
             .await
             .iter()
-            .any(|found| found.object_identifier == device && found.mac_address == node)
+            .any(|found| found.object_identifier == device && found.mac_address == node_mac)
     })
     .await;
     let object = WhoHasObject::Identifier(av7());
@@ -189,7 +189,7 @@ async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
 
     // A COV subscription is accepted and reported.
     let mut heard = peer.cov_notifications();
-    peer.subscribe_cov(&node, 3, ai1(), false, Some(600))
+    peer.subscribe_cov(&node_mac, 3, ai1(), false, Some(600))
         .await
         .unwrap();
     bounded_for(WAIT, heard.recv()).await.unwrap();
@@ -205,7 +205,7 @@ async fn the_read_only_server_answers_reads_discovery_and_subscriptions_only() {
 
     let peer = peer;
     peer.stop().await.unwrap();
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A ReadProperty of AV-7's Present_Value from [`PEER`] under `invoke_id`,
@@ -264,21 +264,21 @@ fn answers(sent: &SendLog) -> Vec<Apdu> {
 #[tokio::test(start_paused = true)]
 async fn a_start_cancelled_before_its_server_is_built_leaves_none() {
     let wire = Wire::new();
-    let (mut session, _) = default_session(&wire).await;
+    let (mut node, _) = default_node(&wire).await;
     let pauses = super::StartPauses {
         after_link: Duration::from_secs(5),
         ..Default::default()
     };
-    let start = Box::pin(super::START_PAUSES.scope(pauses, session.start()));
+    let start = Box::pin(super::START_PAUSES.scope(pauses, node.start()));
     assert!(
         tokio::time::timeout(Duration::from_millis(10), start)
             .await
             .is_err()
     );
-    assert!(session.is_running(), "the cancelled start left it running");
-    assert!(session.server().is_none(), "no server was built");
+    assert!(node.is_running(), "the cancelled start left it running");
+    assert!(node.server().is_none(), "no server was built");
     let pv = PropertyIdentifier::PRESENT_VALUE;
-    let database = session.database.as_ref().unwrap().read().await;
+    let database = node.database.as_ref().unwrap().read().await;
     let value = database
         .get(&ai1())
         .unwrap()
@@ -286,9 +286,9 @@ async fn a_start_cancelled_before_its_server_is_built_leaves_none() {
         .unwrap();
     assert_eq!(value, PropertyValue::Real(0.0), "nothing changed");
     drop(database);
-    let stopped = tokio::time::timeout(WAIT, session.stop()).await;
+    let stopped = tokio::time::timeout(WAIT, node.stop()).await;
     assert!(stopped.is_ok(), "the stop completes");
-    assert!(!session.is_running());
+    assert!(!node.is_running());
 }
 
 /// A request already on the link when the session starts reaches the
@@ -299,18 +299,18 @@ async fn a_start_cancelled_before_its_server_is_built_leaves_none() {
 #[tokio::test(start_paused = true)]
 async fn a_request_on_the_link_before_start_is_the_servers() {
     let wire = Wire::new();
-    let (mut session, sent) = session(&wire, BACnetServer::generic_builder()).await;
+    let (mut node, sent) = node(&wire, BACnetServer::generic_builder()).await;
     wire.deliver(&Wire::mac(NODE), read_request(41));
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     wait_until_for(WAIT, "the answer", async || !answers(&sent).is_empty()).await;
     let answers = answers(&sent);
     assert!(
         matches!(&answers[..], [Apdu::ComplexAck(ack)] if ack.invoke_id == 41),
         "{answers:?}"
     );
-    assert_eq!(session.policy_counters().no_server_role, 0);
-    assert_eq!(session.server_seat_counters().apdus, 1);
-    session.stop().await.unwrap();
+    assert_eq!(node.policy_counters().no_server_role, 0);
+    assert_eq!(node.server_seat_counters().apdus, 1);
+    node.stop().await.unwrap();
 }
 
 /// An application-tagged REAL.
@@ -345,11 +345,11 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
     use bacnet_types::enums::{EnableDisable, ReinitializedState};
     use bacnet_types::primitives::{Date, Time};
     let wire = Wire::new();
-    let (mut session, _) = default_session(&wire).await;
-    Box::pin(session.start()).await.unwrap();
+    let (mut node, _) = default_node(&wire).await;
+    Box::pin(node.start()).await.unwrap();
     let peer = Box::pin(peer(&wire)).await;
-    let node = Wire::mac(NODE);
-    let server = session.server().unwrap();
+    let node_mac = Wire::mac(NODE);
+    let server = node.server().unwrap();
     let pv = PropertyIdentifier::PRESENT_VALUE;
     let before = (
         served(server, av7(), pv).await,
@@ -368,13 +368,13 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
         }],
     }];
     assert!(denied(
-        Box::pin(peer.write_property_multiple(&node, specs)).await
+        Box::pin(peer.write_property_multiple(&node_mac, specs)).await
     ));
     // An application-tagged Unsigned, 1: what the list holds doesn't matter.
     let list = PropertyIdentifier::LIST_OF_OBJECT_PROPERTY_REFERENCES;
-    let added = peer.add_list_element(&node, ch5(), list, None, vec![0x21, 1]);
+    let added = peer.add_list_element(&node_mac, ch5(), list, None, vec![0x21, 1]);
     assert!(denied(Box::pin(added).await));
-    let removed = peer.remove_list_element(&node, ch5(), list, None, vec![0x21, 1]);
+    let removed = peer.remove_list_element(&node_mac, ch5(), list, None, vec![0x21, 1]);
     assert!(denied(Box::pin(removed).await));
     let access = FileWriteAccessMethod::Stream {
         file_start_position: 0,
@@ -382,7 +382,7 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
     };
     let file = ObjectIdentifier::new(ObjectType::FILE, 3).unwrap();
     assert!(denied(
-        Box::pin(peer.atomic_write_file(&node, file, access)).await
+        Box::pin(peer.atomic_write_file(&node_mac, file, access)).await
     ));
     let group = WriteGroupRequest {
         group_number: std::num::NonZeroU32::new(27).unwrap(),
@@ -394,11 +394,15 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
         }],
         inhibit_delay: None,
     };
-    peer.write_group_directed(&node, &group).await.unwrap();
-    let reset = peer.reinitialize_device(&node, ReinitializedState::WARMSTART, None);
+    peer.write_group_directed(&node_mac, &group).await.unwrap();
+    let reset = peer.reinitialize_device(&node_mac, ReinitializedState::WARMSTART, None);
     assert!(denied(Box::pin(reset).await));
-    let control =
-        peer.device_communication_control(&node, EnableDisable::DISABLE_INITIATION, Some(5), None);
+    let control = peer.device_communication_control(
+        &node_mac,
+        EnableDisable::DISABLE_INITIATION,
+        Some(5),
+        None,
+    );
     assert!(denied(Box::pin(control).await));
     let new_year = Date {
         year: 101,
@@ -412,10 +416,10 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
         second: 0,
         hundredths: 0,
     };
-    peer.time_synchronization(&node, new_year, noon)
+    peer.time_synchronization(&node_mac, new_year, noon)
         .await
         .unwrap();
-    peer.utc_time_synchronization(&node, new_year, noon)
+    peer.utc_time_synchronization(&node_mac, new_year, noon)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -427,11 +431,11 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
     let local = PropertyIdentifier::LOCAL_DATE;
     assert_eq!(served(server, device, local).await, date, "the clock moved");
     // The node still initiates: no DeviceCommunicationControl took hold.
-    session.broadcast_i_am().await.unwrap();
+    node.broadcast_i_am().await.unwrap();
 
     let peer = peer;
     peer.stop().await.unwrap();
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// Requests a peer sent before the session started are the server's
@@ -443,7 +447,7 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
 #[tokio::test(start_paused = true)]
 async fn requests_classified_as_the_link_starts_are_the_servers() {
     let wire = Wire::new();
-    let (mut session, sent) = session(&wire, BACnetServer::generic_builder()).await;
+    let (mut node, sent) = node(&wire, BACnetServer::generic_builder()).await;
     for invoke_id in 1..=8 {
         wire.deliver(&Wire::mac(NODE), read_request(invoke_id));
     }
@@ -451,7 +455,7 @@ async fn requests_classified_as_the_link_starts_are_the_servers() {
         after_link: Duration::from_millis(20),
         ..Default::default()
     };
-    Box::pin(super::START_PAUSES.scope(pauses, session.start()))
+    Box::pin(super::START_PAUSES.scope(pauses, node.start()))
         .await
         .unwrap();
     wait_until_for(WAIT, "eight answers", async || answers(&sent).len() == 8).await;
@@ -462,9 +466,9 @@ async fn requests_classified_as_the_link_starts_are_the_servers() {
         "{:?}",
         answers(&sent)
     );
-    assert_eq!(session.policy_counters().no_server_role, 0);
-    assert_eq!(session.server_seat_counters().apdus, 8);
-    session.stop().await.unwrap();
+    assert_eq!(node.policy_counters().no_server_role, 0);
+    assert_eq!(node.server_seat_counters().apdus, 8);
+    node.stop().await.unwrap();
 }
 
 /// The Device's Protocol_Services_Supported as `peer` reads it from the node,
@@ -517,13 +521,13 @@ async fn the_read_only_server_lists_no_time_synchronization() {
         ("default", BACnetServer::generic_builder(), [true; 2]),
     ] {
         let wire = Wire::new();
-        let (mut session, _) = session(&wire, builder).await;
-        session.start().await.unwrap();
+        let (mut node, _) = node(&wire, builder).await;
+        node.start().await.unwrap();
         let peer = peer(&wire).await;
         let (bits, rest) = services_by_peer(&peer).await;
         assert_eq!(bits, expected, "{name}");
         others.push(rest);
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
     assert_eq!(others[0], others[2], "no other bit moves");
     assert_eq!(others[1], others[2]);
@@ -533,23 +537,23 @@ async fn the_read_only_server_lists_no_time_synchronization() {
 /// runtime, whether the runtime that ran it is still there or gone, drops
 /// cleanly: nothing in the drop needs a runtime.
 #[test]
-fn a_session_with_its_server_drops_where_no_runtime_runs() {
+fn a_node_with_its_server_drops_where_no_runtime_runs() {
     for runtime_gone in [false, true] {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let session = runtime.block_on(async {
+        let node = runtime.block_on(async {
             let wire = Wire::new();
-            let (mut session, _) = session(&wire, BACnetServer::generic_builder()).await;
-            session.start().await.unwrap();
-            session
+            let (mut node, _) = node(&wire, BACnetServer::generic_builder()).await;
+            node.start().await.unwrap();
+            node
         });
         if runtime_gone {
             drop(runtime);
-            std::thread::spawn(move || drop(session)).join().unwrap();
+            std::thread::spawn(move || drop(node)).join().unwrap();
         } else {
-            std::thread::spawn(move || drop(session)).join().unwrap();
+            std::thread::spawn(move || drop(node)).join().unwrap();
             drop(runtime);
         }
     }
@@ -609,21 +613,21 @@ async fn a_binary_inputs_physical_side_and_polarity_reach_subscribers() {
     ];
     let database = crate::build_database_with_extra(&identity, extra).unwrap();
     let port = wire.port(NODE).build();
-    let mut session = Node::builder(Prebuilt::new(port))
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(identity)
         .database(database)
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let peer = peer(&wire).await;
     let mut heard = peer.cov_notifications();
     peer.subscribe_cov(&Wire::mac(NODE), 3, bi(2), false, Some(600))
         .await
         .unwrap();
     assert_eq!(notified_present_value(&mut heard).await, inactive);
-    let server = session.server().unwrap();
+    let server = node.server().unwrap();
 
     server
         .set_physical_input_local(&bi(2), false)
@@ -683,5 +687,5 @@ async fn a_binary_inputs_physical_side_and_polarity_reach_subscribers() {
 
     let peer = peer;
     peer.stop().await.unwrap();
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }

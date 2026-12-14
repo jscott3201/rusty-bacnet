@@ -73,11 +73,11 @@ async fn source_failure_permit_losses_wire_shape_reverse_completion_and_sequence
         for _ in 0..u16::MAX {
             db.next_event_sequence_number();
         }
-        let mut session = session(db, &sink).await;
-        session.start().await.unwrap();
-        unclocked(&session).await;
-        let client = client_of(&session);
-        let owner = pool(&session);
+        let mut node = node(db, &sink).await;
+        node.start().await.unwrap();
+        unclocked(&node).await;
+        let client = client_of(&node);
+        let owner = pool(&node);
         let permits: Vec<_> = (0..64).map(|_| owner.try_admit_audit().unwrap()).collect();
         let mut operations = Vec::new();
         for _ in 0..3 {
@@ -115,14 +115,14 @@ async fn source_failure_permit_losses_wire_shape_reverse_completion_and_sequence
             .await;
         }
         wait_until_for(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
-            reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
+            reliability(&node).await == Reliability::NO_FAULT_DETECTED.to_raw()
         })
         .await;
         assert!(
             records.try_recv().is_err(),
             "ordinary records are never replayed"
         );
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -133,16 +133,16 @@ async fn source_failure_pending_context_invalidates_without_another_read() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for change in ["mode-aba", "level-aba", "filter-aba"] {
-        let mut session = session(failure_database(true), &sink).await;
-        session.start().await.unwrap();
-        let client = client_of(&session);
+        let mut node = node(failure_database(true), &sink).await;
+        node.start().await.unwrap();
+        let client = client_of(&node);
         let permits: Vec<_> = (0..64)
-            .map(|_| pool(&session).try_admit_audit().unwrap())
+            .map(|_| pool(&node).try_admit_audit().unwrap())
             .collect();
         complete_read(&client, &peer, &mut requests).await;
         let old_status;
         {
-            let mut db = session.database.as_ref().unwrap().write().await;
+            let mut db = node.database.as_ref().unwrap().write().await;
             old_status = db
                 .get(&selected())
                 .unwrap()
@@ -192,8 +192,8 @@ async fn source_failure_pending_context_invalidates_without_another_read() {
                 .is_err(),
             "{change}"
         );
-        assert_eq!(session.coordinator.active_count().unwrap(), 0, "{change}");
-        session.stop().await.unwrap();
+        assert_eq!(node.coordinator.active_count().unwrap(), 0, "{change}");
+        node.stop().await.unwrap();
         drop(old_status); // retained stale Arcs did not preserve validity
     }
     peer.stop().await.unwrap();
@@ -205,20 +205,20 @@ async fn source_failure_pending_worker_stop_and_drop_reclaim_owner() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for stop in [true, false] {
-        let mut session = session(failure_database(true), &sink).await;
-        session.start().await.unwrap();
-        let client = client_of(&session);
-        let weak_db = Arc::downgrade(session.database.as_ref().unwrap());
-        let weak_source = Arc::downgrade(session.source_audit.as_ref().unwrap());
-        let coordinator = Arc::clone(&session.coordinator);
+        let mut node = node(failure_database(true), &sink).await;
+        node.start().await.unwrap();
+        let client = client_of(&node);
+        let weak_db = Arc::downgrade(node.database.as_ref().unwrap());
+        let weak_source = Arc::downgrade(node.source_audit.as_ref().unwrap());
+        let coordinator = Arc::clone(&node.coordinator);
         let permits: Vec<_> = (0..64)
-            .map(|_| pool(&session).try_admit_audit().unwrap())
+            .map(|_| pool(&node).try_admit_audit().unwrap())
             .collect();
         complete_read(&client, &peer, &mut requests).await;
         if stop {
-            session.stop().await.unwrap();
+            node.stop().await.unwrap();
         }
-        drop(session);
+        drop(node);
         drop(permits);
         wait_until_for(WAIT, "the database and source are dropped", async || {
             weak_db.upgrade().is_none() && weak_source.upgrade().is_none()

@@ -15,7 +15,7 @@ use std::time::Duration;
 use bacnet_client::client::BACnetClient;
 use bacnet_endpoint::DeviceIdentity as TopIdentity;
 use bacnet_endpoint::identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
-use bacnet_endpoint::{Node, PolicyCountersSnapshot, SessionExit, read_only_server};
+use bacnet_endpoint::{ClassifierCounters, Node, NodeExit, read_only_server};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_test_support::{bounded_for, wait_until};
 use bacnet_transport::link::Prebuilt;
@@ -39,8 +39,8 @@ fn promoted_paths_and_thread_safety_resolve() {
     // The session's client is Send + Sync: it is shared behind an `Arc`.
     assert_send_sync::<BACnetClient<LoopbackTransport>>();
     // Node-level types resolve, and a node builds on each kind of link.
-    let _ = PolicyCountersSnapshot::default();
-    let _ = SessionExit::ReceiversClosed;
+    let _ = ClassifierCounters::default();
+    let _ = NodeExit::ReceiversClosed;
     let _ = NetworkPortEntry::bip(1, 0, Ipv4Addr::LOCALHOST, 47808);
     let (ws, _hub) = bacnet_transport::sc::LoopbackWebSocket::pair();
     let _ = Node::builder(ScSocketLink::new(ws, [0x02; 6], [0x11; 16]));
@@ -141,7 +141,7 @@ async fn use_after_stop_fails_closed() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn role_teardown_while_other_session_remains() {
+async fn role_teardown_while_other_node_remains() {
     // A silent client and a Device node (before #2617 PR 5b a client-only
     // and a server-only session): stopping the Device leaves the client
     // node running (is_running) while its reads fail; the client owner
@@ -279,24 +279,24 @@ async fn migration_adapters_build_unstarted() {
 /// counters, which keep counting while it runs and stay readable after
 /// stop; a session on another link has none.
 #[tokio::test(start_paused = true)]
-async fn mstp_session_exposes_its_transport_counters() {
+async fn mstp_node_exposes_its_transport_counters() {
     use bacnet_transport::mstp::SerialPort;
     use bacnet_transport::mstp::codec::{Frame, FrameType};
 
     let (serial, peer) = LoopbackSerial::pair();
-    let mut session = Node::builder(MstpLink::new(serial, 5))
+    let mut node = Node::builder(MstpLink::new(serial, 5))
         .device(DeviceIdentity::new(1005, 42).unwrap())
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    let diagnostics = session
+    let diagnostics = node
         .link()
         .mstp
         .clone()
         .expect("the MS/TP link keeps the counters");
     assert_eq!(diagnostics.snapshot().mac.frames_received, 0);
-    session.start().await.unwrap();
+    node.start().await.unwrap();
 
     // A token passed between two other stations.
     let mut wire = [0u8; 8];
@@ -304,12 +304,12 @@ async fn mstp_session_exposes_its_transport_counters() {
         .encode_into(&mut wire)
         .unwrap();
     peer.write(&wire).await.unwrap();
-    wait_until("the session's transport to count the frame", async || {
+    wait_until("the node's transport to count the frame", async || {
         diagnostics.snapshot().mac.frames_received != 0
     })
     .await;
-    session.stop().await.unwrap();
-    let after = session.link().mstp.as_ref().unwrap().snapshot();
+    node.stop().await.unwrap();
+    let after = node.link().mstp.as_ref().unwrap().snapshot();
     assert!(after.mac.frames_received >= 1);
 
     let bip = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))

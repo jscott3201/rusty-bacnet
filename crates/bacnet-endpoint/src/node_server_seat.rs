@@ -265,7 +265,7 @@ pub fn read_only_server<T: TransportPort + 'static>() -> ServerBuilder<T> {
 pub(super) fn missing_ingress() -> Error {
     Error::state(
         bacnet_types::error::Lifecycle::Closed,
-        "endpoint session ingress owner is missing",
+        "endpoint node ingress owner is missing",
     )
 }
 

@@ -254,17 +254,17 @@ async fn outbound_tls_live_endpoint_and_server_return_data_on_original_socket() 
         let ca = TestCa::new();
         let (mut peer, port) = Peer::start(&ca).await;
         if endpoint {
-            let mut session = Node::builder(Prebuilt::new(port))
+            let mut node = Node::builder(Prebuilt::new(port))
                 .device(node())
                 .database(database("outbound"))
                 .server(read_only_server())
                 .build()
                 .await
                 .unwrap();
-            session.start().await.unwrap();
+            node.start().await.unwrap();
             peer.send(&read_name(73)).await;
             assert!(matches!(peer.receive().await,Apdu::ComplexAck(a) if a.invoke_id==73));
-            session.stop().await.unwrap();
+            node.stop().await.unwrap();
         } else {
             let config = bacnet_server::server::ServerConfig::default();
             let mut server = bacnet_server::server::BACnetServer::start_clockless(

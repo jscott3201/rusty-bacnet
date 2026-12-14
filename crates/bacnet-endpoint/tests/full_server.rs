@@ -99,7 +99,7 @@ fn database(instance: u32, value: f32) -> bacnet_objects::database::ObjectDataba
 /// and two peers.
 struct Lab {
     wire: Wire,
-    session: Node<TestTransport>,
+    node: Node<TestTransport>,
     node_sent: SendLog,
     node_link: TestTransportHandle,
     client: BACnetClient<TestTransport>,
@@ -112,27 +112,27 @@ struct Lab {
 impl Lab {
     /// The node's full server, which the session owns.
     fn server(&self) -> &BACnetServer<TestTransport> {
-        self.session.server().expect("the node's full server")
+        self.node.server().expect("the node's full server")
     }
 }
 
 /// A node on node [`NODE`] with Device [`NODE_DEVICE`], AI-1 at 42.0 in
 /// its database and a full server built from `builder`, started.
-async fn session(
+async fn node(
     wire: &Wire,
     builder: bacnet_server::server::ServerBuilder<TestTransport>,
 ) -> (Node<TestTransport>, SendLog, TestTransportHandle) {
     let port = wire.port(NODE);
     let (sent, link) = (port.sent(), port.handle());
-    let mut session = Node::builder(Prebuilt::new(port.build()))
+    let mut node = Node::builder(Prebuilt::new(port.build()))
         .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
         .database(database(NODE_DEVICE, 42.0))
         .server(builder)
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    (session, sent, link)
+    node.start().await.unwrap();
+    (node, sent, link)
 }
 
 async fn lab() -> Lab {
@@ -151,11 +151,11 @@ async fn lab() -> Lab {
         .build()
         .await
         .unwrap();
-    let (session, node_sent, node_link) = session(&wire, BACnetServer::generic_builder()).await;
-    let client = session.client().unwrap();
+    let (node, node_sent, node_link) = node(&wire, BACnetServer::generic_builder()).await;
+    let client = node.client().unwrap();
     Lab {
         wire,
-        session,
+        node,
         node_sent,
         node_link,
         client,
@@ -167,7 +167,7 @@ async fn lab() -> Lab {
 /// The session's stop stops its server, then the link, once.
 async fn stop(lab: Lab) {
     let Lab {
-        mut session,
+        mut node,
         node_link,
         client,
         mut peer,
@@ -175,9 +175,9 @@ async fn stop(lab: Lab) {
         ..
     } = lab;
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     assert_eq!(node_link.stops(), 1);
-    assert!(session.server().is_none(), "gone with the stop");
+    assert!(node.server().is_none(), "gone with the stop");
     other.stop().await.unwrap();
     peer.stop().await.unwrap();
 }
@@ -271,10 +271,10 @@ async fn the_full_server_answers_for_the_node_beside_its_full_client() {
     assert_eq!(peer_value.object_identifier, ai1());
 
     // No request found the node without a server.
-    let counters = lab.session.policy_counters();
+    let counters = lab.node.policy_counters();
     assert_eq!(counters.no_server_role, 0);
     assert_eq!(counters.confirmed_full_drops, 0);
-    let seat = lab.session.server_seat_counters();
+    let seat = lab.node.server_seat_counters();
     assert!(seat.apdus >= 3, "{seat:?}");
     assert_eq!(seat.full_drops, 0);
 
@@ -399,7 +399,7 @@ async fn each_answer_goes_to_the_role_that_asked() {
         wait_until_for(
             WAIT,
             format!("the notification {what} acknowledged"),
-            async || lab.session.active_leases() == 0,
+            async || lab.node.active_leases() == 0,
         )
         .await;
     };
@@ -448,7 +448,7 @@ async fn each_answer_goes_to_the_role_that_asked() {
     )));
     // The node's notifications and the client's requests drew on one pool,
     // so nothing was claimed by a role that didn't ask.
-    assert_eq!(lab.session.policy_counters().unclaimed_terminal, 0);
+    assert_eq!(lab.node.policy_counters().unclaimed_terminal, 0);
     assert!(sent_to(&lab.node_sent, &other).len() >= 6);
 
     stop(lab).await;
@@ -458,20 +458,20 @@ async fn each_answer_goes_to_the_role_that_asked() {
 /// session without a server role and after stop. A session given no
 /// builder runs the read-only server.
 #[tokio::test(start_paused = true)]
-async fn the_server_is_borrowed_while_the_session_runs() {
+async fn the_server_is_borrowed_while_the_node_runs() {
     let wire = Wire::new();
     let port = wire.port(NODE);
-    let mut session = Node::builder(Prebuilt::new(port.build()))
+    let mut node = Node::builder(Prebuilt::new(port.build()))
         .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
         .server(BACnetServer::generic_builder())
         .build()
         .await
         .unwrap();
-    assert!(session.server().is_none(), "not before start");
-    session.start().await.unwrap();
-    assert!(session.server().is_some());
-    session.stop().await.unwrap();
-    assert!(session.server().is_none(), "not after stop");
+    assert!(node.server().is_none(), "not before start");
+    node.start().await.unwrap();
+    assert!(node.server().is_some());
+    node.stop().await.unwrap();
+    assert!(node.server().is_none(), "not after stop");
 
     let port = wire.port(PEER);
     let mut default = Node::builder(Prebuilt::new(port.build()))

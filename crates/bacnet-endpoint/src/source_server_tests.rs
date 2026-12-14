@@ -24,28 +24,27 @@ fn config() -> RequestSettings {
 
 /// An audited node with a full server from `builder`, on Device 123,
 /// whose Reporter records to Device 999 at `sink`.
-async fn server_session(
+async fn server_node(
     db: ObjectDatabase,
     sink: &NetworkLayer<TestTransport>,
     builder: ServerBuilder<TestTransport>,
     requests: RequestSettings,
 ) -> Node<TestTransport> {
-    server_session_on(bus_port(), db, sink, builder, requests).await
+    server_node_on(bus_port(), db, sink, builder, requests).await
 }
 
 /// [`server_session`] on `port`.
-async fn server_session_on(
+async fn server_node_on(
     port: TestTransport,
     db: ObjectDatabase,
     sink: &NetworkLayer<TestTransport>,
     builder: ServerBuilder<TestTransport>,
     requests: RequestSettings,
 ) -> Node<TestTransport> {
-    let mut session = server_built(port, db, builder, requests).await.unwrap();
-    session
-        .source_audit_bindings
+    let mut node = server_built(port, db, builder, requests).await.unwrap();
+    node.source_audit_bindings
         .push((oid(ObjectType::DEVICE, 999), address(sink)));
-    session
+    node
 }
 
 /// What the build of [`server_session_on`]'s node gives, before the
@@ -95,13 +94,12 @@ fn reporting(db: &mut ObjectDatabase, operations: &[AuditOperation], confirmed: 
 }
 
 /// The session's own address, from a frame it sends `peer`.
-async fn session_mac(
-    session: &Node<TestTransport>,
+async fn node_mac(
+    node: &Node<TestTransport>,
     peer: &NetworkLayer<TestTransport>,
     replies: &mut bacnet_network::layer::ApduReceiver,
 ) -> MacAddr {
-    session
-        .egress
+    node.egress
         .as_ref()
         .unwrap()
         .send_apdu(
@@ -137,13 +135,13 @@ fn confirmed(service: ConfirmedServiceChoice, data: BytesMut, invoke_id: u8) -> 
 /// `service` with `data` from `peer` to `session`, and its answer.
 async fn ask(
     peer: &NetworkLayer<TestTransport>,
-    session: &[u8],
+    node: &[u8],
     replies: &mut bacnet_network::layer::ApduReceiver,
     service: ConfirmedServiceChoice,
     data: BytesMut,
     invoke_id: u8,
 ) -> Apdu {
-    send(peer, session, confirmed(service, data, invoke_id)).await;
+    send(peer, node, confirmed(service, data, invoke_id)).await;
     decode_apdu(receive(replies).await.apdu).unwrap()
 }
 
@@ -187,9 +185,9 @@ async fn a_reset_the_server_accepts_is_recorded_with_its_requester() {
             Ok(())
         }
     });
-    let mut session = server_session(db, &sink, builder, config()).await;
-    session.start().await.unwrap();
-    let mac = session_mac(&session, &peer, &mut replies).await;
+    let mut node = server_node(db, &sink, builder, config()).await;
+    node.start().await.unwrap();
+    let mac = node_mac(&node, &peer, &mut replies).await;
     let service = ConfirmedServiceChoice::REINITIALIZE_DEVICE;
     let reply = ask(&peer, &mac, &mut replies, service, warmstart(), 1).await;
     assert!(matches!(reply, Apdu::Error(_)), "{reply:?}");
@@ -206,7 +204,7 @@ async fn a_reset_the_server_accepts_is_recorded_with_its_requester() {
     );
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(records.try_recv().is_err());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     sink.stop().await.unwrap();
     peer.stop().await.unwrap();
 }
@@ -218,7 +216,7 @@ async fn a_reset_the_server_accepts_is_recorded_with_its_requester() {
 /// dispatch its turn; without the hold it would accept the reset before
 /// the source Audit could record it.
 #[tokio::test(start_paused = true)]
-async fn a_reset_waiting_as_the_session_starts_is_recorded() {
+async fn a_reset_waiting_as_the_node_starts_is_recorded() {
     let (sink, mut records) = network().await;
     let (peer, mut replies) = network().await;
     let mut db = database(false);
@@ -226,14 +224,14 @@ async fn a_reset_waiting_as_the_session_starts_is_recorded() {
     let port = bus_port();
     let mac = port.local_mac().to_vec();
     let builder = allowing().on_reinitialize(|_, _| Ok(()));
-    let mut session = server_session_on(port, db, &sink, builder, config()).await;
+    let mut node = server_node_on(port, db, &sink, builder, config()).await;
     let service = ConfirmedServiceChoice::REINITIALIZE_DEVICE;
     send(&peer, &mac, confirmed(service, warmstart(), 3)).await;
     let pauses = crate::node::server_seat::StartPauses {
         after_build: Duration::from_millis(20),
         ..Default::default()
     };
-    let start = crate::node::server_seat::START_PAUSES.scope(pauses, session.start());
+    let start = crate::node::server_seat::START_PAUSES.scope(pauses, node.start());
     Box::pin(start).await.unwrap();
     let reply = decode_apdu(receive(&mut replies).await.apdu).unwrap();
     assert!(
@@ -244,7 +242,7 @@ async fn a_reset_waiting_as_the_session_starts_is_recorded() {
     assert_eq!(record.operation, AuditOperation::DEVICE_RESET);
     assert_eq!(record.source_device, requester(&peer));
     assert_eq!(record.invoke_id, Some(3));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     sink.stop().await.unwrap();
     peer.stop().await.unwrap();
 }
@@ -262,12 +260,11 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
     let (peer, mut replies) = network().await;
     let mut db = database(true);
     reporting(&mut db, &[], true);
-    let mut session = server_session(db, &old, allowing(), config()).await;
-    session
-        .source_audit_bindings
+    let mut node = server_node(db, &old, allowing(), config()).await;
+    node.source_audit_bindings
         .push((oid(ObjectType::DEVICE, 1000), address(&new)));
-    session.start().await.unwrap();
-    let mac = session_mac(&session, &peer, &mut replies).await;
+    node.start().await.unwrap();
+    let mac = node_mac(&node, &peer, &mut replies).await;
     let next = BACnetRecipient::Device(oid(ObjectType::DEVICE, 1000));
     let mut value = BytesMut::new();
     bacnet_encoding::constructed::encode_recipient(&mut value, &next).unwrap();
@@ -302,7 +299,7 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
         send(sink, &mac, ack).await;
     }
     wait_until_for(WAIT, "the records' invoke IDs come back", async || {
-        session.active_leases() == 0
+        node.active_leases() == 0
     })
     .await;
     // Past every retry the session would make: nothing went again.
@@ -316,11 +313,11 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
         "the new recipient's record went again"
     );
     assert_eq!(
-        reliability(&session).await,
+        reliability(&node).await,
         Reliability::NO_FAULT_DETECTED.to_raw(),
         "a record counted as failed"
     );
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     for network in [old, new, peer] {
         network.stop().await.unwrap();
     }
@@ -351,9 +348,9 @@ async fn source_audit_beside_a_server_needs_a_policy_and_no_reporters_of_its_own
         assert!(error.to_string().contains(why), "{why}: {error}");
     }
     let denying = BACnetServer::generic_builder().mutation_policy(MutationPolicy::DenyAll);
-    let mut session = server_session(database(false), &sink, denying, config()).await;
-    session.start().await.unwrap();
-    session.stop().await.unwrap();
+    let mut node = server_node(database(false), &sink, denying, config()).await;
+    node.start().await.unwrap();
+    node.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
 
@@ -390,21 +387,26 @@ async fn the_servers_dcc_reaches_the_audited_client() {
         .unwrap();
     let mut db = database(false);
     reporting(&mut db, &[AuditOperation::READ], false);
-    let mut session = server_session(
+    let mut node = server_node(
         db,
         &sink,
         allowing().dcc_policy(DccPolicy::LegacyPermissive),
         config().with_apdu_retries(2),
     )
     .await;
-    session.start().await.unwrap();
-    let client = Arc::new(session.client().unwrap());
+    node.start().await.unwrap();
+    let client = Arc::new(node.client().unwrap());
     let sent = read(&client, &peer);
     let request = receive(&mut requests).await;
     let (invoke, _) = read_request(&request);
-    let node = request.source_mac.clone();
+    let node_address = request.source_mac.clone();
     controller
-        .device_communication_control(&node[..], EnableDisable::DISABLE_INITIATION, None, None)
+        .device_communication_control(
+            &node_address[..],
+            EnableDisable::DISABLE_INITIATION,
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -430,8 +432,7 @@ async fn the_servers_dcc_reaches_the_audited_client() {
 
     drop(client);
     let exempt = Arc::new(
-        session
-            .client_with(ClientOptions::default().with_node_dcc_override(true))
+        node.client_with(ClientOptions::default().with_node_dcc_override(true))
             .unwrap(),
     );
     let exempt_read = read(&exempt, &peer);
@@ -443,7 +444,7 @@ async fn the_servers_dcc_reaches_the_audited_client() {
     assert_eq!(record.invoke_id, Some(invoke));
     assert_eq!(record.result, None);
     drop(exempt);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     let controller = controller;
     controller.stop().await.unwrap();
     sink.stop().await.unwrap();

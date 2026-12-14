@@ -359,8 +359,8 @@ See `docs/rust-api.md` for the same table with service-scope notes.
 ## Module map
 
 - [`session`] — [`Node`], [`NodeBuilder`],
-  [`NodeCounters`], [`PolicyCountersSnapshot`],
-  [`SessionExit`], [`read_only_server`].
+  [`NodeCounters`], [`ClassifierCounters`],
+  [`NodeExit`], [`read_only_server`].
 - [`identity`] — [`DeviceIdentity`],
   [`NetworkPortEntry`],
   [`build_database_with_extra`].

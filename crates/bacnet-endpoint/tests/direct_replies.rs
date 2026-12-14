@@ -28,19 +28,19 @@ async fn standalone_client_replies_on_original_tls_socket() {
 async fn shared_endpoint_replies_on_original_tls_socket() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = Node::builder(Prebuilt::new(port))
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(node())
         .database(database("original"))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let mut peer = f.peer(ca.tls("A"), None).await;
     let admitted = f.capture(&mut peer, &read_name(8), None).await;
     f.feed(admitted).await;
     assert!(matches!(f.response(&peer).await.1, Apdu::ComplexAck(a) if a.invoke_id == 8));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     f.listener.stop().await;
 }
 

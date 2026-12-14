@@ -134,7 +134,7 @@ pub(super) fn handle_terminal(parts: &mut DispatchParts, received: ReceivedApdu)
     }
 }
 
-pub(super) fn handle_ingress_policy(shared: &Arc<SessionShared>, outcome: PolicyOutcome) {
+pub(super) fn handle_ingress_policy(shared: &Arc<NodeShared>, outcome: PolicyOutcome) {
     // Policy-outcome ownership: the session counts every classifier outcome
     // (malformed/unsupported/group-source/route-closed) instead of dropping
     // it. What a full queue had no room for never reaches it: ingress counts

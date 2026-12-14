@@ -277,31 +277,31 @@ async fn reply_sender_is_single_consumer_one_use() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn no_detached_role_outlives_session() {
+async fn no_detached_role_outlives_node() {
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session_a = tuned(Node::builder(Prebuilt::new(transport_a)))
+    let mut node_a = tuned(Node::builder(Prebuilt::new(transport_a)))
         .device(bacnet_endpoint::DeviceIdentity::new(1, 42).unwrap())
         .database(database_with_analog(1, 1.0))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    let mut session_b = tuned(Node::builder(Prebuilt::new(transport_b)))
+    let mut node_b = tuned(Node::builder(Prebuilt::new(transport_b)))
         .device(bacnet_endpoint::DeviceIdentity::new(2, 42).unwrap())
         .database(database_with_analog(1, 2.0))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session_a.start().await.unwrap();
-    session_b.start().await.unwrap();
+    node_a.start().await.unwrap();
+    node_b.start().await.unwrap();
 
     // The session's client, kept past the session.
-    let detached_client = session_a.client().unwrap();
+    let detached_client = node_a.client().unwrap();
 
     // Dropping the session ends the client's work: its seat has closed, so
     // its calls fail and no task of its own keeps the lease pool alive.
-    drop(session_a);
+    drop(node_a);
     assert!(
         detached_client
             .read_property(
@@ -314,7 +314,7 @@ async fn no_detached_role_outlives_session() {
             .is_err()
     );
 
-    session_b.stop().await.unwrap();
+    node_b.stop().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -324,29 +324,29 @@ async fn context_preservation_does_not_change_group_decision() {
     // decisions). A unicast NPDU carried over a group link (routed unicast
     // via broadcast DA, Clause 6.5.3) is still served.
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session_a = tuned(Node::builder(Prebuilt::new(transport_a)))
+    let mut node_a = tuned(Node::builder(Prebuilt::new(transport_a)))
         .device(bacnet_endpoint::DeviceIdentity::new(1, 42).unwrap())
         .database(database_with_analog(8, 8.0))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    let mut session_b = tuned(Node::builder(Prebuilt::new(transport_b)))
+    let mut node_b = tuned(Node::builder(Prebuilt::new(transport_b)))
         .device(bacnet_endpoint::DeviceIdentity::new(2, 42).unwrap())
         .database(database_with_analog(8, 9.0))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session_a.start().await.unwrap();
-    session_b.start().await.unwrap();
+    node_a.start().await.unwrap();
+    node_b.start().await.unwrap();
 
     // Direct round-trip still succeeds (group fields default false here; the
     // structural preservation is asserted in `reply_sender_is_single_consumer_one_use`
     // and in the adapter unit paths without changing this outcome).
     let ack = bounded_for(
         WAIT,
-        session_a.client().unwrap().read_property(
+        node_a.client().unwrap().read_property(
             &[0x02],
             object_id(8),
             PropertyIdentifier::PRESENT_VALUE,
@@ -357,6 +357,6 @@ async fn context_preservation_does_not_change_group_decision() {
     .expect("preserved-context read failed");
     assert_eq!(ack.object_identifier, object_id(8));
 
-    session_a.stop().await.unwrap();
-    session_b.stop().await.unwrap();
+    node_a.stop().await.unwrap();
+    node_b.stop().await.unwrap();
 }

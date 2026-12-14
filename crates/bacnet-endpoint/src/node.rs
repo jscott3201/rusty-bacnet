@@ -13,7 +13,7 @@
 //! [`stop`](Node::stop) once; both take `&mut self` so only the
 //! owner can drive them. `Drop` aborts dispatch/ingress/role work without
 //! orphaning, but `stop()` remains the graceful path that joins termination
-//! and reports the [`SessionExit`].
+//! and reports the [`NodeExit`].
 //!
 //! # Cancellation and drop
 //!
@@ -183,7 +183,7 @@ impl Default for NodeConfig {
 /// (#2635). Sampled via [`policy_counters`](Node::policy_counters).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct PolicyCountersSnapshot {
+pub struct ClassifierCounters {
     /// Ingress classifier outcomes owned by the session.
     pub ingress_policy: u64,
     /// Inbound requests with no server role (client-only).
@@ -219,7 +219,7 @@ struct PolicyCounters {
     unclaimed_terminal: u64,
 }
 
-struct SessionShared {
+struct NodeShared {
     /// A short synchronous lock, never held across an await, so sampling
     /// never waits on the dispatch task. A Tokio mutex here went to a
     /// sampler that was not polled again, and the dispatch task then waited
@@ -227,7 +227,7 @@ struct SessionShared {
     counters: std::sync::Mutex<PolicyCounters>,
 }
 
-impl SessionShared {
+impl NodeShared {
     fn counters(&self) -> std::sync::MutexGuard<'_, PolicyCounters> {
         self.counters.locked()
     }
@@ -269,7 +269,7 @@ impl SessionShared {
 /// `Node` alone names a node over any built-in transport; `Node<BipTransport>`
 /// and the like name one over a concrete transport, as the builders return.
 pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport> {
-    shared: Arc<SessionShared>,
+    shared: Arc<NodeShared>,
     coordinator: Arc<OutboundTransactionCoordinator>,
     ingress: Option<EndpointIngress<T>>,
     /// The full server's builder until start ([`NodeBuilder::server`], or
@@ -281,7 +281,7 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     /// Held while a start that built the server is unfinished: the server
     /// takes no request until it goes, at the start's end or at stop.
     server_gate: Option<oneshot::Sender<()>>,
-    dispatch_task: Option<JoinHandle<SessionExit>>,
+    dispatch_task: Option<JoinHandle<NodeExit>>,
     network_number_task: Option<JoinHandle<()>>,
     /// The checks of the routed source Audit bindings' routers (#2831).
     router_task: Option<JoinHandle<()>>,
@@ -306,7 +306,7 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     pub(crate) source_audit_link_bindings: Vec<(ObjectIdentifier, bacnet_types::MacAddr)>,
     pub(crate) source_audit_routed_bindings: RoutedBindings,
     source_recipient: Option<Arc<crate::source_audit::recipient::SourceRecipient>>,
-    stop_exit: Option<Result<SessionExit, Error>>,
+    stop_exit: Option<Result<NodeExit, Error>>,
     ingress_stopped: bool,
     identity: Option<crate::identity::DeviceIdentity>,
     local_receive_capacity: u16,
@@ -334,7 +334,7 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
 /// the race, or all dispatch receivers closed, as they do when the ingress
 /// classifier ends (its input closed).
 #[derive(Debug)]
-pub enum SessionExit {
+pub enum NodeExit {
     /// Explicit `stop()` won the race.
     Cancelled,
     /// Dispatch receivers all closed.
@@ -378,7 +378,7 @@ impl<T: TransportPort + 'static> Node<T> {
             local_receive_capacity,
             data_links,
             sc_vmac,
-            shared: Arc::new(SessionShared {
+            shared: Arc::new(NodeShared {
                 counters: std::sync::Mutex::new(PolicyCounters {
                     ingress_policy: 0,
                     no_server_role: 0,
@@ -486,7 +486,7 @@ impl<T: TransportPort + 'static> Node<T> {
         let again = || {
             kept(Error::state(
                 error::Lifecycle::AlreadyStarted,
-                "endpoint session cannot be started more than once",
+                "endpoint node cannot be started more than once",
             ))
         };
         if self.lifecycle.load(Ordering::Acquire) != Lifecycle::Ready as u8 {
@@ -562,7 +562,7 @@ impl<T: TransportPort + 'static> Node<T> {
 
     /// Stops dispatch, roles and ingress once; joins termination.
     ///
-    /// Returns the dispatch [`SessionExit`]. A canceled stop retains its joins
+    /// Returns the dispatch [`NodeExit`]. A canceled stop retains its joins
     /// and sealed membership protection; a later call finishes teardown. Calling before
     /// `start()` returns [`Error::State`] with
     /// [`NotRunning`](bacnet_types::error::Lifecycle::NotRunning), and once
@@ -601,7 +601,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// stop up (#2617): its tasks end, the link stops, and its requests
     /// after that fail with the transport's stopped error; dropping it later
     /// changes nothing. The database remains attached after termination.
-    pub async fn stop(&mut self) -> Result<SessionExit, Error> {
+    pub async fn stop(&mut self) -> Result<NodeExit, Error> {
         let state = self.lifecycle.load(Ordering::Acquire);
         if state != Lifecycle::Running as u8 && state != Lifecycle::Stopping as u8 {
             return Err(self.not_running());
@@ -631,10 +631,10 @@ impl<T: TransportPort + 'static> Node<T> {
                 Some(task) => task.await.map_err(|join| {
                     Error::State(
                         error::Lifecycle::Closed,
-                        Refusal::text(format!("endpoint session dispatch failed: {join}")),
+                        Refusal::text(format!("endpoint node dispatch failed: {join}")),
                     )
                 }),
-                None => Ok(SessionExit::ReceiversClosed),
+                None => Ok(NodeExit::ReceiversClosed),
             });
             self.dispatch_task.take();
         }
@@ -688,14 +688,14 @@ impl<T: TransportPort + 'static> Node<T> {
     /// and so is every APDU a full queue had no room for. A sample takes a
     /// short synchronous lock the dispatch task also takes, never held
     /// across an await, so it never waits on that task (#2759).
-    pub fn policy_counters(&self) -> PolicyCountersSnapshot {
+    pub fn policy_counters(&self) -> ClassifierCounters {
         let drops = self
             .ingress
             .as_ref()
             .map(EndpointIngress::full_drop_counters)
             .unwrap_or_default();
         let counters = self.shared.counters();
-        PolicyCountersSnapshot {
+        ClassifierCounters {
             ingress_policy: counters.ingress_policy,
             no_server_role: counters.no_server_role,
             no_client_role: counters.no_client_role,
@@ -824,7 +824,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// The refusal of a call that needs the session running, in
     /// [`not_running_state`](Self::not_running_state).
     pub(crate) fn not_running(&self) -> Error {
-        Error::state(self.not_running_state(), "endpoint session is not running")
+        Error::state(self.not_running_state(), "endpoint node is not running")
     }
 
     /// Broadcasts an I-Am consistent with the composed identity.
@@ -962,7 +962,7 @@ struct DispatchParts {
     terminal: mpsc::Receiver<ReceivedApdu>,
     policy: mpsc::Receiver<PolicyOutcome>,
     coordinator: Arc<OutboundTransactionCoordinator>,
-    shared: Arc<SessionShared>,
+    shared: Arc<NodeShared>,
     /// The layer's network number, which the session's Number owner
     /// publishes; answers relayed with it as SNET match like direct ones.
     local_network: LocalNetworkNumber,
@@ -972,20 +972,20 @@ struct DispatchParts {
 mod dispatch;
 use dispatch::{DispatchEvent, handle_ingress_policy, handle_terminal, next_event};
 
-async fn dispatch_loop(mut parts: DispatchParts, mut cancel: oneshot::Receiver<()>) -> SessionExit {
+async fn dispatch_loop(mut parts: DispatchParts, mut cancel: oneshot::Receiver<()>) -> NodeExit {
     // One consumer retains all receivers and joins; cancellation stays first.
     let mut next = 0;
     loop {
         let event = tokio::select! {
             biased;
-            _ = &mut cancel => return SessionExit::Cancelled,
+            _ = &mut cancel => return NodeExit::Cancelled,
             event = next_event(&mut parts, &mut next) => event,
         };
         match event {
             DispatchEvent::Inbound(received) => handle_inbound(&parts.shared, received),
             DispatchEvent::Terminal(received) => handle_terminal(&mut parts, received),
             DispatchEvent::Policy(outcome) => handle_ingress_policy(&parts.shared, outcome),
-            DispatchEvent::Closed => return SessionExit::ReceiversClosed,
+            DispatchEvent::Closed => return NodeExit::ReceiversClosed,
         }
     }
 }
@@ -994,7 +994,7 @@ async fn dispatch_loop(mut parts: DispatchParts, mut cancel: oneshot::Receiver<(
 /// session has no server role, or its server's seat is gone (#2617). It is
 /// counted (`no_server_role`), and its one-use reply sender is released
 /// without sending, as a full queue's drop releases one.
-fn handle_inbound(shared: &SessionShared, received: ReceivedApdu) {
+fn handle_inbound(shared: &NodeShared, received: ReceivedApdu) {
     shared.counters().no_server_role += 1;
     drop(received.reply_tx);
 }

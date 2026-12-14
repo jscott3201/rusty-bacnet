@@ -62,7 +62,7 @@ pub const WAIT: Duration = Duration::from_secs(5);
 /// Each drop takes a stall of T_no_token or more on the test's thread, so
 /// one resend is nearly always enough.
 const DELIVERY_ATTEMPTS: usize = 8;
-pub const SESSION_MAC: u8 = 3;
+pub const NODE_MAC: u8 = 3;
 pub const PEER_MAC: u8 = 7;
 
 /// A dedicated-thread node on the test's paused time (#2284): its thread
@@ -175,7 +175,7 @@ pub enum Kind {
 }
 
 pub struct Harness {
-    pub session: Node<MstpTransport<ObservedSerial>>,
+    pub node: Node<MstpTransport<ObservedSerial>>,
     pub peer: Arc<LoopbackSerial>,
     pub writes: mpsc::UnboundedReceiver<MstpFrame>,
     pub drain: tokio::task::JoinHandle<()>,
@@ -232,13 +232,13 @@ impl Harness {
             ServerBuilder<MstpTransport<ObservedSerial>>,
         )>,
     ) -> Self {
-        let (session_end, peer_end) = LoopbackSerial::pair();
+        let (node_end, peer_end) = LoopbackSerial::pair();
         let (write_tx, writes) = mpsc::unbounded_channel();
         let observed = ObservedSerial {
-            inner: session_end,
+            inner: node_end,
             writes: write_tx,
         };
-        let link = MstpLink::new(observed, SESSION_MAC)
+        let link = MstpLink::new(observed, NODE_MAC)
             .max_master(7)
             .extended_frames(frames.extended())
             .execution_mode(mode.clone());
@@ -251,8 +251,8 @@ impl Harness {
             Some((id, db, server)) => node.database(db).device(id).server(server),
             None => node.silent_client().max_apdu_length(frames.max_apdu()),
         };
-        let mut session = node.build().await.expect("mstp session must build");
-        session.start().await.expect("mstp session must start");
+        let mut node = node.build().await.expect("mstp node must build");
+        node.start().await.expect("mstp node must start");
         let peer = Arc::new(peer_end);
         let drain_peer = Arc::clone(&peer);
         // Drain only prevents loopback backpressure; assertions read the
@@ -262,7 +262,7 @@ impl Harness {
             while drain_peer.read(&mut buf).await.is_ok() {}
         });
         Self {
-            session,
+            node,
             peer,
             writes,
             drain,
@@ -273,11 +273,11 @@ impl Harness {
     pub async fn next_frame(&mut self) -> MstpFrame {
         let frame = match tokio::time::timeout(WAIT, self.writes.recv()).await {
             Ok(frame) => frame.expect("writes closed"),
-            Err(_) => panic!("session frame timed out; {}", self.link_report()),
+            Err(_) => panic!("node frame timed out; {}", self.link_report()),
         };
         assert_eq!(
-            frame.source, SESSION_MAC,
-            "one link owner: every session frame carries the session station"
+            frame.source, NODE_MAC,
+            "one link owner: every node frame carries the node station"
         );
         frame
     }
@@ -293,19 +293,19 @@ impl Harness {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             assert!(
                 !remaining.is_zero(),
-                "timed out waiting for session {what}; {}",
+                "timed out waiting for node {what}; {}",
                 self.link_report()
             );
             let frame = match tokio::time::timeout(remaining, self.writes.recv()).await {
                 Ok(frame) => frame.expect("writes closed"),
                 Err(_) => panic!(
-                    "session frame timed out waiting for {what}; {}",
+                    "node frame timed out waiting for {what}; {}",
                     self.link_report()
                 ),
             };
             assert_eq!(
-                frame.source, SESSION_MAC,
-                "one link owner: every session frame carries the session station"
+                frame.source, NODE_MAC,
+                "one link owner: every node frame carries the node station"
             );
             if accept(&frame) {
                 return frame;
@@ -316,7 +316,7 @@ impl Harness {
     /// The session's MAC state and counters, for a failure message: they
     /// tell a dropped request from a late or missing answer.
     pub fn link_report(&self) -> String {
-        match &self.session.link().mstp {
+        match &self.node.link().mstp {
             Some(diagnostics) => format!(
                 "node {:?}, {:?}",
                 diagnostics.node_state(),
@@ -360,11 +360,11 @@ impl Harness {
     /// so the next frame the MAC counts is this one.
     pub async fn peer_deliver(&self, frame: &MstpFrame) {
         let diagnostics = self
-            .session
+            .node
             .link()
             .mstp
             .clone()
-            .expect("an MS/TP session has diagnostics");
+            .expect("an MS/TP node has diagnostics");
         for _ in 0..DELIVERY_ATTEMPTS {
             let before = diagnostics.snapshot().mac;
             self.peer_send(frame).await;
@@ -374,7 +374,7 @@ impl Harness {
             let report = std::fmt::from_fn(|f| {
                 write!(
                     f,
-                    "the session to count the peer's frame; {}",
+                    "the node to count the peer's frame; {}",
                     self.link_report()
                 )
             });
@@ -391,12 +391,12 @@ impl Harness {
             }
             assert!(
                 !on_test_time(&self.mode),
-                "on paused time the session must take the peer's frame first time; {}",
+                "on paused time the node must take the peer's frame first time; {}",
                 self.link_report()
             );
         }
         panic!(
-            "the session dropped the peer's frame {DELIVERY_ATTEMPTS} times; {}",
+            "the node dropped the peer's frame {DELIVERY_ATTEMPTS} times; {}",
             self.link_report()
         );
     }
@@ -416,7 +416,7 @@ impl Harness {
         // every token it is given. A poll for another address is left to time
         // out; a token sent while the session polls would be an unexpected
         // frame there (Clause 9.5.6.8) and cost the token.
-        self.peer_send(&token_frame(SESSION_MAC, PEER_MAC)).await;
+        self.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
         for _ in 0..256 {
             let frame = self.wait_for(what, |_| true).await;
             if is_data(&frame) {
@@ -424,10 +424,10 @@ impl Harness {
             }
             match frame.frame_type {
                 FrameType::POLL_FOR_MASTER if frame.destination == PEER_MAC => {
-                    self.peer_send(&reply_to_poll(SESSION_MAC, PEER_MAC)).await;
+                    self.peer_send(&reply_to_poll(NODE_MAC, PEER_MAC)).await;
                 }
                 FrameType::TOKEN if frame.destination == PEER_MAC => {
-                    self.peer_send(&token_frame(SESSION_MAC, PEER_MAC)).await;
+                    self.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
                 }
                 _ => {}
             }
@@ -436,7 +436,7 @@ impl Harness {
     }
 
     pub async fn shutdown(mut self) {
-        self.session.stop().await.expect("session must stop");
+        self.node.stop().await.expect("node must stop");
         self.drain.abort();
     }
 }
@@ -504,7 +504,7 @@ pub fn read_request_npdu(invoke_id: u8, instance: u32) -> Bytes {
 pub fn data_expecting(instance: u32, invoke_id: u8) -> MstpFrame {
     MstpFrame {
         frame_type: FrameType::BACNET_DATA_EXPECTING_REPLY,
-        destination: SESSION_MAC,
+        destination: NODE_MAC,
         source: PEER_MAC,
         data: read_request_npdu(invoke_id, instance),
     }

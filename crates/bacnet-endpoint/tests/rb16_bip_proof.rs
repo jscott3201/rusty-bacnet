@@ -222,7 +222,7 @@ async fn bip_one_socket_bidirectional_and_device_inspection() {
         .server(read_only_server())
         .build()
         .await
-        .expect("bip session must build");
+        .expect("bip node must build");
     endpoint.start().await.unwrap();
     // Second start errs (start-once, no second socket).
     // Note: cannot call start again after move; assert via a fresh builder

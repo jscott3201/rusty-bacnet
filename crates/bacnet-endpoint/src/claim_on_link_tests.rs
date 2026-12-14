@@ -28,14 +28,14 @@ async fn start<T: TransportPort + 'static>(
     let identity = crate::DeviceIdentity::new(2852, 0)
         .unwrap()
         .with_protocol_revision(claimed);
-    let mut session = Node::builder(Prebuilt::new(transport))
+    let mut node = Node::builder(Prebuilt::new(transport))
         .device(identity)
         .server(BACnetServer::generic_builder())
         .build()
         .await
         .map_err(Error::from)?;
-    session.start().await.map_err(Error::from)?;
-    session.stop().await.map(|_| ())
+    node.start().await.map_err(Error::from)?;
+    node.stop().await.map(|_| ())
 }
 
 fn stopped_at_23(result: Result<(), Error>) -> bool {
@@ -48,7 +48,7 @@ fn stopped_at_23(result: Result<(), Error>) -> bool {
 }
 
 #[tokio::test]
-async fn a_session_on_a_secure_connect_link_stops_at_23() {
+async fn a_node_on_a_secure_connect_link_stops_at_23() {
     assert!(stopped_at_23(
         start(link(1, DataLink::Sc), ProtocolRevision::R24).await
     ));
@@ -61,7 +61,7 @@ async fn a_session_on_a_secure_connect_link_stops_at_23() {
 }
 
 #[tokio::test]
-async fn a_session_on_a_router_with_a_secure_connect_port_stops_at_23() {
+async fn a_node_on_a_router_with_a_secure_connect_port_stops_at_23() {
     for (second, claimed, refused) in [
         (DataLink::Sc, ProtocolRevision::R24, true),
         (DataLink::Sc, ProtocolRevision::R23, false),

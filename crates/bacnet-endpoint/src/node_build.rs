@@ -286,7 +286,7 @@ impl NodeSettings {
         self.check_shape(server, kind)?;
         if self.queue_capacity == 0 {
             return Err(refused(
-                "endpoint session queue capacity must be greater than zero",
+                "endpoint node queue capacity must be greater than zero",
             ));
         }
         self.requests.validate()?;

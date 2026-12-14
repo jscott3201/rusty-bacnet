@@ -8,7 +8,7 @@ use bacnet_types::enums::PropertyIdentifier;
 #[tokio::test(start_paused = true)]
 async fn who_is_fills_the_full_clients_table_in_each_scope() {
     let lab = lab(Kind::Device).await;
-    let client = lab.session.client().unwrap();
+    let client = lab.node.client().unwrap();
     let peer = Wire::mac(PEER);
     let mut events = client.device_events();
 
@@ -44,15 +44,15 @@ async fn who_is_fills_the_full_clients_table_in_each_scope() {
     assert_eq!(last.decode_npdu().destination.unwrap().network, 7);
 
     // A Who-Is from another node reaches both roles and upsets neither.
-    let seen = lab.session.client_seat_counters().apdus;
+    let seen = lab.node.client_seat_counters().apdus;
     let other = other_client(&lab.wire).await;
     other.who_is(Broadcast::Global, None).await.unwrap();
     wait_until_for(WAIT, "the Who-Is copied to the seat", async || {
-        lab.session.client_seat_counters().apdus > seen
+        lab.node.client_seat_counters().apdus > seen
     })
     .await;
-    assert!(lab.session.is_running());
-    assert_eq!(lab.session.client_seat_counters().full_drops, 0);
+    assert!(lab.node.is_running());
+    assert_eq!(lab.node.client_seat_counters().full_drops, 0);
     drop((client, other));
     stop(lab).await;
 }
@@ -60,7 +60,7 @@ async fn who_is_fills_the_full_clients_table_in_each_scope() {
 #[tokio::test(start_paused = true)]
 async fn the_full_client_reads_as_a_standalone_client_does() {
     let lab = lab(Kind::Device).await;
-    let client = lab.session.client().unwrap();
+    let client = lab.node.client().unwrap();
     let peer = Wire::mac(PEER);
 
     let value = client
@@ -143,8 +143,8 @@ async fn the_full_client_reads_as_a_standalone_client_does() {
     assert_eq!(client.local_mac(), Wire::mac(NODE).as_slice());
     assert_eq!(lab.node_link.starts(), 1);
     // Every answer found its owner: the session counted none unclaimed.
-    assert_eq!(lab.session.policy_counters().unclaimed_terminal, 0);
-    assert_eq!(lab.session.active_leases(), 0);
+    assert_eq!(lab.node.policy_counters().unclaimed_terminal, 0);
+    assert_eq!(lab.node.active_leases(), 0);
 
     drop(client);
     stop(lab).await;

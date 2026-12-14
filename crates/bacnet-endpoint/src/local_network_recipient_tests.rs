@@ -10,7 +10,7 @@ use bacnet_types::enums::{PropertyIdentifier, Reliability};
 use bacnet_types::primitives::PropertyValue;
 
 async fn reliability(endpoint: &Endpoint) -> Reliability {
-    let db = endpoint.session.database.as_ref().unwrap().read().await;
+    let db = endpoint.node.database.as_ref().unwrap().read().await;
     let PropertyValue::Enumerated(value) = db
         .get(&oid(ObjectType::AUDIT_REPORTER, 1))
         .unwrap()
@@ -84,7 +84,7 @@ async fn an_address_on_the_network_starts_unresolved_and_resolves_once_learned()
     audited_read(&mut endpoint, direct(), SINK).await;
     // Both recipients resolve: one copy to each, and no broadcast.
     let next = address(THIS_NETWORK, NEW_SINK);
-    bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
+    bounded_for(STEP, endpoint.node.write_audit_recipient(Some(next)))
         .await
         .unwrap();
     let (broadcasts, mut copies) = change_frames(&mut endpoint).await;
@@ -112,7 +112,7 @@ async fn a_replaced_number_unresolves_the_address_and_a_change_still_goes_ahead(
     // it: the new recipient gets the record, and a global broadcast
     // stands in for the old one's copy (Clause 12.11.66).
     let next = address(REMOTE_NETWORK, NEW_SINK);
-    bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
+    bounded_for(STEP, endpoint.node.write_audit_recipient(Some(next)))
         .await
         .unwrap();
     let (mut broadcasts, mut copies) = change_frames(&mut endpoint).await;
@@ -141,7 +141,7 @@ async fn an_address_off_a_number_known_at_startup_also_starts_unresolved() {
     );
     unreported_read(&mut endpoint).await;
     let next = address(THIS_NETWORK, NEW_SINK);
-    bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
+    bounded_for(STEP, endpoint.node.write_audit_recipient(Some(next)))
         .await
         .unwrap();
     let (mut broadcasts, mut copies) = change_frames(&mut endpoint).await;

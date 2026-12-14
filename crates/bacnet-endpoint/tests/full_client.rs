@@ -77,7 +77,7 @@ fn file_octets() -> Vec<u8> {
 /// The node under test and its peers.
 struct Lab {
     wire: Wire,
-    session: Node<TestTransport>,
+    node: Node<TestTransport>,
     /// What the node put on the link.
     node_sent: SendLog,
     node_link: TestTransportHandle,
@@ -124,11 +124,11 @@ async fn lab_with(kind: Kind, numbers: bool) -> Lab {
         }
         Kind::Silent => node.silent_client(),
     };
-    let mut session = node.build().await.unwrap();
-    session.start().await.unwrap();
+    let mut node = node.build().await.unwrap();
+    node.start().await.unwrap();
     Lab {
         wire,
-        session,
+        node,
         node_sent,
         node_link,
         peer,
@@ -263,7 +263,7 @@ fn network_messages(log: &SendLog) -> Vec<bacnet_npdu::NetworkMessageType> {
 /// Stop the lab once its full client is dropped, and check the node's
 /// transport stopped exactly once.
 async fn stop(mut lab: Lab) {
-    lab.session.stop().await.unwrap();
+    lab.node.stop().await.unwrap();
     assert_eq!(lab.node_link.stops(), 1);
     lab.peer.stop().await.unwrap();
 }

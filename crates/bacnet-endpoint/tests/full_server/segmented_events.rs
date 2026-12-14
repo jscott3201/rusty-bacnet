@@ -182,8 +182,8 @@ pub(super) fn refusals(log: &SendLog) -> usize {
 /// A node with both roles that segments both ways.
 pub(super) async fn both(wire: &Wire) -> (Node<TestTransport>, SendLog) {
     let mode = Segmentation::SEGMENTED_BOTH;
-    let (session, log, _link) = node(wire, identity(NODE_DEVICE, mode)).await;
-    (session, log)
+    let (node, log, _link) = node(wire, identity(NODE_DEVICE, mode)).await;
+    (node, log)
 }
 
 /// At windows of one and of four: the server acknowledges each window and
@@ -191,8 +191,8 @@ pub(super) async fn both(wire: &Wire) -> (Node<TestTransport>, SendLog) {
 #[tokio::test(start_paused = true)]
 async fn the_server_answers_and_the_client_publishes_once() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
 
     for (id, process, parts, window) in [(0x51, 11, 3, 1), (0x52, 12, 6, 4)] {
@@ -215,10 +215,10 @@ async fn the_server_answers_and_the_client_publishes_once() {
     };
     assert_eq!((acks(0x51), acks(0x52)), (3, 3));
     assert_eq!(refusals(&log), 0);
-    assert_eq!(session.client_seat_counters().full_drops, 0);
+    assert_eq!(node.client_seat_counters().full_drops, 0);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// One that comes whole is published as before, and the client hears whole
@@ -227,8 +227,8 @@ async fn the_server_answers_and_the_client_publishes_once() {
 #[tokio::test(start_paused = true)]
 async fn whole_and_segmented_notifications_are_published_in_order() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
 
     from_peer(&wire, &whole(0x61, 21));
@@ -245,7 +245,7 @@ async fn whole_and_segmented_notifications_are_published_in_order() {
     assert_eq!(refusals(&log), 0);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// Parameters that don't decode draw the server's Reject, whole or in
@@ -253,8 +253,8 @@ async fn whole_and_segmented_notifications_are_published_in_order() {
 #[tokio::test(start_paused = true)]
 async fn a_notification_that_does_not_decode_is_rejected_and_not_published() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
     // A process identifier, then a tag no notification has there.
     let broken = Bytes::from_static(&[0x09, 0x01, 0x7e, 0x01, 0x02, 0x03, 0x7f, 0x04]);
@@ -286,7 +286,7 @@ async fn a_notification_that_does_not_decode_is_rejected_and_not_published() {
     assert_eq!((segment_acks, refusals(&log)), (2, 2));
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A subscriber that falls behind loses the oldest notification, as with
@@ -294,9 +294,9 @@ async fn a_notification_that_does_not_decode_is_rejected_and_not_published() {
 #[tokio::test(start_paused = true)]
 async fn a_subscriber_that_falls_behind_holds_nothing_up() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
+    let (mut node, log) = both(&wire).await;
     let options = ClientOptions::default().with_event_channel_capacity(1);
-    let client = session.client_with(options).unwrap();
+    let client = node.client_with(options).unwrap();
     let mut events = client.event_notifications();
 
     for (id, process) in [(0x81, 31), (0x82, 32)] {
@@ -312,7 +312,7 @@ async fn a_subscriber_that_falls_behind_holds_nothing_up() {
     assert_eq!(refusals(&log), 0);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// The last segment, sent again before the answer, is acknowledged again
@@ -321,8 +321,8 @@ async fn a_subscriber_that_falls_behind_holds_nothing_up() {
 #[tokio::test(start_paused = true)]
 async fn a_repeated_segment_is_acknowledged_again_and_published_once() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
     let parts = event_segments(0x91, 41, 3, 1);
 
@@ -351,7 +351,7 @@ async fn a_repeated_segment_is_acknowledged_again_and_published_once() {
     assert_eq!(count(&log, acknowledged(0x91)), 1);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// The three notifications a client executes, each in segments on one
@@ -360,8 +360,8 @@ async fn a_repeated_segment_is_acknowledged_again_and_published_once() {
 #[tokio::test(start_paused = true)]
 async fn every_segmented_notification_is_published_once() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
     let mut covs = client.cov_notifications();
 
@@ -415,5 +415,5 @@ async fn every_segmented_notification_is_published_once() {
     assert_eq!(refusals(&log), 0);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }

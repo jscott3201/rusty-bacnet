@@ -36,11 +36,8 @@ const WAIT: Duration = Duration::from_secs(2);
 /// The pool the node's source Audit sends its records through: its
 /// server's, as a node that reports serves. (Before #2617 PR 5b a
 /// client-only session had a pool of its own.)
-fn pool<T: TransportPort + 'static>(session: &Node<T>) -> &Arc<NotificationTransactions> {
-    session
-        .server()
-        .expect("a serving node")
-        .notification_pool()
+fn pool<T: TransportPort + 'static>(node: &Node<T>) -> &Arc<NotificationTransactions> {
+    node.server().expect("a serving node").notification_pool()
 }
 
 fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
@@ -88,8 +85,8 @@ fn address(network: &NetworkLayer<TestTransport>) -> SocketAddrV4 {
 }
 /// A built node whose source Audit Reporter is selected and bound to
 /// `sink`, serving `db`.
-async fn session(db: ObjectDatabase, sink: &NetworkLayer<TestTransport>) -> Node<TestTransport> {
-    session_on(bus_port(), db, sink).await
+async fn node(db: ObjectDatabase, sink: &NetworkLayer<TestTransport>) -> Node<TestTransport> {
+    node_on(bus_port(), db, sink).await
 }
 /// [`session`] on `link`, such as a [`bus_port`] behind a test hook.
 ///
@@ -97,16 +94,16 @@ async fn session(db: ObjectDatabase, sink: &NetworkLayer<TestTransport>) -> Node
 /// server on its identity; this one lets any peer write, and decides
 /// mutations, as source Audit requires. (Before #2617 a client-only session
 /// reported without serving; a node with a Device always serves.)
-async fn session_on(
+async fn node_on(
     link: TestTransport,
     db: ObjectDatabase,
     sink: &NetworkLayer<TestTransport>,
 ) -> Node<TestTransport> {
-    session_with(link, db, sink, allowing()).await
+    node_with(link, db, sink, allowing()).await
 }
 /// [`session_on`], with the node's server from `server`, which must decide
 /// mutations.
-async fn session_with(
+async fn node_with(
     link: TestTransport,
     mut db: ObjectDatabase,
     sink: &NetworkLayer<TestTransport>,
@@ -121,7 +118,7 @@ async fn session_with(
     let requests = RequestSettings::new()
         .with_apdu_timeout(Duration::from_millis(100))
         .with_apdu_retries(0);
-    let mut session = Node::builder(Prebuilt::new(link))
+    let mut node = Node::builder(Prebuilt::new(link))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
         .requests(requests)
         .database(db)
@@ -130,10 +127,9 @@ async fn session_with(
         .build()
         .await
         .unwrap();
-    session
-        .source_audit_bindings
+    node.source_audit_bindings
         .push((oid(ObjectType::DEVICE, 999), address(sink)));
-    session
+    node
 }
 /// Check a record's timestamp: the Device's date and time where the
 /// node's server runs its clock (`clocked`), which the database reads
@@ -163,13 +159,13 @@ fn allowing<T: TransportPort + 'static>() -> bacnet_server::server::ServerBuilde
 /// for the tests that tell records apart by their number. (Before #2617
 /// these ran on client-only sessions, which had no server and so no clock;
 /// a node with a Device runs a server, whose start installs one.)
-async fn unclocked<T: TransportPort + 'static>(session: &Node<T>) {
-    let mut db = session.database.as_ref().unwrap().write().await;
+async fn unclocked<T: TransportPort + 'static>(node: &Node<T>) {
+    let mut db = node.database.as_ref().unwrap().write().await;
     db.set_clock_reader(None);
 }
 /// A silent client on its own [`bus_port`], with no database or source
 /// Audit.
-async fn bare_session() -> Node<TestTransport> {
+async fn bare_node() -> Node<TestTransport> {
     Node::builder(Prebuilt::new(bus_port()))
         .silent_client()
         .build()
@@ -242,8 +238,8 @@ fn notification(envelope: &ReceivedApdu, confirmed: bool) -> (BACnetAuditNotific
     assert_eq!(request.notifications.len(), 1);
     (request.notifications.remove(0), invoke)
 }
-async fn reliability<T: TransportPort + 'static>(session: &Node<T>) -> u32 {
-    let db = session.database.as_ref().unwrap().read().await;
+async fn reliability<T: TransportPort + 'static>(node: &Node<T>) -> u32 {
+    let db = node.database.as_ref().unwrap().read().await;
     let PropertyValue::Enumerated(value) = db
         .get(&selected())
         .unwrap()
@@ -258,8 +254,8 @@ async fn reliability<T: TransportPort + 'static>(session: &Node<T>) -> u32 {
 type Client = Arc<bacnet_client::client::BACnetClient<TestTransport>>;
 
 /// The one client a running session gives at a time.
-fn client_of(session: &Node<TestTransport>) -> Client {
-    Arc::new(session.client().unwrap())
+fn client_of(node: &Node<TestTransport>) -> Client {
+    Arc::new(node.client().unwrap())
 }
 
 /// A ReadProperty of `target()`, in a task of its own.
@@ -299,12 +295,12 @@ async fn source_read_wire_fields_modes_and_result_before_delivery() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for confirmed in [false, true] {
-        let mut session = session(database(confirmed), &sink).await;
-        session.start().await.unwrap();
-        let client = client_of(&session);
+        let mut node = node(database(confirmed), &sink).await;
+        node.start().await.unwrap();
+        let client = client_of(&node);
         assert!(records.try_recv().is_err());
         // Reserve a competing request ID to prove record IDs are not guessed.
-        let lease = session
+        let lease = node
             .coordinator
             .reserve(
                 bacnet_endpoint_core::coordinator::LeaseMetadata::notification(
@@ -370,9 +366,9 @@ async fn source_read_wire_fields_modes_and_result_before_delivery() {
             )
             .await;
         }
-        session.coordinator.cancel(lease).unwrap();
-        session.stop().await.unwrap();
-        assert_eq!(session.coordinator.active_count().unwrap(), 0);
+        node.coordinator.cancel(lease).unwrap();
+        node.stop().await.unwrap();
+        assert_eq!(node.coordinator.active_count().unwrap(), 0);
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -396,9 +392,9 @@ async fn source_read_identity_is_the_lowest_of_several_devices() {
             .unwrap(),
     )
     .unwrap();
-    let mut session = session(db, &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(db, &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = start_read(
         &client,
         peer.local_mac(),
@@ -414,7 +410,7 @@ async fn source_read_identity_is_the_lowest_of_several_devices() {
         record.source_device,
         BACnetRecipient::Device(oid(ObjectType::DEVICE, 123))
     );
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -427,10 +423,10 @@ async fn source_read_identity_is_the_lowest_of_several_devices() {
 async fn source_read_peer_and_local_failure_outcomes_are_not_success() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    unclocked(&session).await;
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
     for case in 0..7 {
         let read = start_read(
             &client,
@@ -509,7 +505,7 @@ async fn source_read_peer_and_local_failure_outcomes_are_not_success() {
             Some(BACnetTimeStamp::SequenceNumber(case))
         );
     }
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -520,10 +516,10 @@ async fn source_read_peer_and_local_failure_outcomes_are_not_success() {
 async fn source_read_dropped_waiter_retries_once_per_logical_request() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.client_config.requests = node.client_config.requests.with_apdu_retries(1);
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = start_read(
         &client,
         peer.local_mac(),
@@ -547,10 +543,10 @@ async fn source_read_dropped_waiter_retries_once_per_logical_request() {
             .is_err()
     );
     wait_until_for(WAIT, "the invoke ID is free", async || {
-        session.coordinator.active_count().unwrap() == 0
+        node.coordinator.active_count().unwrap() == 0
     })
     .await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -573,13 +569,13 @@ async fn source_read_selector_preflight_is_atomic_and_adapter_rejects_mutation()
                 None,
             )
             .unwrap();
-        let mut session = session(db, &sink).await;
-        assert!(session.start().await.is_err());
+        let mut node = node(db, &sink).await;
+        assert!(node.start().await.is_err());
         assert_eq!(
-            session.lifecycle.load(Ordering::Acquire),
+            node.lifecycle.load(Ordering::Acquire),
             Lifecycle::Ready as u8
         );
-        let db = Arc::get_mut(session.database.as_mut().unwrap())
+        let db = Arc::get_mut(node.database.as_mut().unwrap())
             .unwrap()
             .get_mut();
         let object = db.get_mut(&selected()).unwrap();
@@ -601,9 +597,9 @@ async fn source_read_selector_preflight_is_atomic_and_adapter_rejects_mutation()
                 None,
             )
             .unwrap();
-        session.start().await.unwrap();
+        node.start().await.unwrap();
         {
-            let mut db = session.database.as_ref().unwrap().write().await;
+            let mut db = node.database.as_ref().unwrap().write().await;
             let object = db.get_mut(&selected()).unwrap();
             assert!(
                 object
@@ -626,7 +622,7 @@ async fn source_read_selector_preflight_is_atomic_and_adapter_rejects_mutation()
                 PropertyValue::Enumerated(AuditLevel::AUDIT_ALL.to_raw())
             );
         }
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
     sink.stop().await.unwrap();
 }
@@ -686,9 +682,9 @@ async fn source_read_ignores_remote_and_same_oid_local_value_object_policy() {
         AnalogValueObject::new(7, "unrelated same OID", EngineeringUnits::DEGREES_CELSIUS).unwrap();
     local.set_audit_policy(policy);
     db.add(Box::new(local)).unwrap();
-    let mut session = session(db, &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(db, &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     for property in [
         PropertyIdentifier::AUDITABLE_OPERATIONS,
         PropertyIdentifier::PRESENT_VALUE,
@@ -709,7 +705,7 @@ async fn source_read_ignores_remote_and_same_oid_local_value_object_policy() {
         assert!(record.target_value.is_none() && record.current_value.is_none());
     }
     assert!(records.try_recv().is_err());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     remote_server.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

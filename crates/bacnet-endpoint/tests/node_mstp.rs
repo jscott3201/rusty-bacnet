@@ -88,7 +88,7 @@ fn confirmed(invoke_id: u8, service: ConfirmedServiceChoice, parameters: BytesMu
 fn to_node(frame_type: FrameType, apdu: Bytes, expecting_reply: bool) -> MstpFrame {
     MstpFrame {
         frame_type,
-        destination: SESSION_MAC,
+        destination: NODE_MAC,
         source: PEER_MAC,
         data: local_npdu(apdu, expecting_reply),
     }
@@ -121,7 +121,7 @@ async fn data_to_peer_within(h: &mut Harness, wait: Duration) -> Vec<Apdu> {
     tokio::time::sleep(wait).await;
     let mut found = Vec::new();
     while let Ok(frame) = h.writes.try_recv() {
-        assert_eq!(frame.source, SESSION_MAC);
+        assert_eq!(frame.source, NODE_MAC);
         if frame.destination == PEER_MAC
             && let Some(apdu) = apdu(&frame)
         {
@@ -145,8 +145,8 @@ async fn prompt_impl(mode: MstpExecutionMode, frames: Frames) {
         .await;
     assert!(!postponed, "the prompt answer had a Reply Postponed first");
     expect_present_value(&reply, 9, 11.0);
-    assert_eq!(h.session.server_seat_counters().apdus, 1);
-    assert_eq!(h.session.policy_counters().no_server_role, 0);
+    assert_eq!(h.node.server_seat_counters().apdus, 1);
+    assert_eq!(h.node.policy_counters().no_server_role, 0);
     h.shutdown().await;
 }
 
@@ -182,9 +182,9 @@ fn cov_notification(invoke_id: u8) -> Bytes {
 /// opportunity, once, with the request's invoke ID.
 async fn postponed_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = node(mode, frames).await;
-    let client = h.session.client().expect("the node's full client");
+    let client = h.node.client().expect("the node's full client");
     let mut heard = client.cov_notifications();
-    let db = Arc::clone(h.session.server().expect("the full server").database());
+    let db = Arc::clone(h.node.server().expect("the full server").database());
     let held = db.write().await;
     h.peer_deliver(&data_expecting(1, 33)).await;
     h.wait_for("Reply Postponed", |frame| {
@@ -193,8 +193,8 @@ async fn postponed_impl(mode: MstpExecutionMode, frames: Frames) {
     .await;
 
     let (client_apdus, server_apdus) = (
-        h.session.client_seat_counters().apdus,
-        h.session.server_seat_counters().apdus,
+        h.node.client_seat_counters().apdus,
+        h.node.server_seat_counters().apdus,
     );
     let notification = to_node(
         FrameType::BACNET_DATA_EXPECTING_REPLY,
@@ -213,8 +213,8 @@ async fn postponed_impl(mode: MstpExecutionMode, frames: Frames) {
         ),
         "{ack:?}"
     );
-    assert_eq!(h.session.client_seat_counters().apdus, client_apdus + 1);
-    assert_eq!(h.session.server_seat_counters().apdus, server_apdus);
+    assert_eq!(h.node.client_seat_counters().apdus, client_apdus + 1);
+    assert_eq!(h.node.server_seat_counters().apdus, server_apdus);
     let received = bounded_for(WAIT, heard.recv()).await.unwrap();
     assert_eq!(received.subscriber_process_identifier(), 4);
 
@@ -261,7 +261,7 @@ fn simple_ack(invoke_id: u8, service: ConfirmedServiceChoice) -> Bytes {
 /// request it sends the peer, until `count` have come: what each was.
 async fn answer_requests(h: &mut Harness, count: usize) -> Vec<ConfirmedRequest> {
     let mut answered = Vec::new();
-    h.peer_send(&token_frame(SESSION_MAC, PEER_MAC)).await;
+    h.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
     for _ in 0..256 {
         let frame = h.wait_for("the node's requests", |_| true).await;
         if frame.frame_type == FrameType::BACNET_DATA_EXPECTING_REPLY
@@ -283,7 +283,7 @@ async fn answer_requests(h: &mut Harness, count: usize) -> Vec<ConfirmedRequest>
             };
             h.peer_send(&MstpFrame {
                 frame_type: FrameType::BACNET_DATA_NOT_EXPECTING_REPLY,
-                destination: SESSION_MAC,
+                destination: NODE_MAC,
                 source: PEER_MAC,
                 data: reply,
             })
@@ -296,10 +296,10 @@ async fn answer_requests(h: &mut Harness, count: usize) -> Vec<ConfirmedRequest>
         }
         match frame.frame_type {
             FrameType::POLL_FOR_MASTER if frame.destination == PEER_MAC => {
-                h.peer_send(&reply_to_poll(SESSION_MAC, PEER_MAC)).await;
+                h.peer_send(&reply_to_poll(NODE_MAC, PEER_MAC)).await;
             }
             FrameType::TOKEN if frame.destination == PEER_MAC => {
-                h.peer_send(&token_frame(SESSION_MAC, PEER_MAC)).await;
+                h.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
             }
             _ => {}
         }
@@ -314,7 +314,7 @@ async fn answer_requests(h: &mut Harness, count: usize) -> Vec<ConfirmedRequest>
 /// goes no second time.
 async fn one_pool_impl(mode: MstpExecutionMode, frames: Frames) {
     let mut h = node(mode, frames).await;
-    let client = Arc::new(h.session.client().expect("the node's full client"));
+    let client = Arc::new(h.node.client().expect("the node's full client"));
     h.peer_deliver(&to_node(
         FrameType::BACNET_DATA_EXPECTING_REPLY,
         subscribe(5),
@@ -363,8 +363,8 @@ async fn one_pool_impl(mode: MstpExecutionMode, frames: Frames) {
         )),
         "the notification went again: {more:?}"
     );
-    assert_eq!(h.session.active_leases(), 0);
-    assert_eq!(h.session.policy_counters().unclaimed_terminal, 0);
+    assert_eq!(h.node.active_leases(), 0);
+    assert_eq!(h.node.policy_counters().unclaimed_terminal, 0);
     drop(client);
     h.shutdown().await;
 }

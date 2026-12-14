@@ -49,9 +49,9 @@ async fn node_of(kind: Kind) -> (Node<TestTransport>, TestTransportHandle) {
             .server(read_only_server()),
         Kind::Silent => node.silent_client(),
     };
-    let mut session = node.build().await.unwrap();
-    session.start().await.unwrap();
-    (session, handle)
+    let mut node = node.build().await.unwrap();
+    node.start().await.unwrap();
+    (node, handle)
 }
 
 /// [`node_of`] a Device.
@@ -193,11 +193,11 @@ async fn a_dropped_requests_invoke_id_is_not_leased_again_while_its_frame_is_que
         } else {
             256
         };
-        let (mut session, link) = node_of(kind).await;
-        let client = Arc::new(session.client().unwrap());
+        let (mut node, link) = node_of(kind).await;
+        let client = Arc::new(node.client().unwrap());
         let hold = client.apdu_timeout();
         let held_id = dropped_with_its_frame_queued(&client, &link, in_send).await;
-        assert_eq!(session.active_leases(), 1, "held from the drop");
+        assert_eq!(node.active_leases(), 1, "held from the drop");
 
         for _ in 1..share {
             drop(request(&client, 0x02));
@@ -211,10 +211,7 @@ async fn a_dropped_requests_invoke_id_is_not_leased_again_while_its_frame_is_que
         let refused = request(&client, PROBE).await.unwrap();
         assert!(exhausted(&refused), "{refused:?}");
         if both {
-            let server = session
-                .coordinator()
-                .room(LeaseOwner::Notification)
-                .unwrap();
+            let server = node.coordinator().room(LeaseOwner::Notification).unwrap();
             assert_eq!(
                 (server.available, server.reserve_left),
                 (NOTIFICATION_RESERVE, Some(NOTIFICATION_RESERVE)),
@@ -239,10 +236,10 @@ async fn a_dropped_requests_invoke_id_is_not_leased_again_while_its_frame_is_que
         if !both {
             assert_eq!(given, [held_id]);
         }
-        assert_eq!(session.coordinator().held_count(), 0);
+        assert_eq!(node.coordinator().held_count(), 0);
 
         probe.abort();
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
 }
 
@@ -250,21 +247,21 @@ async fn a_dropped_requests_invoke_id_is_not_leased_again_while_its_frame_is_que
 /// then: nothing is held on the success path.
 #[tokio::test(start_paused = true)]
 async fn an_answered_requests_invoke_id_is_free_at_once() {
-    let (mut session, link) = node().await;
-    let client = Arc::new(session.client().unwrap());
+    let (mut node, link) = node().await;
+    let client = Arc::new(node.client().unwrap());
     let answered = request(&client, 0x01);
     link.sent().wait_for_len(1).await;
     let invoke_id = requests_sent(&link.sent())[0].0;
-    assert_eq!(session.active_leases(), 1);
+    assert_eq!(node.active_leases(), 1);
 
     let asked = tokio::time::Instant::now();
     simple_ack(&link, invoke_id).await;
     assert!(answered.await.unwrap().unwrap().is_empty());
     settle().await;
-    assert_eq!(session.active_leases(), 0, "free as the answer came");
-    assert_eq!(session.coordinator().held_count(), 0);
+    assert_eq!(node.active_leases(), 0, "free as the answer came");
+    assert_eq!(node.coordinator().held_count(), 0);
     assert_eq!(tokio::time::Instant::now(), asked);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A node that stops, or is dropped, while a dropped request's hold is
@@ -272,18 +269,18 @@ async fn an_answered_requests_invoke_id_is_free_at_once() {
 #[tokio::test(start_paused = true)]
 async fn a_nodes_stop_or_drop_ends_a_dropped_requests_hold_there() {
     for dropped in [false, true] {
-        let (mut session, link) = node().await;
-        let coordinator = session.coordinator();
-        let client = Arc::new(session.client().unwrap());
+        let (mut node, link) = node().await;
+        let coordinator = node.coordinator();
+        let client = Arc::new(node.client().unwrap());
         dropped_with_its_frame_queued(&client, &link, false).await;
         assert_eq!(coordinator.active_count().unwrap(), 1, "held");
         assert_eq!(coordinator.held_count(), 1);
 
         let before = tokio::time::Instant::now();
         if dropped {
-            drop(session);
+            drop(node);
         } else {
-            session.stop().await.unwrap();
+            node.stop().await.unwrap();
         }
         assert_eq!(coordinator.active_count().unwrap(), 0, "dropped: {dropped}");
         assert_eq!(coordinator.held_count(), 0);

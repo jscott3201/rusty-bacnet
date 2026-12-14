@@ -25,6 +25,6 @@ mod wrapped_node_tests;
 pub use bacnet_transport::link;
 pub use identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
 pub use node::{
-    Node, NodeBuilder, NodeCounters, PolicyCountersSnapshot, RequestSettings, SessionExit,
-    StartError, read_only_server,
+    ClassifierCounters, Node, NodeBuilder, NodeCounters, NodeExit, RequestSettings, StartError,
+    read_only_server,
 };

@@ -16,49 +16,46 @@ use crate::{Node, read_only_server};
 /// frame tap and its local address, and its full client sends from the
 /// node's one socket. Real UDP on loopback, so real time.
 #[tokio::test]
-async fn a_wrapped_bip_session_keeps_its_link_calls_and_one_socket() {
-    let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
+async fn a_wrapped_bip_node_keeps_its_link_calls_and_one_socket() {
+    let mut node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
         .map_transport(AnyTransport::from)
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    assert!(session.link().bip.is_some(), "taken before the wrap");
-    session.start().await.unwrap();
-    let local = session.bip_local_address().expect("running");
-    assert!(
-        session.frames(4).is_some(),
-        "the tap, taken before the wrap"
-    );
-    let client = session.client().unwrap();
+    assert!(node.link().bip.is_some(), "taken before the wrap");
+    node.start().await.unwrap();
+    let local = node.bip_local_address().expect("running");
+    assert!(node.frames(4).is_some(), "the tap, taken before the wrap");
+    let client = node.client().unwrap();
     let (ip, port) =
         bacnet_transport::bvll::decode_bip_mac(client.transport().local_mac()).unwrap();
     assert_eq!((Ipv4Addr::from(ip), port), (*local.ip(), local.port()));
     assert!(client.transport().bip_transport().is_some());
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// An MS/TP node over `AnyTransport`, its serial port boxed, keeps its
 /// diagnostics: the handle taken before the wrap still counts what the
 /// wrapped transport does, here the read error a closed port gives.
 #[tokio::test]
-async fn a_wrapped_mstp_session_keeps_its_diagnostics() {
+async fn a_wrapped_mstp_node_keeps_its_diagnostics() {
     let (serial, peer) = LoopbackSerial::pair();
-    let mut session = Node::builder(MstpLink::new(serial, 3))
+    let mut node = Node::builder(MstpLink::new(serial, 3))
         .silent_client()
         .map_transport(AnyTransport::from)
         .build()
         .await
         .unwrap();
-    let diagnostics = session.link().mstp.clone().expect("taken before the wrap");
-    session.start().await.unwrap();
+    let diagnostics = node.link().mstp.clone().expect("taken before the wrap");
+    node.start().await.unwrap();
     assert_eq!(diagnostics.snapshot().serial_read_errors, 0);
     drop(peer);
     bacnet_test_support::wait_until("the closed port's read error to be counted", async || {
         diagnostics.snapshot().serial_read_errors != 0
     })
     .await;
-    let _ = session.stop().await;
+    let _ = node.stop().await;
 }

@@ -229,7 +229,7 @@ fn identity_iam_bytes_match_server_discovery_construction() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn session_identity_overrides_480_and_iam_broadcasts() {
+async fn node_identity_overrides_480_and_iam_broadcasts() {
     // A silent client's 480 default is kept; a node's identity overrides it
     // to 1476. I-Am broadcast derives from identity.
     let id = DeviceIdentity::new(77, 11)
@@ -453,7 +453,7 @@ fn network_port_entry_rule_documents_configured_address() {
 }
 
 #[tokio::test]
-async fn standalone_session_keeps_480_default() {
+async fn standalone_node_keeps_480_default() {
     // No identity => the silent client's 480 untouched (no existing-test churn).
     let (t, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let s = Node::builder(Prebuilt::new(t))

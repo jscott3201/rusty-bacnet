@@ -18,13 +18,13 @@ async fn source_read_delay_preflight_is_atomic_and_adapter_rejects_even_zero() {
                 Some(bacnet_objects::audit::AuditSendDelay::new(seconds).unwrap()),
             )
             .unwrap();
-        let mut session = session(db, &sink).await;
-        assert!(session.start().await.is_err());
+        let mut node = node(db, &sink).await;
+        assert!(node.start().await.is_err());
         assert_eq!(
-            session.lifecycle.load(Ordering::Acquire),
+            node.lifecycle.load(Ordering::Acquire),
             Lifecycle::Ready as u8
         );
-        let db = Arc::get_mut(session.database.as_mut().unwrap())
+        let db = Arc::get_mut(node.database.as_mut().unwrap())
             .unwrap()
             .get_mut();
         let object = db.get_mut(&selected()).unwrap();
@@ -46,9 +46,9 @@ async fn source_read_delay_preflight_is_atomic_and_adapter_rejects_even_zero() {
                 None,
             )
             .unwrap();
-        session.start().await.unwrap();
+        node.start().await.unwrap();
         {
-            let mut db = session.database.as_ref().unwrap().write().await;
+            let mut db = node.database.as_ref().unwrap().write().await;
             let object = db.get_mut(&selected()).unwrap();
             assert!(
                 object
@@ -71,7 +71,7 @@ async fn source_read_delay_preflight_is_atomic_and_adapter_rejects_even_zero() {
                 PropertyValue::Enumerated(AuditLevel::AUDIT_ALL.to_raw())
             );
         }
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
     sink.stop().await.unwrap();
 }

@@ -47,7 +47,7 @@ async fn the_high_level_client_discovers_and_reads_over_a_nodes_client() {
     let (identity, database) = device(NODE_DEVICE, 20.0);
     let port = wire.port(NODE);
     let link = port.handle();
-    let mut session = Node::builder(Prebuilt::new(port.build()))
+    let mut node = Node::builder(Prebuilt::new(port.build()))
         .device(identity)
         .database(database)
         .server(read_only_server())
@@ -55,7 +55,7 @@ async fn the_high_level_client_discovers_and_reads_over_a_nodes_client() {
         .await
         .unwrap();
 
-    let client = Client::over(session.client().unwrap());
+    let client = Client::over(node.client().unwrap());
     // Discovery in each scope the link can answer: this network, every
     // network, and the one station.
     let wait = Duration::from_millis(500);
@@ -104,7 +104,7 @@ async fn the_high_level_client_discovers_and_reads_over_a_nodes_client() {
 
     // Every handle on the full client goes before the node stops its link.
     drop((by_address, by_instance, client, other));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     assert_eq!(link.stops(), 1);
     peer.stop().await.unwrap();
 }

@@ -56,7 +56,7 @@ async fn registered_port_routed_read_uses_receiving_owner_not_remote_number() {
 /// A server and an endpoint session alike reassemble a segmented read of
 /// the registered port, the session segmenting as its identity says (#2617).
 #[tokio::test]
-async fn registered_port_reassembled_routed_read_on_a_server_and_a_session() {
+async fn registered_port_reassembled_routed_read_on_a_server_and_a_node() {
     for full in [true, false] {
         let mut owner = if full {
             let id =

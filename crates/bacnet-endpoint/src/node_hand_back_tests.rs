@@ -48,16 +48,16 @@ async fn reads_every_object(wire: &Wire, objects: &[ObjectIdentifier]) {
 async fn serves_every_object(database: ObjectDatabase) {
     let expected = objects(&database);
     let wire = Wire::new();
-    let mut session = Node::builder(Prebuilt::new(wire.port(NODE).build()))
+    let mut node = Node::builder(Prebuilt::new(wire.port(NODE).build()))
         .device(identity())
         .database(database)
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     reads_every_object(&wire, &expected).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A routed source Audit binding to network 0, which every build refuses.
@@ -190,17 +190,17 @@ async fn a_link_that_wont_start_hands_the_database_back() {
         } else {
             vec![identity().device_oid()]
         };
-        let mut session = node.build().await.unwrap();
-        let (error, mut db) = handed_back(session.start().await.unwrap_err());
+        let mut node = node.build().await.unwrap();
+        let (error, mut db) = handed_back(node.start().await.unwrap_err());
         assert!(matches!(error, Error::Transport(_)), "{error}");
         assert_eq!(objects(&db), expected);
         // Nothing serves it, so its claim is its holder's to set (#2846).
         assert!(!db.is_served());
         db.set_protocol_revision(db.protocol_revision()).unwrap();
-        assert!(!session.can_start(), "the session ended");
-        let again = session.start().await.unwrap_err();
+        assert!(!node.can_start(), "the node ended");
+        let again = node.start().await.unwrap_err();
         assert!(again.database().is_none(), "{again}");
-        assert!(session.stop().await.is_err());
+        assert!(node.stop().await.is_err());
         serves_every_object(db).await;
     }
 }
@@ -211,33 +211,26 @@ async fn a_link_that_wont_start_hands_the_database_back() {
 /// identity, which the build now refuses; a Device the database does not
 /// hold is refused before the link.)
 #[tokio::test(start_paused = true)]
-async fn a_refusal_before_the_link_keeps_the_database_with_the_session() {
+async fn a_refusal_before_the_link_keeps_the_database_with_the_node() {
     let wire = Wire::new();
     let db = database();
     let expected = objects(&db);
     let other = crate::DeviceIdentity::new(NODE_DEVICE + 1, 42).unwrap();
-    let mut session = Node::builder(Prebuilt::new(wire.port(NODE).build()))
+    let mut node = Node::builder(Prebuilt::new(wire.port(NODE).build()))
         .device(other)
         .database(db)
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    let refused = session.start().await.unwrap_err();
+    let refused = node.start().await.unwrap_err();
     assert!(
         refused.to_string().contains("must match identity"),
         "{refused}"
     );
     assert!(refused.database().is_none());
-    assert!(
-        session.can_start(),
-        "the session can be corrected and retried"
-    );
-    let db = session
-        .into_database()
-        .await
-        .ok()
-        .expect("the session lets go");
+    assert!(node.can_start(), "the node can be corrected and retried");
+    let db = node.into_database().await.ok().expect("the node lets go");
     assert_eq!(objects(&db), expected, "the database came back whole");
     serves_every_object(db).await;
 }
@@ -322,14 +315,14 @@ async fn a_server_build_the_started_link_refuses_hands_the_database_back() {
     let (db, server) = audited();
     let expected = objects(&db);
     let link = reporting_link(&Wire::new(), STATION);
-    let mut session = Node::builder(Prebuilt::new(link))
+    let mut node = Node::builder(Prebuilt::new(link))
         .device(identity())
         .database(db)
         .server(server)
         .build()
         .await
         .unwrap();
-    let (error, db) = handed_back(session.start().await.unwrap_err());
+    let (error, db) = handed_back(node.start().await.unwrap_err());
     assert!(
         error.remote()
             == Some(RemoteError::Error {
@@ -338,20 +331,20 @@ async fn a_server_build_the_started_link_refuses_hands_the_database_back() {
             }),
         "{error}"
     );
-    assert!(session.server().is_none());
+    assert!(node.server().is_none());
     assert_eq!(objects(&db), expected);
     let wire = Wire::new();
     let unicast = std::net::SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 255), 0xBAC0);
-    let mut session = Node::builder(Prebuilt::new(reporting_link(&wire, unicast)))
+    let mut node = Node::builder(Prebuilt::new(reporting_link(&wire, unicast)))
         .device(identity())
         .database(db)
         .server(audited().1)
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     reads_every_object(&wire, &expected).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// Refusals once the start has built its server.
@@ -379,7 +372,7 @@ async fn a_published_port_comes_back_as_configured() {
         .inner(link())
         .unicast(bacnet_transport::test_transport::SendMode::Forward)
         .broadcast(bacnet_transport::test_transport::SendMode::Forward);
-    let mut session = Node::builder(Prebuilt::new(broadcasting(refusing, STATION)))
+    let mut node = Node::builder(Prebuilt::new(broadcasting(refusing, STATION)))
         .device(identity.clone())
         .database(db)
         .registered_network_port(port)
@@ -387,8 +380,8 @@ async fn a_published_port_comes_back_as_configured() {
         .build()
         .await
         .unwrap();
-    let (_, db) = handed_back(session.start().await.unwrap_err());
-    let mut session = Node::builder(Prebuilt::new(link()))
+    let (_, db) = handed_back(node.start().await.unwrap_err());
+    let mut node = Node::builder(Prebuilt::new(link()))
         .device(identity)
         .database(db)
         .registered_network_port(port)
@@ -396,13 +389,12 @@ async fn a_published_port_comes_back_as_configured() {
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     assert!(
-        session
-            .bip_local_address()
+        node.bip_local_address()
             .is_some_and(|bound| bound.port() != 0)
     );
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A session's database is frozen at its claim from the start to the stop
@@ -410,25 +402,25 @@ async fn a_published_port_comes_back_as_configured() {
 /// is refused, the one to the claim it has included, and once it has
 /// stopped the database takes one again.
 #[tokio::test(start_paused = true)]
-async fn the_claim_is_fixed_from_the_start_of_a_session_to_its_stop() {
+async fn the_claim_is_fixed_from_the_start_of_a_node_to_its_stop() {
     use bacnet_types::protocol_revision::RevisionError;
     let wire = Wire::new();
-    let mut session = Node::builder(Prebuilt::new(wire.port(NODE).build()))
+    let mut node = Node::builder(Prebuilt::new(wire.port(NODE).build()))
         .device(identity())
         .database(database())
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let db = Arc::clone(session.database.as_ref().expect("the session's database"));
+    node.start().await.unwrap();
+    let db = Arc::clone(node.database.as_ref().expect("the node's database"));
     let claimed = db.read().await.protocol_revision();
     assert!(db.read().await.is_served());
     assert!(matches!(
         db.write().await.set_protocol_revision(claimed),
         Err(Error::Revision(RevisionError::Serving { claimed: kept })) if kept == claimed
     ));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     assert!(!db.read().await.is_served());
     db.write().await.set_protocol_revision(claimed).unwrap();
 }
@@ -440,7 +432,7 @@ async fn the_claim_is_fixed_from_the_start_of_a_session_to_its_stop() {
 async fn a_start_cancelled_after_the_link_leaves_the_claim_fixed_until_the_stop() {
     use bacnet_types::protocol_revision::RevisionError;
     let wire = Wire::new();
-    let mut session = Node::builder(Prebuilt::new(wire.port(NODE).build()))
+    let mut node = Node::builder(Prebuilt::new(wire.port(NODE).build()))
         .device(identity())
         .database(database())
         .server(read_only_server())
@@ -451,21 +443,21 @@ async fn a_start_cancelled_after_the_link_leaves_the_claim_fixed_until_the_stop(
         after_link: Duration::from_secs(5),
         ..Default::default()
     };
-    let start = Box::pin(super::super::START_PAUSES.scope(pauses, session.start()));
+    let start = Box::pin(super::super::START_PAUSES.scope(pauses, node.start()));
     assert!(
         tokio::time::timeout(Duration::from_millis(10), start)
             .await
             .is_err()
     );
-    assert!(session.is_running(), "the cancelled start left it running");
-    let db = Arc::clone(session.database.as_ref().expect("the session's database"));
+    assert!(node.is_running(), "the cancelled start left it running");
+    let db = Arc::clone(node.database.as_ref().expect("the node's database"));
     let claimed = db.read().await.protocol_revision();
     assert!(db.read().await.is_served());
     assert!(matches!(
         db.write().await.set_protocol_revision(claimed),
         Err(Error::Revision(RevisionError::Serving { .. }))
     ));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     assert!(!db.read().await.is_served());
     db.write().await.set_protocol_revision(claimed).unwrap();
 }

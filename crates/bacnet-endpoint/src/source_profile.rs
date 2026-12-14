@@ -104,7 +104,7 @@ impl<T: TransportPort + 'static> Node<T> {
     ) -> Result<crate::source_audit::recipient::SourceRoutes, Error> {
         use crate::source_audit::recipient::{SourceLink, SourceRoutes};
         // A link that gives no unicast facts offers source Audit nothing.
-        let no_link = || Error::unsupported("source Audit requires the session's link");
+        let no_link = || Error::unsupported("source Audit requires the node's link");
         let ingress = self.ingress.as_ref().ok_or_else(no_link)?;
         match ingress.bip_broadcast_endpoint() {
             Some(broadcast) => {
@@ -163,7 +163,7 @@ impl<T: TransportPort + 'static> Node<T> {
             .is_some_and(|identity| device.instance_number() != identity.instance())
         {
             return Err(Error::invalid_config(
-                "source Audit Reporter local Device does not match session identity",
+                "source Audit Reporter local Device does not match node identity",
             ));
         }
         let recipient = db

@@ -229,7 +229,7 @@ async fn registered_port_endpoint_cancelled_start_and_stop_join_same_cleanup() {
     let control = Control::new();
     control.hold_start.store(true, Ordering::SeqCst);
     let id = identity();
-    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+    let mut node = Node::builder(Prebuilt::new(controlled(control.clone())))
         .database(id.build_database().unwrap())
         .device(id)
         .registered_network_port(port())
@@ -237,22 +237,22 @@ async fn registered_port_endpoint_cancelled_start_and_stop_join_same_cleanup() {
         .build()
         .await
         .unwrap();
-    let db = session.database.as_ref().unwrap().clone();
+    let db = node.database.as_ref().unwrap().clone();
     {
-        let start = session.start();
+        let start = node.start();
         tokio::pin!(start);
         tokio::select! { result = &mut start => panic!("held start returned: {result:?}"), _ = bounded(control.started.notified()) => {} }
     }
-    assert!(session.bip_local_address().is_none());
+    assert!(node.bip_local_address().is_none());
     assert_protected(&db).await;
     {
-        let stop = session.stop();
+        let stop = node.stop();
         tokio::pin!(stop);
         tokio::select! { result = &mut stop => panic!("held stop returned: {result:?}"), _ = bounded(control.stop_entered.notified()) => {} }
     }
     assert_protected(&db).await;
     control.release.add_permits(1);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     assert!(!control.alive());
     assert!(db.write().await.remove(&port()).unwrap().is_some());
 }
@@ -261,7 +261,7 @@ async fn registered_port_endpoint_cancelled_start_and_stop_join_same_cleanup() {
 async fn registered_port_endpoint_cleanup_error_is_reported() {
     let control = Control::new();
     let id = identity();
-    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+    let mut node = Node::builder(Prebuilt::new(controlled(control.clone())))
         .database(id.build_database().unwrap())
         .device(id)
         .registered_network_port(port())
@@ -269,15 +269,14 @@ async fn registered_port_endpoint_cleanup_error_is_reported() {
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     control.stop_outcome.store(1, Ordering::SeqCst);
     control.release.add_permits(1);
-    assert!(session.stop().await.is_err());
-    assert!(session.bip_local_address().is_none());
+    assert!(node.stop().await.is_err());
+    assert!(node.bip_local_address().is_none());
     spin_until("the link's cleanup to end", async || !control.alive()).await;
     assert!(
-        session
-            .database
+        node.database
             .as_ref()
             .unwrap()
             .write()
@@ -313,7 +312,7 @@ async fn registered_port_server_cleanup_panic_releases_only_with_final_abort() {
 async fn registered_port_active_endpoint_cancelled_stop_retains_and_then_releases() {
     let control = Control::new();
     let id = identity();
-    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+    let mut node = Node::builder(Prebuilt::new(controlled(control.clone())))
         .database(id.build_database().unwrap())
         .device(id)
         .registered_network_port(port())
@@ -321,17 +320,17 @@ async fn registered_port_active_endpoint_cancelled_stop_retains_and_then_release
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let db = session.database.as_ref().unwrap().clone();
+    node.start().await.unwrap();
+    let db = node.database.as_ref().unwrap().clone();
     {
-        let stop = session.stop();
+        let stop = node.stop();
         tokio::pin!(stop);
         tokio::select! { result=&mut stop => panic!("held stop returned: {result:?}"), _=bounded(control.stop_entered.notified())=>{} }
     }
-    assert!(session.bip_local_address().is_none());
+    assert!(node.bip_local_address().is_none());
     assert_protected(&db).await;
     control.release.add_permits(1);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     assert!(!control.alive());
     assert!(db.write().await.remove(&port()).unwrap().is_some());
 }
@@ -355,7 +354,7 @@ async fn both_registered_bip_snapshots_use_local_capacity_not_smaller_egress() {
 
     let control = Control::new();
     let id = identity();
-    let mut session = Node::builder(Prebuilt::new(controlled(control.clone())))
+    let mut node = Node::builder(Prebuilt::new(controlled(control.clone())))
         .database(id.build_database().unwrap())
         .device(id)
         .registered_network_port(port())
@@ -363,10 +362,9 @@ async fn both_registered_bip_snapshots_use_local_capacity_not_smaller_egress() {
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     assert_eq!(
-        session
-            .database
+        node.database
             .as_ref()
             .unwrap()
             .read()
@@ -378,7 +376,7 @@ async fn both_registered_bip_snapshots_use_local_capacity_not_smaller_egress() {
         PropertyValue::Unsigned(1476)
     );
     control.release.add_permits(1);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A session over a registered port, its stop not held.
@@ -395,8 +393,8 @@ async fn registered(link: TestTransport) -> Node<TestTransport> {
 }
 
 /// Whether the session's database is marked served.
-async fn served(session: &Node<TestTransport>) -> bool {
-    let db = session.database.as_ref().expect("the session's database");
+async fn served(node: &Node<TestTransport>) -> bool {
+    let db = node.database.as_ref().expect("the node's database");
     db.read().await.is_served()
 }
 
@@ -437,14 +435,14 @@ async fn a_writer_queued_during_the_preflight_does_not_refuse_the_start() {
             Ok(())
         })
         .build();
-    let mut session = registered(link).await;
-    *shared.lock().unwrap() = session.database.clone();
-    bounded(session.start())
+    let mut node = registered(link).await;
+    *shared.lock().unwrap() = node.database.clone();
+    bounded(node.start())
         .await
         .expect("the start is not refused");
     assert!(wrote.load(Ordering::SeqCst), "the writer had its turn");
-    assert!(served(&session).await);
-    session.stop().await.unwrap();
+    assert!(served(&node).await);
+    node.stop().await.unwrap();
 }
 
 /// A start the preflight refuses after it bound the Device and marked the
@@ -460,13 +458,13 @@ async fn a_start_refused_late_in_the_preflight_can_be_retried() {
     let link = controlled_builder(control)
         .on_bip_port(move |port| (!flag.load(Ordering::SeqCst)).then_some(port).flatten())
         .build();
-    let mut session = registered(link).await;
-    let refused = session.start().await.unwrap_err();
+    let mut node = registered(link).await;
+    let refused = node.start().await.unwrap_err();
     assert!(refused.database().is_none(), "{refused}");
-    assert!(session.can_start());
-    assert!(!served(&session).await);
+    assert!(node.can_start());
+    assert!(!served(&node).await);
     absent.store(false, Ordering::SeqCst);
-    session.start().await.unwrap();
-    assert!(served(&session).await);
-    session.stop().await.unwrap();
+    node.start().await.unwrap();
+    assert!(served(&node).await);
+    node.stop().await.unwrap();
 }

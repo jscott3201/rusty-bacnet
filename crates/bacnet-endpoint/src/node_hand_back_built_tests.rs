@@ -97,7 +97,7 @@ async fn refused_once_built(mut db: ObjectDatabase) -> (Node<TestTransport>, Sta
         .port(NODE)
         .local_mac_until_started(Wire::mac(9).as_slice())
         .build();
-    let mut session = Node::builder(Prebuilt::new(link))
+    let mut node = Node::builder(Prebuilt::new(link))
         .device(identity())
         .database(db)
         .server(read_only_server())
@@ -105,8 +105,8 @@ async fn refused_once_built(mut db: ObjectDatabase) -> (Node<TestTransport>, Sta
         .build()
         .await
         .unwrap();
-    let refused = session.start().await.unwrap_err();
-    (session, refused)
+    let refused = node.start().await.unwrap_err();
+    (node, refused)
 }
 
 /// The refused start stops the server it built, takes its handle on the
@@ -119,9 +119,9 @@ async fn a_refusal_after_the_server_is_built_hands_the_database_back() {
     let shedder = Arc::new(Shedder::default());
     let mut db = database();
     db.add(restored_load_control(&shedder)).unwrap();
-    let (session, refused) = refused_once_built(db).await;
+    let (node, refused) = refused_once_built(db).await;
     assert!(*shedder.asked.lock().unwrap() > 0, "the server's start ran");
-    assert!(!session.can_start());
+    assert!(!node.can_start());
     let (error, db) = handed_back(refused);
     assert!(error.remote().is_some(), "{error}");
     assert_eq!(*shedder.stops.lock().unwrap(), 1, "the shed is let go");
@@ -187,11 +187,11 @@ async fn a_refusal_after_the_server_is_built_keeps_its_first_passes() {
 #[tokio::test(start_paused = true)]
 async fn a_stopped_server_holds_no_handle_on_the_database() {
     let wire = Wire::new();
-    let (mut session, _) = default_session(&wire).await;
-    session.start().await.unwrap();
-    session.stop_server().await;
-    assert_eq!(Arc::strong_count(session.database.as_ref().unwrap()), 1);
-    session.stop().await.unwrap();
+    let (mut node, _) = default_node(&wire).await;
+    node.start().await.unwrap();
+    node.stop_server().await;
+    assert_eq!(Arc::strong_count(node.database.as_ref().unwrap()), 1);
+    node.stop().await.unwrap();
 }
 
 /// A stop of the server cancelled part way leaves the server with the
@@ -201,10 +201,10 @@ async fn a_stopped_server_holds_no_handle_on_the_database() {
 async fn a_cancelled_server_stop_leaves_the_rest_to_the_next() {
     for polls in 1..4 {
         let wire = Wire::new();
-        let (mut session, _) = default_session(&wire).await;
-        session.start().await.unwrap();
+        let (mut node, _) = default_node(&wire).await;
+        node.start().await.unwrap();
         {
-            let stopping = session.stop_server();
+            let stopping = node.stop_server();
             tokio::pin!(stopping);
             for _ in 0..polls {
                 if futures_util::poll!(stopping.as_mut()).is_ready() {
@@ -212,8 +212,8 @@ async fn a_cancelled_server_stop_leaves_the_rest_to_the_next() {
                 }
             }
         }
-        session.stop().await.unwrap();
-        let db = Arc::clone(session.database.as_ref().unwrap());
+        node.stop().await.unwrap();
+        let db = Arc::clone(node.database.as_ref().unwrap());
         for _ in 0..HAND_BACK_TURNS {
             if Arc::strong_count(&db) == 2 {
                 break;
@@ -254,8 +254,8 @@ async fn refused_late(stopped: &Arc<Notify>) -> Node<TestTransport> {
 #[tokio::test(start_paused = true)]
 async fn a_refused_start_waits_a_few_turns_for_a_shared_handle() {
     let stopped = Arc::new(Notify::new());
-    let mut session = refused_late(&stopped).await;
-    let held = Arc::clone(session.database.as_ref().unwrap());
+    let mut node = refused_late(&stopped).await;
+    let held = Arc::clone(node.database.as_ref().unwrap());
     let holder = tokio::spawn({
         let stopped = Arc::clone(&stopped);
         async move {
@@ -266,16 +266,16 @@ async fn a_refused_start_waits_a_few_turns_for_a_shared_handle() {
             drop(held);
         }
     });
-    let refused = session.start().await.unwrap_err();
+    let refused = node.start().await.unwrap_err();
     assert!(refused.database().is_some(), "{refused}");
     holder.await.unwrap();
 
-    let mut session = refused_late(&stopped).await;
-    let held = Arc::clone(session.database.as_ref().unwrap());
-    let refused = session.start().await.unwrap_err();
+    let mut node = refused_late(&stopped).await;
+    let held = Arc::clone(node.database.as_ref().unwrap());
+    let refused = node.start().await.unwrap_err();
     assert!(refused.database().is_none(), "{refused}");
-    assert!(!session.can_start(), "the session ended");
-    assert!(session.stop().await.is_err());
-    drop(session);
-    assert_eq!(Arc::strong_count(&held), 1, "the session let go of its own");
+    assert!(!node.can_start(), "the node ended");
+    assert!(node.stop().await.is_err());
+    drop(node);
+    assert_eq!(Arc::strong_count(&held), 1, "the node let go of its own");
 }

@@ -62,7 +62,7 @@ async fn canceled_failed_start_retains_cleanup_until_stop_or_drop() {
                 },
             ))
             .unwrap();
-        let mut session = Node::builder(Prebuilt::new(transport))
+        let mut node = Node::builder(Prebuilt::new(transport))
             .device(crate::identity::DeviceIdentity::new(123, 42).unwrap())
             .server(read_only_server())
             .database(db)
@@ -71,7 +71,7 @@ async fn canceled_failed_start_retains_cleanup_until_stop_or_drop() {
             .await
             .unwrap();
         {
-            let start = session.start();
+            let start = node.start();
             tokio::pin!(start);
             tokio::select! {
                 result = &mut start => panic!("cleanup returned before gate: {result:?}"),
@@ -79,31 +79,31 @@ async fn canceled_failed_start_retains_cleanup_until_stop_or_drop() {
             }
         }
         assert_eq!(
-            session.lifecycle.load(Ordering::Acquire),
+            node.lifecycle.load(Ordering::Acquire),
             Lifecycle::Stopping as u8
         );
-        assert!(!session.is_running());
-        assert!(session.client().is_err() && session.server().is_none());
-        assert_eq!(session.active_leases(), 0);
+        assert!(!node.is_running());
+        assert!(node.client().is_err() && node.server().is_none());
+        assert_eq!(node.active_leases(), 0);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        assert!(session.start().await.is_err());
-        assert!(session.source_recipient.is_none());
+        assert!(node.start().await.is_err());
+        assert!(node.source_recipient.is_none());
         {
-            let db = session.database.as_ref().unwrap().read().await;
+            let db = node.database.as_ref().unwrap().read().await;
             assert!(!source(&db, selected()));
         }
         if finish_by_stop {
             gate.add_permits(1);
-            session.stop().await.unwrap();
+            node.stop().await.unwrap();
             assert_eq!(
-                session.lifecycle.load(Ordering::Acquire),
+                node.lifecycle.load(Ordering::Acquire),
                 Lifecycle::Stopped as u8
             );
             assert_eq!(observed.stops.load(Ordering::SeqCst), 1);
         }
-        let retained_db = session.database.as_ref().unwrap().clone();
-        drop(session);
-        spin_until("the session's parts to be dropped", async || {
+        let retained_db = node.database.as_ref().unwrap().clone();
+        drop(node);
+        spin_until("the node's parts to be dropped", async || {
             drops.load(Ordering::SeqCst) == 1
         })
         .await;

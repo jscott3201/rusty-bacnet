@@ -40,8 +40,8 @@ fn answer_destinations(log: &SendLog) -> Vec<Option<NpduAddress>> {
 #[tokio::test(start_paused = true)]
 async fn a_routed_notification_keeps_its_source() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
     let behind = NpduAddress {
         network: 7,
@@ -67,7 +67,7 @@ async fn a_routed_notification_keeps_its_source() {
     assert_eq!(refusals(&log), 0);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// One segment that is also the last: one Segment-ACK, one Simple-ACK, one
@@ -75,8 +75,8 @@ async fn a_routed_notification_keeps_its_source() {
 #[tokio::test(start_paused = true)]
 async fn a_single_segment_is_one_notification() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
 
     send(&wire, &log, &event_segments(0xc1, 71, 1, 1)).await;
@@ -88,7 +88,7 @@ async fn a_single_segment_is_one_notification() {
     assert_eq!(refusals(&log), 0);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A node whose Device receives no segments: the server aborts the first
@@ -98,8 +98,8 @@ async fn a_node_that_receives_no_segments_aborts_once_and_publishes_nothing() {
     let wire = Wire::new();
     let mode = Segmentation::NO_SEGMENTATION;
     let identity = identity(NODE_DEVICE, mode);
-    let (mut session, log, _link) = node(&wire, identity).await;
-    let client = session.client().unwrap();
+    let (mut node, log, _link) = node(&wire, identity).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
 
     from_peer(&wire, &event_segments(0xd1, 81, 3, 1)[0]);
@@ -117,7 +117,7 @@ async fn a_node_that_receives_no_segments_aborts_once_and_publishes_nothing() {
     assert_eq!(count(&log, |apdu| matches!(apdu, Apdu::SimpleAck(_))), 0);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// The whole transfer sent again after its answer is a new transmission:
@@ -126,8 +126,8 @@ async fn a_node_that_receives_no_segments_aborts_once_and_publishes_nothing() {
 #[tokio::test(start_paused = true)]
 async fn a_transfer_sent_again_after_its_answer_is_published_again() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
     let parts = event_segments(0xe1, 91, 3, 1);
 
@@ -154,7 +154,7 @@ async fn a_transfer_sent_again_after_its_answer_is_published_again() {
     assert_eq!(refusals(&log), 0);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// The node's client dropped and another made: the next notification
@@ -162,8 +162,8 @@ async fn a_transfer_sent_again_after_its_answer_is_published_again() {
 #[tokio::test(start_paused = true)]
 async fn a_client_made_again_hears_the_next_notification() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let first = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let first = node.client().unwrap();
     let mut first_events = first.event_notifications();
     send(&wire, &log, &event_segments(0xf1, 101, 3, 1)).await;
     sent(&log, "the first answer", acknowledged(0xf1)).await;
@@ -174,7 +174,7 @@ async fn a_client_made_again_hears_the_next_notification() {
     drop(first_events);
     drop(first);
 
-    let second = session.client().unwrap();
+    let second = node.client().unwrap();
     let mut events = second.event_notifications();
     send(&wire, &log, &event_segments(0xf2, 102, 3, 1)).await;
     sent(&log, "the second answer", acknowledged(0xf2)).await;
@@ -183,7 +183,7 @@ async fn a_client_made_again_hears_the_next_notification() {
     assert_eq!(refusals(&log), 0);
 
     drop(second);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// Event values the server takes as framed but the client can't read: the
@@ -192,8 +192,8 @@ async fn a_client_made_again_hears_the_next_notification() {
 #[tokio::test(start_paused = true)]
 async fn event_values_the_client_cannot_read_are_acknowledged_not_published() {
     let wire = Wire::new();
-    let (mut session, log) = both(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log) = both(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.event_notifications();
     // An out-of-range notification's values with nothing inside them.
     let mut values = parameters(111).to_vec();
@@ -214,5 +214,5 @@ async fn event_values_the_client_cannot_read_are_acknowledged_not_published() {
     assert_eq!(refusals(&log), 0);
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }

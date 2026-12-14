@@ -47,7 +47,7 @@ fn notification(invoke_id: u8) -> Apdu {
 /// seat. (An await the abort can end is not waited for: see
 /// `the_sessions_stop_does_not_wait_on_a_client_task_stuck_in_a_turn`.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
+async fn the_nodes_stop_reaches_the_link_only_once_a_client_send_returns() {
     let wire = Wire::new();
     let hold = Arc::new(AtomicBool::new(false));
     let in_send = Arc::new(AtomicBool::new(false));
@@ -96,15 +96,15 @@ async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
     let mut input = AnalogInputObject::new(1, "AI-1", EngineeringUnits::DEGREES_CELSIUS).unwrap();
     input.set_present_value(20.0);
     let database = build_database_with_extra(&identity, vec![Box::new(input)]).unwrap();
-    let mut session = Node::builder(Prebuilt::new(port.build()))
+    let mut node = Node::builder(Prebuilt::new(port.build()))
         .device(identity)
         .database(database)
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let client = session.client().unwrap();
+    node.start().await.unwrap();
+    let client = node.client().unwrap();
     let _notifications = client.cov_notifications();
 
     hold.store(true, Ordering::SeqCst);
@@ -124,7 +124,7 @@ async fn the_sessions_stop_reaches_the_link_only_once_a_client_send_returns() {
         std::thread::sleep(RELEASE);
         let _ = release_tx.send(());
     });
-    bounded_for(WAIT, session.stop())
+    bounded_for(WAIT, node.stop())
         .await
         .expect("the stop succeeds");
     release.join().unwrap();

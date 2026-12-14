@@ -42,18 +42,18 @@ fn object_id(instance: u32) -> bacnet_types::primitives::ObjectIdentifier {
 #[tokio::test(start_paused = true)]
 async fn start_once_stop_once() {
     let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session = tuned(Node::builder(Prebuilt::new(transport)))
+    let mut node = tuned(Node::builder(Prebuilt::new(transport)))
         .device(bacnet_endpoint::DeviceIdentity::new(901, 42).unwrap())
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     // Second start fails (start-once).
-    assert!(session.start().await.is_err());
-    session.stop().await.unwrap();
+    assert!(node.start().await.is_err());
+    node.stop().await.unwrap();
     // Second stop fails (stop-once).
-    assert!(session.stop().await.is_err());
+    assert!(node.stop().await.is_err());
 }
 
 #[tokio::test(start_paused = true)]
@@ -97,26 +97,26 @@ async fn client_only_and_server_only_compose() {
 #[tokio::test(start_paused = true)]
 async fn both_roles_round_trip() {
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session_a = tuned(Node::builder(Prebuilt::new(transport_a)))
+    let mut node_a = tuned(Node::builder(Prebuilt::new(transport_a)))
         .device(bacnet_endpoint::DeviceIdentity::new(903, 42).unwrap())
         .database(database_with_analog(1, 11.0))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    let mut session_b = tuned(Node::builder(Prebuilt::new(transport_b)))
+    let mut node_b = tuned(Node::builder(Prebuilt::new(transport_b)))
         .device(bacnet_endpoint::DeviceIdentity::new(904, 42).unwrap())
         .database(database_with_analog(2, 22.0))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session_a.start().await.unwrap();
-    session_b.start().await.unwrap();
+    node_a.start().await.unwrap();
+    node_b.start().await.unwrap();
 
     let ack = bounded_for(
         WAIT,
-        session_a.client().unwrap().read_property(
+        node_a.client().unwrap().read_property(
             &[0x02],
             object_id(2),
             PropertyIdentifier::PRESENT_VALUE,
@@ -129,7 +129,7 @@ async fn both_roles_round_trip() {
 
     let ack = bounded_for(
         WAIT,
-        session_b.client().unwrap().read_property(
+        node_b.client().unwrap().read_property(
             &[0x01],
             object_id(1),
             PropertyIdentifier::PRESENT_VALUE,
@@ -140,8 +140,8 @@ async fn both_roles_round_trip() {
     .expect("B->A failed");
     assert_eq!(ack.object_identifier, object_id(1));
 
-    session_a.stop().await.unwrap();
-    session_b.stop().await.unwrap();
+    node_a.stop().await.unwrap();
+    node_b.stop().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -151,27 +151,27 @@ async fn concurrent_equal_inbound_outbound_ids_stay_unambiguous() {
     // wire ID 0. The classifier (request vs terminal by PDU type) + coordinator
     // owner (Requester vs Notification) keeps them unambiguous.
     let (transport_a, transport_b) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session_a = tuned(Node::builder(Prebuilt::new(transport_a)))
+    let mut node_a = tuned(Node::builder(Prebuilt::new(transport_a)))
         .device(bacnet_endpoint::DeviceIdentity::new(905, 42).unwrap())
         .database(database_with_analog(1, 1.0))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    let mut session_b = tuned(Node::builder(Prebuilt::new(transport_b)))
+    let mut node_b = tuned(Node::builder(Prebuilt::new(transport_b)))
         .device(bacnet_endpoint::DeviceIdentity::new(906, 42).unwrap())
         .database(database_with_analog(1, 2.0))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session_a.start().await.unwrap();
-    session_b.start().await.unwrap();
-    assert_eq!(session_a.active_leases(), 0);
-    assert_eq!(session_b.active_leases(), 0);
+    node_a.start().await.unwrap();
+    node_b.start().await.unwrap();
+    assert_eq!(node_a.active_leases(), 0);
+    assert_eq!(node_b.active_leases(), 0);
 
-    let client_a = session_a.client().unwrap();
-    let client_b = session_b.client().unwrap();
+    let client_a = node_a.client().unwrap();
+    let client_b = node_b.client().unwrap();
     let (result_a, result_b) = tokio::join!(
         client_a.read_property(
             &[0x02],
@@ -189,9 +189,9 @@ async fn concurrent_equal_inbound_outbound_ids_stay_unambiguous() {
     // Both use invoke ID 0 on the wire; both must deliver (no cross-talk).
     assert!(result_a.is_ok(), "A->B failed: {result_a:?}");
     assert!(result_b.is_ok(), "B->A failed: {result_b:?}");
-    assert_eq!(session_a.active_leases(), 0);
-    assert_eq!(session_b.active_leases(), 0);
+    assert_eq!(node_a.active_leases(), 0);
+    assert_eq!(node_b.active_leases(), 0);
 
-    session_a.stop().await.unwrap();
-    session_b.stop().await.unwrap();
+    node_a.stop().await.unwrap();
+    node_b.stop().await.unwrap();
 }

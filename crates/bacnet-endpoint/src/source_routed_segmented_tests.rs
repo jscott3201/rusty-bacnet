@@ -97,9 +97,9 @@ fn paced(went: Duration) -> bool {
 #[tokio::test(start_paused = true)]
 async fn a_refused_segmented_audit_frees_its_turn_and_path() {
     let mut site = paced_site().await;
-    let full: Client = Arc::new(site.session.client().unwrap());
-    let source = Arc::clone(site.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(site.session.database.as_ref().unwrap());
+    let full: Client = Arc::new(site.node.client().unwrap());
+    let source = Arc::clone(site.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(site.node.database.as_ref().unwrap());
     let guard = db.write().await;
     let refused = write(&full);
     wait_until_for(WAIT, "the write holds a slot", async || {
@@ -150,7 +150,7 @@ async fn a_refused_segmented_audit_frees_its_turn_and_path() {
 #[tokio::test(start_paused = true)]
 async fn the_turn_travels_with_a_segmented_audited_write() {
     let mut site = paced_site().await;
-    let full: Client = Arc::new(site.session.client().unwrap());
+    let full: Client = Arc::new(site.node.client().unwrap());
     let first = write(&full);
     let segment = site.receive().await;
     first.abort();

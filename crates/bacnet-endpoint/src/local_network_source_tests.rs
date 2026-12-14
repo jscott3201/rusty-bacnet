@@ -89,7 +89,7 @@ async fn unstarted_source(recipient: BACnetRecipient, port_number: Option<u16>) 
     })
     .await;
     endpoint
-        .session
+        .node
         .source_audit_bindings
         .push((oid(ObjectType::DEVICE, 999), host(SINK)));
     endpoint
@@ -98,11 +98,8 @@ async fn unstarted_source(recipient: BACnetRecipient, port_number: Option<u16>) 
 /// The pool the node's source Audit sends its records through: its
 /// server's, as a node that reports serves. (Before #2617 PR 5b a
 /// client-only session had a pool of its own.)
-fn pool<T: TransportPort + 'static>(session: &Node<T>) -> &Arc<NotificationTransactions> {
-    session
-        .server()
-        .expect("a serving node")
-        .notification_pool()
+fn pool<T: TransportPort + 'static>(node: &Node<T>) -> &Arc<NotificationTransactions> {
+    node.server().expect("a serving node").notification_pool()
 }
 
 impl Endpoint {
@@ -111,7 +108,7 @@ impl Endpoint {
     /// clock. (Before #2617 PR 5b these cases ran on a client-only session,
     /// which had no server to give its database a clock.)
     async fn unclocked(&self) {
-        let db = self.session.database.as_ref().unwrap();
+        let db = self.node.database.as_ref().unwrap();
         db.write().await.set_clock_reader(None);
     }
 }
@@ -160,7 +157,7 @@ async fn audited_read(
 async fn source_records_for_an_address_on_this_network_go_without_a_dnet() {
     let mut endpoint = source(true).await;
     let next = address(THIS_NETWORK, NEW_SINK);
-    bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
+    bounded_for(STEP, endpoint.node.write_audit_recipient(Some(next)))
         .await
         .unwrap();
     // The change is reported to the old recipient and to the new one.
@@ -185,7 +182,7 @@ async fn source_routes_refuse_an_address_on_another_network_but_audit_a_routed_r
         };
         // Such an address has no route, so the change is refused unsent.
         let change = endpoint
-            .session
+            .node
             .write_audit_recipient(Some(address(network, NEW_SINK)));
         assert!(
             bounded_for(STEP, change).await.is_err(),
@@ -220,7 +217,7 @@ async fn an_audited_read_takes_its_data_attributes_along() {
         must_understand: false,
         data: vec![0x01, 0x02, 0x07],
     };
-    let client = Arc::new(endpoint.session.client().unwrap());
+    let client = Arc::new(endpoint.node.client().unwrap());
     let attributes = vec![attribute.clone()];
     let read = tokio::spawn(async move {
         client

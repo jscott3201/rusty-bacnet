@@ -39,10 +39,10 @@ async fn answers_and_records(
 #[tokio::test(start_paused = true)]
 async fn a_recipient_write_whose_caller_stopped_polling_holds_no_guard() {
     let mut endpoint = source(true).await;
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let guard = db.write().await;
     let next = address(THIS_NETWORK, NEW_SINK);
-    let mut parked = Box::pin(endpoint.session.write_audit_recipient(Some(next)));
+    let mut parked = Box::pin(endpoint.node.write_audit_recipient(Some(next)));
     assert!(poll_now(parked.as_mut()).is_pending());
     tokio::time::sleep(Duration::from_millis(1)).await;
     drop(guard);
@@ -64,10 +64,10 @@ async fn a_recipient_write_whose_caller_stopped_polling_holds_no_guard() {
 async fn a_recipient_write_whose_caller_went_changes_nothing() {
     for gone_first in [true, false] {
         let mut endpoint = source(true).await;
-        let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+        let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
         let guard = db.write().await;
         let next = address(THIS_NETWORK, NEW_SINK);
-        let mut parked = Box::pin(endpoint.session.write_audit_recipient(Some(next.clone())));
+        let mut parked = Box::pin(endpoint.node.write_audit_recipient(Some(next.clone())));
         assert!(poll_now(parked.as_mut()).is_pending());
         tokio::time::sleep(Duration::from_millis(1)).await;
         if gone_first {
@@ -82,7 +82,7 @@ async fn a_recipient_write_whose_caller_went_changes_nothing() {
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(db.try_write().is_ok(), "no guard is held");
         assert!(endpoint.sent.try_recv().is_err(), "nothing was sent");
-        bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
+        bounded_for(STEP, endpoint.node.write_audit_recipient(Some(next)))
             .await
             .unwrap();
         let (_, records) = answers_and_records(&mut endpoint.sent, 2).await;
@@ -101,10 +101,10 @@ async fn a_recipient_write_whose_caller_went_changes_nothing() {
 #[tokio::test(start_paused = true)]
 async fn policy_counters_follow_the_dispatch_task() {
     let endpoint = Endpoint::started(Kind::Silent, true).await;
-    let before = endpoint.session.policy_counters();
+    let before = endpoint.node.policy_counters();
     endpoint.served_read(7).await;
     wait_until_for(WAIT, "the request no server takes is counted", async || {
-        endpoint.session.policy_counters().no_server_role == before.no_server_role + 1
+        endpoint.node.policy_counters().no_server_role == before.no_server_role + 1
     })
     .await;
     endpoint.stop().await;

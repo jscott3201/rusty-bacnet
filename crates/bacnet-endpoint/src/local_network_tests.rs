@@ -200,7 +200,7 @@ impl Kind {
 }
 
 struct Endpoint {
-    session: Node<TestTransport>,
+    node: Node<TestTransport>,
     inbound: mpsc::Sender<ReceivedNpdu>,
     sent: mpsc::Receiver<Sent>,
     /// The session's client, taken at the first read.
@@ -237,7 +237,7 @@ impl Endpoint {
         let requests = RequestSettings::new().with_apdu_timeout(Duration::from_secs(5));
         let builder = Node::builder(Prebuilt::new(transport)).requests(requests);
         Self {
-            session: node(builder).build().await.unwrap(),
+            node: node(builder).build().await.unwrap(),
             inbound,
             sent,
             client: std::sync::OnceLock::new(),
@@ -253,7 +253,7 @@ impl Endpoint {
     }
 
     async fn start(&mut self, learned: bool) {
-        bounded_for(STEP, self.session.start()).await.unwrap();
+        bounded_for(STEP, self.node.start()).await.unwrap();
         if learned {
             self.learn(THIS_NETWORK).await;
         }
@@ -273,7 +273,7 @@ impl Endpoint {
     /// that question opens; and when the window has closed the session
     /// asks which router routes to `number`. It holds no new number yet.
     async fn learn_to_the_check(&mut self, number: u16) {
-        let asked = self.session.egress.as_ref().unwrap();
+        let asked = self.node.egress.as_ref().unwrap();
         if asked.local_network_number().asked() {
             tokio::time::sleep(PAST_ANY_HOLD).await;
         }
@@ -348,7 +348,7 @@ impl Endpoint {
     fn read(&self, station: Station) -> tokio::task::JoinHandle<Result<ReadPropertyACK, Error>> {
         let client = Arc::clone(
             self.client
-                .get_or_init(|| Arc::new(self.session.client().unwrap())),
+                .get_or_init(|| Arc::new(self.node.client().unwrap())),
         );
         tokio::spawn(async move {
             client
@@ -377,7 +377,7 @@ impl Endpoint {
     }
 
     async fn stop(mut self) {
-        bounded_for(STEP, self.session.stop()).await.unwrap();
+        bounded_for(STEP, self.node.stop()).await.unwrap();
     }
 }
 
@@ -433,7 +433,7 @@ async fn routed_reads_naming_this_network_go_local_and_only_the_direct_answer_co
             .await;
         let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 2], "{role:?}");
-        assert_eq!(endpoint.session.active_leases(), 0);
+        assert_eq!(endpoint.node.active_leases(), 0);
         assert_eq!(endpoint.client().off_path_answer_drops(), 1, "{role:?}");
         endpoint.stop().await;
     }
@@ -477,7 +477,7 @@ async fn a_relayed_answer_naming_any_network_station_or_invoke_id_completes_noth
             .await;
         let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 9], "{role:?}");
-        assert_eq!(endpoint.session.active_leases(), 0);
+        assert_eq!(endpoint.node.active_leases(), 0);
         assert_eq!(endpoint.client().off_path_answer_drops(), 1, "{role:?}");
         endpoint.stop().await;
     }
@@ -501,7 +501,7 @@ async fn with_the_number_unknown_a_relayed_answer_leaves_a_direct_read_open() {
             .await;
         let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 2], "{role:?}");
-        assert_eq!(endpoint.session.active_leases(), 0);
+        assert_eq!(endpoint.node.active_leases(), 0);
         endpoint.stop().await;
     }
 }
@@ -533,7 +533,7 @@ async fn a_read_routed_before_the_number_was_learned_completes_on_its_relayed_an
             .await;
         let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 9], "{role:?}");
-        assert_eq!(endpoint.session.active_leases(), 0);
+        assert_eq!(endpoint.node.active_leases(), 0);
         assert_eq!(endpoint.client().off_path_answer_drops(), 1, "{role:?}");
         endpoint.stop().await;
     }
@@ -605,7 +605,7 @@ async fn a_registered_ports_configured_number_is_local_from_startup() {
 #[tokio::test(start_paused = true)]
 async fn answers_keep_the_route_their_request_arrived_by() {
     let mut endpoint = Endpoint::started(Kind::Device, true).await;
-    let egress = endpoint.session.egress.as_ref().unwrap();
+    let egress = endpoint.node.egress.as_ref().unwrap();
     assert_eq!(egress.local_network_number().get(), Some(THIS_NETWORK));
     let mut service = BytesMut::new();
     ReadPropertyRequest {

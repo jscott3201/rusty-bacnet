@@ -38,16 +38,16 @@ fn i_am(instance: u32) -> bacnet_transport::port::ReceivedNpdu {
 #[tokio::test(start_paused = true)]
 async fn a_seat_nobody_reads_keeps_room_for_the_answer_to_its_clients_request() {
     let wire = Wire::new();
-    let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
+    let (node_mac, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     let transport = wire.port_with_queue(NODE, 1_024).build();
-    let mut session = Node::builder(Prebuilt::new(transport))
+    let mut node = Node::builder(Prebuilt::new(transport))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let mut seat = session.client_seat().unwrap();
+    node.start().await.unwrap();
+    let mut seat = node.client_seat().unwrap();
     let lease = seat
         .coordinator
         .reserve(LeaseMetadata::requester(
@@ -58,21 +58,21 @@ async fn a_seat_nobody_reads_keeps_room_for_the_answer_to_its_clients_request() 
         .unwrap();
     let answer = Bytes::from(vec![0x01, 0x00, 0x20, lease.invoke_id(), 0x0f]);
 
-    wire.hold(&node);
+    wire.hold(&node_mac);
     for instance in 0..BURST as u32 {
-        wire.deliver(&node, i_am(instance));
+        wire.deliver(&node_mac, i_am(instance));
     }
     // A ConfirmedCOVNotification, which beside a server role is the
     // client's alone.
     let notification = Bytes::from_static(&[0x01, 0x04, 0x00, 0x05, 0x22, 0x01]);
-    wire.deliver(&node, wire::frame(&peer, notification, false));
-    wire.deliver(&node, wire::frame(&peer, answer, false));
-    wire.release(&node);
+    wire.deliver(&node_mac, wire::frame(&peer, notification, false));
+    wire.deliver(&node_mac, wire::frame(&peer, answer, false));
+    wire.release(&node_mac);
     wait_until_for(
         Duration::from_secs(5),
         "the whole burst classified",
         async || {
-            let counters = session.client_seat_counters();
+            let counters = node.client_seat_counters();
             counters.apdus + counters.full_drops == BURST as u64 + 2
         },
     )
@@ -80,7 +80,7 @@ async fn a_seat_nobody_reads_keeps_room_for_the_answer_to_its_clients_request() 
 
     // Half of the seat's 256 slots took I-Ams; the notification and the
     // answer took slots of the tiers kept for them.
-    let counters = session.client_seat_counters();
+    let counters = node.client_seat_counters();
     assert_eq!((counters.apdus, counters.full_drops), (130, 172));
     let queued: Vec<ReceivedApdu> = std::iter::from_fn(|| seat.apdus.try_recv().ok()).collect();
     assert_eq!(queued.len(), 130);
@@ -91,10 +91,10 @@ async fn a_seat_nobody_reads_keeps_room_for_the_answer_to_its_clients_request() 
     );
     assert_eq!(queued[128].apdu.as_ref(), [0x00, 0x05, 0x22, 0x01]);
     assert_eq!(queued[129].apdu.as_ref(), [0x20, lease.invoke_id(), 0x0f]);
-    assert!(session.is_running());
+    assert!(node.is_running());
 
     drop(seat);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A ConfirmedEventNotification's parameters, from Device 7.
@@ -192,11 +192,11 @@ async fn notify_with(
     size: usize,
     window: u8,
 ) {
-    let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
+    let (node_mac, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     let segments = event_segments(invoke_id, parameters, size, window);
     let (last, mut acknowledged) = (segments.len() - 1, 0);
     for (seq, segment) in segments.into_iter().enumerate() {
-        wire.deliver(&node, wire::frame(&peer, segment, false));
+        wire.deliver(&node_mac, wire::frame(&peer, segment, false));
         if seq != 0 && seq != acknowledged + usize::from(window) && seq != last {
             continue;
         }
@@ -224,33 +224,33 @@ const WAIT: Duration = Duration::from_secs(5);
 #[tokio::test(start_paused = true)]
 async fn a_full_seat_holds_up_no_answer_to_a_segmented_event_notification() {
     let wire = Wire::new();
-    let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
+    let (node_mac, peer) = (Wire::mac(NODE), Wire::mac(PEER));
     let port = wire.port_with_queue(NODE, 1_024);
     let log = port.sent();
-    let mut session = Node::builder(Prebuilt::new(port.build()))
+    let mut node = Node::builder(Prebuilt::new(port.build()))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let mut seat = session.client_seat().unwrap();
+    node.start().await.unwrap();
+    let mut seat = node.client_seat().unwrap();
 
     // Confirmed COV notifications nobody reads fill the seat down to the
     // last quarter that confirmed requests leave.
     let notification = Bytes::from_static(&[0x01, 0x04, 0x00, 0x05, 0x22, 0x01]);
     for _ in 0..192 {
-        wire.deliver(&node, wire::frame(&peer, notification.clone(), false));
+        wire.deliver(&node_mac, wire::frame(&peer, notification.clone(), false));
     }
     wait_until_for(WAIT, "the seat filled", async || {
-        session.client_seat_counters().apdus == 192
+        node.client_seat_counters().apdus == 192
     })
     .await;
 
     // The server acknowledges each segment and answers; the whole
     // notification it hands on finds no room, and is dropped and counted.
     notify(&wire, &log, 9).await;
-    let counters = session.client_seat_counters();
+    let counters = node.client_seat_counters();
     assert_eq!((counters.apdus, counters.full_drops), (192, 1));
     let queued: Vec<ReceivedApdu> = std::iter::from_fn(|| seat.apdus.try_recv().ok()).collect();
     assert_eq!(queued.len(), 192);
@@ -268,10 +268,10 @@ async fn a_full_seat_holds_up_no_answer_to_a_segmented_event_notification() {
     assert!(copy.reply_tx.is_none() && copy.direct_response.is_none());
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(seat.apdus.try_recv().is_err(), "once, and no segment");
-    assert_eq!(session.client_seat_counters().full_drops, 1);
+    assert_eq!(node.client_seat_counters().full_drops, 1);
 
     drop(seat);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A client seat nobody reads holds at most
@@ -284,14 +284,14 @@ async fn copies_past_their_octets_are_dropped_and_the_server_still_answers() {
     let wire = Wire::new();
     let port = wire.port_with_queue(NODE, 1_024);
     let log = port.sent();
-    let mut session = Node::builder(Prebuilt::new(port.build()))
+    let mut node = Node::builder(Prebuilt::new(port.build()))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let mut seat = session.client_seat().unwrap();
+    node.start().await.unwrap();
+    let mut seat = node.client_seat().unwrap();
     // About as long as a request in segments gets: 255 segments of 1476
     // octets, 127 at a time. So many of their copies fit in the bound, and
     // one more doesn't.
@@ -301,7 +301,7 @@ async fn copies_past_their_octets_are_dropped_and_the_server_still_answers() {
     for invoke_id in 11..=11 + fits as u8 {
         notify_with(&wire, &log, invoke_id, &large, 1476, 127).await;
     }
-    let counters = session.client_seat_counters();
+    let counters = node.client_seat_counters();
     assert_eq!((counters.apdus, counters.full_drops), (fits as u64, 1));
 
     let taken: Vec<ReceivedApdu> = std::iter::from_fn(|| seat.apdus.try_recv().ok()).collect();
@@ -313,9 +313,9 @@ async fn copies_past_their_octets_are_dropped_and_the_server_still_answers() {
         panic!("not a request");
     };
     assert_eq!((whole.invoke_id, whole.service_request), (40, large));
-    let counters = session.client_seat_counters();
+    let counters = node.client_seat_counters();
     assert_eq!((counters.apdus, counters.full_drops), (fits as u64 + 1, 1));
 
     drop(seat);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }

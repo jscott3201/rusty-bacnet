@@ -5,7 +5,7 @@
 //! the answers to the node's own requests or its replies to a peer.
 use super::*;
 use bacnet_encoding::apdu::SimpleAck;
-use bacnet_endpoint::node::PolicyCountersSnapshot;
+use bacnet_endpoint::node::ClassifierCounters;
 use bacnet_transport::bvll::encode_bip_mac;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
 use bacnet_types::enums::{ConfirmedServiceChoice, PropertyIdentifier};
@@ -31,7 +31,7 @@ async fn burst_lab(capacity: usize) -> Lab {
     let port = wire.port_with_queue(NODE, DEEP);
     let (node_sent, node_link) = (port.sent(), port.handle());
     let (identity, database) = node_database();
-    let mut session = Node::builder(Prebuilt::new(port.build()))
+    let mut node = Node::builder(Prebuilt::new(port.build()))
         .device(identity)
         .database(database)
         .server(read_only_server())
@@ -39,10 +39,10 @@ async fn burst_lab(capacity: usize) -> Lab {
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     Lab {
         wire,
-        session,
+        node,
         node_sent,
         node_link,
         peer,
@@ -112,7 +112,7 @@ impl Kind {
 }
 
 /// Every full-queue drop the session counted.
-fn full_drops(counters: &PolicyCountersSnapshot) -> u64 {
+fn full_drops(counters: &ClassifierCounters) -> u64 {
     counters.unconfirmed_full_drops
         + counters.confirmed_full_drops
         + counters.answer_full_drops
@@ -134,7 +134,7 @@ fn burst(lab: &Lab, frames: impl IntoIterator<Item = ReceivedNpdu>) {
 /// today's: the session stays up, still answers and reads, and counts each
 /// drop under its own class.
 #[tokio::test(start_paused = true)]
-async fn no_burst_of_any_kind_or_size_ends_the_session() {
+async fn no_burst_of_any_kind_or_size_ends_the_node() {
     let kinds = [
         Kind::IAmFromMany,
         Kind::IAmFromOne,
@@ -148,17 +148,17 @@ async fn no_burst_of_any_kind_or_size_ends_the_session() {
     {
         for size in [50, 100, 300, 1_000] {
             let lab = burst_lab(capacity).await;
-            let client = lab.session.client().unwrap();
+            let client = lab.node.client().unwrap();
             burst(&lab, (0..size).map(|i| kind.frame(i)));
             tokio::time::sleep(Duration::from_secs(2)).await;
 
             let what = format!("{kind:?} x {size} into {capacity}");
-            assert!(lab.session.is_running(), "{what}");
-            lab.session.broadcast_i_am().await.expect(&what);
-            let counters = lab.session.policy_counters();
+            assert!(lab.node.is_running(), "{what}");
+            lab.node.broadcast_i_am().await.expect(&what);
+            let counters = lab.node.policy_counters();
             // Requests go to the server's seat, whose own queue counts what
             // it drops; the session's queues keep the rest.
-            let server_drops = lab.session.server_seat_counters().full_drops;
+            let server_drops = lab.node.server_seat_counters().full_drops;
             let drops = full_drops(&counters) + server_drops;
             // The server answers each read it takes, an Abort when its
             // handlers have no room.
@@ -168,7 +168,7 @@ async fn no_burst_of_any_kind_or_size_ends_the_session() {
                 .count() as u64;
             // Past its handlers' room and the Aborts it may send, the
             // server drops a request and counts it.
-            let admission = lab.session.server().unwrap().request_admission_counters();
+            let admission = lab.node.server().unwrap().request_admission_counters();
             let unanswered = server_drops + admission.confirmed_fallback_dropped_total;
             match kind {
                 Kind::IAmFromMany | Kind::IAmFromOne => {
@@ -237,13 +237,13 @@ async fn a_client_read_completes_through_a_flood_of_stray_answers() {
         .await;
         lab.wire.release(&node);
     };
-    let client = lab.session.client().unwrap();
+    let client = lab.node.client().unwrap();
     let (read, ()) = tokio::join!(
         client.read_property(&peer, ai1(), PropertyIdentifier::PRESENT_VALUE, None),
         drive,
     );
     assert_eq!(read.unwrap().object_identifier, ai1());
-    let counters = lab.session.policy_counters();
+    let counters = lab.node.policy_counters();
     assert!(counters.answer_full_drops > 0, "{counters:?}");
     stop(lab).await;
 }
@@ -254,7 +254,7 @@ async fn a_client_read_completes_through_a_flood_of_stray_answers() {
 #[tokio::test(start_paused = true)]
 async fn reads_in_flight_complete_during_a_thousand_frame_i_am_burst() {
     let lab = burst_lab(SMALL).await;
-    let client = lab.session.client().unwrap();
+    let client = lab.node.client().unwrap();
     let other = other_client(&lab.wire).await;
     let (node, peer) = (Wire::mac(NODE), Wire::mac(PEER));
 
@@ -282,11 +282,11 @@ async fn reads_in_flight_complete_during_a_thousand_frame_i_am_burst() {
     assert_eq!(peers.unwrap().object_identifier, ai1());
 
     // The server's seat dropped I-Ams; the session's own queues none.
-    let counters = lab.session.policy_counters();
-    let seat = lab.session.server_seat_counters();
+    let counters = lab.node.policy_counters();
+    let seat = lab.node.server_seat_counters();
     assert!(seat.full_drops > 0, "{seat:?}");
     assert_eq!(full_drops(&counters), 0, "{counters:?}");
-    assert!(lab.session.is_running());
+    assert!(lab.node.is_running());
     other
         .read_property(&node, ai1(), PropertyIdentifier::OBJECT_NAME, None)
         .await
@@ -366,12 +366,12 @@ async fn an_mstp_request_expecting_a_reply_is_answered_in_the_middle_of_a_burst(
 /// how many its seat dropped, and how many its admission dropped.
 async fn offered(lab: &Lab, count: u64) -> (u64, u64) {
     wait_until_for(WAIT, "every request offered to the seat", async || {
-        let seat = lab.session.server_seat_counters();
+        let seat = lab.node.server_seat_counters();
         seat.apdus + seat.full_drops == count
     })
     .await;
-    let seat = lab.session.server_seat_counters();
-    let server = lab.session.server().unwrap();
+    let seat = lab.node.server_seat_counters();
+    let server = lab.node.server().unwrap();
     let admission = server.request_admission_counters();
     (seat.full_drops, admission.confirmed_fallback_dropped_total)
 }

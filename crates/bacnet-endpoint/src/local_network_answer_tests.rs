@@ -64,7 +64,7 @@ async fn a_broadcast_question_is_answered_once_after_the_wait() {
 /// A question sent to the session alone is answered at once, with the same
 /// broadcast, so it settles a broadcast question still waiting.
 #[tokio::test(start_paused = true)]
-async fn a_question_to_the_session_alone_is_answered_at_once() {
+async fn a_question_to_the_node_alone_is_answered_at_once() {
     let mut endpoint = Endpoint::started(Kind::Device, true).await;
     endpoint.control(QUERY, true).await;
     endpoint.control(QUERY, false).await;
@@ -79,7 +79,7 @@ async fn a_question_to_the_session_alone_is_answered_at_once() {
 /// its flag: the session did not ask for it, so it takes nothing over
 /// (#2839) and gives its own answer.
 #[tokio::test(start_paused = true)]
-async fn an_agreeing_answer_heard_in_the_wait_stands_for_the_sessions() {
+async fn an_agreeing_answer_heard_in_the_wait_stands_for_the_nodes() {
     for (number, flag) in [(THIS_NETWORK, 0), (THIS_NETWORK, 1)] {
         let mut endpoint = Endpoint::started(Kind::Device, true).await;
         endpoint.control(QUERY, true).await;
@@ -112,7 +112,7 @@ async fn an_agreeing_answer_heard_in_the_wait_stands_for_the_sessions() {
 async fn stopping_in_the_wait_sends_nothing() {
     let mut endpoint = Endpoint::started(Kind::Device, true).await;
     endpoint.control(QUERY, true).await;
-    bounded_for(STEP, endpoint.session.stop()).await.unwrap();
+    bounded_for(STEP, endpoint.node.stop()).await.unwrap();
     tokio::time::sleep(ANSWER_DELAY_MAX * 2).await;
     assert_eq!(endpoint.answers(), NONE);
 }

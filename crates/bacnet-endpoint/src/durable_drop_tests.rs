@@ -142,7 +142,7 @@ fn reporting_class(storage: &Arc<Storage>) -> (NotificationClass, std_mpsc::Rece
 
 /// Put `class` into the session's database before it starts.
 fn add_class(endpoint: &mut Endpoint, class: NotificationClass) {
-    let db = endpoint.session.database.as_mut().expect("a database");
+    let db = endpoint.node.database.as_mut().expect("a database");
     Arc::get_mut(db)
         .expect("unshared before start")
         .get_mut()
@@ -162,7 +162,7 @@ async fn started_with(class: NotificationClass) -> Endpoint {
 }
 
 fn database(endpoint: &Endpoint) -> Arc<RwLock<ObjectDatabase>> {
-    Arc::clone(endpoint.session.database.as_ref().unwrap())
+    Arc::clone(endpoint.node.database.as_ref().unwrap())
 }
 
 /// Stage a Recipient_List write on class 1 that storage holds, as a request
@@ -244,13 +244,13 @@ async fn dropped_off_the_runtime(dropped_on: std_mpsc::Receiver<ThreadId>, stora
 }
 
 #[tokio::test]
-async fn a_session_dropped_last_lets_its_database_go_off_the_runtime() {
+async fn a_node_dropped_last_lets_its_database_go_off_the_runtime() {
     for stop_first in [true, false] {
         let storage = Storage::holding();
         let (class, dropped_on) = reporting_class(&storage);
         let mut endpoint = started_with(class).await;
         if stop_first {
-            bounded_for(STEP, endpoint.session.stop()).await.unwrap();
+            bounded_for(STEP, endpoint.node.stop()).await.unwrap();
         }
         let db = database(&endpoint);
         // For the stopped case, stage after the stop, so this fixture still
@@ -264,7 +264,7 @@ async fn a_session_dropped_last_lets_its_database_go_off_the_runtime() {
         drop(endpoint);
         assert!(
             thread_was_free(weak, progress, watchdog).await,
-            "dropping the session held the runtime's thread (stopped first: {stop_first})"
+            "dropping the node held the runtime's thread (stopped first: {stop_first})"
         );
         dropped_off_the_runtime(dropped_on, &storage).await;
     }
@@ -306,7 +306,7 @@ async fn an_audited_read_in_flight_lets_the_source_database_go_off_the_runtime()
     // Reading the database holds the audited read at its write lock, with
     // the source Audit runtime in hand once it has taken its permit.
     let reading = Arc::clone(&db).read_owned().await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
     let read = endpoint.read(direct_read());
     spin_until_for(STEP, "the read to take an operation", async || {
         source.available_operations() != 64
