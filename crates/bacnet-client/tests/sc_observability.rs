@@ -297,7 +297,11 @@ async fn a_stalled_primary_times_out_and_builds_on_the_failover_hub() {
             .hub_url(&format!("wss://localhost:{stalled_port}"))
             .failover_hub_url(&url(&failover))
             .reconnect(ScReconnectConfig::default())
-            .connect_timeout_ms(300)
+            // The same limit bounds the failover's real TLS handshake, which
+            // a loaded Windows runner once took over 300 ms to finish (dev run
+            // 49387014180). Two seconds leaves it room and still sits far
+            // below the stall the primary would otherwise hold forever.
+            .connect_timeout_ms(2_000)
             .tls_config(pki.node.clone())
             .vmac([0x02, 0, 0, 0, 0, 0x25])
             .device_uuid([0x25; 16])
@@ -306,7 +310,8 @@ async fn a_stalled_primary_times_out_and_builds_on_the_failover_hub() {
     .await
     .expect("build() must not hang on a stalled primary")
     .unwrap();
-    // Well under the OS connect timeout; the bound is the 300 ms limit plus load.
+    // The primary is given up on at the 2 s limit, not held open; the bound
+    // is that limit, one failover handshake, and load.
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(
         client.transport().connection_status().active_hub,
