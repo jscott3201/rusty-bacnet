@@ -1,7 +1,7 @@
 //! The node's DeviceCommunicationControl and the full client's source
 //! Audit (#2617). A peer sets the node's state through the node's own
 //! server, which takes DeviceCommunicationControl without a password here.
-//! (Before #2617 PR 5b these ran on a client-only session and held the
+//! (Before #2617 PR 5b these ran on a client-only node and held the
 //! node's state through a server seat taken from its ingress by hand; a
 //! node with a Device seats its own server, and a node has one.) Beside
 //! them, a request whose retry its stopped link refused, recorded by the

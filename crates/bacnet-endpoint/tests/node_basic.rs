@@ -1,4 +1,4 @@
-//! RB-15 basic session tests (Loopback, deterministic, no sleeps).
+//! RB-15 basic node tests (Loopback, deterministic, no sleeps).
 //!
 //! Covers: one start/one stop, client-only, server-only, both roles,
 //! concurrent request/response with equal inbound/outbound IDs.
@@ -58,7 +58,7 @@ async fn start_once_stop_once() {
 
 #[tokio::test(start_paused = true)]
 async fn client_only_and_server_only_compose() {
-    // A client-only session has no server; either gives a client.
+    // A client-only node has no server; either gives a client.
     let (client_transport, server_transport) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let mut client = tuned(Node::builder(Prebuilt::new(client_transport)))
         .silent_client()
@@ -146,7 +146,7 @@ async fn both_roles_round_trip() {
 
 #[tokio::test(start_paused = true)]
 async fn concurrent_equal_inbound_outbound_ids_stay_unambiguous() {
-    // Both sessions start with empty coordinators, so both outbound requests
+    // Both nodes start with empty coordinators, so both outbound requests
     // use numeric invoke ID 0 while each also serves an inbound request with
     // wire ID 0. The classifier (request vs terminal by PDU type) + coordinator
     // owner (Requester vs Notification) keeps them unambiguous.

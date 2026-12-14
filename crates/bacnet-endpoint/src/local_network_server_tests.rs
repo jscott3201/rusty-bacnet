@@ -1,7 +1,7 @@
-//! The session's registered Network Port on the full server it builds
-//! (#2617): the session reserves the port before its link starts and
+//! The node's registered Network Port on the full server it builds
+//! (#2617): the node reserves the port before its link starts and
 //! publishes it after, the server serves it for wildcard reads, the number
-//! the session's Number owner learns lands in the server's database, where
+//! the node's Number owner learns lands in the server's database, where
 //! the server reads it, and written values wait for activation only when
 //! the builder has a ReinitializeDevice handler to activate them.
 use super::*;
@@ -65,7 +65,7 @@ impl Endpoint {
 #[tokio::test(start_paused = true)]
 async fn the_full_server_serves_the_nodes_registered_port() {
     let port = oid(ObjectType::NETWORK_PORT, 2);
-    // No configured number: the session learns it.
+    // No configured number: the node learns it.
     let identity = crate::DeviceIdentity::new(123, 42)
         .unwrap()
         .with_bip_port(2, 0, *host(SELF).ip(), PORT)

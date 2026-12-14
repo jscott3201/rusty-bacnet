@@ -231,7 +231,7 @@ pub fn confirmed(service: ConfirmedServiceChoice, invoke_id: u8, data: Bytes) ->
 pub fn unsupported(invoke: u8) -> Apdu {
     confirmed(ConfirmedServiceChoice::from_raw(254), invoke, Bytes::new())
 }
-/// The endpoint's Device: a session with a server role runs a full server,
+/// The endpoint's Device: a node with a server role runs a full server,
 /// which serves the node's identity (#2617). It doesn't segment, so an
 /// answer too long for the requester draws the Abort these tests send back
 /// over each kind of reply path.

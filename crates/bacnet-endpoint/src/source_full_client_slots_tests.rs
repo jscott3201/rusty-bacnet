@@ -141,7 +141,7 @@ async fn past_the_64_slots_a_request_waits_for_one() {
     sink.stop().await.unwrap();
 }
 
-/// A request waiting for a slot when the session stops fails, sends
+/// A request waiting for a slot when the node stops fails, sends
 /// nothing and records nothing, and neither do those it waited behind:
 /// past its lane's share, where the peer is sent only the share, and past
 /// the 64, where another peer is sent nothing.

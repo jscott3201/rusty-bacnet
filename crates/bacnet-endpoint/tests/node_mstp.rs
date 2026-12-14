@@ -1,4 +1,4 @@
-//! The node on MS/TP (#2617, part 3a): an endpoint session of both roles
+//! The node on MS/TP (#2617, part 3a): an endpoint node of both roles
 //! that builds a full server at start (`with_server`) beside a full
 //! client, over simulated serial, against the raw-frame peer of
 //! `support/rb17_harness.rs`. Each scenario runs on the Tokio and the
@@ -40,7 +40,7 @@ use bytes::{Bytes, BytesMut};
 use mstp_wire::{FrameType, MstpFrame, reply_to_poll, token_frame};
 use rb17_harness::*;
 
-/// A node of both roles whose session builds a full server, with the
+/// A node of both roles whose node builds a full server, with the
 /// server's own defaults: nothing here writes.
 async fn node(mode: MstpExecutionMode, frames: Frames) -> Harness {
     Box::pin(Harness::with_server(

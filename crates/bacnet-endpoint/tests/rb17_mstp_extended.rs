@@ -154,7 +154,7 @@ async fn a_1497_octet_npdu_passes_with_the_option() {
 /// room for its headers.
 const LONG_NAME: usize = 1_400;
 
-/// A session with the option and a 1476 identity answers a ReadProperty
+/// A node with the option and a 1476 identity answers a ReadProperty
 /// whose ComplexAck is far over 480 octets, from a requester that accepts
 /// 1476, promptly and in an extended frame (Type 33).
 async fn long_answer_impl(mode: MstpExecutionMode) {

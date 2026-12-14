@@ -99,7 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(ack.object_identifier, oid(ObjectType::ANALOG_INPUT, 1));
     println!("client-only read OK: {:?}", ack.object_identifier);
 
-    // One stop ends the session and its client.
+    // One stop ends the node and its client.
     endpoint.stop().await?;
     peer_net.stop().await?;
     println!("done.");

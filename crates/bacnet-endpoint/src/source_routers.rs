@@ -1,10 +1,10 @@
 //! Routed source Audit routes (#2371): a recipient Device behind a router,
 //! named by its network number and its MAC there, and the routers the
-//! session's records to those networks go through.
+//! node's records to those networks go through.
 //!
 //! Those routers are a [`RouterLearning`]'s, by the rule the server's own
 //! requests follow (#2831): the first records to a network go with DNET/DADR
-//! and the link's broadcast MAC (Clause 6.5.3), and the session learns the
+//! and the link's broadcast MAC (Clause 6.5.3), and the node learns the
 //! network's router only from its own router query (Who-Is-Router-To-Network,
 //! Clause 6.4.1), when the same one router alone answers two of its queries
 //! a minute apart. No answer to a record,
@@ -29,11 +29,11 @@ use super::recipient::SourceLink;
 /// Where one source Audit record goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SourceRoute {
-    /// A MAC on the session's own link.
+    /// A MAC on the node's own link.
     Direct(MacAddr),
     /// A station on another network: its number and its MAC there.
     Routed {
-        /// The station's network, 1 to 65534 and not the session's own.
+        /// The station's network, 1 to 65534 and not the node's own.
         network: u16,
         /// The station's MAC on that network.
         mac: MacAddr,
@@ -60,7 +60,7 @@ impl SourceRoute {
     /// `0xFF` is the MS/TP broadcast and two octets starting `0x00` or `0xFF`
     /// a LonTalk broadcast or group; a binding marked one station reaches
     /// ARCNET's station 255 and a gateway's two-octet virtual station. A MAC
-    /// on the session's own link has none; the link's unicast rule judges
+    /// on the node's own link has none; the link's unicast rule judges
     /// it.
     pub(crate) fn broadcast_form(&self) -> Option<bacnet_npdu::RemoteBroadcast> {
         match self {
@@ -110,16 +110,16 @@ impl Hop {
     }
 }
 
-/// The networks routed bindings name, and the routers the session's
+/// The networks routed bindings name, and the routers the node's
 /// records to them go through. It tracks only those networks, so it is
 /// bounded by the bindings.
 #[derive(Debug, Default)]
 pub(crate) struct SourceRouters {
     networks: Mutex<BTreeSet<u16>>,
-    /// The routers, learned and replaced only through the session's own
-    /// router query; the session runs its checks ([`Self::learning`]).
+    /// The routers, learned and replaced only through the node's own
+    /// router query; the node runs its checks ([`Self::learning`]).
     learning: Arc<RouterLearning>,
-    /// The session's own network number, once the started link's slot is
+    /// The node's own network number, once the started link's slot is
     /// handed over: a record queued for a network that has since become
     /// this one goes direct.
     local_network: OnceLock<LocalNetworkNumber>,
@@ -134,7 +134,7 @@ impl SourceRouters {
         self.networks.locked().insert(network);
     }
 
-    /// Take the started link's unicast rule, and read the session's own
+    /// Take the started link's unicast rule, and read the node's own
     /// network number from `slot` from now on.
     pub(super) fn finalize(&self, link: SourceLink, slot: LocalNetworkNumber) {
         let _ = self.link.set(link);
@@ -145,12 +145,12 @@ impl SourceRouters {
         self.local_network.get().and_then(LocalNetworkNumber::get)
     }
 
-    /// Whether any network is tracked: the session has routed bindings.
+    /// Whether any network is tracked: the node has routed bindings.
     pub(crate) fn is_empty(&self) -> bool {
         self.networks.locked().is_empty()
     }
 
-    /// The learner the session runs the checks of.
+    /// The learner the node runs the checks of.
     pub(crate) fn learning(&self) -> &Arc<RouterLearning> {
         &self.learning
     }
@@ -169,7 +169,7 @@ impl SourceRouters {
 
     /// Where a record for `route` goes: a direct one to its MAC; a routed
     /// one through the router known for its network, or with the link's
-    /// broadcast MAC while none is (Clause 6.5.3), which has the session
+    /// broadcast MAC while none is (Clause 6.5.3), which has the node
     /// ask which router reaches it. A routed one for a
     /// network that has become this one, queued or in flight when the
     /// number changed, goes to its MAC with no DNET, since a non-routing
@@ -230,7 +230,7 @@ impl SourceRouters {
         self.learning.router(network)
     }
 
-    /// Know `router` for `network` at once, as the session's router query
+    /// Know `router` for `network` at once, as the node's router query
     /// would have it.
     #[cfg(test)]
     pub(crate) fn learn_for_test(&self, network: u16, router: &[u8]) {

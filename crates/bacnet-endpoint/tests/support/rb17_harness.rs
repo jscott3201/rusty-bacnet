@@ -43,7 +43,7 @@ use crate::mstp_wire::{
 
 /// A hang backstop, not a timing budget: no wait here is meant to come
 /// near it. The tests run on paused time, the dedicated variants included
-/// ([`dedicated`]), and a request the session dropped as out of turn never
+/// ([`dedicated`]), and a request the node dropped as out of turn never
 /// comes back whatever the wait (#2269), which [`Harness::peer_deliver`]
 /// handles.
 ///
@@ -83,7 +83,7 @@ fn on_test_time(mode: &MstpExecutionMode) -> bool {
     }
 }
 
-/// The frames the session's link runs.
+/// The frames the node's link runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Frames {
     /// Standard frames only, the builder's default: APDUs of up to 480.
@@ -112,7 +112,7 @@ pub fn oid(t: ObjectType, i: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(t, i).unwrap()
 }
 
-/// The session's Device identity, advertising the APDU bound its link
+/// The node's Device identity, advertising the APDU bound its link
 /// carries; the builder rejects one advertising more.
 pub fn identity(frames: Frames) -> DeviceIdentity {
     DeviceIdentity::new(2001, 42)
@@ -138,10 +138,10 @@ pub fn db_with_named_analog(
     build_database_with_extra(id, vec![Box::new(o)]).unwrap()
 }
 
-/// Serial wrapper recording every frame the session transmits (decoded).
+/// Serial wrapper recording every frame the node transmits (decoded).
 ///
 /// Each transport write must contain exactly one complete frame. The peer
-/// harness drains the byte channel so session writes never stall on
+/// harness drains the byte channel so node writes never stall on
 /// loopback backpressure; assertions read the decoded stream here
 /// (frame-category + destination ownership inspection).
 pub struct ObservedSerial {
@@ -166,7 +166,7 @@ impl SerialPort for ObservedSerial {
 
 /// What the node under test is: a Device, which serves and asks, or a
 /// silent client, which only asks and serves nothing. (Before #2617 PR 5b
-/// these were a session's `Both` and `ClientOnly` roles; a `ServerOnly`
+/// these were a node's `Both` and `ClientOnly` roles; a `ServerOnly`
 /// one is a Device now.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -179,7 +179,7 @@ pub struct Harness {
     pub peer: Arc<LoopbackSerial>,
     pub writes: mpsc::UnboundedReceiver<MstpFrame>,
     pub drain: tokio::task::JoinHandle<()>,
-    /// Where the session's node runs; [`Self::peer_deliver`] resends only
+    /// Where the node's MS/TP node runs; [`Self::peer_deliver`] resends only
     /// for a dedicated thread on the wall clock.
     pub mode: MstpExecutionMode,
 }
@@ -282,7 +282,7 @@ impl Harness {
         frame
     }
 
-    /// Collects session frames until `accept` matches (bounded, ownership-checked).
+    /// Collects node frames until `accept` matches (bounded, ownership-checked).
     pub async fn wait_for(
         &mut self,
         what: &str,
@@ -313,7 +313,7 @@ impl Harness {
         }
     }
 
-    /// The session's MAC state and counters, for a failure message: they
+    /// The node's MAC state and counters, for a failure message: they
     /// tell a dropped request from a late or missing answer.
     pub fn link_report(&self) -> String {
         match &self.node.link().mstp {
@@ -335,16 +335,16 @@ impl Harness {
             .expect("peer write must succeed");
     }
 
-    /// Sends `frame`, a data frame the session must hand up, until the
-    /// session's MAC delivers it (#2269).
+    /// Sends `frame`, a data frame the node must hand up, until the
+    /// node's MAC delivers it (#2269).
     ///
-    /// The peer sends out of turn: it never holds the token, so the session
+    /// The peer sends out of turn: it never holds the token, so the node
     /// takes the frame only while it sits in IDLE. A dedicated-thread MAC
     /// on the wall clock ([`MstpExecutionMode::dedicated_thread`]) runs its
     /// own runtime's time and keeps running while a loaded host starves the
     /// test's thread. After T_no_token (500 ms) of
     /// silence it polls for a successor, and a data frame that arrives
-    /// during a poll is an unexpected frame: the session drops it and goes
+    /// during a poll is an unexpected frame: the node drops it and goes
     /// back to IDLE (Clause 9.5.6.8). No wait, however long, brings that
     /// frame back, so the peer resends it, as a requester retries. The MAC's
     /// counters tell the outcomes apart: they are published after each
@@ -356,7 +356,7 @@ impl Harness {
     /// send must be delivered: a drop is a bug, and the call panics instead
     /// of resending.
     ///
-    /// Call it with no earlier peer frame still on its way to the session,
+    /// Call it with no earlier peer frame still on its way to the node,
     /// so the next frame the MAC counts is this one.
     pub async fn peer_deliver(&self, frame: &MstpFrame) {
         let diagnostics = self
@@ -370,7 +370,7 @@ impl Harness {
             self.peer_send(frame).await;
             let mut judged = None;
             // The link report is taken when the wait gives up, as the
-            // other session waits here report it.
+            // other node waits here report it.
             let report = std::fmt::from_fn(|f| {
                 write!(
                     f,
@@ -411,10 +411,10 @@ impl Harness {
         what: &str,
         mut is_data: impl FnMut(&MstpFrame) -> bool,
     ) -> MstpFrame {
-        // The peer plays the session's only other master: it hands over the
+        // The peer plays the node's only other master: it hands over the
         // token, answers a Poll For Master addressed to it, and passes back
         // every token it is given. A poll for another address is left to time
-        // out; a token sent while the session polls would be an unexpected
+        // out; a token sent while the node polls would be an unexpected
         // frame there (Clause 9.5.6.8) and cost the token.
         self.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
         for _ in 0..256 {

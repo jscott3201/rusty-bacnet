@@ -179,7 +179,7 @@ fn counting(inner: impl TransportPort + 'static) -> (TestTransport, TestTranspor
 
 #[tokio::test]
 async fn bip_bind_count_is_one_per_start() {
-    // Deterministic double: each session start binds exactly once; second
+    // Deterministic double: each node start binds exactly once; second
     // start errs without an extra bind; stop releases (rebind works).
     use bacnet_transport::loopback::LoopbackTransport;
 
@@ -227,9 +227,9 @@ async fn bip_one_socket_bidirectional_and_device_inspection() {
     // Second start errs (start-once, no second socket).
     // Note: cannot call start again after move; assert via a fresh builder
     // that the bound port would conflict only if leaked — instead assert the
-    // running session reports running and a duplicate start on the same
-    // session object fails (borrowed before move below is not possible, so
-    // prove via the counting test + this session's single-MAC corroboration).
+    // running node reports running and a duplicate start on the same
+    // node object fails (borrowed before move below is not possible, so
+    // prove via the counting test + this node's single-MAC corroboration).
 
     // Controlled peer: real B/IP socket + network layer.
     let peer_transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
@@ -394,7 +394,7 @@ async fn bip_one_socket_bidirectional_and_device_inspection() {
         }
     }
 
-    // Transport admin while roles run: narrow session borrow (counters +
+    // Transport admin while roles run: narrow node borrow (counters +
     // coordinator) stays usable; role handles expose no stop/transport.
     assert!(endpoint.is_running());
     assert!(endpoint.server().is_some() && endpoint.client().is_ok());

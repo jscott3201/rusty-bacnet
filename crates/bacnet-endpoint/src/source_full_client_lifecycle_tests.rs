@@ -1,5 +1,5 @@
 //! What the full client's source Audit holds and lets go (#2617): the
-//! session's stop cuts an operation off and records nothing, the client's
+//! node's stop cuts an operation off and records nothing, the client's
 //! records one that went out with its outcome unknown, a caller that gives
 //! up before admission sends nothing, requests the Reporter doesn't cover
 //! go as they are, and a segmented request takes the same path.
@@ -10,7 +10,7 @@ use bacnet_services::text_message::TextMessageRequest;
 use bacnet_services::who_is::IAmRequest;
 use bacnet_types::enums::{MessagePriority, Segmentation};
 
-/// An audited read waiting for its answer when the session stops gets an
+/// An audited read waiting for its answer when the node stops gets an
 /// error, frees its invoke ID and records nothing. One whose caller went
 /// away, cut off by the client's own stop or drop after it went out, may
 /// have been carried out, so it is recorded, as a request whose retry
@@ -41,7 +41,7 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_node_stop
             assert!(bounded_for(WAIT, read).await.unwrap().is_err());
             drop(client);
         } else {
-            // The caller goes away; the session's task keeps the read until
+            // The caller goes away; the node's task keeps the read until
             // the client stops.
             read.abort();
             let _ = read.await;
@@ -51,7 +51,7 @@ async fn an_audited_operation_cut_off_by_a_stop_is_recorded_unless_the_node_stop
             if cut == "client stop" {
                 client.stop().await.unwrap();
                 // A stopped client's next request is refused at once, as
-                // on any closed seat, before the session admits it: it
+                // on any closed seat, before the node admits it: it
                 // takes no slot.
                 let next = client.read_property(
                     peer.local_mac(),
@@ -485,7 +485,7 @@ async fn an_unaudited_service_and_an_unconfirmed_send_go_as_they_are() {
 }
 
 /// A client dropped with an audited request in flight, then a new client
-/// on the same session: the first request, which went out, is recorded
+/// on the same node: the first request, which went out, is recorded
 /// with its outcome unknown (#1833), the new client's with its success,
 /// each once, and every invoke ID comes back, the dropped client's once
 /// its hold has passed.

@@ -1,7 +1,7 @@
 //! Bursts of traffic a node can't keep up with (#2635): the I-Ams a global
 //! Who-Is brings, a device that floods them, confirmed requests, answers
 //! nobody asked for. A full queue drops and counts what it has no room for;
-//! the session stays up, and an Unconfirmed-Request burst can't crowd out
+//! the node stays up, and an Unconfirmed-Request burst can't crowd out
 //! the answers to the node's own requests or its replies to a peer.
 use super::*;
 use bacnet_encoding::apdu::SimpleAck;
@@ -111,7 +111,7 @@ impl Kind {
     }
 }
 
-/// Every full-queue drop the session counted.
+/// Every full-queue drop the node counted.
 fn full_drops(counters: &ClassifierCounters) -> u64 {
     counters.unconfirmed_full_drops
         + counters.confirmed_full_drops
@@ -131,7 +131,7 @@ fn burst(lab: &Lab, frames: impl IntoIterator<Item = ReceivedNpdu>) {
 }
 
 /// Every kind of burst at every size, into queues of the old default and of
-/// today's: the session stays up, still answers and reads, and counts each
+/// today's: the node stays up, still answers and reads, and counts each
 /// drop under its own class.
 #[tokio::test(start_paused = true)]
 async fn no_burst_of_any_kind_or_size_ends_the_node() {
@@ -157,7 +157,7 @@ async fn no_burst_of_any_kind_or_size_ends_the_node() {
             lab.node.broadcast_i_am().await.expect(&what);
             let counters = lab.node.policy_counters();
             // Requests go to the server's seat, whose own queue counts what
-            // it drops; the session's queues keep the rest.
+            // it drops; the node's queues keep the rest.
             let server_drops = lab.node.server_seat_counters().full_drops;
             let drops = full_drops(&counters) + server_drops;
             // The server answers each read it takes, an Abort when its
@@ -218,8 +218,8 @@ async fn no_burst_of_any_kind_or_size_ends_the_node() {
     }
 }
 
-/// The session hands ingress its coordinator: a flood of answers no lease
-/// holds, ahead of the answer to the client's read, overflows the session's
+/// The node hands ingress its coordinator: a flood of answers no lease
+/// holds, ahead of the answer to the client's read, overflows the node's
 /// small answer queue and is dropped there, while the answer the client's
 /// lease holds goes to its seat and still gets in.
 #[tokio::test(start_paused = true)]
@@ -281,7 +281,7 @@ async fn reads_in_flight_complete_during_a_thousand_frame_i_am_burst() {
     assert_eq!(own.unwrap().object_identifier, ai1());
     assert_eq!(peers.unwrap().object_identifier, ai1());
 
-    // The server's seat dropped I-Ams; the session's own queues none.
+    // The server's seat dropped I-Ams; the node's own queues none.
     let counters = lab.node.policy_counters();
     let seat = lab.node.server_seat_counters();
     assert!(seat.full_drops > 0, "{seat:?}");

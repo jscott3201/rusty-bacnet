@@ -96,7 +96,7 @@ async fn bip_builder_keeps_only_the_last_mode() {
     assert!(matches!(built_mode(link_mode).await, BipPortMode::Normal));
 }
 
-/// (Before #2617 PR 5b a server-only session with no Device, which its
+/// (Before #2617 PR 5b a server-only node with no Device, which its
 /// start refused; a node that serves has a Device now.)
 #[tokio::test]
 async fn bip_builder_builds_unstarted_node() {
@@ -106,9 +106,9 @@ async fn bip_builder_builds_unstarted_node() {
         .build()
         .await
         .expect("unstarted B/IP node must build");
-    // Unstarted session owns no leases and no policy outcomes yet.
+    // Unstarted node owns no leases and no policy outcomes yet.
     assert_eq!(node.active_leases(), 0);
-    // Only an SC session has an SC link (#1946).
+    // Only an SC node has an SC link (#1946).
     assert!(node.link().sc.is_none());
 }
 

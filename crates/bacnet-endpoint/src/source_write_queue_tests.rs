@@ -5,7 +5,7 @@ use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use tokio::sync::{Notify, Semaphore};
 /// An audited write whose caller goes away while it waits in the egress
-/// queue is still sent and recorded: the session's task owns it.
+/// queue is still sent and recorded: the node's task owns it.
 #[tokio::test(start_paused = true)]
 async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
     let source_mac = encode_bip_mac([127, 0, 0, 1], 30001);

@@ -1,5 +1,5 @@
-//! A provisioned recipient Address naming the session's network starts
-//! unresolved while the session has not learned its number, as a Device
+//! A provisioned recipient Address naming the node's network starts
+//! unresolved while the node has not learned its number, as a Device
 //! with no binding does, and resolves once it has (#1461). It resolves
 //! against the number in force at each operation, so a replaced number
 //! leaves it unresolved, and a recipient change then goes ahead with no
@@ -66,7 +66,7 @@ async fn change_frames(endpoint: &mut Endpoint) -> (Vec<Sent>, Vec<Sent>) {
 
 #[tokio::test(start_paused = true)]
 async fn an_address_on_the_network_starts_unresolved_and_resolves_once_learned() {
-    // Before #1461 the session refused to start with this recipient.
+    // Before #1461 the node refused to start with this recipient.
     let mut endpoint = source_reporting_to(false, address(THIS_NETWORK, SINK)).await;
     assert_eq!(
         reliability(&endpoint).await,

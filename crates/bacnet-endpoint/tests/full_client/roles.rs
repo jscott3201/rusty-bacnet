@@ -423,7 +423,7 @@ async fn beside_a_server_role_the_node_answers_as_it_does_with_no_full_client() 
 #[tokio::test(start_paused = true)]
 async fn with_no_server_role_the_full_client_answers_as_a_standalone_client_does() {
     let lab = lab(Kind::Silent).await;
-    // With no full client a client-only session answers nothing.
+    // With no full client a client-only node answers nothing.
     assert_eq!(ask_the_node(&lab).await, []);
 
     let client = lab.node.client().unwrap();
@@ -448,9 +448,9 @@ async fn with_no_server_role_the_full_client_answers_as_a_standalone_client_does
     );
     assert!(events.try_recv().is_ok());
 
-    // An Unconfirmed-Request still goes to the session itself, with a copy
-    // for the client. A client-only session has no server to answer a
-    // Who-Is, so the session's own count of requests that found no server
+    // An Unconfirmed-Request still goes to the node itself, with a copy
+    // for the client. A client-only node has no server to answer a
+    // Who-Is, so the node's own count of requests that found no server
     // role is what shows it was handed one.
     let before = (
         lab.node.policy_counters().no_server_role,

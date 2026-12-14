@@ -13,7 +13,7 @@ use bacnet_types::mac_text::StationText;
 use std::collections::HashMap;
 use std::net::SocketAddrV4;
 
-/// Which MACs on the session's link can be a source Audit recipient: a
+/// Which MACs on the node's link can be a source Audit recipient: a
 /// direct unicast destination there.
 #[derive(Clone, Debug)]
 pub(crate) enum SourceLink {
@@ -180,7 +180,7 @@ impl SourceRoutes {
         &self.link
     }
     /// Take the started link's facts (B/IP's broadcast endpoint, another
-    /// link's own MAC) and the layer's number slot, which the session's
+    /// link's own MAC) and the layer's number slot, which the node's
     /// Number owner publishes into.
     pub(crate) fn finalize(&mut self, link: SourceLink, local_network: LocalNetworkNumber) {
         self.routers.finalize(link.clone(), local_network.clone());
@@ -216,10 +216,10 @@ impl SourceRoutes {
             .then(|| SourceRoute::Direct(mac.clone()))
     }
     /// Whether `recipient` is an Address on a network numbered 1 to 65534
-    /// that is not the session's number in force, with a MAC this source
+    /// that is not the node's number in force, with a MAC this source
     /// could send to: no route now, but one whenever that number is the
-    /// session's (#1461). One provisioned so starts unresolved, reporting
-    /// CONFIGURATION_ERROR as a Device with no binding does; a session
+    /// node's (#1461). One provisioned so starts unresolved, reporting
+    /// CONFIGURATION_ERROR as a Device with no binding does; a node
     /// without a registered port learns its number only after it starts.
     /// One the number moved away from no longer holds up a recipient change:
     /// it gets no copy of the change record, since nothing reaches it.
@@ -232,7 +232,7 @@ impl SourceRoutes {
             && self.valid_address(&address.mac_address)
     }
     /// Refuse a provisioned Address recipient with no route, unless the
-    /// session's number may yet name its network (#1461).
+    /// node's number may yet name its network (#1461).
     pub(crate) fn validate_initial(&self, recipient: &BACnetRecipient) -> Result<(), Error> {
         if matches!(recipient, BACnetRecipient::Address(_))
             && self.resolve(recipient).is_none()
@@ -303,7 +303,7 @@ impl SourceRecipient {
         self.routes.resolve(&recipient)
     }
 
-    /// The session's number changed: whether the recipient resolves may
+    /// The node's number changed: whether the recipient resolves may
     /// have changed with it, so the Reporter's CONFIGURATION_ERROR follows
     /// the route in force now, not at the next audited operation (#1461).
     pub(crate) fn number_changed(&self, db: &ObjectDatabase) {
@@ -346,7 +346,7 @@ impl SourceRecipient {
             if !self.owner.is_active() {
                 return Err(denied());
             }
-            // An old Address the session's number no longer, or not yet,
+            // An old Address the node's number no longer, or not yet,
             // names has no route, but does not refuse the change (#1461):
             // the record goes by global broadcast in its place. Any other
             // old recipient must resolve.

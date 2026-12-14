@@ -9,7 +9,7 @@ use tokio::time::Instant;
 /// A station that never answers.
 const SILENT: u8 = 20;
 
-/// The confirmed requests among the next `frames` the session sends, each
+/// The confirmed requests among the next `frames` the node sends, each
 /// with when it went. The others must be Audit records for `SINK`.
 async fn requests_among(
     endpoint: &mut Endpoint,

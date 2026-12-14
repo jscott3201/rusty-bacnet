@@ -44,7 +44,7 @@ const MARKED_FORMS: [&[u8]; 4] = [
     &[0xFF, 0xFF, 0xFF, 0xFF, 0xBA, 0xC0],
 ];
 
-/// A session at [`NODE`], serving its Device with the read-only server,
+/// A node at [`NODE`], serving its Device with the read-only server,
 /// whose Reporter records DEVICE_RESET,
 /// confirmed or not, to Device 999, bound at `mac` on network [`REMOTE`],
 /// marked one station when `one_station`, with Device 998 bound at

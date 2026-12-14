@@ -1,4 +1,4 @@
-//! The session's local operations on its database: the recipient write and
+//! The node's local operations on its database: the recipient write and
 //! the reset report (#2759).
 //!
 //! Neither waits for the database's guard in its caller's task: Tokio's
@@ -16,7 +16,7 @@
 //! undone; one that goes after leaves it done. There is one task per call
 //! that found the database busy, and it ends once it has run the operation
 //! or its caller has gone. The stop that closes the pool ends it, the
-//! operation undone; a call borrows the session, so its caller has gone by
+//! operation undone; a call borrows the node, so its caller has gone by
 //! then.
 use super::*;
 use tokio::sync::RwLockWriteGuard;
@@ -53,9 +53,9 @@ impl SourceAudit {
         answer.await.ok()
     }
 
-    /// The database's write guard, for a task the session runs for a caller
+    /// The database's write guard, for a task the node runs for a caller
     /// that waits on `reply`, or `None` once that caller has gone, before
-    /// the guard came or as it came. Only such a task, which the session
+    /// the guard came or as it came. Only such a task, which the node
     /// polls, waits here: an audited request's (#2755) and a local
     /// operation's (#2759).
     pub(super) async fn write_for<T>(

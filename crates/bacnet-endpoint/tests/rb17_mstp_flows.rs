@@ -1,7 +1,7 @@
 //! RB-17 MS/TP flows: release, bounds, cancellation, stop, non-routing.
 //!
 //! Split from `rb17_mstp_proof.rs` (file-size gate). Same harness
-//! (`support/rb17_harness.rs`: session-under-test + raw-frame peer over
+//! (`support/rb17_harness.rs`: node-under-test + raw-frame peer over
 //! [`LoopbackSerial::pair`](bacnet_transport::mstp::LoopbackSerial), both
 //! execution modes, standard and extended frames; no fixed sleeps, only
 //! `Harness::peer_deliver`'s 1 ms counter poll; Tokio variants on paused
@@ -57,7 +57,7 @@ async fn dropped_sender_impl(mode: MstpExecutionMode, frames: Frames) {
         "lost inbound must be policy-owned: {counters:?}"
     );
     // A token opportunity must NOT produce a phantom late response; the
-    // session answers the token itself (unknown successor → PFM).
+    // node answers the token itself (unknown successor → PFM).
     h.peer_send(&token_frame(NODE_MAC, PEER_MAC)).await;
     let mut saw_token_use = false;
     for _ in 0..4 {
@@ -172,9 +172,9 @@ async fn mstp_token_pfm_during_work_extended_dedicated() {
 }
 
 /// Serializes direction-blind sends: every send blocks forever, so the
-/// endpoint session task stalls inside its first network send and the
+/// endpoint node task stalls inside its first network send and the
 /// bounded egress command channel must reject instead of growing.
-/// `send_started` fires on send entry so the test can prove the session
+/// `send_started` fires on send entry so the test can prove the node
 /// task consumed the first command (and is stalled) before filling the
 /// single free slot — no scheduling assumption.
 ///
@@ -245,7 +245,7 @@ async fn mstp_queue_and_admission_bounds_release() {
     );
     transport.stop().await.expect("transport must stop");
 
-    // (b) Endpoint egress (capacity 1, session task stalled in StallTransport):
+    // (b) Endpoint egress (capacity 1, node task stalled in StallTransport):
     // the first send occupies the task (proven via `send_started`, not
     // scheduling); the second fills the single slot; the third is rejected
     // as full instead of hanging, and stop releases the stalled waiters.
@@ -267,7 +267,7 @@ async fn mstp_queue_and_admission_bounds_release() {
             .await
     };
     let s1 = tokio::spawn(send_one(egress.clone()));
-    // Prove the session task consumed the first command and stalled inside
+    // Prove the node task consumed the first command and stalled inside
     // the network send (event-driven, no sleep): only then is the race below
     // independent of task scheduling.
     wait_until_for(

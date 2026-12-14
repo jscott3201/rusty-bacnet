@@ -166,7 +166,7 @@ mod command_run;
 mod recipient;
 
 /// A source Reporter's node shares its database with its server, and its
-/// start sends nothing. (Before #2617 a client-only session ran this
+/// start sends nothing. (Before #2617 a client-only node ran this
 /// without a server too; a node with a Device always runs one now.)
 #[tokio::test(start_paused = true)]
 async fn the_server_shares_the_source_database_and_startup_is_silent() {
@@ -194,7 +194,7 @@ async fn the_server_shares_the_source_database_and_startup_is_silent() {
     tokio::task::yield_now().await;
     assert_eq!(observed.sends.load(Ordering::SeqCst), 0);
     assert_eq!(node.active_leases(), 0);
-    // A session starts once (#1833).
+    // A node starts once (#1833).
     assert!(matches!(
         node.start().await.map_err(Error::from),
         Err(Error::State(
@@ -267,7 +267,7 @@ async fn rejected(node: &mut Node<TestTransport>, observed: &Observations, expec
     } else {
         None
     };
-    // The session's refusals of its configuration, and bacnet-objects'
+    // The node's refusals of its configuration, and bacnet-objects'
     // identity check ("must match identity"), are each a configuration
     // refusal (#1833).
     for _ in 0..2 {
@@ -501,7 +501,7 @@ async fn source_database_is_released_on_drop_without_stop() {
     node.start().await.unwrap();
     let weak = Arc::downgrade(node.database.as_ref().unwrap());
     drop(node);
-    // The session's aborted tasks, and its server's, let go of their
+    // The node's aborted tasks, and its server's, let go of their
     // handles once the runtime drops them.
     bacnet_test_support::wait_until_for(
         Duration::from_secs(2),

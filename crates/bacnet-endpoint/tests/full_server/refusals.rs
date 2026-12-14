@@ -34,8 +34,8 @@ async fn a_full_server_the_node_could_not_build_is_refused_before_the_link_start
     let identity = || DeviceIdentity::new(NODE_DEVICE, 42).unwrap();
     let node = || Node::builder(Prebuilt::new(wire.port(NODE).build()));
     // A silent client serves nothing, and a node is given a Device or made
-    // a silent client. (Before #2617 PR 5b: a client-only session given a
-    // server, and a serving session given no Device.)
+    // a silent client. (Before #2617 PR 5b: a client-only node given a
+    // server, and a serving node given no Device.)
     let generic = BACnetServer::generic_builder;
     refused_at_build(node().silent_client().server(generic()), "needs device()").await;
     refused_at_build(node().server(generic()), "silent_client()").await;
@@ -98,7 +98,7 @@ async fn a_full_server_the_node_could_not_build_is_refused_before_the_link_start
 /// bindings against the link's group rule, the Audit Reporters and their
 /// routes, and the Device's segment timeout. Each refusal hands the
 /// database back: a node built with it and corrected starts and serves it.
-/// (Before #2617 PR 5b one session was corrected and retried in turn.)
+/// (Before #2617 PR 5b one node was corrected and retried in turn.)
 #[tokio::test(start_paused = true)]
 async fn a_server_setting_its_start_would_refuse_is_refused_before_the_link_starts() {
     use bacnet_server::server::{AuditReportersConfig, DeviceBinding, TimeSyncPolicy};

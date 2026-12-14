@@ -1,4 +1,4 @@
-//! Stopping the full client and the session in either order, with a request
+//! Stopping the full client and the node in either order, with a request
 //! open, and the reply paths a frame keeps when it expects a reply.
 use super::*;
 use bacnet_services::common::BACnetPropertyValue;
@@ -133,7 +133,7 @@ async fn the_client_stopping_first_leaves_the_node_and_its_link_running() {
         let lab = lab(Kind::Device).await;
         let client = Arc::new(lab.node.client().unwrap());
         let read = open_read(&lab, &client).await;
-        // While one full client lives, the session makes no second.
+        // While one full client lives, the node makes no second.
         assert!(lab.node.client().is_err());
 
         // A caller's request borrows the client, so it is given up before
@@ -155,7 +155,7 @@ async fn the_client_stopping_first_leaves_the_node_and_its_link_running() {
         })
         .await;
 
-        // The session still runs: its server role answers, and it takes a
+        // The node still runs: its server role answers, and it takes a
         // new client.
         assert!(lab.node.is_running());
         let other = other_client(&lab.wire).await;
@@ -192,7 +192,7 @@ async fn a_client_dropped_without_a_stop_frees_the_seat_at_once() {
     let mut client = lab.node.client().unwrap();
     for _ in 0..20 {
         // The drop aborts the client's tasks, which still hold the seat's
-        // queue until the runtime next runs them. The session takes the
+        // queue until the runtime next runs them. The node takes the
         // next client anyway, with no yield in between, and it works.
         drop(client);
         client = lab
@@ -239,7 +239,7 @@ async fn a_client_whose_seat_closed_does_not_ask_for_the_network_number() {
     drop(client);
     lab.peer.stop().await.unwrap();
 
-    // The same call on a running session's client does ask, once: the
+    // The same call on a running node's client does ask, once: the
     // check above is not passing for want of a question.
     let mut lab = lab_with(Kind::Device, true).await;
     let client = lab.node.client().unwrap();
@@ -253,9 +253,9 @@ async fn a_client_whose_seat_closed_does_not_ask_for_the_network_number() {
     lab.peer.stop().await.unwrap();
 }
 
-/// Dropping the session without a stop ends the client and aborts the
+/// Dropping the node without a stop ends the client and aborts the
 /// link, though the client still holds it (#2617): no live client keeps a
-/// dropped session's link up.
+/// dropped node's link up.
 #[tokio::test(start_paused = true)]
 async fn dropping_the_node_ends_the_client_and_aborts_the_link_it_still_holds() {
     let lab = lab(Kind::Device).await;
@@ -309,9 +309,9 @@ async fn a_full_client_needs_a_running_node() {
     node.stop().await.unwrap();
     assert!(node.client().is_err(), "after stop");
 
-    // A session with a source Audit Reporter has one too once it runs; its
+    // A node with a source Audit Reporter has one too once it runs; its
     // reads and writes are audited (#2617). (Before #2617 PR 5b a
-    // client-only session; a Reporter now needs a Device, its database and
+    // client-only node; a Reporter now needs a Device, its database and
     // a server that decides mutations, as here.)
     let (identity, mut database) = node_database();
     let reporter = bacnet_objects::audit::AuditReporterObject::new(1, "Reporter").unwrap();
@@ -328,7 +328,7 @@ async fn a_full_client_needs_a_running_node() {
     assert!(error.to_string().contains("not running"));
 }
 
-/// The session's stop must not wait on the full client's dispatch task: one
+/// The node's stop must not wait on the full client's dispatch task: one
 /// stuck in the middle of a turn, here in a send the link never finishes,
 /// is aborted.
 #[tokio::test(start_paused = true)]

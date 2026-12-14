@@ -379,7 +379,7 @@ async fn both_registered_bip_snapshots_use_local_capacity_not_smaller_egress() {
     node.stop().await.unwrap();
 }
 
-/// A session over a registered port, its stop not held.
+/// A node over a registered port, its stop not held.
 async fn registered(link: TestTransport) -> Node<TestTransport> {
     let id = identity();
     Node::builder(Prebuilt::new(link))
@@ -392,7 +392,7 @@ async fn registered(link: TestTransport) -> Node<TestTransport> {
         .unwrap()
 }
 
-/// Whether the session's database is marked served.
+/// Whether the node's database is marked served.
 async fn served(node: &Node<TestTransport>) -> bool {
     let db = node.database.as_ref().expect("the node's database");
     db.read().await.is_served()
@@ -400,7 +400,7 @@ async fn served(node: &Node<TestTransport>) -> bool {
 
 /// A task queued on the database's write lock while the start's preflight
 /// holds it (here, as the preflight hands the port's lease over) neither
-/// refuses the start nor wedges it (#2846): the session marked the
+/// refuses the start nor wedges it (#2846): the node marked the
 /// database served under the preflight's own guard, so nothing after the
 /// reservation asks for the lock without waiting. The writer gets its turn
 /// as the link starts, and the start goes on.
@@ -429,7 +429,7 @@ async fn a_writer_queued_during_the_preflight_does_not_refuse_the_start() {
                 drop(guard);
             });
         })
-        // The writer's turn, before the session builds its server.
+        // The writer's turn, before the node builds its server.
         .after_start(|| async {
             tokio::task::yield_now().await;
             Ok(())
@@ -447,7 +447,7 @@ async fn a_writer_queued_during_the_preflight_does_not_refuse_the_start() {
 
 /// A start the preflight refuses after it bound the Device and marked the
 /// database served (here the link reports no B/IP port to register)
-/// leaves nothing behind: no mark and no reservation, so the same session
+/// leaves nothing behind: no mark and no reservation, so the same node
 /// starts once the cause is gone.
 #[tokio::test]
 async fn a_start_refused_late_in_the_preflight_can_be_retried() {

@@ -2,7 +2,7 @@
 //! node's coordinator: a silent client's client may take all 256 IDs and
 //! use each again once released, and beside a server the client keeps its
 //! reserve however hard the server's notifications press. (Before #2617
-//! PR 5b these ran in `tests/session_leases.rs`; the node no longer lends
+//! PR 5b these ran in `tests/node_leases.rs`; the node no longer lends
 //! its coordinator out of the crate.)
 use crate::{Node, read_only_server};
 use bacnet_endpoint_core::coordinator::{
@@ -95,7 +95,7 @@ async fn lease_exhaustion_release_reuse() {
     node.stop().await.unwrap();
 }
 
-/// What the session's client leases for a read of the peer.
+/// What the node's client leases for a read of the peer.
 fn client_read() -> LeaseMetadata {
     LeaseMetadata::requester(
         CanonicalPeer::direct(&[0x02]),
@@ -104,7 +104,7 @@ fn client_read() -> LeaseMetadata {
     )
 }
 
-/// On a session with both roles, a server flooding its confirmed
+/// On a node with both roles, a server flooding its confirmed
 /// notifications takes at most the pool less the client's reserve: the
 /// client's own request still leases an ID and goes out. Past its reserve,
 /// the server's share full, a request fails at once (#2617).

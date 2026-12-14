@@ -1,11 +1,11 @@
-//! A session's full server (#2617) and its objects' saves: the session's
+//! A node's full server (#2617) and its objects' saves: the node's
 //! stop stops the server first, whose own stop waits for the saves while
-//! the link is still up, and a session dropped with its server, stopped or
+//! the link is still up, and a node dropped with its server, stopped or
 //! not, lets the database go off the runtime.
 use super::*;
 use bacnet_server::server::BACnetServer;
 
-/// A started session on the capture link, with Device 123, `class`, and a
+/// A started node on the capture link, with Device 123, `class`, and a
 /// full server from the standalone default builder.
 async fn started_with_server(class: NotificationClass) -> Endpoint {
     let identity = crate::DeviceIdentity::new(123, 42).unwrap();
@@ -30,7 +30,7 @@ async fn stop_stops_the_server_first_while_the_link_is_up() {
     let db = database(&endpoint);
     let go = stage_held_save(&db, &storage).await;
     let (progress, watchdog) = watchdog(go);
-    // The server's stop waits for the held save: the session's stop is
+    // The server's stop waits for the held save: the node's stop is
     // still in it, and the link not stopped yet.
     assert!(
         timeout(Duration::from_millis(20), endpoint.node.stop())
@@ -73,7 +73,7 @@ async fn a_node_dropped_with_its_server_lets_the_database_go_off_the_runtime() {
         let go = stage_held_save(&db, &storage).await;
         let weak = Arc::downgrade(&db);
         drop(db);
-        // Unstopped, the server's aborted tasks, the server and the session
+        // Unstopped, the server's aborted tasks, the server and the node
         // each hold the database; whichever goes last lets it go off the
         // runtime.
         let (progress, watchdog) = watchdog(go);

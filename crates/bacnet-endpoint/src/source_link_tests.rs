@@ -1,5 +1,5 @@
 //! Source Audit on links other than IPv4 B/IP (#2357): the per-link unicast
-//! rule, the SC and MS/TP builders' bindings, and an MS/TP and an SC session
+//! rule, the SC and MS/TP builders' bindings, and an MS/TP and an SC node
 //! that each record a peer's ReinitializeDevice and a local reset report
 //! through the Reporter's filters.
 use super::*;
@@ -107,7 +107,7 @@ fn the_sc_and_mstp_builders_check_their_bindings() {
     assert!(mstp(3).is_err());
 }
 
-/// A B/IP session refuses link bindings, and a non-B/IP one B/IP bindings,
+/// A B/IP node refuses link bindings, and a non-B/IP one B/IP bindings,
 /// at start.
 #[tokio::test(start_paused = true)]
 async fn bindings_of_the_wrong_link_fail_start() {
@@ -253,8 +253,8 @@ async fn record_only<T: TransportPort + 'static>(node: &Node<T>, operations: &[A
         .unwrap();
 }
 
-/// The peer's side: it asks the session to reinitialize and collects the
-/// Audit records the session sends it.
+/// The peer's side: it asks the node to reinitialize and collects the
+/// Audit records the node sends it.
 struct Peer<P: TransportPort + 'static> {
     network: NetworkLayer<P>,
     rx: bacnet_network::layer::ApduReceiver,
@@ -262,7 +262,7 @@ struct Peer<P: TransportPort + 'static> {
 }
 
 impl<P: TransportPort + 'static> Peer<P> {
-    /// Send `state` to `session` and return once its SimpleAck arrives,
+    /// Send `state` to `node` and return once its SimpleAck arrives,
     /// with any Audit record that came first.
     async fn reinitialize(
         &mut self,
@@ -365,7 +365,7 @@ async fn records_resets<T: TransportPort + 'static, P: TransportPort + 'static>(
     assert_eq!(local.target_device, this_device);
 }
 
-/// Two MS/TP masters on a loopback line: the session at station 1, the
+/// Two MS/TP masters on a loopback line: the node at station 1, the
 /// peer, Device 999, at station 2.
 #[tokio::test(start_paused = true)]
 async fn an_mstp_node_records_resets_through_its_reporter() {
@@ -402,7 +402,7 @@ async fn an_mstp_node_records_resets_through_its_reporter() {
     peer.network.stop().await.unwrap();
 }
 
-/// A BACnet/SC session and its peer, Device 999, on one hub.
+/// A BACnet/SC node and its peer, Device 999, on one hub.
 #[cfg(feature = "sc-tls")]
 #[tokio::test]
 async fn an_sc_node_records_resets_through_its_reporter() {

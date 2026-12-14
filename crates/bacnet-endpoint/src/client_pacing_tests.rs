@@ -1,6 +1,6 @@
-//! The session's client's minimum interval between confirmed requests to
+//! The node's client's minimum interval between confirmed requests to
 //! one destination, on paused time (#1542). The pacer is `BACnetClient`'s
-//! own, so these check that the session's configuration reaches it:
+//! own, so these check that the node's configuration reaches it:
 //! requests to one device are spaced, other devices don't wait, zero
 //! changes nothing, and a retry keeps the turn its request took.
 use super::*;
@@ -234,7 +234,7 @@ async fn an_endpoint_request_given_up_counts_as_finished_when_given_up() {
     node.stop().await.unwrap();
 }
 
-/// A request waiting for its turn when the session stops fails at once,
+/// A request waiting for its turn when the node stops fails at once,
 /// rather than at its turn minutes later, with the error a request the stop
 /// cut off in flight gets (#2720).
 #[tokio::test(start_paused = true)]
@@ -255,7 +255,7 @@ async fn a_waiting_endpoint_request_fails_at_once_when_the_node_stops() {
     assert_eq!(sends.lock().unwrap().len(), 1);
 }
 
-/// A request already sent when the session stops is cut off as one that may
+/// A request already sent when the node stops is cut off as one that may
 /// have gone out (#1833): the device may have carried it out.
 #[tokio::test(start_paused = true)]
 async fn an_open_endpoint_request_is_cut_off_as_sent_when_the_node_stops() {
@@ -275,7 +275,7 @@ async fn an_open_endpoint_request_is_cut_off_as_sent_when_the_node_stops() {
 }
 
 /// A node's identity leaves its pacing alone (#2928): the builder's
-/// interval, timeout and retries reach the client of a session given a
+/// interval, timeout and retries reach the client of a node given a
 /// Device, whose segment timeout alone is the identity's, and two requests
 /// to one destination are spaced.
 #[tokio::test(start_paused = true)]

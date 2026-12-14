@@ -1,4 +1,4 @@
-//! Real source session changes: one Device value, paired delivery, and read snapshots.
+//! Real source node changes: one Device value, paired delivery, and read snapshots.
 use super::*;
 use bacnet_encoding::apdu::ConfirmedRequest;
 use bacnet_services::write_property::WritePropertyRequest;
@@ -45,7 +45,7 @@ async fn current(node: &Node<TestTransport>) -> PropertyValue {
         .read_property(PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT, None)
         .unwrap()
 }
-/// The application's own write of the recipient, through the session's
+/// The application's own write of the recipient, through the node's
 /// server (#2617).
 async fn write_recipient_locally(
     node: &Node<TestTransport>,
@@ -77,7 +77,7 @@ async fn wire(
     }
     .encode(&mut service)
     .unwrap();
-    // Discover the ephemeral local address through the session's actual egress.
+    // Discover the ephemeral local address through the node's actual egress.
     node.egress
         .as_ref()
         .unwrap()
@@ -415,7 +415,7 @@ async fn source_recipient_wire_denial_panic_and_invalid_encoding_are_atomic() {
 /// A node given the read-only server, beside which source Audit starts
 /// (#2617): a peer's write of the audited Device's
 /// Audit_Notification_Recipient is denied, the recipient stays, and nothing
-/// is recorded. (Before #2617 this server was what a session with a Device
+/// is recorded. (Before #2617 this server was what a node with a Device
 /// and no server builder ran; a node runs the standalone default then,
 /// which a source Audit Reporter refuses.)
 #[tokio::test(start_paused = true)]

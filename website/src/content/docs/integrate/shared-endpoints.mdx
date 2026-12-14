@@ -13,7 +13,7 @@ import endpointManifest from '../../../../examples/rust/shared-endpoint/Cargo.to
 
 Use an endpoint when one local device needs to initiate requests and serve them through the same transport. Its server role is the full server, with the policy you give it. Standalone `BACnetClient` and `BACnetServer` remain public APIs.
 
-## One session owns the connection
+## One node owns the connection
 
 Rust's `Node` owns transport startup, ingress and shared outbound coordination. `Node::builder(link)` makes one over a link spec (`BipLink`, `MstpLink`, a BACnet/SC link, or `Prebuilt` for a transport you built) and is told once what the node is: `device(identity)` for a device that serves and asks, or `silent_client()` for one that only asks. A device given no `server(..)` accepts writes and time synchronization from any peer, as a standalone server does: pass `server(read_only_server())` beside `device(identity)` for one closed to writes. The node's client and server use that owner and cannot independently restart its transport.
 
@@ -56,13 +56,13 @@ Stopped: address=None client=false server=false
 Rebound endpoint: 127.0.0.1:<assigned-port>; owner running=false
 ```
 
-The role and address observations come from the session APIs. After awaited stop, the program checks the released port by binding a temporary UDP socket and observes the still-live owner again. It then drops that temporary socket. Printing a start address alone does not establish stop or role availability, and role availability does not establish requester/server traffic. A failure exits unsuccessfully; reporting and stdin errors after startup pass through the awaited-stop path.
+The role and address observations come from the node APIs. After awaited stop, the program checks the released port by binding a temporary UDP socket and observes the still-live owner again. It then drops that temporary socket. Printing a start address alone does not establish stop or role availability, and role availability does not establish requester/server traffic. A failure exits unsuccessfully; reporting and stdin errors after startup pass through the awaited-stop path.
 
 CI compiles the exact source displayed here in the workspace and runs it through these lifecycle checks in the `shared_endpoint` integration tests. At each release, the release checklist also builds it with the displayed manifest outside the workspace, against the published crates. Neither establishes the release's minimum compiler, hardware behavior or protocol-service interoperability.
 
 The declared Network Port in the program is not automatically registered. Explicit registration is a separate [receiving-port contract](/rusty-bacnet/integrate/network-ports/). A successful start exposes the actual B/IP address, including the ephemeral port; after stop it is unavailable.
 
-For SC, `ScHubLink` dials the hub when the node is built, and `ScSocketLink` takes a caller-dialed socket; a `TlsWebSocket` needs the `sc-tls` feature. For MS/TP, `MstpLink` owns one serial link. Python exposes `BipEndpoint`, `ScEndpoint` and `MstpEndpoint`, with `async with endpoint`, `await endpoint.client()`, a `BACnetClient` on the endpoint's one address with every call the standalone client has, and `await endpoint.server()`, the `BACnetServer` the endpoint's session runs there. As a Rust node with a Device does, a Python endpoint runs that full server: it answers discovery and every service a standalone server executes, and lists them in its Device. Without a `mutation_policy` it is read-only, denying every write, create and delete, so an endpoint nobody gave a policy is never writable by a peer; given one (`"permissive"`, `"deny_all"` or a callable), it is the server `BACnetServer(mutation_policy=...)` is, but for time synchronization, which an endpoint ignores until `time_sync_policy` turns it on. The application changes its objects through that server, whose COV and event notifications follow as on a standalone one. Its builders cover Analog and Binary Inputs and Values, Groups and Audit Reporters; other object types need a standalone `BACnetServer` for now.
+For SC, `ScHubLink` dials the hub when the node is built, and `ScSocketLink` takes a caller-dialed socket; a `TlsWebSocket` needs the `sc-tls` feature. For MS/TP, `MstpLink` owns one serial link. Python exposes `BipEndpoint`, `ScEndpoint` and `MstpEndpoint`, with `async with endpoint`, `await endpoint.client()`, a `BACnetClient` on the endpoint's one address with every call the standalone client has, and `await endpoint.server()`, the `BACnetServer` the endpoint's node runs there. As a Rust node with a Device does, a Python endpoint runs that full server: it answers discovery and every service a standalone server executes, and lists them in its Device. Without a `mutation_policy` it is read-only, denying every write, create and delete, so an endpoint nobody gave a policy is never writable by a peer; given one (`"permissive"`, `"deny_all"` or a callable), it is the server `BACnetServer(mutation_policy=...)` is, but for time synchronization, which an endpoint ignores until `time_sync_policy` turns it on. The application changes its objects through that server, whose COV and event notifications follow as on a standalone one. Its builders cover Analog and Binary Inputs and Values, Groups and Audit Reporters; other object types need a standalone `BACnetServer` for now.
 
 In Rust, a B/IPv6 node is built over a `Bip6Link` (the `bacnet-transport/ipv6` feature); declare its Network Port with `DeviceIdentity::with_bip6_port`. The link takes its VMAC from the node's Device instance, and a registered B/IPv6 port refuses to start with another instance or a random VMAC. Python has no B/IPv6 endpoint, and Ethernet has none in either language; use their standalone owners.
 
@@ -70,19 +70,19 @@ In Rust, a B/IPv6 node is built over a `Bip6Link` (the `bacnet-transport/ipv6` f
 
 | Role | Contract |
 |---|---|
-| Client | Rust `session.client()` or Python `await endpoint.client()`: a `BACnetClient` with every call the standalone client has, one at a time, on a running node of either kind |
+| Client | Rust `node.client()` or Python `await endpoint.client()`: a `BACnetClient` with every call the standalone client has, one at a time, on a running node of either kind |
 | Client beside a server | Answers only the COV notifications of its own subscriptions; the server answers every other request. While no client is attached, the server acknowledges a confirmed COV notification that decodes, counts it in `unclaimed_cov_notifications` (Python `status()`: `server_seat_unclaimed_cov_notifications`) and drops it, and rejects one that doesn't as the client would |
 | Server role | The full server's service set, on the node's Device identity; a Rust silent client has none |
 | Read-only server | Rust `server(read_only_server())`, or a Python endpoint given no `mutation_policy`: reads, Who-Is, Who-Has and COV subscriptions answered; writes, creates and deletes denied; ReinitializeDevice and DeviceCommunicationControl refused; time synchronization ignored |
 | Server with a policy | Rust `server(builder)` or Python `mutation_policy`: that policy, as on a standalone server. A Rust node given no builder runs the standalone default, which lets any peer write |
 
-The Device lists the services the node executes: the full server's, and the client's COV notification, I-Am and I-Have services beside them. Earlier releases ran a narrow responder in the Rust session instead, which answered ReadProperty alone unless opted in, and a narrow requester limited to unsegmented reads and direct B/IP writes.
+The Device lists the services the node executes: the full server's, and the client's COV notification, I-Am and I-Have services beside them. Earlier releases ran a narrow responder in the Rust node instead, which answered ReadProperty alone unless opted in, and a narrow requester limited to unsegmented reads and direct B/IP writes.
 
 A write takes no commandability declaration: one sent with a priority is a command at that priority, and one without names none. Neither is permission to write the remote property. For a first integration, exercise reads before enabling mutations. Consult <a href={`${repository}/blob/v${release}/docs/request-admission.md`}>request admission limits</a> for the shared budgets.
 
 ## Add source READ or WRITE Audit reporting deliberately
 
-The optional Rust source Reporter profile belongs to this session and currently covers **direct IPv4 B/IP**. Configure it before startup:
+The optional Rust source Reporter profile belongs to this node and currently covers **direct IPv4 B/IP**. Configure it before startup:
 
 1. Put a concrete built-in Device and the selected Audit Reporter in the database. If it holds several Devices, the lowest instance is the local one (<a href={`${repository}/blob/v${release}/docs/rust-api.md#databases-with-several-devices`}>details</a>).
 2. Provision the Device's typed Audit recipient. A Device recipient needs an immutable `source_audit_device_binding`; a direct Address recipient needs none.
@@ -98,7 +98,7 @@ This source profile is separate from the full server's <a href={`${repository}/b
 
 ## Close the owner, including after cancellation
 
-In Rust, await `session.stop()`; in Python, await `close()` or leave the async context. A client kept past the stop does not keep a closed session usable: each of its calls fails. Stop owns admitted work and transport cleanup; dropping a caller's request is not a substitute for stopping the endpoint.
+In Rust, await `node.stop()`; in Python, await `close()` or leave the async context. A client kept past the stop does not keep a closed node usable: each of its calls fails. Stop owns admitted work and transport cleanup; dropping a caller's request is not a substitute for stopping the endpoint.
 
 Eligible source-reported requests retain terminal observation after caller cancellation. Other caller-owned requests can cancel queued sends, but an already attempted send may have reached its peer. Cancellation never proves that a remote write did not execute.
 

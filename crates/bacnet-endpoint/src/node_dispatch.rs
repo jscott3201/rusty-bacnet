@@ -1,4 +1,4 @@
-//! Fair selection among the session's single-consumer inputs, and the
+//! Fair selection among the node's single-consumer inputs, and the
 //! handling of terminal answers and ingress policy outcomes.
 use super::*;
 use std::future::poll_fn;
@@ -64,7 +64,7 @@ pub(super) async fn next_event(parts: &mut DispatchParts, next: &mut usize) -> D
     .await
 }
 
-/// An answer in the session's own answer queue. A client's answers go to
+/// An answer in the node's own answer queue. A client's answers go to
 /// its seat and a seated server's to its own, so what a lease holds here is
 /// an answer whose role has gone.
 pub(super) fn handle_terminal(parts: &mut DispatchParts, received: ReceivedApdu) {
@@ -91,7 +91,7 @@ pub(super) fn handle_terminal(parts: &mut DispatchParts, received: ReceivedApdu)
         return;
     }
     // Exactly one shared-coordinator admit per terminal APDU (exact-once
-    // terminal claim), by the answer's envelope and the session's known
+    // terminal claim), by the answer's envelope and the node's known
     // network number. Equal numeric IDs are unambiguous: the admitted
     // lease's owner says whose it is.
     let outcome = parts.coordinator.admit_from_source(
@@ -135,7 +135,7 @@ pub(super) fn handle_terminal(parts: &mut DispatchParts, received: ReceivedApdu)
 }
 
 pub(super) fn handle_ingress_policy(shared: &Arc<NodeShared>, outcome: PolicyOutcome) {
-    // Policy-outcome ownership: the session counts every classifier outcome
+    // Policy-outcome ownership: the node counts every classifier outcome
     // (malformed/unsupported/group-source/route-closed) instead of dropping
     // it. What a full queue had no room for never reaches it: ingress counts
     // that by class (#2635).

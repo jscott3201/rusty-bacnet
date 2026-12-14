@@ -147,7 +147,7 @@ async fn both_consumers_drop_group_direct_replies() {
     }
 }
 
-/// The session's server sends its direct answer with no data attributes, as
+/// The node's server sends its direct answer with no data attributes, as
 /// the narrow responder did, and its ordinary answer with none either: the
 /// narrow responder copied the request's onto that one, the full server
 /// does not (#2617).

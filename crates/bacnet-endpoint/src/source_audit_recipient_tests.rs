@@ -404,7 +404,7 @@ async fn direct_bip_ipv4_start_stop_silently() {
 /// starts with no source Audit Reporter selected (its ingress, server and
 /// Network Port each read it once): the reads the test below allows beside
 /// the source Audit's one, as it plans its routes. (Before #2617 PR 5b it
-/// ran on a client-only session, whose ingress alone read it besides: 2.)
+/// ran on a client-only node, whose ingress alone read it besides: 2.)
 async fn reads_without_source() -> usize {
     let (builder, _peer, observed) = node();
     let mut node = builder.database(database()).build().await.unwrap();

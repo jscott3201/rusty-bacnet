@@ -27,7 +27,7 @@
 //! (client initiations, deferred-after-postponed) go through the single
 //! `EndpointEgress` → `queue_npdu` path as `DataNotExpectingReply`. The peer
 //! drives token opportunities by injecting `Token` frames addressed to the
-//! session station (simulator control, not conformance traffic); the MAC's
+//! node station (simulator control, not conformance traffic); the MAC's
 //! own self-organization is the backstop, never the primary driver.
 
 #[path = "support/mstp_wire.rs"]
@@ -77,8 +77,8 @@ async fn one_owner_impl(mode: MstpExecutionMode, frames: Frames) {
     );
     transport.stop().await.expect("transport must stop");
 
-    // Session-level: the builder consumes the serial owner; start-once holds
-    // and dropping the session releases the serial (peer observes closure).
+    // Node-level: the builder consumes the serial owner; start-once holds
+    // and dropping the node releases the serial (peer observes closure).
     let (node_end, peer_end) = LoopbackSerial::pair();
     let (write_tx, writes) = mpsc::unbounded_channel();
     let observed = ObservedSerial {
@@ -197,7 +197,7 @@ async fn bidirectional_impl(mode: MstpExecutionMode, frames: Frames) {
         .await;
     expect_present_value(&inbound_reply, 21, 11.0);
 
-    // Outbound: the session client initiates a confirmed request; the token
+    // Outbound: the node client initiates a confirmed request; the token
     // drive carries it (MAC self-organization is the backstop).
     let client = h.node.client().expect("the node's client");
     let outbound = tokio::spawn(async move {
@@ -413,7 +413,7 @@ async fn mstp_builder_bounds_reject() {
 }
 
 /// A refused MS/TP build hands back the database it was given (#2766), and
-/// the same database serves from a session the MS/TP builder builds again:
+/// the same database serves from a node the MS/TP builder builds again:
 /// the peer reads AI-1, its one object beside the Device, over the link.
 #[tokio::test(start_paused = true)]
 async fn mstp_a_refused_build_hands_back_a_database_the_builder_serves() {
@@ -429,7 +429,7 @@ async fn mstp_a_refused_build_hands_back_a_database_the_builder_serves() {
         .expect("a station past max_master is refused");
     let (error, db) = refused.into_parts();
     let db = db.unwrap_or_else(|| panic!("no database came back with: {error}"));
-    // (Before #2617 PR 5b a server-only session; a node that serves can
+    // (Before #2617 PR 5b a server-only node; a node that serves can
     // ask too, and here does not.)
     let mut h = Harness::with_database(MstpExecutionMode::Tokio, Frames::Standard, id, db).await;
     h.peer_deliver(&data_expecting(1, 9)).await;

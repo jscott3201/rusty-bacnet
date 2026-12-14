@@ -1,5 +1,5 @@
-//! The claimed Protocol_Revision against the session's data link (#2846,
-//! #2852): a session on a BACnet/SC link, or on the application port of a
+//! The claimed Protocol_Revision against the node's data link (#2846,
+//! #2852): a node on a BACnet/SC link, or on the application port of a
 //! router with a BACnet/SC port, refuses a claim of revision 24. The build
 //! refuses it, as it checks the claim against the opened link (before
 //! #2617 PR 5b the start did).
@@ -19,7 +19,7 @@ fn link(mac: u8, link: DataLink) -> TestTransport {
         .build()
 }
 
-/// Build and start a serving session claiming `claimed` on `transport`, and
+/// Build and start a serving node claiming `claimed` on `transport`, and
 /// stop it.
 async fn start<T: TransportPort + 'static>(
     transport: T,

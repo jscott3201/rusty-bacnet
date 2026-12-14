@@ -78,7 +78,7 @@ fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(kind, instance).unwrap()
 }
 
-/// A client with a link of its own, or a session and its client.
+/// A client with a link of its own, or a node and its client.
 enum Reader {
     Standalone(BACnetClient<LoopbackTransport>),
     Endpoint(

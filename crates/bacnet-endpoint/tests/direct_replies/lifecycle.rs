@@ -4,10 +4,10 @@ use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{port::DirectResponseScope, sc::WebSocketPort};
 use std::time::Duration;
 
-/// The session's server answers a peer's request on its direct connection.
+/// The node's server answers a peer's request on its direct connection.
 /// That answer can't pass ordinary sends held behind the client's (it goes
 /// by its saved route), so here it waits on the database the test holds. A
-/// stop or a drop of the session cancels it (#2617): the server's request
+/// stop or a drop of the node cancels it (#2617): the server's request
 /// work ends with it, the peer never gets the answer, and the saved route
 /// dies with the listener.
 async fn node_pending_response(stop: bool) {

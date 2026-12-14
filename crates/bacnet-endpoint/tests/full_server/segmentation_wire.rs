@@ -1,4 +1,4 @@
-//! Segmentation on a session, frame by frame (#2617). The peer is the test:
+//! Segmentation on a node, frame by frame (#2617). The peer is the test:
 //! it writes each segment, Segment-ACK and Abort itself, so one peer can hold
 //! a transfer with each of the node's roles at once, under one invoke ID, and
 //! break either one off.
@@ -151,7 +151,7 @@ pub(super) fn answer(invoke_id: u8) -> impl Fn(&Apdu) -> bool {
     move |apdu| matches!(apdu, Apdu::ComplexAck(ack) if ack.invoke_id == invoke_id)
 }
 
-/// A node with both roles, segmented both ways: the session, what it sent,
+/// A node with both roles, segmented both ways: the node, what it sent,
 /// its link, and its client, which [`Reading::read`] reads the peer with.
 struct Reading {
     node: Node<TestTransport>,
@@ -400,7 +400,7 @@ async fn a_stop_midway_ends_both_transfers_and_holds_nothing() {
     drop(lab.client);
 }
 
-/// A session dropped midway through a transfer in each role ends both as a
+/// A node dropped midway through a transfer in each role ends both as a
 /// stop does, and aborts its link (#2729).
 #[tokio::test(start_paused = true)]
 async fn a_drop_midway_ends_both_transfers_and_holds_nothing() {

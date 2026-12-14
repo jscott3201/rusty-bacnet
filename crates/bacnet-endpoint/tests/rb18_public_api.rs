@@ -1,7 +1,7 @@
 //! RB-18 public API tests (Loopback + real B/IP loopback, deterministic).
 //!
-//! Covers the promotion contract: public paths resolve, the session's
-//! client is `Send + Sync` (one kept past its session fails closed), owner
+//! Covers the promotion contract: public paths resolve, the node's
+//! client is `Send + Sync` (one kept past its node fails closed), owner
 //! shutdown with a live client, use-after-stop, role teardown while others
 //! remain, migration-adapter builds, and BBMD experimental ordering.
 //! Wire proofs stay in `rb16_*` / `rb17_*`; this file asserts the API shape.
@@ -36,7 +36,7 @@ fn promoted_paths_and_thread_safety_resolve() {
         takes_top_identity(identity);
     }
     let _ = takes_mod;
-    // The session's client is Send + Sync: it is shared behind an `Arc`.
+    // The node's client is Send + Sync: it is shared behind an `Arc`.
     assert_send_sync::<BACnetClient<LoopbackTransport>>();
     // Node-level types resolve, and a node builds on each kind of link.
     let _ = ClassifierCounters::default();
@@ -84,7 +84,7 @@ async fn owner_shutdown_with_live_handles_fails_closed() {
     a.start().await.unwrap();
     b.start().await.unwrap();
 
-    // The session's client, alive while it runs.
+    // The node's client, alive while it runs.
     let live_client = a.client().unwrap();
 
     // Owner shutdown with the client alive: stop joins, the client fails closed.
@@ -100,7 +100,7 @@ async fn owner_shutdown_with_live_handles_fails_closed() {
             .await
             .is_err()
     );
-    // A stopped session gives no client and has no server.
+    // A stopped node gives no client and has no server.
     drop(live_client);
     assert!(a.client().is_err());
     assert!(a.server().is_none());
@@ -143,7 +143,7 @@ async fn use_after_stop_fails_closed() {
 #[tokio::test(start_paused = true)]
 async fn role_teardown_while_other_node_remains() {
     // A silent client and a Device node (before #2617 PR 5b a client-only
-    // and a server-only session): stopping the Device leaves the client
+    // and a server-only node): stopping the Device leaves the client
     // node running (is_running) while its reads fail; the client owner
     // still drives its own stop.
     let (tc, ts) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
@@ -181,7 +181,7 @@ async fn role_teardown_while_other_node_remains() {
     .expect("pre-teardown read failed");
     assert_eq!(ack.object_identifier, object_id(9));
 
-    // Tear down the server role owner; the client session remains running.
+    // Tear down the server role owner; the client node remains running.
     server.stop().await.unwrap();
     assert!(client.is_running());
     assert!(
@@ -277,7 +277,7 @@ async fn migration_adapters_build_unstarted() {
 
 /// #958: a node on an MS/TP link hands out its transport's
 /// counters, which keep counting while it runs and stay readable after
-/// stop; a session on another link has none.
+/// stop; a node on another link has none.
 #[tokio::test(start_paused = true)]
 async fn mstp_node_exposes_its_transport_counters() {
     use bacnet_transport::mstp::SerialPort;

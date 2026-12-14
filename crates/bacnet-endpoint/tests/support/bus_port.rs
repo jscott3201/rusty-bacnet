@@ -9,7 +9,7 @@
 //! nothing is in flight, and every deadline the tests meet is virtual.
 //!
 //! Each node gets a 6-byte B/IP MAC on 127.0.0.1, so the source Audit route
-//! bindings still name it by socket address, and a session reports it as its
+//! bindings still name it by socket address, and a node reports it as its
 //! B/IP address. A unicast reaches the node that owns the MAC. No test here
 //! broadcasts, so a broadcast panics rather than pass without its frame
 //! reaching anyone.

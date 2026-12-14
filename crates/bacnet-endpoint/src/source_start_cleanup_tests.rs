@@ -3,8 +3,8 @@
 //! A source Reporter's node has a Device since #2617, whose identity gives
 //! its client a maximum APDU every request can state, so the start can no
 //! longer fail after the source Audit is installed: the cases that failed
-//! there (a client-only session's client given a maximum APDU of 1) went
-//! with the client-only session.
+//! there (a client-only node's client given a maximum APDU of 1) went
+//! with the client-only node.
 use super::*;
 use bacnet_test_support::spin_until;
 use bacnet_transport::test_transport::SendMode;

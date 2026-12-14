@@ -374,7 +374,7 @@ impl AuditLogStorage for ExtendedReporter {
 /// [`ExtendedReporter`] in its database as it starts, with no source Audit
 /// Reporter selected: the binds the test below allows beside the source
 /// Audit's, which are none. (Before #2617 PR 5b it ran on a client-only
-/// session, which had no server to bind them.)
+/// node, which had no server to bind them.)
 async fn server_clock_binds() -> usize {
     let calls = Arc::new(Calls::default());
     let mut db = database();

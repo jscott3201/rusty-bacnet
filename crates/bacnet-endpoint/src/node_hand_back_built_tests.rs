@@ -84,10 +84,10 @@ fn restored_load_control(shedder: &Arc<Shedder>) -> Box<dyn BACnetObject> {
     Box::new(object)
 }
 
-/// Start a session over `db` with a source Audit Reporter the started link
+/// Start a node over `db` with a source Audit Reporter the started link
 /// refuses, which it finds once its server is built: the Audit recipient
 /// is another station before the link starts and the node's own address
-/// after. Returns the ended session and its refusal.
+/// after. Returns the ended node and its refusal.
 async fn refused_once_built(mut db: ObjectDatabase) -> (Node<TestTransport>, StartError) {
     provision(&mut db, Wire::mac(NODE).as_slice());
     let reporter = bacnet_objects::audit::AuditReporterObject::new(1, "Reporter").unwrap();
@@ -112,7 +112,7 @@ async fn refused_once_built(mut db: ObjectDatabase) -> (Node<TestTransport>, Sta
 /// The refused start stops the server it built, takes its handle on the
 /// database back, and hands the database over with the outputs the
 /// server's start drove released, so a restored shed's application is
-/// told to stop. The corrected session, with no source Audit, serves
+/// told to stop. The corrected node, with no source Audit, serves
 /// every object.
 #[tokio::test(start_paused = true)]
 async fn a_refusal_after_the_server_is_built_hands_the_database_back() {
@@ -181,9 +181,9 @@ async fn a_refusal_after_the_server_is_built_keeps_its_first_passes() {
     serves_every_object(db).await;
 }
 
-/// A session whose stop ran a server, with what a refused start's cleanup
+/// A node whose stop ran a server, with what a refused start's cleanup
 /// runs, has its server's handle back once the server has stopped: the
-/// session's is the only one.
+/// node's is the only one.
 #[tokio::test(start_paused = true)]
 async fn a_stopped_server_holds_no_handle_on_the_database() {
     let wire = Wire::new();
@@ -195,8 +195,8 @@ async fn a_stopped_server_holds_no_handle_on_the_database() {
 }
 
 /// A stop of the server cancelled part way leaves the server with the
-/// session, or its drop, to finish: the next stop completes, and the
-/// session's handle is then the only one.
+/// node, or its drop, to finish: the next stop completes, and the
+/// node's handle is then the only one.
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_server_stop_leaves_the_rest_to_the_next() {
     for polls in 1..4 {
@@ -224,10 +224,10 @@ async fn a_cancelled_server_stop_leaves_the_rest_to_the_next() {
     }
 }
 
-/// A session whose server build the started link refuses, as
+/// A node whose server build the started link refuses, as
 /// [`super::a_server_build_the_started_link_refuses_hands_the_database_back`]'s
 /// is, and whose link tells `stopped` as its stop ends. (Before #2617 PR 5b
-/// this was a client-only session whose maximum APDU no request could
+/// this was a client-only node whose maximum APDU no request could
 /// state; a node with a database now serves it, and takes its identity's
 /// APDU size.)
 async fn refused_late(stopped: &Arc<Notify>) -> Node<TestTransport> {
@@ -246,11 +246,11 @@ async fn refused_late(stopped: &Arc<Notify>) -> Node<TestTransport> {
         .unwrap()
 }
 
-/// A refused start that ends its session waits a few runtime turns after
+/// A refused start that ends its node waits a few runtime turns after
 /// its cleanup for a handle on the database still held elsewhere: one let
 /// go of within them leaves the database to come back. One held past them
-/// leaves it with the ended session, the refusal carrying none, and
-/// `can_start` tells that from a refusal the session can retry.
+/// leaves it with the ended node, the refusal carrying none, and
+/// `can_start` tells that from a refusal the node can retry.
 #[tokio::test(start_paused = true)]
 async fn a_refused_start_waits_a_few_turns_for_a_shared_handle() {
     let stopped = Arc::new(Notify::new());

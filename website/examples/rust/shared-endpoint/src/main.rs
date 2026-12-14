@@ -15,25 +15,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database = identity.build_database()?;
     // LOCALHOST is the announced interface and synthetic broadcast destination.
     // The default OS listener still binds wildcard; it is not loopback-confined.
-    let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
+    let mut node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
         .database(database)
         .device(identity)
         .server(read_only_server())
         .start()
         .await?;
 
-    let address = session.bip_local_address();
+    let address = node.bip_local_address();
 
     // Keep reporting and input errors on the same awaited cleanup path.
     let observed = async {
         let address = address.ok_or("started endpoint did not publish its B/IP address")?;
         writeln!(io::stdout(), "Started endpoint: {address}")?;
-        // A running session gives a client; its server is there while it runs.
+        // A running node gives a client; its server is there while it runs.
         writeln!(
             io::stdout(),
             "Roles: client={} server={}",
-            session.is_running(),
-            session.server().is_some()
+            node.is_running(),
+            node.server().is_some()
         )?;
         writeln!(io::stdout(), "Press Enter to stop (or send EOF).")?;
         io::stdout().flush()?;
@@ -44,13 +44,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok::<_, Box<dyn std::error::Error>>(())
     }
     .await;
-    session.stop().await?;
+    node.stop().await?;
     writeln!(
         io::stdout(),
         "Stopped: address={:?} client={} server={}",
-        session.bip_local_address(),
-        session.is_running(),
-        session.server().is_some()
+        node.bip_local_address(),
+        node.is_running(),
+        node.server().is_some()
     )?;
     if let Some(address) = address {
         let rebound = UdpSocket::bind(address)?;
@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             io::stdout(),
             "Rebound endpoint: {}; owner running={}",
             rebound.local_addr()?,
-            session.is_running()
+            node.is_running()
         )?;
     }
     observed?;

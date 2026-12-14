@@ -1,6 +1,6 @@
-//! The full server a session builds (#2617), over an in-memory link with
+//! The full server a node builds (#2617), over an in-memory link with
 //! broadcasts on paused time: the read-only server, requests that are on
-//! the link before the session starts, and a session dropped with its server where no runtime
+//! the link before the node starts, and a node dropped with its server where no runtime
 //! runs.
 use super::*;
 use crate::{Node, read_only_server};
@@ -63,7 +63,7 @@ fn database() -> ObjectDatabase {
     crate::build_database_with_extra(&identity, extra).unwrap()
 }
 
-/// A session on node [`NODE`] of `wire`, with Device [`NODE_DEVICE`], the
+/// A node at [`NODE`] of `wire`, with Device [`NODE_DEVICE`], the
 /// [`database`] and a full server from `builder`, not started, and its send
 /// log.
 async fn node(
@@ -82,7 +82,7 @@ async fn node(
     (node, sent)
 }
 
-/// [`session`] with the read-only server. (Before #2617 PR 5b a session
+/// [`node`] with the read-only server. (Before #2617 PR 5b a node
 /// given no builder ran it; a node given none runs the standalone default.)
 async fn default_node(wire: &Wire) -> (Node<TestTransport>, SendLog) {
     node(wire, read_only_server()).await
@@ -258,8 +258,8 @@ fn answers(sent: &SendLog) -> Vec<Apdu> {
         .collect()
 }
 
-/// A start cancelled after the session runs but before it builds its server
-/// leaves a running session with no server and its database as it was,
+/// A start cancelled after the node runs but before it builds its server
+/// leaves a running node with no server and its database as it was,
 /// and a stop then completes.
 #[tokio::test(start_paused = true)]
 async fn a_start_cancelled_before_its_server_is_built_leaves_none() {
@@ -291,8 +291,8 @@ async fn a_start_cancelled_before_its_server_is_built_leaves_none() {
     assert!(!node.is_running());
 }
 
-/// A request already on the link when the session starts reaches the
-/// server: the session takes the server's seat as soon as its link is up,
+/// A request already on the link when the node starts reaches the
+/// server: the node takes the server's seat as soon as its link is up,
 /// before it builds the server, so the request waits in the seat's queue
 /// and is answered once the start is done, never counted as finding no
 /// server.
@@ -438,11 +438,11 @@ async fn the_read_only_server_refuses_the_other_mutations_and_time_sync() {
     node.stop().await.unwrap();
 }
 
-/// Requests a peer sent before the session started are the server's
-/// however late the session gets to them: the seat is attached inside the
+/// Requests a peer sent before the node started are the server's
+/// however late the node gets to them: the seat is attached inside the
 /// link's start, before its first request is classified. A pause right
 /// after the link starts gives the classifier its turn first; with the
-/// seat taken after that, they would reach the session's own queue and
+/// seat taken after that, they would reach the node's own queue and
 /// find no server.
 #[tokio::test(start_paused = true)]
 async fn requests_classified_as_the_link_starts_are_the_servers() {
@@ -533,7 +533,7 @@ async fn the_read_only_server_lists_no_time_synchronization() {
     assert_eq!(others[1], others[2]);
 }
 
-/// A session dropped with its server, unstopped, on a thread with no
+/// A node dropped with its server, unstopped, on a thread with no
 /// runtime, whether the runtime that ran it is still there or gone, drops
 /// cleanly: nothing in the drop needs a runtime.
 #[test]
@@ -589,7 +589,7 @@ async fn notified_present_value(
 }
 
 /// A Binary Input's physical side and its Polarity (#2594) are set through
-/// the session's server, as its other local inputs are, and a peer's COV
+/// the node's server, as its other local inputs are, and a peer's COV
 /// subscription hears each change of Present_Value: an OFF input under
 /// REVERSE is ACTIVE, and a Polarity change in service derives
 /// Present_Value from it again. Out of service Present_Value is the

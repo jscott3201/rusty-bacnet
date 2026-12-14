@@ -1,4 +1,4 @@
-//! The full `BACnetServer` the session builds on its own link (#2617).
+//! The full `BACnetServer` the node builds on its own link (#2617).
 use super::*;
 use bacnet_endpoint_core::seat::{NodeDevice, ServerSeat, ServerSeatCounters};
 use bacnet_server::mutation::MutationTarget;
@@ -6,13 +6,13 @@ use bacnet_server::policy::FnPolicy;
 use bacnet_server::server::NodeLink;
 use bacnet_server::server::{BACnetServer, ServerBuilder};
 
-/// Where the session's source Audit is, once it is: the seated server's
+/// Where the node's source Audit is, once it is: the seated server's
 /// observer of accepted ReinitializeDevice requests reads it.
 pub(super) type SourceSlot =
     Arc<std::sync::OnceLock<std::sync::Weak<crate::source_audit::SourceAudit>>>;
 
 impl<T: TransportPort + 'static> Node<T> {
-    /// Borrows the session's server: the one [`NodeBuilder::server`] gave,
+    /// Borrows the node's server: the one [`NodeBuilder::server`] gave,
     /// or the standalone default. `Some` from the start that built it until
     /// a [`stop`](Self::stop) has stopped it: a start that failed after
     /// building it, or a stop, has stopped it too, while a cancelled start
@@ -49,10 +49,10 @@ impl<T: TransportPort + 'static> Node<T> {
     /// Refuse, once [`prepare_identity`](Self::prepare_identity) resolved
     /// the identity and made the database, a server builder the server's
     /// build would refuse without the started link: device settings that
-    /// contradict the session's, and whatever every server start checks of
+    /// contradict the node's, and whatever every server start checks of
     /// its settings, as the seat will give them. What the builder may not
     /// bring at all was refused by [`NodeBuilder::build`]. The link is still
-    /// unstarted, so the session stays ready to retry with its database.
+    /// unstarted, so the node stays ready to retry with its database.
     pub(super) async fn check_server_settings(&self) -> Result<(), Error> {
         let (Some(builder), Some(identity)) = (&self.server_builder, &self.identity) else {
             return Ok(());
@@ -138,12 +138,12 @@ impl<T: TransportPort + 'static> Node<T> {
         Ok(())
     }
 
-    /// Build the server on `seat` from the session's builder, handing it
-    /// the session's database, which the session then shares. The server
-    /// takes nothing from its seat while the session holds its gate
+    /// Build the server on `seat` from the node's builder, handing it
+    /// the node's database, which the node then shares. The server
+    /// takes nothing from its seat while the node holds its gate
     /// (`server_gate`), which the start lets go of once it is done, and a
     /// stop otherwise. `source` is where its observer of accepted
-    /// ReinitializeDevice requests finds the session's source Audit.
+    /// ReinitializeDevice requests finds the node's source Audit.
     pub(super) async fn build_server(
         &mut self,
         seat: ServerSeat<T>,
@@ -171,7 +171,7 @@ impl<T: TransportPort + 'static> Node<T> {
             seated = seated.node_registered_port(oid);
         }
         if self.source_audit_reporter.is_some() {
-            // The session's Reporter records an accepted reset, backup or
+            // The node's Reporter records an accepted reset, backup or
             // restore step with its requester (#1564). Weak, so the server
             // never keeps the source alive.
             let source = Arc::clone(source);
@@ -181,7 +181,7 @@ impl<T: TransportPort + 'static> Node<T> {
                 }
             }));
         }
-        // A refused build hands the database back (#2752), and the session
+        // A refused build hands the database back (#2752), and the node
         // holds it again: the refused start's cleanup gives it to the
         // caller (#2766).
         let server = match seated.build().await {
@@ -204,14 +204,14 @@ impl<T: TransportPort + 'static> Node<T> {
     /// held by an unfinished start stops without taking what it holds.
     /// Stopped, it gives its handle on the database back once its tasks
     /// have let go of theirs, rather than from a task of its drop, so a
-    /// refused start's cleanup leaves the session the only handle (#2766).
+    /// refused start's cleanup leaves the node the only handle (#2766).
     pub(super) async fn stop_server(&mut self) {
         if let Some(server) = self.server.as_mut() {
             if let Err(error) = server.stop().await {
                 self.server_stop_error.get_or_insert(error);
             }
             if let Some(server) = self.server.take() {
-                // The session keeps its own handle: this one just goes.
+                // The node keeps its own handle: this one just goes.
                 drop(drop_database_off_runtime(
                     server.__endpoint_into_database().await,
                 ));
@@ -260,7 +260,7 @@ pub fn read_only_server<T: TransportPort + 'static>() -> ServerBuilder<T> {
         })
 }
 
-/// A session without its ingress, which it keeps from `new` to its drop, so
+/// A node without its ingress, which it keeps from `new` to its drop, so
 /// this is never met: one without it could never run again (#1833).
 pub(super) fn missing_ingress() -> Error {
     Error::state(

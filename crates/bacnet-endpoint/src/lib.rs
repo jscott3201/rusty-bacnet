@@ -5,7 +5,7 @@
 pub mod identity;
 pub mod node;
 mod source_audit;
-// The server's rows for test objects. The session's tests state no value
+// The server's rows for test objects. The node's tests state no value
 // types, so `typed` goes unused here.
 #[cfg(test)]
 #[allow(dead_code)]

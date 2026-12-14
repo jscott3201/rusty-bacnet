@@ -169,7 +169,7 @@ async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_own
 async fn a_client_started_after_the_number_is_known_asks_nothing() {
     for _ in 0..20 {
         let lab = lab_with(Kind::Device, true).await;
-        // The session alone answers the question once it has the number.
+        // The node alone answers the question once it has the number.
         teach_the_number(&lab).await;
         assert_one_answer(&lab).await;
 

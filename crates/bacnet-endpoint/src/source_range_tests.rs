@@ -559,7 +559,7 @@ async fn read_log_page_finds_the_oldest_record_and_decodes_its_page() {
     sink.stop().await.unwrap();
 }
 
-/// A caller that goes away loses nothing: the session's task retries the
+/// A caller that goes away loses nothing: the node's task retries the
 /// ReadRange unchanged and records its answer once; a stop then ends a
 /// request still waiting and gives no further client.
 #[tokio::test(start_paused = true)]

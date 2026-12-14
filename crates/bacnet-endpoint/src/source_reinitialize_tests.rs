@@ -1,5 +1,5 @@
-//! ReinitializeDevice Audit records on an endpoint session (Clause 19.6,
-//! Table 19-5, #1564): the session's Reporter records an accepted reset,
+//! ReinitializeDevice Audit records on an endpoint node (Clause 19.6,
+//! Table 19-5, #1564): the node's Reporter records an accepted reset,
 //! backup or restore step from the requester, and nothing for
 //! ACTIVATE_CHANGES or any refusal.
 use super::*;
@@ -49,7 +49,7 @@ const REFUSE: u8 = 1;
 const PANIC: u8 = 2;
 const FAIL: u8 = 3;
 
-/// The session's own address, learned from a frame it sends `peer`.
+/// The node's own address, learned from a frame it sends `peer`.
 async fn node_mac(
     node: &Node<TestTransport>,
     peer: &NetworkLayer<TestTransport>,
@@ -212,7 +212,7 @@ async fn endpoint_records_accepted_reinitialize_requests_only() {
     peer.stop().await.unwrap();
 }
 
-/// Point the session's Reporter at `level` and `operations`.
+/// Point the node's Reporter at `level` and `operations`.
 async fn configure_reporter(
     node: &Node<TestTransport>,
     level: AuditLevel,
@@ -290,7 +290,7 @@ async fn endpoint_records_a_local_reset_through_the_reporters_filters() {
 /// A local reset report polled once while the application held the
 /// database, and never again, holds no guard once the application lets go
 /// (#2759): the database is free at once, and the record goes out, the
-/// session's task having made it. Polled again, the call returns. A report
+/// node's task having made it. Polled again, the call returns. A report
 /// whose caller went while it waited makes no record and takes no number.
 #[tokio::test(start_paused = true)]
 async fn a_reset_report_whose_caller_stopped_polling_holds_no_guard() {

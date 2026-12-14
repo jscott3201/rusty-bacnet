@@ -296,10 +296,10 @@ async fn no_detached_role_outlives_node() {
     node_a.start().await.unwrap();
     node_b.start().await.unwrap();
 
-    // The session's client, kept past the session.
+    // The node's client, kept past the node.
     let detached_client = node_a.client().unwrap();
 
-    // Dropping the session ends the client's work: its seat has closed, so
+    // Dropping the node ends the client's work: its seat has closed, so
     // its calls fail and no task of its own keeps the lease pool alive.
     drop(node_a);
     assert!(

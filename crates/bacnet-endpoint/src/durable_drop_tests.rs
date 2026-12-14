@@ -1,5 +1,5 @@
 //! Whichever endpoint holder lets go of the object database last drops it
-//! off the async runtime (#1561): the session as it drops, stopped or not;
+//! off the async runtime (#1561): the node as it drops, stopped or not;
 //! the full server of its server role, whose aborted tasks let go last; the
 //! source Audit runtime, held by an audited read
 //! in flight; the Number task's handle, upgraded across its lock wait; and a
@@ -140,7 +140,7 @@ fn reporting_class(storage: &Arc<Storage>) -> (NotificationClass, std_mpsc::Rece
     (class, dropped_on)
 }
 
-/// Put `class` into the session's database before it starts.
+/// Put `class` into the node's database before it starts.
 fn add_class(endpoint: &mut Endpoint, class: NotificationClass) {
     let db = endpoint.node.database.as_mut().expect("a database");
     Arc::get_mut(db)
@@ -150,9 +150,9 @@ fn add_class(endpoint: &mut Endpoint, class: NotificationClass) {
         .unwrap();
 }
 
-/// A started session on the capture link serving Device 123 with the
+/// A started node on the capture link serving Device 123 with the
 /// read-only server, its database holding `class`. (Before #2617 PR 5b these
-/// cases ran on client-only and server-only sessions too; a node with a
+/// cases ran on client-only and server-only nodes too; a node with a
 /// database now always serves it.)
 async fn started_with(class: NotificationClass) -> Endpoint {
     let mut endpoint = Endpoint::new(Kind::Device).await;
@@ -258,7 +258,7 @@ async fn a_node_dropped_last_lets_its_database_go_off_the_runtime() {
         let go = stage_held_save(&db, &storage).await;
         let weak = Arc::downgrade(&db);
         drop(db);
-        // The session keeps its handle through stop(); nothing else holds
+        // The node keeps its handle through stop(); nothing else holds
         // one, so it is the last either way.
         let (progress, watchdog) = watchdog(go);
         drop(endpoint);
@@ -270,10 +270,10 @@ async fn a_node_dropped_last_lets_its_database_go_off_the_runtime() {
     }
 }
 
-/// A session whose server role holds the database last, dropped unstopped,
+/// A node whose server role holds the database last, dropped unstopped,
 /// lets it go off the runtime: the full server's tasks, aborted by the
 /// drop, let go of it only once the runtime cancels them, after the
-/// session's own handle has gone.
+/// node's own handle has gone.
 #[tokio::test]
 async fn a_server_role_let_go_of_last_drops_the_database_off_the_runtime() {
     let storage = Storage::holding();
@@ -316,7 +316,7 @@ async fn an_audited_read_in_flight_lets_the_source_database_go_off_the_runtime()
     let weak = Arc::downgrade(&db);
     drop(db);
     let (progress, watchdog) = watchdog(go);
-    // The session and its source let go first. Then the read takes the
+    // The node and its source let go first. Then the read takes the
     // lock, finds the source closed and returns, letting go of the last
     // handle.
     drop(endpoint);
@@ -337,7 +337,7 @@ async fn the_number_task_lets_its_upgraded_database_go_off_the_runtime() {
     let mut endpoint = unstarted_source(recipient, None).await;
     add_class(&mut endpoint, class);
     // On the wall clock: the Number task, which takes its waits as the
-    // session starts on this thread, listens briefly.
+    // node starts on this thread, listens briefly.
     bacnet_network::network_number::waits_for_tests(Some(
         bacnet_network::network_number::NumberWaits::for_tests(
             Duration::from_millis(300),
@@ -352,7 +352,7 @@ async fn the_number_task_lets_its_upgraded_database_go_off_the_runtime() {
     // A learned number makes the Number task upgrade its handle and wait to
     // read the database for the source recipient, which this write holds.
     // It is learned as from a router (#2839): the announcement has the
-    // session ask, the answer comes in that question's window, and no
+    // node ask, the answer comes in that question's window, and no
     // router answers the query the window ends in.
     let writing = Arc::clone(&db).write_owned().await;
     let before = Arc::strong_count(&db);
@@ -401,7 +401,7 @@ async fn a_registered_number_owner_lets_its_database_go_off_the_runtime() {
     let (progress, watchdog) = watchdog(go);
     // The registered port's Number owner holds the database in the Number
     // task, which the drop aborts: it goes once the runtime cancels the
-    // task, after the session and its source have let go.
+    // task, after the node and its source have let go.
     drop(endpoint);
     assert!(
         thread_was_free(weak, progress, watchdog).await,

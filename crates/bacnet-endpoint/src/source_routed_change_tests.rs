@@ -1,7 +1,7 @@
 //! Routed source Audit bindings seen from the link itself (#2371): the
-//! session's number changing to the binding's network while a record is in
+//! node's number changing to the binding's network while a record is in
 //! flight and a lost-record count is queued, and a router learned from the
-//! answer to the session's own router query. The peer is a bare loopback
+//! answer to the node's own router query. The peer is a bare loopback
 //! end that reads and writes NPDUs, so it sees every DNET and link
 //! destination.
 use super::*;
@@ -11,11 +11,11 @@ use bacnet_transport::link::Prebuilt;
 use bacnet_transport::port::ReceivedNpdu;
 use bacnet_transport::test_transport::{SendMode, TestTransport};
 
-/// The binding's network, which the session's own number becomes.
+/// The binding's network, which the node's own number becomes.
 const BOUND: u16 = 7;
 
 /// A loopback link whose node takes the local Number controls, as B/IP,
-/// SC and MS/TP do, so the session reads network messages. Each send takes
+/// SC and MS/TP do, so the node reads network messages. Each send takes
 /// a permit from its gate, so a test can hold sends in the transport.
 fn control_link(inner: LoopbackTransport, gate: Arc<tokio::sync::Semaphore>) -> TestTransport {
     TestTransport::builder()
@@ -33,16 +33,16 @@ fn control_link(inner: LoopbackTransport, gate: Arc<tokio::sync::Semaphore>) -> 
         .build()
 }
 
-/// The session at `NODE`, its Reporter confirmed and bound to Device
+/// The node at `NODE`, its Reporter confirmed and bound to Device
 /// 999 as station 5 on network 7, and the bare peer at station 5 on the
 /// same link.
 struct Link {
     node: Node<TestTransport>,
     peer: LoopbackTransport,
     rx: tokio::sync::mpsc::Receiver<ReceivedNpdu>,
-    /// The session's sends' gate, open until a test closes it.
+    /// The node's sends' gate, open until a test closes it.
     gate: Arc<tokio::sync::Semaphore>,
-    /// The session's router query for network 7 was seen (#2831).
+    /// The node's router query for network 7 was seen (#2831).
     queried: bool,
 }
 
@@ -92,7 +92,7 @@ impl Link {
         }
     }
 
-    /// The routers the session's source Audit learns.
+    /// The routers the node's source Audit learns.
     fn routers(&self) -> Arc<crate::source_audit::routers::SourceRouters> {
         Arc::clone(
             self.node
@@ -104,7 +104,7 @@ impl Link {
         )
     }
 
-    /// The next APDU-carrying NPDU the session sent, skipping network
+    /// The next APDU-carrying NPDU the node sent, skipping network
     /// messages (noting its router query): whether it went to a group, its
     /// NPDU and its record.
     async fn record(&mut self) -> (bool, Npdu, BACnetAuditNotification, u8) {
@@ -126,7 +126,7 @@ impl Link {
         }
     }
 
-    /// Send `npdu` bytes from the peer: to the session, or to every node.
+    /// Send `npdu` bytes from the peer: to the node, or to every node.
     async fn send(&self, npdu: &[u8], broadcast: bool) {
         if broadcast {
             self.peer.send_broadcast(npdu).await.unwrap();
@@ -166,7 +166,7 @@ fn number_is(network: u16) -> Vec<u8> {
     vec![0x01, 0x80, 0x13, high, low, 1]
 }
 
-/// The session learns that network 7, the binding's, is its own while one
+/// The node learns that network 7, the binding's, is its own while one
 /// confirmed record is in flight to it through the router and a count of
 /// lost records is queued. The station, now on this link, answers the
 /// record directly, which completes it. The count then goes to the
@@ -178,9 +178,9 @@ async fn a_number_change_takes_routed_records_in_flight_and_queued_as_local() {
         AuditOperation::DEVICE_RESET,
         AuditOperation::AUDITING_FAILURE,
     ];
-    // The session learns the number while a record is in flight, so its
+    // The node learns the number while a record is in flight, so its
     // Number task listens for less than the record's deadline: it takes
-    // these waits as the session starts on this thread.
+    // these waits as the node starts on this thread.
     bacnet_network::network_number::waits_for_tests(Some(
         bacnet_network::network_number::NumberWaits::for_tests(
             Duration::from_millis(500),
@@ -199,7 +199,7 @@ async fn a_number_change_takes_routed_records_in_flight_and_queued_as_local() {
     let owner = Arc::clone(pool(&link.node));
     let permits: Vec<_> = std::iter::from_fn(|| owner.try_admit_audit().ok()).collect();
     link.node.report_device_reset_local().await.unwrap();
-    // The router's announcement has the session ask, and its answer to
+    // The router's announcement has the node ask, and its answer to
     // that question, with no router routing to 7, teaches the number
     // (#2839).
     link.send(&number_is(BOUND), true).await;
@@ -227,7 +227,7 @@ async fn a_number_change_takes_routed_records_in_flight_and_queued_as_local() {
     link.node.stop().await.unwrap();
 }
 
-/// Whether `npdu` is the session's router query (Who-Is-Router-To-Network,
+/// Whether `npdu` is the node's router query (Who-Is-Router-To-Network,
 /// Clause 6.4.1) for network 7, by broadcast.
 fn is_router_query(group: bool, npdu: &Npdu) -> bool {
     group
@@ -236,9 +236,9 @@ fn is_router_query(group: bool, npdu: &Npdu) -> bool {
 }
 
 impl Link {
-    /// Answer the session's router queries for network 7 as the one router
+    /// Answer the node's router queries for network 7 as the one router
     /// to that network, the first and the one a minute later, and wait
-    /// until the session takes it.
+    /// until the node takes it.
     async fn answer_router_query(&mut self) {
         let routers = self.routers();
         for answer in 0..2 {
@@ -267,9 +267,9 @@ impl Link {
     }
 }
 
-/// A router announcement (I-Am-Router-To-Network) that the session did not
+/// A router announcement (I-Am-Router-To-Network) that the node did not
 /// ask for teaches nothing, whatever it lists. A record that goes by
-/// broadcast for want of a router has the session ask its router query, and
+/// broadcast for want of a router has the node ask its router query, and
 /// the one router answering it alone twice, a minute apart, is learned
 /// (#2831): the next record goes to it as a unicast, with DNET 7.
 #[tokio::test(start_paused = true)]
@@ -300,7 +300,7 @@ async fn only_the_answer_to_the_router_query_teaches_its_sender() {
     link.node.stop().await.unwrap();
 }
 
-/// A routed record that expires in the session's own egress queue never
+/// A routed record that expires in the node's own egress queue never
 /// went out on the link, so it fails, setting COMMUNICATION_FAILURE, but
 /// the router it would have gone through stays learned.
 #[tokio::test(start_paused = true)]

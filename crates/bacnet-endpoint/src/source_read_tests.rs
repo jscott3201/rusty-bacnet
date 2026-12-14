@@ -35,7 +35,7 @@ const WAIT: Duration = Duration::from_secs(2);
 
 /// The pool the node's source Audit sends its records through: its
 /// server's, as a node that reports serves. (Before #2617 PR 5b a
-/// client-only session had a pool of its own.)
+/// client-only node had a pool of its own.)
 fn pool<T: TransportPort + 'static>(node: &Node<T>) -> &Arc<NotificationTransactions> {
     node.server().expect("a serving node").notification_pool()
 }
@@ -88,11 +88,11 @@ fn address(network: &NetworkLayer<TestTransport>) -> SocketAddrV4 {
 async fn node(db: ObjectDatabase, sink: &NetworkLayer<TestTransport>) -> Node<TestTransport> {
     node_on(bus_port(), db, sink).await
 }
-/// [`session`] on `link`, such as a [`bus_port`] behind a test hook.
+/// [`node`] on `link`, such as a [`bus_port`] behind a test hook.
 ///
 /// The node has the Device a source Audit Reporter needs, so it runs a full
 /// server on its identity; this one lets any peer write, and decides
-/// mutations, as source Audit requires. (Before #2617 a client-only session
+/// mutations, as source Audit requires. (Before #2617 a client-only node
 /// reported without serving; a node with a Device always serves.)
 async fn node_on(
     link: TestTransport,
@@ -101,7 +101,7 @@ async fn node_on(
 ) -> Node<TestTransport> {
     node_with(link, db, sink, allowing()).await
 }
-/// [`session_on`], with the node's server from `server`, which must decide
+/// [`node_on`], with the node's server from `server`, which must decide
 /// mutations.
 async fn node_with(
     link: TestTransport,
@@ -157,7 +157,7 @@ fn allowing<T: TransportPort + 'static>() -> bacnet_server::server::ServerBuilde
 /// Takes the running node's Device clock away, so that records carry the
 /// Device's event sequence numbers, as on a Device without a wall clock:
 /// for the tests that tell records apart by their number. (Before #2617
-/// these ran on client-only sessions, which had no server and so no clock;
+/// these ran on client-only nodes, which had no server and so no clock;
 /// a node with a Device runs a server, whose start installs one.)
 async fn unclocked<T: TransportPort + 'static>(node: &Node<T>) {
     let mut db = node.database.as_ref().unwrap().write().await;
@@ -250,10 +250,10 @@ async fn reliability<T: TransportPort + 'static>(node: &Node<T>) -> u32 {
     };
     value
 }
-/// The session's client, shared with the tasks that call it.
+/// The node's client, shared with the tasks that call it.
 type Client = Arc<bacnet_client::client::BACnetClient<TestTransport>>;
 
-/// The one client a running session gives at a time.
+/// The one client a running node gives at a time.
 fn client_of(node: &Node<TestTransport>) -> Client {
     Arc::new(node.client().unwrap())
 }
@@ -510,7 +510,7 @@ async fn source_read_peer_and_local_failure_outcomes_are_not_success() {
     sink.stop().await.unwrap();
 }
 
-/// A caller that goes away loses nothing: the session's task retries with
+/// A caller that goes away loses nothing: the node's task retries with
 /// the same invoke ID and records the answer once.
 #[tokio::test(start_paused = true)]
 async fn source_read_dropped_waiter_retries_once_per_logical_request() {

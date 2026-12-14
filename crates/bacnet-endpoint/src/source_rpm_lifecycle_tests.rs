@@ -52,7 +52,7 @@ async fn source_rpm_segmented_answer_is_reassembled_and_recorded() {
     sink.stop().await.unwrap();
 }
 
-/// A caller that goes away loses nothing: the session's task retries the
+/// A caller that goes away loses nothing: the node's task retries the
 /// request unchanged and records its answer, to the recipient the request
 /// was admitted with; a stop then ends a request still waiting.
 #[tokio::test(start_paused = true)]

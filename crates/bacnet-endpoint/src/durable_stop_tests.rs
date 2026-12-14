@@ -122,7 +122,7 @@ async fn retained_dispatch_and_ingress_errors_still_wait_for_settlement() {
         assert!(!stalled);
         let error = bounded_for(STEP, endpoint.node.stop()).await.unwrap_err();
         assert!(error.to_string().contains(expected_error), "{error}");
-        // An aborted dispatch task leaves the session shut for good.
+        // An aborted dispatch task leaves the node shut for good.
         assert!(
             ingress_error
                 || matches!(
@@ -140,7 +140,7 @@ async fn retained_dispatch_and_ingress_errors_still_wait_for_settlement() {
     }
 }
 
-/// A server-role session with no Audit Reporter whose database the
+/// A server-role node with no Audit Reporter whose database the
 /// application holds at stop: its server hands the settling to a task, so
 /// the stop returns with the guard still held and the save storage holds
 /// unfinished, and once the guard goes, storage comes back to the state the

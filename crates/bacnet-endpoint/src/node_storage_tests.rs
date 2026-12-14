@@ -1,5 +1,5 @@
-//! The Device a session builds keeps what peers write to it in the file
-//! `device_storage_path` names (#2730): a session started again on the
+//! The Device a node builds keeps what peers write to it in the file
+//! `device_storage_path` names (#2730): a node started again on the
 //! path serves a written Description to a peer on the in-memory link. The
 //! node's build refuses the path beside a database of the node's, on a
 //! silent client, and on its server's builder, which takes none of its
@@ -49,7 +49,7 @@ impl Drop for Scratch {
     }
 }
 
-/// A session on node [`NODE`] of `wire`, with Device [`NODE_DEVICE`] and
+/// A node at [`NODE`] of `wire`, with Device [`NODE_DEVICE`] and
 /// no database, a server that lets peers write, and its Device kept at
 /// `path`.
 fn storing_node(wire: &Wire, path: &Path) -> NodeBuilder<Prebuilt<TestTransport>> {
@@ -88,7 +88,7 @@ async fn description(wire: &Wire, write: Option<&str>) -> String {
 }
 
 /// A peer's written Description is saved before it is answered, and a
-/// session started again on the path serves it.
+/// node started again on the path serves it.
 #[tokio::test(start_paused = true)]
 async fn a_node_started_again_on_the_path_serves_the_written_description() {
     let scratch = Scratch::new();
@@ -119,8 +119,8 @@ async fn refused(node: NodeBuilder<Prebuilt<TestTransport>>) -> String {
 /// The node's build refuses the path, before the link is opened, where the
 /// node builds no Device for a server: beside its own database, on a
 /// silent client, and named on the server's builder rather than the node.
-/// (Before #2617 PR 5b the session's start refused these; a client-only
-/// session and a serving one with no identity are both a silent client
+/// (Before #2617 PR 5b the node's start refused these; a client-only
+/// node and a serving one with no identity are both a silent client
 /// now.)
 #[tokio::test(start_paused = true)]
 async fn a_path_the_node_cannot_use_is_refused_at_build() {

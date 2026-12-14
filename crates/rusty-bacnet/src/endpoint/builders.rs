@@ -420,7 +420,7 @@ macro_rules! endpoint_builders {
             /// `audit_level` ("none", "audit_config" or "audit_all") and
             /// `auditable_operations` (bit n for AuditOperation n) are required, as
             /// on `BACnetServer.configure_audit_reporters`, and filter what the
-            /// session reports. Peers can't change them through an endpoint. A
+            /// node reports. Peers can't change them through an endpoint. A
             /// Reporter that `source_audit_reporter` doesn't select records nothing.
             #[pyo3(signature = (
                 instance, name, *,

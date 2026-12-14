@@ -1,4 +1,4 @@
-//! Resolve Device declarations while the session still owns an unstarted link.
+//! Resolve Device declarations while the node still owns an unstarted link.
 use crate::node::Node;
 use bacnet_objects::object_profile::FileTagsPersistence;
 use bacnet_transport::port::TransportPort;
@@ -67,12 +67,12 @@ impl<T: TransportPort + 'static> Node<T> {
         identity: &bacnet_objects::DeviceIdentity,
     ) -> Result<(), Error> {
         // A BACnet/SC device can't claim revision 24 yet (#2852), whichever
-        // way the session serves.
+        // way the node serves.
         for link in &self.data_links {
             identity.protocol_revision().check_data_link(*link)?;
         }
         // Its BACnet/SC ports against the link, here so that an identity
-        // given after an SC builder's checks, or to a session built on an SC
+        // given after an SC builder's checks, or to a node built on an SC
         // transport by hand, is held to them too (#2852). Beside a router's
         // BACnet/SC port the VMAC is the router's, unknown here.
         if self.data_links.contains(&DataLink::Sc) {
@@ -148,7 +148,7 @@ pub(super) fn segment_timeout_agrees(
 }
 
 impl<T: TransportPort + 'static> Node<T> {
-    /// [`segment_timeout_agrees`], of the session's identity and settings.
+    /// [`segment_timeout_agrees`], of the node's identity and settings.
     fn check_segment_timeout(&self) -> Result<(), Error> {
         match &self.identity {
             Some(identity) => segment_timeout_agrees(identity, self.config.requests),
@@ -188,9 +188,9 @@ impl<T: TransportPort + 'static> Node<T> {
     /// Bind the startup database to the identity's Device, or release it to
     /// the lowest Device without an identity. It takes the guard without
     /// waiting: a database the application holds locked fails the preflight,
-    /// leaving the session ready to retry.
+    /// leaving the node ready to retry.
     ///
-    /// Under the same guard the session marks the database served (#2846),
+    /// Under the same guard the node marks the database served (#2846),
     /// so the claim is fixed from here with no refusal point of its own and
     /// no window after the guard. A preflight that fails or is cancelled
     /// lets go of the mark (`IdentityPreparation`'s Drop).

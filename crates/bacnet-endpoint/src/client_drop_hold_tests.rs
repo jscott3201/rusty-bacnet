@@ -29,7 +29,7 @@ const PROBE: u8 = 0xEE;
 
 /// What a node is: Device 123, served with the read-only server, whose
 /// server keeps its reserve of the invoke IDs, or a silent client, whose
-/// client has the whole pool. (Before #2617 PR 5b, a session of both roles
+/// client has the whole pool. (Before #2617 PR 5b, a node of both roles
 /// and a client-only one with the same Device.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {

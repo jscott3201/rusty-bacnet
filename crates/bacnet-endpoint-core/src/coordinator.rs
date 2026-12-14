@@ -9,7 +9,7 @@ use bacnet_types::enums::ConfirmedServiceChoice;
 const INVOKE_ID_COUNT: usize = 256;
 
 /// The invoke IDs a node's pool keeps for its client role (#2617), the
-/// `requester` reserve an endpoint session with a client role passes to
+/// `requester` reserve an endpoint node with a client role passes to
 /// [`with_reserves`](OutboundTransactionCoordinator::with_reserves):
 /// [`LeaseOwner::Requester`] leases can always reach this many, whatever the
 /// server role holds. Half the pool, since a request refused an ID fails at
@@ -17,7 +17,7 @@ const INVOKE_ID_COUNT: usize = 256;
 pub const REQUESTER_RESERVE: usize = 128;
 
 /// The invoke IDs a node's pool keeps for its server role (#2617), the
-/// `notification` reserve an endpoint session with a server role passes to
+/// `notification` reserve an endpoint node with a server role passes to
 /// [`with_reserves`](OutboundTransactionCoordinator::with_reserves):
 /// [`LeaseOwner::Notification`] leases (confirmed notifications, Audit
 /// records and the requests a server's runs make) can always reach this

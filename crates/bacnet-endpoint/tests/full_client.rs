@@ -1,4 +1,4 @@
-//! A full `BACnetClient` on an endpoint session's link (#2617), on paused
+//! A full `BACnetClient` on an endpoint node's link (#2617), on paused
 //! time over an in-memory link with broadcasts; `stop_waits` alone runs on
 //! real time, and says why.
 //!
@@ -88,7 +88,7 @@ struct Lab {
 
 /// What the node under test is: a Device, which serves and asks, or a
 /// silent client, which only asks. (Before #2617 PR 5b these were a
-/// session's `Both` and `ClientOnly` roles.)
+/// node's `Both` and `ClientOnly` roles.)
 #[derive(Clone, Copy)]
 enum Kind {
     Device,

@@ -1,6 +1,6 @@
 //! Consumer-level proof: a source Reporter's recipient writes need no
 //! private DB access. (Before #2617 PR 5b this ran on a client-only
-//! session; a Reporter's node now has its Device and serves, with a server
+//! node; a Reporter's node now has its Device and serves, with a server
 //! that decides mutations.)
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_endpoint::{DeviceIdentity, Node, read_only_server};

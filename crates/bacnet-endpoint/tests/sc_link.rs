@@ -1,4 +1,4 @@
-//! An endpoint session's BACnet/SC link through hub loss, failover, primary
+//! An endpoint node's BACnet/SC link through hub loss, failover, primary
 //! restore, redial and stop, against real in-process hubs, beside a client on
 //! the same hubs (#1946). Every test name starts with `sc_`, so
 //! `cargo nextest run -p bacnet-endpoint --features sc-tls -E 'test(/sc/)'`
@@ -136,7 +136,7 @@ async fn endpoint(
         .unwrap()
 }
 
-/// The link handles' monitor of `session`'s SC link.
+/// The link handles' monitor of `node`'s SC link.
 fn monitor(node: &ScNode) -> ScLinkMonitor {
     node.link().sc.clone().expect("an SC link")
 }
@@ -232,7 +232,7 @@ async fn sc_failover_and_primary_restore_read_as_the_clients_do() {
     assert_eq!(link(monitor.connection_status()), on_primary);
     assert_eq!(link(client.transport().connection_status()), on_primary);
     read_device(&client, endpoint_vmac).await;
-    // The session published its SC port (#2852): MAC_Address is the VMAC
+    // The node published its SC port (#2852): MAC_Address is the VMAC
     // the link connected with, an octet string of six.
     let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap();
     let mac = bounded_for(
@@ -317,7 +317,7 @@ async fn sc_failover_and_primary_restore_read_as_the_clients_do() {
 }
 
 /// A primary that accepts TCP and never answers TLS is given up on within the
-/// connect timeout, and the session starts on the failover hub.
+/// connect timeout, and the node starts on the failover hub.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_a_stalled_primary_times_out_and_starts_on_the_failover_hub() {
     let pki = Pki::new();
@@ -360,7 +360,7 @@ async fn sc_a_stalled_primary_times_out_and_starts_on_the_failover_hub() {
 }
 
 /// After the hub drops, each redial is bounded by the connect timeout, and
-/// the session reconnects once the hub is back.
+/// the node reconnects once the hub is back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_a_dropped_hub_is_redialled_within_the_connect_timeout() {
     let pki = Pki::new();
@@ -587,7 +587,7 @@ async fn sc_hub_settings_are_checked_before_any_dial() {
 
 /// A dial no hub answers hands back the database the builder was given,
 /// as given (#2766), and the same database serves every object from a
-/// session the SC builder dials again, to a hub that answers.
+/// node the SC builder dials again, to a hub that answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_a_dial_that_fails_hands_the_database_back() {
     let pki = Pki::new();
@@ -688,8 +688,8 @@ impl Drop for Stall {
     }
 }
 
-/// Stop `session`, then check that it dials no hub after `stop()` returns
-/// and that its event stream ends once the session and `monitor` are gone.
+/// Stop `node`, then check that it dials no hub after `stop()` returns
+/// and that its event stream ends once the node and `monitor` are gone.
 async fn stop_and_check_quiet(
     mut node: ScNode,
     monitor: ScLinkMonitor,
@@ -717,7 +717,7 @@ async fn stop_and_check_quiet(
 }
 
 /// Stopped while on the failover hub, probing a stalled primary: the probes
-/// end with the session.
+/// end with the node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_stop_on_the_failover_hub_ends_the_primary_probes() {
     let pki = Pki::new();
@@ -749,7 +749,7 @@ async fn sc_stop_on_the_failover_hub_ends_the_primary_probes() {
 }
 
 /// Stopped while reconnecting after both hubs are lost: the redials end with
-/// the session.
+/// the node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sc_stop_while_both_hubs_are_lost_ends_the_redials() {
     let pki = Pki::new();

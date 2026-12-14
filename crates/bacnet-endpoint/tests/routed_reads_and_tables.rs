@@ -228,9 +228,9 @@ fn not_started(error: BvlcExchangeError) {
     }
 }
 
-/// The session's table reader sends through the session's own socket while
+/// The node's table reader sends through the node's own socket while
 /// a read the client role started is in flight on it, fails while the
-/// session is stopped, and only a node on a `BipLink` has one (#2612).
+/// node is stopped, and only a node on a `BipLink` has one (#2612).
 #[tokio::test]
 async fn the_node_reads_a_bbmd_table_through_its_own_socket() {
     let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
@@ -445,7 +445,7 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
     assert_eq!(node.active_leases(), 1);
     // Two routers on the link relay the answer, one after the other. The
     // first completes the read and gives its invoke ID back; the second
-    // then answers nothing the node asked, and the session counts it.
+    // then answers nothing the node asked, and the node counts it.
     let relayed = |router: [u8; 6], count| ReceivedNpdu {
         direct_response: None,
         npdu: relayed_count(request.invoke_id, count),
@@ -497,7 +497,7 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
 /// sent (#2612, #2722): a confirmed request goes through one router.
 ///
 /// The link stays open while the read runs (the test holds its inbound
-/// sender). A link whose inbound has closed ends the session's client seat,
+/// sender). A link whose inbound has closed ends the node's client seat,
 /// and a read sent there ends at once with the cut-off error, not at its
 /// timeout: that, not anything about the router, is why this read ended
 /// with `TSM response channel closed` when the check was missing.

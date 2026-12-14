@@ -194,8 +194,8 @@ pub async fn start(link: BipLink) -> std::io::Result<(Endpoint, SocketAddrV4)> {
         .build()
         .await
         .unwrap();
-    // On the wall clock: the session's Number task, which takes its waits
-    // as the session starts on this thread, listens briefly and holds off
+    // On the wall clock: the node's Number task, which takes its waits
+    // as the node starts on this thread, listens briefly and holds off
     // next to nothing between the questions that announcements call for.
     bacnet_network::network_number::waits_for_tests(Some(
         bacnet_network::network_number::NumberWaits::for_tests(

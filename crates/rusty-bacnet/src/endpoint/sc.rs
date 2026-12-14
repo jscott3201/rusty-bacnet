@@ -198,7 +198,7 @@ impl PyScEndpoint {
     ///     queue_capacity: Bounded queue capacity (must be >0, default 256;
     ///         a full queue drops and counts, see `status()`'s
     ///         `*_full_drops`). The APDU timeout and retries stay at
-    ///         the session default, 6000 ms and 3; the SC builder exposes no
+    ///         the node default, 6000 ms and 3; the SC builder exposes no
     ///         timer override by design.
     ///     read_work_limit: The server's ReadPropertyMultiple budget of result
     ///         rows (must be >0, default 256), as on `BipEndpoint`.
@@ -501,7 +501,7 @@ impl PyScEndpoint {
         })
     }
 
-    /// Start on context entry, or reuse the already running session.
+    /// Start on context entry, or reuse the already running node.
     fn __aenter__<'py>(slf: Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         crate::logging_bridge::refresh_at_start(py);
         let self_ref = slf.clone().unbind();
@@ -548,7 +548,7 @@ impl PyScEndpoint {
         crate::py_async::future_into_py(py, client)
     }
 
-    /// The `BACnetServer` the endpoint's session runs on its hub
+    /// The `BACnetServer` the endpoint's node runs on its hub
     /// connection (#2617), as `BipEndpoint.server()` gives one.
     fn server<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let server = super::running::server(
@@ -608,7 +608,7 @@ impl PyScEndpoint {
 
     /// Subscribe to the hub-connector events (#1946): an async iterator of
     /// `ScEvent`, as `BACnetClient.connection_events()` gives. The first call
-    /// after a start gets the events since the session was built, from its
+    /// after a start gets the events since the node was built, from its
     /// first `connected` (#1908); each later call gets the events from that
     /// call on. Iteration ends when the endpoint closes. Raises RuntimeError
     /// before start or after close.

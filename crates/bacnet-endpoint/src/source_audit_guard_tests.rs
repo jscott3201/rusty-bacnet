@@ -1,4 +1,4 @@
-//! An audited request waits for the database in a task the session owns,
+//! An audited request waits for the database in a task the node owns,
 //! not in its caller's (#2755): Tokio's lock hands a queued waiter the
 //! guard whether or not anything polls it again, so a caller parked in a
 //! `select!`, `join!` or `buffer_unordered` could own the node's database,
@@ -30,7 +30,7 @@ fn poll_once(read: &mut Read<'_>) -> Poll<Result<ReadPropertyACK, Error>> {
     read.as_mut().poll(&mut Context::from_waker(Waker::noop()))
 }
 
-/// What the session sent, in turn: its confirmed requests and where each
+/// What the node sent, in turn: its confirmed requests and where each
 /// went (sorted by link), its answers' invoke IDs, and its Audit records
 /// for `SINK`.
 #[derive(Default)]
@@ -50,7 +50,7 @@ impl Frames {
 }
 
 impl Endpoint {
-    /// The session's client, the one [`Endpoint::read`] uses.
+    /// The node's client, the one [`Endpoint::read`] uses.
     fn the_client(&self) -> Arc<BACnetClient<TestTransport>> {
         Arc::clone(
             self.client
@@ -58,7 +58,7 @@ impl Endpoint {
         )
     }
 
-    /// The next `count` frames the session sends.
+    /// The next `count` frames the node sends.
     async fn frames(&mut self, count: usize) -> Frames {
         let mut frames = Frames::default();
         for _ in 0..count {
@@ -126,7 +126,7 @@ async fn a_caller_that_stops_polling_holds_no_database_guard() {
 }
 
 /// [`a_caller_that_stops_polling_holds_no_database_guard`] with the
-/// session's tasks on other threads than the test's, on real time: it
+/// node's tasks on other threads than the test's, on real time: it
 /// waits only for what must happen, each wait bounded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_caller_that_stops_polling_holds_no_database_guard_on_threads() {
@@ -365,7 +365,7 @@ async fn a_read_the_reporter_does_not_select_stays_its_callers() {
 
 /// An I-Am polled once while the application holds the node's database,
 /// then never again, holds up nothing once the guard comes free: its
-/// Device check runs in a task of the session's, so a writer queued behind
+/// Device check runs in a task of the node's, so a writer queued behind
 /// it gets the database. Polled at last, the I-Am goes (#2772).
 #[tokio::test(start_paused = true)]
 async fn a_parked_i_am_holds_up_no_database_writer() {
@@ -383,7 +383,7 @@ async fn a_parked_i_am_holds_up_no_database_writer() {
     drop(guard);
     bounded_for(STEP, writer).await.unwrap();
     assert!(bounded_for(STEP, parked).await.is_ok());
-    // The I-Am is among what the session sent; `next` fails the test if it
+    // The I-Am is among what the node sent; `next` fails the test if it
     // never comes.
     loop {
         let npdu = decode_npdu(endpoint.next().await.npdu).unwrap();

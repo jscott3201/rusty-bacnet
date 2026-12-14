@@ -109,7 +109,7 @@ fn cov_notification(invoke_id: u8) -> Bytes {
 }
 
 /// While the node is disabled, nothing it would initiate goes: the
-/// client's requests and unconfirmed sends and the session's own I-Am all
+/// client's requests and unconfirmed sends and the node's own I-Am all
 /// fail with the typed error, and nothing is sent.
 #[tokio::test(start_paused = true)]
 async fn disable_initiation_stops_every_initiation_on_the_node() {
@@ -330,7 +330,7 @@ async fn services_by_group_read_range(lab: &Lab) -> Vec<u8> {
 
 /// The node's Device lists what both roles execute, by ReadProperty and
 /// through a Group's ReadRange alike, and states the one timing both use,
-/// the session's.
+/// the node's.
 #[tokio::test(start_paused = true)]
 async fn the_node_device_states_both_roles() {
     let lab = dcc_lab(Some(
@@ -399,7 +399,7 @@ async fn the_node_settings_have_one_place() {
 }
 
 /// On a link that takes 480 octets, as every MS/TP node's does, a builder
-/// given the session's own identity is the node's identity, not a
+/// given the node's own identity is the node's identity, not a
 /// contradiction: both are compared as the link serves them, and without
 /// the service list, which the full server builds itself.
 #[tokio::test(start_paused = true)]

@@ -1,7 +1,7 @@
 //! A refused build or start hands the object database back (#2766): a
 //! build's refusal on each kind of link gives back the database it was
 //! given, as given,
-//! and a start that ends its session gives back the one it took. Either
+//! and a start that ends its node gives back the one it took. Either
 //! serves every object from the next start.
 use super::*;
 use crate::{Node, NodeBuilder, read_only_server};
@@ -44,7 +44,7 @@ async fn reads_every_object(wire: &Wire, objects: &[ObjectIdentifier]) {
     peer.stop().await.unwrap();
 }
 
-/// `database` serves each of its objects from a session on a good link.
+/// `database` serves each of its objects from a node on a good link.
 async fn serves_every_object(database: ObjectDatabase) {
     let expected = objects(&database);
     let wire = Wire::new();
@@ -168,9 +168,9 @@ async fn a_refused_sc_build_hands_the_database_back_as_given() {
     serves_every_object(db).await;
 }
 
-/// A link that won't start ends the session, whose start hands back the
+/// A link that won't start ends the node, whose start hands back the
 /// database it was given, or the stock one it built from the identity. The
-/// session keeps nothing for a second start.
+/// node keeps nothing for a second start.
 #[tokio::test(start_paused = true)]
 async fn a_link_that_wont_start_hands_the_database_back() {
     for given in [true, false] {
@@ -205,9 +205,9 @@ async fn a_link_that_wont_start_hands_the_database_back() {
     }
 }
 
-/// A refusal before the link starts leaves the session ready, its database
-/// with it: the error carries none, and the corrected session serves it.
-/// (Before #2617 PR 5b the refusal here was a serving session given no
+/// A refusal before the link starts leaves the node ready, its database
+/// with it: the error carries none, and the corrected node serves it.
+/// (Before #2617 PR 5b the refusal here was a serving node given no
 /// identity, which the build now refuses; a Device the database does not
 /// hold is refused before the link.)
 #[tokio::test(start_paused = true)]
@@ -305,7 +305,7 @@ fn broadcasting(
         .build()
 }
 
-/// A server build the started link refuses ends the session; the start
+/// A server build the started link refuses ends the node; the start
 /// hands the database back, as the server's refusal gave it, and it serves
 /// every object from the next start. Target Audit's checks of the started
 /// link, which reports the Audit recipient's address as its broadcast once
@@ -364,7 +364,7 @@ async fn a_published_port_comes_back_as_configured() {
     let link = || BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
     // A server build the started link refuses, as above, comes after the
     // link started and the port was published. (Before #2617 PR 5b the
-    // refusal here was a client-only session's APDU size, which no request
+    // refusal here was a client-only node's APDU size, which no request
     // could state; a node with a database serves it, at its identity's
     // size.)
     let (db, server) = audited_db(identity.build_database().unwrap(), identity.device_oid());
@@ -397,8 +397,8 @@ async fn a_published_port_comes_back_as_configured() {
     node.stop().await.unwrap();
 }
 
-/// A session's database is frozen at its claim from the start to the stop
-/// and no longer (#2846): while the session runs every change of the claim
+/// A node's database is frozen at its claim from the start to the stop
+/// and no longer (#2846): while the node runs every change of the claim
 /// is refused, the one to the claim it has included, and once it has
 /// stopped the database takes one again.
 #[tokio::test(start_paused = true)]
@@ -425,8 +425,8 @@ async fn the_claim_is_fixed_from_the_start_of_a_node_to_its_stop() {
     db.write().await.set_protocol_revision(claimed).unwrap();
 }
 
-/// The session marks its database served before it starts its link, so a
-/// start cancelled while the link comes up, which leaves the session
+/// The node marks its database served before it starts its link, so a
+/// start cancelled while the link comes up, which leaves the node
 /// running, leaves the claim fixed too (#2846); the stop lets go of it.
 #[tokio::test(start_paused = true)]
 async fn a_start_cancelled_after_the_link_leaves_the_claim_fixed_until_the_stop() {

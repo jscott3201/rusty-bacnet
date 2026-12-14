@@ -1,5 +1,5 @@
 //! Routed source Audit bindings (#2371): the routed rule and the builders'
-//! refusals, and a session whose recipient Device sits behind a
+//! refusals, and a node whose recipient Device sits behind a
 //! `BACnetRouter`, every link an in-memory loopback on paused time.
 use super::*;
 use crate::source_audit::routers::SourceRoute;
@@ -12,7 +12,7 @@ use bacnet_types::network_number::NetworkNumber;
 
 /// The recipient Device's network, behind the router.
 const REMOTE: u16 = 2;
-/// The session's MAC on network 1.
+/// The node's MAC on network 1.
 const NODE: [u8; 1] = [1];
 /// The router's MAC on network 1.
 const ROUTER_NEAR: [u8; 1] = [0xFE];
@@ -68,7 +68,7 @@ fn a_routed_binding_names_one_station_on_another_network() {
     );
 }
 
-/// A routed binding resolves to its network and MAC. Once the session's own
+/// A routed binding resolves to its network and MAC. Once the node's own
 /// number is that network, it is a station on this link, by the link's
 /// unicast rule: a MAC of another length there has no route.
 #[test]
@@ -127,7 +127,7 @@ fn the_builders_check_routed_bindings() {
 
 /// A node refuses a routed binding to the global network on a prebuilt
 /// link too, whose own address the build learns only once it is opened.
-/// (Before #2617 PR 5b the session's start refused it; the build checks
+/// (Before #2617 PR 5b the node's start refused it; the build checks
 /// the bindings against the opened link now.)
 #[tokio::test(start_paused = true)]
 async fn a_node_refuses_a_routed_binding_to_the_global_network() {
@@ -144,21 +144,21 @@ async fn a_node_refuses_a_routed_binding_to_the_global_network() {
     assert!(denied(built.map_err(Error::from)));
 }
 
-/// The session on network 1, a `BACnetRouter` between networks 1 and 2,
+/// The node on network 1, a `BACnetRouter` between networks 1 and 2,
 /// and Device 999 as station 5 on network 2.
 struct Site {
     node: Node<LoopbackTransport>,
     router: BACnetRouter,
     peer: NetworkLayer<LoopbackTransport>,
     rx: bacnet_network::layer::ApduReceiver,
-    /// The MAC of each unicast the session sends; a broadcast adds none.
+    /// The MAC of each unicast the node sends; a broadcast adds none.
     unicasts: tokio::sync::mpsc::UnboundedReceiver<MacAddr>,
     /// The Who-Is probes the station received ([`Site::receive`]).
     probes: usize,
 }
 
 impl Site {
-    /// The session's Reporter records `operations`, confirmed or not, to
+    /// The node's Reporter records `operations`, confirmed or not, to
     /// Device 999, bound behind the router.
     async fn start(confirmed: bool, operations: &[AuditOperation]) -> Self {
         let requests = RequestSettings::new()
@@ -233,7 +233,7 @@ impl Site {
         }
     }
 
-    /// The router the session has learned for network 2.
+    /// The router the node has learned for network 2.
     fn learned(&self) -> Option<MacAddr> {
         self.node
             .source_recipient
@@ -245,7 +245,7 @@ impl Site {
     }
 
     /// The next APDU the peer receives: through the router, from the
-    /// session. A Who-Is, which a check of the router sends the station
+    /// node. A Who-Is, which a check of the router sends the station
     /// through it (#2831), is passed over and counted.
     async fn receive(&mut self) -> ReceivedApdu {
         loop {
@@ -261,7 +261,7 @@ impl Site {
         }
     }
 
-    /// Wait until the session's router queries have learned the router: the
+    /// Wait until the node's router queries have learned the router: the
     /// router alone answers two of them a minute apart, each waiting the
     /// three seconds a step waits at least.
     async fn learns_the_router(&self) {
@@ -275,7 +275,7 @@ impl Site {
         assert_eq!(self.learned().as_deref(), Some(&ROUTER_NEAR[..]));
     }
 
-    /// Send `pdu` from the peer to the session, through the router.
+    /// Send `pdu` from the peer to the node, through the router.
     async fn send(&self, pdu: Apdu, expecting_reply: bool) {
         let mut bytes = BytesMut::new();
         encode_apdu(&mut bytes, &pdu).unwrap();
@@ -292,9 +292,9 @@ impl Site {
             .unwrap();
     }
 
-    /// The station restricts the session's initiation (`true`) or enables
+    /// The station restricts the node's initiation (`true`) or enables
     /// it again with a DeviceCommunicationControl under `invoke_id`, which
-    /// the session's server takes without a password, and the answer
+    /// the node's server takes without a password, and the answer
     /// comes back.
     async fn dcc(&mut self, restricted: bool, invoke_id: u8) {
         let enable_disable = if restricted {
@@ -338,7 +338,7 @@ impl Site {
         self.send(ack, false).await;
     }
 
-    /// The unicasts the session has sent so far.
+    /// The unicasts the node has sent so far.
     fn sent_unicasts(&mut self) -> Vec<MacAddr> {
         std::iter::from_fn(|| self.unicasts.try_recv().ok()).collect()
     }
@@ -352,7 +352,7 @@ impl Site {
 
 /// The Reporter's records reach Device 999 behind the router: the first
 /// with the link's broadcast MAC, since no router is known yet, which has
-/// the session ask its router query; the router's answer teaches it the
+/// the node ask its router query; the router's answer teaches it the
 /// router (#2831). The record of the peer's routed ReinitializeDevice, the
 /// SimpleAck and the next local report then all go to the router as
 /// unicasts. Each record names its requester, or this device for a local
@@ -422,7 +422,7 @@ async fn a_reporter_records_resets_to_a_device_behind_a_router() {
 
 /// A confirmed record's answer comes back through the router naming Device
 /// 999's network and MAC and completes the record; it teaches nothing, the
-/// session's router query does (#2831). A record through that router that
+/// node's router query does (#2831). A record through that router that
 /// gets no answer fails as a direct one does, setting COMMUNICATION_FAILURE,
 /// and the router is kept: silence starts a check of it, which finds it
 /// still answering the query, so the next record goes through it and its
@@ -540,7 +540,7 @@ async fn an_audited_read_of_a_routed_station_names_its_network() {
 
 /// A peer's Reject or Error came back through the known router: the record
 /// fails, setting COMMUNICATION_FAILURE, but the router stays, so the next
-/// record goes to it as a unicast. Nothing but two checks of the session's
+/// record goes to it as a unicast. Nothing but two checks of the node's
 /// own replaces it (#2831).
 #[tokio::test(start_paused = true)]
 async fn a_refused_record_keeps_its_router() {
@@ -597,9 +597,9 @@ async fn a_refused_record_keeps_its_router() {
 }
 
 /// Nothing that arrives from a network teaches its router (#2831): not an
-/// answer from there that no lease of the session's holds, nor a request
+/// answer from there that no lease of the node's holds, nor a request
 /// from there, which the server takes and answers through the station it
-/// came from. With no record to send, the session asks no router query.
+/// came from. With no record to send, the node asks no router query.
 #[tokio::test(start_paused = true)]
 async fn no_request_or_answer_teaches_the_router() {
     let mut site = Site::start(false, &[AuditOperation::READ]).await;
@@ -641,8 +641,8 @@ async fn no_request_or_answer_teaches_the_router() {
     site.stop().await;
 }
 
-/// A site whose session reads the station behind the router: the site, the
-/// read, its invoke ID and its request. (Before #2617 PR 5b this session
+/// A site whose node reads the station behind the router: the site, the
+/// read, its invoke ID and its request. (Before #2617 PR 5b this node
 /// was client-only; a node that reports source Audit serves its Device.)
 async fn client_only_read() -> (
     Site,
@@ -673,10 +673,10 @@ async fn client_only_read() -> (
     (site, read, invoke, rp)
 }
 
-/// A session's read of the station there is answered through the router
+/// A node's read of the station there is answered through the router
 /// and teaches nothing; the record of that read goes by broadcast, and the
-/// session's router query learns the router (#2831). (Before #2617 PR 5b
-/// this ran on a client-only session, whose own dispatch took the answers.)
+/// node's router query learns the router (#2831). (Before #2617 PR 5b
+/// this ran on a client-only node, whose own dispatch took the answers.)
 #[tokio::test(start_paused = true)]
 async fn a_client_only_node_learns_the_router_only_by_its_query() {
     let (mut site, read, invoke, rp) = Box::pin(client_only_read()).await;

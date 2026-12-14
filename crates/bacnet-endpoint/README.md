@@ -132,42 +132,42 @@ async fn main() -> Result<(), bacnet_types::error::Error> {
     let identity = DeviceIdentity::new(1001, 42)?
         .with_bip_port(1, 0, Ipv4Addr::LOCALHOST, 0)?;
     let db = identity.build_database()?;
-    let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+    let mut node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .database(db)
         .device(identity)
         .server(read_only_server())
         .start()
         .await?;
-    session.broadcast_i_am().await?;
-    session.stop().await?;
+    node.broadcast_i_am().await?;
+    node.stop().await?;
     Ok(())
 }
 ```
 
-## The client on the session
+## The client on the node
 
 [`Node::client`] gives a full
 `bacnet-client` `BACnetClient` on the node's one transport, beside the
 server: discovery in every scope, segmented reads, files, COV, router
 discovery, and the link's own calls and frame tap through its `transport()`. A
 running node of either kind gives one, one at a time: it is owned, so keep it
-and share it by reference or in an `Arc`. It shares the session's invoke-ID
+and share it by reference or in an `Arc`. It shares the node's invoke-ID
 pool, so its requests and the server role's notifications never collide, and
 `bacnet_ops::Client::over` takes it as it is. Beside a server the client
 answers only the COV notifications of its own subscriptions; the server
 answers everything else, a ConfirmedEventNotification among them, which the
 client hears a copy of. Of one that comes in segments the server hands the
 client the whole notification once it has reassembled it (#2743), so the
-client publishes it once per transmission either way. The session has the one
-owner of the local network number. With a source Audit Reporter the session
-audits the client's reads and writes, each owned by the session once admitted
+client publishes it once per transmission either way. The node has the one
+owner of the local network number. With a source Audit Reporter the node
+audits the client's reads and writes, each owned by the node once admitted
 (#2617); an audited write whose value isn't whole application data is refused
 before it is sent, where an unaudited one sends its value as given. One stop
-stops the session with the client still alive (#2617): its tasks end, its open
+stops the node with the client still alive (#2617): its tasks end, its open
 requests fail and the link stops. From then on the client sends nothing more:
 its requests and unconfirmed sends fail at once, and a call made directly on
 its `transport()`, such as a BVLC query, fails with the transport's stopped
-error. Dropping the client afterwards changes nothing. Dropping the session
+error. Dropping the client afterwards changes nothing. Dropping the node
 without a stop ends the client the same way and aborts the link the client
 still holds: nothing graceful is sent, and the link's sockets close as the
 runtime drops its aborted tasks.
@@ -190,11 +190,11 @@ its build refuses a server builder.
 The node owns the server: [`server`](Node::server)
 borrows it while the node runs, and [`stop`](Node::stop)
 stops it first, so its work joins and its saves settle while the link is
-still up. The session hands it its database, and it answers every request but
+still up. The node hands it its database, and it answers every request but
 the client's COV notifications. The server's seat is attached as the
 link starts, before its first request is classified, so a request that
 arrives while the server builds waits for it; its queue is as deep as the
-session's request queue. What the server builder may not bring (a transport, a database, a
+node's request queue. What the server builder may not bring (a transport, a database, a
 registered Network Port, a storage path) is refused at
 [`build`](NodeBuilder::build); a builder setting a server's start would
 refuse is refused before the link starts, leaving the node ready to retry
@@ -203,8 +203,8 @@ it is checked after, and that refusal ends the node, whose start hands the
 database back (#2766). It shares the node's invoke-ID pool, in which each
 role keeps a reserve the other can't take: on a node with a Device the
 server always finds 64 of the 256 and may hold 128, and the client always
-finds 128 and may hold 192; a silent client's client may take all 256. It also shares the session's network-number
-owner, which target Audit follows. The session's registered
+finds 128 and may hold 192; a silent client's client may take all 256. It also shares the node's network-number
+owner, which target Audit follows. The node's registered
 Network Port and source Audit Reporter work beside it.
 
 The node is one device. A node is told what it is once: a Device identity
@@ -216,7 +216,7 @@ APDU timeout and retries (which the server's confirmed notifications use too),
 and the client's executed services beside the server's. A
 builder or database that contradicts them is refused. A DeviceCommunicationControl
 the server accepts binds the whole node (Clause 16.1): the client's
-requests and the session's own I-Am fail with
+requests and the node's own I-Am fail with
 `Error::InitiationDisabled` until it ends, unless an operator starts a client
 with `ClientOptions::with_node_dcc_override`. Both roles segment as the
 identity says, both ways by default (#2617): the server reassembles requests
@@ -232,7 +232,7 @@ client gets the whole notification from the server (#2743).
 ## What is proven
 
 - The client is the full client, with its own tests in `bacnet-client`. On
-  the session, in-memory wire tests show source reporting of its reads and
+  the node, in-memory wire tests show source reporting of its reads and
   writes: one record per eligible ReadProperty, ReadRange or WriteProperty
   and per ReadPropertyMultiple reference, sharing the request's retries, and
   kept through a caller that goes away. Source filters may suppress records.
@@ -281,24 +281,24 @@ dial, and MS/TP station/timing knobs stay transport-specific by design.
   Audit membership through their quiescence.
 - The client ([`client`](Node::client)) is an owned
   `BACnetClient`. Its own `stop` stops it alone, never the link. Stopping or
-  dropping the session ends its work; a client kept past that survives as a
+  dropping the node ends its work; a client kept past that survives as a
   value and fails each call.
-  The server is the session's, borrowed through `server()`.
+  The server is the node's, borrowed through `server()`.
 - `start(&mut self)` / `stop(&mut self)` take `&mut` so only the owner can
   drive lifecycle; `&self` borrows (`client`, `server`, counters,
   `broadcast_i_am`) stay usable while running. Cancellation is
   await-boundary only: dropping a pending request's future cancels it and
   releases its invoke ID. Admitted audited
-  requests are session-owned through their terminal outcome. `stop()` seals admission, cancels
+  requests are node-owned through their terminal outcome. `stop()` seals admission, cancels
   waiters, and joins dispatch exactly once.
-- Ingress never waits for its queues and a full one never ends the session
+- Ingress never waits for its queues and a full one never ends the node
   (#2635): what finds no room is dropped, counted by class in
   [`policy_counters`](Node::policy_counters) and logged
   at most every ten seconds. Unconfirmed requests may fill the request queue
   only down to a quarter of its
   [`queue_capacity`](NodeBuilder::queue_capacity) (default 256),
   kept for confirmed requests, and answers no lease holds the answer queue
-  only down to a quarter kept for answers to the session's own requests (a
+  only down to a quarter kept for answers to the node's own requests (a
   capacity of 1 keeps no reserve); a confirmed request with no room gets no
   answer and is recovered by its requester's retry; an answer with no room
   ends its request by timeout, as if the link had lost it.
@@ -308,8 +308,8 @@ dial, and MS/TP station/timing knobs stay transport-specific by design.
   `build()` and `start()` and the node's `start()` return [`StartError`],
   which `?` turns into that `Error`, and which hands back the object
   database (#2766): a builder's refusal the one it was given, as given, and
-  a start that ends the session (any refusal once the link has started) the
-  one it took. A refusal before the link starts leaves it with the session,
+  a start that ends the node (any refusal once the link has started) the
+  one it took. A refusal before the link starts leaves it with the node,
   ready to start again, which
   [`can_start`](Node::can_start) tells.
 
@@ -358,7 +358,7 @@ See `docs/rust-api.md` for the same table with service-scope notes.
 
 ## Module map
 
-- [`session`] — [`Node`], [`NodeBuilder`],
+- [`node`] — [`Node`], [`NodeBuilder`],
   [`NodeCounters`], [`ClassifierCounters`],
   [`NodeExit`], [`read_only_server`].
 - [`identity`] — [`DeviceIdentity`],

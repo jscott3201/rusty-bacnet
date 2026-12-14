@@ -1,6 +1,6 @@
 //! Where an admitted audited request is planned (#2755): in its caller's
 //! poll when the database is free, as it always was, and in a task the
-//! session owns when it is busy; and how either path ends when the plan or
+//! node owns when it is busy; and how either path ends when the plan or
 //! the task's spawn is refused, or a stop comes just as the task gets the
 //! guard.
 use super::*;
@@ -102,7 +102,7 @@ async fn a_refused_plan_reaches_its_caller_on_either_path() {
     endpoint.stop().await;
 }
 
-/// A session whose task pool has closed between a read's admission and its
+/// A node whose task pool has closed between a read's admission and its
 /// hand-off (here closed alone, as a stop closes it after sealing the
 /// slots): the spawn is refused, and the read ends with the shutdown error
 /// and its slot back, on either path, with nothing sent.

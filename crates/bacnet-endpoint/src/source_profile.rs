@@ -11,7 +11,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// `Some(value)` validates and changes the actual Device value, atomically
     /// admitting its two notifications: to the old and the new recipient, or
     /// to the new one and by global broadcast when the old is an Address the
-    /// session's number does not name. `None` is NULL relinquishment: it
+    /// node's number does not name. `None` is NULL relinquishment: it
     /// succeeds unchanged after the same live-owner checks. Equal values are also
     /// no-ops. This is runtime mutation, not initial provisioning or route setup.
     ///
@@ -19,12 +19,12 @@ impl<T: TransportPort + 'static> Node<T> {
     /// identify the local Device and have no network invoke ID; they do not invoke
     /// the inbound network authorizer. Unavailable routes or precommit resource
     /// failures leave state unchanged. Success establishes commit and owned
-    /// delivery admission, not remote receipt. The session's sealed state is
+    /// delivery admission, not remote receipt. The node's sealed state is
     /// rechecked after acquiring the database; pre-start, stopping, stopped and
-    /// sessions without a source owner reject the operation.
+    /// nodes without a source owner reject the operation.
     ///
     /// The call never waits for the database in its caller's task (#2759):
-    /// with the database busy, a task the session owns waits for it and
+    /// with the database busy, a task the node owns waits for it and
     /// makes the change, so a caller that polls this once and then holds it
     /// holds up nothing. A caller that goes before that task has the
     /// database leaves the value unchanged.
@@ -32,8 +32,8 @@ impl<T: TransportPort + 'static> Node<T> {
         &self,
         recipient: Option<bacnet_types::constructed::BACnetRecipient>,
     ) -> Result<(), Error> {
-        // One text, the variant by cause (#1833): the session's state, a
-        // session with no source owner, or an owner shut for good.
+        // One text, the variant by cause (#1833): the node's state, a
+        // node with no source owner, or an owner shut for good.
         const UNAVAILABLE: &str = "endpoint source Audit owner is not running";
         let closed = || Error::state(bacnet_types::error::Lifecycle::Closed, UNAVAILABLE);
         if !self.is_running() {
@@ -42,7 +42,7 @@ impl<T: TransportPort + 'static> Node<T> {
         let (Some(source), Some(runtime)) = (&self.source_audit, &self.source_recipient) else {
             return Err(Error::invalid_config(UNAVAILABLE));
         };
-        // The session can't stop while this call borrows it, so under the
+        // The node can't stop while this call borrows it, so under the
         // guard the owner is what may have gone.
         let runtime = Arc::clone(runtime);
         source
@@ -63,7 +63,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// `BACnetServer::report_device_reset_local`.
     ///
     /// An accepted WARMSTART or COLDSTART is recorded already; don't report
-    /// it again. The record goes through the session's source Reporter
+    /// it again. The record goes through the node's source Reporter
     /// ([`NodeBuilder::source_audit_reporter`]),
     /// filtered by its Audit_Level and Auditable_Operations as a peer's
     /// reset's is, and nothing is recorded without one. It returns once the
@@ -74,7 +74,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// (#2759).
     ///
     /// # Errors
-    /// [`Error::State`] when the session is not running.
+    /// [`Error::State`] when the node is not running.
     pub async fn report_device_reset_local(&self) -> Result<(), Error> {
         if !self.is_running() {
             return Err(self.not_running());
@@ -97,7 +97,7 @@ impl<T: TransportPort + 'static> Node<T> {
     }
 
     /// The routes the selected source Reporter delivers by, checked against
-    /// the link the session will start: IPv4 B/IP's broadcast endpoint, or
+    /// the link the node will start: IPv4 B/IP's broadcast endpoint, or
     /// any other link's own MAC and group rule (#2357).
     pub(super) fn prepare_source_routes(
         &self,
@@ -139,7 +139,7 @@ impl<T: TransportPort + 'static> Node<T> {
         let Some(selected) = self.source_audit_reporter else {
             return Ok(None);
         };
-        // Each refusal below is of the session's configuration, but for a
+        // Each refusal below is of the node's configuration, but for a
         // Reporter asking for what source Audit doesn't do (#1833). The
         // build refused a Reporter on a silent client, without a database,
         // or beside a server whose policy doesn't decide mutations (#2617).
@@ -147,7 +147,7 @@ impl<T: TransportPort + 'static> Node<T> {
         let db = self.database.as_mut().ok_or(Error::invalid_config(
             "source Audit Reporter requires an attached local database",
         ))?;
-        // Ready sessions have not shared the Arc with a server. Synchronous,
+        // Ready nodes have not shared the Arc with a server. Synchronous,
         // exclusive validation has no await/cancellation or concurrent mutation.
         let db = Arc::get_mut(db)
             .expect("database is unshared before startup")

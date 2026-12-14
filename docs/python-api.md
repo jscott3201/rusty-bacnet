@@ -7324,7 +7324,7 @@ B/IPv6 starts UNKNOWN unless a B/IPv6 Network Port is registered (`add_bip6_netw
 
 Linux Ethernet full servers and standalone Rust clients start UNKNOWN with no configured Ethernet Network Port authority. The AF_PACKET receive path admits only the bound MAC and all-FF broadcast, before UI, XID or TEST handling; only all-FF is a logical group. This is the local single-link admission policy, not an additional quoted Clause 7 mandate. Existing self-source refusal remains. Actual isolated Docker Ethernet tests independently inspect destination/source, 802.3 length, LLC bytes, exact learned reply flag zero and padding, and verify stop/drop raw-FD release plus canceled transport-stop resumption. No privileged host interface or physical LAN is involved. The [opt-in fixture](../crates/bacnet-integration-tests/tests/ethernet_network_numbers/README.md) requires Linux and CAP_NET_RAW and is excluded from ordinary CI. There is no Ethernet endpoint builder or Python Ethernet API in this slice.
 
-MS/TP uses the same unregistered UNKNOWN state through the Python full server's `AnyTransport` adapter, `MstpEndpoint`'s shared session and the `transport="mstp"` client, with no configured MS/TP Network Port API. Rust LoopbackSerial tests cover the full-server, shared-endpoint and standalone-client owners in Tokio and DedicatedThread modes, independently decoding broadcast standard frames and checking application progress and cancellation. Installed Python regression checks preserve the existing construction surface; they do not establish physical serial or RS-485 timing qualification. See the [MS/TP Number evidence](rust-api.md#local-network-number-controls).
+MS/TP uses the same unregistered UNKNOWN state through the Python full server's `AnyTransport` adapter, `MstpEndpoint`'s shared node and the `transport="mstp"` client, with no configured MS/TP Network Port API. Rust LoopbackSerial tests cover the full-server, shared-endpoint and standalone-client owners in Tokio and DedicatedThread modes, independently decoding broadcast standard frames and checking application progress and cancellation. Installed Python regression checks preserve the existing construction surface; they do not establish physical serial or RS-485 timing qualification. See the [MS/TP Number evidence](rust-api.md#local-network-number-controls).
 
 Control work has its own 256-entry receiver and serial worker, so a blocked learning operation or SC Hub write does not stop incoming APDU handling or already-admitted Audit acknowledgment dispatch. A blocked socket writer still serializes physical egress; this does not promise a second concurrent send. Stop seals, aborts and joins that worker before transport cleanup; cancellation retains cleanup ownership. Queued endpoint control sends are caller-owned and canceled with the worker, while a send already started may have reached the wire. The registered-object lease remains with the final socket and admitted work.
 
@@ -8550,7 +8550,7 @@ Two limits:
 `BipEndpoint`, `ScEndpoint`, and `MstpEndpoint` own one transport above both
 roles. `await endpoint.client()` is a `BACnetClient` on that transport (see
 [The endpoint's client](#the-endpoints-client)), and `await endpoint.server()`
-the `BACnetServer` the endpoint's session runs there (see
+the `BACnetServer` the endpoint's node runs there (see
 [The endpoint's server](#the-endpoints-server)); the endpoint starts and
 stops both. Builder-time config only: `DeviceIdentity`
 (instance/vendor/APDU/segmentation/ports/UUID) is validated in the
@@ -8656,14 +8656,14 @@ async with BipEndpoint(1001, interface="192.168.1.10", broadcast_address="192.16
     rows = await client.read_bdt("192.168.1.1")
 ```
 
-- **One client per session.** While it runs, every `endpoint.client()` call
+- **One client per node.** While it runs, every `endpoint.client()` call
   returns the same object. Its `stop()`, and `async with` exit, end the
   client role alone: the endpoint keeps serving, and the next
   `endpoint.client()` returns a fresh client. One still stopping (a call in
   flight holds its stop) raises `RuntimeError`; await its `stop()` first. A
   client from the endpoint is started already: `async with client` only
   enters it, and once stopped it stays stopped.
-- **Close.** The endpoint's `close()` stops the session and its link with the
+- **Close.** The endpoint's `close()` stops the node and its link with the
   client on it, then the client: open requests
   fail at once with `BacnetError`, and a call that listens, such as
   `discover`, ends at its `wait`, as on a standalone client's `stop()`.
@@ -8714,7 +8714,7 @@ async with BipEndpoint(1001, interface="192.168.1.10", broadcast_address="192.16
 ### The endpoint's server
 
 `await endpoint.server()` returns a `BACnetServer` (#2617): the standalone
-class, on the full server the endpoint's session runs on its one address,
+class, on the full server the endpoint's node runs on its one address,
 with the endpoint's objects. Its runtime calls are a standalone server's:
 `read_property`, `write_property_local`, `set_present_value_local`,
 `set_reliability_local` and the other `*_local` calls, `comm_state()`, the
@@ -8849,7 +8849,7 @@ async with endpoint:
 `await endpoint.connection_events()` and `await endpoint.connection_status()`
 return the client's `ScEventIterator` and `ScLinkStatus`, with the same event
 names and lag rules. The first `connection_events()` call after a start gets
-the events since the session was built, from its first `connected` (#1908);
+the events since the node was built, from its first `connected` (#1908);
 a later call is a late subscriber. Iteration ends when the endpoint closes,
 and both methods raise `RuntimeError` before start or after close.
 
@@ -8865,7 +8865,7 @@ connection times out, since the endpoint's client role makes no retries.
 
 `BipEndpoint`, `ScEndpoint` and `MstpEndpoint` can name a source Audit
 Reporter (#2348, #2357), the Python side of the Rust node's
-`NodeBuilder::source_audit_reporter`. Through it the session
+`NodeBuilder::source_audit_reporter`. Through it the node
 reports the ReinitializeDevice resets, backup steps and restore steps it
 carries out for peers and each call of its server's
 `report_device_reset_local()`, each
@@ -8913,7 +8913,7 @@ endpoint.add_audit_reporter(1, "Source", audit_level="audit_all",
   with the peer as its source.
 - **When keywords are refused:** construction raises ValueError for anything
   it can check: an identifier that isn't a concrete Audit Reporter, a
-  recipient or binding without a Reporter, a recipient the session could
+  recipient or binding without a Reporter, a recipient the node could
   never deliver to (this device, network 65535, or an address that isn't
   another node's unicast address on the endpoint's link, by the rules
   below), and a malformed, repeated or non-unicast binding, each naming its
@@ -8930,7 +8930,7 @@ endpoint.add_audit_reporter(1, "Source", audit_level="audit_all",
   - Any endpoint (#2371): a Device behind a router, `"network:0xMAC[:one-station]"`, as the
     CLI writes a routed target (`"2:0x05"` is station 5 on network 2). The
     network is 1 to 65534 and the MAC 1 to 18 octets, in the remote link's
-    format. Records go through the router to that network, which the session
+    format. Records go through the router to that network, which the node
     learns only from its own Who-Is-Router-To-Network, when the same one
     router alone answers two of its queries a minute apart (#2831); until
     then they go with the link's broadcast address. A failed delivery sets the Reporter's Reliability to
@@ -8941,7 +8941,7 @@ endpoint.add_audit_reporter(1, "Source", audit_level="audit_all",
     records has no route to a Device bound at `b"\xff"` or two octets
     starting `0x00` or `0xFF` (the forms `RoutedTarget` lists) and reads
     CONFIGURATION_ERROR, and marked one station it reaches those the mark
-    lifts. A `RoutedTarget` with a `router` raises ValueError: the session
+    lifts. A `RoutedTarget` with a `router` raises ValueError: the node
     learns the router.
 
   An address `audit_recipient` follows the same rule on each link, so an SC
@@ -8966,7 +8966,7 @@ For B/IP, SC and MS/TP, `start()`, `close()` and context exit return native
 `Awaitable[None]` Futures whose successful awaited value is Python `None`.
 An explicit second start while running raises `BacnetError`; context reentry
 returns the same endpoint. After awaited close, a new start can create a new
-session. Registrations consumed by a successful start are not replayed on restart.
+node. Registrations consumed by a successful start are not replayed on restart.
 
 Admission occurs when the Rust operation acquires the endpoint lifecycle lock,
 not when Python creates its Future. Competing start/context-entry calls cannot
@@ -8980,13 +8980,13 @@ lifecycle admission and then waits for ownership. That request remains visible
 until admission or cancellation of the close waiter; it cannot cancel a later
 restart after close finishes. A start interrupted there
 raises `RuntimeError("endpoint startup cancelled by close")`. After transport
-session startup begins, the owner lets it settle, then joins teardown before
+node startup begins, the owner lets it settle, then joins teardown before
 close returns. This avoids abandoning partially started ingress. Close therefore
 waits for that startup/teardown work, including the transport's existing handshake
 limits; there is no new universal close timeout. Later admitted startup is a new
 operation and may run after close.
 
-Cancelling a Python startup waiter cancels safe connection preparation. If session
+Cancelling a Python startup waiter cancels safe connection preparation. If node
 startup has begun, its worker retains ownership and finishes startup and cleanup.
 Cancellation can race successful publication, so cancelling alone does not prove
 that no resource was acquired or that the endpoint is stopped. Always await
@@ -8998,7 +8998,7 @@ Synchronous `add_*` registrations are rejected while starting, running or stoppi
 Failed startup, or cancellation observed before successful publication, restores
 the exact pending registrations after owned resources have been released. The
 registration gate reopens after terminal cleanup. Role access and status share the
-lifecycle lock, so they cannot observe a half-published session.
+lifecycle lock, so they cannot observe a half-published node.
 
 ### Endpoint Groups and the read work limit
 

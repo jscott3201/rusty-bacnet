@@ -174,7 +174,7 @@ async fn closed_streams_drain_buffered_events_before_exit() {
     ));
 }
 
-/// An answer the session's own queue gets for a lease nothing here can take
+/// An answer the node's own queue gets for a lease nothing here can take
 /// is released and counted: a client's lease, whose client has gone, and a
 /// notification's, whose server's seat has gone.
 #[tokio::test]

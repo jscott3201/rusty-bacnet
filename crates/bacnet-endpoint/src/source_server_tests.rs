@@ -1,5 +1,5 @@
-//! Source Audit beside the full server the session builds (#2617): the
-//! session's records go through the server's pool of notifications, whose
+//! Source Audit beside the full server the node builds (#2617): the
+//! node's records go through the server's pool of notifications, whose
 //! dispatch completes their acknowledgments; the server reports the
 //! ReinitializeDevice requests it accepts; a peer's write of the Device's
 //! Audit_Notification_Recipient is recorded with its requester; and the
@@ -33,7 +33,7 @@ async fn server_node(
     server_node_on(bus_port(), db, sink, builder, requests).await
 }
 
-/// [`server_session`] on `port`.
+/// [`server_node`] on `port`.
 async fn server_node_on(
     port: TestTransport,
     db: ObjectDatabase,
@@ -47,7 +47,7 @@ async fn server_node_on(
     node
 }
 
-/// What the build of [`server_session_on`]'s node gives, before the
+/// What the build of [`server_node_on`]'s node gives, before the
 /// binding to the sink.
 async fn server_built(
     port: TestTransport,
@@ -93,7 +93,7 @@ fn reporting(db: &mut ObjectDatabase, operations: &[AuditOperation], confirmed: 
         .unwrap();
 }
 
-/// The session's own address, from a frame it sends `peer`.
+/// The node's own address, from a frame it sends `peer`.
 async fn node_mac(
     node: &Node<TestTransport>,
     peer: &NetworkLayer<TestTransport>,
@@ -132,7 +132,7 @@ fn confirmed(service: ConfirmedServiceChoice, data: BytesMut, invoke_id: u8) -> 
     })
 }
 
-/// `service` with `data` from `peer` to `session`, and its answer.
+/// `service` with `data` from `peer` to `node`, and its answer.
 async fn ask(
     peer: &NetworkLayer<TestTransport>,
     node: &[u8],
@@ -209,9 +209,9 @@ async fn a_reset_the_server_accepts_is_recorded_with_its_requester() {
     peer.stop().await.unwrap();
 }
 
-/// A ReinitializeDevice already on the link when the session starts is
+/// A ReinitializeDevice already on the link when the node starts is
 /// recorded, with its requester: the server takes nothing from its seat
-/// until the session's source Audit is in place, however long the start
+/// until the node's source Audit is in place, however long the start
 /// takes after the server is built. A pause there gives the server's
 /// dispatch its turn; without the hold it would accept the reset before
 /// the source Audit could record it.
@@ -302,7 +302,7 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
         node.active_leases() == 0
     })
     .await;
-    // Past every retry the session would make: nothing went again.
+    // Past every retry the node would make: nothing went again.
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert!(
         old_records.try_recv().is_err(),
@@ -323,7 +323,7 @@ async fn a_peer_write_of_the_recipient_reaches_both_and_their_acks_complete() {
     }
 }
 
-/// Beside a source Audit Reporter the session's server needs a policy
+/// Beside a source Audit Reporter the node's server needs a policy
 /// that decides mutations, so no peer rewrites the audited Device's
 /// recipient by default, and no Audit Reporters of its own, since the
 /// Device has one recipient: refused by the build otherwise, before the
@@ -368,7 +368,7 @@ fn read(
     })
 }
 
-/// The node's DeviceCommunicationControl reaches an audited session
+/// The node's DeviceCommunicationControl reaches an audited node
 /// through its real server: a DISABLE_INITIATION the server accepts from
 /// a peer withholds the retry of a read already sent, which is recorded
 /// as failed (SERVICES, COMMUNICATION_DISABLED), and refuses a new read

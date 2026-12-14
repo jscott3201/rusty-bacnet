@@ -33,18 +33,18 @@ async fn start(
     let identity = DeviceIdentity::new(instance, 0)?.with_bip_port(1, 0, Ipv4Addr::LOCALHOST, 0)?;
     let list = PointList::new(DeviceInfo::new(instance).with_name(name), points);
     let database = build_database(list, &identity)?;
-    let session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
+    let node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
         .database(database)
         .device(identity)
         .server(read_only_server())
         .start()
         .await?;
-    Ok(session)
+    Ok(node)
 }
 
-/// `session`'s B/IP address as a MAC address.
-fn mac_of(session: &Node<BipTransport>) -> Result<[u8; 6], &'static str> {
-    let address = session.bip_local_address().ok_or("not started")?;
+/// `node`'s B/IP address as a MAC address.
+fn mac_of(node: &Node<BipTransport>) -> Result<[u8; 6], &'static str> {
+    let address = node.bip_local_address().ok_or("not started")?;
     Ok(encode_bip_mac(address.ip().octets(), address.port()))
 }
 

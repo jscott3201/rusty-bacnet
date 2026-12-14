@@ -1,5 +1,5 @@
-//! The session's local write of its Audit recipient waits for the database
-//! in a task the session owns when the database is busy, not in its
+//! The node's local write of its Audit recipient waits for the database
+//! in a task the node owns when the database is busy, not in its
 //! caller's (#2759), as an audited request does (#2755); and sampling its
 //! policy counters is synchronous. Each recipient write here is polled once
 //! by hand and then held, unpolled.
@@ -11,7 +11,7 @@ fn poll_now<F: Future + ?Sized>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
-/// What the session sent next, `count` frames: the invoke IDs of its
+/// What the node sent next, `count` frames: the invoke IDs of its
 /// answers, and its Audit records by the station they went to.
 async fn answers_and_records(
     sent: &mut mpsc::Receiver<Sent>,
@@ -35,7 +35,7 @@ async fn answers_and_records(
 /// A recipient write polled once while the application held the database,
 /// and never again, holds up nothing once the guard is free: a request the
 /// node serves is answered, and the change's two records go out, the
-/// session's task having made the change. Polled again, the call returns.
+/// node's task having made the change. Polled again, the call returns.
 #[tokio::test(start_paused = true)]
 async fn a_recipient_write_whose_caller_stopped_polling_holds_no_guard() {
     let mut endpoint = source(true).await;
@@ -59,7 +59,7 @@ async fn a_recipient_write_whose_caller_stopped_polling_holds_no_guard() {
 /// A recipient write whose caller goes while it waits for the database,
 /// before the guard comes free or just as it does, changes nothing and
 /// sends nothing: the same write, awaited after, still reports the change
-/// from the recipient the session started with.
+/// from the recipient the node started with.
 #[tokio::test(start_paused = true)]
 async fn a_recipient_write_whose_caller_went_changes_nothing() {
     for gone_first in [true, false] {
@@ -96,7 +96,7 @@ async fn a_recipient_write_whose_caller_went_changes_nothing() {
 /// dispatch task counts under, so a sample never waits on that task, and
 /// the dispatch goes on counting what it handles between samples. A
 /// silent client takes no request, so its dispatch counts each. (Before
-/// #2617 PR 5b this ran on the client-only source session; a node that
+/// #2617 PR 5b this ran on the client-only source node; a node that
 /// reports now serves, and its server takes the request.)
 #[tokio::test(start_paused = true)]
 async fn policy_counters_follow_the_dispatch_task() {

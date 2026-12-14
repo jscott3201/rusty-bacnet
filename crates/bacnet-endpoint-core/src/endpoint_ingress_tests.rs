@@ -512,6 +512,6 @@ mod client_copies;
 mod node;
 
 /// What a full queue does: dropped and counted by class, never the end of
-/// the session (#2635).
+/// the node (#2635).
 #[path = "endpoint_full_queue_tests.rs"]
 mod full_queue;

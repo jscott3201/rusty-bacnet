@@ -1575,14 +1575,14 @@ interleaved matrix compare.
 - **Node rows.** The `node-counts` binary sends the same three requests
   between two nodes (`node-rp`, `node-wp` and `node-rpm`;
   [#2617](https://github.com/jscott3201/rusty-bacnet/issues/2617)). A node
-  here is an endpoint session: it owns one transport and lets a full client
+  here is an endpoint node: it owns one transport and lets a full client
   and a full server run on it, each through a seat. A seat shares the
-  session's network layer and invoke IDs with its role and hands it the
+  node's network layer and invoke IDs with its role and hands it the
   messages that are its to take, so a seated client or server sends and
-  receives through the session rather than through a transport of its own.
-  In these rows the client seated on one session asks the server seated on
+  receives through the node rather than through a transport of its own.
+  In these rows the client seated on one node asks the server seated on
   another, over the same B/IP loopback, on the same object set. Both
-  sessions run both roles, as a device that asks and answers does. A node
+  nodes run both roles, as a device that asks and answers does. A node
   row less its standalone row is the cost of the node's path, in
   instructions per request. After the counted loop the binary checks that
   at least as many requests as it counted went through the server's seat,

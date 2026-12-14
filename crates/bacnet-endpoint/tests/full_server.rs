@@ -1,5 +1,5 @@
 //! A full `BACnetServer` and a full `BACnetClient` on one endpoint
-//! session's link (#2617), on paused time over an in-memory link with
+//! node's link (#2617), on paused time over an in-memory link with
 //! broadcasts.
 //!
 //! The node under test is a node with a Device, which builds its full
@@ -17,7 +17,7 @@ mod wire;
 #[path = "full_server/node.rs"]
 mod node;
 
-/// What a session refuses before its link starts when it would build a
+/// What a node refuses before its link starts when it would build a
 /// full server (#2617).
 #[path = "full_server/refusals.rs"]
 mod refusals;
@@ -110,13 +110,13 @@ struct Lab {
 }
 
 impl Lab {
-    /// The node's full server, which the session owns.
+    /// The node's full server, which the node owns.
     fn server(&self) -> &BACnetServer<TestTransport> {
         self.node.server().expect("the node's full server")
     }
 }
 
-/// A node on node [`NODE`] with Device [`NODE_DEVICE`], AI-1 at 42.0 in
+/// A node at [`NODE`] with Device [`NODE_DEVICE`], AI-1 at 42.0 in
 /// its database and a full server built from `builder`, started.
 async fn node(
     wire: &Wire,
@@ -164,7 +164,7 @@ async fn lab() -> Lab {
     }
 }
 
-/// The session's stop stops its server, then the link, once.
+/// The node's stop stops its server, then the link, once.
 async fn stop(lab: Lab) {
     let Lab {
         mut node,
@@ -224,7 +224,7 @@ async fn the_full_server_answers_for_the_node_beside_its_full_client() {
         })
     })
     .await;
-    // It reads from the session's database, and it runs the services the
+    // It reads from the node's database, and it runs the services the
     // 0.15.0 endpoint's narrow server role didn't, ReadPropertyMultiple among them.
     let value = lab
         .other
@@ -454,8 +454,8 @@ async fn each_answer_goes_to_the_role_that_asked() {
     stop(lab).await;
 }
 
-/// `server()` is the session's while it runs: `None` before start, for a
-/// session without a server role and after stop. A session given no
+/// `server()` is the node's while it runs: `None` before start, for a
+/// node without a server role and after stop. A node given no
 /// builder runs the read-only server.
 #[tokio::test(start_paused = true)]
 async fn the_server_is_borrowed_while_the_node_runs() {

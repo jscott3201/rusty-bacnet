@@ -1,4 +1,4 @@
-//! Observation of the session's own link, without another socket or reader.
+//! Observation of the node's own link, without another socket or reader.
 
 use super::Node;
 use bacnet_transport::port::TransportPort;
@@ -36,7 +36,7 @@ mod tests {
 
     use crate::node::Node;
 
-    /// A B/IP link's session hands out receivers on its own socket's tap
+    /// A B/IP link's node hands out receivers on its own socket's tap
     /// while it runs, malformed datagrams included, and none before start
     /// or after stop. Real UDP on loopback, so real time.
     #[tokio::test]
@@ -62,7 +62,7 @@ mod tests {
         assert!(node.frames(4).is_none(), "stopped");
     }
 
-    /// A session over a transport given with no handles has no tap to hand out, running or not.
+    /// A node over a transport given with no handles has no tap to hand out, running or not.
     #[tokio::test(start_paused = true)]
     async fn a_node_without_a_tap_hands_out_none() {
         let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);

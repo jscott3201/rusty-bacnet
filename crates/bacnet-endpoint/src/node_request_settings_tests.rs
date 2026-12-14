@@ -1,4 +1,4 @@
-//! A session's request settings (#2928): `RequestSettings` makes the checks
+//! A node's request settings (#2928): `RequestSettings` makes the checks
 //! at the node's build, the client role waits by them, and a node's
 //! segment timeout stays its identity's. One set in the settings must equal
 //! the identity's, or the build is refused; a silent client uses its own.
@@ -77,7 +77,7 @@ async fn a_node_makes_the_request_settings_checks() {
     );
 }
 
-/// The client role takes the session's settings whole.
+/// The client role takes the node's settings whole.
 #[tokio::test]
 async fn the_client_role_waits_by_the_nodes_settings() {
     let requests = RequestSettings::new()

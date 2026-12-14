@@ -30,7 +30,7 @@ the Device unless the Device's selection includes them too: to audit reads of
 the Device, add READ through `set_audit_policy` or the Python
 `auditable_operations` keyword.
 
-An endpoint session's server role is the full server (#2617), whose policy
+An endpoint node's server role is the full server (#2617), whose policy
 decides each write.
 
 The standalone target uses immutable explicitly configured local or routed Device
@@ -62,7 +62,7 @@ and neither runtime routes an Address off its link, so it has no route. A
 provisioned one then starts unresolved, like a Device with no binding: its
 Reporter shows CONFIGURATION_ERROR and emits no ordinary records until the number
 names its network, and the first record after that finds the route (#1460,
-#1461). A session or server without a registered Network Port learns its number
+#1461). A node or server without a registered Network Port learns its number
 only after it starts, so this is how such a recipient starts there. When a
 learned number is later replaced, the recipient no longer resolves, and ordinary
 records stop again, and the Reporter's health follows each change of number as
@@ -109,7 +109,7 @@ Permissive without a `ServerPolicy`; enabling Audit does not authenticate caller
 Applications needing admission control must configure that policy. WPM preserves
 its committed prefix and stops at the failing element. The endpoint source in
 `Both` requires a server whose policy decides mutations, which the read-only
-server a session runs without a builder does; one that decides none means
+server a node runs without a builder does; one that decides none means
 startup rejection (#2617). Successful delivery is
 separate from write acceptance: after commit, each destination has an independent
 attempt within one three-second deadline, with no retry or durable outbox. A send
@@ -149,7 +149,7 @@ With no source selection a provision remains inert, and a binding is refused
 at build (#2617), since it would route for nothing. Startup sends no
 notifications. Preflight validation errors leave configuration retryable. A
 profile initialization error after ingress starts joins cleanup and leaves a
-terminal session. Canceling that cleanup leaves `Stopping`; another `stop` or
+terminated node. Canceling that cleanup leaves `Stopping`; another `stop` or
 Drop completes teardown rather than permitting restart. Ordinary source READ/WRITE captures the selected route at admission;
 an in-flight request and its loss context retain that route after a later change.
 A missing Device route suppresses ordinary records without changing operation results

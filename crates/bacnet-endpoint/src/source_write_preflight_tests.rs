@@ -114,7 +114,7 @@ async fn preflight(reported: bool, refused: Vec<(Vec<u8>, Option<u8>)>) {
 
 /// A caller that goes away before its write is admitted leaves nothing: no
 /// slot, lease, request or record. One that goes away after loses nothing:
-/// the session's task retries the write unchanged and records it once.
+/// the node's task retries the write unchanged and records it once.
 #[tokio::test(start_paused = true)]
 async fn source_write_before_admission_cancel_and_after_admission_retry_are_bounded() {
     let (peer, mut requests) = network().await;

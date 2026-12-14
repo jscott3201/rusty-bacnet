@@ -1,4 +1,4 @@
-//! The session's stop and a full client's task that no abort can end: one
+//! The node's stop and a full client's task that no abort can end: one
 //! inside the link's send, which runs synchronously on its worker thread.
 //!
 //! Real time, by design: the send is held on a worker of a multi-threaded
@@ -42,10 +42,10 @@ fn notification(invoke_id: u8) -> Apdu {
 }
 
 /// A full client's task inside the link's send, held there on its worker
-/// so no abort can end it, has returned before the session's stop reaches
+/// so no abort can end it, has returned before the node's stop reaches
 /// the link's stop (#2617): the stop waits for the client's hold on the
 /// seat. (An await the abort can end is not waited for: see
-/// `the_sessions_stop_does_not_wait_on_a_client_task_stuck_in_a_turn`.)
+/// `the_nodes_stop_does_not_wait_on_a_client_task_stuck_in_a_turn`.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_nodes_stop_reaches_the_link_only_once_a_client_send_returns() {
     let wire = Wire::new();

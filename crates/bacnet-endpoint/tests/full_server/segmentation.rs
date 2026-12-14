@@ -1,4 +1,4 @@
-//! Segmentation on a session (#2617): both roles segment, in both
+//! Segmentation on a node (#2617): both roles segment, in both
 //! directions, beside each other, and as the node's Device says.
 //!
 //! The node's identity takes a small APDU (206 octets), so a read of a long
@@ -62,7 +62,7 @@ pub(super) async fn node(
 
 /// A silent client on [`NODE`] that takes [`SMALL`] octets, segments both
 /// ways and waits 2000 ms for a segment, as [`identity`]'s Device would,
-/// started. (Before #2617 PR 5b a client-only session took these from its
+/// started. (Before #2617 PR 5b a client-only node took these from its
 /// identity.)
 pub(super) async fn silent_node(
     wire: &Wire,
@@ -305,7 +305,7 @@ async fn both_roles_send_and_receive_segmented_requests_at_once() {
 
 /// A silent client's client, and the server of a node whose client asks
 /// nothing, each segment both ways on their own. (Before #2617 PR 5b these
-/// were a client-only session and a server-only one.)
+/// were a client-only node and a server-only one.)
 #[tokio::test(start_paused = true)]
 async fn one_role_nodes_segment_both_ways() {
     // A silent client reads from a device.
