@@ -80,6 +80,9 @@ impl<W: WebSocketPort> ScTransport<W> {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<W, Error>> + Send + 'static,
     {
+        // A dial of the application's own: the port's configuration no
+        // longer covers every hub connection (#2852).
+        self.observer.unbind_port_tls();
         self.primary_connector = Some(Arc::new(move || Box::pin(connector())));
         self
     }
@@ -94,6 +97,7 @@ impl<W: WebSocketPort> ScTransport<W> {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<W, Error>> + Send + 'static,
     {
+        self.observer.unbind_port_tls();
         self.failover_connector = Some(Arc::new(move || Box::pin(connector())));
         self
     }

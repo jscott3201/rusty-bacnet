@@ -35,7 +35,9 @@ pub use bacnet_types::sc_port::ScActiveHub;
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScDisconnectCause {
-    /// This node closed the connection: the transport was stopped or aborted.
+    /// This node closed the connection: the transport was stopped or
+    /// aborted, or its port's activation changed the TLS configuration the
+    /// connection was made under, and recovery dials again (#2852).
     LocalClose,
     /// The hub closed it with a Disconnect-Request.
     PeerClose,
@@ -323,6 +325,10 @@ pub(super) struct ScObserver {
     /// The connection records for the port's status rows (#2852), fed
     /// beside the events: a row must not lose what a slow subscriber does.
     records: Arc<ScPortRecorder>,
+    /// The TLS configuration the link dials its hub through, when it was
+    /// built on one ([`crate::sc_tls::ScPortTls::connect`], #2852); a leaf.
+    #[cfg(feature = "sc-tls")]
+    pub(super) port_tls: StdMutex<Option<crate::sc_tls::ScPortTls>>,
 }
 
 impl ScObserver {
@@ -332,6 +338,8 @@ impl ScObserver {
             link: StdMutex::new(Link::default()),
             settings: StdMutex::new(None),
             records: Arc::new(ScPortRecorder::new()),
+            #[cfg(feature = "sc-tls")]
+            port_tls: StdMutex::new(None),
         }
     }
 

@@ -30,6 +30,14 @@
 //!    through the server's one counted save. The first that fails turns
 //!    activation off for every port, at warn, with the storage's words.
 //!
+//! **Before the first connection.** The SC server builder dials its hub
+//! through the port's TLS configuration (`ScPortTls`, feature `sc-tls`),
+//! and puts the stored set in force on it before that dial
+//! (`restore_before_dial`),
+//! with the same refusals; the start's step 2 then finds it running. A
+//! link that did not do so refuses a stored set at step 2: it has
+//! connected under what it was built with.
+//!
 //! Then, holding the database ([`Prepared::install`]), the server takes
 //! its ports ([`own_sc_ports_internal`](bacnet_objects::database::ObjectDatabase::own_sc_ports_internal),
 //! with the start's [`ScPortActivation`]) and puts each set in force with
@@ -301,6 +309,67 @@ fn log_activation(activation: &ScPortActivation) {
         ),
         _ => {}
     }
+}
+
+/// Put the set storage holds for the database's BACnet/SC port in force on
+/// `tls`, the TLS configuration the SC server builder dials its hub
+/// through, before that first dial (Decision (lead, 2026-12-13)). The
+/// refusals are the start's: storage that can't be read, a set stored
+/// for a port that shares the link, and a set the link refuses (the TLS
+/// library's start verdict, by the system clock). A set that differs from
+/// what the link was built with is logged at warn, as the start logs it.
+/// No guard is held: the database is still the build's own.
+#[cfg(feature = "sc-tls")]
+pub(in crate::server) async fn restore_before_dial(
+    db: &ObjectDatabase,
+    config: &ServerConfig,
+    tls: &bacnet_transport::sc_tls::ScPortTls,
+) -> Result<(), Error> {
+    let Some(storage) = config.sc_port_persistence.as_ref() else {
+        return Ok(());
+    };
+    let ports = db.sc_ports_at_start_internal();
+    let mut stored = None;
+    for port in &ports {
+        let loaded = load(storage, port.port).await;
+        let loaded = loaded.map_err(|error| {
+            refused(port.port, format!("its storage could not be read: {error}"))
+        })?;
+        stored = stored.or(loaded.map(|set| (port.port, set)));
+    }
+    let Some((at, stored)) = stored else {
+        return Ok(());
+    };
+    if ports.len() > 1 {
+        return Err(refused(
+            at,
+            "it shares its link with another port, which runs one set of values".into(),
+        ));
+    }
+    let mut changes = bacnet_types::sc_port::ScPortChanges::default();
+    changes.direct_initiate = Some(stored.direct_initiate);
+    changes.direct_accept = Some(stored.direct_accept);
+    changes.certificates = Some(ScPortCertificatePems::new(
+        stored.operational_certificate.clone(),
+        stored.issuer_certificates.clone(),
+    ));
+    let built = tls.certificates();
+    tls.restore_stored(&changes).map_err(|refusal| {
+        refused(
+            at,
+            format!("the stored values were refused: {}", described(&refusal)),
+        )
+    })?;
+    if built != changes.certificates {
+        warn!(
+            port = %at,
+            stored = %fingerprints(changes.certificates.as_ref()),
+            configured = %fingerprints(built.as_ref()),
+            "BACnet/SC port: the stored values differ from those the link was built with; \
+             the stored ones run until the port's storage is cleared"
+        );
+    }
+    Ok(())
 }
 
 /// What `storage` holds for `port`, read on the blocking pool.

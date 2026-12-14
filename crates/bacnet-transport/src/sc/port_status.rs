@@ -6,6 +6,13 @@
 //! connector state and the VMAC are read from the observer, a leaf lock
 //! held only for a copy, so a read under the database guard never waits on
 //! the link.
+//!
+//! A transport built through `ScPortTls::connect` (feature `sc-tls`)
+//! also lends its certificates and takes its port's changes, through that
+//! configuration: it runs the stored set from before its first connection
+//! when it holds no direct connection, and takes changes once it also
+//! reconnects (§6.17 of the design note). A connector, failover socket or
+//! failover connector of the application's own unbinds it.
 
 use std::time::Duration;
 
@@ -16,8 +23,15 @@ use bacnet_types::enums::ScHubConnectorState;
 use bacnet_types::error::Error;
 use bacnet_types::sc_port::{ScActiveHub, ScPortClock, ScPortSettings, ScPortStatus};
 
+use super::observability::ScObserver;
 use super::{ScLinkMonitor, ScTransport, WebSocketPort};
 use crate::sc_frame::Vmac;
+#[cfg(feature = "sc-tls")]
+use bacnet_types::sc_port::{
+    ScPortCertificatePems, ScPortChanges, ScPortRefusal, ScPortRestore, ScPortSwap,
+};
+#[cfg(feature = "sc-tls")]
+use bacnet_types::sync::MutexExt;
 
 /// The shortest wait for a Disconnect-ACK a transport takes.
 const MIN_DISCONNECT_WAIT: Duration = Duration::from_secs(1);
@@ -68,7 +82,8 @@ impl<W: WebSocketPort> ScTransport<W> {
         settings.primary_hub_uri = self.hub_uris.0.clone();
         settings.failover_hub_uri = self.hub_uris.1.clone();
         if let Some(reconnect) = &self.reconnect_config {
-            settings.reconnects = true;
+            // `Some(0)` turns recovery off: the link never reconnects.
+            settings.reconnects = reconnect.max_retries != Some(0);
             settings.minimum_reconnect = Duration::from_millis(reconnect.initial_delay_ms);
             settings.maximum_reconnect = Duration::from_millis(reconnect.max_delay_ms);
         }
@@ -126,5 +141,82 @@ impl ScPortStatus for ScLinkMonitor {
 
     fn lend_clock(&self, clock: ScPortClock) {
         self.observer.records().lend_clock(clock);
+    }
+
+    #[cfg(feature = "sc-tls")]
+    fn can_change(&self) -> bool {
+        self.port_tls(true).is_some()
+    }
+
+    #[cfg(feature = "sc-tls")]
+    fn prepare(&self, changes: &ScPortChanges) -> Result<Box<dyn ScPortSwap>, ScPortRefusal> {
+        let port = self
+            .port_tls(true)
+            .ok_or_else(ScPortRefusal::not_changeable)?;
+        port.prepare(changes)
+    }
+
+    #[cfg(feature = "sc-tls")]
+    fn certificates(&self) -> Option<ScPortCertificatePems> {
+        self.port_tls(false)?.certificates()
+    }
+
+    #[cfg(feature = "sc-tls")]
+    fn restore(&self, stored: &ScPortChanges) -> Result<ScPortRestore, ScPortRefusal> {
+        let port = self
+            .port_tls(false)
+            .ok_or_else(ScPortRefusal::not_changeable)?;
+        port.restore_at_start(stored)
+    }
+}
+
+#[cfg(feature = "sc-tls")]
+impl ScLinkMonitor {
+    /// The configuration every connection of the started link was made
+    /// through: bound, with no direct function (direct connections don't
+    /// dial or accept through it yet) and, for `changes`, reconnects on,
+    /// which the sweep after an activation needs. `None` otherwise, and
+    /// before the link starts.
+    fn port_tls(&self, changes: bool) -> Option<crate::sc_tls::ScPortTls> {
+        let port = self.observer.port_tls.locked().clone()?;
+        let settings = self.observer.settings()?;
+        let direct = settings.direct_initiate || settings.direct_accept_uris.is_some();
+        (!direct && (settings.reconnects || !changes)).then_some(port)
+    }
+}
+
+impl ScObserver {
+    /// Forget the port's TLS configuration: a socket or dial of the
+    /// application's own now reaches a hub (#2852).
+    pub(super) fn unbind_port_tls(&self) {
+        #[cfg(feature = "sc-tls")]
+        self.port_tls.locked().take();
+    }
+
+    /// What the receive loop watches for an activation's sweep; `None`
+    /// for a link not bound to a port's TLS configuration.
+    pub(super) fn port_sweeps(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        #[cfg(feature = "sc-tls")]
+        return (self.port_tls.locked().as_ref()).map(crate::sc_tls::ScPortTls::sweeps);
+        #[cfg(not(feature = "sc-tls"))]
+        None
+    }
+}
+
+/// Resolves when an activation asks for the hub connection to be made
+/// again; never without a port's TLS configuration.
+pub(super) async fn swept(sweeps: &mut Option<tokio::sync::watch::Receiver<u64>>) -> Option<()> {
+    match sweeps {
+        Some(sweeps) => sweeps.changed().await.ok(),
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(feature = "sc-tls")]
+impl ScTransport<crate::sc_tls::TlsWebSocket> {
+    /// Dial the hub through `port` from now on: what
+    /// [`ScPortTls::connect`](crate::sc_tls::ScPortTls::connect) sets.
+    pub(crate) fn bind_port_tls(&self, port: crate::sc_tls::ScPortTls) {
+        *self.observer.port_tls.locked() = Some(port);
     }
 }

@@ -612,6 +612,12 @@ impl ScNodeTlsConfig {
         &self.clients
     }
 
+    /// The hub verifier stack the hub dial configuration installs below
+    /// its observation: what a port's hub-chain check asks (#2852).
+    pub(super) fn hub_verifier(&self) -> &Arc<dyn rustls::client::danger::ServerCertVerifier> {
+        &self.clients.hub_verifier
+    }
+
     /// Trust and the identity: what the port certificate checks read
     /// (#2852), and a test that builds a configuration from them directly.
     pub(super) fn material(&self) -> &Material {
