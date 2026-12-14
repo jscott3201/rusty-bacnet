@@ -1574,9 +1574,10 @@ interleaved matrix compare.
   value, so their clones count as part of each request.
 - **Node rows.** The `node-counts` binary sends the same three requests
   between two nodes (`node-rp`, `node-wp` and `node-rpm`;
-  [#2617](https://github.com/jscott3201/rusty-bacnet/issues/2617)). A node
-  here is an endpoint node: it owns one transport and lets a full client
-  and a full server run on it, each through a seat. A seat shares the
+  [#2617](https://github.com/jscott3201/rusty-bacnet/issues/2617)), and
+  measure each request's path through a `bacnet_endpoint::Node`, which owns
+  one transport and lets a full client and a full server run on it, each
+  through a seat. A seat shares the
   node's network layer and invoke IDs with its role and hands it the
   messages that are its to take, so a seated client or server sends and
   receives through the node rather than through a transport of its own.

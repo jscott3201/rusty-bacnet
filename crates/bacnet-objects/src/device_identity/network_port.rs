@@ -326,7 +326,7 @@ pub fn sc_link_ports(
 /// BACnet/SC ports, each with its own, so there is no one VMAC to compare
 /// with. Only the refusal [`sc_link_ports`] makes is made then.
 ///
-/// The SC endpoint builder, the SC server builder, an endpoint session's
+/// The SC endpoint builder, the SC server builder, an endpoint node's
 /// start and a server's own start each run it with the VMAC the link is
 /// configured with, before the link starts. A server seated on a running
 /// link runs it with `None`, as that link's VMAC may have changed since,

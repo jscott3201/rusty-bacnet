@@ -158,7 +158,7 @@ impl ClientState {
         }
     }
 
-    /// Start this seated state on `core`, the endpoint session's full
+    /// Start this seated state on `core`, the endpoint node's full
     /// client, with the high-level client over it that the standalone one
     /// has: the default write policy, and a bare instance asked for on this
     /// network alone. Called once, before the Python object is handed out,

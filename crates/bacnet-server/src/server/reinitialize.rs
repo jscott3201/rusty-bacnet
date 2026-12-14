@@ -13,7 +13,7 @@ use crate::handlers::device_mgmt::PasswordRefusal;
 use bacnet_device_core::reply::error_apdu;
 
 /// Carries out a ReinitializeDevice request (Clause 16.4) on a full server,
-/// standalone or on an endpoint session.
+/// standalone or on an endpoint node.
 ///
 /// It is called only for a request that decoded, passed its password check
 /// and names a state the clause defines. `Ok(())` sends the SimpleACK; an
@@ -96,9 +96,9 @@ use bacnet_device_core::reply::error_apdu;
 pub type ReinitializeHandler =
     Arc<dyn Fn(&ReinitializeContext, &mut ObjectDatabase) -> Result<(), Error> + Send + Sync>;
 
-/// Records an accepted ReinitializeDevice request on an endpoint session
+/// Records an accepted ReinitializeDevice request on an endpoint node
 /// (#1564): the Table 19-5 operation and the requester, called under the
-/// database guard once the request is accepted. The session gives it to the
+/// database guard once the request is accepted. The node gives it to the
 /// full server on its seat when its source Audit Reporter is configured
 /// (#2617).
 pub type EndpointReinitializeAudit = Arc<

@@ -49,7 +49,7 @@ pub struct ReadPropertyMultipleBudget {
     /// Maximum aggregate expanded result occurrences (default 256).
     ///
     /// ReadProperty, ReadRange and `read_local` charge a Group's Present_Value
-    /// to this limit as well. A shared endpoint (`bacnet-endpoint`) session
+    /// to this limit as well. A shared endpoint (`bacnet-endpoint`) node
     /// with a server role runs a full server, which takes this budget from
     /// the server builder it is given.
     pub max_result_elements: usize,

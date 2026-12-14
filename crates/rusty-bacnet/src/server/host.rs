@@ -2,14 +2,14 @@
 //!
 //! A standalone server owns its Rust server: `start()` publishes it and
 //! `stop()` takes it. An endpoint's server, from `await endpoint.server()`,
-//! is the one the endpoint's session owns: each call borrows it through the
-//! endpoint's session lock, a read guard held for the call as a standalone
+//! is the one the endpoint's node owns: each call borrows it through the
+//! endpoint's node lock, a read guard held for the call as a standalone
 //! server's own read guard is. The endpoint's `close()` takes that lock
 //! whole, so it waits for the calls in flight, and the calls after it find
 //! no server and raise. A call holds no Python: the bindings attach only
 //! once it has returned. The handle names the run it came from, so one
 //! kept past a close never reaches a later start's server, and holds the
-//! session weakly, so it never keeps a dropped endpoint's session alive.
+//! node weakly, so it never keeps a dropped endpoint's node alive.
 
 use std::sync::{Arc, Weak};
 
@@ -29,14 +29,14 @@ type Server = bacnet_server::server::BACnetServer<AppTransport>;
 pub(crate) enum ServerHost {
     /// A standalone server's own, which its `start()` publishes.
     Own(Arc<RwLock<Option<Server>>>),
-    /// An endpoint's, borrowed per call from its session (#2617).
+    /// An endpoint's, borrowed per call from its node (#2617).
     Endpoint(SeatedHost),
 }
 
-/// An endpoint's session, and the run of it whose server this is: a server
+/// An endpoint's node, and the run of it whose server this is: a server
 /// handed out before a close never reaches the server of a later start.
-/// Weak, so a server kept past its endpoint keeps no session alive: the
-/// endpoint dropped without a close drops its session as before.
+/// Weak, so a server kept past its endpoint keeps no node alive: the
+/// endpoint dropped without a close drops its node as before.
 #[derive(Clone)]
 pub(crate) struct SeatedHost {
     pub(crate) session: Weak<RwLock<Option<Running>>>,
@@ -105,7 +105,7 @@ impl HostGuard<'_> {
 
     /// Record a reset the application makes for its own reasons (#1837):
     /// a standalone server through its target Audit Reporters, an
-    /// endpoint's through the session's source Reporter, the one the
+    /// endpoint's through the node's source Reporter, the one the
     /// endpoint's server reports its peers' resets through (#2617); with
     /// none, nothing. The server must run, as for any other call.
     pub(crate) async fn report_device_reset_local(&self) -> PyResult<()> {
@@ -141,7 +141,7 @@ fn endpoint_closed() -> PyErr {
 
 impl super::BACnetServer {
     /// The `BACnetServer` `await endpoint.server()` returns (#2617): the
-    /// server the endpoint's session owns, on a `transport` link (`"bip"`,
+    /// server the endpoint's node owns, on a `transport` link (`"bip"`,
     /// `"sc"` or `"mstp"`), whose addresses `local_address()` formats as a
     /// standalone server on that link does. It is started already, so the
     /// methods that configure a server before its start refuse, as on a

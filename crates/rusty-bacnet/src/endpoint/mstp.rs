@@ -213,7 +213,7 @@ impl PyMstpEndpoint {
     ///         Device claims: 22 (default), 23 or 24; any other is a
     ///         ValueError naming those. The Device's Protocol_Revision and
     ///         Protocol_Object_Types_Supported follow it.
-    ///     queue_capacity / apdu_timeout_ms / apdu_retries: Session tuning
+    ///     queue_capacity / apdu_timeout_ms / apdu_retries: Node tuning
     ///         (queue_capacity default 256; a full queue drops and counts,
     ///         see `status()`'s `*_full_drops`). The APDU timeout and
     ///         retries (default 6000 ms and 3) time the client role's

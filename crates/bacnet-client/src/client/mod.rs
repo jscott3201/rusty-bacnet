@@ -151,7 +151,7 @@ pub struct ClientConfig {
     /// The segment timeout (Clause 5.3) is how long a segmented request
     /// waits for each Segment-ACK before it sends its window again, and,
     /// four times over, how long a segmented answer may pause between
-    /// segments. Unset, it is the APDU timeout. An endpoint session's
+    /// segments. Unset, it is the APDU timeout. An endpoint node's
     /// client takes its Device's APDU_Segment_Timeout (#2617).
     ///
     /// The pacing interval is the least time from the latest confirmed
@@ -191,7 +191,7 @@ pub struct ClientConfig {
     /// or SEGMENTED_TRANSMIT) it sends a request too long for one APDU as
     /// segments; otherwise such a request fails before anything is sent,
     /// with [`SegmentationError::LocalCannotTransmit`](bacnet_types::error::SegmentationError::LocalCannotTransmit).
-    /// Any other value fails the build. An endpoint session's client takes
+    /// Any other value fails the build. An endpoint node's client takes
     /// its Device's.
     pub segmentation: Segmentation,
     /// Proposed window size for segmented transfers (1-127, default 1).
