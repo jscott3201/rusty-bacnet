@@ -198,8 +198,14 @@ pub(super) struct IngressDrops {
     policy: AtomicU64,
     logged: Mutex<DropLog>,
     /// Told when a drop finds its kind's interval still running, so that
-    /// [`DeferredDropLog`]'s task reports it once the interval ends.
+    /// the deferred task ([`Self::report_deferred`]) reports it once the
+    /// interval ends.
     deferred: tokio::sync::Notify,
+    /// That task, from the ingress's start to its stop or drop. It is held
+    /// here, not in the classifier's future nor in the ingress, whose sizes
+    /// every APDU's work is measured at (#2640). Its own reference to this
+    /// state is let go when it is aborted.
+    deferred_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl IngressDrops {
@@ -266,6 +272,31 @@ impl IngressDrops {
         }
     }
 
+    /// Start the deferred task; the ingress does so once, as it starts.
+    pub(super) fn start_deferred(self: &Arc<Self>) {
+        let task = tokio::spawn(Arc::clone(self).report_deferred());
+        *self.deferred_task.locked() = Some(task);
+    }
+
+    /// Abort the deferred task and wait until it is gone, so a stopped
+    /// ingress leaves no task of its own alive. The classifier's last flush
+    /// and a late wake of the task both take the log's lock, so the tail is
+    /// reported once.
+    pub(super) async fn stop_deferred(&self) {
+        let task = self.deferred_task.locked().take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
+    /// Abort the deferred task without waiting, as a dropped ingress does.
+    pub(super) fn abort_deferred(&self) {
+        if let Some(task) = self.deferred_task.locked().take() {
+            task.abort();
+        }
+    }
+
     fn report(&self, force: bool) -> Option<DropReport> {
         let now = tokio::time::Instant::now();
         let mut log = self.logged.locked();
@@ -310,25 +341,6 @@ impl IngressDrops {
             line!(debug);
         }
         Some(DropReport { dropped, warned })
-    }
-}
-
-/// The task that logs the drops a line waits for at the end of their
-/// interval ([`IngressDrops::report_deferred`]), aborted when this is
-/// dropped. The classifier holds one while it runs, so its task ends with
-/// classification, and its per-APDU work is unchanged: a drop that waits
-/// only tells the task, which then sleeps once until the interval ends.
-pub(super) struct DeferredDropLog(tokio::task::AbortHandle);
-
-impl DeferredDropLog {
-    pub(super) fn spawn(drops: &Arc<IngressDrops>) -> Self {
-        Self(tokio::spawn(Arc::clone(drops).report_deferred()).abort_handle())
-    }
-}
-
-impl Drop for DeferredDropLog {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 

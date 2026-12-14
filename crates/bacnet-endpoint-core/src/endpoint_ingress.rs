@@ -409,6 +409,7 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
             cancel_rx,
             (Arc::clone(&egress_open), seat_holds),
         )));
+        self.drops.start_deferred();
         // A test may hold the start here, the classifier already running,
         // to show that the server's seat was attached before it (#2617).
         #[cfg(test)]
@@ -589,6 +590,7 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
             )),
         };
         self.session_task.take();
+        self.drops.stop_deferred().await;
         self.lifecycle = Lifecycle::Stopped;
         result
     }
@@ -618,6 +620,7 @@ impl<T: TransportPort> Drop for EndpointIngress<T> {
             network.abort();
         }
         // An aborted session task reports no tail of its own.
+        self.drops.abort_deferred();
         let _ = self.drops.flush();
     }
 }
@@ -632,7 +635,6 @@ async fn session_task<T: TransportPort + 'static>(
 ) -> SessionEnd {
     let mut receive_egress = true;
     let mut prefer_ingress = true;
-    let deferred_log = routing::DeferredDropLog::spawn(&queues.drops);
     let exit = loop {
         let event = if prefer_ingress {
             tokio::select! {
@@ -682,7 +684,6 @@ async fn session_task<T: TransportPort + 'static>(
     };
     // Drops since the last log line are reported now, not left waiting
     // for their interval's end (#2635, #2640).
-    drop(deferred_log);
     let _ = queues.drops.flush();
 
     egress_open.store(false, Ordering::Release);
