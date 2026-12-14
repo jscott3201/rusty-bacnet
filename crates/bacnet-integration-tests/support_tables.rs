@@ -7,7 +7,7 @@
 //!   in a database and read back through the PICS generator, which says
 //!   whether CreateObject and DeleteObject reach the type;
 //! - services: the full server's `EXECUTED_SERVICES` and the PICS initiator
-//!   list (an endpoint session with a server role runs that server), the
+//!   list (an endpoint node with a server role runs that server), the
 //!   client's `SENT_SERVICES`, and the Python client's methods in the type
 //!   stub, matched to services by name, with every other method on an
 //!   explicit list ([`python_services`]);

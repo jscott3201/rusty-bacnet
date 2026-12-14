@@ -44,12 +44,12 @@ async fn dcc_lab(requests: Option<RequestSettings>) -> Lab {
         Some(requests) => node.requests(requests),
         None => node,
     };
-    let mut session = node.build().await.unwrap();
-    session.start().await.unwrap();
-    let client = session.client().unwrap();
+    let mut node = node.build().await.unwrap();
+    node.start().await.unwrap();
+    let client = node.client().unwrap();
     Lab {
         wire,
-        session,
+        node,
         node_sent,
         node_link,
         client,
@@ -109,7 +109,7 @@ fn cov_notification(invoke_id: u8) -> Bytes {
 }
 
 /// While the node is disabled, nothing it would initiate goes: the
-/// client's requests and unconfirmed sends and the session's own I-Am all
+/// client's requests and unconfirmed sends and the node's own I-Am all
 /// fail with the typed error, and nothing is sent.
 #[tokio::test(start_paused = true)]
 async fn disable_initiation_stops_every_initiation_on_the_node() {
@@ -119,14 +119,14 @@ async fn disable_initiation_stops_every_initiation_on_the_node() {
 
     assert!(disabled(client_reads(&lab.client).await));
     assert!(disabled(lab.client.who_is(Broadcast::Global, None).await));
-    assert!(disabled(lab.session.broadcast_i_am().await));
+    assert!(disabled(lab.node.broadcast_i_am().await));
     assert!(lab.server().broadcast_i_am().await.is_err());
     assert_eq!(lab.node_sent.len(), before, "the node sent nothing");
 
     // ENABLE lifts it for both roles.
     control(&lab, EnableDisable::ENABLE, None).await;
     client_reads(&lab.client).await.unwrap();
-    lab.session.broadcast_i_am().await.unwrap();
+    lab.node.broadcast_i_am().await.unwrap();
     stop(lab).await;
 }
 
@@ -187,7 +187,7 @@ async fn the_duration_and_a_restart_enable_the_node_again() {
 #[tokio::test(start_paused = true)]
 async fn an_operator_override() {
     let Lab {
-        mut session,
+        mut node,
         client,
         mut peer,
         other,
@@ -204,16 +204,16 @@ async fn an_operator_override() {
         .await
         .unwrap();
     drop(client);
-    let late = session.client().unwrap();
+    let late = node.client().unwrap();
     assert!(disabled(client_reads(&late).await));
     drop(late);
 
-    let exempt = session
+    let exempt = node
         .client_with(ClientOptions::default().with_node_dcc_override(true))
         .unwrap();
     client_reads(&exempt).await.unwrap();
     drop(exempt);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     assert_eq!(node_link.stops(), 1);
     other.stop().await.unwrap();
     peer.stop().await.unwrap();
@@ -252,7 +252,7 @@ async fn a_waiting_request_loses_its_retry() {
         .filter(|frame| frame.mac == silent)
         .count();
     assert_eq!(sent, 1, "the request went once, and no retry followed");
-    assert_eq!(lab.session.active_leases(), 0);
+    assert_eq!(lab.node.active_leases(), 0);
     stop(lab).await;
 }
 
@@ -330,7 +330,7 @@ async fn services_by_group_read_range(lab: &Lab) -> Vec<u8> {
 
 /// The node's Device lists what both roles execute, by ReadProperty and
 /// through a Group's ReadRange alike, and states the one timing both use,
-/// the session's.
+/// the node's.
 #[tokio::test(start_paused = true)]
 async fn the_node_device_states_both_roles() {
     let lab = dcc_lab(Some(
@@ -385,7 +385,7 @@ async fn the_node_settings_have_one_place() {
         .expect("no identity, no full server");
     assert!(error.to_string().contains("needs device()"), "{error}");
 
-    let mut session = Node::builder(Prebuilt::new(wire.port(PEER).build()))
+    let mut node = Node::builder(Prebuilt::new(wire.port(PEER).build()))
         .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
         .server(
             BACnetServer::generic_builder()
@@ -394,22 +394,19 @@ async fn the_node_settings_have_one_place() {
         .build()
         .await
         .unwrap();
-    let error = session
-        .start()
-        .await
-        .expect_err("another identity is refused");
+    let error = node.start().await.expect_err("another identity is refused");
     assert!(error.to_string().contains("Device identity"), "{error}");
 }
 
 /// On a link that takes 480 octets, as every MS/TP node's does, a builder
-/// given the session's own identity is the node's identity, not a
+/// given the node's own identity is the node's identity, not a
 /// contradiction: both are compared as the link serves them, and without
 /// the service list, which the full server builds itself.
 #[tokio::test(start_paused = true)]
-async fn the_sessions_own_identity_is_taken_on_a_small_link() {
+async fn the_nodes_own_identity_is_taken_on_a_small_link() {
     let wire = Wire::new();
     let identity = DeviceIdentity::new(NODE_DEVICE, 42).unwrap();
-    let mut session = Node::builder(Prebuilt::new(wire.port(NODE).receive_capacity(480).build()))
+    let mut node = Node::builder(Prebuilt::new(wire.port(NODE).receive_capacity(480).build()))
         .device(identity.clone())
         .server(
             BACnetServer::generic_builder().device(identity.clone().with_services(&[
@@ -420,8 +417,8 @@ async fn the_sessions_own_identity_is_taken_on_a_small_link() {
         .build()
         .await
         .unwrap();
-    session.start().await.expect("the session's own identity");
-    let accepted = session
+    node.start().await.expect("the node's own identity");
+    let accepted = node
         .server()
         .unwrap()
         .read_local(
@@ -432,7 +429,7 @@ async fn the_sessions_own_identity_is_taken_on_a_small_link() {
         .await
         .unwrap();
     assert_eq!(accepted, PropertyValue::Unsigned(480));
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A Who-Is first asks this network's number (#2572). If the node is
@@ -481,7 +478,7 @@ async fn a_who_is_behind_the_number_question_is_held_back() {
         })
     };
     let node_sent = port.sent();
-    let mut session = Node::builder(Prebuilt::new(port.build()))
+    let mut node = Node::builder(Prebuilt::new(port.build()))
         .device(DeviceIdentity::new(NODE_DEVICE, 42).unwrap())
         .server(
             BACnetServer::generic_builder()
@@ -490,8 +487,8 @@ async fn a_who_is_behind_the_number_question_is_held_back() {
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let client = session.client().unwrap();
+    node.start().await.unwrap();
+    let client = node.client().unwrap();
 
     let who_is = Box::pin(client.who_is(Broadcast::Global, None));
     let disable = Box::pin(async {
@@ -518,5 +515,5 @@ async fn a_who_is_behind_the_number_question_is_held_back() {
     });
     assert!(!who_is_sent, "the Who-Is went out");
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }

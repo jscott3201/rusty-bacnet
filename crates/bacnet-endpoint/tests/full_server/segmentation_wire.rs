@@ -1,4 +1,4 @@
-//! Segmentation on a session, frame by frame (#2617). The peer is the test:
+//! Segmentation on a node, frame by frame (#2617). The peer is the test:
 //! it writes each segment, Segment-ACK and Abort itself, so one peer can hold
 //! a transfer with each of the node's roles at once, under one invoke ID, and
 //! break either one off.
@@ -151,10 +151,10 @@ pub(super) fn answer(invoke_id: u8) -> impl Fn(&Apdu) -> bool {
     move |apdu| matches!(apdu, Apdu::ComplexAck(ack) if ack.invoke_id == invoke_id)
 }
 
-/// A node with both roles, segmented both ways: the session, what it sent,
+/// A node with both roles, segmented both ways: the node, what it sent,
 /// its link, and its client, which [`Reading::read`] reads the peer with.
 struct Reading {
-    session: Node<TestTransport>,
+    node: Node<TestTransport>,
     log: SendLog,
     link: TestTransportHandle,
     client: Arc<BACnetClient<TestTransport>>,
@@ -162,11 +162,11 @@ struct Reading {
 
 impl Reading {
     async fn new(wire: &Wire) -> Self {
-        let (session, log, link) =
+        let (node, log, link) =
             node(wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
-        let client = Arc::new(session.client().unwrap());
+        let client = Arc::new(node.client().unwrap());
         Self {
-            session,
+            node,
             log,
             link,
             client,
@@ -229,7 +229,7 @@ async fn one_peer_holds_a_transfer_with_each_role_under_one_invoke_id() {
     assert_eq!(count(&lab.log, |apdu| matches!(apdu, Apdu::Abort(_))), 0);
 
     drop(lab.client);
-    lab.session.stop().await.unwrap();
+    lab.node.stop().await.unwrap();
 }
 
 /// The peer aborts its own request mid-transfer: the server drops it, and
@@ -287,7 +287,7 @@ async fn an_abort_in_one_role_leaves_the_others_transfer_alone() {
     assert_eq!(count(&lab.log, |apdu| matches!(apdu, Apdu::Abort(_))), 0);
 
     drop(lab.client);
-    lab.session.stop().await.unwrap();
+    lab.node.stop().await.unwrap();
 }
 
 /// A segment of the peer's answer goes missing: the client asks for it
@@ -329,7 +329,7 @@ async fn a_missing_segment_in_one_role_leaves_the_other_alone() {
     assert_eq!(count(&lab.log, |apdu| matches!(apdu, Apdu::Abort(_))), 0);
 
     drop(lab.client);
-    lab.session.stop().await.unwrap();
+    lab.node.stop().await.unwrap();
 }
 
 /// A segmented answer, or an answering side's Segment-ACK, that no request
@@ -363,7 +363,7 @@ async fn an_answer_no_request_holds_is_aborted_once_by_the_client() {
     assert_eq!(count(&lab.log, abort(true, 0x78)), 0, "not the server's");
 
     drop(lab.client);
-    lab.session.stop().await.unwrap();
+    lab.node.stop().await.unwrap();
 }
 
 /// Each role midway through a transfer: the client reassembling an answer
@@ -377,7 +377,7 @@ async fn midway(
     sent(&lab.log, "the client's Segment-ACK", ack(false, id, 0)).await;
     from_peer(wire, &read_segment(id, 0));
     sent(&lab.log, "the server's Segment-ACK", ack(true, id, 0)).await;
-    assert_eq!(lab.session.active_leases(), 1);
+    assert_eq!(lab.node.active_leases(), 1);
     read
 }
 
@@ -391,16 +391,16 @@ async fn a_stop_midway_ends_both_transfers_and_holds_nothing() {
     let read = midway(&wire, &lab).await;
     let before = lab.log.len();
 
-    lab.session.stop().await.unwrap();
+    lab.node.stop().await.unwrap();
     assert!(read.await.unwrap().is_err());
-    assert_eq!(lab.session.active_leases(), 0);
+    assert_eq!(lab.node.active_leases(), 0);
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(lab.log.len(), before);
     assert_eq!(lab.link.stops(), 1);
     drop(lab.client);
 }
 
-/// A session dropped midway through a transfer in each role ends both as a
+/// A node dropped midway through a transfer in each role ends both as a
 /// stop does, and aborts its link (#2729).
 #[tokio::test(start_paused = true)]
 async fn a_drop_midway_ends_both_transfers_and_holds_nothing() {
@@ -409,13 +409,13 @@ async fn a_drop_midway_ends_both_transfers_and_holds_nothing() {
     let read = midway(&wire, &lab).await;
     let before = lab.log.len();
     let Reading {
-        session,
+        node,
         log,
         link,
         client,
     } = lab;
 
-    drop(session);
+    drop(node);
     // The read ends. (Its invoke ID's return is counted through the
     // node's coordinator, which only the crate sees since #2617 PR 5b, by
     // the unit test `node_segmented_drop_tests`.)
@@ -489,7 +489,7 @@ async fn the_clients_segment_timeout_is_its_devices() {
         "sent again after {again:?}"
     );
 
-    lab.session.stop().await.unwrap();
+    lab.node.stop().await.unwrap();
     assert!(write.await.unwrap().is_err());
     drop(lab.client);
 }

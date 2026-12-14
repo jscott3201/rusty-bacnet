@@ -41,7 +41,7 @@ fn fixture() -> (
     let (terminal_tx, terminal) = mpsc::channel(8);
     let (policy_tx, policy) = mpsc::channel(8);
     let coordinator = Arc::new(OutboundTransactionCoordinator::new());
-    let shared = Arc::new(SessionShared {
+    let shared = Arc::new(NodeShared {
         counters: std::sync::Mutex::new(PolicyCounters {
             ingress_policy: 0,
             no_server_role: 0,
@@ -138,7 +138,7 @@ async fn cancellation_precedes_all_ready_dispatch_streams() {
     cancel.send(()).unwrap();
     assert!(matches!(
         dispatch_loop(parts, cancelled).await,
-        SessionExit::Cancelled
+        NodeExit::Cancelled
     ));
     {
         let counters = shared.counters();
@@ -174,7 +174,7 @@ async fn closed_streams_drain_buffered_events_before_exit() {
     ));
 }
 
-/// An answer the session's own queue gets for a lease nothing here can take
+/// An answer the node's own queue gets for a lease nothing here can take
 /// is released and counted: a client's lease, whose client has gone, and a
 /// notification's, whose server's seat has gone.
 #[tokio::test]

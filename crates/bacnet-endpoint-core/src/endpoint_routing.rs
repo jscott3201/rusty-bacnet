@@ -6,7 +6,7 @@
 //! # A full queue (#2635)
 //!
 //! The classifier never waits for a queue, and a full one never ends the
-//! session: what finds no room is dropped and counted by class
+//! node: what finds no room is dropped and counted by class
 //! ([`IngressDropCounters`]), and logged at most once per
 //! [`DROP_LOG_INTERVAL`]. Dropping an envelope releases its one-use reply
 //! sender, which on MS/TP has the MAC send Reply Postponed at once, as the

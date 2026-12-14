@@ -14,7 +14,7 @@ use bacnet_transport::bvll::BvlcResultCode;
 use bacnet_transport::link::{BipLink, LinkNode, Prebuilt};
 use bacnet_types::error::Error;
 
-use crate::session::Node;
+use crate::node::Node;
 
 /// How long a registration may take to reach its BBMD (#2917): under the
 /// resend of an unanswered one (the 3 s BVLC timeout, then as long again),
@@ -79,7 +79,7 @@ where
 /// The node reports its transport's registration (#938) while it
 /// runs, a BBMD's refusal included, and the totals after stop.
 #[tokio::test]
-async fn the_session_reports_a_refused_foreign_registration() {
+async fn the_node_reports_a_refused_foreign_registration() {
     let bbmd = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -102,7 +102,7 @@ async fn the_session_reports_a_refused_foreign_registration() {
     let (len, from) = bbmd.recv_from(&mut packet).await.unwrap();
     assert_eq!(&packet[..len], &[0x81, 5, 0, 6, 0, 60]);
     bbmd.send_to(&[0x81, 0, 0, 6, 0, 0x30], from).await.unwrap();
-    wait_until("the refusal to reach the session's status", async || {
+    wait_until("the refusal to reach the node's status", async || {
         registration(&endpoint).refused != 0
     })
     .await;
@@ -180,13 +180,13 @@ async fn the_builder_hands_the_transport_its_resolver_and_release() {
 
 /// Only a node on a B/IP link has a registration to report.
 #[tokio::test]
-async fn a_session_built_without_the_builder_reports_none() {
+async fn a_node_built_without_the_builder_reports_none() {
     let (transport, _peer) = bacnet_transport::loopback::LoopbackTransport::pair(vec![1], vec![2]);
-    let session = Node::builder(Prebuilt::new(transport))
+    let node = Node::builder(Prebuilt::new(transport))
         .device(crate::DeviceIdentity::new(1, 42).unwrap())
         .server(crate::read_only_server())
         .build()
         .await
         .unwrap();
-    assert!(session.link().bip.is_none());
+    assert!(node.link().bip.is_none());
 }

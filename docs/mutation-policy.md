@@ -64,7 +64,7 @@ example one `FnPolicy` chain. The `MutationAuthorizer`,
 `LifeSafetyOperationAuthorizer`, `AuditNotificationAuthorizer` and
 `UnconfirmedAuditNotificationAuthorizer` aliases are gone. The shared endpoint's
 Device-write callback (`mutation::DeviceWriteAuthorizer` in 0.14 and 0.15) is gone
-too (#2617): an endpoint session runs this server, so its policy decides those
+too (#2617): an endpoint node runs this server, so its policy decides those
 writes as well. Decision counters behave as before: only a policy that decides
 mutations makes the server decode a mutation for authorization first, as an
 installed mutation authorizer did.
@@ -291,7 +291,7 @@ SERVICES / SERVICE_REQUEST_DENIED.
   `set_present_value_local`, life-safety arming) stay ungated by design — the
   same documented bypass contract as the RB-09 precedent. No raw
   server-receive path skips `mutations::Request`.
-- An endpoint session with a server role runs a full server, which takes
+- An endpoint node with a server role runs a full server, which takes
   the policy of the builder given to `with_server`, and without one is
   read-only (#2617). Python endpoints take `mutation_policy` with the
   values above; without one their server is read-only too.

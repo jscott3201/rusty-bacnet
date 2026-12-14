@@ -1,12 +1,12 @@
-//! Source Audit of the client on the session's seat (#2617).
+//! Source Audit of the client on the node's seat (#2617).
 //!
-//! The client hands the session every confirmed request of a service Table
+//! The client hands the node every confirmed request of a service Table
 //! 19-5 maps to READ or WRITE (see `bacnet_client::client::SourceAuditor`).
 //! Here the request is admitted: once its turn at the destination is due,
 //! a slot from its lane's share of the 64 ([`super::slots`], #2652) and
 //! the turn with it. Then, under the database guard, the Reporter's
 //! filters, a recipient, one station and a timestamp
-//! ([`SourceAudit::plan`]); then a task the session owns carries out the
+//! ([`SourceAudit::plan`]); then a task the node owns carries out the
 //! request and records it, so a caller that goes away once its request is
 //! planned loses neither the request nor its records: the client retries
 //! with the same invoke ID and the records carry the real answer. A request
@@ -37,7 +37,7 @@
 //! A write sent with a priority is a command at that priority, which the
 //! Reporter's Audit_Priority_Filter applies to and the record names; one
 //! sent without a priority is not filtered by priority. An operation cut
-//! off by the session's stop is not recorded. One the client's own stop or
+//! off by the node's stop is not recorded. One the client's own stop or
 //! drop cut off after it may have gone out is, with COMMUNICATION, OTHER
 //! for its unknown outcome (#1833); one cut off before it went is not.
 use std::future::Future;
@@ -50,8 +50,8 @@ use bytes::Bytes;
 
 use super::*;
 
-/// The session's source Audit, as its client's auditor. It holds the
-/// source weakly: a client kept past its session keeps nothing of it.
+/// The node's source Audit, as its client's auditor. It holds the
+/// source weakly: a client kept past its node keeps nothing of it.
 pub(crate) struct SeatAuditor(pub(crate) Weak<SourceAudit>);
 
 impl SourceAuditor for SeatAuditor {
@@ -70,8 +70,8 @@ impl SourceAuditor for SeatAuditor {
     }
 }
 
-/// What a request cut off by the session's stop or drop fails with: the
-/// session is closed for good, as a stopped one never starts again.
+/// What a request cut off by the node's stop or drop fails with: the
+/// node is closed for good, as a stopped one never starts again.
 fn shutdown() -> Error {
     Error::state(bacnet_types::error::Lifecycle::Closed, "endpoint shutdown")
 }
@@ -103,7 +103,7 @@ impl Selection {
     }
 }
 
-/// What the session's task hands back to an admitted request's caller.
+/// What the node's task hands back to an admitted request's caller.
 enum Handoff {
     /// The request's end, or its refusal.
     Answer(Result<Bytes, Error>),
@@ -125,8 +125,8 @@ struct Plan {
 }
 
 impl SourceAudit {
-    /// Admit a request of the session's client, plan it, and hand it to a
-    /// task the session owns, as the module documentation describes.
+    /// Admit a request of the node's client, plan it, and hand it to a
+    /// task the node owns, as the module documentation describes.
     async fn audit_seated(self: &Arc<Self>, mut request: AuditedRequest) -> Result<Bytes, Error> {
         let lane = slots::Lane::of(request.station());
         let slot = loop {
@@ -197,7 +197,7 @@ impl SourceAudit {
     }
 
     /// A request admitted while the database was busy, in the task the
-    /// session owns (#2755). It waits for the guard and holds it, polled,
+    /// node owns (#2755). It waits for the guard and holds it, polled,
     /// only for the synchronous [`Self::plan`], then goes on as
     /// [`Self::carry_out`]. A caller that goes before the guard is held ends
     /// the request there, with nothing sent, recorded or numbered, and its
@@ -228,7 +228,7 @@ impl SourceAudit {
         }
     }
 
-    /// A planned request, in the task the session owns: it is carried out,
+    /// A planned request, in the task the node owns: it is carried out,
     /// recorded as `plan` says, and answered, holding its slot to its end.
     async fn carry_out(
         self: Arc<Self>,
@@ -355,7 +355,7 @@ impl SourceAudit {
         }
         // Again just before the sequence number: one that took effect while
         // the request waited for the database is refused here, taking none.
-        // From here to the request's registration, in the session's task,
+        // From here to the request's registration, in the node's task,
         // the control can still take effect: the request is then refused
         // there, unsent and unrecorded, and its number is left unused.
         if request.initiation_restricted() {

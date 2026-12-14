@@ -41,12 +41,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // One serial owner enters the node; a drain task keeps the bounded
     // loopback channel flowing while the MAC loop organizes.
-    let (session_end, peer_end) = LoopbackSerial::pair();
+    let (node_end, peer_end) = LoopbackSerial::pair();
     let drain = drain_peer(peer_end);
     let identity = DeviceIdentity::new(2001, 42)?.with_max_apdu(480)?;
     let db = identity.build_database()?;
     let mut endpoint =
-        Node::builder(MstpLink::new(session_end, 3).execution_mode(MstpExecutionMode::Tokio))
+        Node::builder(MstpLink::new(node_end, 3).execution_mode(MstpExecutionMode::Tokio))
             .database(db)
             .device(identity)
             .server(read_only_server())

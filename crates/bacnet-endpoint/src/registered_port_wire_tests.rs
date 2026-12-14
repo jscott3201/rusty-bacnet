@@ -142,7 +142,7 @@ impl Owner {
             ))
         } else {
             // A server that lets any peer write, as the standalone one does.
-            // (A server-only session before #2617 PR 5b; the node reads too.)
+            // (A server-only node before #2617 PR 5b; the node reads too.)
             let mut builder =
                 Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
                     .device(identity)

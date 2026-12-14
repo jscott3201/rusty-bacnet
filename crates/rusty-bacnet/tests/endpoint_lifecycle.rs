@@ -385,7 +385,7 @@ async fn cancellation_while_waiting_for_admission_never_acquires_resource() {
 }
 
 #[tokio::test]
-async fn session_start_error_releases_resources_before_registration_retry() {
+async fn node_start_error_releases_resources_before_registration_retry() {
     struct FailedSession(Resource);
     impl Session for FailedSession {
         type Error = &'static str;

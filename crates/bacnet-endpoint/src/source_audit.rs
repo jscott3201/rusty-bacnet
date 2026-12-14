@@ -1,4 +1,4 @@
-//! Session-private source Audit ownership. No discovery cache or persistent outbox.
+//! Node-private source Audit ownership. No discovery cache or persistent outbox.
 use bacnet_objects::property_metadata::has_property;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Weak};
@@ -46,7 +46,7 @@ pub(crate) mod slots;
 pub(crate) use seated::SeatAuditor;
 
 pub(crate) struct SourceAudit {
-    /// Released off the runtime by whichever caller, worker or session
+    /// Released off the runtime by whichever caller, worker or node
     /// drops the source last (#1561).
     db: bacnet_server::caller_waits::HeldDatabase,
     selected: ObjectIdentifier,
@@ -131,7 +131,7 @@ impl SourceAudit {
         });
         let claimed = database.protocol_revision();
         let installed = database.with_object_adapter(&selected, |slot| {
-            crate::session::source_reporter::install(slot, &runtime.owner, claimed)
+            crate::node::source_reporter::install(slot, &runtime.owner, claimed)
         });
         match installed {
             Ok(installed) => installed.expect("preflight Reporter")?,
@@ -160,7 +160,7 @@ impl SourceAudit {
         self.slots.available()
     }
 
-    /// Whether a stop or drop of the session has sealed admission.
+    /// Whether a stop or drop of the node has sealed admission.
     #[cfg(test)]
     pub(crate) fn sealed(&self) -> bool {
         self.slots.is_closed()
@@ -211,10 +211,10 @@ impl SourceAudit {
     /// #1837): this device is the source and the record has no invoke ID.
     ///
     /// Clause 19.6.2 casts this Reporter as the source-side one; sending
-    /// these target-side records through it, the session's only Reporter,
+    /// these target-side records through it, the node's only Reporter,
     /// is a local choice.
     ///
-    /// The session's one Reporter filters it by its Audit_Level and
+    /// The node's one Reporter filters it by its Audit_Level and
     /// Auditable_Operations. The record names this Device as its target and
     /// no object, property or value, carries the target timestamp, and has
     /// no Result: only an operation carried out is reported. It goes to the

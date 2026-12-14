@@ -571,7 +571,7 @@ impl<W: WebSocketPort> ScTransport<W> {
 }
 
 /// One [`ScTransport`]'s hub-connector events and link status, for code that
-/// no longer holds the transport, such as the owner of an endpoint session
+/// no longer holds the transport, such as the owner of an endpoint node
 /// built over it (#1946).
 ///
 /// It reads the same event stream and snapshot as

@@ -5,7 +5,7 @@ use bacnet_transport::link::Prebuilt;
 use bacnet_transport::loopback::LoopbackTransport;
 use tokio::sync::{Notify, Semaphore};
 /// An audited write whose caller goes away while it waits in the egress
-/// queue is still sent and recorded: the session's task owns it.
+/// queue is still sent and recorded: the node's task owns it.
 #[tokio::test(start_paused = true)]
 async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
     let source_mac = encode_bip_mac([127, 0, 0, 1], 30001);
@@ -13,7 +13,7 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
     let (transport, peer) = LoopbackTransport::pair(source_mac.to_vec(), peer_mac.to_vec());
     let entered = Arc::new(Notify::new());
     let gate = Arc::new(Semaphore::new(0));
-    let mut session = Node::builder(Prebuilt::new(gated(
+    let mut node = Node::builder(Prebuilt::new(gated(
         transport,
         Arc::clone(&entered),
         Arc::clone(&gate),
@@ -25,11 +25,11 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
     .build()
     .await
     .unwrap();
-    session.source_audit_bindings.push((
+    node.source_audit_bindings.push((
         oid(ObjectType::DEVICE, 999),
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 30002),
     ));
-    Arc::get_mut(session.database.as_mut().unwrap())
+    Arc::get_mut(node.database.as_mut().unwrap())
         .unwrap()
         .get_mut()
         .get_mut(&oid(ObjectType::DEVICE, 123))
@@ -40,9 +40,9 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
         .unwrap();
     let mut peer = NetworkLayer::new(peer);
     let mut received = peer.start().await.unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     // Hold an unrelated egress command in transport, leaving RP in the queue.
-    let blocker = session
+    let blocker = node
         .egress
         .as_ref()
         .unwrap()
@@ -58,10 +58,10 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
         )
         .unwrap();
     bounded_for(WAIT, entered.notified()).await;
-    let client = client_of(&session);
+    let client = client_of(&node);
     let caller = start_write(&client, &peer_mac, PropertyIdentifier::PRESENT_VALUE, None);
     wait_until_for(WAIT, "the request holds its lease", async || {
-        session.active_leases() == 1
+        node.active_leases() == 1
     })
     .await;
     // Yield to the owned task's egress admission before cancelling its waiter.
@@ -69,7 +69,7 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
     caller.abort();
     let _ = caller.await;
     assert_eq!(
-        session.active_leases(),
+        node.active_leases(),
         1,
         "caller drop must not cancel owned request lease"
     );
@@ -90,7 +90,7 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
     let (record, _) = notification(&receive(&mut received).await, false);
     assert_eq!(record.invoke_id, Some(invoke));
     assert_eq!(record.result, None);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
 }
 
@@ -106,7 +106,7 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
         let (transport, peer) = LoopbackTransport::pair(source_mac.to_vec(), peer_mac.to_vec());
         let entered = Arc::new(Notify::new());
         let gate = Arc::new(Semaphore::new(0));
-        let mut session = Node::builder(Prebuilt::new(gated(
+        let mut node = Node::builder(Prebuilt::new(gated(
             transport,
             entered.clone(),
             gate.clone(),
@@ -117,13 +117,13 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
         .unwrap();
         let mut peer = NetworkLayer::new(peer);
         let mut received = peer.start().await.unwrap();
-        session.start().await.unwrap();
+        node.start().await.unwrap();
         let destination = bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
             destination_mac: MacAddr::from_slice(&peer_mac),
         };
         if queued {
             // A genuine fire-and-forget marker survives dropping its completion.
-            let blocker = session
+            let blocker = node
                 .egress
                 .as_ref()
                 .unwrap()
@@ -139,10 +139,10 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
             bounded_for(WAIT, entered.notified()).await;
             drop(blocker);
         }
-        let client = client_of(&session);
+        let client = client_of(&node);
         let task = start_write(&client, &peer_mac, PropertyIdentifier::PRESENT_VALUE, None);
         wait_until_for(WAIT, "the request holds its lease", async || {
-            session.active_leases() == 1
+            node.active_leases() == 1
         })
         .await;
         if !queued {
@@ -153,12 +153,12 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
         task.abort();
         let _ = task.await;
         wait_until_for(WAIT, "the request's lease is held", async || {
-            session.coordinator().held_count() == 1
+            node.coordinator().held_count() == 1
         })
         .await;
-        assert_eq!(session.active_leases(), 1);
+        assert_eq!(node.active_leases(), 1);
         // Flush with an owned completion so absence is not a scheduling guess.
-        let marker = session
+        let marker = node
             .egress
             .as_ref()
             .unwrap()
@@ -188,8 +188,8 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
             received.try_recv().is_err(),
             "only explicit markers may remain"
         );
-        session.stop().await.unwrap();
-        assert_eq!(session.active_leases(), 0, "the node's stop ends the hold");
+        node.stop().await.unwrap();
+        assert_eq!(node.active_leases(), 0, "the node's stop ends the hold");
         peer.stop().await.unwrap();
     }
 }

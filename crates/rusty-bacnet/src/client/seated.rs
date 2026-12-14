@@ -1,6 +1,6 @@
 //! A `BACnetClient` on an endpoint's link (#2617): what
 //! `await endpoint.client()` returns. It is the standalone class, running
-//! on the endpoint session's full client, so every method works the same;
+//! on the endpoint node's full client, so every method works the same;
 //! only its lifetime differs. The endpoint starts it, its `stop()` ends the
 //! client role alone, and the endpoint's close stops it too.
 
@@ -9,7 +9,7 @@ use super::*;
 impl BACnetClient {
     /// An empty client for an endpoint on a `transport` link (`"bip"`,
     /// `"sc"` or `"mstp"`), which takes the addresses that link's
-    /// standalone client takes. The endpoint fills it with the session's
+    /// standalone client takes. The endpoint fills it with the node's
     /// full client ([`state::ClientState::seat`]) before handing it out.
     /// The start keywords of a standalone client have no use here; they
     /// keep their defaults.
@@ -58,7 +58,7 @@ impl BACnetClient {
             write_policy: bacnet_ops::WritePolicy::default(),
             resolve_scope: bacnet_ops::ResolveScope::Local,
             watch_settings: bacnet_ops::WatchSettings::default(),
-            // The endpoint's session config set its client's (#2721).
+            // The endpoint's node config set its client's (#2721).
             accept_complex_ack_for_simple_services: false,
         }
     }

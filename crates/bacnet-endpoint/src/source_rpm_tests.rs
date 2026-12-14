@@ -152,9 +152,9 @@ async fn source_rpm_ordered_occurrences_mixed_results_both_modes() {
     let (peer, mut requests) = network().await;
     let (sink, mut received) = network().await;
     for confirmed in [false, true] {
-        let mut session = session(database(confirmed), &sink).await;
-        session.start().await.unwrap();
-        let client = client_of(&session);
+        let mut node = node(database(confirmed), &sink).await;
+        node.start().await.unwrap();
+        let client = client_of(&node);
         let read = start(&client, peer.local_mac(), specs());
         let env = receive(&mut requests).await;
         let (invoke, rpm) = request(&env);
@@ -205,8 +205,8 @@ async fn source_rpm_ordered_occurrences_mixed_results_both_modes() {
             );
         }
         assert!(received.try_recv().is_err());
-        session.stop().await.unwrap();
-        assert_eq!(session.active_leases(), 0);
+        node.stop().await.unwrap();
+        assert_eq!(node.active_leases(), 0);
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -219,9 +219,9 @@ async fn source_rpm_ordered_occurrences_mixed_results_both_modes() {
 async fn source_rpm_whole_operation_failure_records_every_reference() {
     let (peer, mut requests) = network().await;
     let (sink, mut received) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let communication = |code| (ErrorClass::COMMUNICATION, code);
     for (fault, expected) in [
         (9, (ErrorClass::OBJECT, ErrorCode::UNKNOWN_OBJECT)),
@@ -275,8 +275,8 @@ async fn source_rpm_whole_operation_failure_records_every_reference() {
         }
     }
     assert!(received.try_recv().is_err());
-    session.stop().await.unwrap();
-    assert_eq!(session.active_leases(), 0);
+    node.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -301,9 +301,9 @@ async fn source_rpm_unique_successful_device_projection_and_per_reference_filter
                 )
                 .unwrap();
         }
-        let mut session = session(db, &sink).await;
-        session.start().await.unwrap();
-        let client = client_of(&session);
+        let mut node = node(db, &sink).await;
+        node.start().await.unwrap();
+        let client = client_of(&node);
         let mut specs = specs();
         if matches!(case, 1 | 4 | 5) {
             let mut second = specs[0].clone();
@@ -358,7 +358,7 @@ async fn source_rpm_unique_successful_device_projection_and_per_reference_filter
             }
         }
         assert!(received.try_recv().is_err());
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();

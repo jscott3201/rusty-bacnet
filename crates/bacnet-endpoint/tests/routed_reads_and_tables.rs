@@ -228,11 +228,11 @@ fn not_started(error: BvlcExchangeError) {
     }
 }
 
-/// The session's table reader sends through the session's own socket while
+/// The node's table reader sends through the node's own socket while
 /// a read the client role started is in flight on it, fails while the
-/// session is stopped, and only a node on a `BipLink` has one (#2612).
+/// node is stopped, and only a node on a `BipLink` has one (#2612).
 #[tokio::test]
-async fn the_session_reads_a_bbmd_table_through_its_own_socket() {
+async fn the_node_reads_a_bbmd_table_through_its_own_socket() {
     let mut endpoint = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .requests(
             RequestSettings::new()
@@ -247,7 +247,7 @@ async fn the_session_reads_a_bbmd_table_through_its_own_socket() {
         .link()
         .bip
         .as_ref()
-        .expect("a B/IP session reads tables")
+        .expect("a B/IP node reads tables")
         .tables
         .clone();
     let (bbmd, bbmd_mac) = peer().await;
@@ -402,7 +402,7 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
         .inbound(receiver)
         .build();
     let sent = transport.sent();
-    let mut session = Node::builder(Prebuilt::new(transport))
+    let mut node = Node::builder(Prebuilt::new(transport))
         .requests(
             bacnet_types::request_settings::RequestSettings::new()
                 .with_apdu_timeout(Duration::from_secs(1))
@@ -412,9 +412,9 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     const ROUTER: [u8; 6] = [10, 0, 0, 1, 0xBA, 0xC0];
-    let client = std::sync::Arc::new(session.client().unwrap());
+    let client = std::sync::Arc::new(node.client().unwrap());
     let reader = std::sync::Arc::clone(&client);
     let read = tokio::spawn(async move {
         reader
@@ -442,10 +442,10 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
     let Apdu::ConfirmedRequest(request) = frame.apdu() else {
         panic!("a confirmed request")
     };
-    assert_eq!(session.active_leases(), 1);
+    assert_eq!(node.active_leases(), 1);
     // Two routers on the link relay the answer, one after the other. The
     // first completes the read and gives its invoke ID back; the second
-    // then answers nothing the node asked, and the session counts it.
+    // then answers nothing the node asked, and the node counts it.
     let relayed = |router: [u8; 6], count| ReceivedNpdu {
         direct_response: None,
         npdu: relayed_count(request.invoke_id, count),
@@ -458,16 +458,16 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
     inbound.send(relayed(ROUTER, 3)).await.unwrap();
     let ack = read.await.unwrap().unwrap();
     assert_eq!(ack.property_value, [0x21, 3]);
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     inbound
         .send(relayed([10, 0, 0, 2, 0xBA, 0xC0], 4))
         .await
         .unwrap();
     bacnet_test_support::wait_until_for(WAIT, "the second answer is counted", async || {
-        session.policy_counters().unclaimed_terminal == 1
+        node.policy_counters().unclaimed_terminal == 1
     })
     .await;
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
 
     // A station that never answers: the read ends at its timeout.
     let silent = client
@@ -488,8 +488,8 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
         "{silent:?}"
     );
     assert_eq!(sent.unicasts().len(), 2);
-    assert_eq!(session.active_leases(), 0);
-    session.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
+    node.stop().await.unwrap();
 }
 
 /// A routed read whose router is the link's broadcast or a group address
@@ -497,7 +497,7 @@ async fn a_routed_read_takes_the_first_of_two_relayed_answers() {
 /// sent (#2612, #2722): a confirmed request goes through one router.
 ///
 /// The link stays open while the read runs (the test holds its inbound
-/// sender). A link whose inbound has closed ends the session's client seat,
+/// sender). A link whose inbound has closed ends the node's client seat,
 /// and a read sent there ends at once with the cut-off error, not at its
 /// timeout: that, not anything about the router, is why this read ended
 /// with `TSM response channel closed` when the check was missing.
@@ -513,7 +513,7 @@ async fn a_routed_read_through_a_group_router_is_refused_unsent() {
         .on_is_group_destination(|mac| mac == GROUP)
         .build();
     let sent = transport.sent();
-    let mut session = Node::builder(Prebuilt::new(transport))
+    let mut node = Node::builder(Prebuilt::new(transport))
         .requests(
             bacnet_types::request_settings::RequestSettings::new()
                 .with_apdu_timeout(Duration::from_secs(1))
@@ -523,8 +523,8 @@ async fn a_routed_read_through_a_group_router_is_refused_unsent() {
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let client = session.client().unwrap();
+    node.start().await.unwrap();
+    let client = node.client().unwrap();
     let before = sent.len();
     let refused = client
         .read_property(
@@ -548,6 +548,6 @@ async fn a_routed_read_through_a_group_router_is_refused_unsent() {
             if message.to_string().contains("the router 0x0A0000FFBAC0 is a broadcast or group address")),
         "{refused:?}"
     );
-    assert_eq!(session.active_leases(), 0);
-    session.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
+    node.stop().await.unwrap();
 }

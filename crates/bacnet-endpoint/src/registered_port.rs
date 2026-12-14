@@ -119,7 +119,7 @@ impl<T: TransportPort + 'static> Node<T> {
         };
         // Written values activate only through a server's ReinitializeDevice
         // handler, which the server's build sets; the reservation left the
-        // port not activating, as a session with no server keeps it.
+        // port not activating, as a node with no server keeps it.
 
         // The port's configured number is the local network number from the
         // start (#1403); the Number owner copies every later change from the
@@ -140,7 +140,7 @@ impl<T: TransportPort + 'static> Node<T> {
 
     /// Publish the database's BACnet/SC ports once the link runs (#2852),
     /// as a server's start does: each is lent the link's view (the SC
-    /// builder's monitor, or `transport`'s, the view the session's own link
+    /// builder's monitor, or `transport`'s, the view the node's own link
     /// lends), and at claim 24 its certificate Files are added.
     pub(super) async fn publish_sc_ports(
         &mut self,
@@ -172,7 +172,7 @@ enum Bound {
     V6(std::net::SocketAddrV6, [u8; 3]),
 }
 
-/// A session without its ingress, which it keeps from `new` to its drop, so
+/// A node without its ingress, which it keeps from `new` to its drop, so
 /// this is never met: one without it could never run again (#1833).
 fn missing_ingress() -> Error {
     Error::state(bacnet_types::error::Lifecycle::Closed, "missing ingress")
@@ -183,7 +183,7 @@ fn not_ip() -> Error {
     Error::unsupported("registration requires B/IP or B/IPv6")
 }
 
-/// A session with no database to hold the registered port.
+/// A node with no database to hold the registered port.
 fn no_database() -> Error {
     Error::invalid_config("registered port requires database")
 }

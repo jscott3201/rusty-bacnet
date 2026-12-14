@@ -36,7 +36,7 @@ use super::*;
 use crate::tsm::{CoordinatedRegistrationError, TransactionRegistration};
 
 /// A node's source Audit, as its seated client hands it the requests its
-/// Reporter may cover (#2617). The endpoint session implements it.
+/// Reporter may cover (#2617). The endpoint node implements it.
 #[doc(hidden)]
 pub trait SourceAuditor: Send + Sync + 'static {
     /// Carry out `request` and return what the request itself returns:

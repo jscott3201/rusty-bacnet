@@ -139,8 +139,8 @@ the table above, and its client follows the same identity, accepting segmented
 answers only when the Device receives segments, sending segmented requests only
 when it transmits them, and taking the identity's Tseg as its segment timeout.
 A selected Device database must state the identity's mode. The client's APDU
-timeout and retries stay the session's. When the Device receives segments, the
-session's client also reassembles a segmented COV notification of either form
+timeout and retries stay the node's. When the Device receives segments, the
+node's client also reassembles a segmented COV notification of either form
 (#2646) with the full server's receiver, acknowledging as the full server
 does, all with the server bit set, and answers the whole notification as one
 that came in one APDU. While no client is attached, the full server
@@ -148,14 +148,14 @@ reassembles it instead and answers it in the client's place, counting it once
 in `ServerSeatCounters::unclaimed_cov_notifications` (#3029). A segmented
 ConfirmedEventNotification is the full
 server's to reassemble and answer; once it is whole the server hands it to the
-session's client, which publishes it to `event_notifications()` once per
+node's client, which publishes it to `event_notifications()` once per
 transmission and answers nothing, as with one that came in one APDU (#2743).
 Such copies hold at most 4 MiB on the client's seat
 (`MAX_REASSEMBLED_COPY_OCTETS`): a copy's share comes back once the client's
 dispatch has decoded it and dropped its octets, and what the client publishes
 to its subscribers is decoded and holds none. A copy past the bound is dropped
 and counted with the client seat's drops, and the server's answer does not
-depend on it. A standalone client, or one on a session with no
+depend on it. A standalone client, or one on a node with no
 server role, reassembles every segmented confirmed request the same way,
 unless its `ClientConfig::segmentation` receives no segments: it executes a
 notification and rejects any other service as unrecognized, as it does an

@@ -1,5 +1,5 @@
 //! A seated client's routed path after a request the device answered on its
-//! retry (#2651), at the session's default timing (6000 ms, 3 retries): the
+//! retry (#2651), at the node's default timing (6000 ms, 3 retries): the
 //! path is free at once, and inside what was the 24 s hold a reason 4 for a
 //! smaller request is dropped and counted, as on a standalone client. A reject
 //! for a frame within the 228-octet floor is dropped too (#2665).
@@ -109,7 +109,7 @@ async fn nth_request(lab: &Lab, n: usize, within: Duration) -> u8 {
 #[tokio::test(start_paused = true)]
 async fn a_seated_client_frees_an_answered_path_at_once_and_gates_a_stale_reject() {
     let lab = lab(Kind::Device).await;
-    let client = Arc::new(lab.session.client().unwrap());
+    let client = Arc::new(lab.node.client().unwrap());
     client
         .configure_routed_path_max_npdu(&Wire::mac(ROUTER), DNET, 1497)
         .unwrap();
@@ -150,7 +150,7 @@ async fn a_seated_client_frees_an_answered_path_at_once_and_gates_a_stale_reject
 #[tokio::test(start_paused = true)]
 async fn a_seated_client_drops_a_reject_for_a_frame_below_the_floor() {
     let lab = lab(Kind::Device).await;
-    let client = Arc::new(lab.session.client().unwrap());
+    let client = Arc::new(lab.node.client().unwrap());
     client
         .configure_routed_path_max_npdu(&Wire::mac(ROUTER), DNET, 1497)
         .unwrap();

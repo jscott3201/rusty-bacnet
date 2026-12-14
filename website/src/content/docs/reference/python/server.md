@@ -55,7 +55,7 @@ no object may have it, so it, or anything larger, raises ValueError at
 construction (#2171).
 
 `await endpoint.server()` returns this class too (#2617): the server
-the endpoint's session runs on the endpoint's one address, with its
+the endpoint's node runs on the endpoint's one address, with its
 objects and the endpoint's server keywords. Its runtime calls work as
 here. Its `start()` and `stop()` raise RuntimeError, since the
 endpoint starts it and the endpoint's `close()` stops it, after which

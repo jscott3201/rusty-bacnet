@@ -1,16 +1,16 @@
-//! Once an endpoint session knows the number of its own network (#1403),
+//! Once an endpoint node knows the number of its own network (#1403),
 //! traffic it starts for a station on that network goes as local traffic: to
 //! the station's MAC with no DNET. A routed read naming the number goes to its
 //! DADR, and only the answer from there completes it: one relayed back with
 //! this network as its SNET and the DADR as its SADR completes nothing, and
-//! the session's client counts it (#2831). Another
+//! the node's client counts it (#2831). Another
 //! network keeps its DNET, every network does while the number is unknown,
 //! and answers keep the route their request arrived by. The source Audit
 //! cases are in `source`.
 //!
-//! The capture link carries B/IP-shaped MACs: the session is `10.0.0.1`, the
+//! The capture link carries B/IP-shaped MACs: the node is `10.0.0.1`, the
 //! peer `10.0.0.3`, behind router `10.0.0.9` when routed. The number is
-//! learned through the session's own Network-Number-Is intake.
+//! learned through the node's own Network-Number-Is intake.
 //!
 //! The capture link is in memory, so every test runs on paused time and its
 //! timeouts bound virtual time, not the host's speed (#2298).
@@ -40,14 +40,14 @@ mod server;
 #[path = "local_network_source_tests.rs"]
 mod source;
 
-/// The number of the network the session is attached to.
+/// The number of the network the node is attached to.
 const THIS_NETWORK: u16 = 77;
 const REMOTE_NETWORK: u16 = 5;
 const SELF: u8 = 1;
 const PEER: u8 = 3;
 const ROUTER: u8 = 9;
 const PORT: u16 = 0xBAC0;
-/// Past the window the session gives the answers to its
+/// Past the window the node gives the answers to its
 /// What-Is-Network-Number: the longest a node may hold its answer, 10 s,
 /// which outlasts the fixture's 5 s APDU timeout, the 2 s margin, and a
 /// little more (#2826, #2839).
@@ -82,7 +82,7 @@ fn analog() -> ObjectIdentifier {
 /// could stand in for the step awaited.
 const STEP: Duration = Duration::from_secs(5);
 
-/// One frame the session handed the link: its link MAC (empty for a link
+/// One frame the node handed the link: its link MAC (empty for a link
 /// broadcast), NPDU and data attributes.
 struct Sent {
     link: MacAddr,
@@ -166,8 +166,8 @@ fn peer_on(network: u16) -> Option<NpduAddress> {
 }
 
 /// What a test node is (#2617 PR 5b): a silent client, or a Device that
-/// also serves. They stand where a client-only session and a session of both
-/// roles stood; a server-only session has no node of its own now, as every
+/// also serves. They stand where a client-only node and a node of both
+/// roles stood; a server-only node has no node of its own now, as every
 /// node with a Device also reads, so its cases run on a Device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -200,10 +200,10 @@ impl Kind {
 }
 
 struct Endpoint {
-    session: Node<TestTransport>,
+    node: Node<TestTransport>,
     inbound: mpsc::Sender<ReceivedNpdu>,
     sent: mpsc::Receiver<Sent>,
-    /// The session's client, taken at the first read.
+    /// The node's client, taken at the first read.
     client: std::sync::OnceLock<Arc<BACnetClient<TestTransport>>>,
 }
 
@@ -237,7 +237,7 @@ impl Endpoint {
         let requests = RequestSettings::new().with_apdu_timeout(Duration::from_secs(5));
         let builder = Node::builder(Prebuilt::new(transport)).requests(requests);
         Self {
-            session: node(builder).build().await.unwrap(),
+            node: node(builder).build().await.unwrap(),
             inbound,
             sent,
             client: std::sync::OnceLock::new(),
@@ -253,14 +253,14 @@ impl Endpoint {
     }
 
     async fn start(&mut self, learned: bool) {
-        bounded_for(STEP, self.session.start()).await.unwrap();
+        bounded_for(STEP, self.node.start()).await.unwrap();
         if learned {
             self.learn(THIS_NETWORK).await;
         }
     }
 
-    /// Teach the session `number` the way a router does (#2839), then
-    /// query it: the session's answer holds the number, and it has
+    /// Teach the node `number` the way a router does (#2839), then
+    /// query it: the node's answer holds the number, and it has
     /// published it.
     async fn learn(&mut self, number: u16) {
         self.learn_to_the_check(number).await;
@@ -269,11 +269,11 @@ impl Endpoint {
     }
 
     /// The first part of learning `number`: the router announces it, which
-    /// only has the session ask; the router's answer comes in the window
-    /// that question opens; and when the window has closed the session
+    /// only has the node ask; the router's answer comes in the window
+    /// that question opens; and when the window has closed the node
     /// asks which router routes to `number`. It holds no new number yet.
     async fn learn_to_the_check(&mut self, number: u16) {
-        let asked = self.session.egress.as_ref().unwrap();
+        let asked = self.node.egress.as_ref().unwrap();
         if asked.local_network_number().asked() {
             tokio::time::sleep(PAST_ANY_HOLD).await;
         }
@@ -293,7 +293,7 @@ impl Endpoint {
     }
 
     /// The rest of learning `number`, `wait` after the router query went:
-    /// no router answered, so the session took the number, and gives it
+    /// no router answered, so the node took the number, and gives it
     /// when asked.
     async fn learn_from_the_check(&mut self, number: u16, wait: Duration) {
         tokio::time::sleep(wait).await;
@@ -320,7 +320,7 @@ impl Endpoint {
             .unwrap();
     }
 
-    /// Hand the session `apdu` from link MAC `link`, with `source` as its
+    /// Hand the node `apdu` from link MAC `link`, with `source` as its
     /// SNET/SADR when relayed by a router.
     async fn deliver_apdu(&self, apdu: Apdu, link: MacAddr, source: Option<NpduAddress>) {
         let mut payload = BytesMut::new();
@@ -348,7 +348,7 @@ impl Endpoint {
     fn read(&self, station: Station) -> tokio::task::JoinHandle<Result<ReadPropertyACK, Error>> {
         let client = Arc::clone(
             self.client
-                .get_or_init(|| Arc::new(self.session.client().unwrap())),
+                .get_or_init(|| Arc::new(self.node.client().unwrap())),
         );
         tokio::spawn(async move {
             client
@@ -357,7 +357,7 @@ impl Endpoint {
         })
     }
 
-    /// The confirmed request the session sends next, and where it went.
+    /// The confirmed request the node sends next, and where it went.
     async fn request(&mut self) -> (Route, ConfirmedRequest) {
         let sent = self.next().await;
         let npdu = decode_npdu(sent.npdu).unwrap();
@@ -371,13 +371,13 @@ impl Endpoint {
         (route, request)
     }
 
-    /// The session's client, as the first read took it.
+    /// The node's client, as the first read took it.
     fn client(&self) -> &BACnetClient<TestTransport> {
         self.client.get().expect("a read has run")
     }
 
     async fn stop(mut self) {
-        bounded_for(STEP, self.session.stop()).await.unwrap();
+        bounded_for(STEP, self.node.stop()).await.unwrap();
     }
 }
 
@@ -417,7 +417,7 @@ fn direct_read() -> Station {
 /// and only the peer's own answer completes it. One a router relays back
 /// with this network as its SNET and the peer's MAC as its SADR completes
 /// nothing (#2831): any station on this link could write those. The
-/// session's client takes it, drops it and counts it.
+/// node's client takes it, drops it and counts it.
 #[tokio::test(start_paused = true)]
 async fn routed_reads_naming_this_network_go_local_and_only_the_direct_answer_completes_them() {
     for role in KINDS {
@@ -433,7 +433,7 @@ async fn routed_reads_naming_this_network_go_local_and_only_the_direct_answer_co
             .await;
         let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 2], "{role:?}");
-        assert_eq!(endpoint.session.active_leases(), 0);
+        assert_eq!(endpoint.node.active_leases(), 0);
         assert_eq!(endpoint.client().off_path_answer_drops(), 1, "{role:?}");
         endpoint.stop().await;
     }
@@ -477,7 +477,7 @@ async fn a_relayed_answer_naming_any_network_station_or_invoke_id_completes_noth
             .await;
         let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 9], "{role:?}");
-        assert_eq!(endpoint.session.active_leases(), 0);
+        assert_eq!(endpoint.node.active_leases(), 0);
         assert_eq!(endpoint.client().off_path_answer_drops(), 1, "{role:?}");
         endpoint.stop().await;
     }
@@ -501,7 +501,7 @@ async fn with_the_number_unknown_a_relayed_answer_leaves_a_direct_read_open() {
             .await;
         let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 2], "{role:?}");
-        assert_eq!(endpoint.session.active_leases(), 0);
+        assert_eq!(endpoint.node.active_leases(), 0);
         endpoint.stop().await;
     }
 }
@@ -533,7 +533,7 @@ async fn a_read_routed_before_the_number_was_learned_completes_on_its_relayed_an
             .await;
         let answer = bounded_for(STEP, read).await.unwrap().unwrap();
         assert_eq!(answer.property_value, [0x21, 9], "{role:?}");
-        assert_eq!(endpoint.session.active_leases(), 0);
+        assert_eq!(endpoint.node.active_leases(), 0);
         assert_eq!(endpoint.client().off_path_answer_drops(), 1, "{role:?}");
         endpoint.stop().await;
     }
@@ -605,7 +605,7 @@ async fn a_registered_ports_configured_number_is_local_from_startup() {
 #[tokio::test(start_paused = true)]
 async fn answers_keep_the_route_their_request_arrived_by() {
     let mut endpoint = Endpoint::started(Kind::Device, true).await;
-    let egress = endpoint.session.egress.as_ref().unwrap();
+    let egress = endpoint.node.egress.as_ref().unwrap();
     assert_eq!(egress.local_network_number().get(), Some(THIS_NETWORK));
     let mut service = BytesMut::new();
     ReadPropertyRequest {

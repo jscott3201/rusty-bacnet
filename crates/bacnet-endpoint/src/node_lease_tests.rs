@@ -2,7 +2,7 @@
 //! node's coordinator: a silent client's client may take all 256 IDs and
 //! use each again once released, and beside a server the client keeps its
 //! reserve however hard the server's notifications press. (Before #2617
-//! PR 5b these ran in `tests/session_leases.rs`; the node no longer lends
+//! PR 5b these ran in `tests/node_leases.rs`; the node no longer lends
 //! its coordinator out of the crate.)
 use crate::{Node, read_only_server};
 use bacnet_endpoint_core::coordinator::{
@@ -33,13 +33,13 @@ fn object_id(instance: u32) -> bacnet_types::primitives::ObjectIdentifier {
 #[tokio::test(start_paused = true)]
 async fn lease_exhaustion_release_reuse() {
     let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session = tuned(Node::builder(Prebuilt::new(transport)))
+    let mut node = tuned(Node::builder(Prebuilt::new(transport)))
         .silent_client()
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let coordinator = session.coordinator();
+    node.start().await.unwrap();
+    let coordinator = node.coordinator();
 
     // Exhaust the device-wide pool of 256 invoke IDs.
     let mut tokens = Vec::new();
@@ -92,10 +92,10 @@ async fn lease_exhaustion_release_reuse() {
         ))
         .expect("pool must be reusable after full release");
 
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
-/// What the session's client leases for a read of the peer.
+/// What the node's client leases for a read of the peer.
 fn client_read() -> LeaseMetadata {
     LeaseMetadata::requester(
         CanonicalPeer::direct(&[0x02]),
@@ -104,22 +104,22 @@ fn client_read() -> LeaseMetadata {
     )
 }
 
-/// On a session with both roles, a server flooding its confirmed
+/// On a node with both roles, a server flooding its confirmed
 /// notifications takes at most the pool less the client's reserve: the
 /// client's own request still leases an ID and goes out. Past its reserve,
 /// the server's share full, a request fails at once (#2617).
 #[tokio::test(start_paused = true)]
 async fn a_server_flood_leaves_the_client_its_reserve() {
     let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    let mut session = tuned(Node::builder(Prebuilt::new(transport)))
+    let mut node = tuned(Node::builder(Prebuilt::new(transport)))
         .device(crate::DeviceIdentity::new(902, 42).unwrap())
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
-    let coordinator = session.coordinator();
-    let pool = std::sync::Arc::clone(session.server().unwrap().notification_pool());
+    node.start().await.unwrap();
+    let coordinator = node.coordinator();
+    let pool = std::sync::Arc::clone(node.server().unwrap().notification_pool());
     let flood: Vec<_> = std::iter::from_fn(|| {
         pool.reserve(
             CanonicalPeer::direct(&[0x02]),
@@ -130,7 +130,7 @@ async fn a_server_flood_leaves_the_client_its_reserve() {
     .collect();
     assert_eq!(flood.len(), 256 - REQUESTER_RESERVE, "the server's ceiling");
 
-    let client = std::sync::Arc::new(session.client().unwrap());
+    let client = std::sync::Arc::new(node.client().unwrap());
     let read = {
         let client = std::sync::Arc::clone(&client);
         tokio::spawn(async move {
@@ -167,5 +167,5 @@ async fn a_server_flood_leaves_the_client_its_reserve() {
     }
     drop(flood);
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }

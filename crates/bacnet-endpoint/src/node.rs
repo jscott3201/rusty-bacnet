@@ -3,7 +3,7 @@
 //! [`Node`] is the type; [`NodeBuilder`] makes one over a link spec
 //! ([`Node::builder`]), the only way to make one (#2617).
 //!
-//! Lifecycle lives here ONLY: the session's client and server stop with it,
+//! Lifecycle lives here ONLY: the node's client and server stop with it,
 //! and neither can stop the link.
 //!
 //! # Lifecycle
@@ -13,29 +13,29 @@
 //! [`stop`](Node::stop) once; both take `&mut self` so only the
 //! owner can drive them. `Drop` aborts dispatch/ingress/role work without
 //! orphaning, but `stop()` remains the graceful path that joins termination
-//! and reports the [`SessionExit`].
+//! and reports the [`NodeExit`].
 //!
 //! # Cancellation and drop
 //!
-//! The session's client ([`client`](Node::client)) is a
+//! The node's client ([`client`](Node::client)) is a
 //! [`BACnetClient`](bacnet_client::client::BACnetClient): a request whose
 //! caller goes away is cancelled and its invoke ID released, as on any
-//! client. A source-audited request is the session's once it is admitted,
+//! client. A source-audited request is the node's once it is admitted,
 //! before anything is sent, so dropping its caller does not cancel it.
 //! `stop()` stops the server first, whose own stop settles its
 //! objects' saves, or hands that to a task while the database is held (see
 //! [`stop`](Node::stop)), then seals admission, joins dispatch
 //! and owned workers, and stops ingress. Undelivered audit records may be
-//! lost on shutdown. A client kept past the stop, or past the session's
+//! lost on shutdown. A client kept past the stop, or past the node's
 //! drop, fails each call. A drop ends the link too, the client still alive
 //! or not (#2617): it aborts the transport, which lets go of its sockets
 //! without a goodbye and without waiting.
 //!
-//! The session keeps its object database through `stop()` and lets go of it
+//! The node keeps its object database through `stop()` and lets go of it
 //! when it drops; a start refused once the link has started hands it back
 //! instead ([`start`](Node::start), #2766). Every holder of the
-//! database (the session, its server, the source Audit runtime and the
-//! session's tasks) lets go through
+//! database (the node, its server, the source Audit runtime and the
+//! node's tasks) lets go through
 //! [`drop_database_off_runtime`], so whichever goes last, in async code the
 //! objects and any durable saves they wait for drop on Tokio's blocking pool,
 //! not on a runtime worker (#1561).
@@ -45,8 +45,8 @@
 //! // borrow cannot drive shutdown.
 //! # use bacnet_transport::loopback::LoopbackTransport;
 //! # use bacnet_endpoint::Node;
-//! # fn forbidden(session: &Node<LoopbackTransport>) {
-//! session.stop();
+//! # fn forbidden(node: &Node<LoopbackTransport>) {
+//! node.stop();
 //! # }
 //! ```
 //!
@@ -91,14 +91,14 @@ pub use node_counters::NodeCounters;
 #[path = "source_profile.rs"]
 mod source_profile;
 pub(crate) use source_profile::RoutedBindings;
-#[path = "session_seat.rs"]
+#[path = "node_seat.rs"]
 mod seat;
-#[path = "session_server_seat.rs"]
+#[path = "node_server_seat.rs"]
 mod server_seat;
 pub use server_seat::read_only_server;
 #[path = "source_reporter.rs"]
 pub(crate) mod source_reporter;
-#[path = "session_start.rs"]
+#[path = "node_start.rs"]
 mod startup;
 
 mod frame_observation;
@@ -176,28 +176,28 @@ impl Default for NodeConfig {
     }
 }
 
-/// Snapshot of policy-outcome ownership (session-owned, bounded).
+/// Snapshot of policy-outcome ownership (node-owned, bounded).
 ///
-/// The session counts every classifier/policy outcome instead of dropping it
+/// The node counts every classifier/policy outcome instead of dropping it
 /// silently, and ingress counts by class what a full queue had no room for
 /// (#2635). Sampled via [`policy_counters`](Node::policy_counters).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct PolicyCountersSnapshot {
-    /// Ingress classifier outcomes owned by the session.
+pub struct ClassifierCounters {
+    /// Ingress classifier outcomes owned by the node.
     pub ingress_policy: u64,
     /// Inbound requests with no server role (client-only).
     pub no_server_role: u64,
     /// Answers that matched a lease whose role was not there to take them,
     /// such as one for a client that has just gone; the lease is released.
-    /// The session's own queue sees an answer only when no seat takes it.
+    /// The node's own queue sees an answer only when no seat takes it.
     pub no_client_role: u64,
     /// Terminal responses no lease claimed (unknown/peer/service/policy).
     pub unclaimed_terminal: u64,
     /// Unconfirmed requests past their share of the full request queue
     /// (see [`NodeBuilder::queue_capacity`]).
     pub unconfirmed_full_drops: u64,
-    /// Confirmed requests for the session's own roles that its full request
+    /// Confirmed requests for the node's own roles that its full request
     /// queue had no room for; none was answered, and the requester's retry
     /// is its recovery. One for the client (its COV notification, or any
     /// on a silent client) that the client's seat refuses is
@@ -205,7 +205,7 @@ pub struct PolicyCountersSnapshot {
     /// instead.
     pub confirmed_full_drops: u64,
     /// Answers and segments the full answer queue had no room for; an
-    /// answer to the session's own request then ends by its timeout.
+    /// answer to the node's own request then ends by its timeout.
     pub answer_full_drops: u64,
     /// Refused APDUs (malformed, unknown PDU type, a confirmed request from
     /// a group address) the full policy queue had no room for.
@@ -219,7 +219,7 @@ struct PolicyCounters {
     unclaimed_terminal: u64,
 }
 
-struct SessionShared {
+struct NodeShared {
     /// A short synchronous lock, never held across an await, so sampling
     /// never waits on the dispatch task. A Tokio mutex here went to a
     /// sampler that was not polled again, and the dispatch task then waited
@@ -227,7 +227,7 @@ struct SessionShared {
     counters: std::sync::Mutex<PolicyCounters>,
 }
 
-impl SessionShared {
+impl NodeShared {
     fn counters(&self) -> std::sync::MutexGuard<'_, PolicyCounters> {
         self.counters.locked()
     }
@@ -269,7 +269,7 @@ impl SessionShared {
 /// `Node` alone names a node over any built-in transport; `Node<BipTransport>`
 /// and the like name one over a concrete transport, as the builders return.
 pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport> {
-    shared: Arc<SessionShared>,
+    shared: Arc<NodeShared>,
     coordinator: Arc<OutboundTransactionCoordinator>,
     ingress: Option<EndpointIngress<T>>,
     /// The full server's builder until start ([`NodeBuilder::server`], or
@@ -281,7 +281,7 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     /// Held while a start that built the server is unfinished: the server
     /// takes no request until it goes, at the start's end or at stop.
     server_gate: Option<oneshot::Sender<()>>,
-    dispatch_task: Option<JoinHandle<SessionExit>>,
+    dispatch_task: Option<JoinHandle<NodeExit>>,
     network_number_task: Option<JoinHandle<()>>,
     /// The checks of the routed source Audit bindings' routers (#2831).
     router_task: Option<JoinHandle<()>>,
@@ -294,10 +294,10 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     config: NodeConfig,
     client_config: ClientConfig,
     database: Option<Arc<RwLock<ObjectDatabase>>>,
-    /// Marks the database as served while the session runs, which fixes
+    /// Marks the database as served while the node runs, which fixes
     /// its claimed Protocol_Revision (#2846); a server role holds its own.
     serving: Option<bacnet_objects::database::ServingInternal>,
-    /// Where the Device the session builds keeps what peers write to it
+    /// Where the Device the node builds keeps what peers write to it
     /// ([`NodeBuilder::device_storage_path`], #2730).
     device_storage_path: Option<std::path::PathBuf>,
     source_audit_reporter: Option<ObjectIdentifier>,
@@ -306,7 +306,7 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     pub(crate) source_audit_link_bindings: Vec<(ObjectIdentifier, bacnet_types::MacAddr)>,
     pub(crate) source_audit_routed_bindings: RoutedBindings,
     source_recipient: Option<Arc<crate::source_audit::recipient::SourceRecipient>>,
-    stop_exit: Option<Result<SessionExit, Error>>,
+    stop_exit: Option<Result<NodeExit, Error>>,
     ingress_stopped: bool,
     identity: Option<crate::identity::DeviceIdentity>,
     local_receive_capacity: u16,
@@ -328,13 +328,13 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     link: bacnet_transport::link::LinkHandles,
 }
 
-/// Terminal state of the session dispatch task.
+/// Terminal state of the node dispatch task.
 ///
 /// Returned by [`stop`](Node::stop): either an explicit stop won
 /// the race, or all dispatch receivers closed, as they do when the ingress
 /// classifier ends (its input closed).
 #[derive(Debug)]
-pub enum SessionExit {
+pub enum NodeExit {
     /// Explicit `stop()` won the race.
     Cancelled,
     /// Dispatch receivers all closed.
@@ -370,7 +370,7 @@ impl<T: TransportPort + 'static> Node<T> {
             .collect();
         let sc_vmac = (transport.data_link() == Some(bacnet_types::data_link::DataLink::Sc))
             .then(|| bacnet_types::MacAddr::from_slice(transport.local_mac()));
-        // Answers to the session's own leases come before answers no lease
+        // Answers to the node's own leases come before answers no lease
         // holds when the answer queue runs short (#2635).
         let ingress = EndpointIngress::new(transport, config.queue_capacity)
             .with_coordinator(Arc::clone(&coordinator));
@@ -378,7 +378,7 @@ impl<T: TransportPort + 'static> Node<T> {
             local_receive_capacity,
             data_links,
             sc_vmac,
-            shared: Arc::new(SessionShared {
+            shared: Arc::new(NodeShared {
                 counters: std::sync::Mutex::new(PolicyCounters {
                     ingress_policy: 0,
                     no_server_role: 0,
@@ -440,18 +440,18 @@ impl<T: TransportPort + 'static> Node<T> {
     /// [`AlreadyStarted`](bacnet_types::error::Lifecycle::AlreadyStarted)
     /// without binding again. Takes `&mut self` so only the owner can start.
     /// Source-profile validation runs before lifecycle consumption or ingress
-    /// startup; its errors leave the session ready for correction and retry.
+    /// startup; its errors leave the node ready for correction and retry.
     /// Profile initialization errors after ingress starts cancel and join ingress
-    /// before returning, leaving the session terminal. Canceling that cleanup
-    /// leaves a stopping session whose teardown can resume with [`stop`](Self::stop).
+    /// before returning, leaving the node terminal. Canceling that cleanup
+    /// leaves a stopping node whose teardown can resume with [`stop`](Self::stop).
     ///
     /// A refusal is a [`StartError`], which `?` turns into [`Error`]. One
-    /// that ends the session, once the link has started (a link that won't
+    /// that ends the node, once the link has started (a link that won't
     /// start, a registered Network Port it can't publish, a server build or
     /// a source Audit installation the started link refuses), hands back
     /// the database (#2766): the one [`NodeBuilder::database`] gave, or the
     /// stock one the start built from the identity. The
-    /// session's cleanup has let go of every other handle on it by then, a
+    /// node's cleanup has let go of every other handle on it by then, a
     /// server the start built included. It comes back with what a start
     /// sets and the next start sets again:
     ///
@@ -475,18 +475,18 @@ impl<T: TransportPort + 'static> Node<T> {
     ///
     /// [`can_start`](Self::can_start) tells what a refusal without a
     /// database means. `true`: it came before the link started, and the
-    /// session keeps the database, ready to correct and start again.
-    /// `false`: the session had already started, or this start ended it
+    /// node keeps the database, ready to correct and start again.
+    /// `false`: the node had already started, or this start ended it
     /// while something it began still held the database a few runtime
-    /// turns after its cleanup; the session keeps the database then too,
+    /// turns after its cleanup; the node keeps the database then too,
     /// and lets go of it off the runtime as it drops. A start cancelled
-    /// after the link started also leaves the database with the session.
+    /// after the link started also leaves the database with the node.
     pub async fn start(&mut self) -> Result<(), StartError> {
         let kept = |error| start_refused(error, None);
         let again = || {
             kept(Error::state(
                 error::Lifecycle::AlreadyStarted,
-                "endpoint session cannot be started more than once",
+                "endpoint node cannot be started more than once",
             ))
         };
         if self.lifecycle.load(Ordering::Acquire) != Lifecycle::Ready as u8 {
@@ -495,7 +495,7 @@ impl<T: TransportPort + 'static> Node<T> {
         let source_routes = self.prepare_start().await.map_err(kept)?;
         // The preflight marked the database served, under the guard that
         // bound its Device (#2846): a start cancelled at any later point
-        // leaves a running session that holds the mark. A refusal below
+        // leaves a running node that holds the mark. A refusal below
         // lets go of it.
         if self.lifecycle.compare_exchange(
             Lifecycle::Ready as u8,
@@ -519,21 +519,21 @@ impl<T: TransportPort + 'static> Node<T> {
 
     /// Whether [`start`](Self::start) may run: before the first start, and
     /// after a start refused before its link started, which leaves the
-    /// session ready to correct and start again. `false` once a start has
+    /// node ready to correct and start again. `false` once a start has
     /// begun the link, through stop and after it, so after a refused start
-    /// it tells a refusal the session can retry from one that ended it
+    /// it tells a refusal the node can retry from one that ended it
     /// (#2766).
     pub fn can_start(&self) -> bool {
         self.lifecycle.load(Ordering::Acquire) == Lifecycle::Ready as u8
     }
 
-    /// The database of a start the session's stop has just ended (#2766):
+    /// The database of a start the node's stop has just ended (#2766):
     /// once every other handle has gone, it comes out of its lock with what
-    /// the start began undone. The stop has joined the session's own work,
+    /// the start began undone. The stop has joined the node's own work,
     /// so it waits at most [`HAND_BACK_TURNS`] runtime turns for anything
     /// that still holds a handle; a handle shared past them stays with the
-    /// session, which lets go of it off the runtime as it drops. The
-    /// database stays in the session until it is taken, so a start
+    /// node, which lets go of it off the runtime as it drops. The
+    /// database stays in the node until it is taken, so a start
     /// cancelled here leaves it there too.
     async fn hand_back_database(&mut self) -> Option<ObjectDatabase> {
         for _ in 0..HAND_BACK_TURNS {
@@ -562,18 +562,18 @@ impl<T: TransportPort + 'static> Node<T> {
 
     /// Stops dispatch, roles and ingress once; joins termination.
     ///
-    /// Returns the dispatch [`SessionExit`]. A canceled stop retains its joins
+    /// Returns the dispatch [`NodeExit`]. A canceled stop retains its joins
     /// and sealed membership protection; a later call finishes teardown. Calling before
     /// `start()` returns [`Error::State`] with
     /// [`NotRunning`](bacnet_types::error::Lifecycle::NotRunning), and once
     /// stopped with [`Closed`](bacnet_types::error::Lifecycle::Closed). Takes
     /// `&mut self` so only the owner can stop.
     ///
-    /// The session's server ([`NodeBuilder::server`], or the standalone
+    /// The node's server ([`NodeBuilder::server`], or the standalone
     /// default) is stopped first, while the link is still up, as
     /// [`BACnetServer::stop`](bacnet_server::server::BACnetServer::stop)
     /// describes, and its stop error, if any, is this call's. Only the
-    /// server stages saves on the session's database. Its stop joins its
+    /// server stages saves on the node's database. Its stop joins its
     /// work, waits up to 5 s for local writes dropped with their stage still
     /// held to let go of it, then settles the objects' forgotten staged
     /// writes and waits for their saves: storage that stalls keeps this call
@@ -585,7 +585,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// the server hands the settling to a task that runs once the guard is
     /// free, and nothing waits for that task's saves, so this call can return
     /// before storage holds what the objects serve. It still waits for the
-    /// guard where an Audit Reporter is taken out under it (the session's
+    /// guard where an Audit Reporter is taken out under it (the node's
     /// source Reporter, or the server's own Audit Reporters), but the
     /// settling has been handed off by then. A runtime that shuts down
     /// before that task runs drops it, and storage is then put back only as
@@ -601,7 +601,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// stop up (#2617): its tasks end, the link stops, and its requests
     /// after that fail with the transport's stopped error; dropping it later
     /// changes nothing. The database remains attached after termination.
-    pub async fn stop(&mut self) -> Result<SessionExit, Error> {
+    pub async fn stop(&mut self) -> Result<NodeExit, Error> {
         let state = self.lifecycle.load(Ordering::Acquire);
         if state != Lifecycle::Running as u8 && state != Lifecycle::Stopping as u8 {
             return Err(self.not_running());
@@ -626,15 +626,15 @@ impl<T: TransportPort + 'static> Node<T> {
         }
         if self.stop_exit.is_none() {
             self.stop_exit = Some(match self.dispatch_task.as_mut() {
-                // A dispatch task that panicked or was aborted: the session
+                // A dispatch task that panicked or was aborted: the node
                 // is shut for good, as every stopped one is.
                 Some(task) => task.await.map_err(|join| {
                     Error::State(
                         error::Lifecycle::Closed,
-                        Refusal::text(format!("endpoint session dispatch failed: {join}")),
+                        Refusal::text(format!("endpoint node dispatch failed: {join}")),
                     )
                 }),
-                None => Ok(SessionExit::ReceiversClosed),
+                None => Ok(NodeExit::ReceiversClosed),
             });
             self.dispatch_task.take();
         }
@@ -657,7 +657,7 @@ impl<T: TransportPort + 'static> Node<T> {
             }
             self.ingress_stopped = true;
         }
-        // The owner remains in the session through every await. The DB barrier
+        // The owner remains in the node through every await. The DB barrier
         // observes completed synchronous commits; queued source readers recheck
         // the sealed weak sink after taking this guard and cannot reenter it.
         if let Some(runtime) = &self.source_recipient {
@@ -688,14 +688,14 @@ impl<T: TransportPort + 'static> Node<T> {
     /// and so is every APDU a full queue had no room for. A sample takes a
     /// short synchronous lock the dispatch task also takes, never held
     /// across an await, so it never waits on that task (#2759).
-    pub fn policy_counters(&self) -> PolicyCountersSnapshot {
+    pub fn policy_counters(&self) -> ClassifierCounters {
         let drops = self
             .ingress
             .as_ref()
             .map(EndpointIngress::full_drop_counters)
             .unwrap_or_default();
         let counters = self.shared.counters();
-        PolicyCountersSnapshot {
+        ClassifierCounters {
             ingress_policy: counters.ingress_policy,
             no_server_role: counters.no_server_role,
             no_client_role: counters.no_client_role,
@@ -709,7 +709,7 @@ impl<T: TransportPort + 'static> Node<T> {
 
     /// Samples the shared outbound lease count. It includes the invoke IDs
     /// of the requests a seated client's stop or drop ended, for one APDU
-    /// timeout after each request's end or until this session stops,
+    /// timeout after each request's end or until this node stops,
     /// whichever comes first (#3024).
     ///
     /// Returns `usize::MAX` only when the coordinator lock is poisoned
@@ -805,14 +805,14 @@ impl<T: TransportPort + 'static> Node<T> {
         database.ok_or(self)
     }
 
-    /// Returns true while the session dispatch is running.
+    /// Returns true while the node dispatch is running.
     pub fn is_running(&self) -> bool {
         self.lifecycle.load(Ordering::Acquire) == Lifecycle::Running as u8
     }
 
-    /// The state a call that needs the session running finds it in instead,
+    /// The state a call that needs the node running finds it in instead,
     /// from its own lifecycle (#1833): not started yet, which it can be, a
-    /// stop under way, or stopped for good, as a session starts once.
+    /// stop under way, or stopped for good, as a node starts once.
     pub(crate) fn not_running_state(&self) -> error::Lifecycle {
         match self.lifecycle.load(Ordering::Acquire) {
             state if state == Lifecycle::Ready as u8 => error::Lifecycle::NotRunning,
@@ -821,24 +821,24 @@ impl<T: TransportPort + 'static> Node<T> {
         }
     }
 
-    /// The refusal of a call that needs the session running, in
+    /// The refusal of a call that needs the node running, in
     /// [`not_running_state`](Self::not_running_state).
     pub(crate) fn not_running(&self) -> Error {
-        Error::state(self.not_running_state(), "endpoint session is not running")
+        Error::state(self.not_running_state(), "endpoint node is not running")
     }
 
     /// Broadcasts an I-Am consistent with the composed identity.
     ///
     /// Missing-identity path: errors without sending (no invented device).
     /// Present-identity path: encodes [`encode_iam_apdu`](crate::identity::encode_iam_apdu)
-    /// and sends one local-broadcast Unconfirmed-Request via the session
+    /// and sends one local-broadcast Unconfirmed-Request via the node
     /// egress. Field-for-field identical to the server discovery I-Am built
     /// from [`server_config`](crate::identity::server_config).
     /// Transport-dependent: B/IP reaches the local subnet broadcast; SC
     /// relays via the hub as a broadcast NPDU. Fails with [`Error::State`]
-    /// when the session is not running, with [`Error::InvalidConfig`] for a
-    /// session with no identity or database, and with
-    /// [`Error::InitiationDisabled`] while the session's
+    /// when the node is not running, with [`Error::InvalidConfig`] for a
+    /// node with no identity or database, and with
+    /// [`Error::InitiationDisabled`] while the node's
     /// server ([`NodeBuilder::server`]) holds a DeviceCommunicationControl
     /// DISABLE_INITIATION: this I-Am answers no Who-Is (Clause 16.1).
     pub async fn broadcast_i_am(&self) -> Result<(), Error> {
@@ -862,7 +862,7 @@ impl<T: TransportPort + 'static> Node<T> {
         ))?;
         // The guard covers only this check, never the send below (#2199),
         // and is never waited for in the caller's task (#2772): with the
-        // database busy, a task of the session's waits and checks.
+        // database busy, a task of the node's waits and checks.
         let held = bacnet_server::caller_waits::HeldDatabase::new(Arc::clone(database));
         let device = identity.device_oid();
         let is_present = move |db: &ObjectDatabase| {
@@ -947,7 +947,7 @@ impl<T: TransportPort + 'static> Drop for Node<T> {
         // aborted link sends nothing more.
         drop(self.ingress.take());
         self.coordinator.link_stopped();
-        // The session's own handle, kept through stop(), goes off the
+        // The node's own handle, kept through stop(), goes off the
         // runtime if it is the last (#1561). Every other endpoint holder
         // (the server, source Audit, the aborted tasks' handles) lets go the
         // same way when it drops, whichever goes last.
@@ -962,39 +962,39 @@ struct DispatchParts {
     terminal: mpsc::Receiver<ReceivedApdu>,
     policy: mpsc::Receiver<PolicyOutcome>,
     coordinator: Arc<OutboundTransactionCoordinator>,
-    shared: Arc<SessionShared>,
-    /// The layer's network number, which the session's Number owner
+    shared: Arc<NodeShared>,
+    /// The layer's network number, which the node's Number owner
     /// publishes; answers relayed with it as SNET match like direct ones.
     local_network: LocalNetworkNumber,
 }
 
-#[path = "session_dispatch.rs"]
+#[path = "node_dispatch.rs"]
 mod dispatch;
 use dispatch::{DispatchEvent, handle_ingress_policy, handle_terminal, next_event};
 
-async fn dispatch_loop(mut parts: DispatchParts, mut cancel: oneshot::Receiver<()>) -> SessionExit {
+async fn dispatch_loop(mut parts: DispatchParts, mut cancel: oneshot::Receiver<()>) -> NodeExit {
     // One consumer retains all receivers and joins; cancellation stays first.
     let mut next = 0;
     loop {
         let event = tokio::select! {
             biased;
-            _ = &mut cancel => return SessionExit::Cancelled,
+            _ = &mut cancel => return NodeExit::Cancelled,
             event = next_event(&mut parts, &mut next) => event,
         };
         match event {
             DispatchEvent::Inbound(received) => handle_inbound(&parts.shared, received),
             DispatchEvent::Terminal(received) => handle_terminal(&mut parts, received),
             DispatchEvent::Policy(outcome) => handle_ingress_policy(&parts.shared, outcome),
-            DispatchEvent::Closed => return SessionExit::ReceiversClosed,
+            DispatchEvent::Closed => return NodeExit::ReceiversClosed,
         }
     }
 }
 
-/// A request in the session's own request queue, which no server takes: the
-/// session has no server role, or its server's seat is gone (#2617). It is
+/// A request in the node's own request queue, which no server takes: the
+/// node has no server role, or its server's seat is gone (#2617). It is
 /// counted (`no_server_role`), and its one-use reply sender is released
 /// without sending, as a full queue's drop releases one.
-fn handle_inbound(shared: &SessionShared, received: ReceivedApdu) {
+fn handle_inbound(shared: &NodeShared, received: ReceivedApdu) {
     shared.counters().no_server_role += 1;
     drop(received.reply_tx);
 }

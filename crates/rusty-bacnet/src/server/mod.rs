@@ -105,7 +105,7 @@ pub struct BACnetServer {
     /// that waits for its event notifications (a Device recipient's I-Am,
     /// #2537) holds up no other call; `start` and `stop` take the write
     /// guard, `stop` once the calls in flight have returned. An endpoint's
-    /// server takes its endpoint's session lock in the same way (#2617).
+    /// server takes its endpoint's node lock in the same way (#2617).
     inner: ServerHost,
     device_instance: u32,
     /// The Protocol_Revision the device claims (#2846): every `add_*`

@@ -49,15 +49,15 @@ fn protected(db: &mut ObjectDatabase) {
 #[tokio::test(start_paused = true)]
 async fn source_recipient_canceled_stop_keeps_sealed_membership_until_retry_barrier() {
     let (sink, _records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    let db = session.database.as_ref().unwrap().clone();
-    let client = client_of(&session);
-    let source = Arc::downgrade(session.source_audit.as_ref().unwrap());
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let db = node.database.as_ref().unwrap().clone();
+    let client = client_of(&node);
+    let source = Arc::downgrade(node.source_audit.as_ref().unwrap());
     let mut guard = db.write().await;
     protected(&mut guard);
     assert!(
-        timeout(Duration::from_millis(20), session.stop())
+        timeout(Duration::from_millis(20), node.stop())
             .await
             .is_err()
     );
@@ -76,7 +76,7 @@ async fn source_recipient_canceled_stop_keeps_sealed_membership_until_retry_barr
             .is_err()
     );
     drop(guard);
-    bounded_for(WAIT, session.stop()).await.unwrap();
+    bounded_for(WAIT, node.stop()).await.unwrap();
     let mut guard = db.write().await;
     assert!(!bacnet_objects::property_metadata::has_property(
         &guard
@@ -105,17 +105,17 @@ async fn source_recipient_canceled_stop_keeps_sealed_membership_until_retry_barr
             .is_err()
     );
     drop(guard);
-    assert!(session.stop().await.is_err());
+    assert!(node.stop().await.is_err());
     sink.stop().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
 async fn source_recipient_drop_does_not_pin_membership_for_dormant_external_read() {
     let (sink, _records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    let db = session.database.as_ref().unwrap().clone();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let db = node.database.as_ref().unwrap().clone();
+    let client = client_of(&node);
     let mut guard = db.write().await;
     let peer_mac = sink.local_mac().to_vec();
     let read = client.read_property(
@@ -127,8 +127,8 @@ async fn source_recipient_drop_does_not_pin_membership_for_dormant_external_read
     tokio::pin!(read);
     assert!(timeout(Duration::from_millis(10), &mut read).await.is_err());
     protected(&mut guard);
-    let owner = Arc::downgrade(&session.source_recipient.as_ref().unwrap().owner);
-    drop(session);
+    let owner = Arc::downgrade(&node.source_recipient.as_ref().unwrap().owner);
+    drop(node);
     // An aborted dispatch frame retains membership until the executor drops it.
     wait_until_for(WAIT, "the recipient owner is dropped", async || {
         owner.upgrade().is_none()
@@ -152,23 +152,23 @@ async fn source_recipient_drop_does_not_pin_membership_for_dormant_external_read
 async fn source_recipient_protected_topology_preserves_pending_failure_then_releases() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(failures::failure_database(false), &sink).await;
-    session.start().await.unwrap();
+    let mut node = node(failures::failure_database(false), &sink).await;
+    node.start().await.unwrap();
     let permits: Vec<_> = (0..64)
-        .map(|_| pool(&session).try_admit_audit().unwrap())
+        .map(|_| pool(&node).try_admit_audit().unwrap())
         .collect();
-    let client = client_of(&session);
+    let client = client_of(&node);
     failures::complete_read(&client, &peer, &mut requests).await;
     {
-        let mut db = session.database.as_ref().unwrap().write().await;
+        let mut db = node.database.as_ref().unwrap().write().await;
         protected(&mut db);
     }
     drop(permits);
     let (summary, _) = notification(&receive(&mut records).await, false);
     assert_eq!(summary.operation, AuditOperation::AUDITING_FAILURE);
     assert_eq!(summary.current_value, Some(vec![0x21, 1]));
-    let db = session.database.as_ref().unwrap().clone();
-    session.stop().await.unwrap();
+    let db = node.database.as_ref().unwrap().clone();
+    node.stop().await.unwrap();
     assert!(db.write().await.remove(&selected()).unwrap().is_some());
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -177,9 +177,9 @@ async fn source_recipient_protected_topology_preserves_pending_failure_then_rele
 #[tokio::test(start_paused = true)]
 async fn public_recipient_write_rechecks_sealed_owner_after_database_wait() {
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    let db = session.database.as_ref().unwrap().clone();
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let db = node.database.as_ref().unwrap().clone();
     let guard = db.write().await;
     let before = guard
         .get(&oid(ObjectType::DEVICE, 123))
@@ -187,19 +187,19 @@ async fn public_recipient_write_rechecks_sealed_owner_after_database_wait() {
         .read_property(PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT, None)
         .unwrap();
     {
-        let write = session.write_audit_recipient(Some(direct(&sink)));
+        let write = node.write_audit_recipient(Some(direct(&sink)));
         tokio::pin!(write);
         tokio::select! {
             biased;
             result = &mut write => panic!("write escaped held database: {result:?}"),
             () = std::future::ready(()) => {}
         }
-        session.source_recipient.as_ref().unwrap().seal();
+        node.source_recipient.as_ref().unwrap().seal();
         drop(guard);
         assert!(write.await.is_err());
     }
-    assert_eq!(current(&session).await, before);
+    assert_eq!(current(&node).await, before);
     assert!(records.try_recv().is_err());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

@@ -110,7 +110,7 @@ async fn assert_one_answer(lab: &Lab) {
 async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_owners_number() {
     for _ in 0..20 {
         let lab = lab_with(Kind::Device, true).await;
-        let client = lab.session.client().unwrap();
+        let client = lab.node.client().unwrap();
         assert_eq!(client.network_number(), None);
         // Nothing asks before the first need. The first Who-Is asks once.
         assert_eq!(sent(&lab, NetworkMessageType::WHAT_IS_NETWORK_NUMBER), 0);
@@ -169,11 +169,11 @@ async fn a_client_started_before_the_number_is_known_asks_once_and_takes_the_own
 async fn a_client_started_after_the_number_is_known_asks_nothing() {
     for _ in 0..20 {
         let lab = lab_with(Kind::Device, true).await;
-        // The session alone answers the question once it has the number.
+        // The node alone answers the question once it has the number.
         teach_the_number(&lab).await;
         assert_one_answer(&lab).await;
 
-        let client = lab.session.client().unwrap();
+        let client = lab.node.client().unwrap();
         assert_eq!(client.network_number(), Some(NETWORK));
         client.who_is(Broadcast::Global, None).await.unwrap();
         // A relayed device from this network is local from its first I-Am.
@@ -193,7 +193,7 @@ async fn a_client_started_after_the_number_is_known_asks_nothing() {
 #[tokio::test(start_paused = true)]
 async fn on_a_link_with_no_number_controls_nothing_is_asked_or_answered() {
     let lab = lab_with(Kind::Device, false).await;
-    let client = lab.session.client().unwrap();
+    let client = lab.node.client().unwrap();
     client.who_is(Broadcast::Global, None).await.unwrap();
     ask_the_number(&lab);
     announce_the_number(&lab);

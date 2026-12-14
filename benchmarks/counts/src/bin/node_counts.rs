@@ -15,7 +15,7 @@
 //! `BACnetServer::generic_builder()`, which has no policy and so lets a peer
 //! write, as `counts`'s standalone server does, and serves
 //! `setup::benchmark_db`, built before anything else as `setup::bip_server`
-//! builds it, so the maps the sessions and servers make can't shift its
+//! builds it, so the maps the nodes and servers make can't shift its
 //! hash-map keys.
 //!
 //! `node-counts <node-rp|node-wp|node-rpm> <ct|mt> <n>` runs as `counts`
@@ -164,9 +164,9 @@ async fn verify(client: &BACnetClient<BipTransport>, workload: Workload, r: &Req
 /// The server node: a node with a Device on 127.0.0.1, ephemeral port,
 /// whose full server serves [`setup::benchmark_db`] and lets peers write.
 async fn server_node() -> Node<BipTransport> {
-    // The database before the session, as `setup::bip_server` builds it
+    // The database before the node, as `setup::bip_server` builds it
     // before the server: with fixed hash-map keys (`bacnet_counts::hash_keys`)
-    // each new map takes the next keys of its thread, so a map the session
+    // each new map takes the next keys of its thread, so a map the node
     // or the server gains or loses can't shift the database's (#2591).
     let db = setup::benchmark_db();
     let mut node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))

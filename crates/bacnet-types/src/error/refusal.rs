@@ -38,7 +38,7 @@ use super::decode::{placeholder_count, write_label};
 /// layer and the router's application port report `AlreadyStarted`, and
 /// the router's application port, its replies and the network layer's
 /// sealed responses `Closed`.
-/// The endpoint's session and ingress report all but `NotConnected`,
+/// The endpoint's node and ingress report all but `NotConnected`,
 /// deciding between `NotRunning`, `Stopping` and `Closed` from their own
 /// state. The server reports `Closed` once its stop has begun or a cleanup
 /// task failed, and the client `Stopping` while its seat's node stops and

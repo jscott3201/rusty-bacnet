@@ -39,7 +39,7 @@ fn identity() -> crate::DeviceIdentity {
 }
 
 /// An endpoint on `transport` with port 1 registered, serving its Device
-/// with the read-only server (a server-only session before #2617 PR 5b);
+/// with the read-only server (a server-only node before #2617 PR 5b);
 /// its database comes from [`identity`], its identity from `id`.
 async fn endpoint(transport: Bip6Transport, id: crate::DeviceIdentity) -> Node<Bip6Transport> {
     endpoint_with(transport, id, identity().build_database().unwrap()).await
@@ -224,7 +224,7 @@ async fn a_normal_or_foreign_b_ipv6_endpoint_serves_its_network_port() {
 }
 
 /// An identity entry that differs from the database's port is refused
-/// before anything is reserved, and the session stays ready: corrected, it
+/// before anything is reserved, and the node stays ready: corrected, it
 /// starts. A different placeholder VMAC is no mismatch: publication
 /// replaces it with the transport's.
 #[tokio::test]

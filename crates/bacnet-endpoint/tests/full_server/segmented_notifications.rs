@@ -87,9 +87,9 @@ async fn next_event(events: &mut tokio::sync::broadcast::Receiver<CovEvent>) -> 
 #[tokio::test(start_paused = true)]
 async fn each_role_reassembles_its_own_request_under_one_invoke_id() {
     let wire = Wire::new();
-    let (mut session, log, _link) =
+    let (mut node, log, _link) =
         node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
-    let client = session.client().unwrap();
+    let client = node.client().unwrap();
     let mut events = client.cov_notifications();
     let id = 0x42;
     let parts = notification_segments(id, 77);
@@ -118,7 +118,7 @@ async fn each_role_reassembles_its_own_request_under_one_invoke_id() {
     assert!(events.try_recv().is_err(), "published once");
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// The peer gives up its notification midway: the client's transfer ends
@@ -127,9 +127,9 @@ async fn each_role_reassembles_its_own_request_under_one_invoke_id() {
 #[tokio::test(start_paused = true)]
 async fn a_requesters_abort_ends_the_clients_transfer_only() {
     let wire = Wire::new();
-    let (mut session, log, _link) =
+    let (mut node, log, _link) =
         node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
-    let client = session.client().unwrap();
+    let client = node.client().unwrap();
     let mut events = client.cov_notifications();
     let parts = notification_segments(0x43, 78);
 
@@ -151,7 +151,7 @@ async fn a_requesters_abort_ends_the_clients_transfer_only() {
     assert!(events.try_recv().is_err(), "nothing published");
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A silent client, with no server: its client answers every confirmed request
@@ -160,8 +160,8 @@ async fn a_requesters_abort_ends_the_clients_transfer_only() {
 #[tokio::test(start_paused = true)]
 async fn a_client_only_node_reassembles_and_takes_a_requesters_abort() {
     let wire = Wire::new();
-    let (mut session, log, _link) = silent_node(&wire).await;
-    let client = session.client().unwrap();
+    let (mut node, log, _link) = silent_node(&wire).await;
+    let client = node.client().unwrap();
     let mut events = client.cov_notifications();
 
     for (seq, part) in notification_segments(0x45, 79).iter().enumerate() {
@@ -185,7 +185,7 @@ async fn a_client_only_node_reassembles_and_takes_a_requesters_abort() {
     assert!(events.try_recv().is_err());
 
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A node of both roles with no client attached: its server acknowledges
@@ -195,9 +195,9 @@ async fn a_client_only_node_reassembles_and_takes_a_requesters_abort() {
 #[tokio::test(start_paused = true)]
 async fn with_no_client_the_server_acknowledges_a_segmented_notification_once() {
     let wire = Wire::new();
-    let (mut session, log, _link) =
+    let (mut node, log, _link) =
         node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
-    let before = session.server_seat_counters();
+    let before = node.server_seat_counters();
 
     for (seq, part) in notification_segments(0x49, 83).iter().enumerate() {
         from_peer(&wire, part);
@@ -213,7 +213,7 @@ async fn with_no_client_the_server_acknowledges_a_segmented_notification_once() 
         )),
         0
     );
-    let after = session.server_seat_counters();
+    let after = node.server_seat_counters();
     assert_eq!(
         after.unclaimed_cov_notifications - before.unclaimed_cov_notifications,
         1,
@@ -221,7 +221,7 @@ async fn with_no_client_the_server_acknowledges_a_segmented_notification_once() 
     );
     assert_eq!(after.apdus - before.apdus, 3, "the seat took each segment");
 
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 /// A Device that receives no segments: the client answers the first
@@ -233,8 +233,8 @@ async fn a_node_that_receives_no_segments_still_aborts_the_first_segment() {
         Segmentation::SEGMENTED_TRANSMIT,
     ] {
         let wire = Wire::new();
-        let (mut session, log, _link) = node(&wire, identity(NODE_DEVICE, mode)).await;
-        let client = session.client().unwrap();
+        let (mut node, log, _link) = node(&wire, identity(NODE_DEVICE, mode)).await;
+        let client = node.client().unwrap();
         from_peer(&wire, &notification_segments(0x47, 81)[0]);
         let Apdu::Abort(aborted) = sent(&log, "the client's Abort", abort(true, 0x47)).await else {
             unreachable!()
@@ -249,7 +249,7 @@ async fn a_node_that_receives_no_segments_still_aborts_the_first_segment() {
         assert_eq!(count(&log, |apdu| matches!(apdu, Apdu::SegmentAck(_))), 0);
 
         drop(client);
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
 }
 
@@ -258,14 +258,14 @@ async fn a_node_that_receives_no_segments_still_aborts_the_first_segment() {
 #[tokio::test(start_paused = true)]
 async fn a_stop_midway_through_a_notification_sends_nothing_more() {
     let wire = Wire::new();
-    let (mut session, log, _link) =
+    let (mut node, log, _link) =
         node(&wire, identity(NODE_DEVICE, Segmentation::SEGMENTED_BOTH)).await;
-    let client = session.client().unwrap();
+    let client = node.client().unwrap();
     from_peer(&wire, &notification_segments(0x48, 82)[0]);
     sent(&log, "the client's Segment-ACK", ack(true, 0x48, 0)).await;
     let before = log.len();
 
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(log.len(), before);
     drop(client);

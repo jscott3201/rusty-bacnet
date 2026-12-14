@@ -1,19 +1,19 @@
 //! A segmented request the node audits, to Device 999 behind the router
-//! (#2617). The client hands it to the session where it would have gone
+//! (#2617). The client hands it to the node where it would have gone
 //! segmented, and its caller's turn at the station and routed path go with
 //! it: a refusal frees both, and the turn ends with the request, not with
 //! its caller.
 //!
-//! After a routed request of several segments the session holds that path
-//! for the APDU timeout times (retries + 1), so these sessions time out in
+//! After a routed request of several segments the node holds that path
+//! for the APDU timeout times (retries + 1), so these nodes time out in
 //! 3 s, keeping that hold shorter than the waits measured here.
 use super::*;
 
-/// How far apart the session sends requests to one station.
+/// How far apart the node sends requests to one station.
 const INTERVAL: Duration = Duration::from_secs(5);
 
-/// The site, its session pacing requests to one station `INTERVAL` apart
-/// and auditing writes. (Before #2617 PR 5b the session was client-only.)
+/// The site, its node pacing requests to one station `INTERVAL` apart
+/// and auditing writes. (Before #2617 PR 5b the node was client-only.)
 async fn paced_site() -> Site {
     let requests = RequestSettings::new()
         .with_apdu_timeout(std::time::Duration::from_secs(3))
@@ -97,9 +97,9 @@ fn paced(went: Duration) -> bool {
 #[tokio::test(start_paused = true)]
 async fn a_refused_segmented_audit_frees_its_turn_and_path() {
     let mut site = paced_site().await;
-    let full: Client = Arc::new(site.session.client().unwrap());
-    let source = Arc::clone(site.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(site.session.database.as_ref().unwrap());
+    let full: Client = Arc::new(site.node.client().unwrap());
+    let source = Arc::clone(site.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(site.node.database.as_ref().unwrap());
     let guard = db.write().await;
     let refused = write(&full);
     wait_until_for(WAIT, "the write holds a slot", async || {
@@ -108,7 +108,7 @@ async fn a_refused_segmented_audit_frees_its_turn_and_path() {
     .await;
     let claimed = tokio::time::Instant::now();
     tokio::time::sleep(Duration::from_secs(10)).await;
-    // The station restricts the session's initiation through its server,
+    // The station restricts the node's initiation through its server,
     // which needs no database guard for it. (Before #2617 PR 5b the test
     // set the node's state through a server seat of its own; the node's
     // server holds its one seat now.)
@@ -150,7 +150,7 @@ async fn a_refused_segmented_audit_frees_its_turn_and_path() {
 #[tokio::test(start_paused = true)]
 async fn the_turn_travels_with_a_segmented_audited_write() {
     let mut site = paced_site().await;
-    let full: Client = Arc::new(site.session.client().unwrap());
+    let full: Client = Arc::new(site.node.client().unwrap());
     let first = write(&full);
     let segment = site.receive().await;
     first.abort();

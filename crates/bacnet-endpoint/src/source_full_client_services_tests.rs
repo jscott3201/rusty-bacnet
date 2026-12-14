@@ -161,10 +161,10 @@ fn rpm_answer(specs: &[ReadAccessSpecification]) -> ReadPropertyMultipleACK {
 async fn an_rpm_records_each_reference_with_its_result() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    unclocked(&session).await;
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
     let mac = peer.local_mac().to_vec();
     let read = spawn_call(&client, move |client| async move {
         client.read_property_multiple(&mac[..], rpm_specs()).await
@@ -215,7 +215,7 @@ async fn an_rpm_records_each_reference_with_its_result() {
         );
     }
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -226,9 +226,9 @@ async fn an_rpm_records_each_reference_with_its_result() {
 async fn an_rpm_of_all_records_each_value_the_answer_reports() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let wildcard = oid(ObjectType::DEVICE, ObjectIdentifier::WILDCARD_INSTANCE);
     let device = oid(ObjectType::DEVICE, 10);
     let mac = peer.local_mac().to_vec();
@@ -291,7 +291,7 @@ async fn an_rpm_of_all_records_each_value_the_answer_reports() {
             .all(|r| r.target_device == BACnetRecipient::Device(device))
     );
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -317,9 +317,9 @@ fn range_answer(request: &ReadRangeRequest, object: ObjectIdentifier) -> ReadRan
 async fn a_full_client_read_range_is_recorded_by_whether_it_was_answered() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let request = ReadRangeRequest {
         object_identifier: target(),
         property_identifier: PropertyIdentifier::LOG_BUFFER,
@@ -357,7 +357,7 @@ async fn a_full_client_read_range_is_recorded_by_whether_it_was_answered() {
         assert_eq!(record.result, expected);
     }
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -368,9 +368,9 @@ async fn a_full_client_read_range_is_recorded_by_whether_it_was_answered() {
 async fn a_full_client_file_read_and_log_query_name_no_property() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let file = oid(ObjectType::FILE, 3);
     let log = oid(ObjectType::AUDIT_LOG, 1);
     let mac = peer.local_mac().to_vec();
@@ -435,7 +435,7 @@ async fn a_full_client_file_read_and_log_query_name_no_property() {
         && r.result.is_none()
         && r.target_value.is_none()));
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -447,10 +447,10 @@ async fn a_full_client_file_read_and_log_query_name_no_property() {
 async fn a_write_records_its_priority_and_value() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database_for(BACnetPriorityFilter::all()), &sink).await;
-    session.start().await.unwrap();
-    unclocked(&session).await;
-    let client = client_of(&session);
+    let mut node = node(database_for(BACnetPriorityFilter::all()), &sink).await;
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
     for (sequence, priority) in [Some(8), None].into_iter().enumerate() {
         let mac = peer.local_mac().to_vec();
         let write = spawn_call(&client, move |client| async move {
@@ -498,7 +498,7 @@ async fn a_write_records_its_priority_and_value() {
         assert!(record.current_value.is_none() && record.target_timestamp.is_none());
     }
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -513,9 +513,9 @@ async fn a_full_client_write_is_filtered_by_its_priority_alone() {
     // Every priority but 8.
     let mut filter = BACnetPriorityFilter::all();
     filter.set(8, false).unwrap();
-    let mut session = session(database_for(filter), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database_for(filter), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let long = [vec![0x75, 33, 0], vec![b'x'; 32]].concat();
     for (priority, value, recorded) in [
         (Some(8), vec![0x21, 1], false),
@@ -553,7 +553,7 @@ async fn a_full_client_write_is_filtered_by_its_priority_alone() {
         }
     }
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -564,9 +564,9 @@ async fn a_full_client_write_is_filtered_by_its_priority_alone() {
 async fn a_full_client_wpm_records_each_write_up_to_the_one_refused() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database_for(BACnetPriorityFilter::all()), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database_for(BACnetPriorityFilter::all()), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let other = oid(ObjectType::ANALOG_VALUE, 8);
     let value = |property_identifier, priority, value: u8| BACnetPropertyValue {
         property_identifier,
@@ -642,7 +642,7 @@ async fn a_full_client_wpm_records_each_write_up_to_the_one_refused() {
         assert_eq!(found.iter().map(|r| r.result).collect::<Vec<_>>(), expected);
     }
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -654,9 +654,9 @@ async fn a_full_client_wpm_records_each_write_up_to_the_one_refused() {
 async fn a_full_client_file_and_list_writes_are_write_records() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(database_for(BACnetPriorityFilter::all()), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database_for(BACnetPriorityFilter::all()), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let file = oid(ObjectType::FILE, 3);
     let mac = peer.local_mac().to_vec();
     let write = spawn_call(&client, move |client| async move {
@@ -713,7 +713,7 @@ async fn a_full_client_file_and_list_writes_are_write_records() {
         assert_eq!(record.target_value, Some(vec![0x21, 7]));
     }
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

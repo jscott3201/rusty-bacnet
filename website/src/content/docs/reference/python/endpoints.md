@@ -23,7 +23,7 @@ Admission is lifecycle-lock acquisition, not Future creation. Explicit
 second start raises BacnetError; context reentry returns this endpoint.
 Close cancels pending connection preparation, then joins earlier admitted
 startup and teardown. A later start may restart without old registrations.
-Cancelled waiters do not abandon admitted session startup or cleanup;
+Cancelled waiters do not abandon admitted node startup or cleanup;
 cancellation can race publication, so always await close for cleanup.
 Setup errors are delivered by awaiting start/context entry. BIPv6/Ethernet
 have no endpoint owner.
@@ -147,7 +147,7 @@ BacnetError at `start()`, naming the path.
 
 `source_audit_reporter` / `audit_recipient` /
 `audit_device_bindings` (#2348): the Audit Reporter, added with
-`add_audit_reporter`, through which the session reports the
+`add_audit_reporter`, through which the node reports the
 ReinitializeDevice resets, backups and restores the server carries
 out, its server's `report_device_reset_local()` calls and the reads
 and writes of its `client()` (#2617), each filtered by the
@@ -162,7 +162,7 @@ router on that network (#2371; network 1 to 65534, MAC 1 to 18
 octets), or a `RoutedTarget` with no `router` for one there, the
 form that can mark the address `one_station=True`, as the text
 `"5:0xFF:one-station"` does (#2738; the
-session learns the router, so one with a `router` raises
+node learns the router, so one with a `router` raises
 ValueError). A confirmed Reporter has no route to a Device bound at a
 broadcast or group form on its network (`b"\xff"`, two octets
 beginning `0x00` or `0xFF`, and the rest `RoutedTarget` lists)
@@ -488,7 +488,7 @@ Add an Audit Reporter for `source_audit_reporter` to select
 (#2348). `audit_level` and `auditable_operations` (bit n for
 AuditOperation n) are required, as on
 `BACnetServer.configure_audit_reporters`, and filter what the
-session reports. Peers can't change them through an endpoint. A
+node reports. Peers can't change them through an endpoint. A
 Reporter that `source_audit_reporter` doesn't select records
 nothing.
 
@@ -567,7 +567,7 @@ and writes (#2617).
 def server(self) -> Awaitable[BACnetServer]
 ```
 
-The `BACnetServer` the endpoint's session runs on its socket
+The `BACnetServer` the endpoint's node runs on its socket
 (#2617): the standalone class, with its runtime calls, on the
 endpoint's one address and its objects. Each call returns a new
 handle on the one server. Its `start()` and `stop()` raise
@@ -1065,7 +1065,7 @@ Add an Audit Reporter for `source_audit_reporter` to select
 (#2348). `audit_level` and `auditable_operations` (bit n for
 AuditOperation n) are required, as on
 `BACnetServer.configure_audit_reporters`, and filter what the
-session reports. Peers can't change them through an endpoint. A
+node reports. Peers can't change them through an endpoint. A
 Reporter that `source_audit_reporter` doesn't select records
 nothing.
 
@@ -1150,7 +1150,7 @@ events from the start.
 def server(self) -> Awaitable[BACnetServer]
 ```
 
-The `BACnetServer` the endpoint's session runs on its hub
+The `BACnetServer` the endpoint's node runs on its hub
 connection (#2617), as `BipEndpoint.server()` gives one.
 
 ### ScEndpoint.local_address
@@ -1185,7 +1185,7 @@ def connection_events(self) -> Awaitable[ScEventIterator]
 
 Subscribe to the SC hub-connector events (#1946), as
 `BACnetClient.connection_events()` does. The first call after a
-start gets the events since the session was built, starting with
+start gets the events since the node was built, starting with
 the first `connected` (#1908); a later call gets the events from
 that call on. A slow reader never holds up the connector: see
 `ScEventIterator.missed`. Iteration ends when the endpoint closes.
@@ -1591,7 +1591,7 @@ Add an Audit Reporter for `source_audit_reporter` to select
 (#2348). `audit_level` and `auditable_operations` (bit n for
 AuditOperation n) are required, as on
 `BACnetServer.configure_audit_reporters`, and filter what the
-session reports. Peers can't change them through an endpoint. A
+node reports. Peers can't change them through an endpoint. A
 Reporter that `source_audit_reporter` doesn't select records
 nothing.
 
@@ -1673,7 +1673,7 @@ answers do.
 def server(self) -> Awaitable[BACnetServer]
 ```
 
-The `BACnetServer` the endpoint's session runs on its serial
+The `BACnetServer` the endpoint's node runs on its serial
 link (#2617), as `BipEndpoint.server()` gives one. Its answers
 wait for this node's token, as the client's requests do.
 
@@ -1708,7 +1708,7 @@ Broadcast one I-Am (MS/TP local broadcast).
 Bounded endpoint snapshot: liveness, identity, transport, leases, policy counts.
 
 The `*_full_drops` keys count what a full queue had no room for, by
-class; a full queue never ends the session (#2635).
+class; a full queue never ends the node (#2635).
 `unconfirmed_full_drops` counts unconfirmed requests (I-Am, Who-Is,
 notifications) past their share of the request queue, which keeps a
 quarter for confirmed requests; `confirmed_full_drops` confirmed
@@ -1738,10 +1738,10 @@ Keys:
 - `confirmed_full_drops: int`
 - `answer_full_drops: int`
 - `policy_full_drops: int`
-- `client_seat_apdus: int`: APDUs handed to the client on the link (#2617), over the session's run.
+- `client_seat_apdus: int`: APDUs handed to the client on the link (#2617), over the node's run.
 - `client_seat_full_drops: int`: APDUs the client's queue refused, never waited for: those it had no room for, and those its tiers held back (copies of unconfirmed requests use at most half of it, confirmed requests to the client all but the quarter kept for its answers). On an endpoint with no server role, a confirmed request refused here is counted here, not in `confirmed_full_drops`.
 - `client_seat_control_full_drops: int`: Network controls dropped the same way.
-- `server_seat_apdus: int`: APDUs handed to the endpoint's server (#2617), over the session's run.
+- `server_seat_apdus: int`: APDUs handed to the endpoint's server (#2617), over the node's run.
 - `server_seat_full_drops: int`: APDUs the server's queue refused, never waited for, as the client's are counted: a confirmed request counted here went unanswered, and its requester's retry is its recovery.
 - `server_seat_unclaimed_cov_notifications: int`: Confirmed COV notifications of either form that came while no client was attached, which the server acknowledged in the client's place and dropped (#3029). One that doesn't decode draws the Reject a client gives it and isn't counted. A segmented one counts once, though each segment counts in `server_seat_apdus`.
 

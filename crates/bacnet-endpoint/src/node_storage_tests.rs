@@ -1,10 +1,10 @@
-//! The Device a session builds keeps what peers write to it in the file
-//! `device_storage_path` names (#2730): a session started again on the
+//! The Device a node builds keeps what peers write to it in the file
+//! `device_storage_path` names (#2730): a node started again on the
 //! path serves a written Description to a peer on the in-memory link. The
 //! node's build refuses the path beside a database of the node's, on a
 //! silent client, and on its server's builder, which takes none of its
 //! own.
-use crate::session::server_seat::tests::wire::Wire;
+use crate::node::server_seat::tests::wire::Wire;
 use crate::{Node, NodeBuilder, read_only_server};
 use bacnet_client::client::BACnetClient;
 use bacnet_objects::object_profile::{FileTagsPersistence, TagsPersistence};
@@ -32,7 +32,7 @@ impl Scratch {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(std::env::temp_dir().join(format!(
-            "rusty-session-storage-{}-{}",
+            "rusty-node-storage-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         )))
@@ -49,10 +49,10 @@ impl Drop for Scratch {
     }
 }
 
-/// A session on node [`NODE`] of `wire`, with Device [`NODE_DEVICE`] and
+/// A node at [`NODE`] of `wire`, with Device [`NODE_DEVICE`] and
 /// no database, a server that lets peers write, and its Device kept at
 /// `path`.
-fn session(wire: &Wire, path: &Path) -> NodeBuilder<Prebuilt<TestTransport>> {
+fn storing_node(wire: &Wire, path: &Path) -> NodeBuilder<Prebuilt<TestTransport>> {
     Node::builder(Prebuilt::new(wire.port(NODE).build()))
         .device(identity())
         .device_storage_path(path)
@@ -88,13 +88,13 @@ async fn description(wire: &Wire, write: Option<&str>) -> String {
 }
 
 /// A peer's written Description is saved before it is answered, and a
-/// session started again on the path serves it.
+/// node started again on the path serves it.
 #[tokio::test(start_paused = true)]
-async fn a_session_started_again_on_the_path_serves_the_written_description() {
+async fn a_node_started_again_on_the_path_serves_the_written_description() {
     let scratch = Scratch::new();
     let path = scratch.file();
     let wire = Wire::new();
-    let mut node = session(&wire, &path).start().await.unwrap();
+    let mut node = storing_node(&wire, &path).start().await.unwrap();
     assert_eq!(description(&wire, Some("Lobby")).await, "Lobby");
     let device = ObjectIdentifier::new(ObjectType::DEVICE, NODE_DEVICE).unwrap();
     let saved = FileTagsPersistence::new(&path)
@@ -106,7 +106,7 @@ async fn a_session_started_again_on_the_path_serves_the_written_description() {
     drop(node);
 
     let wire = Wire::new();
-    let mut node = session(&wire, &path).start().await.unwrap();
+    let mut node = storing_node(&wire, &path).start().await.unwrap();
     assert_eq!(description(&wire, None).await, "Lobby");
     node.stop().await.unwrap();
 }
@@ -119,8 +119,8 @@ async fn refused(node: NodeBuilder<Prebuilt<TestTransport>>) -> String {
 /// The node's build refuses the path, before the link is opened, where the
 /// node builds no Device for a server: beside its own database, on a
 /// silent client, and named on the server's builder rather than the node.
-/// (Before #2617 PR 5b the session's start refused these; a client-only
-/// session and a serving one with no identity are both a silent client
+/// (Before #2617 PR 5b the node's start refused these; a client-only
+/// node and a serving one with no identity are both a silent client
 /// now.)
 #[tokio::test(start_paused = true)]
 async fn a_path_the_node_cannot_use_is_refused_at_build() {
@@ -128,7 +128,7 @@ async fn a_path_the_node_cannot_use_is_refused_at_build() {
     let path = scratch.file();
     let wire = Wire::new();
 
-    let given = session(&wire, &path).database(identity().build_database().unwrap());
+    let given = storing_node(&wire, &path).database(identity().build_database().unwrap());
     let error = refused(given).await;
     assert!(error.contains("given a database"), "{error}");
 

@@ -2,7 +2,7 @@
 
 use bacnet_endpoint_core::seat::{ClientSeatCounters, ServerSeatCounters};
 
-use super::PolicyCountersSnapshot;
+use super::ClassifierCounters;
 
 /// One sample of a node's counters ([`Node::counters`](super::Node::counters)).
 ///
@@ -15,7 +15,7 @@ pub struct NodeCounters {
     /// What the node's classifier did with what no role took: policy
     /// outcomes, requests with no server to take them, answers no request
     /// holds, and what its full queues had no room for.
-    pub classifier: PolicyCountersSnapshot,
+    pub classifier: ClassifierCounters,
     /// What the client's seat was handed, and what it dropped because the
     /// client had left its queue full.
     pub client_seat: ClientSeatCounters,

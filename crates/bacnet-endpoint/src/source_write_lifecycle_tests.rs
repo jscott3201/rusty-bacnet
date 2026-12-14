@@ -16,11 +16,11 @@ const PAST_THE_DEADLINES: Duration = Duration::from_secs(4);
 async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop() {
     let (peer, mut requests) = network().await;
     let (sink, _records) = network().await;
-    let mut session = session(write_database(false), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
-    let source = Arc::clone(session.source_audit.as_ref().unwrap());
-    let database = Arc::clone(session.database.as_ref().unwrap());
+    let mut node = node(write_database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
+    let source = Arc::clone(node.source_audit.as_ref().unwrap());
+    let database = Arc::clone(node.database.as_ref().unwrap());
     let guard = database.write().await;
     let mut tasks = Vec::new();
     for n in 0..SLOTS {
@@ -35,7 +35,7 @@ async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop(
         source.available_operations() == 0
     })
     .await;
-    assert_eq!(session.coordinator.active_count().unwrap(), 0);
+    assert_eq!(node.coordinator.active_count().unwrap(), 0);
     // One more waits for a slot, in its caller's task (#2617).
     let waiter = start_write(
         &client,
@@ -46,10 +46,10 @@ async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop(
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(!waiter.is_finished());
     tasks.push(waiter);
-    // Seal while the admitted ones wait for the DB in the session's tasks
+    // Seal while the admitted ones wait for the DB in the node's tasks
     // (#2755): no lease or egress yet.
-    let coordinator = Arc::clone(&session.coordinator);
-    let stop = session.stop();
+    let coordinator = Arc::clone(&node.coordinator);
+    let stop = node.stop();
     tokio::pin!(stop);
     assert!(timeout(Duration::from_millis(10), &mut stop).await.is_err());
     assert!(source.sealed());
@@ -68,9 +68,9 @@ async fn source_write_whole_operation_capacity_bounds_prelease_waiters_and_stop(
 async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(write_database(true), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(write_database(true), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let mut first_notification = None;
     for _ in 0..64 {
         let read = start_write(
@@ -89,7 +89,7 @@ async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
             first_notification = Some(envelope);
         }
     }
-    assert_eq!(session.coordinator.active_count().unwrap(), 64);
+    assert_eq!(node.coordinator.active_count().unwrap(), 64);
     let read = start_write(
         &client,
         peer.local_mac(),
@@ -104,7 +104,7 @@ async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
         "delivery exhaustion cannot replace RP result"
     );
     assert_eq!(
-        reliability(&session).await,
+        reliability(&node).await,
         Reliability::COMMUNICATION_FAILURE.to_raw()
     );
     assert!(
@@ -124,11 +124,11 @@ async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
     )
     .await;
     wait_until_for(WAIT, "63 invoke IDs are active", async || {
-        session.coordinator.active_count().unwrap() == 63
+        node.coordinator.active_count().unwrap() == 63
     })
     .await;
     assert_eq!(
-        reliability(&session).await,
+        reliability(&node).await,
         Reliability::COMMUNICATION_FAILURE.to_raw(),
         "earlier success cannot erase later overload"
     );
@@ -136,7 +136,7 @@ async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
     wait_until_for(
         PAST_THE_DEADLINES,
         "the deadlines to reclaim every ID",
-        async || session.coordinator.active_count().unwrap() == 0,
+        async || node.coordinator.active_count().unwrap() == 0,
     )
     .await;
     assert!(records.try_recv().is_err());
@@ -162,10 +162,10 @@ async fn source_write_audit_capacity_deadline_health_and_later_recovery() {
     )
     .await;
     wait_until_for(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
-        reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
+        reliability(&node).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
@@ -175,15 +175,15 @@ async fn source_write_stop_and_drop_cancel_owned_work_with_held_client_clones() 
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for stop in [true, false] {
-        let mut session = session(write_database(true), &sink).await;
-        session.client_config.requests = session
+        let mut node = node(write_database(true), &sink).await;
+        node.client_config.requests = node
             .client_config
             .requests
             .with_apdu_timeout(std::time::Duration::from_secs(60));
-        session.start().await.unwrap();
-        let client = client_of(&session);
-        let weak_db = Arc::downgrade(session.database.as_ref().unwrap());
-        let coordinator = Arc::clone(&session.coordinator);
+        node.start().await.unwrap();
+        let client = client_of(&node);
+        let weak_db = Arc::downgrade(node.database.as_ref().unwrap());
+        let coordinator = Arc::clone(&node.coordinator);
         let pending = start_write(
             &client,
             peer.local_mac(),
@@ -193,9 +193,9 @@ async fn source_write_stop_and_drop_cancel_owned_work_with_held_client_clones() 
         let request = receive(&mut requests).await;
         let (invoke, rp) = write_request(&request);
         if stop {
-            session.stop().await.unwrap();
+            node.stop().await.unwrap();
         }
-        drop(session);
+        drop(node);
         assert!(bounded_for(WAIT, pending).await.unwrap().is_err());
         send(&peer, &request.source_mac, write_ack(invoke, &rp)).await;
         assert!(
@@ -231,9 +231,9 @@ async fn source_write_captures_recipient_and_policy_before_peer_completion() {
     let (peer, mut requests) = network().await;
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
-    let mut session = session(write_database(false), &old).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(write_database(false), &old).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let pending = write_value(
         &client,
         peer.local_mac(),
@@ -244,19 +244,17 @@ async fn source_write_captures_recipient_and_policy_before_peer_completion() {
     );
     let envelope = receive(&mut requests).await;
     let (invoke, wp) = write_request(&envelope);
-    session
-        .write_audit_recipient(Some(BACnetRecipient::Address(
-            bacnet_types::constructed::BACnetAddress {
-                network_number: 0,
-                mac_address: MacAddr::from_slice(new.local_mac()),
-            },
-        )))
-        .await
-        .unwrap();
+    node.write_audit_recipient(Some(BACnetRecipient::Address(
+        bacnet_types::constructed::BACnetAddress {
+            network_number: 0,
+            mac_address: MacAddr::from_slice(new.local_mac()),
+        },
+    )))
+    .await
+    .unwrap();
     notification(&receive(&mut old_records).await, false);
     notification(&receive(&mut new_records).await, false);
-    session
-        .database
+    node.database
         .as_ref()
         .unwrap()
         .write()
@@ -296,7 +294,7 @@ async fn source_write_captures_recipient_and_policy_before_peer_completion() {
             .is_err()
     );
     assert!(old_records.try_recv().is_err());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     old.stop().await.unwrap();
     new.stop().await.unwrap();

@@ -1,5 +1,5 @@
-//! ReinitializeDevice Audit records on an endpoint session (Clause 19.6,
-//! Table 19-5, #1564): the session's Reporter records an accepted reset,
+//! ReinitializeDevice Audit records on an endpoint node (Clause 19.6,
+//! Table 19-5, #1564): the node's Reporter records an accepted reset,
 //! backup or restore step from the requester, and nothing for
 //! ACTIVATE_CHANGES or any refusal.
 use super::*;
@@ -49,14 +49,13 @@ const REFUSE: u8 = 1;
 const PANIC: u8 = 2;
 const FAIL: u8 = 3;
 
-/// The session's own address, learned from a frame it sends `peer`.
-async fn session_mac(
-    session: &Node<TestTransport>,
+/// The node's own address, learned from a frame it sends `peer`.
+async fn node_mac(
+    node: &Node<TestTransport>,
     peer: &NetworkLayer<TestTransport>,
     replies: &mut bacnet_network::layer::ApduReceiver,
 ) -> MacAddr {
-    session
-        .egress
+    node.egress
         .as_ref()
         .unwrap()
         .send_apdu(
@@ -75,7 +74,7 @@ async fn session_mac(
 
 async fn reinitialize(
     peer: &NetworkLayer<TestTransport>,
-    session: &[u8],
+    node: &[u8],
     replies: &mut bacnet_network::layer::ApduReceiver,
     state: ReinitializedState,
     password: Option<&str>,
@@ -90,7 +89,7 @@ async fn reinitialize(
     .unwrap();
     send(
         peer,
-        session,
+        node,
         Apdu::ConfirmedRequest(ConfirmedRequest {
             segmented: false,
             more_follows: false,
@@ -163,9 +162,9 @@ async fn endpoint_records_accepted_reinitialize_requests_only() {
             },
             ..Default::default()
         });
-    let mut session = session_with(bus_port(), db, &sink, server).await;
-    session.start().await.unwrap();
-    let mac = session_mac(&session, &peer, &mut replies).await;
+    let mut node = node_with(bus_port(), db, &sink, server).await;
+    node.start().await.unwrap();
+    let mac = node_mac(&node, &peer, &mut replies).await;
     let requester = BACnetRecipient::Address(BACnetAddress {
         network_number: 0,
         mac_address: MacAddr::from_slice(peer.local_mac()),
@@ -208,14 +207,14 @@ async fn endpoint_records_accepted_reinitialize_requests_only() {
         assert_eq!(record.result, None);
         sequence += 1;
     }
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     sink.stop().await.unwrap();
     peer.stop().await.unwrap();
 }
 
-/// Point the session's Reporter at `level` and `operations`.
+/// Point the node's Reporter at `level` and `operations`.
 async fn configure_reporter(
-    session: &Node<TestTransport>,
+    node: &Node<TestTransport>,
     level: AuditLevel,
     operations: &[AuditOperation],
 ) {
@@ -223,8 +222,7 @@ async fn configure_reporter(
     for operation in operations {
         flags.insert(*operation);
     }
-    session
-        .database
+    node.database
         .as_ref()
         .unwrap()
         .write()
@@ -253,26 +251,26 @@ async fn endpoint_records_a_local_reset_through_the_reporters_filters() {
     let (sink, mut records) = network().await;
     let mut db = database(false);
     db.set_clock_reader(None);
-    let mut session = session(db, &sink).await;
-    assert!(session.report_device_reset_local().await.is_err());
-    session.start().await.unwrap();
+    let mut node = node(db, &sink).await;
+    assert!(node.report_device_reset_local().await.is_err());
+    node.start().await.unwrap();
     // Filtered out by the operations, then by the level.
     configure_reporter(
-        &session,
+        &node,
         AuditLevel::AUDIT_ALL,
         &[AuditOperation::DEVICE_BACKUP],
     )
     .await;
-    session.report_device_reset_local().await.unwrap();
-    configure_reporter(&session, AuditLevel::NONE, &[AuditOperation::DEVICE_RESET]).await;
-    session.report_device_reset_local().await.unwrap();
+    node.report_device_reset_local().await.unwrap();
+    configure_reporter(&node, AuditLevel::NONE, &[AuditOperation::DEVICE_RESET]).await;
+    node.report_device_reset_local().await.unwrap();
     configure_reporter(
-        &session,
+        &node,
         AuditLevel::AUDIT_ALL,
         &[AuditOperation::DEVICE_RESET],
     )
     .await;
-    session.report_device_reset_local().await.unwrap();
+    node.report_device_reset_local().await.unwrap();
     let (record, _) = notification(&receive(&mut records).await, false);
     let device = BACnetRecipient::Device(oid(ObjectType::DEVICE, 123));
     assert_eq!(record.operation, AuditOperation::DEVICE_RESET);
@@ -284,15 +282,15 @@ async fn endpoint_records_a_local_reset_through_the_reporters_filters() {
     assert_eq!(record.result, None);
     tokio::time::sleep(WAIT).await;
     assert!(records.try_recv().is_err(), "one record only");
-    session.stop().await.unwrap();
-    assert!(session.report_device_reset_local().await.is_err());
+    node.stop().await.unwrap();
+    assert!(node.report_device_reset_local().await.is_err());
     sink.stop().await.unwrap();
 }
 
 /// A local reset report polled once while the application held the
 /// database, and never again, holds no guard once the application lets go
 /// (#2759): the database is free at once, and the record goes out, the
-/// session's task having made it. Polled again, the call returns. A report
+/// node's task having made it. Polled again, the call returns. A report
 /// whose caller went while it waited makes no record and takes no number.
 #[tokio::test(start_paused = true)]
 async fn a_reset_report_whose_caller_stopped_polling_holds_no_guard() {
@@ -300,22 +298,22 @@ async fn a_reset_report_whose_caller_stopped_polling_holds_no_guard() {
     let (sink, mut records) = network().await;
     let mut db = database(false);
     db.set_clock_reader(None);
-    let mut session = session(db, &sink).await;
-    session.start().await.unwrap();
+    let mut node = node(db, &sink).await;
+    node.start().await.unwrap();
     configure_reporter(
-        &session,
+        &node,
         AuditLevel::AUDIT_ALL,
         &[AuditOperation::DEVICE_RESET],
     )
     .await;
-    let database = Arc::clone(session.database.as_ref().unwrap());
+    let database = Arc::clone(node.database.as_ref().unwrap());
     let noop = &mut Context::from_waker(Waker::noop());
     let guard = database.write().await;
-    let mut gone = Box::pin(session.report_device_reset_local());
+    let mut gone = Box::pin(node.report_device_reset_local());
     assert!(gone.as_mut().poll(noop).is_pending());
     tokio::time::sleep(Duration::from_millis(1)).await;
     drop(gone);
-    let mut parked = Box::pin(session.report_device_reset_local());
+    let mut parked = Box::pin(node.report_device_reset_local());
     assert!(parked.as_mut().poll(noop).is_pending());
     tokio::time::sleep(Duration::from_millis(1)).await;
     drop(guard);
@@ -327,6 +325,6 @@ async fn a_reset_report_whose_caller_stopped_polling_holds_no_guard() {
     drop(parked);
     tokio::time::sleep(WAIT).await;
     assert!(records.try_recv().is_err(), "one record only");
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

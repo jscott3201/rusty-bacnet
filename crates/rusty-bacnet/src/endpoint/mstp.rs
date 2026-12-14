@@ -213,7 +213,7 @@ impl PyMstpEndpoint {
     ///         Device claims: 22 (default), 23 or 24; any other is a
     ///         ValueError naming those. The Device's Protocol_Revision and
     ///         Protocol_Object_Types_Supported follow it.
-    ///     queue_capacity / apdu_timeout_ms / apdu_retries: Session tuning
+    ///     queue_capacity / apdu_timeout_ms / apdu_retries: Node tuning
     ///         (queue_capacity default 256; a full queue drops and counts,
     ///         see `status()`'s `*_full_drops`). The APDU timeout and
     ///         retries (default 6000 ms and 3) time the client role's
@@ -475,7 +475,7 @@ impl PyMstpEndpoint {
         })
     }
 
-    /// Start on context entry, or reuse the already running session.
+    /// Start on context entry, or reuse the already running node.
     fn __aenter__<'py>(slf: Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         crate::logging_bridge::refresh_at_start(py);
         let self_ref = slf.clone().unbind();
@@ -515,7 +515,7 @@ impl PyMstpEndpoint {
         crate::py_async::future_into_py(py, client)
     }
 
-    /// The `BACnetServer` the endpoint's session runs on its serial link
+    /// The `BACnetServer` the endpoint's node runs on its serial link
     /// (#2617), as `BipEndpoint.server()` gives one. Its answers wait for
     /// this node's token as the client's requests do.
     fn server<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {

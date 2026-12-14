@@ -1,7 +1,7 @@
 //! RB-16 SC proof: one device over constrained-TLS hub, durable identity.
 //!
 //! Local constrained-TLS hub (`ScHub::start_with_uuid(127.0.0.1:0)` +
-//! test-PKI CA) + controlled peers through the NEW real-hub endpoint session
+//! test-PKI CA) + controlled peers through the NEW real-hub endpoint node
 //! constructor (`Node::builder(ScSocketLink)` over a dialled hub socket;
 //! loopback-only before RB-16). One SC node connection; kill/reconnect with VMAC+UUID preserved
 //! (vs transient); route/context preservation (VMAC source + verified
@@ -200,7 +200,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
         .server(read_only_server())
         .build()
         .await
-        .expect("hub session must build");
+        .expect("hub node must build");
     endpoint.start().await.unwrap();
     assert!(endpoint.is_running());
     // Second start errs (start-once, one connection).
@@ -299,7 +299,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
         other => panic!("expected I-Am broadcast, got {other:?}"),
     }
 
-    // Transport admin while roles run: hub status + narrow session borrow.
+    // Transport admin while roles run: hub status + narrow node borrow.
     let status = hub.status().await;
     assert!(status.listening);
     assert!(status.client_count >= 2, "hub sees endpoint + peer");
@@ -309,7 +309,7 @@ async fn sc_one_node_bidirectional_with_provenance_and_admin() {
     assert!(endpoint.identity().is_some());
 
     // Role-attempt-to-stop-transport fails: roles expose no stop/transport;
-    // session stop-once holds; post-stop role calls fail closed.
+    // node stop-once holds; post-stop role calls fail closed.
     let detached = endpoint.client().unwrap();
     endpoint.stop().await.unwrap();
     assert!(endpoint.stop().await.is_err());
@@ -341,7 +341,7 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
     let uuid = [0x33; 16];
     let id = identity_with_sc(3001, vmac, uuid);
 
-    // First connection: real hub session, bidirectional smoke.
+    // First connection: real hub node, bidirectional smoke.
     let ws1 = dial_node(hub_port, ca.node_tls.clone()).await;
     let mut s1 = Node::builder(ScSocketLink::new(ws1, vmac, uuid))
         .device(id.clone())
@@ -367,7 +367,7 @@ async fn sc_kill_reconnect_preserves_vmac_uuid_vs_transient() {
     assert_eq!(src1.as_slice(), &vmac);
     let _ = bounded_for(WAIT, t).await.unwrap().expect("failed");
 
-    // Kill: stop the session (clean Disconnect). Hub stays up.
+    // Kill: stop the node (clean Disconnect). Hub stays up.
     s1.stop().await.unwrap();
 
     // Reconnect with the SAME durable VMAC+UUID (new socket, same identity).
