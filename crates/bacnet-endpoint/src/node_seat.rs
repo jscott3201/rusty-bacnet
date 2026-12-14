@@ -1,10 +1,10 @@
-//! The session's client: a `BACnetClient` on the session's link (#2617).
+//! The node's client: a `BACnetClient` on the node's link (#2617).
 use super::*;
 use bacnet_client::client::{BACnetClient, ClientOptions};
 use bacnet_endpoint_core::seat::{CLIENT_SEAT_QUEUE, ClientSeat, ClientSeatCounters, SeatRoles};
 
 impl<T: TransportPort + 'static> Node<T> {
-    /// A seat for a client on this session's link: its network layer
+    /// A seat for a client on this node's link: its network layer
     /// and invoke-ID coordinator, shared, and queues for what is the
     /// client's to receive.
     fn client_seat(&self) -> Result<ClientSeat<T>, Error> {
@@ -22,18 +22,18 @@ impl<T: TransportPort + 'static> Node<T> {
             )
     }
 
-    /// The session's client: a [`BACnetClient`] on this session's link,
+    /// The node's client: a [`BACnetClient`] on this node's link,
     /// beside its server role, with one transport, one address and one pool
     /// of invoke IDs.
     ///
     /// It is the client a transport of its own gives, with every call that
     /// one has: discovery, segmented reads, files, COV, router discovery,
     /// and, through `transport()`, the link's own calls and frame tap. It
-    /// takes the session's client timers and APDU length, with a Device or
+    /// takes the node's client timers and APDU length, with a Device or
     /// without. `bacnet_ops::Client::over` takes it as it is.
     /// See [`BACnetClient::start_on_seat`] for what a seat changes.
     ///
-    /// The session must be running. One client at a time: another is
+    /// The node must be running. One client at a time: another is
     /// refused until the first is dropped. The client is the caller's to
     /// keep, share behind an `Arc`, or move into a task.
     ///
@@ -44,7 +44,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// ReadRange, AtomicReadFile, AuditLogQuery, WriteProperty,
     /// WritePropertyMultiple, AtomicWriteFile, AddListElement and
     /// RemoveListElement. Each is admitted by the Reporter's settings and
-    /// then owned by the session, so a caller that goes away loses neither
+    /// then owned by the node, so a caller that goes away loses neither
     /// the request nor its records. At most 64 are held at once, and at
     /// most 4 by one station on the link or by the stations of another
     /// network together (#2652). Past them a request waits for a slot in
@@ -55,7 +55,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// slot only as it is polled, so one its caller no longer polls holds
     /// none; an admitted one takes the node's database guard in its
     /// caller's task only when it is free at once, and otherwise waits for
-    /// it in a task the session owns, so its caller never holds the guard
+    /// it in a task the node owns, so its caller never holds the guard
     /// (#2755). A write sent with a priority is a command at that
     /// priority, which the Audit_Priority_Filter applies to; one without a
     /// priority is not filtered by priority. An audited
@@ -65,10 +65,10 @@ impl<T: TransportPort + 'static> Node<T> {
     /// them. An unaudited write sends its value as given, as a standalone
     /// client does. Not audited yet: WriteGroup, subscriptions, object and
     /// device management, alarm acknowledgment and life safety. An
-    /// operation cut off by a stop, of the session or of the client, is not
+    /// operation cut off by a stop, of the node or of the client, is not
     /// recorded.
     ///
-    /// **Segmentation.** The client does what the session's Device says
+    /// **Segmentation.** The client does what the node's Device says
     /// (#2617). With an identity ([`NodeBuilder::device`]) that receives
     /// segments (SEGMENTED_RECEIVE, or SEGMENTED_BOTH, the default) it
     /// accepts segmented answers and states in each request that it takes
@@ -84,7 +84,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// so one peer may hold a transaction with each role under the same
     /// invoke ID. Each role keeps its own reassembly limits (the client 64
     /// answers at once; the server 128 requests, 16 from one peer), so one
-    /// role's transfers never take the other's room. A session without an
+    /// role's transfers never take the other's room. A node without an
     /// identity leaves the client its own defaults: segmented both ways,
     /// with its APDU timeout as its segment timeout. When the Device
     /// receives segments, the client also reassembles a COV notification of
@@ -113,11 +113,11 @@ impl<T: TransportPort + 'static> Node<T> {
     /// operator's own tool may start its client outside the node's control
     /// with [`client_with`](Self::client_with) and
     /// [`ClientOptions::with_node_dcc_override`], an override of Clause 16.1
-    /// the session warns about. A segmented answer no request of the node's
+    /// the node warns about. A segmented answer no request of the node's
     /// holds comes to this client, which aborts it as an idle client does
     /// (Clause 5.4.4.1).
     ///
-    /// **A client that falls behind.** The session never waits for the
+    /// **A client that falls behind.** The node never waits for the
     /// client: what its seat's queue has no room for is dropped and counted
     /// in [`client_seat_counters`](Self::client_seat_counters). The queue
     /// has three tiers (#2635): copies of unconfirmed requests (I-Ams,
@@ -128,7 +128,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// I-Ams from its own discovery, or of such answers, then shuts out
     /// neither its COV notifications nor its answers.
     ///
-    /// **Stopping.** One [`stop`](Self::stop) stops the session, whether
+    /// **Stopping.** One [`stop`](Self::stop) stops the node, whether
     /// the client is still alive or not (#2617): it ends the client's
     /// tasks, fails its open requests and stops the link. From then on the
     /// client sends nothing: each request and each Who-Is or other
@@ -137,13 +137,13 @@ impl<T: TransportPort + 'static> Node<T> {
     /// BVLC call, fails with the transport's stopped error. Dropping the
     /// client after that changes nothing, and the client's own
     /// [`BACnetClient::stop`] is not needed. That stop ends the client
-    /// alone, and the session then gives another: the invoke IDs of the
+    /// alone, and the node then gives another: the invoke IDs of the
     /// requests it ended stay taken for one APDU timeout past each
     /// request's end (a send still in progress has to return first), so the next
     /// client or the server never sends one to the same device while the
     /// stopped client's frame may still go out (#3024).
     ///
-    /// Dropping the session without a stop ends the client the same way
+    /// Dropping the node without a stop ends the client the same way
     /// and aborts the link ([`TransportPort::abort`]), even while the client
     /// still holds it: nothing graceful is sent (no BACnet/SC disconnect,
     /// for one) and nothing is waited for. The link's sockets close as the
@@ -159,13 +159,13 @@ impl<T: TransportPort + 'static> Node<T> {
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), bacnet_types::error::Error> {
     /// let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-    /// let mut session = Node::builder(Prebuilt::new(transport))
+    /// let mut node = Node::builder(Prebuilt::new(transport))
     ///     .device(DeviceIdentity::new(1001, 42)?)
     ///     .start()
     ///     .await?;
-    /// let client = session.client()?;
+    /// let client = node.client()?;
     /// client.who_is(Broadcast::Global, None).await?;
-    /// session.stop().await?;
+    /// node.stop().await?;
     /// // The client is still alive; its calls now fail.
     /// assert!(client.who_is(Broadcast::Global, None).await.is_err());
     /// # Ok(())
@@ -181,7 +181,7 @@ impl<T: TransportPort + 'static> Node<T> {
     /// DeviceCommunicationControl ([`ClientOptions::with_node_dcc_override`]).
     pub fn client_with(&self, options: ClientOptions) -> Result<BACnetClient<T>, Error> {
         let mut config = self.client_config.clone();
-        // The session keeps the Device's raw ceiling; a request states the
+        // The node keeps the Device's raw ceiling; a request states the
         // largest standard length at or below it.
         config.max_apdu_length =
             bacnet_encoding::apdu::max_apdu_header_at_or_below(u32::from(config.max_apdu_length))?;
@@ -207,7 +207,7 @@ impl<T: TransportPort + 'static> Node<T> {
 
 /// A seat nobody reads while a burst arrives (#2635).
 #[cfg(test)]
-#[path = "session_seat_tests.rs"]
+#[path = "node_seat_tests.rs"]
 mod tests;
 
 /// A stopped client's invoke IDs stay leased while its frame may still go

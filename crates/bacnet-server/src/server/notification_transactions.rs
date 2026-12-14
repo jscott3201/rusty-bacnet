@@ -216,7 +216,7 @@ impl NotificationTransactions {
         Self::with_coordinator(Arc::new(OutboundTransactionCoordinator::new()))
     }
 
-    /// Lease from `coordinator`: a node's pool, on a seat or for a session's
+    /// Lease from `coordinator`: a node's pool, on a seat or for a node's
     /// source Audit, whose reserves (#2617) decide how much of it these
     /// transactions may hold.
     #[doc(hidden)]

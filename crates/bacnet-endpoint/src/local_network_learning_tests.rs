@@ -1,8 +1,8 @@
-//! How an endpoint session learns its network's number (#2839): by the one
+//! How an endpoint node learns its network's number (#2839): by the one
 //! shared rule the standalone client and server learn by (#2826). Only the
 //! answers to the node's own What-Is-Network-Number count, when they all
 //! name one number, and a new number is taken only after no router on the
-//! link answers that it routes there. The session's client follows the
+//! link answers that it routes there. The node's client follows the
 //! node's number, so a forged announcement never makes it treat a device
 //! behind a router as a station on this link.
 use super::*;
@@ -16,23 +16,23 @@ fn number_is(number: u16, flag: u8) -> Bytes {
 }
 
 impl Endpoint {
-    /// The node's number, as every sender of the session reads it.
+    /// The node's number, as every sender of the node reads it.
     fn number(&self) -> Option<u16> {
         self.slot().get()
     }
 
     fn slot(&self) -> &bacnet_network::network_number::LocalNetworkNumber {
-        self.session.egress.as_ref().unwrap().local_network_number()
+        self.node.egress.as_ref().unwrap().local_network_number()
     }
 
-    /// Hand the session a Network-Number-Is broadcast from station `from`
+    /// Hand the node a Network-Number-Is broadcast from station `from`
     /// and let its Number task take it in.
     async fn hears(&self, from: u8, number: u16, flag: u8) {
         self.deliver(mac(from), number_is(number, flag), true).await;
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
 
-    /// The network messages the session broadcast since the last look.
+    /// The network messages the node broadcast since the last look.
     fn asked(&mut self) -> Vec<Vec<u8>> {
         let mut asked = Vec::new();
         while let Ok(sent) = self.sent.try_recv() {
@@ -57,7 +57,7 @@ impl Endpoint {
 }
 
 /// One announcement nobody asked for, flagged configured, sets nothing: the
-/// session asks, once, and with no answer in the window it holds no number.
+/// node asks, once, and with no answer in the window it holds no number.
 /// This is also the link whose router is too old to answer
 /// What-Is-Network-Number: the number stays unknown, and reads keep their
 /// network numbers.
@@ -88,9 +88,9 @@ async fn an_unsolicited_announcement_decides_nothing() {
 }
 
 /// The forgery of #2839: a station announces the number of a network the
-/// session reaches through a router, flagged configured, and answers the
-/// session's question too. The router check refuses the number, because a
-/// router on the link routes there, so the session's client goes on
+/// node reaches through a router, flagged configured, and answers the
+/// node's question too. The router check refuses the number, because a
+/// router on the link routes there, so the node's client goes on
 /// reading devices on that network through the router.
 #[tokio::test(start_paused = true)]
 async fn a_forged_number_never_makes_a_routed_device_local() {
@@ -119,7 +119,7 @@ async fn a_forged_number_never_makes_a_routed_device_local() {
     }
 }
 
-/// The same forgery against a number the session learned honestly: the
+/// The same forgery against a number the node learned honestly: the
 /// learned number stays, and the routed network stays routed.
 #[tokio::test(start_paused = true)]
 async fn a_forged_number_never_replaces_a_learned_one_a_router_contradicts() {
@@ -148,7 +148,7 @@ async fn a_forged_number_never_replaces_a_learned_one_a_router_contradicts() {
 }
 
 /// Answers that name two numbers decide nothing, whatever their flags: the
-/// session holds no number, asks no router, and counts the window.
+/// node holds no number, asks no router, and counts the window.
 #[tokio::test(start_paused = true)]
 async fn answers_that_disagree_decide_nothing() {
     for role in KINDS {
@@ -165,9 +165,9 @@ async fn answers_that_disagree_decide_nothing() {
     }
 }
 
-/// A registered Network Port's configured number is the session's whatever
+/// A registered Network Port's configured number is the node's whatever
 /// it hears: announcements of another number, flagged configured or not,
-/// change nothing, and the session asks nothing.
+/// change nothing, and the node asks nothing.
 #[tokio::test(start_paused = true)]
 async fn a_registered_ports_configured_number_is_untouched_and_asks_nothing() {
     let port = oid(ObjectType::NETWORK_PORT, 2);
@@ -197,13 +197,13 @@ async fn a_registered_ports_configured_number_is_untouched_and_asks_nothing() {
     endpoint.stop().await;
 }
 
-/// The router answered the session's question, and a station names another
+/// The router answered the node's question, and a station names another
 /// number, one no router routes to, right at the window's close: just
 /// before it, the two answers disagree and decide nothing; just after it,
 /// the announcement is one nobody asked for. Either way the station's
-/// number is never the session's. (An answer stamped before the close that
+/// number is never the node's. (An answer stamped before the close that
 /// reaches the owner after it is tested on the owner itself: here the
-/// session's own tasks take every frame in order.)
+/// node's own tasks take every frame in order.)
 #[tokio::test(start_paused = true)]
 async fn an_answer_at_the_windows_close_never_moves_the_number() {
     const UNUSED: u16 = 99;
@@ -243,14 +243,14 @@ async fn an_answer_at_the_windows_close_never_moves_the_number() {
     }
 }
 
-/// An answer the session's own queue turned away, full, may have been the
+/// An answer the node's own queue turned away, full, may have been the
 /// one that disagreed: the number is refused. While the router check for
-/// one agreed number listens, the session's client asks again and more
+/// one agreed number listens, the node's client asks again and more
 /// Number controls come than the owner's queue holds. The check's number is
 /// refused, for what the node missed meanwhile, and so is the window of the
 /// second question, whose answers the queue may have dropped.
 #[tokio::test(start_paused = true)]
-async fn an_answer_lost_to_the_sessions_full_queue_refuses_the_number() {
+async fn an_answer_lost_to_the_nodes_full_queue_refuses_the_number() {
     let mut endpoint = Endpoint::started(Kind::Device, false).await;
     endpoint.hears(ROUTER, THIS_NETWORK, 1).await;
     endpoint.hears(ROUTER, THIS_NETWORK, 1).await;

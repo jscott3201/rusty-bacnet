@@ -241,7 +241,7 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
             }
         }
     });
-    let mut session = Node::builder(Prebuilt::new(port))
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(node())
         // A 50-octet requester cannot receive this name without segmentation.
         .database(database(&"x".repeat(200)))
@@ -249,7 +249,7 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let ordinary_before = ordinary_sends.len();
     peer.send(&refusal.request(80)).await;
     let live_identity = bounded_for(STEP, observations.recv()).await.unwrap();
@@ -318,7 +318,7 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
     // B's request is let in: the server's handler for A ends (its request
     // admitted, none active), and its answer went neither through the Hub
     // nor by the ordinary path.
-    let server = session.server().unwrap();
+    let server = node.server().unwrap();
     let admitted = server.request_admission_counters().confirmed_admitted_total;
     release_a.send(()).unwrap();
     spin_until_for(
@@ -356,7 +356,7 @@ async fn outbound_endpoint_refusal_after_replacement(refusal: Refusal, same_leaf
     assert_eq!(ack.property_identifier, PropertyIdentifier::OBJECT_NAME);
     assert_eq!(ordinary_sends.len(), ordinary_before);
     assert!(futures_util::poll!(Box::pin(peer.hub.recv()).as_mut()).is_pending());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     bridge.abort();
     if let Err(error) = bridge.await {
         assert!(error.is_cancelled(), "intake bridge failed: {error}");

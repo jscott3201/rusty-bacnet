@@ -47,7 +47,7 @@ pub fn client_config(identity: &DeviceIdentity) -> bacnet_client::client::Client
 
 /// Apply the Device's receive capacity and segmentation without changing
 /// the client's APDU timeout or retries. The client then does what the
-/// Device's segmentation says, as an endpoint session's client does
+/// Device's segmentation says, as an endpoint node's client does
 /// (#2617): see [`Node::client`](crate::Node::client).
 pub fn apply_to_client_config(
     identity: &DeviceIdentity,

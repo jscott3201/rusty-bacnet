@@ -81,7 +81,7 @@ async fn sc_number_control_queue_full_closed_and_apdu_progress() {
 
 async fn start() -> (Node<ScTransport<GateSocket>>, Peer, Arc<Observed>) {
     let (transport, peer, observed) = fixture();
-    let mut session = Node::builder(Prebuilt::new(transport))
+    let mut node = Node::builder(Prebuilt::new(transport))
         .queue_capacity(2)
         .device(
             crate::DeviceIdentity::new(7, 0)
@@ -93,12 +93,12 @@ async fn start() -> (Node<ScTransport<GateSocket>>, Peer, Arc<Observed>) {
         .build()
         .await
         .unwrap();
-    let (result, ()) = bounded(async { tokio::join!(session.start(), peer.accept()) }).await;
+    let (result, ()) = bounded(async { tokio::join!(node.start(), peer.accept()) }).await;
     result.unwrap();
-    (session, peer, observed)
+    (node, peer, observed)
 }
-async fn ack(session: &Node<ScTransport<GateSocket>>, peer: &Peer) {
-    let (operation, acknowledged) = session
+async fn ack(node: &Node<ScTransport<GateSocket>>, peer: &Peer) {
+    let (operation, acknowledged) = node
         .server()
         .unwrap()
         .notification_pool()
@@ -126,7 +126,7 @@ async fn ack(session: &Node<ScTransport<GateSocket>>, peer: &Peer) {
 
 #[tokio::test]
 async fn sc_number_endpoint_blocked_write_flood_ack_handler_queue_and_canceled_stop() {
-    let (mut session, peer, observed) = start().await;
+    let (mut node, peer, observed) = start().await;
     peer.learn_and_query().await;
     spin_until(
         "the node to start sending its Network-Number-Is",
@@ -137,9 +137,9 @@ async fn sc_number_endpoint_blocked_write_flood_ack_handler_queue_and_canceled_s
     // Audit transaction. Control saturation cannot block this live consumer.
     for _ in 0..258 {
         peer.send(false, &[1, 0x80, 0x12]).await;
-        ack(&session, &peer).await;
+        ack(&node, &peer).await;
     }
-    let egress = session.egress.as_ref().unwrap().clone();
+    let egress = node.egress.as_ref().unwrap().clone();
     let enqueue = || egress.send_network_number_is(vec![1, 0x80, 0x13, 0, 17, 0]);
     let mut queued1 = Box::pin(enqueue());
     let mut queued2 = Box::pin(enqueue());
@@ -159,7 +159,7 @@ async fn sc_number_endpoint_blocked_write_flood_ack_handler_queue_and_canceled_s
             .contains("queue is full")
     );
     peer.send(false, &write_npdu()).await;
-    handled(session.database.as_ref().unwrap()).await;
+    handled(node.database.as_ref().unwrap()).await;
     assert_eq!(observed.numbers_completed.load(Ordering::SeqCst), 0);
     // Number sends are caller-owned, unlike detached ordinary APDU commands.
     // Cancel both queued waiters before the active worker is stopped.
@@ -167,7 +167,7 @@ async fn sc_number_endpoint_blocked_write_flood_ack_handler_queue_and_canceled_s
     drop(queued2);
     observed.hold_disconnect.store(true, Ordering::SeqCst);
     {
-        let stop = session.stop();
+        let stop = node.stop();
         tokio::pin!(stop);
         tokio::select! { biased;
             _ = &mut stop => panic!("held transport stop completed"),
@@ -178,7 +178,7 @@ async fn sc_number_endpoint_blocked_write_flood_ack_handler_queue_and_canceled_s
     assert!(!egress.is_open());
     assert!(bounded(enqueue()).await.is_err());
     observed.disconnect_release.add_permits(1);
-    bounded(session.stop()).await.unwrap();
+    bounded(node.stop()).await.unwrap();
     spin_until("the socket to be dropped", async || {
         observed.socket_dropped.load(Ordering::SeqCst) == 1
     })
@@ -196,7 +196,7 @@ async fn sc_number_endpoint_blocked_write_flood_ack_handler_queue_and_canceled_s
 #[tokio::test]
 async fn sc_number_endpoint_live_release_and_bare_drop_join() {
     for bare_drop in [false, true] {
-        let (mut session, peer, observed) = start().await;
+        let (mut node, peer, observed) = start().await;
         peer.learn_and_query().await;
         spin_until(
             "the node to start sending its Network-Number-Is",
@@ -207,9 +207,9 @@ async fn sc_number_endpoint_live_release_and_bare_drop_join() {
             observed.number_release.add_permits(1);
             peer.number().await;
             assert_eq!(observed.numbers_completed.load(Ordering::SeqCst), 1);
-            bounded(session.stop()).await.unwrap();
+            bounded(node.stop()).await.unwrap();
         }
-        drop(session);
+        drop(node);
         spin_until("the socket to be dropped", async || {
             observed.socket_dropped.load(Ordering::SeqCst) == 1
         })

@@ -1,4 +1,4 @@
-//! Observation of the session's own link, without another socket or reader.
+//! Observation of the node's own link, without another socket or reader.
 
 use super::Node;
 use bacnet_transport::port::TransportPort;
@@ -34,22 +34,22 @@ mod tests {
 
     use bacnet_transport::link::{BipLink, Prebuilt};
 
-    use crate::session::Node;
+    use crate::node::Node;
 
-    /// A B/IP link's session hands out receivers on its own socket's tap
+    /// A B/IP link's node hands out receivers on its own socket's tap
     /// while it runs, malformed datagrams included, and none before start
     /// or after stop. Real UDP on loopback, so real time.
     #[tokio::test]
-    async fn a_running_bip_session_observes_its_own_socket() {
-        let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
+    async fn a_running_bip_node_observes_its_own_socket() {
+        let mut node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::LOCALHOST))
             .silent_client()
             .build()
             .await
             .unwrap();
-        assert!(session.frames(4).is_none(), "not started");
-        session.start().await.unwrap();
-        let mut frames = session.frames(4).expect("running");
-        let to = session.bip_local_address().unwrap();
+        assert!(node.frames(4).is_none(), "not started");
+        node.start().await.unwrap();
+        let mut frames = node.frames(4).expect("running");
+        let to = node.bip_local_address().unwrap();
         let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         peer.send_to(b"not a BVLL message", SocketAddr::V4(to))
             .unwrap();
@@ -58,21 +58,21 @@ mod tests {
         assert_eq!(frame.peer, TapPeer::Udp(peer.local_addr().unwrap()));
         assert_eq!(&frame.bytes[..], b"not a BVLL message");
         assert_eq!(frame.missed_before, 0);
-        session.stop().await.unwrap();
-        assert!(session.frames(4).is_none(), "stopped");
+        node.stop().await.unwrap();
+        assert!(node.frames(4).is_none(), "stopped");
     }
 
-    /// A session over a transport given with no handles has no tap to hand out, running or not.
+    /// A node over a transport given with no handles has no tap to hand out, running or not.
     #[tokio::test(start_paused = true)]
-    async fn a_session_without_a_tap_hands_out_none() {
+    async fn a_node_without_a_tap_hands_out_none() {
         let (transport, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
-        let mut session = Node::builder(Prebuilt::new(transport))
+        let mut node = Node::builder(Prebuilt::new(transport))
             .silent_client()
             .build()
             .await
             .unwrap();
-        session.start().await.unwrap();
-        assert!(session.frames(4).is_none());
-        session.stop().await.unwrap();
+        node.start().await.unwrap();
+        assert!(node.frames(4).is_none());
+        node.stop().await.unwrap();
     }
 }

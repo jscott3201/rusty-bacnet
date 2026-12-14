@@ -222,7 +222,7 @@ impl PyBipEndpoint {
     ///         stored into DEVICE_UUID, single identity source).
     ///     queue_capacity: Bounded queue capacity (must be >0, default 256).
     ///         A full queue drops and counts what it has no room for
-    ///         (`status()`'s `*_full_drops`); it never ends the session.
+    ///         (`status()`'s `*_full_drops`); it never ends the node.
     ///     apdu_timeout_ms / apdu_retries: The client role's APDU timeout
     ///         and retries (default 6000 ms and 3). The timeout must be 1 to
     ///         4294967295, else ValueError.
@@ -278,7 +278,7 @@ impl PyBipEndpoint {
     ///     source_audit_reporter / audit_recipient / audit_device_bindings:
     ///         Keyword-only (#2348). `source_audit_reporter` is the
     ///         `ObjectIdentifier` of an Audit Reporter added with
-    ///         `add_audit_reporter`; the session reports through it the
+    ///         `add_audit_reporter`; the node reports through it the
     ///         ReinitializeDevice resets, backups and restores it carries
     ///         out, its server's `report_device_reset_local()` calls, and
     ///         the reads and writes of its `client()` (#2617). It needs
@@ -517,7 +517,7 @@ impl PyBipEndpoint {
         })
     }
 
-    /// Start on context entry, or reuse the already running session.
+    /// Start on context entry, or reuse the already running node.
     fn __aenter__<'py>(slf: Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         crate::logging_bridge::refresh_at_start(py);
         let self_ref = slf.clone().unbind();
@@ -614,7 +614,7 @@ impl PyBipEndpoint {
         crate::py_async::future_into_py(py, client)
     }
 
-    /// The `BACnetServer` the endpoint's session runs on its socket
+    /// The `BACnetServer` the endpoint's node runs on its socket
     /// (#2617): the standalone class, with its calls, on the endpoint's one
     /// address and its objects. Each call returns a new handle on the one
     /// server. Its `start()` and `stop()` raise RuntimeError: the endpoint

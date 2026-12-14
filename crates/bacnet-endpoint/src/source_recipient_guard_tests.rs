@@ -1,5 +1,5 @@
-//! The session's local write of its Audit recipient waits for the database
-//! in a task the session owns when the database is busy, not in its
+//! The node's local write of its Audit recipient waits for the database
+//! in a task the node owns when the database is busy, not in its
 //! caller's (#2759), as an audited request does (#2755); and sampling its
 //! policy counters is synchronous. Each recipient write here is polled once
 //! by hand and then held, unpolled.
@@ -11,7 +11,7 @@ fn poll_now<F: Future + ?Sized>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
-/// What the session sent next, `count` frames: the invoke IDs of its
+/// What the node sent next, `count` frames: the invoke IDs of its
 /// answers, and its Audit records by the station they went to.
 async fn answers_and_records(
     sent: &mut mpsc::Receiver<Sent>,
@@ -35,14 +35,14 @@ async fn answers_and_records(
 /// A recipient write polled once while the application held the database,
 /// and never again, holds up nothing once the guard is free: a request the
 /// node serves is answered, and the change's two records go out, the
-/// session's task having made the change. Polled again, the call returns.
+/// node's task having made the change. Polled again, the call returns.
 #[tokio::test(start_paused = true)]
 async fn a_recipient_write_whose_caller_stopped_polling_holds_no_guard() {
     let mut endpoint = source(true).await;
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let guard = db.write().await;
     let next = address(THIS_NETWORK, NEW_SINK);
-    let mut parked = Box::pin(endpoint.session.write_audit_recipient(Some(next)));
+    let mut parked = Box::pin(endpoint.node.write_audit_recipient(Some(next)));
     assert!(poll_now(parked.as_mut()).is_pending());
     tokio::time::sleep(Duration::from_millis(1)).await;
     drop(guard);
@@ -59,15 +59,15 @@ async fn a_recipient_write_whose_caller_stopped_polling_holds_no_guard() {
 /// A recipient write whose caller goes while it waits for the database,
 /// before the guard comes free or just as it does, changes nothing and
 /// sends nothing: the same write, awaited after, still reports the change
-/// from the recipient the session started with.
+/// from the recipient the node started with.
 #[tokio::test(start_paused = true)]
 async fn a_recipient_write_whose_caller_went_changes_nothing() {
     for gone_first in [true, false] {
         let mut endpoint = source(true).await;
-        let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+        let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
         let guard = db.write().await;
         let next = address(THIS_NETWORK, NEW_SINK);
-        let mut parked = Box::pin(endpoint.session.write_audit_recipient(Some(next.clone())));
+        let mut parked = Box::pin(endpoint.node.write_audit_recipient(Some(next.clone())));
         assert!(poll_now(parked.as_mut()).is_pending());
         tokio::time::sleep(Duration::from_millis(1)).await;
         if gone_first {
@@ -82,7 +82,7 @@ async fn a_recipient_write_whose_caller_went_changes_nothing() {
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(db.try_write().is_ok(), "no guard is held");
         assert!(endpoint.sent.try_recv().is_err(), "nothing was sent");
-        bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
+        bounded_for(STEP, endpoint.node.write_audit_recipient(Some(next)))
             .await
             .unwrap();
         let (_, records) = answers_and_records(&mut endpoint.sent, 2).await;
@@ -96,15 +96,15 @@ async fn a_recipient_write_whose_caller_went_changes_nothing() {
 /// dispatch task counts under, so a sample never waits on that task, and
 /// the dispatch goes on counting what it handles between samples. A
 /// silent client takes no request, so its dispatch counts each. (Before
-/// #2617 PR 5b this ran on the client-only source session; a node that
+/// #2617 PR 5b this ran on the client-only source node; a node that
 /// reports now serves, and its server takes the request.)
 #[tokio::test(start_paused = true)]
 async fn policy_counters_follow_the_dispatch_task() {
     let endpoint = Endpoint::started(Kind::Silent, true).await;
-    let before = endpoint.session.policy_counters();
+    let before = endpoint.node.policy_counters();
     endpoint.served_read(7).await;
     wait_until_for(WAIT, "the request no server takes is counted", async || {
-        endpoint.session.policy_counters().no_server_role == before.no_server_role + 1
+        endpoint.node.policy_counters().no_server_role == before.no_server_role + 1
     })
     .await;
     endpoint.stop().await;

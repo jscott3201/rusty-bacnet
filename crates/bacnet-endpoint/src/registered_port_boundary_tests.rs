@@ -75,9 +75,9 @@ async fn registered_port_invalid_selection_profile_and_identity_fail_before_publ
             .unwrap();
         let (error, handed_back) = endpoint.start().await.unwrap_err().into_parts();
         assert!(endpoint.bip_local_address().is_none());
-        // A link that won't start ends the session, whose start hands the
+        // A link that won't start ends the node, whose start hands the
         // database back (#2766); the other refusals come before the link
-        // starts, and the session keeps it.
+        // starts, and the node keeps it.
         let mut db = if mode == 1 {
             let error = error.to_string();
             assert!(
@@ -127,7 +127,7 @@ async fn registered_port_publishes_the_bbmd_or_foreign_mode() {
                 ttl: 60,
             })
         });
-        // A server-only session before #2617 PR 5b: the node serves its
+        // A server-only node before #2617 PR 5b: the node serves its
         // Device with the read-only server, and reads too.
         let mut endpoint = Node::builder(link)
             .device(id)

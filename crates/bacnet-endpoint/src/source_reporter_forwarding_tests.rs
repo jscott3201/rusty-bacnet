@@ -54,7 +54,7 @@ fn denied(result: Result<(), Error>) {
 
 #[tokio::test]
 async fn built_in_configuration_identity_metadata_and_writes_survive_wrapping() {
-    let (builder, _peer, _) = session();
+    let (builder, _peer, _) = node();
     let mut db = database();
     let selectors: Option<Vec<BACnetObjectSelector>> = None;
     let priorities = BACnetPriorityFilter::from_bits(1 << 7);
@@ -81,10 +81,10 @@ async fn built_in_configuration_identity_metadata_and_writes_survive_wrapping() 
         .collect();
     let reporter_ptr = std::ptr::from_ref(original.audit_reporter().unwrap());
     let status = original.audit_reporter().unwrap().status_internal();
-    let mut session = built(builder, db, selected()).await;
-    session.start().await.unwrap();
+    let mut node = built(builder, db, selected()).await;
+    node.start().await.unwrap();
     {
-        let mut db = session.database.as_ref().unwrap().write().await;
+        let mut db = node.database.as_ref().unwrap().write().await;
         // The running source keeps its Reporter in the database.
         assert!(db.check_removable(&selected()).is_err());
         let object = db.get_mut(&selected()).unwrap();
@@ -211,7 +211,7 @@ async fn built_in_configuration_identity_metadata_and_writes_survive_wrapping() 
             PropertyValue::Boolean(true)
         );
     }
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 const CUSTOM: PropertyIdentifier = PropertyIdentifier::from_raw(5000);
@@ -374,7 +374,7 @@ impl AuditLogStorage for ExtendedReporter {
 /// [`ExtendedReporter`] in its database as it starts, with no source Audit
 /// Reporter selected: the binds the test below allows beside the source
 /// Audit's, which are none. (Before #2617 PR 5b it ran on a client-only
-/// session, which had no server to bind them.)
+/// node, which had no server to bind them.)
 async fn server_clock_binds() -> usize {
     let calls = Arc::new(Calls::default());
     let mut db = database();
@@ -387,7 +387,7 @@ async fn server_clock_binds() -> usize {
     }))
     .unwrap();
     let before = calls.clock_bindings.load(Ordering::SeqCst);
-    let (builder, _peer, _) = session();
+    let (builder, _peer, _) = node();
     let mut node = builder.database(db).build().await.unwrap();
     node.start().await.unwrap();
     let binds = calls.clock_bindings.load(Ordering::SeqCst) - before;
@@ -398,7 +398,7 @@ async fn server_clock_binds() -> usize {
 #[tokio::test]
 async fn custom_capabilities_clocks_indexes_and_private_state_are_retained() {
     let server_binds = server_clock_binds().await;
-    let (builder, _peer, _) = session();
+    let (builder, _peer, _) = node();
     let calls = Arc::new(Calls::default());
     let monitored = (target(), PropertyIdentifier::DESCRIPTION, None);
     let mut db = database();
@@ -428,10 +428,10 @@ async fn custom_capabilities_clocks_indexes_and_private_state_are_retained() {
             .unwrap(),
     )
     .cast::<()>();
-    let mut session = built(builder, db, selected()).await;
-    session.start().await.unwrap();
+    let mut node = built(builder, db, selected()).await;
+    node.start().await.unwrap();
     {
-        let mut db = session.database.as_ref().unwrap().write().await;
+        let mut db = node.database.as_ref().unwrap().write().await;
         let mut after = db.list_objects();
         after.sort_by_key(|oid| (oid.object_type().to_raw(), oid.instance_number()));
         assert_eq!(after, objects);
@@ -557,7 +557,7 @@ async fn custom_capabilities_clocks_indexes_and_private_state_are_retained() {
             PropertyValue::Boolean(true)
         );
     }
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
 }
 
 #[path = "source_reporter_intrinsic_tests.rs"]

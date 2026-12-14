@@ -11,7 +11,7 @@ impl<T: TransportPort + 'static> Node<T> {
         self.egress = Some(egress.clone());
         // Role registration shares ONE coordinator + ONE egress. No second
         // demultiplexer, no role-side Invoke-ID allocation: the client on
-        // the session's seat reserves from `self.coordinator`. The source
+        // the node's seat reserves from `self.coordinator`. The source
         // Audit sends through the full server's pool (#2617), which
         // completes and joins those records: a Reporter needs a Device,
         // and a node with a Device always runs a server.
@@ -63,7 +63,7 @@ impl<T: TransportPort + 'static> Node<T> {
         self.source_audit = source_audit.clone();
         self.source_recipient = source_recipient.clone();
         // Routed source Audit bindings' routers, learned and replaced only
-        // through the session's own router query (#2831), whose answers
+        // through the node's own router query (#2831), whose answers
         // come from the link's controls; each step waits the APDU timeout.
         // A check's Who-Is waits out the node's DeviceCommunicationControl.
         let routers = source_recipient
@@ -175,7 +175,7 @@ impl<T: TransportPort + 'static> Node<T> {
         });
 
         // Dispatch owns the three ingress receivers (single consumer); the
-        // session retains one egress clone for the identity I-Am path while
+        // node retains one egress clone for the identity I-Am path while
         // the receiver halves move into dispatch. No second demultiplexer.
         self.egress = Some(egress);
         self.source_audit = source_audit;

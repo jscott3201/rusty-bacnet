@@ -77,7 +77,7 @@ impl From<EndpointEgressAdmissionError> for Error {
     }
 }
 
-/// Bounded APDU network-service sender for roles attached to an endpoint session.
+/// Bounded APDU network-service sender for roles attached to an endpoint node.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct EndpointEgress {

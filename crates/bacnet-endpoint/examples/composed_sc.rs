@@ -42,16 +42,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Loopback composition: no TLS, no hub dial. The caller drives the hub
     // side for handshake in unit proofs; here we prove the typed node
     // builds with no leases and no policy outcomes yet.
-    let session = Node::builder(link([0x02; 6], [0x22; 16]))
+    let node = Node::builder(link([0x02; 6], [0x22; 16]))
         .silent_client()
         .build()
         .await?;
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     assert!(
-        session.client().is_err(),
-        "an unstarted session gives no client yet"
+        node.client().is_err(),
+        "an unstarted node gives no client yet"
     );
-    println!("SC loopback session builds OK (unstarted; hub dial is sc-tls).");
+    println!("SC loopback node builds OK (unstarted; hub dial is sc-tls).");
 
     // Identity agreement is checked at build (a mismatched UUID or VMAC
     // fails before any I/O). Documented here without a live hub; see

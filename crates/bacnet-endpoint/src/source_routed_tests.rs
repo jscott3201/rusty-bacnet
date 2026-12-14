@@ -1,5 +1,5 @@
 //! Routed source Audit bindings (#2371): the routed rule and the builders'
-//! refusals, and a session whose recipient Device sits behind a
+//! refusals, and a node whose recipient Device sits behind a
 //! `BACnetRouter`, every link an in-memory loopback on paused time.
 use super::*;
 use crate::source_audit::routers::SourceRoute;
@@ -12,8 +12,8 @@ use bacnet_types::network_number::NetworkNumber;
 
 /// The recipient Device's network, behind the router.
 const REMOTE: u16 = 2;
-/// The session's MAC on network 1.
-const SESSION: [u8; 1] = [1];
+/// The node's MAC on network 1.
+const NODE: [u8; 1] = [1];
 /// The router's MAC on network 1.
 const ROUTER_NEAR: [u8; 1] = [0xFE];
 /// The router's MAC on network 2.
@@ -32,7 +32,7 @@ fn denied<T>(result: Result<T, Error>) -> bool {
 }
 
 fn routed(network: u16, mac: &[u8]) -> Result<SourceRoutes, Error> {
-    SourceRoutes::for_link(&[], other(&SESSION)).and_then(|routes| {
+    SourceRoutes::for_link(&[], other(&NODE)).and_then(|routes| {
         routes.bind_routed(&[(
             oid(ObjectType::DEVICE, 999),
             network,
@@ -61,14 +61,14 @@ fn a_routed_binding_names_one_station_on_another_network() {
     // One Device, one route: a routed binding can't repeat a direct one.
     let device = oid(ObjectType::DEVICE, 999);
     assert!(
-        SourceRoutes::for_link(&[(device, MacAddr::from_slice(&[4]))], other(&SESSION))
+        SourceRoutes::for_link(&[(device, MacAddr::from_slice(&[4]))], other(&NODE))
             .unwrap()
             .bind_routed(&[(device, REMOTE, MacAddr::from_slice(&STATION), false)])
             .is_err()
     );
 }
 
-/// A routed binding resolves to its network and MAC. Once the session's own
+/// A routed binding resolves to its network and MAC. Once the node's own
 /// number is that network, it is a station on this link, by the link's
 /// unicast rule: a MAC of another length there has no route.
 #[test]
@@ -86,7 +86,7 @@ fn a_routed_binding_on_this_network_goes_direct() {
         );
         let number = bacnet_network::network_number::LocalNetworkNumber::default();
         number.publish(NetworkNumber::configured(REMOTE).unwrap());
-        routes.finalize(other(&SESSION), number);
+        routes.finalize(other(&NODE), number);
         assert_eq!(
             routes.resolve(&recipient),
             local.map(|mac| SourceRoute::Direct(MacAddr::from_slice(mac)))
@@ -127,11 +127,11 @@ fn the_builders_check_routed_bindings() {
 
 /// A node refuses a routed binding to the global network on a prebuilt
 /// link too, whose own address the build learns only once it is opened.
-/// (Before #2617 PR 5b the session's start refused it; the build checks
+/// (Before #2617 PR 5b the node's start refused it; the build checks
 /// the bindings against the opened link now.)
 #[tokio::test(start_paused = true)]
-async fn a_session_refuses_a_routed_binding_to_the_global_network() {
-    let (transport, _peer) = LoopbackTransport::pair(SESSION.to_vec(), ROUTER_NEAR.to_vec());
+async fn a_node_refuses_a_routed_binding_to_the_global_network() {
+    let (transport, _peer) = LoopbackTransport::pair(NODE.to_vec(), ROUTER_NEAR.to_vec());
     let built = reporting(Prebuilt::new(transport))
         .source_audit_routed_device_binding(
             oid(ObjectType::DEVICE, 999),
@@ -144,21 +144,21 @@ async fn a_session_refuses_a_routed_binding_to_the_global_network() {
     assert!(denied(built.map_err(Error::from)));
 }
 
-/// The session on network 1, a `BACnetRouter` between networks 1 and 2,
+/// The node on network 1, a `BACnetRouter` between networks 1 and 2,
 /// and Device 999 as station 5 on network 2.
 struct Site {
-    session: Node<LoopbackTransport>,
+    node: Node<LoopbackTransport>,
     router: BACnetRouter,
     peer: NetworkLayer<LoopbackTransport>,
     rx: bacnet_network::layer::ApduReceiver,
-    /// The MAC of each unicast the session sends; a broadcast adds none.
+    /// The MAC of each unicast the node sends; a broadcast adds none.
     unicasts: tokio::sync::mpsc::UnboundedReceiver<MacAddr>,
     /// The Who-Is probes the station received ([`Site::receive`]).
     probes: usize,
 }
 
 impl Site {
-    /// The session's Reporter records `operations`, confirmed or not, to
+    /// The node's Reporter records `operations`, confirmed or not, to
     /// Device 999, bound behind the router.
     async fn start(confirmed: bool, operations: &[AuditOperation]) -> Self {
         let requests = RequestSettings::new()
@@ -174,8 +174,7 @@ impl Site {
         operations: &[AuditOperation],
         requests: RequestSettings,
     ) -> Self {
-        let (mut near, router_near) =
-            LoopbackTransport::pair(SESSION.to_vec(), ROUTER_NEAR.to_vec());
+        let (mut near, router_near) = LoopbackTransport::pair(NODE.to_vec(), ROUTER_NEAR.to_vec());
         let unicasts = near.record_unicast_destinations();
         let (router_far, station) = LoopbackTransport::pair(ROUTER_FAR.to_vec(), STATION.to_vec());
         let ports = vec![
@@ -203,7 +202,7 @@ impl Site {
                 None,
             )
             .unwrap();
-        let mut session = Node::builder(Prebuilt::new(near))
+        let mut node = Node::builder(Prebuilt::new(near))
             .device(crate::DeviceIdentity::new(123, 42).unwrap())
             .requests(requests)
             .database(db)
@@ -221,11 +220,11 @@ impl Site {
             .build()
             .await
             .unwrap();
-        session.start().await.unwrap();
+        node.start().await.unwrap();
         let mut peer = NetworkLayer::new(station);
         let rx = peer.start().await.unwrap();
         Self {
-            session,
+            node,
             router,
             peer,
             rx,
@@ -234,9 +233,9 @@ impl Site {
         }
     }
 
-    /// The router the session has learned for network 2.
+    /// The router the node has learned for network 2.
     fn learned(&self) -> Option<MacAddr> {
-        self.session
+        self.node
             .source_recipient
             .as_ref()
             .unwrap()
@@ -246,13 +245,13 @@ impl Site {
     }
 
     /// The next APDU the peer receives: through the router, from the
-    /// session. A Who-Is, which a check of the router sends the station
+    /// node. A Who-Is, which a check of the router sends the station
     /// through it (#2831), is passed over and counted.
     async fn receive(&mut self) -> ReceivedApdu {
         loop {
             let received = bounded_for(WAIT, self.rx.recv()).await.unwrap();
             let source = received.source_network.clone().unwrap();
-            assert_eq!(source.mac_address.as_slice(), SESSION);
+            assert_eq!(source.mac_address.as_slice(), NODE);
             assert_eq!(received.source_mac.as_slice(), ROUTER_FAR);
             if received.apdu.as_ref() == [0x10, 0x08] {
                 self.probes += 1;
@@ -262,7 +261,7 @@ impl Site {
         }
     }
 
-    /// Wait until the session's router queries have learned the router: the
+    /// Wait until the node's router queries have learned the router: the
     /// router alone answers two of them a minute apart, each waiting the
     /// three seconds a step waits at least.
     async fn learns_the_router(&self) {
@@ -276,7 +275,7 @@ impl Site {
         assert_eq!(self.learned().as_deref(), Some(&ROUTER_NEAR[..]));
     }
 
-    /// Send `pdu` from the peer to the session, through the router.
+    /// Send `pdu` from the peer to the node, through the router.
     async fn send(&self, pdu: Apdu, expecting_reply: bool) {
         let mut bytes = BytesMut::new();
         encode_apdu(&mut bytes, &pdu).unwrap();
@@ -284,7 +283,7 @@ impl Site {
             .send_apdu_routed(
                 &bytes,
                 1,
-                &SESSION,
+                &NODE,
                 &ROUTER_FAR,
                 expecting_reply,
                 NetworkPriority::Normal,
@@ -293,9 +292,9 @@ impl Site {
             .unwrap();
     }
 
-    /// The station restricts the session's initiation (`true`) or enables
+    /// The station restricts the node's initiation (`true`) or enables
     /// it again with a DeviceCommunicationControl under `invoke_id`, which
-    /// the session's server takes without a password, and the answer
+    /// the node's server takes without a password, and the answer
     /// comes back.
     async fn dcc(&mut self, restricted: bool, invoke_id: u8) {
         let enable_disable = if restricted {
@@ -339,13 +338,13 @@ impl Site {
         self.send(ack, false).await;
     }
 
-    /// The unicasts the session has sent so far.
+    /// The unicasts the node has sent so far.
     fn sent_unicasts(&mut self) -> Vec<MacAddr> {
         std::iter::from_fn(|| self.unicasts.try_recv().ok()).collect()
     }
 
     async fn stop(mut self) {
-        self.session.stop().await.unwrap();
+        self.node.stop().await.unwrap();
         self.peer.stop().await.unwrap();
         self.router.stop().await.unwrap();
     }
@@ -353,7 +352,7 @@ impl Site {
 
 /// The Reporter's records reach Device 999 behind the router: the first
 /// with the link's broadcast MAC, since no router is known yet, which has
-/// the session ask its router query; the router's answer teaches it the
+/// the node ask its router query; the router's answer teaches it the
 /// router (#2831). The record of the peer's routed ReinitializeDevice, the
 /// SimpleAck and the next local report then all go to the router as
 /// unicasts. Each record names its requester, or this device for a local
@@ -362,7 +361,7 @@ impl Site {
 async fn a_reporter_records_resets_to_a_device_behind_a_router() {
     let mut site = Site::start(false, &[AuditOperation::DEVICE_RESET]).await;
     let this_device = BACnetRecipient::Device(oid(ObjectType::DEVICE, 123));
-    site.session.report_device_reset_local().await.unwrap();
+    site.node.report_device_reset_local().await.unwrap();
     let (first, _) = notification(&site.receive().await, false);
     assert_eq!(first.operation, AuditOperation::DEVICE_RESET);
     assert_eq!(first.source_device, this_device);
@@ -410,7 +409,7 @@ async fn a_reporter_records_resets_to_a_device_behind_a_router() {
     assert_eq!(peers.invoke_id, Some(3));
     assert_eq!(site.learned().as_deref(), Some(&ROUTER_NEAR[..]));
 
-    site.session.report_device_reset_local().await.unwrap();
+    site.node.report_device_reset_local().await.unwrap();
     let (local, _) = notification(&site.receive().await, false);
     assert_eq!(local.source_device, this_device);
     assert_eq!(local.invoke_id, None);
@@ -423,7 +422,7 @@ async fn a_reporter_records_resets_to_a_device_behind_a_router() {
 
 /// A confirmed record's answer comes back through the router naming Device
 /// 999's network and MAC and completes the record; it teaches nothing, the
-/// session's router query does (#2831). A record through that router that
+/// node's router query does (#2831). A record through that router that
 /// gets no answer fails as a direct one does, setting COMMUNICATION_FAILURE,
 /// and the router is kept: silence starts a check of it, which finds it
 /// still answering the query, so the next record goes through it and its
@@ -432,7 +431,7 @@ async fn a_reporter_records_resets_to_a_device_behind_a_router() {
 async fn a_confirmed_routed_record_keeps_its_router_and_fails_like_a_direct_one() {
     let mut site = Site::start(true, &[AuditOperation::DEVICE_RESET]).await;
     for (round, answer) in [(0, true), (1, false), (2, true)] {
-        site.session.report_device_reset_local().await.unwrap();
+        site.node.report_device_reset_local().await.unwrap();
         let (record, invoke) = notification(&site.receive().await, true);
         assert_eq!(record.operation, AuditOperation::DEVICE_RESET);
         let unicasts = site.sent_unicasts();
@@ -447,13 +446,13 @@ async fn a_confirmed_routed_record_keeps_its_router_and_fails_like_a_direct_one(
         if answer {
             site.acknowledge(invoke.unwrap()).await;
             wait_until_for(WAIT, "the answer completes the record", async || {
-                reliability(&site.session).await == Reliability::NO_FAULT_DETECTED.to_raw()
+                reliability(&site.node).await == Reliability::NO_FAULT_DETECTED.to_raw()
             })
             .await;
         } else {
             let failed = Reliability::COMMUNICATION_FAILURE.to_raw();
             wait_until_for(Duration::from_secs(10), "no answer fails it", async || {
-                reliability(&site.session).await == failed
+                reliability(&site.node).await == failed
             })
             .await;
         }
@@ -481,13 +480,13 @@ async fn lost_routed_records_are_counted_and_summarized_there() {
         AuditOperation::AUDITING_FAILURE,
     ];
     let mut site = Site::start(false, &operations).await;
-    let owner = Arc::clone(site.session.server().unwrap().notification_pool());
+    let owner = Arc::clone(site.node.server().unwrap().notification_pool());
     let permits: Vec<_> = (0..64).map(|_| owner.try_admit_audit().unwrap()).collect();
     for _ in 0..2 {
-        site.session.report_device_reset_local().await.unwrap();
+        site.node.report_device_reset_local().await.unwrap();
     }
     assert_eq!(
-        reliability(&site.session).await,
+        reliability(&site.node).await,
         Reliability::COMMUNICATION_FAILURE.to_raw()
     );
     assert!(site.rx.try_recv().is_err());
@@ -497,9 +496,9 @@ async fn lost_routed_records_are_counted_and_summarized_there() {
     let mut count = BytesMut::new();
     bacnet_encoding::primitives::encode_app_unsigned(&mut count, 2);
     assert_eq!(summary.current_value, Some(count.to_vec()));
-    let session = &site.session;
+    let node = &site.node;
     wait_until_for(WAIT, "the summary clears the failure", async || {
-        reliability(session).await == Reliability::NO_FAULT_DETECTED.to_raw()
+        reliability(node).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;
     site.stop().await;
@@ -511,7 +510,7 @@ async fn lost_routed_records_are_counted_and_summarized_there() {
 #[tokio::test(start_paused = true)]
 async fn an_audited_read_of_a_routed_station_names_its_network() {
     let mut site = Site::start(false, &[AuditOperation::READ]).await;
-    let client = site.session.client().unwrap();
+    let client = site.node.client().unwrap();
     let read = tokio::spawn(async move {
         client
             .read_property(
@@ -541,17 +540,17 @@ async fn an_audited_read_of_a_routed_station_names_its_network() {
 
 /// A peer's Reject or Error came back through the known router: the record
 /// fails, setting COMMUNICATION_FAILURE, but the router stays, so the next
-/// record goes to it as a unicast. Nothing but two checks of the session's
+/// record goes to it as a unicast. Nothing but two checks of the node's
 /// own replaces it (#2831).
 #[tokio::test(start_paused = true)]
 async fn a_refused_record_keeps_its_router() {
     let mut site = Site::start(true, &[AuditOperation::DEVICE_RESET]).await;
-    site.session.report_device_reset_local().await.unwrap();
+    site.node.report_device_reset_local().await.unwrap();
     let (_, invoke) = notification(&site.receive().await, true);
     site.acknowledge(invoke.unwrap()).await;
     site.learns_the_router().await;
     for refusal in ["Reject", "Error", "none"] {
-        site.session.report_device_reset_local().await.unwrap();
+        site.node.report_device_reset_local().await.unwrap();
         let (_, invoke) = notification(&site.receive().await, true);
         let invoke_id = invoke.unwrap();
         assert_eq!(site.sent_unicasts(), [MacAddr::from_slice(&ROUTER_NEAR)]);
@@ -584,7 +583,7 @@ async fn a_refused_record_keeps_its_router() {
         site.send(answer, false).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(
-            reliability(&site.session).await,
+            reliability(&site.node).await,
             expected.to_raw(),
             "{refusal}"
         );
@@ -598,9 +597,9 @@ async fn a_refused_record_keeps_its_router() {
 }
 
 /// Nothing that arrives from a network teaches its router (#2831): not an
-/// answer from there that no lease of the session's holds, nor a request
+/// answer from there that no lease of the node's holds, nor a request
 /// from there, which the server takes and answers through the station it
-/// came from. With no record to send, the session asks no router query.
+/// came from. With no record to send, the node asks no router query.
 #[tokio::test(start_paused = true)]
 async fn no_request_or_answer_teaches_the_router() {
     let mut site = Site::start(false, &[AuditOperation::READ]).await;
@@ -642,8 +641,8 @@ async fn no_request_or_answer_teaches_the_router() {
     site.stop().await;
 }
 
-/// A site whose session reads the station behind the router: the site, the
-/// read, its invoke ID and its request. (Before #2617 PR 5b this session
+/// A site whose node reads the station behind the router: the site, the
+/// read, its invoke ID and its request. (Before #2617 PR 5b this node
 /// was client-only; a node that reports source Audit serves its Device.)
 async fn client_only_read() -> (
     Site,
@@ -657,7 +656,7 @@ async fn client_only_read() -> (
     let operations = [AuditOperation::READ];
     let mut site = Site::start_with(false, &operations, requests).await;
     assert_eq!(site.learned(), None);
-    let client = site.session.client().unwrap();
+    let client = site.node.client().unwrap();
     let read = tokio::spawn(async move {
         client
             .read_property(
@@ -674,12 +673,12 @@ async fn client_only_read() -> (
     (site, read, invoke, rp)
 }
 
-/// A session's read of the station there is answered through the router
+/// A node's read of the station there is answered through the router
 /// and teaches nothing; the record of that read goes by broadcast, and the
-/// session's router query learns the router (#2831). (Before #2617 PR 5b
-/// this ran on a client-only session, whose own dispatch took the answers.)
+/// node's router query learns the router (#2831). (Before #2617 PR 5b
+/// this ran on a client-only node, whose own dispatch took the answers.)
 #[tokio::test(start_paused = true)]
-async fn a_client_only_session_learns_the_router_only_by_its_query() {
+async fn a_client_only_node_learns_the_router_only_by_its_query() {
     let (mut site, read, invoke, rp) = Box::pin(client_only_read()).await;
     site.send(ack(invoke, &rp), false).await;
     assert!(read.await.unwrap().is_ok());

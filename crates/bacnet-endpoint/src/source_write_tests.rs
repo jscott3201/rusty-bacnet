@@ -100,9 +100,9 @@ async fn write_terminals(rows: &[(usize, u8)]) {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
     for confirmed in [false, true] {
-        let mut session = session(write_database(confirmed), &sink).await;
-        session.start().await.unwrap();
-        let client = client_of(&session);
+        let mut node = node(write_database(confirmed), &sink).await;
+        node.start().await.unwrap();
+        let client = client_of(&node);
         for &(n, terminal) in rows {
             // A sequence of NULL tags is valid framed ANY, independent of remote type.
             let value = vec![0; n];
@@ -214,7 +214,7 @@ async fn write_terminals(rows: &[(usize, u8)]) {
             }
             assert!(records.try_recv().is_err());
         }
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
     }
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
@@ -228,9 +228,9 @@ async fn write_terminals(rows: &[(usize, u8)]) {
 async fn source_write_priority_level_and_operation_policy_matrix() {
     let (peer, mut requests) = network().await;
     let (sink, mut records) = network().await;
-    let mut session = session(write_database(false), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(write_database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let (all, config) = (AuditLevel::AUDIT_ALL, AuditLevel::AUDIT_CONFIG);
     let (present_value, description) = (
         PropertyIdentifier::PRESENT_VALUE,
@@ -251,8 +251,7 @@ async fn source_write_priority_level_and_operation_policy_matrix() {
         (None, 0xffff, description, AuditLevel::NONE, 2, false),
         (None, 0xffff, description, all, 1, false),
     ] {
-        session
-            .database
+        node.database
             .as_ref()
             .unwrap()
             .write()
@@ -300,7 +299,7 @@ async fn source_write_priority_level_and_operation_policy_matrix() {
             }
         }
     }
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

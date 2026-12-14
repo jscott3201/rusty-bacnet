@@ -462,7 +462,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     ///   duration runs out, an ENABLE or an accepted WARMSTART or COLDSTART,
     ///   or the server stops or is dropped;
     /// - when the seat carries the node's device settings, as the
-    ///   endpoint's session gives it, the server serves the node's Device:
+    ///   endpoint's node gives it, the server serves the node's Device:
     ///   the node's identity, with Max_APDU_Length_Accepted the smaller of
     ///   the two roles' (Clause 12.11.18); the node's APDU_Timeout and
     ///   Number_Of_APDU_Retries, which its confirmed notifications use too
@@ -470,7 +470,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     ///   with a client role, Protocol_Services_Supported listing I-Am,
     ///   I-Have and both COV notifications beside the server's services.
     ///   Segmentation_Supported is the identity's, which the server follows,
-    ///   as the endpoint's session has its client do too;
+    ///   as the endpoint's node has its client do too;
     /// - on a node with a client role, a ConfirmedCOVNotification or
     ///   ConfirmedCOVNotificationMultiple that comes while no client is
     ///   attached reaches the server, which answers it as a client with its
@@ -555,7 +555,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
 
 impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     /// The node's Device identity, which the server serves when the seat
-    /// carries the node's device settings (the endpoint's session gives
+    /// carries the node's device settings (the endpoint's node gives
     /// both).
     #[doc(hidden)]
     pub fn node_identity(mut self, identity: bacnet_objects::DeviceIdentity) -> Self {

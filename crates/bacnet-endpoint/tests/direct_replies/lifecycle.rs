@@ -4,30 +4,30 @@ use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{port::DirectResponseScope, sc::WebSocketPort};
 use std::time::Duration;
 
-/// The session's server answers a peer's request on its direct connection.
+/// The node's server answers a peer's request on its direct connection.
 /// That answer can't pass ordinary sends held behind the client's (it goes
 /// by its saved route), so here it waits on the database the test holds. A
-/// stop or a drop of the session cancels it (#2617): the server's request
+/// stop or a drop of the node cancels it (#2617): the server's request
 /// work ends with it, the peer never gets the answer, and the saved route
 /// dies with the listener.
-async fn session_pending_response(stop: bool) {
+async fn node_pending_response(stop: bool) {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = Node::builder(Prebuilt::new(port))
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(node())
         .database(database("owned"))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let mut a = f.peer(ca.tls("A"), None).await;
     let admitted = f.capture(&mut a, &read_name(10), None).await;
     let saved = admitted.direct_response.clone().unwrap();
-    let database = std::sync::Arc::clone(session.server().unwrap().database());
+    let database = std::sync::Arc::clone(node.server().unwrap().database());
     let guard = database.write().await;
     f.feed(admitted).await;
-    let server = session.server().unwrap();
+    let server = node.server().unwrap();
     spin_until_for(STEP, "the request to be admitted", async || {
         server.request_admission_counters().confirmed_active != 0
     })
@@ -35,13 +35,13 @@ async fn session_pending_response(stop: bool) {
     let read = a.ws.recv();
     tokio::pin!(read);
     if stop {
-        let stopping = session.stop();
+        let stopping = node.stop();
         tokio::pin!(stopping);
         let _ = futures_util::poll!(&mut stopping);
         drop(guard);
         bounded_for(STEP, stopping).await.unwrap();
     } else {
-        drop(session);
+        drop(node);
         drop(guard);
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -60,10 +60,10 @@ async fn session_pending_response(stop: bool) {
     );
 }
 #[tokio::test]
-async fn live_session_stop_cancels_the_servers_queued_direct_answer() {
-    session_pending_response(true).await;
+async fn live_node_stop_cancels_the_servers_queued_direct_answer() {
+    node_pending_response(true).await;
 }
 #[tokio::test]
-async fn live_session_drop_cancels_the_servers_queued_direct_answer() {
-    session_pending_response(false).await;
+async fn live_node_drop_cancels_the_servers_queued_direct_answer() {
+    node_pending_response(false).await;
 }

@@ -78,7 +78,7 @@ fn oid(kind: ObjectType, instance: u32) -> ObjectIdentifier {
     ObjectIdentifier::new(kind, instance).unwrap()
 }
 
-/// A client with a link of its own, or a session and its client.
+/// A client with a link of its own, or a node and its client.
 enum Reader {
     Standalone(BACnetClient<LoopbackTransport>),
     Endpoint(
@@ -109,9 +109,9 @@ impl Reader {
     async fn stop(&mut self) {
         match self {
             Self::Standalone(client) => client.stop().await.unwrap(),
-            Self::Endpoint(session, _) => {
-                assert_eq!(session.active_leases(), 0);
-                session.stop().await.unwrap();
+            Self::Endpoint(node, _) => {
+                assert_eq!(node.active_leases(), 0);
+                node.stop().await.unwrap();
             }
         }
     }
@@ -121,14 +121,14 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
     let (transport, mut peer) = LoopbackTransport::pair(vec![1], vec![2]);
     let mut frames = peer.start().await.unwrap();
     let mut reader = if endpoint {
-        let mut session = Node::builder(Prebuilt::new(transport))
+        let mut node = Node::builder(Prebuilt::new(transport))
             .silent_client()
             .build()
             .await
             .unwrap();
-        session.start().await.unwrap();
-        let client = session.client().unwrap();
-        Reader::Endpoint(Box::new(session), client)
+        node.start().await.unwrap();
+        let client = node.client().unwrap();
+        Reader::Endpoint(Box::new(node), client)
     } else {
         Reader::Standalone(
             BACnetClient::generic_builder()
@@ -250,8 +250,8 @@ async fn correlation_matrix(endpoint: bool, routed: bool) {
                 "case{i}: {result:?}"
             );
         }
-        if let Reader::Endpoint(session, _) = &reader {
-            assert_eq!(session.active_leases(), 0, "case{i} leaked lease");
+        if let Reader::Endpoint(node, _) = &reader {
+            assert_eq!(node.active_leases(), 0, "case{i} leaked lease");
         }
     }
     reader.stop().await;

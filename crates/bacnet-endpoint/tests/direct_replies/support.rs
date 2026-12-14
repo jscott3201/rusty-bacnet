@@ -231,7 +231,7 @@ pub fn confirmed(service: ConfirmedServiceChoice, invoke_id: u8, data: Bytes) ->
 pub fn unsupported(invoke: u8) -> Apdu {
     confirmed(ConfirmedServiceChoice::from_raw(254), invoke, Bytes::new())
 }
-/// The endpoint's Device: a session with a server role runs a full server,
+/// The endpoint's Device: a node with a server role runs a full server,
 /// which serves the node's identity (#2617). It doesn't segment, so an
 /// answer too long for the requester draws the Abort these tests send back
 /// over each kind of reply path.
@@ -291,22 +291,22 @@ impl Consumer {
                     .unwrap(),
             ))
         } else {
-            let mut session = Node::builder(Prebuilt::new(port))
+            let mut node = Node::builder(Prebuilt::new(port))
                 .device(node())
                 .database(database("original"))
                 .server(read_only_server())
                 .build()
                 .await
                 .unwrap();
-            session.start().await.unwrap();
-            Self::Endpoint(Box::new(session))
+            node.start().await.unwrap();
+            Self::Endpoint(Box::new(node))
         }
     }
     pub async fn stop(&mut self) {
         match self {
             Self::Client(client) => client.stop().await.unwrap(),
-            Self::Endpoint(session) => {
-                session.stop().await.unwrap();
+            Self::Endpoint(node) => {
+                node.stop().await.unwrap();
             }
         }
     }

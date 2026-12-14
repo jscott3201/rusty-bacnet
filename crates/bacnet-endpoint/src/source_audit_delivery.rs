@@ -428,7 +428,7 @@ mod tests {
     }
 
     /// A lost delivery forgets nothing: it starts a check of its router,
-    /// while that is still the network's, which only the session's own
+    /// while that is still the network's, which only the node's own
     /// router query decides (#2831).
     #[test]
     fn a_lost_hop_forgets_no_router() {

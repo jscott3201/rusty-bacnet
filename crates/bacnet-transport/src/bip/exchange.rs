@@ -348,14 +348,14 @@ impl BipTransport {
 
     /// A handle that reads [`Self::bvlc_client_snapshot`] after this
     /// transport is handed to an owner that keeps it out of reach, as an
-    /// endpoint session does.
+    /// endpoint node does.
     pub fn bvlc_client_status(&self) -> BvlcClientStatus {
         BvlcClientStatus(Arc::clone(&self.client_record))
     }
 
     /// A handle that sends [`Self::read_bdt`] and [`Self::read_fdt`] through
     /// this transport after it is handed to an owner that keeps it out of
-    /// reach, as an endpoint session does (#2612).
+    /// reach, as an endpoint node does (#2612).
     pub fn bvlc_table_reader(&self) -> BvlcTableReader {
         BvlcTableReader {
             record: Arc::clone(&self.client_record),
@@ -438,7 +438,7 @@ impl BipTransport {
 
 /// Reads a BBMD's two tables, its BDT and its FDT, through one B/IP
 /// transport wherever the transport went, for an owner that takes it over,
-/// as an endpoint session does (#2612).
+/// as an endpoint node does (#2612).
 ///
 /// It sends what [`BipTransport::read_bdt`] and [`BipTransport::read_fdt`]
 /// send, through the transport's own socket and node, beside the transport's

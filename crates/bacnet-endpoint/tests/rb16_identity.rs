@@ -62,7 +62,7 @@ fn identity_defaults_are_endpoint_composed_no_superset() {
     assert_eq!(id.instance(), 42);
     assert_eq!(id.vendor_id(), 7);
     assert_eq!(id.max_apdu_length(), 1476);
-    // Segmented both ways, as the session's roles are (#2617).
+    // Segmented both ways, as the node's roles are (#2617).
     assert_eq!(id.segmentation(), Segmentation::SEGMENTED_BOTH);
     assert_eq!(id.services(), &[ServiceSupported::READ_PROPERTY]);
     assert_eq!(id.device_uuid(), [0; 16]);
@@ -229,7 +229,7 @@ fn identity_iam_bytes_match_server_discovery_construction() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn session_identity_overrides_480_and_iam_broadcasts() {
+async fn node_identity_overrides_480_and_iam_broadcasts() {
     // A silent client's 480 default is kept; a node's identity overrides it
     // to 1476. I-Am broadcast derives from identity.
     let id = DeviceIdentity::new(77, 11)
@@ -246,7 +246,7 @@ async fn session_identity_overrides_480_and_iam_broadcasts() {
     assert!(a.identity().is_some());
     assert_eq!(a.identity().unwrap().max_apdu_length(), 1476);
 
-    // The session's own counters and server are there while it runs.
+    // The node's own counters and server are there while it runs.
     assert_eq!(a.active_leases(), 0);
     let _ = a.policy_counters();
     assert!(a.server().is_some());
@@ -296,7 +296,7 @@ async fn capability_matrix_services_and_segmentation_refuse() {
     let db_a = build_database_with_extra(&id, vec![analog(9, 3.25)]).unwrap();
     let id_b = DeviceIdentity::new(56, 5).unwrap();
     let db_b = build_database_with_extra(&id_b, vec![analog(9, 9.5)]).unwrap();
-    // Pair for baseline: two full sessions so ReadProperty has a responder.
+    // Pair for baseline: two full nodes so ReadProperty has a responder.
     let (t_a, t_b) = LoopbackTransport::pair(vec![0xA1], vec![0xB2]);
     let mut a = serving(t_a, db_a, id).await;
     let mut b = serving(t_b, db_b, id_b).await;
@@ -320,7 +320,7 @@ async fn capability_matrix_services_and_segmentation_refuse() {
         object_id(ObjectType::ANALOG_INPUT, 9)
     );
 
-    // Separate pair for Reject/Abort: peer sends, session responds. This
+    // Separate pair for Reject/Abort: peer sends, node responds. This
     // node declares no segmentation, which its server then refuses (#2617).
     let id_c = DeviceIdentity::new(57, 5)
         .unwrap()
@@ -418,7 +418,7 @@ async fn capability_matrix_services_and_segmentation_refuse() {
         other => panic!("expected Abort, got {other:?}"),
     }
 
-    // Role-attempt-to-stop-transport fails: roles expose no stop; session
+    // Role-attempt-to-stop-transport fails: roles expose no stop; node
     // stop-once holds (second stop errs); post-stop role calls fail closed.
     let detached = a.client().unwrap();
     a.stop().await.unwrap();
@@ -453,7 +453,7 @@ fn network_port_entry_rule_documents_configured_address() {
 }
 
 #[tokio::test]
-async fn standalone_session_keeps_480_default() {
+async fn standalone_node_keeps_480_default() {
     // No identity => the silent client's 480 untouched (no existing-test churn).
     let (t, _peer) = LoopbackTransport::pair(vec![0x01], vec![0x02]);
     let s = Node::builder(Prebuilt::new(t))
@@ -689,7 +689,7 @@ fn identity_maps_its_segment_timeout_to_both_database_builders_and_full_server()
 /// A node starts with every segmentation mode its identity names (#2617);
 /// a mode outside the enumeration is refused before the link starts, and a
 /// node built with a valid identity then starts. (Before #2617 PR 5b this
-/// ran for each role, and the refused session was corrected and retried;
+/// ran for each role, and the refused node was corrected and retried;
 /// every role with a Device is one node now, and a silent client has no
 /// identity to segment by.)
 #[tokio::test(start_paused = true)]
@@ -749,8 +749,8 @@ async fn serving(
 /// A supplied database whose Device states other segmentation than the
 /// identity's is refused before the link starts, and a node built with a
 /// corrected database starts. A silent client serves no Device, so takes no
-/// database at all. (Before #2617 PR 5b a client-only session without an
-/// identity took any database, and the refused session was corrected and
+/// database at all. (Before #2617 PR 5b a client-only node without an
+/// identity took any database, and the refused node was corrected and
 /// retried.)
 #[tokio::test(start_paused = true)]
 async fn a_database_disagreeing_with_the_identitys_segmentation_is_refused() {

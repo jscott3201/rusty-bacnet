@@ -1,7 +1,7 @@
 //! The endpoint client's pacing on the capture link, on paused time
 //! (#1542): an audited read waits for its turn holding no slot and no
 //! database, and takes the turn with its slot (#2652); a stopped or dropped
-//! session ends the wait at once and lets go of the database, and a
+//! node ends the wait at once and lets go of the database, and a
 //! destination routed to this network shares the lane of the station it
 //! names while one on another network has its own.
 use super::*;
@@ -14,14 +14,14 @@ fn direct_to_peer() -> Station {
     direct_read()
 }
 
-/// A started source session reporting to Device 999 at `SINK`,
+/// A started source node reporting to Device 999 at `SINK`,
 /// pacing its requests `interval_ms` apart, that has made one audited read
 /// of the peer.
 async fn paced_source(interval_ms: u64) -> Endpoint {
     let recipient = BACnetRecipient::Device(oid(ObjectType::DEVICE, 999));
     let mut endpoint = unstarted_source(recipient, None).await;
-    endpoint.session.client_config.requests = endpoint
-        .session
+    endpoint.node.client_config.requests = endpoint
+        .node
         .client_config
         .requests
         .with_min_request_interval(std::time::Duration::from_millis(interval_ms));
@@ -44,8 +44,8 @@ async fn waiting_read(
 #[tokio::test(start_paused = true)]
 async fn a_waiting_audited_read_holds_no_slot_or_database_lock() {
     let mut endpoint = paced_source(LONG_MS).await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
-    let db = Arc::clone(endpoint.session.database.as_ref().unwrap());
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
+    let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     // The database is held here, so a read that took it would block.
     let writing = Arc::clone(&db).write_owned().await;
     let read = waiting_read(&endpoint).await;
@@ -69,7 +69,7 @@ async fn a_waiting_audited_read_holds_no_slot_or_database_lock() {
 #[tokio::test(start_paused = true)]
 async fn a_read_given_up_while_it_waits_for_its_turn_holds_nothing() {
     let mut endpoint = paced_source(LONG_MS).await;
-    let source = Arc::clone(endpoint.session.source_audit.as_ref().unwrap());
+    let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
     let read = waiting_read(&endpoint).await;
     read.abort();
     assert!(read.await.unwrap_err().is_cancelled());
@@ -83,13 +83,13 @@ async fn a_read_given_up_while_it_waits_for_its_turn_holds_nothing() {
 /// The read fails with the error a request the stop cut off in flight gets
 /// (#2720), which the Python binding reads as the client having stopped.
 #[tokio::test(start_paused = true)]
-async fn a_waiting_audited_read_fails_at_once_when_the_session_stops_or_drops() {
+async fn a_waiting_audited_read_fails_at_once_when_the_node_stops_or_drops() {
     for stop in [true, false] {
         let mut endpoint = paced_source(LONG_MS).await;
-        let weak = Arc::downgrade(endpoint.session.database.as_ref().unwrap());
+        let weak = Arc::downgrade(endpoint.node.database.as_ref().unwrap());
         let read = waiting_read(&endpoint).await;
         let endpoint = if stop {
-            bounded_for(STEP, endpoint.session.stop()).await.unwrap();
+            bounded_for(STEP, endpoint.node.stop()).await.unwrap();
             Some(endpoint)
         } else {
             drop(endpoint);
@@ -100,12 +100,12 @@ async fn a_waiting_audited_read_fails_at_once_when_the_session_stops_or_drops() 
             matches!(error, Error::RequestCutOff { sent: false }),
             "stopped {stop}: {error:?}"
         );
-        // The waiter no longer holds the source, so nothing of the session
-        // keeps the database once the session itself is gone.
+        // The waiter no longer holds the source, so nothing of the node
+        // keeps the database once the node itself is gone.
         drop(endpoint);
         bacnet_test_support::wait_until_for(
             Duration::from_secs(2),
-            "the dropped session lets go of the database",
+            "the dropped node lets go of the database",
             async || weak.strong_count() == 0,
         )
         .await;
@@ -115,8 +115,8 @@ async fn a_waiting_audited_read_fails_at_once_when_the_session_stops_or_drops() 
 #[tokio::test(start_paused = true)]
 async fn a_destination_routed_to_this_network_shares_the_stations_lane() {
     let mut endpoint = Endpoint::new(Kind::Silent).await;
-    endpoint.session.client_config.requests = endpoint
-        .session
+    endpoint.node.client_config.requests = endpoint
+        .node
         .client_config
         .requests
         .with_min_request_interval(std::time::Duration::from_secs(1));

@@ -1,6 +1,6 @@
 //! Consumer-level proof: a source Reporter's recipient writes need no
 //! private DB access. (Before #2617 PR 5b this ran on a client-only
-//! session; a Reporter's node now has its Device and serves, with a server
+//! node; a Reporter's node now has its Device and serves, with a server
 //! that decides mutations.)
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_endpoint::{DeviceIdentity, Node, read_only_server};
@@ -70,7 +70,7 @@ async fn client_only_public_recipient_write_delivers_old_and_new_and_preserves_n
     reporter.set_audit_level(AuditLevel::NONE).unwrap();
     reporter.set_issue_confirmed_notifications(false).unwrap();
     db.add(Box::new(reporter)).unwrap();
-    let mut session = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
+    let mut node = Node::builder(BipLink::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST))
         .device(DeviceIdentity::new(123, 42).unwrap())
         .database(db)
         .server(read_only_server())
@@ -81,15 +81,13 @@ async fn client_only_public_recipient_write_delivers_old_and_new_and_preserves_n
         .await
         .unwrap();
     assert!(
-        session
-            .write_audit_recipient(Some(device(1000)))
+        node.write_audit_recipient(Some(device(1000)))
             .await
             .is_err()
     );
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     assert!(old_rx.try_recv().is_err() && new_rx.try_recv().is_err());
-    session
-        .write_audit_recipient(Some(device(1000)))
+    node.write_audit_recipient(Some(device(1000)))
         .await
         .unwrap();
     let first = record(&mut old_rx).await;
@@ -105,36 +103,30 @@ async fn client_only_public_recipient_write_delivers_old_and_new_and_preserves_n
     assert_eq!(first.invoke_id, None);
     assert_eq!(first.current_value, Some(encoded(&device(999))));
     assert_eq!(first.target_value, Some(encoded(&device(1000))));
-    session.write_audit_recipient(None).await.unwrap();
-    session
-        .write_audit_recipient(Some(device(1000)))
+    node.write_audit_recipient(None).await.unwrap();
+    node.write_audit_recipient(Some(device(1000)))
         .await
         .unwrap();
     assert!(
-        session
-            .write_audit_recipient(Some(device(1001)))
+        node.write_audit_recipient(Some(device(1001)))
             .await
             .is_err()
     );
     assert!(
-        session
-            .write_audit_recipient(Some(BACnetRecipient::Device(oid(
-                ObjectType::ANALOG_VALUE,
-                1
-            ))))
-            .await
-            .is_err()
-    );
-    session
-        .write_audit_recipient(Some(device(999)))
+        node.write_audit_recipient(Some(BACnetRecipient::Device(oid(
+            ObjectType::ANALOG_VALUE,
+            1
+        ))))
         .await
-        .unwrap();
+        .is_err()
+    );
+    node.write_audit_recipient(Some(device(999))).await.unwrap();
     let second = record(&mut old_rx).await;
     assert_eq!(second, record(&mut new_rx).await);
     assert_eq!(second.current_value, Some(encoded(&device(1000))));
     assert_eq!(second.target_value, Some(encoded(&device(999))));
-    session.stop().await.unwrap();
-    assert!(session.write_audit_recipient(None).await.is_err());
+    node.stop().await.unwrap();
+    assert!(node.write_audit_recipient(None).await.is_err());
     assert!(old_rx.try_recv().is_err() && new_rx.try_recv().is_err());
     old.stop().await.unwrap();
     new.stop().await.unwrap();

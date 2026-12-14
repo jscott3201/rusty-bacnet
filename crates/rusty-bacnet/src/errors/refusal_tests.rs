@@ -23,7 +23,7 @@ fn local_refusals_raise_their_class_with_their_text() {
                 "already_started",
             ),
             (
-                Error::state(Lifecycle::NotRunning, "endpoint session is not running"),
+                Error::state(Lifecycle::NotRunning, "endpoint node is not running"),
                 "not_running",
             ),
             (
@@ -59,9 +59,9 @@ fn local_refusals_raise_their_class_with_their_text() {
         }
         assert!(class.getattr("state").unwrap().is_none());
         let refusals = [
-            Error::invalid_config("endpoint session queue capacity must be greater than zero"),
+            Error::invalid_config("endpoint node queue capacity must be greater than zero"),
             Error::invalid_argument("invalid local Network-Number-Is NPDU"),
-            Error::unsupported("source Audit requires the session's link"),
+            Error::unsupported("source Audit requires the node's link"),
             Error::LimitReached(
                 Refusal::new("A router needs 1 to {} ports, not {}").with_values(255, 256),
             ),

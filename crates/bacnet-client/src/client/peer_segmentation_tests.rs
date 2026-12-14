@@ -211,7 +211,7 @@ async fn authoritative_local_no_segmentation_refuses_segmented_request() {
     peer_transport.stop().await.unwrap();
 }
 
-/// A client that sends no segmented requests (an endpoint session's, whose
+/// A client that sends no segmented requests (an endpoint node's, whose
 /// Device doesn't transmit them, #2617) refuses one that needs segments
 /// before anything is sent, even to a peer that takes them; one that fits
 /// in an APDU still goes.

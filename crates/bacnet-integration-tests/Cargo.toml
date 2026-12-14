@@ -29,7 +29,7 @@ bacnet-transport.workspace = true
 bacnet-bip-codec.workspace = true
 # The tests' deadlines and waits (#2917).
 bacnet-test-support.workspace = true
-# The high-level client over an endpoint session's client (endpoint_full_client).
+# The high-level client over an endpoint node's client (endpoint_full_client).
 bacnet-ops.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
 # Fixed waits before a Network-Number-Is answer (network_number_answers).

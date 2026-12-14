@@ -7,9 +7,9 @@ async fn source_rpm_segmented_answer_is_reassembled_and_recorded() {
     use bacnet_encoding::apdu::SegmentAck;
     let (peer, mut requests) = network().await;
     let (sink, mut received) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let client = client_of(&node);
     let read = start(&client, peer.local_mac(), specs());
     let env = receive(&mut requests).await;
     let (invoke, rpm) = request(&env);
@@ -47,12 +47,12 @@ async fn source_rpm_segmented_answer_is_reassembled_and_recorded() {
     }
     assert!(received.try_recv().is_err());
     drop(client);
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }
 
-/// A caller that goes away loses nothing: the session's task retries the
+/// A caller that goes away loses nothing: the node's task retries the
 /// request unchanged and records its answer, to the recipient the request
 /// was admitted with; a stop then ends a request still waiting.
 #[tokio::test(start_paused = true)]
@@ -60,25 +60,24 @@ async fn source_rpm_cancelled_retry_retains_one_snapshot_and_stop_joins() {
     let (peer, mut requests) = network().await;
     let (old, mut old_records) = network().await;
     let (new, mut new_records) = network().await;
-    let mut session = session(database(false), &old).await;
-    session.client_config.requests = session.client_config.requests.with_apdu_retries(1);
-    session.start().await.unwrap();
-    unclocked(&session).await;
-    let client = client_of(&session);
+    let mut node = node(database(false), &old).await;
+    node.client_config.requests = node.client_config.requests.with_apdu_retries(1);
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
     let read = start(&client, peer.local_mac(), specs());
     let first = receive(&mut requests).await;
     let (invoke, rpm) = request(&first);
     read.abort();
     assert!(read.await.unwrap_err().is_cancelled());
-    session
-        .write_audit_recipient(Some(BACnetRecipient::Address(
-            bacnet_types::constructed::BACnetAddress {
-                network_number: 0,
-                mac_address: MacAddr::from_slice(new.local_mac()),
-            },
-        )))
-        .await
-        .unwrap();
+    node.write_audit_recipient(Some(BACnetRecipient::Address(
+        bacnet_types::constructed::BACnetAddress {
+            network_number: 0,
+            mac_address: MacAddr::from_slice(new.local_mac()),
+        },
+    )))
+    .await
+    .unwrap();
     for env in [
         receive(&mut old_records).await,
         receive(&mut new_records).await,
@@ -105,9 +104,9 @@ async fn source_rpm_cancelled_retry_retains_one_snapshot_and_stop_joins() {
     assert!(new_records.try_recv().is_err());
     let read = start(&client, peer.local_mac(), specs());
     receive(&mut requests).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     assert!(read.await.unwrap().is_err());
-    assert_eq!(session.active_leases(), 0);
+    assert_eq!(node.active_leases(), 0);
     peer.stop().await.unwrap();
     old.stop().await.unwrap();
     new.stop().await.unwrap();
@@ -117,14 +116,14 @@ async fn source_rpm_cancelled_retry_retains_one_snapshot_and_stop_joins() {
 async fn source_rpm_drop_releases_pending_operation_and_database() {
     let (peer, mut requests) = network().await;
     let (sink, _) = network().await;
-    let mut session = session(database(false), &sink).await;
-    session.start().await.unwrap();
-    let db = Arc::clone(session.database.as_ref().unwrap());
-    let coordinator = Arc::clone(&session.coordinator);
-    let client = client_of(&session);
+    let mut node = node(database(false), &sink).await;
+    node.start().await.unwrap();
+    let db = Arc::clone(node.database.as_ref().unwrap());
+    let coordinator = Arc::clone(&node.coordinator);
+    let client = client_of(&node);
     let read = start(&client, peer.local_mac(), specs());
     receive(&mut requests).await;
-    drop(session);
+    drop(node);
     assert!(bounded_for(WAIT, read).await.unwrap().is_err());
     assert!(
         client
@@ -166,12 +165,12 @@ async fn source_rpm_partial_notification_admission_counts_only_dropped_occurrenc
             None,
         )
         .unwrap();
-    let mut session = session(db, &sink).await;
-    session.start().await.unwrap();
-    unclocked(&session).await;
-    let owner = Arc::clone(pool(&session));
+    let mut node = node(db, &sink).await;
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let owner = Arc::clone(pool(&node));
     let held: Vec<_> = (0..62).map(|_| owner.try_admit_audit().unwrap()).collect();
-    let client = client_of(&session);
+    let client = client_of(&node);
     let read = start(&client, peer.local_mac(), specs());
     let env = receive(&mut requests).await;
     let (invoke, rpm) = request(&env);
@@ -193,7 +192,7 @@ async fn source_rpm_partial_notification_admission_counts_only_dropped_occurrenc
     assert_eq!(summary.current_value, Some(vec![0x21, 3]));
     assert!(summary.target_value.is_none());
     assert!(received.try_recv().is_err());
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     peer.stop().await.unwrap();
     sink.stop().await.unwrap();
 }

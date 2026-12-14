@@ -16,7 +16,7 @@ use tokio::net::UdpSocket;
 
 async fn foreign() -> (Endpoint, SocketAddrV4, UdpSocket) {
     let bbmd = udp().await;
-    // Before #2617 PR 5b a client-only session; a node with a Device
+    // Before #2617 PR 5b a client-only node; a node with a Device
     // serves too, which the Number exchanges below do not touch.
     let (endpoint, local) = start(builder().mode(BipMode::Foreign(ForeignDeviceConfig {
         bbmd: (Ipv4Addr::LOCALHOST, address(&bbmd).port()).into(),
@@ -112,7 +112,7 @@ async fn endpoint_number_foreign_client_wire_and_alternate_sender() {
         forward(&alternate, local, QUERY).await;
         fence(&alternate, local).await;
         // The BBMD's forwards teach, as a router's do (#2839): the first has
-        // the session ask, and the answer to its question is what counts.
+        // the node ask, and the answer to its question is what counts.
         let forwards = async |npdu: Vec<u8>| forward(&bbmd, local, &npdu).await;
         teach(&bbmd, local, 9, 77, async || forwards(number(77, 0)).await).await;
         ask(&alternate, local).await;
@@ -169,11 +169,11 @@ async fn endpoint_number_foreign_client_wire_and_alternate_sender() {
     .await;
 }
 
-/// A session stopped, or only dropped, while its client lives lets go of
+/// A node stopped, or only dropped, while its client lives lets go of
 /// its port (#2617): the client then sends nothing, through its seat or
 /// through its link.
 #[tokio::test]
-async fn a_session_stopped_or_dropped_under_a_live_client_releases_its_port() {
+async fn a_node_stopped_or_dropped_under_a_live_client_releases_its_port() {
     use bacnet_client::client::Broadcast;
     use bacnet_transport::port::TransportPort;
     for bare_drop in [false, true] {

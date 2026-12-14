@@ -1,6 +1,6 @@
 //! What an audited request names and how its answer is recorded (#2617).
 //! The diversion itself, and the records on the wire, are tested with an
-//! endpoint session in `bacnet-endpoint`.
+//! endpoint node in `bacnet-endpoint`.
 
 use super::source_audit_targets::{attempted, audit_result, decode};
 use super::*;

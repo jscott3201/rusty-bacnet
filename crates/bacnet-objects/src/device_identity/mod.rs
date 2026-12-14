@@ -88,7 +88,7 @@ impl DeviceIdentity {
     ///
     /// A device with a BACnet/SC link can't claim past
     /// [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`] yet (#2852): a server
-    /// or an endpoint session refuses to start on one, with
+    /// or an endpoint node refuses to start on one, with
     /// [`Error::Revision`], since only it knows its link.
     ///
     /// ```
@@ -126,7 +126,7 @@ impl DeviceIdentity {
 
     /// Overrides segmentation support (default SEGMENTED_BOTH): the
     /// Device's Segmentation_Supported and the I-Am's. A full server, and
-    /// both roles of an endpoint session, do what it says, with this
+    /// both roles of an endpoint node, do what it says, with this
     /// identity's segment timeout. NO_SEGMENTATION suits a constrained link
     /// or a device core that can't segment.
     pub fn with_segmentation(mut self, segmentation: Segmentation) -> Self {
@@ -135,7 +135,7 @@ impl DeviceIdentity {
     }
 
     /// Sets the segment timeout (default 5000 ms): the Device's
-    /// APDU_Segment_Timeout, which a full server and an endpoint session's
+    /// APDU_Segment_Timeout, which a full server and an endpoint node's
     /// client use while they segment. APDU timeouts and retries stay the
     /// caller's.
     pub fn with_apdu_segment_timeout_ms(mut self, timeout_ms: u64) -> Self {
@@ -147,7 +147,7 @@ impl DeviceIdentity {
     /// Device [`build_database`](Self::build_database) builds (default
     /// `[READ_PROPERTY]`). List only services the device executes.
     ///
-    /// An endpoint session with a server role doesn't use it: its full
+    /// An endpoint node with a server role doesn't use it: its full
     /// server lists what the node executes (#2617). A client-only session
     /// keeps it as a local declaration.
     pub fn with_services(mut self, services: &[ServiceSupported]) -> Self {

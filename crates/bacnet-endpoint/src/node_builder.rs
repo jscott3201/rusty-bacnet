@@ -502,7 +502,7 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// original object's behavior once it is sealed or released.
     ///
     /// ```compile_fail,E0603
-    /// use bacnet_endpoint::session::source_reporter::SourceReporter;
+    /// use bacnet_endpoint::node::source_reporter::SourceReporter;
     /// ```
     ///
     /// ```no_run

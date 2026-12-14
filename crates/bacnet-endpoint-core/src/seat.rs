@@ -484,8 +484,8 @@ pub struct ServerSeat<T: TransportPort> {
     /// The server's hold on the node's DeviceCommunicationControl state.
     #[doc(hidden)]
     pub dcc: ServerDcc,
-    /// The node's device settings, when the node has them: the endpoint's
-    /// session gives them; a seat made from the ingress alone has none,
+    /// The node's device settings, when the node has them: the
+    /// node gives them; a seat made from the ingress alone has none,
     /// and its server serves its own Device.
     #[doc(hidden)]
     pub node: Option<NodeDevice>,

@@ -1,4 +1,4 @@
-//! Source Audit records follow the same rule (#1403). Once the session knows
+//! Source Audit records follow the same rule (#1403). Once the node knows
 //! its network's number, an Audit_Notification_Recipient address naming that
 //! number is a station on this link: records go to its MAC with no DNET, and
 //! an audited read routed to that network is audited as the direct read it
@@ -12,7 +12,7 @@ use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::constructed::{BACnetAddress, BACnetAuditNotification, BACnetRecipient};
 use bacnet_types::enums::{AuditLevel, AuditOperation, UnconfirmedServiceChoice};
 
-/// Where the bound Device recipient the session starts with is, and where
+/// Where the bound Device recipient the node starts with is, and where
 /// the tests move the recipient to.
 const SINK: u8 = 5;
 const NEW_SINK: u8 = 6;
@@ -24,10 +24,10 @@ fn address(network: u16, station: u8) -> BACnetRecipient {
     })
 }
 
-/// A started source session that reports READ operations, unconfirmed, to
+/// A started source node that reports READ operations, unconfirmed, to
 /// Device 999 bound at `SINK`, and has learned `THIS_NETWORK` or no number
 /// at all. It serves Device 123 with the read-only server: before #2617 PR
-/// 5b these cases ran on a client-only session and on one of both roles
+/// 5b these cases ran on a client-only node and on one of both roles
 /// alike, and a node that reports now always serves its Device.
 async fn source(learned: bool) -> Endpoint {
     source_reporting_to(
@@ -44,9 +44,9 @@ async fn source_reporting_to(learned: bool, recipient: BACnetRecipient) -> Endpo
     endpoint
 }
 
-/// The source session [`source_reporting_to`] starts. With `port_number`,
+/// The source node [`source_reporting_to`] starts. With `port_number`,
 /// it registers a B/IP Network Port configured with that network number,
-/// which is the session's number from startup.
+/// which is the node's number from startup.
 async fn unstarted_source(recipient: BACnetRecipient, port_number: Option<u16>) -> Endpoint {
     let device = oid(ObjectType::DEVICE, 123);
     let mut identity = crate::DeviceIdentity::new(123, 42).unwrap();
@@ -89,7 +89,7 @@ async fn unstarted_source(recipient: BACnetRecipient, port_number: Option<u16>) 
     })
     .await;
     endpoint
-        .session
+        .node
         .source_audit_bindings
         .push((oid(ObjectType::DEVICE, 999), host(SINK)));
     endpoint
@@ -97,21 +97,18 @@ async fn unstarted_source(recipient: BACnetRecipient, port_number: Option<u16>) 
 
 /// The pool the node's source Audit sends its records through: its
 /// server's, as a node that reports serves. (Before #2617 PR 5b a
-/// client-only session had a pool of its own.)
-fn pool<T: TransportPort + 'static>(session: &Node<T>) -> &Arc<NotificationTransactions> {
-    session
-        .server()
-        .expect("a serving node")
-        .notification_pool()
+/// client-only node had a pool of its own.)
+fn pool<T: TransportPort + 'static>(node: &Node<T>) -> &Arc<NotificationTransactions> {
+    node.server().expect("a serving node").notification_pool()
 }
 
 impl Endpoint {
     /// Take the clock from the node's database once it has started, so
     /// its records carry sequence numbers, as on a Device without a wall
-    /// clock. (Before #2617 PR 5b these cases ran on a client-only session,
+    /// clock. (Before #2617 PR 5b these cases ran on a client-only node,
     /// which had no server to give its database a clock.)
     async fn unclocked(&self) {
-        let db = self.session.database.as_ref().unwrap();
+        let db = self.node.database.as_ref().unwrap();
         db.write().await.set_clock_reader(None);
     }
 }
@@ -134,7 +131,7 @@ fn record(sent: Sent, station: u8) -> BACnetAuditNotification {
     request.notifications.remove(0)
 }
 
-/// Complete the audited read the session sends next, sent straight to the
+/// Complete the audited read the node sends next, sent straight to the
 /// peer, and return the record it gave `station`.
 async fn audited_read(
     endpoint: &mut Endpoint,
@@ -160,7 +157,7 @@ async fn audited_read(
 async fn source_records_for_an_address_on_this_network_go_without_a_dnet() {
     let mut endpoint = source(true).await;
     let next = address(THIS_NETWORK, NEW_SINK);
-    bounded_for(STEP, endpoint.session.write_audit_recipient(Some(next)))
+    bounded_for(STEP, endpoint.node.write_audit_recipient(Some(next)))
         .await
         .unwrap();
     // The change is reported to the old recipient and to the new one.
@@ -185,7 +182,7 @@ async fn source_routes_refuse_an_address_on_another_network_but_audit_a_routed_r
         };
         // Such an address has no route, so the change is refused unsent.
         let change = endpoint
-            .session
+            .node
             .write_audit_recipient(Some(address(network, NEW_SINK)));
         assert!(
             bounded_for(STEP, change).await.is_err(),
@@ -220,7 +217,7 @@ async fn an_audited_read_takes_its_data_attributes_along() {
         must_understand: false,
         data: vec![0x01, 0x02, 0x07],
     };
-    let client = Arc::new(endpoint.session.client().unwrap());
+    let client = Arc::new(endpoint.node.client().unwrap());
     let attributes = vec![attribute.clone()];
     let read = tokio::spawn(async move {
         client

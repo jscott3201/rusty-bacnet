@@ -1,6 +1,6 @@
 //! The source Audit's operation slots, shared out by lane (#2652).
 //!
-//! A session holds at most [`SLOTS`] audited operations at once, each from
+//! A node holds at most [`SLOTS`] audited operations at once, each from
 //! its admission to its end: its retries and, when routed, its wait for the
 //! router's path. A station on this link is a lane of its own, by its MAC.
 //! Every station on another network shares that network's lane, since the
@@ -39,7 +39,7 @@
 //! next asleep waiter under the same lock. A woken waiter that never polls
 //! keeps a free slot from the others only until the next slot comes back,
 //! which wakes past it; while slots are held one will, since each is held
-//! by a task the session owns, which is always polled (#2755), and with
+//! by a task the node owns, which is always polled (#2755), and with
 //! none held none is asleep.
 //!
 //! So a lane holding none is woken by the (k + 1)th slot to come back,
@@ -48,7 +48,7 @@
 //! first. That bounds when a lane is woken, not when one of its requests is
 //! admitted: a newcomer polled first may take the slot. Every held slot
 //! comes back within its operation's life: the APDU timeout times the
-//! retries plus one (24 s at the session defaults), and for a routed one
+//! retries plus one (24 s at the node defaults), and for a routed one
 //! its wait at the router behind the others of its lane.
 //!
 //! A slot that comes back wakes at most one waiter per free slot, and
@@ -79,7 +79,7 @@ use bacnet_types::MacAddr;
 use bacnet_types::constructed::BACnetAddress;
 use bacnet_types::sync::MutexExt;
 
-/// The audited operations a session holds at once.
+/// The audited operations a node holds at once.
 pub(crate) const SLOTS: usize = 64;
 
 /// The most slots one lane holds at once.

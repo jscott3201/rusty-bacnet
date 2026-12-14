@@ -12,14 +12,14 @@ async fn small_link(
 ) {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = Node::builder(Prebuilt::new(port))
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(node())
         .database(database(&"x".repeat(name_len)))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let mut peer = f.peer(ca.tls("small"), Some((npdu, bvlc))).await;
     let admitted = f.capture(&mut peer, &read_name(80), source.clone()).await;
     f.feed(admitted.clone()).await;
@@ -41,7 +41,7 @@ async fn small_link(
         matches!(bacnet_encoding::apdu::decode_apdu(reply.payload).unwrap(), Apdu::ComplexAck(a) if a.invoke_id == 80)
     );
     f.barrier(&mut peer, 81).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     f.listener.stop().await;
 }
 #[tokio::test]
@@ -61,19 +61,19 @@ async fn endpoint_saved_routed_header_budget_selects_abort() {
 async fn endpoint_too_small_for_abort_fails_without_fallback_and_dispatch_continues() {
     let ca = TestCa::new();
     let (mut f, port) = Fixture::new(&ca).await;
-    let mut session = Node::builder(Prebuilt::new(port))
+    let mut node = Node::builder(Prebuilt::new(port))
         .device(node())
         .database(database("x"))
         .server(read_only_server())
         .build()
         .await
         .unwrap();
-    session.start().await.unwrap();
+    node.start().await.unwrap();
     let mut a = f.peer(ca.tls("tiny"), Some((4, 8))).await;
     let admitted = f.capture(&mut a, &read_name(90), None).await;
     f.feed(admitted).await;
     spin_until_for(STEP, "the server seat to take the APDU", async || {
-        session.server_seat_counters().apdus == 1
+        node.server_seat_counters().apdus == 1
     })
     .await;
     assert!(f.generic.try_recv().is_err());
@@ -84,7 +84,7 @@ async fn endpoint_too_small_for_abort_fails_without_fallback_and_dispatch_contin
     assert!(futures_util::poll!(&mut read).is_pending());
     let mut b = f.peer(ca.tls("normal"), None).await;
     f.barrier(&mut b, 91).await;
-    session.stop().await.unwrap();
+    node.stop().await.unwrap();
     f.listener.stop().await;
 }
 

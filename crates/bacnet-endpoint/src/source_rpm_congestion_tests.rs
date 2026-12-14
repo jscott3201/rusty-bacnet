@@ -44,7 +44,7 @@ async fn congestion(mode: u8) {
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
-    let mut session = Node::builder(Prebuilt::new(gated(transport, entered.clone(), gate.clone())))
+    let mut node = Node::builder(Prebuilt::new(gated(transport, entered.clone(), gate.clone())))
         .device(crate::DeviceIdentity::new(123, 42).unwrap())
         // Sixteen slots, the default before #2635, so the queue fills below.
         .queue_capacity(16)
@@ -54,15 +54,15 @@ async fn congestion(mode: u8) {
         .build()
         .await
         .unwrap();
-    session.source_audit_bindings.push((
+    node.source_audit_bindings.push((
         oid(ObjectType::DEVICE, 999),
         "127.0.0.1:30002".parse().unwrap(),
     ));
     let mut peer = NetworkLayer::new(peer);
     let mut received = peer.start().await.unwrap();
-    session.start().await.unwrap();
-    unclocked(&session).await;
-    let client = client_of(&session);
+    node.start().await.unwrap();
+    unclocked(&node).await;
+    let client = client_of(&node);
     let specs = vec![ReadAccessSpecification {
         object_identifier: target(),
         list_of_property_references: vec![
@@ -79,7 +79,7 @@ async fn congestion(mode: u8) {
     entered.notified().await; // consume the request's transport-entry marker
     // Fill the 16-slot queue behind one held unrelated transport send.
     // This deterministically forces the summary itself to encounter QueueFull.
-    let egress = session.egress.as_ref().unwrap();
+    let egress = node.egress.as_ref().unwrap();
     let enqueue = || {
         egress
             .admit_apdu(
@@ -106,13 +106,12 @@ async fn congestion(mode: u8) {
     // All notification admissions and the first full-queue summary attempt settle
     // while transport remains held. No deadline or speculative retry is needed.
     wait_until_for(WAIT, "Reliability is COMMUNICATION_FAILURE", async || {
-        reliability(&session).await == Reliability::COMMUNICATION_FAILURE.to_raw()
+        reliability(&node).await == Reliability::COMMUNICATION_FAILURE.to_raw()
     })
     .await;
     bounded_for(
         WAIT,
-        session
-            .source_audit
+        node.source_audit
             .as_ref()
             .unwrap()
             .summary_queue_full
@@ -120,29 +119,28 @@ async fn congestion(mode: u8) {
     )
     .await;
     if mode == 1 {
-        let db = Arc::clone(session.database.as_ref().unwrap());
+        let db = Arc::clone(node.database.as_ref().unwrap());
         let guard = db.write().await;
         assert!(
-            timeout(Duration::from_millis(20), session.stop())
+            timeout(Duration::from_millis(20), node.stop())
                 .await
                 .is_err()
         );
         drop(guard);
-        bounded_for(WAIT, session.stop()).await.unwrap();
-        assert_eq!(session.active_leases(), 0);
+        bounded_for(WAIT, node.stop()).await.unwrap();
+        assert_eq!(node.active_leases(), 0);
         peer.stop().await.unwrap();
         return;
     }
     if mode == 2 {
-        session
-            .write_audit_recipient(Some(BACnetRecipient::Address(
-                bacnet_types::constructed::BACnetAddress {
-                    network_number: 0,
-                    mac_address: MacAddr::from_slice(&peer_mac),
-                },
-            )))
-            .await
-            .unwrap();
+        node.write_audit_recipient(Some(BACnetRecipient::Address(
+            bacnet_types::constructed::BACnetAddress {
+                network_number: 0,
+                mac_address: MacAddr::from_slice(&peer_mac),
+            },
+        )))
+        .await
+        .unwrap();
         gate.add_permits(128);
         for send in unrelated {
             assert!(send.complete().await.result.is_ok());
@@ -180,7 +178,7 @@ async fn congestion(mode: u8) {
             Some(BACnetTimeStamp::SequenceNumber(0))
         );
         assert!(received.try_recv().is_err());
-        session.stop().await.unwrap();
+        node.stop().await.unwrap();
         peer.stop().await.unwrap();
         return;
     }
@@ -226,14 +224,14 @@ async fn congestion(mode: u8) {
     assert!(lost > 0);
     assert!(summaries >= 1);
     wait_until_for(WAIT, "Reliability is NO_FAULT_DETECTED", async || {
-        reliability(&session).await == Reliability::NO_FAULT_DETECTED.to_raw()
+        reliability(&node).await == Reliability::NO_FAULT_DETECTED.to_raw()
     })
     .await;
     for send in unrelated {
         assert!(send.complete().await.result.is_ok());
     }
     assert!(received.try_recv().is_err());
-    session.stop().await.unwrap();
-    assert_eq!(session.active_leases(), 0);
+    node.stop().await.unwrap();
+    assert_eq!(node.active_leases(), 0);
     peer.stop().await.unwrap();
 }

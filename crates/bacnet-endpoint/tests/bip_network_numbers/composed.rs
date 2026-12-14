@@ -49,7 +49,7 @@ async fn endpoint_number_bbmd_both_roles_progress_stop_and_drop() {
             assert_eq!(wire.1, local);
             assert_eq!(wire.0[1], 0x0a);
             let npdu = &wire.0[4..];
-            // The session's client is the full client, which accepts a
+            // The node's client is the full client, which accepts a
             // segmented answer: the request's first octet carries that flag.
             assert_eq!(&npdu[..3], &[1, 4, 2]);
             assert_eq!(npdu[5], 12);

@@ -156,9 +156,9 @@ impl Fixture {
             if registered {
                 node = node.registered_network_port(selected());
             }
-            let mut session = node.build().await.unwrap();
-            session.start().await.unwrap();
-            Owner::Endpoint(session)
+            let mut node = node.build().await.unwrap();
+            node.start().await.unwrap();
+            Owner::Endpoint(node)
         };
         let mac = match &owner {
             Owner::Server(s) => s.local_mac(),

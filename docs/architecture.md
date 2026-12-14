@@ -477,5 +477,5 @@ handed to the transport and never for a request answered with an Error
 step is audited as Table 19-5 maps it (#1564). The mutation policy doesn't cover this
 service; the handler restricts sources through its context. A handler panic
 or a returned Reject is answered `SERVICES / OTHER`, since by then the request
-can no longer be rejected (Clause 20.1.8). Endpoint sessions run the same
+can no longer be rejected (Clause 20.1.8). Endpoint nodes run the same
 handler through their full server (#2617).
