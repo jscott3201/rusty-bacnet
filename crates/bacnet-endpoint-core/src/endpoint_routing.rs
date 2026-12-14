@@ -8,7 +8,8 @@
 //! The classifier never waits for a queue, and a full one never ends the
 //! node: what finds no room is dropped and counted by class
 //! ([`IngressDropCounters`]), and logged at most once per
-//! [`DROP_LOG_INTERVAL`]. Dropping an envelope releases its one-use reply
+//! [`DROP_LOG_INTERVAL`]: drops that come within the interval are logged
+//! when it ends (#2640). Dropping an envelope releases its one-use reply
 //! sender, which on MS/TP has the MAC send Reply Postponed at once, as the
 //! policy owner does for an outcome it takes.
 //!
@@ -196,6 +197,9 @@ pub(super) struct IngressDrops {
     answer: AtomicU64,
     policy: AtomicU64,
     logged: Mutex<DropLog>,
+    /// Told when a drop finds its kind's interval still running, so that
+    /// [`DeferredDropLog`]'s task reports it once the interval ends.
+    deferred: tokio::sync::Notify,
 }
 
 impl IngressDrops {
@@ -226,9 +230,40 @@ impl IngressDrops {
     }
 
     /// Log the drops no line has reported yet, if any: when classification
-    /// ends, so the tail of a burst is reported without a timer.
+    /// ends, so the tail of a burst is reported at once.
     pub(super) fn flush(&self) -> Option<DropReport> {
         self.report(true)
+    }
+
+    /// When the drops no line has reported yet may go out: once the
+    /// interval of the last line of their kind is over. `None` when there
+    /// are none.
+    pub(super) fn due(&self) -> Option<tokio::time::Instant> {
+        let log = self.logged.locked();
+        let since = self.counters().since(&log.reported);
+        let dropped = since.total();
+        if dropped == 0 {
+            return None;
+        }
+        let last = if dropped != since.unconfirmed_full_drops {
+            log.warn
+        } else {
+            log.debug
+        };
+        Some(last.map_or_else(tokio::time::Instant::now, |at| at + DROP_LOG_INTERVAL))
+    }
+
+    /// Report the drops a line waits for when their interval ends, not at
+    /// the next drop or at stop (#2640). It sleeps only while drops wait,
+    /// and wakes once per wait: a drop that has to wait tells it.
+    async fn report_deferred(self: Arc<Self>) {
+        loop {
+            self.deferred.notified().await;
+            while let Some(due) = self.due() {
+                tokio::time::sleep_until(due).await;
+                let _ = self.report(false);
+            }
+        }
     }
 
     fn report(&self, force: bool) -> Option<DropReport> {
@@ -243,6 +278,8 @@ impl IngressDrops {
         let warned = dropped != since.unconfirmed_full_drops;
         let last = if warned { log.warn } else { log.debug };
         if !force && last.is_some_and(|at| now.duration_since(at) < DROP_LOG_INTERVAL) {
+            drop(log);
+            self.deferred.notify_one();
             return None;
         }
         // A warning covers the unconfirmed drops too, so it also counts as
@@ -273,6 +310,25 @@ impl IngressDrops {
             line!(debug);
         }
         Some(DropReport { dropped, warned })
+    }
+}
+
+/// The task that logs the drops a line waits for at the end of their
+/// interval ([`IngressDrops::report_deferred`]), aborted when this is
+/// dropped. The classifier holds one while it runs, so its task ends with
+/// classification, and its per-APDU work is unchanged: a drop that waits
+/// only tells the task, which then sleeps once until the interval ends.
+pub(super) struct DeferredDropLog(tokio::task::AbortHandle);
+
+impl DeferredDropLog {
+    pub(super) fn spawn(drops: &Arc<IngressDrops>) -> Self {
+        Self(tokio::spawn(Arc::clone(drops).report_deferred()).abort_handle())
+    }
+}
+
+impl Drop for DeferredDropLog {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

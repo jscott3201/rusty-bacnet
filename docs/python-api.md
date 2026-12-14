@@ -8611,7 +8611,8 @@ queue refuses counts in `client_seat_full_drops`), `answer_full_drops`
 (answers; one no lease holds may not take the last quarter of the answer
 queue from the endpoint's own: 64 slots at the default capacity, 4 at 16)
 and `policy_full_drops`
-(malformed or refused APDUs), and logged at most once every 10 seconds.
+(malformed or refused APDUs), and logged at most once every 10 seconds,
+drops that come within those 10 seconds when they end (#2640).
 `number_control_full_drops` counts the network-number controls
 (What-Is-Network-Number and Network-Number-Is) the full queue of the
 endpoint's network-number owner had no room for.

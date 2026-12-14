@@ -632,6 +632,7 @@ async fn session_task<T: TransportPort + 'static>(
 ) -> SessionEnd {
     let mut receive_egress = true;
     let mut prefer_ingress = true;
+    let deferred_log = routing::DeferredDropLog::spawn(&queues.drops);
     let exit = loop {
         let event = if prefer_ingress {
             tokio::select! {
@@ -680,7 +681,8 @@ async fn session_task<T: TransportPort + 'static>(
         }
     };
     // Drops since the last log line are reported now, not left waiting
-    // for a next drop that won't come (#2635).
+    // for their interval's end (#2635, #2640).
+    drop(deferred_log);
     let _ = queues.drops.flush();
 
     egress_open.store(false, Ordering::Release);
