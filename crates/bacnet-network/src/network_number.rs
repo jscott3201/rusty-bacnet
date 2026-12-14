@@ -203,6 +203,14 @@ impl LocalNetworkNumber {
         self.0.turned_away.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// How many controls a queue between the layer's control queue and the
+    /// Number owner has turned away, full ([`Self::turned_away`]): a part
+    /// of [`Self::losses`], which counts the layer's own queue too. A
+    /// node's counters show it (#2640).
+    pub fn turned_away_count(&self) -> u64 {
+        self.0.turned_away.load(Ordering::Relaxed)
+    }
+
     /// How many times the node kept its number against what it heard: a
     /// window of answers that named two numbers, or may have lost one, an
     /// agreed number the router check refused or the number held outranks,
