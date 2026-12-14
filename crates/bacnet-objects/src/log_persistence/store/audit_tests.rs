@@ -394,9 +394,10 @@ fn a_failed_call_skips_the_numbers_it_took_and_an_image_from_memory_puts_storage
     for step in 0..steps {
         let storage = Counted::new();
         storage.arm_fail(step);
-        let mut log = match Log::open(&storage) {
+        // A start that failed is tried again, as an application does,
+        // once it has let go of the storage.
+        let mut log = match Log::open(&storage).map_err(Unfinished::into_error) {
             Ok(log) => log,
-            // A start that failed is tried again, as an application does.
             Err(_) => Log::open(&storage).unwrap_or_else(|error| panic!("step {step}: {error:?}")),
         };
         let mut failed = 0;

@@ -76,25 +76,62 @@ pub(super) enum Unfinished<F: ImageFamily> {
     /// finishes it again in place of each image from memory
     /// ([`WriterSide::owing`](super::writer::WriterSide::owing)).
     CopyOwed(Box<Starting<F>>, Error),
-    /// A storage call failed. The storage is closed.
+    /// The image the start owed failed (#3088). The storage is still open
+    /// and locked, its journal refusing until an image from memory lands:
+    /// keep it ([`Refusing::keep`]) to try again with such an image, as a
+    /// writer does after any failure, or drop it, which closes the
+    /// storage.
+    ImageFailed(Box<Refusing<F>>, Error),
+    /// Any other storage call failed. The storage is closed.
     Failed(Error),
+}
+
+impl<F: ImageFamily> From<Error> for Unfinished<F> {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
 }
 
 impl<F: ImageFamily> core::fmt::Debug for Unfinished<F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::CopyOwed(_, error) => f.debug_tuple("CopyOwed").field(error).finish(),
+            Self::ImageFailed(_, error) => f.debug_tuple("ImageFailed").field(error).finish(),
             Self::Failed(error) => f.debug_tuple("Failed").field(error).finish(),
         }
     }
 }
 
 impl<F: ImageFamily> Unfinished<F> {
-    /// The error, letting go of a start that could be tried again.
+    /// The error, letting go of a start that could be tried again, which
+    /// closes its storage.
     pub(super) fn into_error(self) -> Error {
         match self {
-            Self::CopyOwed(_, error) | Self::Failed(error) => error,
+            Self::CopyOwed(_, error) | Self::ImageFailed(_, error) | Self::Failed(error) => error,
         }
+    }
+}
+
+/// A start whose image failed, with its storage still open under the lock
+/// it took ([`Unfinished::ImageFailed`]).
+pub(super) struct Refusing<F: ImageFamily> {
+    journal: Journal<F>,
+    opened: CloseUnlessStarted,
+}
+
+impl<F: ImageFamily> Refusing<F> {
+    /// Keep the storage open: the journal, refusing, for a writer that
+    /// goes on with it. Its next image from memory does what the start's
+    /// image did not (writes the log whole and empties the journal behind
+    /// it), so nothing has to be opened again, and no other writer can
+    /// take the files meanwhile.
+    pub(super) fn keep(self) -> Journal<F> {
+        let Self {
+            journal,
+            mut opened,
+        } = self;
+        opened.0 = None;
+        journal
     }
 }
 
@@ -303,7 +340,7 @@ impl<F: ImageFamily> Starting<F> {
                 copied => kept = Some(copied),
             }
         }
-        self.finish_copied(kept, live).map_err(Unfinished::Failed)
+        self.finish_copied(kept, live)
     }
 
     /// The rest of [`finish`](Self::finish), `kept` being how the copy
@@ -312,7 +349,7 @@ impl<F: ImageFamily> Starting<F> {
         self,
         kept: Option<Result<(), Error>>,
         live: impl FnOnce() -> F::Snapshot,
-    ) -> Result<Started<F>, Error> {
+    ) -> Result<Started<F>, Unfinished<F>> {
         let Self {
             oid,
             storage,
@@ -478,7 +515,11 @@ impl<F: ImageFamily> Starting<F> {
             });
         }
         let mut snapshot = live();
-        journal.write_resync(&mut snapshot)?;
+        if let Err(error) = journal.write_resync(&mut snapshot) {
+            journal.refuse_until_image();
+            let refusing = Refusing { journal, opened };
+            return Err(Unfinished::ImageFailed(Box::new(refusing), error));
+        }
         opened.0 = None;
         Ok(Started {
             journal,

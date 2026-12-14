@@ -169,9 +169,9 @@ async fn store_staged(
                 }
                 AuditBatchStage::Staged(staged) => staged,
                 // Storage fails the log, which holds this unconfirmed batch
-                // unstored. A server pass stores it later and builds no
-                // forward: held notifications are not forwarded to a
-                // parent log (#2921, decision 2026-12-13). A confirmed
+                // unstored. A server pass or a later batch stores it, and
+                // the log owes its parent the forward, which the next
+                // forward to start sends first (#3088). A confirmed
                 // batch is never held; one a sink held anyway is refused,
                 // never acknowledged unstored.
                 AuditBatchStage::Held => {

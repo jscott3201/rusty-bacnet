@@ -908,6 +908,9 @@ mod journal_family_tests;
 #[path = "audit/exclusion_tests.rs"]
 mod exclusion_tests;
 #[cfg(all(test, feature = "std"))]
+#[path = "audit/held_forward_tests.rs"]
+mod held_forward_tests;
+#[cfg(all(test, feature = "std"))]
 #[path = "audit/held_tests.rs"]
 mod held_tests;
 #[cfg(all(test, feature = "std"))]

@@ -21,6 +21,8 @@ mod edges;
 
 #[path = "audit_forwarder_boundary_tests.rs"]
 mod boundaries;
+#[path = "audit_held_forward_tests.rs"]
+mod held_forward;
 #[path = "audit_identity_device_tests.rs"]
 mod identity_device;
 #[path = "audit_forwarder_recovery_tests.rs"]
@@ -382,7 +384,7 @@ async fn audit_forwarding_unconfirmed_merge_failure_and_no_receipt() {
         )
     );
     // The unconfirmed batch is held (#2921): unnumbered, not stored, and
-    // not forwarded. Only the confirmed batch's number is spent.
+    // not yet forwarded. Only the confirmed batch's number is spent.
     f.unconfirmed(bad).await;
     settle().await;
     assert_eq!(f.requests().len(), 2);
@@ -390,7 +392,7 @@ async fn audit_forwarding_unconfirmed_merge_failure_and_no_receipt() {
     assert_eq!(count(&f.server.db, sink).await, (records, total + 1));
     assert_eq!(f.store.snapshot(), before, "no image has landed");
     // Once storage is back, the server's passes store what was held, as
-    // one more record; held notifications are not forwarded.
+    // one more record, and forward it to the parent (#3088).
     f.store.fail.store(false, Ordering::Release);
     f.store.fail_images.store(false, Ordering::Release);
     for pass in 1..=20 {
@@ -413,8 +415,26 @@ async fn audit_forwarding_unconfirmed_merge_failure_and_no_receipt() {
         bacnet_types::constructed::BACnetAuditLogDatum::AuditNotification(held)
             if held.operation == AuditOperation::GENERAL
     )));
-    settle().await;
-    assert_eq!(f.requests().len(), 2, "nothing held is forwarded");
+    for _ in 0..10 {
+        if f.requests().len() > 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        settle().await;
+    }
+    let requests = f.requests();
+    assert_eq!(
+        requests.len(),
+        3,
+        "the held record is forwarded once stored"
+    );
+    let forwarded =
+        bacnet_services::audit::AuditNotificationRequest::decode(&requests[2].service_request)
+            .unwrap();
+    assert_eq!(
+        forwarded.notifications,
+        [notification(AuditOperation::GENERAL)]
+    );
     f.server.stop().await.unwrap();
 }
 

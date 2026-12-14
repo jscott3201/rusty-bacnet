@@ -154,10 +154,10 @@ fn a_write_stored_before_its_checkpoint_failed_stays_stored_through_a_pass() {
 
 /// B1, the writer's side: an image from memory queued before the writer
 /// takes a staged batch drops the batch's transaction, and the batch's job
-/// then fails, though the image it wrote landed. The batch is refused and
-/// its number spent, and the log has storage written again with the count
-/// past it at once, so the next record's number follows on from storage's
-/// and a restart serves it.
+/// then fails, though the image it wrote landed. The batch, unconfirmed,
+/// is held to be stored later (#3088), its number spent, and the log has
+/// storage written again with the count past it at once, so the next
+/// record's number follows on from storage's and a restart serves it.
 #[test]
 fn a_change_an_image_from_memory_dropped_before_it_was_stored_is_refused() {
     let files = MemoryLogFiles::new();
@@ -173,7 +173,12 @@ fn a_change_an_image_from_memory_dropped_before_it_was_stored_is_refused() {
     log.store.resync(image);
     go.send(()).unwrap();
     block_on(batch.saved());
-    assert!(log.finish_notification_batch(batch).is_err());
+    assert_eq!(
+        log.finish_notification_batch(batch).unwrap(),
+        (super::ConfirmedAuditNotificationOutcome::Stored, false),
+        "held, not stored"
+    );
+    assert_eq!(log.held_notifications(), 1);
     assert_eq!(log.total_record_count(), total + 1, "its number is spent");
     log.wait_for_commits();
     restart_serves_it(log, &files);
