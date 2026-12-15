@@ -2398,6 +2398,56 @@ and two review items of part 1.
 **For 3c.** The signing request, the claim-24 conditions in place of the
 refusal, client commands, and the Python port API (part 2c).
 
+### 6.20 As built (PR 3c, part 1: transport)
+
+This part is the transport's half of §6.8 and the hub unbind follow-up
+of part 2's review. The claim-24 conditions of §4.3, the PICS rows and
+the end-to-end activation at claim 24 wait: removing the refusal
+changes what the Python constructors accept (a claim of 24 on SC is a
+ValueError there today), which belongs with the Python work.
+
+- *The signing request.* `ScNodeTlsConfig::signing_request(device_uuid)`
+  and `ScPortTls::signing_request` (the configuration in effect) give one
+  PEM `CERTIFICATE REQUEST` block, built by rcgen's request builder (now
+  an optional dependency under `sc-tls`) and signed by an adapter over
+  rustls's signing key, which never leaves rustls. One table
+  (`sc_tls/signing_request.rs`) pairs each key's SubjectPublicKeyInfo
+  identifier with the request's algorithm and the one rustls scheme; a
+  row matches when rustls's own `public_key_to_spki`, given the row's
+  identifier and the key's bits, makes exactly what rustls gave, as the
+  ML-DSA check of #2872 does, so no identifier is built or parsed by
+  hand. The signer is asked for that one scheme and must answer with
+  it, and rcgen's encoding of the public key must equal rustls's before
+  anything is signed. Subject CN is the Device_UUID's 8-4-4-4-12 text;
+  the operational certificate's DNS, URI, email and IP names are asked
+  for, and a name those forms cannot carry (not ASCII) is left out.
+  Refusals are `ScSigningRequestError::Key`, naming the key's type as
+  its public half reads (`ScPublicKeyAlgorithm`).
+- *A runtime dependency.* rcgen is now built into every `sc-tls` build,
+  and its `aws_lc_rs` feature turns on `aws-lc-rs/aws-lc-sys`; the
+  parked FIPS build (#2899, 0.18.0) must account for it.
+- *Tests.* For P-256, P-384, P-521 (added to the test PKI), RSA-2048,
+  RSA-3072, Ed25519 and ML-DSA-44, -65 and -87: the request's
+  SubjectPublicKeyInfo equals rustls's `public_key()` byte for byte, its
+  signature algorithm is the key's pairing, and the provider's own
+  verifier for that pairing accepts the signature and refuses an altered
+  request; the signer is offered exactly the row's scheme. A secp256k1
+  key, a key with no public half, a key whose signer offers nothing and
+  one whose signer answers with another scheme are refused.
+- *Hub unbinds.* `with_failover`, `with_connector`,
+  `with_failover_connector` and a listener of another configuration go
+  through one helper, `forget_hub_port`, as `forget_direct_port` does: the
+  hub's port is forgotten with the membership it took, unless the
+  link's direct dials or its direct listener still go through that port.
+  `forget_direct_port` keeps a port the listener accepts through as well
+  (review of part 1).
+
+**Still to come in 3c.** The server builds the request at start and
+after each activation that changes the operational certificate, and
+serves it read-only in the signing request File; a key the builder
+refuses refuses claim 24 at start. These land with the claim-24
+conditions.
+
 ## 7. Identity
 
 ### 7.1 One helper
@@ -2605,6 +2655,8 @@ None. The three questions of the second revision are decisions 11 to 13.
   verifies each request's signature with a library verifier. That
   x509-parser 0.18 reads an ML-DSA SubjectPublicKeyInfo's identifier was
   not tried.
+  *Since 3c part 1 (§6.20): tried; each key type's request verifies
+  with the provider's own verifier, ML-DSA included.*
 - **Session tagging.** That the hub connection and the direct pool can
   carry a configuration generation per session, and close a stale one at
   admission without a new lock order, was not traced.

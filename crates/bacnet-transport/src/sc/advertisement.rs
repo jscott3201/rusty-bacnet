@@ -52,6 +52,14 @@ struct ListenerStatus {
 }
 
 impl DirectIntake {
+    /// Whether the listener accepts through `port` (#2852).
+    #[cfg(feature = "sc-tls")]
+    pub(super) fn listens_through(&self, port: &crate::sc_tls::ScPortTls) -> bool {
+        (self.listener.as_ref())
+            .and_then(|listener| listener.port.as_ref())
+            .is_some_and(|listening| listening.same(port))
+    }
+
     pub(super) async fn recv(&mut self) -> Option<ReceivedNpdu> {
         match &mut self.npdus {
             Some(rx) => {
@@ -150,7 +158,7 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         let port = config.port().cloned();
         let bound = self.observer.port_tls.locked().clone();
         if !bound.is_some_and(|bound| port.as_ref().is_some_and(|port| port.same(&bound))) {
-            self.observer.unbind_port_tls();
+            self.forget_hub_port();
         }
         let (listener, rx) =
             crate::sc_tls::DirectListener::start_shared(config, self.direct_membership.clone())
