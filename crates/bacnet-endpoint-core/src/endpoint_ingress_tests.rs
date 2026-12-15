@@ -13,6 +13,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Duration, timeout};
 
 use super::*;
+use crate::host::{NodeIngress as _, SeatParts as _};
 
 const WAIT: Duration = Duration::from_secs(1);
 
@@ -185,7 +186,7 @@ async fn direct_egress_preserves_npdu_flags_priority_and_destination() {
     let (transport, mut handle) = test_transport();
     let mut endpoint = EndpointIngress::new(transport, 2);
     let ingress = endpoint.start().await.unwrap();
-    let egress = ingress.egress.clone();
+    let egress = ingress.link.egress.clone();
 
     egress
         .send_apdu(
@@ -230,7 +231,7 @@ async fn saturated_egress_is_bounded_and_stop_cancels_accepted_commands() {
     let (transport, handle) = blocking_transport();
     let mut endpoint = EndpointIngress::new(transport, 1);
     let mut ingress = endpoint.start().await.unwrap();
-    let egress = ingress.egress.clone();
+    let egress = ingress.link.egress.clone();
 
     let first_egress = egress.clone();
     let first = tokio::spawn(async move {

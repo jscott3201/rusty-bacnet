@@ -366,4 +366,7 @@ See `docs/rust-api.md` for the same table with service-scope notes.
   [`build_database_with_extra`].
 - [`link`] — the link specs a node is built over (`bacnet_transport::link`).
 
-Hidden by design: `complete_pre_admitted` and all `__endpoint_*` hooks.
+The node runs its client and server through `bacnet_server::host` and
+`bacnet_endpoint_core::host`: the interface the workspace's own crates
+share, documented but outside their semver promise. Applications don't need
+either; this crate's API covers what a node does.

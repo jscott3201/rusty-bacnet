@@ -55,11 +55,13 @@ fn finish(fixture: &Fixture, id: u8, success: bool) {
             reject_reason: RejectReason::OTHER,
         })
     };
-    assert!(
-        fixture
-            .owner
-            .admit_terminal(fixture.peer.local_mac(), None, None, &apdu)
-    );
+    assert!(bacnet_server::test_support::admit_notification_answer(
+        &fixture.owner,
+        fixture.peer.local_mac(),
+        None,
+        None,
+        &apdu
+    ));
 }
 async fn health(fixture: &Fixture) -> PropertyValue {
     fixture
@@ -96,7 +98,7 @@ async fn source_recipient_second_lease_size_and_close_fail_before_commit() {
             vec![]
         };
         if case == "closed" {
-            fixture.owner.close();
+            bacnet_server::test_support::close_notifications(&fixture.owner);
         }
         assert!(
             change(&fixture, &recipient(&fixture)).await.is_err(),
@@ -137,10 +139,13 @@ async fn source_recipient_pair_completion_orders_and_aba_fence() {
         finish(&fixture, first, !failure_first);
         tokio::task::yield_now().await;
         finish(&fixture, second, failure_first);
-        bounded_for(WAIT, fixture.owner.join_next())
-            .await
-            .unwrap()
-            .unwrap();
+        bounded_for(
+            WAIT,
+            bacnet_server::test_support::join_notification_worker(&fixture.owner),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
             health(&fixture).await,
             PropertyValue::Enumerated(Reliability::COMMUNICATION_FAILURE.to_raw())
@@ -159,16 +164,22 @@ async fn source_recipient_pair_completion_orders_and_aba_fence() {
         let current2 = record(&mut fixture).await;
         finish(&fixture, current1, true);
         finish(&fixture, current2, true);
-        bounded_for(WAIT, fixture.owner.join_next())
-            .await
-            .unwrap()
-            .unwrap();
+        bounded_for(
+            WAIT,
+            bacnet_server::test_support::join_notification_worker(&fixture.owner),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         finish(&fixture, stale1, false);
         finish(&fixture, stale2, false);
-        bounded_for(WAIT, fixture.owner.join_next())
-            .await
-            .unwrap()
-            .unwrap();
+        bounded_for(
+            WAIT,
+            bacnet_server::test_support::join_notification_worker(&fixture.owner),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
             health(&fixture).await,
             PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
@@ -186,10 +197,13 @@ async fn source_recipient_closed_egress_is_postcommit_and_does_not_retry_or_roll
     change(&fixture, &next).await.unwrap();
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(3)).await;
-    bounded_for(WAIT, fixture.owner.join_next())
-        .await
-        .unwrap()
-        .unwrap();
+    bounded_for(
+        WAIT,
+        bacnet_server::test_support::join_notification_worker(&fixture.owner),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(
         health(&fixture).await,
         PropertyValue::Enumerated(Reliability::COMMUNICATION_FAILURE.to_raw())
@@ -210,8 +224,11 @@ async fn source_recipient_closed_egress_is_postcommit_and_does_not_retry_or_roll
     change(&fixture, &next).await.unwrap();
     assert!(fixture.records.try_recv().is_err());
     fixture.source.close();
-    fixture.owner.close();
-    while fixture.owner.join_next().await.is_some() {}
+    bacnet_server::test_support::close_notifications(&fixture.owner);
+    while bacnet_server::test_support::join_notification_worker(&fixture.owner)
+        .await
+        .is_some()
+    {}
     fixture.peer.stop().await.unwrap();
 }
 
@@ -236,10 +253,13 @@ async fn source_recipient_change_retires_pending_summary_without_new_read() {
     finish(&fixture, second, true);
     drop(permits);
     for _ in 0..2 {
-        bounded_for(WAIT, fixture.owner.join_next())
-            .await
-            .unwrap()
-            .unwrap();
+        bounded_for(
+            WAIT,
+            bacnet_server::test_support::join_notification_worker(&fixture.owner),
+        )
+        .await
+        .unwrap()
+        .unwrap();
     }
     assert!(fixture.records.try_recv().is_err());
     fixture.stop().await;

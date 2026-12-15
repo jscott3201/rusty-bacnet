@@ -24,7 +24,8 @@ use std::sync::Arc;
 
 use bacnet_encoding::apdu::{Apdu, decode_apdu};
 use bacnet_encoding::npdu::{Npdu, NpduAddress, decode_npdu, encode_npdu};
-use bacnet_endpoint_core::endpoint_ingress::{EndpointApduDestination, EndpointIngress};
+use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
+use bacnet_endpoint_core::host::{EndpointApduDestination, NodeReceivers as _};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_transport::loopback::LoopbackTransport;
@@ -252,8 +253,8 @@ async fn mstp_queue_and_admission_bounds_release() {
     let (stall, send_started) = stall_transport();
     let mut ingress = EndpointIngress::new(stall, 1);
     let receivers = ingress.start().await.expect("ingress must start");
-    let egress = receivers.egress;
-    let send_one = |egress: bacnet_endpoint_core::endpoint_ingress::EndpointEgress| async move {
+    let egress = receivers.link().egress.clone();
+    let send_one = |egress: bacnet_endpoint_core::host::EndpointEgress| async move {
         egress
             .send_apdu(
                 vec![0x10, 0x08],

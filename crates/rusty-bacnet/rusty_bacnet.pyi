@@ -8705,11 +8705,16 @@ class ScNpduDropCounts(TypedDict):
 
 @type_check_only
 class RequestAdmissionCounters(TypedDict):
-    """Independent counter samples, not a transactionally atomic aggregate."""
+    """Independent counter samples, not a transactionally atomic aggregate.
+
+    ``confirmed_peak_active`` is the most confirmed handlers live at once
+    since start, protected recovery handlers included.
+    """
     recovery_active: int
     recovery_admitted_total: int
     recovery_overloaded_total: int
     confirmed_active: int
+    confirmed_peak_active: int
     confirmed_admitted_total: int
     confirmed_overloaded_total: int
     confirmed_global_overloaded_total: int

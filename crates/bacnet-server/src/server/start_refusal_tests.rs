@@ -2,6 +2,7 @@
 //! starts a server that serves every object (#2752): a link that won't
 //! start, a builder's own checks, a BACnet/SC dial, a seat, and a refusal
 //! after a registered Network Port was published.
+use bacnet_endpoint_core::host::NodeIngress as _;
 use std::sync::atomic::AtomicBool;
 
 use super::*;

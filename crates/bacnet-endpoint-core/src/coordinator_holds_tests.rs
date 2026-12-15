@@ -2,6 +2,8 @@
 
 use bacnet_types::enums::ConfirmedServiceChoice;
 
+use crate::host::LeaseHolds as _;
+
 use super::super::{
     CanonicalPeer, LeaseMetadata, LeaseToken, OutboundTransactionCoordinator, TerminalPolicy,
 };

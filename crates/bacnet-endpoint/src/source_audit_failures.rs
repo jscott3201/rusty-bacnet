@@ -73,9 +73,7 @@ pub(super) fn record_drop(
             drop(db);
             if matches!(
                 sent,
-                Err(
-                    bacnet_endpoint_core::endpoint_ingress::EndpointEgressAdmissionError::QueueFull
-                )
+                Err(bacnet_endpoint_core::host::EndpointEgressAdmissionError::QueueFull)
             ) {
                 let egress = source.egress.clone();
                 worker.restore(batch);

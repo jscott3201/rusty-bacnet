@@ -101,7 +101,7 @@ pub type ReinitializeHandler =
 /// database guard once the request is accepted. The node gives it to the
 /// full server on its seat when its source Audit Reporter is configured
 /// (#2617).
-pub type EndpointReinitializeAudit = Arc<
+pub type ReinitializeAudit = Arc<
     dyn Fn(&mut ObjectDatabase, AuditOperation, &bacnet_objects::device::AuditWriteSource)
         + Send
         + Sync,
@@ -255,7 +255,6 @@ impl ReinitializeContext {
     /// For a binding's tests of a handler built on [`after_reply`](Self::after_reply),
     /// so built only for tests and with the `test-support` feature.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub fn run_after_reply_for_test(&self) -> usize {
         let hooks = self.after_reply.take();
         let count = hooks.0.len();
@@ -659,7 +658,7 @@ pub(in crate::server) async fn server_response<T: TransportPort + 'static>(
             if let Some(operation) = audit_operation(context.state) {
                 audit.device_operation(db, operation);
                 // A node's source Audit records it too (#2617).
-                if let Some(observer) = &services.config.accepted_reinitialize_audit {
+                if let Some(observer) = &services.accepted_reinitialize {
                     observer(db, operation, &context.audit_source());
                 }
             }

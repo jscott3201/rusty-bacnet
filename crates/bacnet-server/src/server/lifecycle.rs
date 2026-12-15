@@ -89,6 +89,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             dcc: node_dcc,
             number: seat_number,
             client_copies,
+            accepted_reinitialize,
         } = match boxed(|| link.start(outputs.db(), &config, audit_routes)).await {
             Ok(started) => started,
             Err(error) => return Err(StartError::new(error, Some(outputs.refuse()))),
@@ -149,6 +150,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 node_dcc,
                 seat_number,
                 client_copies,
+                accepted_reinitialize,
                 local_mac,
                 target_audit,
                 sc_ports,

@@ -3,11 +3,11 @@ use super::*;
 impl<T: TransportPort + 'static> Node<T> {
     pub(super) fn start_roles(
         &mut self,
-        receivers: bacnet_endpoint_core::endpoint_ingress::IngressReceivers,
+        mut receivers: bacnet_endpoint_core::endpoint_ingress::IngressReceivers,
         mut source_routes: Option<crate::source_audit::recipient::SourceRoutes>,
         source_database: Option<&mut ObjectDatabase>,
     ) -> Result<(), Error> {
-        let egress = receivers.egress.clone();
+        let egress = receivers.link().egress.clone();
         self.egress = Some(egress.clone());
         // Role registration shares ONE coordinator + ONE egress. No second
         // demultiplexer, no role-side Invoke-ID allocation: the client on
@@ -24,7 +24,7 @@ impl<T: TransportPort + 'static> Node<T> {
             let mut routes = source_routes.take().expect("preflight routes");
             // The started link's facts: B/IP's bound broadcast endpoint, or
             // any other link's own MAC, with the egress's group rule (#2357).
-            let (link, broadcast) = match receivers.bip_broadcast_endpoint {
+            let (link, broadcast) = match receivers.link().bip_broadcast_endpoint {
                 Some(broadcast) => (SourceLink::Bip(broadcast), *broadcast.ip()),
                 None if routes.is_bip() => {
                     return Err(Error::unsupported(
@@ -37,7 +37,7 @@ impl<T: TransportPort + 'static> Node<T> {
                         groups.is_group_destination(mac)
                     });
                     let link = SourceLink::Other {
-                        local: receivers.local_mac.clone(),
+                        local: receivers.link().local_mac.clone(),
                         groups,
                     };
                     (link, std::net::Ipv4Addr::UNSPECIFIED)
@@ -71,11 +71,11 @@ impl<T: TransportPort + 'static> Node<T> {
             .map(|runtime| Arc::clone(runtime.routes.routers()))
             .filter(|routers| !routers.is_empty());
         let ingress = self.ingress.as_ref();
-        let link = ingress.and_then(EndpointIngress::started_network);
+        let link = ingress.and_then(bacnet_endpoint_core::host::NodeIngress::started_network);
         self.router_task = routers.zip(link.clone()).map(|(routers, link)| {
             let learning = Arc::clone(routers.learning());
-            let reports = receivers.router_reports.clone();
-            let dcc = ingress.and_then(EndpointIngress::node_dcc);
+            let reports = receivers.link().router_reports.clone();
+            let dcc = ingress.and_then(bacnet_endpoint_core::host::NodeIngress::node_dcc);
             let wait = self.config.requests.apdu_timeout();
             tokio::spawn(async move {
                 let may_initiate = || !dcc.as_ref().is_some_and(|dcc| dcc.is_restricted());
@@ -89,7 +89,7 @@ impl<T: TransportPort + 'static> Node<T> {
         // the APDU timeout. Its question and its router query go on the
         // started link, as router learning's do; its answers go through
         // the egress, as they always did.
-        let numbers = receivers.network_controls.zip(link);
+        let numbers = receivers.link_mut().network_controls.take().zip(link);
         self.network_number_task = numbers.map(|(mut controls, link)| {
             use bacnet_network::network_number::{NumberOwner, NumberWaits};
             let egress = egress.clone();
@@ -98,7 +98,7 @@ impl<T: TransportPort + 'static> Node<T> {
             // time it is read or changed, where the client and source
             // routes read it (#1403).
             let slot = egress.local_network_number().clone();
-            let store = bacnet_server::network_number::NodeNumber::new(
+            let store = bacnet_server::host::NodeNumber::new(
                 self.registered_network_port.map(|oid| {
                     (
                         Arc::clone(
@@ -116,7 +116,7 @@ impl<T: TransportPort + 'static> Node<T> {
                 store,
                 slot.clone(),
                 NumberWaits::for_node(wait),
-                receivers.router_reports.clone(),
+                receivers.link().router_reports.clone(),
             );
             // A changed number may change whether the source recipient
             // resolves; its Reporter's health follows at once (#1461).
@@ -124,7 +124,7 @@ impl<T: TransportPort + 'static> Node<T> {
             let database = self.database.as_ref().map(Arc::downgrade);
             // The client on the seat runs no owner of its own: it folds
             // its table when this one has published (#2617).
-            let seat_number = receivers.seat_number.clone();
+            let seat_number = receivers.link().seat_number.clone();
             tokio::spawn(async move {
                 let _registration_lease = registration_lease;
                 // A control, the answer a broadcast question left waiting
@@ -141,7 +141,7 @@ impl<T: TransportPort + 'static> Node<T> {
                         let database = database
                             .as_ref()
                             .and_then(std::sync::Weak::upgrade)
-                            .map(bacnet_server::caller_waits::HeldDatabase::new);
+                            .map(bacnet_server::host::caller_waits::HeldDatabase::new);
                         if let (Some(source), Some(database)) = (source, database) {
                             source.number_changed(&*database.read().await);
                         }

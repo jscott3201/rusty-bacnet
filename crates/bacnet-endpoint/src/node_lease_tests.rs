@@ -8,6 +8,7 @@ use crate::{Node, read_only_server};
 use bacnet_endpoint_core::coordinator::{
     CanonicalPeer, LeaseMetadata, REQUESTER_RESERVE, TerminalPolicy,
 };
+use bacnet_server::host::NodeServer as _;
 use bacnet_transport::link::{LinkSpec, Prebuilt};
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};

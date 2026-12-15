@@ -1,6 +1,6 @@
 //! Automatic trend logging with database-owned scheduling.
 
-use crate::caller_waits::{HeldDatabase, for_caller, on_runtime};
+use crate::host::caller_waits::{HeldDatabase, for_caller, on_runtime};
 use bacnet_objects::database::ObjectDatabase;
 use std::sync::Arc;
 use std::time::Duration;

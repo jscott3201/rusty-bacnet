@@ -78,6 +78,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_endpoint_core::coordinator::{LeaseToken, OutboundTransactionCoordinator};
+use bacnet_endpoint_core::host::LeaseHolds as _;
 use tokio::runtime::Handle;
 
 use super::TransactionOwner;

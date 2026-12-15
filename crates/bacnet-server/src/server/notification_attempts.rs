@@ -47,7 +47,6 @@ impl From<AttemptsEnd> for NotificationWorkerResult {
 
 /// The shared retry loop for a notification none of whose attempts is
 /// withdrawn: a send that fails waits out its timeout as silence would.
-#[doc(hidden)]
 pub async fn run_notification_worker<F, Fut, E>(
     operation: NotificationOperation,
     receiver: oneshot::Receiver<CovAckResult>,

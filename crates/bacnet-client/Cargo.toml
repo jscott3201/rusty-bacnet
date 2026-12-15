@@ -43,6 +43,8 @@ test-support = []
 # The tests' certificates, deadlines and waits (#2917).
 bacnet-test-pki.workspace = true
 bacnet-test-support.workspace = true
+# The count of held leases, for the TSM's hold tests (#3024).
+bacnet-endpoint-core = { workspace = true, features = ["test-support"] }
 bacnet-transport = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "macros", "time", "test-util"] }
 

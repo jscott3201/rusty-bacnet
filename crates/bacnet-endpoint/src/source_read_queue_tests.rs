@@ -75,7 +75,7 @@ async fn source_read_queued_egress_is_owned_before_caller_cancellation() {
         .unwrap()
         .admit_apdu(
             vec![0x10, 8],
-            bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
+            bacnet_endpoint_core::host::EndpointApduDestination::Direct {
                 destination_mac: peer_mac.into_iter().collect(),
             },
             false,
@@ -162,7 +162,7 @@ async fn source_recipient_full_egress_fails_one_sibling_after_commit_without_ret
         .unwrap()
         .admit_apdu(
             vec![0x10, 8],
-            bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
+            bacnet_endpoint_core::host::EndpointApduDestination::Direct {
                 destination_mac: MacAddr::from_slice(&peer_mac),
             },
             false,
@@ -259,7 +259,7 @@ async fn queued_i_am_holds_no_database_guard() {
         .unwrap()
         .admit_apdu(
             vec![0x10, 8],
-            bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
+            bacnet_endpoint_core::host::EndpointApduDestination::Direct {
                 destination_mac: peer_mac.into_iter().collect(),
             },
             false,

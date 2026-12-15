@@ -768,8 +768,7 @@ impl OutboundTransactionCoordinator {
     /// [`Self::holder_of_source`], with the service the lease asked for, so
     /// a caller can match an answer's service choice as
     /// [`Self::admit_from_source`] does (#2617). Claims nothing.
-    #[doc(hidden)]
-    pub fn lease_of_source(
+    pub(crate) fn lease_of_source(
         &self,
         immediate_mac: &[u8],
         routed_source: Option<&NpduAddress>,

@@ -48,7 +48,7 @@ async fn source_write_queued_egress_is_owned_before_caller_cancellation() {
         .unwrap()
         .admit_apdu(
             vec![0x10, 8],
-            bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
+            bacnet_endpoint_core::host::EndpointApduDestination::Direct {
                 destination_mac: peer_mac.into_iter().collect(),
             },
             false,
@@ -118,7 +118,7 @@ async fn endpoint_write_unreported_cancel_retracts_queued_and_in_progress_sends(
         let mut peer = NetworkLayer::new(peer);
         let mut received = peer.start().await.unwrap();
         node.start().await.unwrap();
-        let destination = bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
+        let destination = bacnet_endpoint_core::host::EndpointApduDestination::Direct {
             destination_mac: MacAddr::from_slice(&peer_mac),
         };
         if queued {
