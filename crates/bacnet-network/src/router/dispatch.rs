@@ -249,6 +249,10 @@ fn log_discard(reason: Discard, port: u8, source_len: usize) {
         | Discard::BadMessage
         | Discard::Unroutable => {}
         Discard::Isolated => debug!(port, "Router dropped a frame between two isolated ports"),
+        Discard::SourceBehindOtherPort { snet } => debug!(
+            port,
+            snet, "Router dropped a frame whose source network lies behind another port"
+        ),
         // A reason a later engine adds.
         _ => debug!(port, ?reason, "Router dropped a frame"),
     }

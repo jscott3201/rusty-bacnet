@@ -47,7 +47,7 @@ impl Snapshot {
 /// `#[non_exhaustive]`, so this can't destructure it to be sure it names
 /// each: the tests compare these names with the fields its `Debug` lists,
 /// so a count added there is noticed here.
-fn engine_entries(c: &Counters) -> [(&'static str, u64); 24] {
+fn engine_entries(c: &Counters) -> [(&'static str, u64); 25] {
     [
         ("address_length_drops", c.address_length_drops),
         ("global_broadcast_dadr_drops", c.global_broadcast_dadr_drops),
@@ -73,6 +73,10 @@ fn engine_entries(c: &Counters) -> [(&'static str, u64); 24] {
         ("originated", c.originated),
         ("isolated_drops", c.isolated_drops),
         ("isolated_refusals", c.isolated_refusals),
+        (
+            "source_behind_other_port_drops",
+            c.source_behind_other_port_drops,
+        ),
     ]
 }
 
@@ -182,6 +186,7 @@ mod tests {
             "originated" => &mut counters.originated,
             "isolated_drops" => &mut counters.isolated_drops,
             "isolated_refusals" => &mut counters.isolated_refusals,
+            "source_behind_other_port_drops" => &mut counters.source_behind_other_port_drops,
             other => panic!("no count {other}"),
         };
         *field = value;

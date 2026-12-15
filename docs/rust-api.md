@@ -4577,6 +4577,24 @@ port; see `next_hop_rejects` and the host's authorization of table updates
 (`control_policy()`, `control_authorizer()`). Other routers on a shared
 network make their own forwarding decisions.
 
+A frame's SNET and SADR are its sender's claim. The router drops a frame
+whose SNET names a network its table places behind a port other than the one
+the frame came in on, a network directly connected there or one reached
+through a router there, and counts it in
+`Counters::source_behind_other_port_drops` (#2837). With one path between
+any two nodes (Clauses 4.2 and 6.2.3), a frame from that network can only
+arrive through that port, so such a frame is forged or has come round a
+loop. The check runs before the frame is routed, relayed back onto its own
+network, delivered to the router's application or read as a network
+message, and before any table change. It draws no reject, since the source
+it would go to is the claim in doubt. Without it, a station could hand the
+router an answer that claims a remote device and is addressed to a client on
+the station's own network; the router would send it back from its own
+address, which is where the client expects that device's answers. One that
+names the router's own address counts in `own_source_drops`. What it can't
+catch: an SNET the table doesn't hold passes, and routers from other vendors
+relay such a frame as Clause 6.5.4 describes.
+
 Every port of one router has the same transport type. `RouterPort`'s
 defaults to `AnyTransport` (#2043), so a router that mixes link types takes
 a `Vec<RouterPort>` of `AnyTransport` ports; one whose ports share a
@@ -11063,12 +11081,20 @@ a retry goes through the same router as the first frame. The path ties to the
 request from before the TSM holds it, so no answer arrives in between
 unchecked. An answer relayed with this network's own number as SNET, for a
 request sent straight to the station it names, is dropped and counted the
-same way. Not covered: an answer relayed through the request's own router,
-which only that router could check; a request by local broadcast
-(`Station::routed_via_local_broadcast`), which names no router, so any
-router's relay completes it; a client on a router's application port, whose
-requests the router's own table routes; and B/IPv6, where a frame's source
-virtual address is the sender's own claim.
+same way. What the check doesn't cover:
+
+- An answer a station hands to the request's own router, claiming the
+  device, which that router relays back. Only the router can tell, and the
+  hosted router and `bacnet-router-core` now drop a frame whose SNET their
+  table places behind another port than the arrival one (#2837). An SNET
+  that router's table doesn't hold still passes, and routers from other
+  vendors relay such a frame as the standard describes (Clause 6.5.4).
+- A request sent by local broadcast (`Station::routed_via_local_broadcast`)
+  names no router, so the first answer relayed by any station completes it.
+- A client that is the router's own application, whose requests the
+  router's own table routes, has no link hop to record, so its routed
+  answers are not checked against a path.
+- B/IPv6, where a frame's source virtual address is the sender's own claim.
 
 A reject is addressed to the station that sent the refused message, so one
 that came as a broadcast (a global one, DNET 65535, or a broadcast on this

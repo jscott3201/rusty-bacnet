@@ -126,6 +126,19 @@ class RouterCounterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((counts["isolated_drops"], counts["isolated_refusals"]), (1, 1))
         self.assertTrue((await self.routes(router))[7].is_direct)
 
+    async def test_a_source_network_behind_another_port_is_dropped(self):
+        router, ports = await self.started(port(1), port(2))
+        node = self.peer()
+        # Sent to the port on network 1: a Who-Is that claims station 5 on
+        # network 77, which the table lacks, and so passes; then the same
+        # claiming network 2, the other port's, which only a forged or
+        # looped frame could (#2837). One port takes its frames in order,
+        # so once the second is counted the first was not.
+        self.send(node, bytes([0x01, 0x08, 0x00, 0x4D, 0x01, 0x05, 0x10, 0x08]), ports[0])
+        self.send(node, bytes([0x01, 0x08, 0x00, 0x02, 0x01, 0x05, 0x10, 0x08]), ports[0])
+        counts = await self.until(router, lambda c: c["source_behind_other_port_drops"])
+        self.assertEqual(counts["source_behind_other_port_drops"], 1)
+
     async def test_a_hardened_policy_learns_no_route_and_counts_why(self):
         for policy in ("permissive", "hardened"):
             with self.subTest(policy=policy):

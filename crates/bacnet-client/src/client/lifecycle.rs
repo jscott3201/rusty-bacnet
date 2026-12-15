@@ -741,13 +741,17 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// device that get only a relayed answer time out with a debug log; a
     /// server counter comes with the server half of #2831.
     ///
-    /// Not covered: an answer relayed through the request's own router
-    /// (that router would have to check where it came from); a request sent
-    /// by local broadcast ([`Station::routed_via_local_broadcast`]), which
-    /// names no router, so any router's relay completes it; a client on a
+    /// Not covered: an answer a station hands to the request's own router,
+    /// which relays it back (only that router can tell: this stack's
+    /// routers drop one whose source network their table places behind
+    /// another port, #2837, but pass one from a network they don't know,
+    /// and other vendors' routers relay it as the standard describes); a
+    /// request sent by local broadcast
+    /// ([`Station::routed_via_local_broadcast`]), which names no router, so
+    /// the first answer any station relays completes it; a client on a
     /// router's application port, whose requests the router's own table
-    /// routes; and B/IPv6, where a frame's source virtual address is the
-    /// sender's own claim. A rise means a station is answering for other
+    /// routes, so its routed answers have no link hop to check; and B/IPv6,
+    /// where a frame's source virtual address is the sender's own claim. A rise means a station is answering for other
     /// devices: one guessing invoke IDs, a router relaying a local device's
     /// answers, or a second path to a network, which Clause 4.2 rules out.
     pub fn off_path_answer_drops(&self) -> u64 {
