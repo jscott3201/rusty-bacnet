@@ -176,6 +176,14 @@ pub(super) async fn dispatch_confirmed(
 /// writer after the request has been answered (#2921): read storage after
 /// this, not straight after the answer. The guard is let go before the
 /// wait.
+///
+/// The wait runs on Tokio's blocking pool, which holds paused time still
+/// until it ends. The log's writer is a thread of its own: awaited on the
+/// runtime, the wait leaves it idle, and paused time then leaps from timer
+/// to timer (seconds of it per millisecond the writer takes), so a reply
+/// deadline running meanwhile, such as a forward's three seconds, expires
+/// before the test can answer it (#3088's held-forward test failed in CI
+/// so).
 pub(super) async fn audit_log_settled(db: &RwLock<ObjectDatabase>, log: ObjectIdentifier) {
     let wait = db
         .write()
@@ -184,7 +192,9 @@ pub(super) async fn audit_log_settled(db: &RwLock<ObjectDatabase>, log: ObjectId
         .and_then(|object| object.durable_writes())
         .and_then(|writes| writes.settle_forgotten_writes())
         .expect("an Audit Log whose storage is open");
-    wait.await;
+    tokio::task::spawn_blocking(move || wait.block())
+        .await
+        .expect("the wait ends");
 }
 
 pub(super) async fn count(db: &Arc<RwLock<ObjectDatabase>>, sink: ObjectIdentifier) -> (u64, u64) {
