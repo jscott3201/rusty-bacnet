@@ -68,7 +68,6 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-#[cfg(unix)]
 fn refused_with(error: &Error, text: &str) -> bool {
     matches!(error, Error::InvalidConfig(_)) && error.to_string().contains(text)
 }
