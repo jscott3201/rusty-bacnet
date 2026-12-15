@@ -237,7 +237,7 @@ class DeviceStorageTests(unittest.IsolatedAsyncioTestCase):
         for owner in (BACnetServer, BipEndpoint, ScEndpoint, MstpEndpoint):
             with self.subTest(owner=owner.__name__):
                 init = next(node for node in classes[owner.__name__].body
-                            if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+                            if isinstance(node, ast.FunctionDef) and node.name == "__new__")
                 keywords = {arg.arg: (ast.unparse(arg.annotation), ast.unparse(default))
                             for arg, default in zip(init.args.kwonlyargs, init.args.kw_defaults)
                             if default is not None}

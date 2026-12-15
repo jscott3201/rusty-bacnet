@@ -59,11 +59,11 @@ class RouterSurfaceTests(unittest.TestCase):
 
     def test_installed_signatures_and_snapshot_types(self):
         classes = stub_classes(installed_stub())
-        for cls, methods in ((rb.BipRouterPort, ["__init__"]),
-                             (rb.BACnetRouter, ["__init__", "start", "close", "ports", "routes", "counters",
+        for cls, methods in ((rb.BipRouterPort, ["__new__"]),
+                             (rb.BACnetRouter, ["__new__", "start", "close", "ports", "routes", "counters",
                                                "__aenter__", "__aexit__"])):
             for method in methods:
-                runtime = cls if method == "__init__" else getattr(cls, method)
+                runtime = cls if method == "__new__" else getattr(cls, method)
                 node = stub_method(classes[cls.__name__], method)
                 self.assertEqual(runtime_arg_kinds(runtime), stub_arg_kinds(node))
                 positional = node.args.posonlyargs + node.args.args
@@ -75,7 +75,7 @@ class RouterSurfaceTests(unittest.TestCase):
                 runtime_defaults = {name: value.default for name, value in inspect.signature(runtime).parameters.items()
                                     if name != "self" and value.default is not inspect.Parameter.empty}
                 self.assertEqual(runtime_defaults, defaults)
-                if method != "__init__":
+                if method != "__new__":
                     self.assertIsInstance(node, ast.FunctionDef)
                     self.assertTrue(ast.unparse(node.returns).startswith("Awaitable["))
         for cls in (rb.RouterPortInfo, rb.RouterRoute, rb.RouterCleanupFailure, rb.BacnetRouterCloseError):

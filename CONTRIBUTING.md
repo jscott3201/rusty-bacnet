@@ -60,6 +60,18 @@ maturin develop --manifest-path crates/rusty-bacnet/Cargo.toml --locked
 python -m unittest discover -s crates/rusty-bacnet/tests
 ```
 
+A change to the bindings' Python surface also updates the type stub,
+`crates/rusty-bacnet/rusty_bacnet.pyi`. CI checks the stub against the built
+module with mypy's stubtest; run it in the same virtual environment:
+
+```bash
+python -m pip install --require-hashes --only-binary :all: -r crates/rusty-bacnet/stubtest-requirements.txt
+python -m mypy.stubtest rusty_bacnet --allowlist crates/rusty-bacnet/stubtest-allowlist.txt
+```
+
+Fix what it reports in the stub. `stubtest-allowlist.txt` is only for what the
+stub can't express, each entry under a comment saying why.
+
 Clippy and rustdoc deny warnings, every public item needs a doc comment, and a
 Rust source file may hold at most 700 lines of code
 (`bash scripts/ci/check-file-size.sh`).

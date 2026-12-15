@@ -101,15 +101,14 @@ Properties:
 
 - `write_policy: WritePolicy`: The priorities `Device.write` and `relinquish` may use, as `write_policy=` set them.
 - `resolve_scope: Literal["local", "global"] | int`: Where a `device()` handle made from a bare instance asks for it, as `resolve_scope=` set it.
-- `watch_lifetime: int`: The COV lifetime of a `Device.watch` that names none, in seconds, as `watch_lifetime=` set it.
-- `watch_poll_interval: float`: The poll interval of a `Device.watch` that names none, in seconds, as `watch_poll_interval=` set it.
+- `watch_lifetime_ms: int`: The COV lifetime of a `Device.watch` that names none, in milliseconds, as `watch_lifetime_ms=` set it.
+- `watch_poll_interval_ms: int`: The poll interval of a `Device.watch` that names none, in milliseconds, as `watch_poll_interval_ms=` set it.
 - `watch_subscribe: bool`: Whether a `Device.watch` that doesn't say subscribes its points for COV (False: polls them), as `watch_subscribe=` set it.
 
-### BACnetClient.__init__
+### BACnetClient()
 
 ```python
-def __init__(
-    self,
+BACnetClient(
     interface: str = "0.0.0.0",
     port: int = 0xBAC0,
     broadcast_address: str = "255.255.255.255",
@@ -157,20 +156,24 @@ def __init__(
     write_policy: Optional[WritePolicy] = None,
     resolve_scope: Literal["local", "global"] | int | None = None,
     accept_complex_ack_for_simple_services: bool = False,
-    watch_lifetime: int = 300,
-    watch_poll_interval: float = 10.0,
+    watch_lifetime_ms: int = 300000,
+    watch_poll_interval_ms: int = 10000,
     watch_subscribe: bool = True,
-) -> None
+)
 ```
 
-`watch_lifetime` (default 300), `watch_poll_interval` (default
-10.0) and `watch_subscribe` (default True): what a
-`Device.watch` takes unless it names its own `lifetime`,
-`poll_interval` or `subscribe` (#2603). Watches with equal
-settings share their subscriptions. A lifetime is 1 to 28800 s
-(eight hours, the longest every device must take), a poll interval
-1 to 3600 s, `watch_subscribe=False` polls every point; another
-value raises ValueError, another type TypeError.
+`watch_lifetime_ms` (default 300000), `watch_poll_interval_ms`
+(default 10000) and `watch_subscribe` (default True): what a
+`Device.watch` takes unless it names its own `lifetime_ms`,
+`poll_interval_ms` or `subscribe` (#2603). Watches with equal
+settings share their subscriptions. Both timers are ints of
+milliseconds, like every other timer here (#2930). A lifetime is
+1000 to 28800000 ms (eight hours, the longest every device must
+take) in whole seconds, since a subscription's lifetime is a count
+of seconds; a poll interval is 1000 to 3600000 ms. Neither takes 0:
+a subscription always lapses, and a poll interval of 0 would poll
+the device without a pause. `watch_subscribe=False` polls every
+point. Another value raises ValueError, another type TypeError.
 
 `write_policy` (default None, which is `WritePolicy()`): the
 priorities `Device.write` and `relinquish` may use. The default
@@ -1616,7 +1619,7 @@ def atomic_write_file(
     file_identifier: ObjectIdentifier,
     access_method: str,
     start_position: int = 0,
-    file_data: bytes = b"",
+    file_data: bytes = ...,
     start_record: int = 0,
     record_count: int = 0,
     file_record_data: Optional[list[bytes]] = None,
@@ -1629,7 +1632,7 @@ Returns the decoded acknowledgment: `access_method`, then
 access, where the device says the write took place. An
 acknowledgment in the other access method raises BacnetError.
 `address` is a `str` or a `RoutedTarget`, as for
-`atomic_read_file` (#2613).
+`atomic_read_file` (#2613). `file_data` defaults to no octets.
 
 ### BACnetClient.add_list_element
 
@@ -2067,16 +2070,15 @@ Properties:
 - `max_delay_ms: int`
 - `max_retries: int | None`
 
-### ScReconnect.__init__
+### ScReconnect()
 
 ```python
-def __init__(
-    self,
+ScReconnect(
     *,
     initial_delay_ms: int = 10000,
     max_delay_ms: int = 600000,
     max_retries: int | None = 10,
-) -> None
+)
 ```
 
 ## ScCertificateMetadata

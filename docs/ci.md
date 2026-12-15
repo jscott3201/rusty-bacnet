@@ -25,7 +25,7 @@ only when every job under it did (see [Merge evidence](#merge-evidence)).
 | Lint: rustfmt, 700-LOC cap, the lock-poison policy, no-secret scan, script regressions, the `named_codes!` copies, changelog fragments, the [tool pins](#tool-pins), the [fuzz crates' lockfiles](#fuzzing), [unused dependencies](#unused-dependencies) | ✓ | ✓ | ✓ | ✓ |
 | Clippy and rustdoc, warnings denied: every feature, PyO3 crate, `bacnet-cli` without default features, each published crate with default features for Linux, Windows and macOS, the `no_std` crates on bare-metal targets and on `wasm32-unknown-unknown` (with the `std` builds of the codec, object and device-core crates there too) and their `alloc` tests on the host; the every-feature and PyO3 rustdoc runs include private items. The workspace runs include the [samples](#samples). Also the [firmware link test](#firmware-link-test): the MS/TP, B/IP and MS/TP device images built without an allocator, and the APDU, objects, reporting, points and enrollment images with one, checked against their size budgets | ✓ | ✓ | ✓ | ✓ |
 | Test: Linux, every feature (`LINUX_FEATURES`); also the [`no_std` crates](#no_std-checks)' tests and doctests with `alloc` and without `std`, and their tests without either | ✓ | ✓ | ✓ | ✓ |
-| Python bindings: `maturin develop` (maturin at its [pinned](#tool-pins) version), then `python -m unittest discover -s crates/rusty-bacnet/tests`, the website's sample tests (`python -m unittest discover -s website/tests/python`: the loopback lab, and the CLI samples on the pages run against it with a debug `bacnet-cli` build; the root README's samples too (#2105): its quickstart server runs, its Python programs and CLI lines run against it, its MCP host configuration is parsed, its Rust blocks must match the `readme_*` Cargo examples that clippy compiles, and its dependency table must name published crates at the release; the step sets `BACNET_LAB_EXPECTED_VERSION` to the workspace version, since the lab otherwise expects the site's release and the wheel under test can be ahead of it) and the crate's Rust tests (`cargo nextest run -p rusty-bacnet`) | ✓ | ✓ | ✓ | ✓ |
+| Python bindings: `maturin develop` (maturin at its [pinned](#tool-pins) version), then `python -m unittest discover -s crates/rusty-bacnet/tests`, on Linux `python -m mypy.stubtest rusty_bacnet` against the hand-written stub with `crates/rusty-bacnet/stubtest-allowlist.txt` (#2930; mypy pinned by sha256 in `crates/rusty-bacnet/stubtest-requirements.txt`), the website's sample tests (`python -m unittest discover -s website/tests/python`: the loopback lab, and the CLI samples on the pages run against it with a debug `bacnet-cli` build; the root README's samples too (#2105): its quickstart server runs, its Python programs and CLI lines run against it, its MCP host configuration is parsed, its Rust blocks must match the `readme_*` Cargo examples that clippy compiles, and its dependency table must name published crates at the release; the step sets `BACNET_LAB_EXPECTED_VERSION` to the workspace version, since the lab otherwise expects the site's release and the wheel under test can be ahead of it) and the crate's Rust tests (`cargo nextest run -p rusty-bacnet`) | ✓ | ✓ | ✓ | ✓ |
 | MSRV (`RUST_MSRV` in [`.github/ci-pins.env`](../.github/ci-pins.env)), Linux native (`check-msrv.sh --linux-native`), the `no_std` builds included |  | ✓ |  | ✓ |
 | Cargo Audit + Cargo Deny |  | ✓ |  | ✓ |
 | **CI OK**: fails if any job above failed | ✓ | ✓ | ✓ | ✓ |
@@ -1192,7 +1192,9 @@ The [release](#release) reads the same file for pins of its own for its
 and digests, and libpcap's version and digest. The same format check covers
 them. Its builds install maturin from
 `scripts/release/maturin-requirements.txt`, by sha256, at the
-`MATURIN_VERSION` here.
+`MATURIN_VERSION` here. CI's stub check installs mypy the same way, from
+`crates/rusty-bacnet/stubtest-requirements.txt` (its header says how to move
+it).
 
 ### Caches
 
@@ -1285,7 +1287,16 @@ python -m pip install "maturin==$MATURIN_VERSION"
 maturin develop -m crates/rusty-bacnet/Cargo.toml --locked
 python -m unittest discover -s crates/rusty-bacnet/tests
 cargo nextest run -p rusty-bacnet --locked --profile ci
+# Linux only (ci.yml's Python bindings job): the hand-written stub against
+# the extension just built (#2930)
+python -m pip install --require-hashes --only-binary :all: -r crates/rusty-bacnet/stubtest-requirements.txt
+python -m mypy.stubtest rusty_bacnet --allowlist crates/rusty-bacnet/stubtest-allowlist.txt
 ```
+
+When stubtest reports a difference, fix the stub (`rusty_bacnet.pyi`) to match
+the module first. Add an entry to `stubtest-allowlist.txt` only for what the
+stub can't express, under a group whose comment says why; stubtest also fails
+on an entry that no longer matches anything, so a fixed one leaves the list.
 
 The CLI's default-feature tests build `bacnet-cli` with its default features,
 which the Tests job's build can't reuse, so they run in the shorter job.

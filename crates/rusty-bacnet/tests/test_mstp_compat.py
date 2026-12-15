@@ -77,7 +77,7 @@ CLIENT_KEYWORD_ONLY = MSTP_KEYWORD_ONLY + [
     "sc_hub_key_pins", "sc_authentication", "sc_control_rate_limit", "router",
     "write_policy",
     "resolve_scope", "accept_complex_ack_for_simple_services",
-    "watch_lifetime", "watch_poll_interval", "watch_subscribe",
+    "watch_lifetime_ms", "watch_poll_interval_ms", "watch_subscribe",
 ]
 SERVER_KEYWORD_ONLY = ["mutation_policy", "dcc_policy", "dcc_source_restriction", "dcc_disable_rate_limit"] + MSTP_KEYWORD_ONLY + [
     "max_confirmed_in_flight", "max_unconfirmed_in_flight",
@@ -168,12 +168,12 @@ def stub_signature(class_name: str) -> tuple[list[str], list[str]]:
         node
         for node in class_node.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name == "__init__"
+        and node.name == "__new__"
     )
     positional = [
         arg.arg
         for arg in [*init.args.posonlyargs, *init.args.args]
-        if arg.arg != "self"
+        if arg.arg not in ("self", "cls")
     ]
     keyword_only = [arg.arg for arg in init.args.kwonlyargs]
     return positional, keyword_only

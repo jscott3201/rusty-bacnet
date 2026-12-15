@@ -51,8 +51,8 @@ impl BACnetClient {
         write_policy=None,
         resolve_scope=None,
         accept_complex_ack_for_simple_services=false,
-        watch_lifetime=300,
-        watch_poll_interval=10.0,
+        watch_lifetime_ms=300000,
+        watch_poll_interval_ms=10000,
         watch_subscribe=true
     ))]
     fn new(
@@ -103,14 +103,14 @@ impl BACnetClient {
         write_policy: Option<PyRef<'_, crate::high_level::PyWritePolicy>>,
         resolve_scope: Option<Bound<'_, PyAny>>,
         accept_complex_ack_for_simple_services: bool,
-        #[pyo3(from_py_with = crate::high_level::watch_lifetime_arg)] watch_lifetime: u32,
-        #[pyo3(from_py_with = crate::high_level::watch_poll_arg)] watch_poll_interval: f64,
+        #[pyo3(from_py_with = crate::high_level::watch_lifetime_ms_arg)] watch_lifetime_ms: u64,
+        #[pyo3(from_py_with = crate::high_level::watch_poll_ms_arg)] watch_poll_interval_ms: u64,
         #[pyo3(from_py_with = crate::high_level::watch_subscribe_arg)] watch_subscribe: bool,
     ) -> PyResult<Self> {
         let resolve_scope = crate::high_level::resolve_scope_arg(resolve_scope.as_ref())?;
         let watch_settings = crate::high_level::client_settings(
-            watch_lifetime,
-            watch_poll_interval,
+            watch_lifetime_ms,
+            watch_poll_interval_ms,
             watch_subscribe,
         )?;
         let router = crate::router::application::stack_router(

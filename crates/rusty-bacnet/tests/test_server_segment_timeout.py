@@ -16,7 +16,9 @@ class SegmentConstructorTests(unittest.TestCase):
             self.assertEqual(signature.parameters[name].kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertEqual(signature.parameters["apdu_segment_timeout_ms"].default, 5000)
         stub = Path(rusty_bacnet.__file__).with_suffix(".pyi").read_text()
-        self.assertIn("segmentation_supported: Segmentation = Segmentation.SEGMENTED_BOTH", stub)
+        # PyO3 shows the Rust default as `...`; the stub matches it (#2930), and
+        # the default's SEGMENTED_BOTH is checked below by what it requires.
+        self.assertIn("segmentation_supported: Segmentation = ...,", stub)
         self.assertIn("apdu_segment_timeout_ms: int = 5000", stub)
         for transport in ("bip", "ipv6", "sc", "mstp"):
             for mode in (Segmentation.SEGMENTED_TRANSMIT, Segmentation.SEGMENTED_RECEIVE, Segmentation.SEGMENTED_BOTH):

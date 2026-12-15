@@ -67,7 +67,7 @@ class PasswordThrottleConstructorTests(unittest.TestCase):
         server = next(node for node in tree.body
                       if isinstance(node, ast.ClassDef) and node.name == "BACnetServer")
         init = next(node for node in server.body
-                    if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+                    if isinstance(node, ast.FunctionDef) and node.name == "__new__")
         arguments = {argument.arg: argument for argument in init.args.kwonlyargs}
         self.assertEqual(ast.unparse(arguments["password_throttle"].annotation),
                          "PasswordThrottle | None")

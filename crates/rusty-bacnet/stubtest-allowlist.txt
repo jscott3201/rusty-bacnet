@@ -1,0 +1,53 @@
+# What `python -m mypy.stubtest rusty_bacnet` may report about
+# rusty_bacnet.pyi without failing CI's "Python bindings" job (#2930). One
+# entry per line; stubtest fails on an entry that no longer matches, so a
+# fixed one must leave this file in the same change. Burn it down: a new
+# entry needs a reason in its group's comment.
+
+# PyO3 runtime shapes stubtest can't see past.
+#
+# The package re-exports its compiled module (`from .rusty_bacnet import *`),
+# which has no stub of its own.
+rusty_bacnet.rusty_bacnet
+# The exceptions are made with PyO3's create_exception!, and their fields are
+# set on each instance when raised; the class attribute is None.
+rusty_bacnet.BacnetAmbiguousDeviceError.candidates
+rusty_bacnet.BacnetAmbiguousDeviceError.instance
+rusty_bacnet.BacnetBvlcNakError.result_code
+rusty_bacnet.BacnetBvlcUnexpectedResponseError.expected
+rusty_bacnet.BacnetBvlcUnexpectedResponseError.got
+rusty_bacnet.BacnetLookupError.candidates
+rusty_bacnet.BacnetNetworkRejectError.network
+rusty_bacnet.BacnetNetworkRejectError.reason
+rusty_bacnet.BacnetNoPriorityArrayError.object_id
+rusty_bacnet.BacnetPagingError.service
+rusty_bacnet.BacnetReadBackError.written
+rusty_bacnet.BacnetWriteDeniedError.object_id
+rusty_bacnet.BacnetWriteDeniedError.priority
+rusty_bacnet.BacnetWriteDeniedError.property_id
+rusty_bacnet.BacnetWriteDeniedError.relinquish
+
+# Deliberate stub-only names: type aliases for the shapes the bindings take
+# and return (tuples, unions, literals, callbacks). A stub-only class is
+# marked @type_check_only in the stub instead of listed here.
+rusty_bacnet.AfterReinitialize
+rusty_bacnet.AtomicReadFileResult
+rusty_bacnet.AtomicWriteFileResult
+rusty_bacnet.AuditLogDatum
+rusty_bacnet.AuditLogQueryParametersInput
+rusty_bacnet.AuditRecipientInput
+rusty_bacnet.AuthenticationPolicy
+rusty_bacnet.BACnetDate
+rusty_bacnet.BACnetDateTime
+rusty_bacnet.BACnetTime
+rusty_bacnet.CalendarEntry
+rusty_bacnet.LogCursor
+rusty_bacnet.MutationHandler
+rusty_bacnet.PasswordThrottle
+rusty_bacnet.ReferenceTime
+rusty_bacnet.ReinitializeHandler
+rusty_bacnet.ScAuthenticationPolicy
+rusty_bacnet.ScHubNameCheck
+rusty_bacnet.ScKeyExchangePolicy
+rusty_bacnet.ShedStatus
+rusty_bacnet.TimeValue

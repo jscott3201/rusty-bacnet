@@ -42,7 +42,7 @@ class ScHubOptionTests(unittest.TestCase):
         classes = stub_classes(installed_stub())
         client = classes["BACnetClient"]
         self.assertEqual(runtime_arg_kinds(BACnetClient),
-                         stub_arg_kinds(stub_method(client, "__init__")))
+                         stub_arg_kinds(stub_method(client, "__new__")))
         for name, returns in (("connection_events", "Awaitable[ScEventIterator]"),
                               ("connection_status", "Awaitable[ScLinkStatus]")):
             node = stub_method(client, name)

@@ -504,6 +504,17 @@ jobs:
           . "$RUNNER_TEMP/venv/bin/activate"
           openssl version
           python -m unittest discover -s crates/rusty-bacnet/tests
+      # The hand-written stub against the extension just built (#2930).
+      # stubtest-allowlist.txt holds what may still differ, each group with
+      # its reason; an entry that no longer matches fails the step too.
+      # mypy and its dependencies are pinned by sha256.
+      - name: Check the stub (mypy.stubtest)
+        if: ${{ !cancelled() }}
+        run: |
+          . "$RUNNER_TEMP/venv/bin/activate"
+          python -m pip install -q --disable-pip-version-check --require-hashes --only-binary :all: \
+            -r crates/rusty-bacnet/stubtest-requirements.txt
+          python -m mypy.stubtest rusty_bacnet --allowlist crates/rusty-bacnet/stubtest-allowlist.txt
       # The website's samples (#1989): the loopback lab's tests, and the CLI
       # samples its pages show, run against that lab on 127.0.0.1. This is
       # the only job with the extension installed, and its maturin build
