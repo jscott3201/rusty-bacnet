@@ -118,6 +118,16 @@ pub trait LinkSpec: sealed::Sealed + Send + Sized {
 
     /// `peer` as a MAC on this link.
     fn peer_mac(peer: &Self::Peer) -> MacAddr;
+
+    /// The BACnet/SC port configuration every connection of the opened
+    /// link is made through, when it has one (#2852): an owner that keeps
+    /// the port's stored set puts it in force here before
+    /// [`open`](Self::open), so no connection is made under anything
+    /// else. `None` (the default) for every other link.
+    #[cfg(feature = "sc-tls")]
+    fn sc_port_tls(&self) -> Option<&crate::sc_tls::ScPortTls> {
+        None
+    }
 }
 
 /// What a link may know of the node it will serve, as plain facts: the

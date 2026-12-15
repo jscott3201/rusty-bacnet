@@ -174,7 +174,7 @@ pub(super) async fn dial_connector<W: WebSocketPort>(
 pub struct ScHubDialer {
     primary: String,
     failover: Option<String>,
-    tls: crate::sc_tls::ScNodeTlsConfig,
+    tls: crate::sc_tls::ScPortTls,
     connect_timeout_ms: u64,
 }
 
@@ -183,11 +183,16 @@ impl ScHubDialer {
     /// Dial the hub at `primary_url` with `tls`; each dial and
     /// Connect-Request is bounded by 10 seconds unless
     /// [`connect_timeout_ms`](Self::connect_timeout_ms) says otherwise.
+    ///
+    /// Every hub dial, the first and each redial to either hub, goes
+    /// through one BACnet/SC port configuration made from `tls`
+    /// ([`port_tls`](Self::port_tls)), to which the transport is bound, so
+    /// the link takes its port's changes (#2852).
     pub fn new(primary_url: &str, tls: crate::sc_tls::ScNodeTlsConfig) -> Self {
         Self {
             primary: primary_url.to_owned(),
             failover: None,
-            tls,
+            tls: crate::sc_tls::ScPortTls::new(tls),
             connect_timeout_ms: 10_000,
         }
     }
@@ -212,6 +217,13 @@ impl ScHubDialer {
     pub fn connect_timeout_ms(mut self, ms: u64) -> Self {
         self.connect_timeout_ms = ms;
         self
+    }
+
+    /// The port configuration every hub dial goes through. Put a stored
+    /// set in force on it ([`ScPortTls::restore_stored`](crate::sc_tls::ScPortTls::restore_stored))
+    /// before [`connect`](Self::connect), so the first dial runs it.
+    pub fn port_tls(&self) -> &crate::sc_tls::ScPortTls {
+        &self.tls
     }
 
     /// The checks [`connect`](Self::connect) makes before it dials.
@@ -249,14 +261,14 @@ impl ScHubDialer {
         local_vmac: crate::sc_frame::Vmac,
         reconnect: Option<ScReconnectConfig>,
     ) -> Result<ScTransport<crate::sc_tls::TlsWebSocket>, Error> {
-        use crate::sc_tls::TlsWebSocket;
         self.validate(reconnect.as_ref())?;
-        crate::sc_tls::key_exchange::warn_at_start("node", self.tls.key_exchange());
-        crate::sc_tls::authentication::warn_at_start("node", self.tls.authentication_policy());
+        let config = self.tls.config();
+        crate::sc_tls::key_exchange::warn_at_start("node", config.key_exchange());
+        crate::sc_tls::authentication::warn_at_start("node", config.authentication_policy());
         let limit = Duration::from_millis(self.connect_timeout_ms);
         let dial = |url: &str| {
-            let (url, tls) = (url.to_owned(), self.tls.clone());
-            async move { dial_within(limit, Box::pin(TlsWebSocket::connect(&url, tls))).await }
+            let (url, port) = (url.to_owned(), self.tls.clone());
+            async move { dial_within(limit, Box::pin(async move { port.dial_hub(&url).await })).await }
         };
         // An unreachable primary starts the node on the failover hub; the
         // transport restores the primary once it answers (Annex AB.5.2).
@@ -274,12 +286,12 @@ impl ScHubDialer {
                 None => return Err(primary),
             },
         };
-        let tls = self.tls;
+        let port = self.tls;
         let redial = |url: String| {
-            let tls = tls.clone();
+            let port = port.clone();
             move || {
-                let (url, tls) = (url.clone(), tls.clone());
-                async move { TlsWebSocket::connect(&url, tls).await }
+                let (url, port) = (url.clone(), port.clone());
+                async move { port.dial_hub(&url).await }
             }
         };
         let mut transport = ScTransport::new(ws, local_vmac)
@@ -297,6 +309,8 @@ impl ScHubDialer {
                 .with_connector(redial(self.primary))
                 .with_reconnect(config);
         }
+        // Bound after the connectors, which unbind an application's own.
+        transport.bind_port_tls(port);
         Ok(transport)
     }
 }

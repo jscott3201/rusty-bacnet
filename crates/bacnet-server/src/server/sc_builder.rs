@@ -223,7 +223,8 @@ impl ScServerBuilder {
         let port_tls = bacnet_transport::sc_tls::ScPortTls::new(tls_config);
         let dialled = async {
             super::segmented_receive::validate_segment_timeout(&self.config)?;
-            super::sc_port_start::restore_before_dial(&db, &self.config, &port_tls).await?;
+            let storage = self.config.sc_port_persistence.as_ref();
+            super::sc_port_start::restore_sc_port_before_dial(&db, storage, &port_tls).await?;
             port_tls.connect(&self.hub_url, self.vmac).await
         };
         let mut transport = match dialled.await {

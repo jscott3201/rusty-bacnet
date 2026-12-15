@@ -664,7 +664,11 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// the link's own settings and its agreement with the identity; source
     /// Audit bindings the link can't take; and what the server builder may
     /// not bring. Only a BACnet/SC hub link then touches the network: it
-    /// dials.
+    /// dials, after the stored set of the node's BACnet/SC port, read from
+    /// the [`server`](Self::server) builder's
+    /// [`sc_port_store`](ServerBuilder::sc_port_store), is in force on it
+    /// (#2852); a set that can't be read or is refused refuses the build
+    /// before any connection.
     ///
     /// The two-step form is for a caller that needs the unstarted node: to
     /// subscribe to a BACnet/SC link's events ([`Node::link`]) before the
@@ -678,6 +682,10 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// dial that fails is the dial's error.
     pub async fn build(self) -> Result<Node<L::Transport>, StartError> {
         let (link, server, prepared) = self.prepare()?;
+        #[cfg(feature = "sc-tls")]
+        if let Err(error) = Box::pin(prepared.restore_sc_port(&link, server.as_deref())).await {
+            return Err(prepared.refused(error));
+        }
         // The link reads the node's facts before it returns its future.
         let opening = link.open(prepared.link_node());
         match Box::pin(opening).await {

@@ -30,11 +30,11 @@
 //!    through the server's one counted save. The first that fails turns
 //!    activation off for every port, at warn, with the storage's words.
 //!
-//! **Before the first connection.** The SC server builder dials its hub
-//! through the port's TLS configuration (`ScPortTls`, feature `sc-tls`),
-//! and puts the stored set in force on it before that dial
-//! (`restore_before_dial`),
-//! with the same refusals; the start's step 2 then finds it running. A
+//! **Before the first connection.** The SC server builder, and an endpoint
+//! node whose hub link dials through the port's TLS configuration
+//! (`ScPortTls`, feature `sc-tls`), put the stored set in force on it
+//! before that dial ([`restore_sc_port_before_dial`]), with the same
+//! refusals; the start's step 2 then finds it running. A
 //! link that did not do so refuses a stored set at step 2: it has
 //! connected under what it was built with.
 //!
@@ -341,23 +341,32 @@ fn log_activation(activation: &ScPortActivation) {
     }
 }
 
-/// Put the set storage holds for the database's BACnet/SC port in force on
-/// `tls`, the TLS configuration the SC server builder dials its hub
-/// through, before that first dial (Decision (lead, 2026-12-13)). The
-/// refusals are the start's: storage that can't be read, a set stored
-/// for a port that shares the link, a direct-connect setting stored on
-/// (the builder's link has no direct function), and a set the link
-/// refuses (the TLS library's start verdict, by the system clock). A set
+/// Put the set `storage` holds for `db`'s BACnet/SC port in force on `tls`,
+/// the TLS configuration a hub link dials through, before its first dial
+/// (Decision (lead, 2026-12-13)): what the SC server builder does, and an
+/// endpoint node with a server, which reads `storage` from its
+/// [`ServerBuilder`](super::ServerBuilder) (Decision (maintainer,
+/// 2026-12-14)). The start of the server then finds the set running.
+///
+/// For a link with no direct function. The refusals are the start's:
+/// storage that can't be read, a set stored for a port that shares the
+/// link, a direct-connect setting stored on, and a set the link refuses
+/// (the TLS library's start verdict, by the system clock); each names the
+/// port. A port that lends its hub takes only the stored settings. A set
 /// that differs from what the link was built with is logged at warn, as
-/// the start logs it. No guard is held: the database is still the
-/// build's own.
+/// the start logs it. With no `storage`, or nothing stored, it changes
+/// nothing. Holds no guard: `db` is the caller's own.
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] for each refusal, or the storage's error.
 #[cfg(feature = "sc-tls")]
-pub(in crate::server) async fn restore_before_dial(
+pub async fn restore_sc_port_before_dial(
     db: &ObjectDatabase,
-    config: &ServerConfig,
+    storage: Option<&Arc<dyn ScPortPersistence>>,
     tls: &bacnet_transport::sc_tls::ScPortTls,
 ) -> Result<(), Error> {
-    let Some(storage) = config.sc_port_persistence.as_ref() else {
+    let Some(storage) = storage else {
         return Ok(());
     };
     let ports = db.sc_ports_at_start_internal();

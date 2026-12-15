@@ -86,4 +86,9 @@ where
     fn peer_mac(peer: &L::Peer) -> MacAddr {
         L::peer_mac(peer)
     }
+
+    #[cfg(feature = "sc-tls")]
+    fn sc_port_tls(&self) -> Option<&crate::sc_tls::ScPortTls> {
+        self.link.sc_port_tls()
+    }
 }

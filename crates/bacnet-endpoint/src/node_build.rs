@@ -345,6 +345,37 @@ impl Prepared {
         self.settings.link_node(&self.sc_ports)
     }
 
+    /// Put the stored set of the node's BACnet/SC port in force on the
+    /// port configuration `link` dials through, before it opens (#2852),
+    /// so no connection is made under anything else. The storage is the
+    /// one given to the server builder, which the server's start reads
+    /// too (Decision (maintainer, 2026-12-14)), and the rule is the SC
+    /// server builder's
+    /// ([`restore_sc_port_before_dial`](bacnet_server::server::restore_sc_port_before_dial)).
+    /// A node without a server has no Network Port object to restore.
+    #[cfg(feature = "sc-tls")]
+    pub(crate) async fn restore_sc_port<L: LinkSpec>(
+        &self,
+        link: &L,
+        server: Option<&ServerBuilder<L::Transport>>,
+    ) -> Result<(), Error> {
+        let storage = server.and_then(ServerBuilder::sc_port_store);
+        let (Some(port), Some(storage)) = (link.sc_port_tls(), storage) else {
+            return Ok(());
+        };
+        let built;
+        let db = match (&self.settings.database, &self.settings.identity) {
+            (Some(db), _) => db,
+            (None, Some(identity)) => {
+                // The ports the start's database will hold: its identity's.
+                built = identity.build_database()?;
+                &built
+            }
+            (None, None) => return Ok(()),
+        };
+        bacnet_server::server::restore_sc_port_before_dial(db, Some(storage), port).await
+    }
+
     /// A build refused for `error`, handing back the database (#2766).
     pub(crate) fn refused(mut self, error: Error) -> StartError {
         start_refused(error, self.settings.database.take())
