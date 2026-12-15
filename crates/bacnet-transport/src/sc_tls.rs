@@ -37,12 +37,14 @@ mod acceptance;
 pub use acceptance::{ScChainAcceptance, ScChainRefusal};
 mod port_certificates;
 mod port_tls;
+mod signing_request;
 pub use port_certificates::{
     ScPortCertificateCandidate, ScPortCertificateFault, ScPortCertificateFile,
     ScPortCertificateUse, ScPortCertificates, certificate_sha256, is_port_certificate,
 };
 pub use port_tls::ScPortTls;
 pub(crate) use port_tls::{Functions, PortTrust};
+pub use signing_request::ScSigningRequestError;
 // The policy types live in `sc`, which builds without `sc-tls`.
 pub use crate::sc::{
     MAX_OID_TEXT, MAX_PRESENTED, ScAuthenticationCertificateFault, ScAuthenticationFailure,

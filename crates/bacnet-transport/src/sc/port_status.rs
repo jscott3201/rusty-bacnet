@@ -58,6 +58,32 @@ impl<W: WebSocketPort> ScTransport<W> {
         self
     }
 
+    /// Forget the port configuration this link's hub dials went through
+    /// (#2852), for a socket or dial of the application's own: the link
+    /// takes none of that port's changes, and the port's activations no
+    /// longer retire this link's members, unless its direct dials or its
+    /// listener still go through it. Every place that unbinds the hub
+    /// comes through here.
+    pub(super) fn forget_hub_port(&self) {
+        #[cfg(feature = "sc-tls")]
+        {
+            let Some(hub) = self.observer.port_tls.locked().take() else {
+                return;
+            };
+            if !self.direct_through(&hub) {
+                hub.unbind_direct(&self.direct_membership);
+            }
+        }
+    }
+
+    /// Whether this link's direct dials or its direct listener go through
+    /// `port`, whose activations must then keep retiring its members.
+    #[cfg(feature = "sc-tls")]
+    pub(super) fn direct_through(&self, port: &crate::sc_tls::ScPortTls) -> bool {
+        let dials = (self.direct.as_ref()).and_then(|shared| shared.port.locked().clone());
+        dials.is_some_and(|dials| dials.same(port)) || self.direct_intake.listens_through(port)
+    }
+
     /// The wait [`with_disconnect_wait`](Self::with_disconnect_wait) set.
     pub fn disconnect_wait(&self) -> Duration {
         self.disconnect_wait
@@ -194,13 +220,6 @@ impl ScLinkMonitor {
 }
 
 impl ScObserver {
-    /// Forget the port's TLS configuration: a socket or dial of the
-    /// application's own now reaches a hub (#2852).
-    pub(super) fn unbind_port_tls(&self) {
-        #[cfg(feature = "sc-tls")]
-        self.port_tls.locked().take();
-    }
-
     /// What the receive loop watches for an activation's sweep; `None`
     /// for a link not bound to a port's TLS configuration.
     pub(super) fn port_sweeps(&self) -> Option<tokio::sync::watch::Receiver<u64>> {

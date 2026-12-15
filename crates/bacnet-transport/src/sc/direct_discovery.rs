@@ -261,7 +261,7 @@ pub(crate) struct DirectShared<W: WebSocketPort> {
     /// The port configuration dials go through, whose initiate setting
     /// turns discovery on and off (#2852).
     #[cfg(feature = "sc-tls")]
-    port: StdMutex<Option<crate::sc_tls::ScPortTls>>,
+    pub(super) port: StdMutex<Option<crate::sc_tls::ScPortTls>>,
 }
 
 impl<W: WebSocketPort> DirectShared<W> {
@@ -398,19 +398,18 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     /// bound to, by [`with_direct_port_tls`](Self::with_direct_port_tls)
     /// or by its hub dials: discovery no longer follows its initiate
     /// setting, the link takes none of its changes, and its activations no
-    /// longer retire this link's members.
+    /// longer retire this link's members, unless its listener accepts
+    /// through it.
     #[cfg(feature = "sc-tls")]
     fn forget_direct_port(&self, keep: Option<&crate::sc_tls::ScPortTls>) {
         let kept = |port: &crate::sc_tls::ScPortTls| keep.is_some_and(|keep| keep.same(port));
         let direct = (self.direct.as_ref()).and_then(|shared| shared.port.locked().take());
         let hub = self.observer.port_tls.locked().clone();
         if !hub.as_ref().is_some_and(kept) {
-            self.observer.unbind_port_tls();
+            self.forget_hub_port();
         }
-        for port in [direct, hub].into_iter().flatten() {
-            if !kept(&port) {
-                port.unbind_direct(&self.direct_membership);
-            }
+        if let Some(port) = direct.filter(|port| !kept(port) && !self.direct_through(port)) {
+            port.unbind_direct(&self.direct_membership);
         }
     }
 

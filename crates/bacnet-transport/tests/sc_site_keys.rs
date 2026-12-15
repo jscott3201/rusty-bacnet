@@ -39,7 +39,7 @@ fn certificates(keys: KeyAlg) -> ScCertificateAlgorithms {
         }
         KeyAlg::MlDsa65 => ScCertificateAlgorithms::new(Key::MlDsa65, Signed::MlDsa65),
         KeyAlg::MlDsa87 => ScCertificateAlgorithms::new(Key::MlDsa87, Signed::MlDsa87),
-        KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
+        KeyAlg::P521 | KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
     }
 }
 
@@ -63,7 +63,7 @@ fn signs_for(keys: KeyAlg, scheme: Scheme) -> bool {
         ),
         KeyAlg::MlDsa65 => scheme == Scheme::MlDsa65,
         KeyAlg::MlDsa87 => scheme == Scheme::MlDsa87,
-        KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
+        KeyAlg::P521 | KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
     }
 }
 
@@ -75,7 +75,7 @@ fn ca_signs_with(keys: KeyAlg) -> Scheme {
         KeyAlg::Rsa3072 => Scheme::RsaPkcs1Sha256,
         KeyAlg::MlDsa65 => Scheme::MlDsa65,
         KeyAlg::MlDsa87 => Scheme::MlDsa87,
-        KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
+        KeyAlg::P521 | KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
     }
 }
 
@@ -115,7 +115,7 @@ fn assert_signed(scheme: Option<Scheme>, keys: KeyAlg, whose: &str) {
         KeyAlg::Rsa3072 => assert!(scheme.to_string().starts_with("rsa_pss_rsae_")),
         KeyAlg::MlDsa65 => assert_eq!(scheme.to_string(), "mldsa65"),
         KeyAlg::MlDsa87 => assert_eq!(scheme.to_string(), "mldsa87"),
-        KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
+        KeyAlg::P521 | KeyAlg::Rsa2048 | KeyAlg::Ed25519 | KeyAlg::MlDsa44 => not_a_site(keys),
     }
 }
 

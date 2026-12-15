@@ -144,6 +144,7 @@ fn a_leaf_of_the_trusted_ca_passes_for_every_key_algorithm() {
     for alg in [
         KeyAlg::P256,
         KeyAlg::P384,
+        KeyAlg::P521,
         KeyAlg::Rsa2048,
         KeyAlg::Rsa3072,
         KeyAlg::Ed25519,
