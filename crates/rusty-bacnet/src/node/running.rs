@@ -47,7 +47,8 @@ static RUNS: AtomicU64 = AtomicU64::new(0);
 /// A running session, and the client `endpoint.client()` last handed out.
 pub(crate) struct Running {
     /// Taken only by a node's refused start, for the database it keeps,
-    /// once nothing else can reach this run ([`Running::start`]).
+    /// once nothing else can reach this run (`Running`'s
+    /// [`Session::start`](super::lifecycle::Session::start)).
     session: Option<Session>,
     /// Under a lock of its own, so `endpoint.client()` shares the session
     /// lock with the server's calls rather than waiting for them all. It is
