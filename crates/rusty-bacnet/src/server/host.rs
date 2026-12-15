@@ -175,7 +175,6 @@ impl super::BACnetServer {
 
     /// A server on `host` with every start setting at its default.
     pub(crate) fn unconfigured(host: ServerHost, device_instance: u32) -> Self {
-        use bacnet_server::server;
         use std::sync::atomic::AtomicBool;
         Self {
             registered_network_port: None,
@@ -216,29 +215,7 @@ impl super::BACnetServer {
                 echo_grace_ms: None,
                 timing: crate::mstp_py::MstpTiming::default(),
             },
-            dcc_password: None,
-            mutation_policy: bacnet_server::mutation::MutationPolicy::default(),
-            mutation_callback: None,
-            dcc_policy: server::DccPolicy::default(),
-            dcc_source_restriction: None,
-            dcc_disable_rate_limit: None,
-            reinit_password: None,
-            password_throttle: server::PasswordThrottle::default(),
-            reinitialize: None,
-            request_admission_policy: server::RequestAdmissionPolicy::default(),
-            read_property_multiple_budget:
-                bacnet_device_core::read::ReadPropertyMultipleBudget::default(),
-            get_alarm_summary_budget: server::GetAlarmSummaryBudget::default(),
-            get_enrollment_summary_budget: server::GetEnrollmentSummaryBudget::default(),
-            atomic_read_file_budget: server::AtomicReadFileBudget::default(),
-            atomic_write_file_budget: server::AtomicWriteFileBudget::default(),
-            read_range_budget: server::ReadRangeBudget::default(),
-            get_event_information_budget:
-                bacnet_device_core::event::GetEventInformationBudget::default(),
-            cov_policy: bacnet_device_core::cov::CovPolicy::default(),
-            time_sync_policy: server::TimeSyncPolicy::default(),
-            clock_zone: server::ClockConfig::default(),
-            clock_zone_writable: false,
+            settings: super::ServerSettings::default(),
             device_storage: None,
             audit_notification_sink: None,
             audit_reporters: None,

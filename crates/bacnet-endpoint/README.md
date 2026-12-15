@@ -360,7 +360,7 @@ See `docs/rust-api.md` for the same table with service-scope notes.
 
 - [`node`] — [`Node`], [`NodeBuilder`],
   [`NodeCounters`], [`ClassifierCounters`],
-  [`NodeExit`], [`read_only_server`].
+  [`NodeExit`], [`read_only_server`], [`read_only_allows`].
 - [`identity`] — [`DeviceIdentity`],
   [`NetworkPortEntry`],
   [`build_database_with_extra`].

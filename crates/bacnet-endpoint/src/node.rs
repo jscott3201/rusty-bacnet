@@ -97,7 +97,7 @@ pub(crate) use source_profile::RoutedBindings;
 mod seat;
 #[path = "node_server_seat.rs"]
 mod server_seat;
-pub use server_seat::read_only_server;
+pub use server_seat::{read_only_allows, read_only_server};
 #[path = "source_reporter.rs"]
 pub(crate) mod source_reporter;
 #[path = "node_start.rs"]

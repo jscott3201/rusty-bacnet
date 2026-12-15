@@ -153,31 +153,9 @@ impl BACnetServer {
         let sc_heartbeat_interval_ms = self.sc_heartbeat_interval_ms;
         let sc_heartbeat_timeout_ms = self.sc_heartbeat_timeout_ms;
         let ipv6_interface = self.ipv6_interface.clone();
-        let dcc_password = self.dcc_password.clone();
-        let mutation_policy = self.mutation_policy;
-        let mutation_callback = self.mutation_callback.clone();
-        let dcc_policy = self.dcc_policy;
-        let dcc_source_restriction = self.dcc_source_restriction.clone();
-        let dcc_disable_rate_limit = self.dcc_disable_rate_limit;
-        let reinit_password = self.reinit_password.clone();
-        let password_throttle = self.password_throttle;
-        let reinitialize = self.reinitialize.clone();
-        if let Some(reinitialize) = &reinitialize {
-            reinitialize.bind_event_loop(py)?;
-        }
-        let request_admission_policy = self.request_admission_policy;
-        let read_property_multiple_budget = self.read_property_multiple_budget;
-        let get_alarm_summary_budget = self.get_alarm_summary_budget;
-        let get_enrollment_summary_budget = self.get_enrollment_summary_budget;
-        let atomic_read_file_budget = self.atomic_read_file_budget;
-        let atomic_write_file_budget = self.atomic_write_file_budget;
-        let read_range_budget = self.read_range_budget;
-        let get_event_information_budget = self.get_event_information_budget;
-        let cov_policy = self.cov_policy.clone();
+        let settings = self.settings.clone();
+        settings.bind_event_loop(py)?;
         let router = self.router.clone();
-        let time_sync_policy = self.time_sync_policy.clone();
-        let clock_zone = self.clock_zone;
-        let clock_zone_writable = self.clock_zone_writable;
         let audit_recipient_policy = self.audit_recipient_policy;
 
         // Taken under the pending lock, with the forwarders they belong to.
@@ -344,48 +322,12 @@ impl BACnetServer {
                 .fill_database(Box::new(device), claimed)
                 .map_err(refused_object)?;
 
-            let mut builder = builder
-                .database(db)
-                .mutation_policy(mutation_policy)
-                .request_admission_policy(request_admission_policy)
-                .read_property_multiple_budget(read_property_multiple_budget)
-                .get_alarm_summary_budget(get_alarm_summary_budget)
-                .get_enrollment_summary_budget(get_enrollment_summary_budget)
-                .atomic_read_file_budget(atomic_read_file_budget)
-                .atomic_write_file_budget(atomic_write_file_budget)
-                .read_range_budget(read_range_budget)
-                .get_event_information_budget(get_event_information_budget)
-                .cov_policy(cov_policy)
-                .time_sync_policy(time_sync_policy)
-                .clock_zone(clock_zone)
-                .clock_zone_writable(clock_zone_writable)
-                .transport(transport);
+            let mut builder = builder.database(db).transport(transport);
             if let Some(sink) = audit_notification_sink {
                 builder = builder.audit_notification_sink(sink.object_id);
             }
-            // deny_all deliberately retains the Rust fail-closed defaults.
             let audit_allow_all = audit_notification_sink.is_some_and(|sink| sink.allow_all);
-            if let Some(policy) =
-                crate::mutation_policy::server_policy(audit_allow_all, mutation_callback)
-            {
-                builder = builder.policy(policy);
-            }
-            if let Some(pw) = dcc_password {
-                builder = builder.dcc_password(pw);
-            }
-            builder = builder
-                .dcc_policy(dcc_policy)
-                .dcc_source_restriction(dcc_source_restriction)
-                .dcc_disable_rate_limit(dcc_disable_rate_limit)
-                .password_throttle(password_throttle);
-            if let Some(pw) = reinit_password {
-                builder = builder.reinit_password(pw);
-            }
-            // With a handler, a BBMD port's written rows become writable and
-            // ACTIVATE_CHANGES or WARMSTART activates them (#1578).
-            if let Some(reinitialize) = reinitialize {
-                builder = builder.on_reinitialize(reinitialize.handler());
-            }
+            let builder = settings.apply(builder, audit_allow_all);
             let srv = match builder.build().await {
                 Ok(srv) => srv,
                 Err(refused) => {

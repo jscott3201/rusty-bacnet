@@ -1,6 +1,9 @@
 //! Validation and budget assembly for the `BACnetServer` constructor: the
 //! registered Network Port range, the DCC policy, and the
 //! request-admission and per-service budgets. Each check raises ValueError.
+//! The DCC and budget keywords are server keywords, which
+//! [`ServerKeywordArgs::parse`](crate::server::ServerKeywordArgs::parse)
+//! reads through these.
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -24,7 +27,7 @@ pub(super) fn registered_network_port(port: Option<u32>, transport: &str) -> PyR
 }
 
 /// The DCC policy with its source restriction and disable rate limit.
-pub(super) struct DccConfiguration {
+pub(crate) struct DccConfiguration {
     pub policy: server::DccPolicy,
     pub source_restriction: Option<server::DccSourceRestriction>,
     pub disable_rate_limit: Option<server::DccDisableRateLimit>,
@@ -32,7 +35,7 @@ pub(super) struct DccConfiguration {
 
 /// Parse and validate the `dcc_*` keywords. The source restriction is
 /// checked against the parsed policy, and the policy against the password.
-pub(super) fn dcc_configuration(
+pub(crate) fn dcc_configuration(
     policy: &str,
     password: &Option<String>,
     source_restriction: Option<Vec<(Option<u16>, Vec<u8>)>>,
@@ -88,7 +91,7 @@ pub(super) fn dcc_configuration(
 
 /// The constructor's request-admission and per-service budget keywords, as
 /// the Python caller gave them.
-pub(super) struct BudgetKeywords {
+pub(crate) struct BudgetKeywords {
     pub max_confirmed_in_flight: usize,
     pub max_unconfirmed_in_flight: usize,
     pub max_confirmed_in_flight_per_peer: usize,
@@ -115,8 +118,10 @@ pub(super) struct BudgetKeywords {
     pub event_information_max_service_ack_bytes: usize,
 }
 
-/// The validated policy and budgets the server starts with.
-pub(super) struct Budgets {
+/// The validated policy and budgets the server starts with; by default the
+/// Rust server's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Budgets {
     pub request_admission_policy: server::RequestAdmissionPolicy,
     pub read_property_multiple_budget: bacnet_device_core::read::ReadPropertyMultipleBudget,
     pub get_alarm_summary_budget: server::GetAlarmSummaryBudget,
@@ -129,7 +134,7 @@ pub(super) struct Budgets {
 
 /// Build and validate the budgets. The first one the Rust validation refuses
 /// raises ValueError with its message.
-pub(super) fn budgets(keywords: BudgetKeywords) -> PyResult<Budgets> {
+pub(crate) fn budgets(keywords: BudgetKeywords) -> PyResult<Budgets> {
     let invalid = |error: bacnet_types::error::Error| PyValueError::new_err(error.to_string());
     let request_admission_policy = server::RequestAdmissionPolicy {
         max_confirmed_in_flight: keywords.max_confirmed_in_flight,

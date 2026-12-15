@@ -15,7 +15,6 @@
 
 use bacnet_device_core::cov::CovPolicy;
 use bacnet_device_core::read::ReadPropertyMultipleBudget;
-use bacnet_server::mutation::MutationPolicy;
 use bacnet_server::server::{BACnetServer, ServerBuilder, TimeSyncPolicy};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -96,12 +95,13 @@ impl ServerKeywords {
 
     /// Whether the server's policy decides every mutation, as the session
     /// needs beside a source Audit Reporter, so that no peer rewrites the
-    /// Device's Audit recipient unasked: the read-only stance, `"deny_all"`
-    /// and a callable do, `"permissive"` doesn't.
+    /// Device's Audit recipient unasked: the read-only stance (no keyword,
+    /// or `"read_only"`), `"deny_all"` and a callable do, `"permissive"`
+    /// doesn't.
     pub(crate) fn decides_mutations(&self) -> bool {
-        self.mutation.as_ref().is_none_or(|setting| {
-            setting.mode == MutationPolicy::DenyAll || setting.callback.is_some()
-        })
+        self.mutation
+            .as_ref()
+            .is_none_or(MutationSetting::decides_mutations)
     }
 
     /// See [`crate::reinitialize::PyReinitialize::bind_event_loop`]; called
@@ -117,7 +117,7 @@ impl ServerKeywords {
             None => bacnet_endpoint::read_only_server(),
             Some(setting) => {
                 let builder = BACnetServer::generic_builder().mutation_policy(setting.mode);
-                match crate::mutation_policy::server_policy(false, setting.callback.clone()) {
+                match crate::mutation_policy::server_policy(false, setting) {
                     Some(policy) => builder.policy(policy),
                     None => builder,
                 }

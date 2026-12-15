@@ -252,18 +252,33 @@ impl<T: TransportPort + 'static> Node<T> {
 /// policy, and a `time_sync_policy` call its time synchronization setting.
 pub fn read_only_server<T: TransportPort + 'static>() -> ServerBuilder<T> {
     BACnetServer::generic_builder()
-        .policy(FnPolicy::new().inline().mutation(|context| {
-            matches!(
-                context.target,
-                MutationTarget::SubscribeCov(_)
-                    | MutationTarget::SubscribeCovProperty(_)
-                    | MutationTarget::SubscribeCovPropertyMultiple(_)
-            )
-        }))
+        .policy(
+            FnPolicy::new()
+                .inline()
+                .mutation(|context| read_only_allows(&context.target)),
+        )
         .time_sync_policy(bacnet_server::server::TimeSyncPolicy {
             enabled: false,
             ..Default::default()
         })
+}
+
+/// Whether the read-only stance of [`read_only_server`] lets a peer make
+/// this mutation: true for SubscribeCOV, SubscribeCOVProperty and
+/// SubscribeCOVPropertyMultiple, false for every other target (a write, a
+/// create, a delete, a list change, a file write, a WriteGroup Channel).
+/// A target added to [`MutationTarget`] later is refused until it is named
+/// here. `read_only_server`'s policy asks it, and so does any other server
+/// that takes the same stance, such as a Python server given
+/// `mutation_policy="read_only"`.
+#[inline]
+pub fn read_only_allows(target: &MutationTarget) -> bool {
+    matches!(
+        target,
+        MutationTarget::SubscribeCov(_)
+            | MutationTarget::SubscribeCovProperty(_)
+            | MutationTarget::SubscribeCovPropertyMultiple(_)
+    )
 }
 
 /// A node without its ingress, which it keeps from `new` to its drop, so

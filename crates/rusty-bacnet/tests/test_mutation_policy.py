@@ -42,7 +42,7 @@ class MutationPolicyConfigurationTests(unittest.TestCase):
         )
         self.assertEqual(
             ast.unparse(constructor.args.kwonlyargs[index].annotation),
-            "Literal['permissive', 'deny_all'] | MutationHandler",
+            "Literal['permissive', 'deny_all', 'read_only'] | MutationHandler",
         )
         # The runtime default is a Rust value PyO3 shows as `...`, so the stub
         # writes `...` too (stubtest compares them, #2930); it is "permissive".

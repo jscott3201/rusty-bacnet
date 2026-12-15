@@ -253,11 +253,11 @@ impl PyBipEndpoint {
     ///         Keyword-only. Execute ReinitializeDevice, as `BACnetServer`'s
     ///         keywords of the same names do (#1566).
     ///     mutation_policy: Keyword-only (default None). Who may change the
-    ///         endpoint's objects (#2617): `"permissive"`, `"deny_all"` or a
-    ///         callable, as `BACnetServer`'s keyword of the same name takes.
-    ///         Without it the server is read-only: every write, create and
-    ///         delete is denied, and reads, discovery and COV subscriptions
-    ///         are answered.
+    ///         endpoint's objects (#2617): `"permissive"`, `"deny_all"`,
+    ///         `"read_only"` or a callable, as `BACnetServer`'s keyword of
+    ///         the same name takes. Without it the server is read-only, as
+    ///         with `"read_only"`: every write, create and delete is denied,
+    ///         and reads, discovery and COV subscriptions are answered.
     ///     cov_policy: Keyword-only (default None, the Rust defaults). The
     ///         server's COV policy, as `BACnetServer`'s keyword of the same
     ///         name reads it.
@@ -284,8 +284,8 @@ impl PyBipEndpoint {
     ///         the reads and writes of its `client()` (#2617). It needs
     ///         `audit_recipient`, the Device's Audit recipient (an
     ///         `AuditRecipientInput`), and a `mutation_policy` that decides
-    ///         writes: none (read-only), `"deny_all"` or a callable, never
-    ///         `"permissive"`. `audit_device_bindings` is a list of
+    ///         writes: none or `"read_only"`, `"deny_all"` or a callable,
+    ///         never `"permissive"`. `audit_device_bindings` is a list of
     ///         `(ObjectIdentifier, "ipv4:port")` routes to recipient
     ///         Devices, or `"network:0xMAC[:one-station]"` for one behind a router, or a
     ///         `RoutedTarget` with no router, which can mark the address

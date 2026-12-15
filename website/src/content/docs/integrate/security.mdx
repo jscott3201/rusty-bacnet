@@ -88,7 +88,7 @@ These settings act before a request reaches the policy:
 
 Python's `BACnetServer` takes:
 
-- `mutation_policy="permissive"`, the default, or `"deny_all"`, which denies the covered mutations through the same gate as Rust's `MutationPolicy::DenyAll`. It also takes a callable that gets a redacted `MutationContext` and decides each covered mutation; an exception or an answer that isn't a bool denies.
+- `mutation_policy="permissive"`, the default, or `"deny_all"`, which denies the covered mutations through the same gate as Rust's `MutationPolicy::DenyAll`, or `"read_only"`, the policy of Rust's `read_only_server()`, which denies them too but answers COV subscriptions and leaves the clock to `time_sync_policy`. It also takes a callable that gets a redacted `MutationContext` and decides each covered mutation; an exception or an answer that isn't a bool denies.
 - `dcc_policy`, `dcc_password` and `dcc_source_restriction` for DeviceCommunicationControl, and `time_sync_policy` for clock changes.
 - `sc_control_rate_limit=(burst, per_second)` for the BACnet/SC control-message rate limit, which `BACnetClient` takes too.
 
