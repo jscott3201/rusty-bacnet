@@ -514,7 +514,7 @@ class NodeMtlsTests(MtlsFixture):
             with self.assertRaises(asyncio.CancelledError):
                 await starting
             await settled(3, node)
-            # Given back whole: the forwarding freeze is lifted and the
+            # Given back whole: the in-flight refusal is lifted and the
             # Audit recipient is there, so a start passes its own checks.
             node.configure_audit_reporters([{**self.REPORTER, "instance": 1}])
             again = asyncio.ensure_future(node.start())

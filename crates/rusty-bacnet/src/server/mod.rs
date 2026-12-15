@@ -56,7 +56,6 @@ use crate::point_registration::admit;
 use crate::types::{PyEventType, PyObjectIdentifier, PyPropertyIdentifier, PyPropertyValue};
 
 mod audit_configuration;
-use audit_configuration::AuditNotificationSink;
 mod host;
 mod registered_port;
 mod settings;
@@ -164,23 +163,9 @@ pub struct BACnetServer {
     /// The file that keeps what peers write to the Device
     /// (`device_storage_path`, #2730).
     device_storage: Option<bacnet_objects::object_profile::FileTagsPersistence>,
-    audit_notification_sink: Option<AuditNotificationSink>,
-    audit_reporters: Option<server::AuditReportersConfig>,
-    /// The settings `configure_audit_reporters` gave its Reporters, which
-    /// each start gives them again: the Reporters added after a stop are
-    /// new objects.
-    audit_reporter_configs: Vec<audit_configuration::ReporterConfiguration>,
-    /// The parents `configure_audit_log_parent` gave Audit Logs, by log,
-    /// which each start gives them again, as for the Reporters.
-    audit_log_parents: std::collections::BTreeMap<
-        bacnet_types::primitives::ObjectIdentifier,
-        BACnetDeviceObjectReference,
-    >,
-    audit_recipient: Option<bacnet_types::constructed::BACnetRecipient>,
-    /// The Device's Audit_Level and Auditable_Operations, set beside the
-    /// recipient (`configure_audit_recipient`, #2960).
-    audit_recipient_policy: bacnet_objects::audit::ObjectAuditPolicy,
-    device_bindings: std::collections::BTreeMap<u32, server::DeviceBinding>,
+    /// The Audit configuration, under a lock of its own taken after the
+    /// registrations' lock: see [`audit_configuration::AuditSettings`].
+    audit: Arc<std::sync::Mutex<audit_configuration::AuditSettings>>,
     /// Whether a `start()` holds the registrations it took and has not
     /// finished: `add_*` and a second `start()` refuse meanwhile, so what
     /// a refused start gives back cannot clash with a later call.

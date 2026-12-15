@@ -81,8 +81,12 @@ canceled and dropped lifetimes until DB-capable task frames quiesce. Normal targ
 stop seals producers, allows a bounded three-second drain with ACK-only progress,
 then joins workers and uninstalls under the database guard. This extends the existing
 ownership boundary without changing general database authoring or source roles.
-Python configuration is refused while a start holds it or the server runs, and
-stays in force for each later start (#2617); its existing read_property API
+Python configuration is refused once a start has taken the objects and while
+the server runs. It persists across runs (#2617): a restart needs each configured
+Reporter and the sink's Audit Log added again, or `start()` raises the
+`ValueError` it raises today (`no pending Audit Reporter object with instance N`,
+`no pending Audit Log object with instance N`), and a kept parent makes the Audit
+Log added again forward. No call clears it. Its existing read_property API
 reads each Reporter's Reliability and Status_Flags. Live configuration described
 above is a Rust API, not a new Python callback or runtime authoring API.
 

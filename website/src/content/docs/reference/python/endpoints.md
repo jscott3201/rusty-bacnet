@@ -38,8 +38,15 @@ objects again before the next `start()`: the run's objects, with
 what peers wrote to them, go with it. A start refused before the node
 runs gives the objects back. The server's configuration (its Audit
 recipient, Reporters and their settings, Audit Log parents, device
-bindings and Audit sink) stays in force for the next start, and may
-change between runs.
+bindings and Audit sink) persists across runs and may change between
+them; no call clears it. A start reads it when it takes the objects,
+after `start()` has returned its awaitable: a call before that
+applies to the run, and one after it raises RuntimeError. A restart
+needs each configured Reporter and the sink's Audit Log added again;
+otherwise the start raises ValueError ("no pending Audit Reporter
+object with instance N", "no pending Audit Log object with instance
+N"). An Audit Log added again under its instance keeps its parent and
+forwards to it.
 
 A start that is cancelled, or that `close()` meets, gives the
 objects back only while it has not yet put them in the node's

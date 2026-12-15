@@ -5985,17 +5985,18 @@ finally:
   nonselected logs, before transfer so later duplicate registration cannot silently
   discard its configuration. The parent log is not remotely discovered or validated.
 - Malformed address strings raise `ValueError`; non-string addresses raise
-  `TypeError`. Instance and address syntax validation precede the frozen-state
-  check. For parsed bindings, frozen-state rejection precedes the new transport
+  `TypeError`. Instance and address syntax validation precede the lifecycle
+  check. For parsed bindings, the lifecycle refusal precedes the new transport
   and six-byte shape checks. Configuration calls with otherwise valid inputs
   raise `RuntimeError` while a start is in progress or the server runs.
+  A start reads the whole Audit configuration at one point, when it takes the
+  registered objects: on a node that is after `start()` returns, so a call made
+  before the take applies to that run and one made after it raises.
   A refused start, the Rust server's own startup included (#2752), keeps the
-  registrations. The configuration is the server's, not a run's (#2617): after
-  `stop()` the program adds its objects again, and the next start gives the
-  Audit Logs and Reporters among them the parents and Reporter settings
-  configured before, with the same recipient, bindings and sink. Each may be
-  changed between runs. Parent references and bindings are not durable
-  snapshot data: a new server is configured again.
+  registrations. The configuration is the server's, not a run's (#2617), and
+  persists across runs. See [Audit configuration across runs](#audit-configuration-across-runs).
+  Parent references and bindings are not durable snapshot data: a new server
+  is configured again.
 
 Only the **selected inbound sink** forwards accepted batches that change retained
 record content. Parent configuration alone does not enable receipt or Reporter
@@ -6117,11 +6118,11 @@ child.add_device_binding(9, await parent.local_address())
   and the fault bit in `STATUS_FLAGS`, without emitting or queuing ordinary records.
   Use existing `read_property()` on these properties; there is no separate status API.
 - Startup revalidates every selected pending identity before draining registrations.
-  Configuration freezes at ownership transfer: valid calls during startup, while
-  running or after stop raise `RuntimeError`. Input validation precedes that check.
-  A refused start leaves it retryable, a refusal inside the Rust server's own
-  startup included (#2752). After a stop, recreate and reapply static
-  settings/bindings on a new server; they are not persisted.
+  Valid calls while a start is under way or the server runs raise `RuntimeError`;
+  input validation precedes that check. A refused start leaves it retryable, a
+  refusal inside the Rust server's own startup included (#2752). The Reporter
+  settings persist across runs, as the rest of the Audit configuration does: see
+  [Audit configuration across runs](#audit-configuration-across-runs).
 
 By default `Monitored_Objects` remains absent (catch-all) and `Audit_Priority_Filter`
 selects all priorities; `Audit_Source_Reporter` remains false. The Rust producer covers inbound WP/WPM elements, AddListElement/RemoveListElement,
@@ -6146,7 +6147,7 @@ No durable outbox, replay or restart-delivery guarantee is provided; the receive
 file-backed storage is a separate contract. Installed-extension loopback tests in
 `test_audit_api.py` prove queryable target WRITEs for both confirmation modes,
 strict atomic validation, replacement, selector/priority filtering and Reporter-write
-bypass, suppression, unresolved-recipient no growth and lifecycle freezing.
+bypass, suppression, unresolved-recipient no growth and lifecycle refusals.
 An inbound WriteGroup is audited as one WRITE per Channel it writes, from the
 requester's address and with no invoke ID (`WriteGroupAuditTests`). Broader
 source/bounds evidence remains the existing Rust Reporter suites, not
@@ -6162,6 +6163,39 @@ below. No Python live configuration/callbacks, payload-origin verification, stan
 source-side reporting, ordinary sample/event production,
 source batching, durability, full Reporter/Audit/BIBB/BTL/certification,
 independent interop or #345 closure is claimed.
+
+#### Audit configuration across runs
+
+The Audit configuration belongs to the server, not to one run (#2617). That
+covers the recipient with its Audit_Level and Auditable_Operations, the Reporter
+settings, Audit Log parents, device bindings and the inbound sink, on a
+standalone `BACnetServer` and on `node.server` alike. It persists across runs:
+`stop()` keeps it, and the next `start()` applies it again. A start reads all of
+it at one point, when it takes the registered objects; a call made before that
+point applies to the run, and one made after it raises `RuntimeError` until the
+server stops. Between runs each call works again and replaces what it set
+before. There is no call that clears the configuration.
+
+A run takes the registered objects and does not give them back at `stop()`, so
+a restart adds them again. Each configured Reporter and the sink's Audit Log
+must be among them; otherwise `start()` raises the `ValueError` it raises for
+any missing selection, `no pending Audit Reporter object with instance N` or
+`no pending Audit Log object with instance N`. A parent stays with its Audit Log
+instance: the log added again under that instance gets the same parent and
+forwards to it, without another `configure_audit_log_parent()` call. A device
+binding is still held after a stop, so adding it again raises `ValueError`
+(`duplicate configured Device identifier`).
+
+```python
+server.configure_audit_reporters([{"instance": 1, "audit_level": "audit_all"}])
+server.configure_audit_recipient({"kind": "device", "object_identifier": parent_device})
+await server.start()
+await server.stop()
+# The configuration is still in force; the objects are not.
+server.add_audit_reporter(1, "Target Reporter")
+server.add_binary_value(1, "Target")
+await server.start()
+```
 
 #### Object-owned AV/BV Audit policy
 
@@ -8592,8 +8626,13 @@ them; `close()` stops it. After `close()`, add the objects again before the
 next `start()`: the run's objects, and what peers wrote to them, go with it.
 A start refused before the node runs gives the objects back. The server's
 configuration (its Audit recipient, Reporters and their settings, Audit Log
-parents, device bindings and Audit sink) stays in force for the next start,
-and may change between runs.
+parents, device bindings and Audit sink) persists across runs and may change
+between them; no call clears it. A start reads it when it takes the objects,
+after `start()` has returned its awaitable: a call before that applies to the
+run, and one after it raises `RuntimeError`. A restart needs each configured
+Reporter and the sink's Audit Log added again, or the start raises
+`ValueError`; an Audit Log added again keeps its parent and forwards to it.
+See [Audit configuration across runs](#audit-configuration-across-runs).
 
 A start that is cancelled, or that a `close()` meets, gives the objects back
 only while it has not yet put them in the node's database, which it does just

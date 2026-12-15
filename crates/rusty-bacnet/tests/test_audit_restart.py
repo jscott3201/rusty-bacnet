@@ -4,7 +4,8 @@ A start takes the objects; the Audit configuration stays the server's. The
 recipient, the Reporters' settings and the device bindings given before the
 first start are in force for the second, after the program adds its
 objects again, on a standalone ``BACnetServer`` and on ``node.server``.
-Between runs the configuration calls work again.
+Between runs the configuration calls work again, and a call made while a
+start is under way applies to it or is refused, never dropped.
 """
 import asyncio
 from pathlib import Path
@@ -114,6 +115,71 @@ class AuditRestartTests(unittest.IsolatedAsyncioTestCase):
         self.between_runs(child.server)
         async with child:
             await self.run_writes(await child.local_address(), 8592, 2)
+
+    async def test_an_audit_log_added_again_keeps_its_parent(self):
+        """A parent configured once is given again to the Audit Log the
+        program adds after a stop, as is the sink: the log forwards on the
+        second run without another configure_audit_log_parent call."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        child = rb.BACnetServer(8594, interface="127.0.0.1", port=0)
+
+        def add_log():
+            child.add_audit_log(1, "forwarding", str(Path(directory.name) / "child"), buffer_size=32)
+
+        add_log()
+        child.configure_audit_notification_sink(1, policy="allow_all")
+        child.add_device_binding(PARENT, self.destination)
+        child.configure_audit_log_parent(1, parent_device_instance=PARENT,
+                                         parent_audit_log_instance=1)
+        notification = {
+            "source_device": {"kind": "device",
+                              "object_identifier": rb.ObjectIdentifier(rb.ObjectType.DEVICE, 1)},
+            "operation": rb.AuditOperation.WRITE,
+            "target_device": {"kind": "device",
+                              "object_identifier": rb.ObjectIdentifier(rb.ObjectType.DEVICE, 8594)},
+        }
+        for expected in (1, 2):
+            if expected == 2:
+                add_log()
+            await child.start()
+            try:
+                await self.client.confirmed_audit_notification_typed(
+                    await child.local_address(), {"notifications": [notification]})
+                async with asyncio.timeout(5):
+                    while len(await self.records(8594)) < expected:
+                        await asyncio.sleep(0.01)
+            finally:
+                await child.stop()
+
+    async def test_a_call_during_a_node_start_applies_or_is_refused(self):
+        """A node's start reads the Audit configuration when it takes the
+        objects, which its worker does after start() returns. A call in
+        between applies to the run; one after the take raises. Either
+        way the call is never taken and then left out of the run."""
+        child = rb.BACnetNode.bip(8593, interface="127.0.0.1", port=0,
+                                  broadcast_address="127.255.255.255")
+        add_objects(child.server)
+        child.server.configure_audit_reporters([REPORTER_SETTINGS])
+        earlier = {"kind": "device",
+                   "object_identifier": rb.ObjectIdentifier(rb.ObjectType.DEVICE, 8599)}
+        child.server.configure_audit_recipient(earlier)
+        # start() returns its awaitable before the worker takes the objects.
+        starting = asyncio.ensure_future(child.start())
+        try:
+            child.server.configure_audit_recipient(RECIPIENT)
+        except RuntimeError as error:
+            applied = False
+            self.assertIn("while start() is in progress", str(error))
+        else:
+            applied = True
+        await starting
+        try:
+            device = rb.ObjectIdentifier(rb.ObjectType.DEVICE, 8593)
+            value = await child.server.read_property(device, P.AUDIT_NOTIFICATION_RECIPIENT)
+            self.assertEqual(value.value, RECIPIENT if applied else earlier)
+        finally:
+            await child.close()
 
 
 if __name__ == "__main__":

@@ -119,6 +119,29 @@ pub(super) fn pending_audit_reporter_index(
     Ok(index)
 }
 
+/// A server's Audit configuration: the server's, not a run's (#2617). Each
+/// start reads all of it at one point, as it takes the registrations and
+/// under the same lock, so a call made before that point applies to the
+/// run and one made after it is refused until the run ends.
+#[derive(Clone, Default)]
+pub(crate) struct AuditSettings {
+    pub(super) notification_sink: Option<AuditNotificationSink>,
+    pub(super) reporters: Option<server::AuditReportersConfig>,
+    /// The settings `configure_audit_reporters` gave its Reporters, which
+    /// each start gives them again: the Reporters added after a stop are
+    /// new objects.
+    pub(super) reporter_configs: Vec<ReporterConfiguration>,
+    /// The parents `configure_audit_log_parent` gave Audit Logs, by log,
+    /// which each start gives them again, as for the Reporters.
+    pub(super) log_parents:
+        std::collections::BTreeMap<ObjectIdentifier, BACnetDeviceObjectReference>,
+    pub(super) recipient: Option<bacnet_types::constructed::BACnetRecipient>,
+    /// The Device's Audit_Level and Auditable_Operations, set beside the
+    /// recipient (`configure_audit_recipient`, #2960).
+    pub(super) recipient_policy: bacnet_objects::audit::ObjectAuditPolicy,
+    pub(super) device_bindings: std::collections::BTreeMap<u32, server::DeviceBinding>,
+}
+
 /// Owned pre-start configuration; request authorization never enters Python.
 #[derive(Clone, Copy)]
 pub(super) struct AuditNotificationSink {
@@ -212,17 +235,16 @@ impl BACnetServer {
     fn configure_audit_reporters(&mut self, reporters: &Bound<'_, PyAny>) -> PyResult<()> {
         let configs = parse_reporters(reporters)?;
         let identities = configs.iter().map(|value| value.identifier).collect();
-        {
-            let mut pending = self.lock_pending();
-            self.check_forwarding_configuration()?;
-            apply_reporters(&mut pending, &configs)?;
-        }
-        self.audit_reporters = Some(server::AuditReportersConfig {
+        let mut pending = self.lock_pending();
+        self.check_forwarding_configuration()?;
+        apply_reporters(&mut pending, &configs)?;
+        let mut audit = self.audit.locked();
+        audit.reporters = Some(server::AuditReportersConfig {
             reporters: identities,
         });
         // Kept for each later start, which gives the Reporters added again
         // after a stop the same settings.
-        self.audit_reporter_configs = configs;
+        audit.reporter_configs = configs;
         Ok(())
     }
 
@@ -244,9 +266,12 @@ impl BACnetServer {
         let value = crate::types::audit_recipient_from_py(recipient, "recipient")?;
         let policy = crate::object_audit_policy::parse(audit_level, auditable_operations, None)?;
         self.validate_audit_recipient_input(&value)?;
+        // Under the registrations' lock, as a start takes the configuration.
+        let _pending = self.lock_pending();
         self.check_forwarding_configuration()?;
-        self.audit_recipient = Some(value);
-        self.audit_recipient_policy = policy;
+        let mut audit = self.audit.locked();
+        audit.recipient = Some(value);
+        audit.recipient_policy = policy;
         Ok(())
     }
 
@@ -260,10 +285,8 @@ impl BACnetServer {
     ) -> PyResult<()> {
         let device = instance_identifier(device_instance, "device_instance", ObjectType::DEVICE)?;
         let mac = crate::types::parse_address(address)?;
-        {
-            let _pending = self.lock_pending();
-            self.check_forwarding_configuration()?;
-        }
+        let _pending = self.lock_pending();
+        self.check_forwarding_configuration()?;
         if self.transport_type != "bip" {
             return Err(PyValueError::new_err(
                 "device bindings require BACnetServer transport='bip' (IPv4)",
@@ -276,12 +299,17 @@ impl BACnetServer {
         }
         let binding = server::DeviceBinding::local(device, mac)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        if self.device_bindings.contains_key(&device.instance_number()) {
+        let mut audit = self.audit.locked();
+        if audit
+            .device_bindings
+            .contains_key(&device.instance_number())
+        {
             return Err(PyValueError::new_err(
                 "duplicate configured Device identifier",
             ));
         }
-        self.device_bindings
+        audit
+            .device_bindings
             .insert(device.instance_number(), binding);
         Ok(())
     }
@@ -313,21 +341,19 @@ impl BACnetServer {
             device_identifier: Some(device),
             object_identifier: parent_log,
         };
-        {
-            let mut pending = self.lock_pending();
-            self.check_forwarding_configuration()?;
-            let index = pending_audit_log_index(&pending, object_id)?;
-            pending[index]
-                .audit_log_mut()
-                .map_or_else(
-                    || Err(bacnet_objects::traits::not_supported()),
-                    |log| log.set_parent(parent.clone()),
-                )
-                .map_err(to_py_err)?;
-        }
+        let mut pending = self.lock_pending();
+        self.check_forwarding_configuration()?;
+        let index = pending_audit_log_index(&pending, object_id)?;
+        pending[index]
+            .audit_log_mut()
+            .map_or_else(
+                || Err(bacnet_objects::traits::not_supported()),
+                |log| log.set_parent(parent.clone()),
+            )
+            .map_err(to_py_err)?;
         // Kept for each later start, which gives the log the same parent
         // when it is added again after a stop.
-        self.audit_log_parents.insert(object_id, parent);
+        self.audit.locked().log_parents.insert(object_id, parent);
         Ok(())
     }
 
@@ -354,17 +380,15 @@ impl BACnetServer {
             object_id,
             allow_all,
         };
-        {
-            let objects = self.lock_pending();
-            self.check_start_not_in_flight()?;
-            if self.started.load(Ordering::Acquire) {
-                return Err(already_started(
-                    "cannot configure Audit receipt after start() — server is already running",
-                ));
-            }
-            sink.validate(&objects)?;
+        let objects = self.lock_pending();
+        self.check_start_not_in_flight()?;
+        if self.started.load(Ordering::Acquire) {
+            return Err(already_started(
+                "cannot configure Audit receipt after start() — server is already running",
+            ));
         }
-        self.audit_notification_sink = Some(sink);
+        sink.validate(&objects)?;
+        self.audit.locked().notification_sink = Some(sink);
         Ok(())
     }
 }

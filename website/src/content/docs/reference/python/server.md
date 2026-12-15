@@ -1093,10 +1093,11 @@ Accept IPv4:port or exactly six hex bytes (four IPv4 octets and two port octets)
 Other transports or parsed address lengths raise ValueError without retention.
 The shared parser's broader grammar remains available to other APIs, not bindings.
 Invalid instance/address or duplicate Device raises ValueError. No overwrite,
-routing or discovery. Syntax validation precedes the state check: while a
-start is in progress or the server runs, parseable calls raise RuntimeError
-before the transport/shape checks. After stop() they work again, and the
-bindings stay in force for the next start. start() refuses a binding at a
+routing or discovery. Syntax validation precedes the state check: once a
+start has taken the objects and while the server runs, parseable calls
+raise RuntimeError before the transport/shape checks. Bindings persist
+across runs: after stop() the call works again, and adding a binding
+still held raises ValueError. start() refuses a binding at a
 broadcast or other group address of the link (a multicast address,
 255.255.255.255, or the broadcast IP at another port), raising BacnetError
 naming the device and the address; bind each device at its unicast address.
@@ -1117,9 +1118,11 @@ Set a registered Audit Log's remote parent; valid pre-start calls replace it.
 
 Identifiers are integers in 0..=4194303, not bool. Invalid/missing/duplicate
 local logs or a local parent Device raise ValueError without mutation.
-Startup revalidates local identity. While a start is in progress or the
-server runs it raises RuntimeError. The parent stays in force: a log
-added again after stop() gets it at the next start. Only the selected inbound sink forwards,
+Startup revalidates local identity. Once a start has taken the objects
+and while the server runs it raises RuntimeError. The parent persists
+across runs with its log instance: the log added again after stop()
+gets it at the next start and forwards, with no second call. No call
+clears it. Only the selected inbound sink forwards,
 using a configured direct B/IP binding with the existing one-attempt confirmed
 policy, never deletion or a durable queue. IPv6/SC/MS/TP forwarding is not exposed.
 
@@ -1138,7 +1141,10 @@ Select one registered Audit Log before start(); omission denies receipt.
 
 Invalid policy/instance, missing or duplicate log raises ValueError without
 mutation. Startup revalidates before transport preparation/registration
-transfer. A running server raises RuntimeError. Payload Source\_Device and
+transfer. Once a start has taken the objects and while the server runs
+it raises RuntimeError. The sink persists across runs: a restart needs
+its Audit Log added again, or start() raises ValueError ("no pending
+Audit Log object with instance N"). Payload Source\_Device and
 Target\_Device remain peer-reported, not verified origin. No Python callbacks.
 
 ### BACnetServer.add_audit_reporter
@@ -1166,9 +1172,9 @@ direct unicast IPv4 BACnetAddress on B/IP. The selected target Reporter
 requires provision even at Audit\_Level NONE. Add Device routes with
 add\_device\_binding independently. Missing Device routes start with
 CONFIGURATION\_ERROR; live changes require usable old and new routes.
-While a start is in progress or the server runs it raises RuntimeError;
-the recipient stays in force for each later start, and may change
-after stop(). Use Device property writes after start for atomic
+A start reads it when it takes the objects; from then until stop() the
+call raises RuntimeError. The recipient persists across runs and may
+change after stop(); no call clears it. Use Device property writes after start for atomic
 old/new delivery. No NULL recipient sentinel.
 
 The Device serves Audit\_Level and Auditable\_Operations beside the
@@ -1189,9 +1195,12 @@ Each configuration identifies a registered concrete Reporter (0..4194302).
 Invalid instance values (including bool and non-int), duplicate identities,
 invalid settings or missing objects raise ValueError. Wrong container types
 and wrong types for other setting fields raise TypeError. The entire input
-is copied and validated before pending changes. While a start is in
-progress or the server runs it raises RuntimeError. The settings stay
-in force: Reporters added again after stop() get them at the next start.
+is copied and validated before pending changes. Once a start has taken
+the objects and while the server runs it raises RuntimeError. The
+settings persist across runs: a restart needs each configured Reporter
+added again, which gets them at the next start; otherwise start() raises
+ValueError ("no pending Audit Reporter object with instance N"). No call
+clears them.
 Omitted optional fields reset to catch-all selectors, all priorities and
 absent delay/control properties. maximum\_send\_delay accepts None or an
 integer 0..3600: zero exposes immediate Maximum\_Send\_Delay/Send\_Now;
@@ -2450,8 +2459,12 @@ endpoint.
 A start takes the registered objects; after `stop()`, add them
 again before the next start. The Audit configuration (recipient,
 Reporters and their settings, Audit Log parents, device bindings and
-sink) is not taken: it stays in force for the next start, and may
-change between runs.
+sink) is not taken: it persists across runs and may change between
+them, and no call clears it. A restart therefore needs each configured
+Reporter and the sink's Audit Log added again; otherwise start()
+raises ValueError ("no pending Audit Reporter object with instance N",
+"no pending Audit Log object with instance N"). An Audit Log added
+again under its instance keeps its parent and forwards to it.
 
 ### BACnetServer.stop
 

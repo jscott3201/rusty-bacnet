@@ -113,9 +113,10 @@ impl PyBACnetNode {
     }
 
     /// The future a start awaits, `reenter` for `async with`, which takes
-    /// a running node as it is. What the server was configured with is
-    /// read here, all at once, when the start is asked for; the objects
-    /// when the start takes them.
+    /// a running node as it is. The server's settings are read here; its
+    /// Audit configuration and objects when the start takes them
+    /// ([`StartPlan::take`], in `Prepare::run`), so a configuration call
+    /// made in between applies to the run.
     fn start_future<'py>(&self, py: Python<'py>, reenter: bool) -> PyResult<Prepare> {
         crate::logging_bridge::refresh_at_start(py);
         let plan = match &self.server {

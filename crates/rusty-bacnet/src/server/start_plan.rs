@@ -1,13 +1,15 @@
 //! What a start takes from a Python `BACnetServer`, and the steps a
 //! standalone server's `start()` and a node's start share (#2617).
 //!
-//! [`BACnetServer::start_plan`] reads, all at once, what the server was
-//! configured with when a start is asked for: the Audit recipient,
-//! Reporters, Audit Log parents, bindings and sink, and the settings.
-//! [`StartPlan::take`] makes the checks a start makes before it takes the
-//! registrations, under the registrations' lock, gives the Reporters and
-//! Audit Logs added since the last run their configured settings, and
-//! takes the registrations ([`StartClaim`]). The [`TakenStart`] then gives
+//! [`BACnetServer::start_plan`] reads the server's settings when a start is
+//! asked for. [`StartPlan::take`] reads the Audit configuration (recipient,
+//! Reporters, Audit Log parents, bindings and sink) all at once, under the
+//! registrations' lock that the configuration calls take too, makes the
+//! checks a start makes before it takes the registrations, gives the
+//! Reporters and Audit Logs added since the last run their configured
+//! settings, and takes the registrations ([`StartClaim`]). A configuration
+//! call made before the take applies to the run; one made after it is
+//! refused until the run ends. The [`TakenStart`] then gives
 //! the Device its Audit recipient, the Rust server builder its Audit
 //! routes, sink and settings, and fills the database; a refused build
 //! hands the database back to [`TakenStart::take_back`], and dropping the
@@ -30,14 +32,14 @@ use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::{self, ServerBuilder};
 use bacnet_transport::port::TransportPort;
-use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetRecipient};
+use bacnet_types::constructed::BACnetRecipient;
 use bacnet_types::error::Error;
 use bacnet_types::protocol_revision::ProtocolRevision;
 use bacnet_types::sync::MutexExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use super::audit_configuration::{self, AuditNotificationSink, ReporterConfiguration};
+use super::audit_configuration::{self, AuditNotificationSink, AuditSettings};
 use super::start_claim::{StartCells, StartClaim};
 use super::{BACnetServer, ForwarderSaveCounterEntry, ServerSettings, already_started};
 
@@ -47,16 +49,8 @@ pub(crate) struct StartPlan {
     cells: StartCells,
     started: Arc<AtomicBool>,
     live_forwarder_save_counters: Arc<std::sync::Mutex<Vec<ForwarderSaveCounterEntry>>>,
-    audit_notification_sink: Option<AuditNotificationSink>,
-    audit_reporters: Option<server::AuditReportersConfig>,
-    reporter_configs: Vec<ReporterConfiguration>,
-    audit_log_parents: std::collections::BTreeMap<
-        bacnet_types::primitives::ObjectIdentifier,
-        BACnetDeviceObjectReference,
-    >,
-    device_bindings: Vec<server::DeviceBinding>,
-    recipient: Option<BACnetRecipient>,
-    audit_recipient_policy: ObjectAuditPolicy,
+    /// The server's Audit configuration, read by [`take`](Self::take).
+    audit: Arc<std::sync::Mutex<AuditSettings>>,
     settings: ServerSettings,
     /// The event loop `after_reinitialize` is to be bound to, read when the
     /// start was asked for and bound once its checks pass.
@@ -105,13 +99,7 @@ impl BACnetServer {
             },
             started: Arc::clone(&self.started),
             live_forwarder_save_counters: Arc::clone(&self.forwarder_save_counters),
-            audit_notification_sink: self.audit_notification_sink,
-            audit_reporters: self.audit_reporters.clone(),
-            reporter_configs: self.audit_reporter_configs.clone(),
-            audit_log_parents: self.audit_log_parents.clone(),
-            device_bindings: self.device_bindings.values().cloned().collect(),
-            recipient: self.audit_recipient.clone(),
-            audit_recipient_policy: self.audit_recipient_policy,
+            audit: Arc::clone(&self.audit),
             settings: self.settings.clone(),
             event_loop,
             device_instance: self.device_instance,
@@ -149,14 +137,18 @@ impl StartPlan {
         let pending_objects = Arc::clone(&self.cells.pending_objects);
         let mut pending = pending_objects.locked();
         self.check_not_started()?;
-        if let Some(sink) = self.audit_notification_sink {
+        // The Audit configuration as it stands now: a call before this
+        // point applies to the run, and one after it is refused, since it
+        // takes the same lock and then finds the start in flight.
+        let audit = self.audit.locked().clone();
+        if let Some(sink) = audit.notification_sink {
             sink.validate(&pending)?;
         }
-        if let Some(profile) = &self.audit_reporters {
+        if let Some(profile) = &audit.reporters {
             for reporter in &profile.reporters {
                 audit_configuration::pending_audit_reporter_index(&pending, *reporter)?;
             }
-            let recipient = self.recipient.as_ref().ok_or_else(|| {
+            let recipient = audit.recipient.as_ref().ok_or_else(|| {
                 PyValueError::new_err(
                     "target Audit requires configure_audit_recipient before start",
                 )
@@ -171,7 +163,7 @@ impl StartPlan {
                 "recipient",
             )?;
         }
-        audit_configuration::apply_audit_log_parents(&mut pending, &self.audit_log_parents)?;
+        audit_configuration::apply_audit_log_parents(&mut pending, &audit.log_parents)?;
         for object in pending.iter() {
             if object
                 .audit_log()
@@ -182,7 +174,7 @@ impl StartPlan {
             }
         }
         more(&pending)?;
-        audit_configuration::apply_reporters(&mut pending, &self.reporter_configs)?;
+        audit_configuration::apply_reporters(&mut pending, &audit.reporter_configs)?;
         // Taken under the registrations' lock, with the forwarders they
         // belong to. The last fallible step: nothing is taken until it has
         // passed.
@@ -193,11 +185,11 @@ impl StartPlan {
             claim,
             started: self.started,
             live_forwarder_save_counters: self.live_forwarder_save_counters,
-            audit_notification_sink: self.audit_notification_sink,
-            audit_reporters: self.audit_reporters,
-            device_bindings: self.device_bindings,
-            recipient: self.recipient,
-            audit_recipient_policy: self.audit_recipient_policy,
+            audit_notification_sink: audit.notification_sink,
+            audit_reporters: audit.reporters,
+            device_bindings: audit.device_bindings.into_values().collect(),
+            recipient: audit.recipient,
+            audit_recipient_policy: audit.recipient_policy,
             settings: self.settings,
             event_loop: self.event_loop,
         })

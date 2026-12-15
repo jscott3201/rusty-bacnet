@@ -82,6 +82,67 @@ fn a_build_the_rust_node_refuses_gives_the_objects_back() {
     run(&globals, pyo3::ffi::c_str!("assert ai1_held()"));
 }
 
+/// A start reads `node.server`'s Audit configuration when it takes the
+/// objects, which the worker does after `start()` has returned: a call in
+/// between applies to the run, and a call after the take is refused until
+/// the start ends.
+#[test]
+fn a_start_reads_the_audit_configuration_when_it_takes_the_objects() {
+    let globals = node_with_ai1(2703);
+    let plan = Python::attach(|py| {
+        let device = bacnet_types::primitives::ObjectIdentifier::new(
+            bacnet_types::enums::ObjectType::DEVICE,
+            9,
+        )
+        .unwrap();
+        let globals = globals.bind(py);
+        globals
+            .set_item(
+                "device_9",
+                crate::types::PyObjectIdentifier::from_rust(device),
+            )
+            .unwrap();
+        let node = globals.get_item("node").unwrap().unwrap();
+        let node = node.cast::<PyBACnetNode>().unwrap();
+        node.get().start_future(py, false).unwrap().plan.unwrap()
+    });
+    run(
+        &globals,
+        pyo3::ffi::c_str!(
+            r#"
+def configure():
+    node.server.configure_audit_recipient({"kind": "device", "object_identifier": device_9})
+configure()
+"#
+        ),
+    );
+    let taken = plan.take(|_| Ok(())).unwrap();
+    let Some(bacnet_types::constructed::BACnetRecipient::Device(device)) = taken.recipient() else {
+        panic!("the start left out the recipient configured before its take");
+    };
+    assert_eq!(device.instance_number(), 9);
+    run(
+        &globals,
+        pyo3::ffi::c_str!(
+            r#"
+try:
+    configure()
+except RuntimeError as error:
+    assert "while start() is in progress" in str(error), repr(error)
+else:
+    raise AssertionError("a call after the take was taken")
+"#
+        ),
+    );
+    // A start that ends before it runs gives the objects back, and the
+    // configuration calls work again.
+    drop(taken);
+    run(
+        &globals,
+        pyo3::ffi::c_str!("assert ai1_held()\nconfigure()"),
+    );
+}
+
 /// What the injected client stop failures say.
 const STUCK: &str = "the link would not stop";
 
