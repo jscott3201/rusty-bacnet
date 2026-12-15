@@ -81,7 +81,8 @@ canceled and dropped lifetimes until DB-capable task frames quiesce. Normal targ
 stop seals producers, allows a bounded three-second drain with ACK-only progress,
 then joins workers and uninstalls under the database guard. This extends the existing
 ownership boundary without changing general database authoring or source roles.
-Python configuration freezes at startup transfer; its existing read_property API
+Python configuration is refused while a start holds it or the server runs, and
+stays in force for each later start (#2617); its existing read_property API
 reads each Reporter's Reliability and Status_Flags. Live configuration described
 above is a Rust API, not a new Python callback or runtime authoring API.
 
