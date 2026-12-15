@@ -30,11 +30,11 @@
 //!    through the server's one counted save. The first that fails turns
 //!    activation off for every port, at warn, with the storage's words.
 //!
-//! **Before the first connection.** The SC server builder dials its hub
-//! through the port's TLS configuration (`ScPortTls`, feature `sc-tls`),
-//! and puts the stored set in force on it before that dial
-//! (`restore_before_dial`),
-//! with the same refusals; the start's step 2 then finds it running. A
+//! **Before the first connection.** The SC server builder, and an endpoint
+//! node whose hub link dials through the port's TLS configuration
+//! (`ScPortTls`, feature `sc-tls`), put the stored set in force on it
+//! before that dial ([`restore_sc_port_before_dial`]), with the same
+//! refusals; the start's step 2 then finds it running. A
 //! link that did not do so refuses a stored set at step 2: it has
 //! connected under what it was built with.
 //!
@@ -192,10 +192,19 @@ async fn ready_port(
         );
     }
     let configured = port.link_certificates();
-    let stored_pems = ScPortCertificatePems::new(
+    let mut stored_pems = ScPortCertificatePems::new(
         stored.operational_certificate.clone(),
         stored.issuer_certificates.clone(),
     );
+    let mut stored = stored;
+    if port.lends_hub
+        && let Some(link) = configured.clone()
+    {
+        lent_hub_keeps(at, &stored_pems, &link);
+        stored.operational_certificate = link.operational.clone();
+        stored.issuer_certificates = link.issuers.clone();
+        stored_pems = link;
+    }
     let stored_enables = [stored.direct_initiate, stored.direct_accept];
     let built_enables = port.built_enables();
     if configured.as_ref() != Some(&stored_pems) || stored_enables != built_enables {
@@ -214,6 +223,27 @@ async fn ready_port(
         in_force: Some(stored),
         restored: Some(restored),
     })
+}
+
+/// A port that lends its hub takes only the direct-connect settings from
+/// storage and keeps the certificates its link was built with (Decision
+/// (lead, 2026-12-14)); said at info, with both sets' fingerprints, when
+/// storage holds others.
+fn lent_hub_keeps(
+    at: ObjectIdentifier,
+    stored: &ScPortCertificatePems,
+    link: &ScPortCertificatePems,
+) {
+    if stored != link {
+        info!(
+            port = %at,
+            stored = %fingerprints(Some(stored)),
+            configured = %fingerprints(Some(link)),
+            "BACnet/SC port: the port lends its hub, so it runs the certificates its link \
+             was built with, not the stored ones; it takes only the stored direct-connect \
+             settings"
+        );
+    }
 }
 
 impl Prepared {
@@ -311,21 +341,31 @@ fn log_activation(activation: &ScPortActivation) {
     }
 }
 
-/// Put the set storage holds for the database's BACnet/SC port in force on
-/// `tls`, the TLS configuration the SC server builder dials its hub
-/// through, before that first dial (Decision (lead, 2026-12-13)). The
-/// refusals are the start's: storage that can't be read, a set stored
-/// for a port that shares the link, and a set the link refuses (the TLS
-/// library's start verdict, by the system clock). A set that differs from
-/// what the link was built with is logged at warn, as the start logs it.
-/// No guard is held: the database is still the build's own.
-#[cfg(feature = "sc-tls")]
-pub(in crate::server) async fn restore_before_dial(
+/// Put the set `storage` holds for `db`'s BACnet/SC port in force on `tls`,
+/// the TLS configuration a hub link dials through, before its first dial
+/// (Decision (lead, 2026-12-13)): what the SC server builder does, and an
+/// endpoint node with a server, which reads `storage` from its
+/// [`ServerBuilder`](super::ServerBuilder) (Decision (maintainer,
+/// 2026-12-14)). The start of the server then finds the set running.
+///
+/// For a link with no direct function. The refusals are the start's:
+/// storage that can't be read, a set stored for a port that shares the
+/// link, a direct-connect setting stored on, and a set the link refuses
+/// (the TLS library's start verdict, by the system clock); each names the
+/// port. A port that lends its hub takes only the stored settings. A set
+/// that differs from what the link was built with is logged at warn, as
+/// the start logs it. With no `storage`, or nothing stored, it changes
+/// nothing. Holds no guard: `db` is the caller's own.
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] for each refusal, or the storage's error.
+pub async fn restore_sc_port_before_dial(
     db: &ObjectDatabase,
-    config: &ServerConfig,
-    tls: &bacnet_transport::sc_tls::ScPortTls,
+    storage: Option<&Arc<dyn ScPortPersistence>>,
+    tls: &dyn bacnet_types::sc_port::ScPortBeforeDial,
 ) -> Result<(), Error> {
-    let Some(storage) = config.sc_port_persistence.as_ref() else {
+    let Some(storage) = storage else {
         return Ok(());
     };
     let ports = db.sc_ports_at_start_internal();
@@ -350,14 +390,36 @@ pub(in crate::server) async fn restore_before_dial(
             "it shares its link with another port, which runs one set of values".into(),
         ));
     }
+    for (on, function) in [
+        (stored.direct_initiate, "initiate"),
+        (stored.direct_accept, "accept"),
+    ] {
+        if on {
+            return Err(refused(
+                at,
+                format!(
+                    "the stored values were refused: stored on, but the link was not built to \
+                     {function} direct connections"
+                ),
+            ));
+        }
+    }
     let mut changes = bacnet_types::sc_port::ScPortChanges::default();
     changes.direct_initiate = Some(stored.direct_initiate);
     changes.direct_accept = Some(stored.direct_accept);
-    changes.certificates = Some(ScPortCertificatePems::new(
+    let stored_pems = ScPortCertificatePems::new(
         stored.operational_certificate.clone(),
         stored.issuer_certificates.clone(),
-    ));
+    );
     let built = tls.certificates();
+    let lends_hub = ports.iter().any(|port| port.port == at && port.lends_hub);
+    changes.certificates = match (lends_hub, &built) {
+        (true, Some(link)) => {
+            lent_hub_keeps(at, &stored_pems, link);
+            Some(link.clone())
+        }
+        _ => Some(stored_pems),
+    };
     tls.restore_stored(&changes).map_err(|refusal| {
         refused(
             at,

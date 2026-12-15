@@ -445,34 +445,49 @@ pub(in crate::server) fn in_effect_on(db: &ObjectDatabase, port: ObjectIdentifie
 /// dropped), [`RECONNECT_FALLBACK`] after the drop. The request holds it
 /// until its storage has settled and its reply is out of its hands, so no
 /// link reconnects before the reply leaves.
-pub(in crate::server) struct Reconnect(Vec<ScPortReconnect>);
+///
+/// The fallback runs on the runtime the activation ran on, whose handle
+/// is taken when the reconnect is made, so a drop on a thread outside it
+/// still waits the fallback out there. It never runs during that
+/// runtime's shutdown: the runtime drops the task with the links it would
+/// reconnect, and a drop once the runtime has shut down runs nothing.
+pub(in crate::server) struct Reconnect {
+    reconnects: Vec<ScPortReconnect>,
+    /// The runtime the fallback runs on; none when the activation ran on
+    /// no runtime, and the reconnects then run at the drop.
+    runtime: Option<tokio::runtime::Handle>,
+}
 
 impl Reconnect {
-    /// None when no link was swapped.
+    /// None when no link was swapped. Called on the activation's runtime.
     pub(in crate::server) fn new(reconnects: Vec<ScPortReconnect>) -> Option<Self> {
-        (!reconnects.is_empty()).then_some(Self(reconnects))
+        (!reconnects.is_empty()).then(|| Self {
+            reconnects,
+            runtime: tokio::runtime::Handle::try_current().ok(),
+        })
     }
 
     /// Run each reconnect, with no server lock held.
     pub(in crate::server) fn run(mut self) {
-        run_each(std::mem::take(&mut self.0));
+        run_each(std::mem::take(&mut self.reconnects));
     }
 }
 
 impl Drop for Reconnect {
     /// Dropped unrun: run the reconnects [`RECONNECT_FALLBACK`] later,
-    /// from a task, or at once with no runtime to wait on.
+    /// from a task on the activation's runtime, or at once when it ran on
+    /// none.
     fn drop(&mut self) {
-        let reconnects = std::mem::take(&mut self.0);
+        let reconnects = std::mem::take(&mut self.reconnects);
         if reconnects.is_empty() {
             return;
         }
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => drop(runtime.spawn(async move {
+        match &self.runtime {
+            Some(runtime) => drop(runtime.spawn(async move {
                 tokio::time::sleep(RECONNECT_FALLBACK).await;
                 run_each(reconnects);
             })),
-            Err(_) => run_each(reconnects),
+            None => run_each(reconnects),
         }
     }
 }
@@ -494,6 +509,15 @@ impl<T: bacnet_transport::port::TransportPort + 'static> super::ServerBuilder<T>
     pub fn sc_port_persistence(mut self, storage: Arc<dyn ScPortPersistence>) -> Self {
         self.config.sc_port_persistence = Some(storage);
         self
+    }
+
+    /// The storage [`sc_port_persistence`](Self::sc_port_persistence) gave,
+    /// if any. An endpoint node given this builder reads its BACnet/SC
+    /// port's stored set from it before its link opens
+    /// ([`restore_sc_port_before_dial`](super::restore_sc_port_before_dial)),
+    /// as the server's start reads it.
+    pub fn sc_port_store(&self) -> Option<&Arc<dyn ScPortPersistence>> {
+        self.config.sc_port_persistence.as_ref()
     }
 }
 

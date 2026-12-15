@@ -46,6 +46,9 @@ struct ListenerStatus {
     shutdown: tokio::sync::watch::Receiver<bool>,
     vmac: Vmac,
     uuid: [u8; 16],
+    /// The port configuration it accepts through, whose accept setting
+    /// says whether it accepts now (#2852).
+    port: Option<crate::sc_tls::ScPortTls>,
 }
 
 impl DirectIntake {
@@ -71,6 +74,10 @@ impl DirectIntake {
                 !*listener.shutdown.borrow()
                     && listener.vmac == _conn.local_vmac
                     && listener.uuid == _conn.device_uuid
+                    && listener
+                        .port
+                        .as_ref()
+                        .is_none_or(crate::sc_tls::ScPortTls::accepts)
             });
         #[cfg(not(feature = "sc-tls"))]
         false
@@ -138,6 +145,13 @@ impl<W: WebSocketPort> super::ScTransport<W> {
                 "SC direct listener identity does not match transport",
             ));
         }
+        // A listener of another configuration than the hub's: the link
+        // takes no port change (#2852).
+        let port = config.port().cloned();
+        let bound = self.observer.port_tls.locked().clone();
+        if !bound.is_some_and(|bound| port.as_ref().is_some_and(|port| port.same(&bound))) {
+            self.observer.unbind_port_tls();
+        }
         let (listener, rx) =
             crate::sc_tls::DirectListener::start_shared(config, self.direct_membership.clone())
                 .await?;
@@ -148,6 +162,7 @@ impl<W: WebSocketPort> super::ScTransport<W> {
                 shutdown: listener.shutdown_status(),
                 vmac: self.local_vmac,
                 uuid: self.device_uuid,
+                port,
             }),
         };
         Ok((self, listener))

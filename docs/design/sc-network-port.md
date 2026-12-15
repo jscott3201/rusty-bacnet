@@ -1036,9 +1036,10 @@ late-finishing handshake is closed.
 chain a hub presents on each attempt, successful or refused, bounded by
 the peer chain limit (`attempt_capture.rs`, #2891); today that copy goes
 only into the attempt's refusal or the session's peer details
-(`sc_tls.rs:220-240`). PR 3 keeps the last one on the link, with
-whether the configuration that attempt ran under took it and which
-configuration that was. Step 3 runs the new configuration's own hub
+(`sc_tls.rs:220-240`). PR 3 keeps two on the link: the latest chain,
+with whether the configuration that attempt ran under took it, and the
+last chain that configuration took, each with the configuration's
+generation. Step 3 runs the new configuration's own hub
 verifier on it, with the host of the hub URL the link dials, so the name
 check, key pins and chain limit take part. The authentication policy
 does not: it judges the handshake after the verifier, in `connect`, and
@@ -1047,7 +1048,12 @@ a port change leaves it as it was.
 The check refuses only a change that would cut off a hub the running
 configuration took (Decision (lead, 2026-12-14)). A chain the running
 configuration took, on an attempt made since the latest swap, must pass
-the new verifier, or the activation is refused. A chain it did not take
+the new verifier, or the activation is refused, unless the latest chain
+is a later one the running configuration refused and the new verifier
+passes it: the reissued hub below. The last chain taken is kept beside
+the latest, so a stranger who answers once at the hub's address after
+the real hub does not replace the chain the check holds the change to
+(review of part 1). A chain it did not take
 never refuses: anyone who answers once at the hub's address (a spoofed
 name, a misconfigured replacement) leaves such a chain, and if it could
 refuse, it would block every later activation, the one that removes a
@@ -2218,7 +2224,9 @@ and one store per port follow in part 2.
   hub last presented, at the dialled name, by the system clock. The
   chain is kept from accepted and refused attempts alike, each with its
   dial's verdict (the dial came through) and generation, and the
-  rule of §6.5 applies: a failure is CERTIFICATE_INVALID on
+  rule of §6.5 applies. Part 2 keeps the last chain taken beside the
+  latest one, so the latest no longer stands in for it (a stranger's
+  chain after the real hub's weakened the check before): a failure is CERTIFICATE_INVALID on
   Issuer_Certificate_Files only for a chain taken under the running
   generation; any other failure goes ahead with an info log. A dial the
   hub refused after this end's verifier passed counts as not taken, which
@@ -2291,6 +2299,101 @@ that implements `restore` has it.
   shutdown.
 - One store per port: `FileScPortPersistence` takes a second port, with
   the same counted save, writer exclusion and durable publish.
+
+### 6.19 As built (PR 3b-4, part 2)
+
+This part is the direct path, `ScHubDialer` and the endpoint's link,
+the lent-hub rule, the reconnect's runtime handle, one store per port,
+and two review items of part 1.
+
+**What was built.**
+
+- *Direct dials and accepts through the port.* `with_direct_port_tls`
+  sets a link's direct dialer and discovery on the port's
+  configuration, and `DirectAcceptConfig::for_port` its listener. Each
+  dial and each accept takes the configuration in effect when it
+  begins, with its generation (`PortTrust`); the registry admits the
+  connection under its own lock only while that generation is in effect
+  and the connection's role is on. A connection from an older
+  generation, or for a role turned off since, is closed at admission and
+  replaces no member: its peer sees a Disconnect-Request and no NPDU is
+  taken (tested over real TLS, an accept begun before a swap whose
+  Connect-Request comes after it). A direct dialer or listener of any
+  other configuration unbinds the link, which then takes no change.
+- *The swap* retires each direct connection the port no longer admits
+  (`retire_unadmitted`, from the activation's reconnect): one made under
+  an older generation, or for a role now off. Each member keeps the
+  configuration and generation it was admitted under, so one admitted
+  between the swap and its reconnect stays (review of part 2). Turning
+  accept off seals the listener: it still holds its socket, and closes
+  each new TCP connection before TLS; turned on, it takes peers again.
+  Turning initiate off stops discovery's dials and the send path's
+  direct route (a unicast goes to the hub with no Address-Resolution);
+  on, they run again. The registry is not sealed by either, so each can
+  turn back on. A connection closed at admission is logged at debug.
+- *Every swap counts.* A swap of the direct-connect settings alone
+  leaves the generation (nothing to sweep) but moves a swap count, and a
+  preparation made before any other swap is refused at its swap. A
+  certificate change prepared while accept was off skips the serving
+  check, so it may not run once a later swap has turned accept on
+  (review of part 2).
+- *A dialer of the link's own.* `with_direct_tls` or
+  `with_custom_direct_dialer` after `with_direct_port_tls` forgets the
+  port: discovery no longer follows its initiate setting, and the port's
+  activations no longer retire the link's members.
+- *Storage before the first connection.* A link with direct functions
+  bound to the port restores the stored set, enables included, through
+  `ScPortTls::restore_stored` before its first dial or accept, and
+  takes changes. The server's builder has no direct function, so a
+  stored enable on refuses its build, as it refused before.
+- *The lent-hub rule* (Decision (lead, 2026-12-14)). A port whose
+  declaration lends a hub asks its link to restore with the
+  certificates the link was built with and the stored enables; the
+  copy in effect, the Files and the probe's save then hold the link's
+  certificates. The start logs at info, with both sets' fingerprints,
+  when storage holds others.
+- *The reconnect fallback* takes the runtime handle when the activation
+  is made and spawns on it at drop, wherever the drop runs; with no
+  runtime it runs the reconnects at once. It never runs while that
+  runtime shuts down: a task spawned then is dropped unpolled.
+- *One store per port.* `FileScPortPersistence::with_port` gives a port
+  a file of its own (two paths name one file when their directories are
+  one once canonicalized), with its own lock held across each load and save,
+  so two saves of one port never overlap and another port's file is not
+  held up. `new`'s file serves the first port that uses it and refuses
+  any other, saying to give it its own file; before this, a second port's
+  save replaced the first port's file. The server's counted save covers
+  each port's save as before. A link with more than one port is still
+  refused at start.
+- *`retire` checks for a stop under the connection's lock.* A sweep or
+  an exhausted rejection NAK that finds Disconnecting there leaves the
+  state and the socket to the stop; the heartbeat timeout does the same
+  (tested on a multi-thread runtime, the stop set while the sweep waits
+  for the lock).
+
+- *`ScHubDialer` and the endpoint's link* (Decision (maintainer,
+  2026-12-14)). `ScHubDialer` makes one `ScPortTls` from the
+  configuration it is given, dials every hub through it (the first
+  dial, and each redial of either hub), and binds the transport to it;
+  a clone of the dialer makes its own from the same configuration, so
+  two links never share one. `ScHubLink` gives it to its owner
+  (`LinkSpec::sc_port`, as a `bacnet-types` trait, `ScPortBeforeDial`,
+  so the restore needs no feature of the owner's: a crate built without
+  the endpoint's `sc-tls` while another turns the transport's on still
+  restores). Before
+  `link.open`, a node reads its store from the server builder given to
+  `NodeBuilder::server` (`ServerBuilder::sc_port_store`, the
+  `sc_port_persistence` the server's start reads, so the two cannot
+  disagree) and puts the stored set in force with the SC server
+  builder's rule, now public as `restore_sc_port_before_dial`. The ports
+  are those of the node's database, or of one built from its identity
+  when none was given. A refused set refuses the build before any
+  connection; a node without a server has no Network Port object and
+  restores nothing. The window of 2026-12-13 is closed for these links
+  (tested on a real hub: the stored trust holds from the first dial, a
+  refused set makes no connection, the failover hub's dial runs the
+  stored set too, and the server's start finds the set running). It
+  stays open only for a link the application dials itself.
 
 **For 3c.** The signing request, the claim-24 conditions in place of the
 refusal, client commands, and the Python port API (part 2c).

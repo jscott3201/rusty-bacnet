@@ -548,3 +548,60 @@ fn stop_with_no_save_counted_arms_no_timer() {
     let saves = super::super::sc_port_activation::Saves::default();
     runtime.block_on(saves.wait_at_stop());
 }
+
+/// A port that lends its hub takes only the direct-connect settings from
+/// storage (decision, lead, 2026-12-14): the link is asked to build on
+/// the certificates it was built with, those stay in the Files and the
+/// copy in effect, and the start says at info that the stored ones
+/// differ. With the stored certificates alike it says nothing.
+#[tokio::test]
+async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
+    let lent = |stored, built_with| Built {
+        hub: true,
+        pems: bacnet_objects::database::ScCertificatePems {
+            operational: Some(pem("UHVibGlzaGVk")),
+            issuers: [None, None],
+            signing_request: None,
+        },
+        start: Some((Some(built_with), Some(stored))),
+        ..Built::default()
+    };
+    let keeps = |spy: &WarnSpy| {
+        (spy.warnings().into_iter()).find(|said| said.message.contains("lends its hub"))
+    };
+    let (spy, _guard) = WarnSpy::install_at(tracing::Level::INFO);
+    let built = built_with();
+    let mut site = site_built(Some(policy(|_| true)), lent(stored(), built.clone())).await;
+    site.f.server.start_sc_ports_for_test().await.unwrap();
+    let asked = site.link.asked.lock().unwrap().clone().unwrap();
+    assert_eq!(asked.certificates.as_ref(), Some(&built));
+    assert_eq!(asked.direct_initiate, Some(false), "the stored setting");
+    let expected = ScPortSnapshot::new(
+        built.operational.clone(),
+        built.issuers.clone(),
+        false,
+        true,
+    );
+    let db = site.f.server.db.read().await;
+    assert_eq!(db.sc_port_snapshot_internal(&port()), Some(expected));
+    drop(db);
+    assert_eq!(site.file_holds(0).await, built.operational);
+    let said = keeps(&spy).unwrap_or_else(|| panic!("{:?}", spy.warnings()));
+    assert!(
+        said.fields.iter().any(|field| field.starts_with("stored=")),
+        "{said:?}"
+    );
+    site.stop().await;
+
+    let same = ScPortSnapshot::new(
+        built.operational.clone(),
+        built.issuers.clone(),
+        false,
+        true,
+    );
+    let (spy, _guard) = WarnSpy::install_at(tracing::Level::INFO);
+    let mut site = site_built(Some(policy(|_| true)), lent(same, built)).await;
+    site.f.server.start_sc_ports_for_test().await.unwrap();
+    assert!(keeps(&spy).is_none(), "{:?}", spy.warnings());
+    site.stop().await;
+}

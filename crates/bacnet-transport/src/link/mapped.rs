@@ -86,4 +86,8 @@ where
     fn peer_mac(peer: &L::Peer) -> MacAddr {
         L::peer_mac(peer)
     }
+
+    fn sc_port(&self) -> Option<&dyn bacnet_types::sc_port::ScPortBeforeDial> {
+        self.link.sc_port()
+    }
 }

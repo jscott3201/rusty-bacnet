@@ -415,5 +415,10 @@ mod hub {
         fn peer_mac(peer: &Vmac) -> MacAddr {
             MacAddr::from_slice(peer)
         }
+
+        /// The dialer's port configuration: every hub dial goes through it.
+        fn sc_port(&self) -> Option<&dyn bacnet_types::sc_port::ScPortBeforeDial> {
+            Some(self.hubs.port_tls())
+        }
     }
 }

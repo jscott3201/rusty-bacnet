@@ -68,7 +68,6 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-#[cfg(unix)]
 fn refused_with(error: &Error, text: &str) -> bool {
     matches!(error, Error::InvalidConfig(_)) && error.to_string().contains(text)
 }
@@ -549,4 +548,113 @@ fn the_owner_and_mode_rules() {
     for open in [0o100620, 0o100602, 0o100666] {
         assert!(file_fault(true, open, ME, ME).is_some(), "{open:o}");
     }
+}
+
+fn second_port() -> ObjectIdentifier {
+    ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap()
+}
+
+/// A save through the store as `save` makes one, for `port`.
+fn save_for(store: &FileScPortPersistence, port: ObjectIdentifier, operational: &[u8]) {
+    let synced = |_: &Path| Ok(DirectorySync::Synced);
+    store
+        .save_synced_by(port, &snapshot(operational), synced)
+        .unwrap();
+}
+
+/// `new`'s file serves one port: the first that loads or saves through
+/// it. A second port is refused, saying to give it a file of its own,
+/// and once given one each port loads back only its own state. A path or
+/// a port named twice is refused.
+#[test]
+fn a_second_port_is_given_a_file_of_its_own() {
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    save_for(&store, port(), b"third");
+    for refused in [
+        store.load(second_port()).unwrap_err(),
+        (store.save_synced_by(second_port(), &snapshot(b"x"), |_| {
+            Ok(DirectorySync::Synced)
+        }))
+        .unwrap_err(),
+    ] {
+        assert!(refused_with(&refused, "with_port"), "{refused}");
+    }
+    let named = store
+        .clone()
+        .with_port(second_port(), scratch.file("port-2"));
+    let store = named.unwrap();
+    assert_eq!(store.path_of(second_port()), scratch.file("port-2"));
+    assert_eq!(store.load(second_port()).unwrap(), None);
+    save_for(&store, second_port(), b"second");
+    assert_eq!(
+        store.load(second_port()).unwrap(),
+        Some(snapshot(b"second"))
+    );
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"third")));
+    assert_eq!(scratch.names(), ["port", "port-2"]);
+
+    let other = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 4).unwrap();
+    let shared = store.clone().with_port(other, scratch.file("port-2"));
+    assert!(refused_with(&shared.unwrap_err(), "another port"));
+    // Another spelling of the same file is the same file.
+    fs::create_dir(scratch.file("sub")).unwrap();
+    for spelled in [
+        scratch.0.join(".").join("port-2"),
+        scratch.0.join("sub").join("..").join("port-2"),
+    ] {
+        let shared = store.clone().with_port(other, &spelled);
+        assert!(
+            refused_with(&shared.unwrap_err(), "another port"),
+            "{spelled:?}"
+        );
+    }
+    let twice = store.with_port(second_port(), scratch.file("port-4"));
+    assert!(refused_with(&twice.unwrap_err(), "one file"));
+}
+
+/// Each file's lock is held across its save: a second save for the same
+/// port, through a clone, waits for the first to end, while a save for
+/// the other port, on its own file, goes ahead.
+#[test]
+fn each_port_s_file_has_a_lock_of_its_own() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    let store = store
+        .with_port(second_port(), scratch.file("port-2"))
+        .unwrap();
+    let in_the_save = |port: ObjectIdentifier| {
+        let (done, ended) = mpsc::channel();
+        let store = store.clone();
+        std::thread::spawn(move || {
+            save_for(&store, port, b"behind");
+            done.send(()).unwrap();
+        });
+        ended
+    };
+    let mut waiting = None;
+    let held = |_: &Path| {
+        let other = in_the_save(second_port());
+        other
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the other port's save waited");
+        let same = in_the_save(port());
+        let started = same.recv_timeout(Duration::from_millis(200));
+        assert!(
+            started.is_err(),
+            "a second save of the port overlapped the first"
+        );
+        waiting = Some(same);
+        Ok(DirectorySync::Synced)
+    };
+    store
+        .save_synced_by(port(), &snapshot(b"first"), held)
+        .unwrap();
+    let waiting = waiting.unwrap();
+    waiting
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the second save ran");
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"behind")));
 }

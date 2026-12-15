@@ -116,15 +116,26 @@ mod file {
     use std::io::{self, Read as _};
     use std::path::{Path, PathBuf};
 
+    use std::sync::{Arc, Mutex, MutexGuard};
+
     use bacnet_types::durable::{self, DirectorySync, Options};
     use bacnet_types::error::Refusal;
+    use bacnet_types::sync::MutexExt as _;
 
     use super::*;
     use crate::snapshot::sc_port::{self as format, MAX_LEN};
 
-    /// A file holding one BACnet/SC port's activated certificates and
-    /// direct-connect settings, replaced whole on each save. One file per
-    /// port: two ports never share a path.
+    /// Files holding BACnet/SC ports' activated certificates and
+    /// direct-connect settings, one file per port, each replaced whole on
+    /// each save. [`new`](Self::new) names the file of the first port that
+    /// loads or saves through it; it then refuses any other port, which
+    /// needs a file of its own ([`with_port`](Self::with_port)). Two ports
+    /// never share a path.
+    ///
+    /// **One writer per file.** Each file has a lock of its own, held
+    /// across each load and save through this value or a clone of it, so
+    /// two saves for one port never overlap and a load never reads one
+    /// half made; another port's file is not held up by it.
     ///
     /// **Protect the file and its directory as you protect the private
     /// key.** Whoever can write either one chooses the device's trust
@@ -180,7 +191,20 @@ mod file {
     /// [`snapshot::sc_port::encode`]: crate::snapshot::sc_port::encode
     #[derive(Clone, Debug)]
     pub struct FileScPortPersistence {
+        first: PortFile,
+        named: Vec<(ObjectIdentifier, PortFile)>,
+    }
+
+    /// One port's file, and its lock: held across each load and save, and
+    /// holding the port the file was taken for (for `new`'s file, the
+    /// first port that used it; `None` until then).
+    #[derive(Clone, Debug)]
+    struct PortFile {
         path: PathBuf,
+        /// The file as two values naming it are compared: its directory
+        /// canonicalized when it exists, then its name.
+        key: PathBuf,
+        holder: Arc<Mutex<Option<ObjectIdentifier>>>,
     }
 
     /// Whether a save whose new file is in place counts as durable, given
@@ -204,10 +228,95 @@ mod file {
     }
 
     impl FileScPortPersistence {
-        /// Keep the port's state in the file at `path`. Refuses an empty
-        /// path and one that names no file.
+        /// Keep the state of the first port that loads or saves in the file
+        /// at `path`. Refuses an empty path and one that names no file.
         pub fn new(path: impl AsRef<Path>) -> Result<Self, Error> {
-            let path = path.as_ref();
+            Ok(Self {
+                first: PortFile::new(path.as_ref())?,
+                named: Vec::new(),
+            })
+        }
+
+        /// Keep `port`'s state in the file at `path`, a file of its own
+        /// with its own lock. Refuses a path as [`new`](Self::new) does, a
+        /// file this value already names, and a port named before. Two
+        /// paths name one file when their directories are one once
+        /// canonicalized (links and `.` or `..` resolved) and the names
+        /// match; a directory that does not exist yet is compared as
+        /// given.
+        pub fn with_port(
+            mut self,
+            port: ObjectIdentifier,
+            path: impl AsRef<Path>,
+        ) -> Result<Self, Error> {
+            let file = PortFile::new(path.as_ref())?;
+            let mut files = core::iter::once(&self.first).chain(self.named.iter().map(|(_, f)| f));
+            if files.any(|named| named.key == file.key) {
+                return Err(file.refused(&file.path, "file is named for another port already"));
+            }
+            if self.named.iter().any(|(named, _)| *named == port) {
+                return Err(Error::InvalidConfig(Refusal::text(format!(
+                    "{port}: a BACnet/SC port is given one file"
+                ))));
+            }
+            *file.holder.locked() = Some(port);
+            self.named.push((port, file));
+            Ok(self)
+        }
+
+        /// The file [`new`](Self::new) named.
+        pub fn path(&self) -> &Path {
+            &self.first.path
+        }
+
+        /// The file `port`'s state is kept in: its own, or `new`'s.
+        pub fn path_of(&self, port: ObjectIdentifier) -> &Path {
+            &self.file(port).path
+        }
+
+        fn file(&self, port: ObjectIdentifier) -> &PortFile {
+            let named = self.named.iter().find(|(named, _)| *named == port);
+            named.map_or(&self.first, |(_, file)| file)
+        }
+
+        /// `port`'s file with its lock held, taken for `port`; refused
+        /// when another port took it first.
+        fn hold(&self, port: ObjectIdentifier) -> Result<Held<'_>, Error> {
+            let file = self.file(port);
+            let mut holder = file.holder.locked();
+            match *holder {
+                Some(other) if other != port => Err(file.refused(
+                    &file.path,
+                    &format!(
+                        "file holds {other}'s; give {port} a file of its own \
+                         (FileScPortPersistence::with_port)"
+                    ),
+                )),
+                _ => {
+                    *holder = Some(port);
+                    Ok((file, holder))
+                }
+            }
+        }
+
+        /// Save, synchronizing the directory with `sync`, with `port`'s
+        /// file held.
+        pub(super) fn save_synced_by(
+            &self,
+            port: ObjectIdentifier,
+            snapshot: &ScPortSnapshot,
+            sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
+        ) -> Result<(), Error> {
+            let (file, _held) = self.hold(port)?;
+            file.save_synced_by(port, snapshot, sync)
+        }
+    }
+
+    /// A port's file and its lock, held.
+    type Held<'a> = (&'a PortFile, MutexGuard<'a, Option<ObjectIdentifier>>);
+
+    impl PortFile {
+        fn new(path: &Path) -> Result<Self, Error> {
             if path.as_os_str().is_empty() {
                 return Err(Error::InvalidConfig(Refusal::new(
                     "BACnet/SC port persistence path must not be empty",
@@ -218,14 +327,23 @@ mod file {
                     "BACnet/SC port persistence path must name a file",
                 )));
             }
+            let key = match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) => {
+                    let parent = if parent.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        parent
+                    };
+                    let canonical = fs::canonicalize(parent).unwrap_or_else(|_| parent.into());
+                    canonical.join(name)
+                }
+                _ => path.to_path_buf(),
+            };
             Ok(Self {
                 path: path.to_path_buf(),
+                key,
+                holder: Arc::default(),
             })
-        }
-
-        /// The file the port's state is kept in.
-        pub fn path(&self) -> &Path {
-            &self.path
         }
 
         /// The directory the file is in.
@@ -243,13 +361,14 @@ mod file {
             )))
         }
 
-        /// Save, synchronizing the directory with `sync`.
+        /// Save, synchronizing the directory with `sync`; the caller holds
+        /// the file's lock.
         ///
         /// The directory check here is advisory: it stops a save into a
         /// directory the next load would refuse, but the publish that
         /// follows goes by path. The check that guards trust is the
         /// load's, made on the handles it reads through.
-        pub(super) fn save_synced_by(
+        fn save_synced_by(
             &self,
             port: ObjectIdentifier,
             snapshot: &ScPortSnapshot,
@@ -431,7 +550,7 @@ mod file {
             }
         }
 
-        impl FileScPortPersistence {
+        impl PortFile {
             /// The file's directory, opened and checked
             /// ([`directory_fault`]). `None` when it is not there.
             pub(super) fn open_directory(&self) -> Result<Option<File>, Error> {
@@ -470,17 +589,18 @@ mod file {
 
     impl ScPortPersistence for FileScPortPersistence {
         fn load(&self, port: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error> {
-            let Some(file) = self.open()? else {
+            let (at, _held) = self.hold(port)?;
+            let Some(file) = at.open()? else {
                 return Ok(None);
             };
             if !file.metadata()?.is_file() {
-                return Err(self.refused(&self.path, "must be a regular file"));
+                return Err(at.refused(&at.path, "must be a regular file"));
             }
             let mut octets = Vec::new();
             file.take(MAX_LEN as u64 + 1).read_to_end(&mut octets)?;
             format::decode(port, &octets)
                 .map(Some)
-                .map_err(|error| Error::from(error).with_context(&self.path.display().to_string()))
+                .map_err(|error| Error::from(error).with_context(&at.path.display().to_string()))
         }
 
         fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error> {

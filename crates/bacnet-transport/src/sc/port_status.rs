@@ -9,10 +9,13 @@
 //!
 //! A transport built through `ScPortTls::connect` (feature `sc-tls`)
 //! also lends its certificates and takes its port's changes, through that
-//! configuration: it runs the stored set from before its first connection
-//! when it holds no direct connection, and takes changes once it also
-//! reconnects (§6.17 of the design note). A connector, failover socket or
-//! failover connector of the application's own unbinds it.
+//! configuration: it runs the stored set from before its first
+//! connection, and takes changes once it also reconnects (§6.18 of the
+//! design note). Its direct dials and listener go through the same
+//! configuration (`with_direct_port_tls`, `DirectAcceptConfig::for_port`);
+//! a connector, failover socket or failover connector of the
+//! application's own, or a direct dialer or listener of another
+//! configuration, unbinds it.
 
 use std::time::Duration;
 
@@ -26,6 +29,8 @@ use bacnet_types::sc_port::{ScActiveHub, ScPortClock, ScPortSettings, ScPortStat
 use super::observability::ScObserver;
 use super::{ScLinkMonitor, ScTransport, WebSocketPort};
 use crate::sc_frame::Vmac;
+#[cfg(feature = "sc-tls")]
+use crate::sc_tls::Functions;
 #[cfg(feature = "sc-tls")]
 use bacnet_types::sc_port::{
     ScPortCertificatePems, ScPortChanges, ScPortRefusal, ScPortRestore, ScPortSwap,
@@ -150,20 +155,20 @@ impl ScPortStatus for ScLinkMonitor {
 
     #[cfg(feature = "sc-tls")]
     fn prepare(&self, changes: &ScPortChanges) -> Result<Box<dyn ScPortSwap>, ScPortRefusal> {
-        let port = self
+        let (port, built) = self
             .port_tls(true)
             .ok_or_else(ScPortRefusal::not_changeable)?;
-        port.prepare(changes)
+        port.prepare(changes, built)
     }
 
     #[cfg(feature = "sc-tls")]
     fn certificates(&self) -> Option<ScPortCertificatePems> {
-        self.port_tls(false)?.certificates()
+        self.port_tls(false)?.0.certificates()
     }
 
     #[cfg(feature = "sc-tls")]
     fn restore(&self, stored: &ScPortChanges) -> Result<ScPortRestore, ScPortRefusal> {
-        let port = self
+        let (port, _) = self
             .port_tls(false)
             .ok_or_else(ScPortRefusal::not_changeable)?;
         port.restore_at_start(stored)
@@ -173,15 +178,18 @@ impl ScPortStatus for ScLinkMonitor {
 #[cfg(feature = "sc-tls")]
 impl ScLinkMonitor {
     /// The configuration every connection of the started link was made
-    /// through: bound, with no direct function (direct connections don't
-    /// dial or accept through it yet) and, for `changes`, reconnects on,
-    /// which the sweep after an activation needs. `None` otherwise, and
-    /// before the link starts.
-    fn port_tls(&self, changes: bool) -> Option<crate::sc_tls::ScPortTls> {
+    /// through (hub dials, and direct dials and accepts, which unbind it
+    /// when given another), with the direct functions the link was built
+    /// with; for `changes`, only with reconnects on, which the sweep after
+    /// an activation needs. `None` otherwise, and before the link starts.
+    fn port_tls(&self, changes: bool) -> Option<(crate::sc_tls::ScPortTls, Functions)> {
         let port = self.observer.port_tls.locked().clone()?;
         let settings = self.observer.settings()?;
-        let direct = settings.direct_initiate || settings.direct_accept_uris.is_some();
-        (!direct && (settings.reconnects || !changes)).then_some(port)
+        let built = Functions {
+            initiate: settings.direct_initiate,
+            accept: settings.direct_accept_uris.is_some(),
+        };
+        (settings.reconnects || !changes).then_some((port, built))
     }
 }
 
@@ -217,6 +225,7 @@ impl ScTransport<crate::sc_tls::TlsWebSocket> {
     /// Dial the hub through `port` from now on: what
     /// [`ScPortTls::connect`](crate::sc_tls::ScPortTls::connect) sets.
     pub(crate) fn bind_port_tls(&self, port: crate::sc_tls::ScPortTls) {
+        port.bind_direct(&self.direct_membership);
         *self.observer.port_tls.locked() = Some(port);
     }
 }
