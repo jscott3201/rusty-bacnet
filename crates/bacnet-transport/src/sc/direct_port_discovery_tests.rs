@@ -113,3 +113,53 @@ fn another_direct_dialer_unbinds_the_hub_s_port() {
     assert!(other.binds_direct(&transport.direct_membership));
     assert!(transport.observer.port_tls.locked().is_none());
 }
+
+/// Each hub socket or dial of the link's own, and a listener of another
+/// configuration, gives the hub's port back with the membership it took
+/// (#2852), through the one helper every hub unbind goes through; with the
+/// direct dials still through that port, the membership stays.
+#[tokio::test]
+async fn a_hub_socket_of_its_own_gives_the_hub_s_port_back() {
+    use crate::sc_tls::direct_accept::direct_accept_tests::TestCa;
+    use crate::sc_tls::{DirectAcceptConfig, ScPortTls};
+    // What `bind_port_tls` does for a TLS transport's hub dials.
+    fn bound(port: &ScPortTls) -> ScTransport<LoopbackWebSocket> {
+        let transport =
+            ScTransport::new(LoopbackWebSocket::pair().0, [1; 6]).with_device_uuid([1; 16]);
+        port.bind_direct(&transport.direct_membership);
+        *transport.observer.port_tls.locked() = Some(port.clone());
+        transport
+    }
+    fn dial() -> impl Future<Output = Result<LoopbackWebSocket, Error>> + Send {
+        std::future::ready(Ok(LoopbackWebSocket::pair().0))
+    }
+    let ca = TestCa::generate();
+    let hub = ScPortTls::new(ca.node());
+    let given_back = |transport: &ScTransport<LoopbackWebSocket>, how: &str| {
+        assert!(transport.observer.port_tls.locked().is_none(), "{how}");
+        assert!(!hub.binds_direct(&transport.direct_membership), "{how}");
+    };
+
+    given_back(
+        &bound(&hub).with_failover(LoopbackWebSocket::pair().0),
+        "a failover socket",
+    );
+    given_back(&bound(&hub).with_connector(dial), "a connector");
+    given_back(
+        &bound(&hub).with_failover_connector(dial),
+        "a failover connector",
+    );
+
+    let other = ScPortTls::new(ca.node());
+    let accept =
+        DirectAcceptConfig::for_port("127.0.0.1:0".parse().unwrap(), [1; 6], [1; 16], &other);
+    let (transport, mut listener) = bound(&hub).with_direct_listener(accept).await.unwrap();
+    given_back(&transport, "a listener of another configuration");
+    assert!(other.binds_direct(&transport.direct_membership));
+    listener.stop().await;
+
+    // Direct dials through the hub's port still retire under it.
+    let transport = bound(&hub).with_direct_port_tls(&hub).with_connector(dial);
+    assert!(transport.observer.port_tls.locked().is_none());
+    assert!(hub.binds_direct(&transport.direct_membership));
+}

@@ -127,7 +127,7 @@ impl<W: WebSocketPort> ScTransport<W> {
 
     /// Set a failover WebSocket to try if the primary connection fails (builder-style).
     pub fn with_failover(mut self, ws: W) -> Self {
-        self.observer.unbind_port_tls();
+        self.forget_hub_port();
         *self.failover_ws.get_mut_locked() = Some(ws);
         self
     }

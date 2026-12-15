@@ -150,7 +150,7 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         let port = config.port().cloned();
         let bound = self.observer.port_tls.locked().clone();
         if !bound.is_some_and(|bound| port.as_ref().is_some_and(|port| port.same(&bound))) {
-            self.observer.unbind_port_tls();
+            self.forget_hub_port();
         }
         let (listener, rx) =
             crate::sc_tls::DirectListener::start_shared(config, self.direct_membership.clone())
