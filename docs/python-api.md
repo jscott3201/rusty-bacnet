@@ -8921,8 +8921,8 @@ endpoint.add_audit_reporter(1, "Source", audit_level="audit_all",
   binding starts, records nothing, and the Reporter's Reliability reads
   CONFIGURATION_ERROR.
 - The Reporter needs `audit_recipient` and a server whose `mutation_policy`
-  decides writes: the read-only default, `"deny_all"` or a callable, never
-  `"permissive"` (`ValueError`). The Device's Audit recipient is writable,
+  decides writes: the read-only default or `"read_only"`, `"deny_all"` or a
+  callable, never `"permissive"` (`ValueError`). The Device's Audit recipient is writable,
   and a policy that allows every peer lets any of them redirect the audit
   trail, so a callable should allow that write only from the sources you
   trust. A peer's write of the recipient that the policy allows is recorded

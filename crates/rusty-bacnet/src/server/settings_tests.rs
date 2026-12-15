@@ -324,3 +324,134 @@ fn deny_all_and_permissive_are_not_read_only() {
     assert!(!permissive.decides_mutations());
     assert!(crate::mutation_policy::server_policy(false, &permissive).is_none());
 }
+
+/// One of each [`MutationTarget`] variant, all eleven.
+fn every_target() -> Vec<MutationTarget> {
+    use bacnet_server::mutation::WriteGroupTarget;
+    use bacnet_services::cov::SubscribeCOVPropertyRequest;
+    use bacnet_services::cov_multiple::SubscribeCOVPropertyMultipleRequest;
+    use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
+    use bacnet_services::list_manipulation::ListElementRequest;
+    use bacnet_services::object_mgmt::{CreateObjectRequest, ObjectSpecifier};
+    use bacnet_services::wpm::WritePropertyAttempt;
+    use bacnet_types::constructed::BACnetObjectPropertyReference;
+    let list = ListElementRequest {
+        object_identifier: analog_input(),
+        property_identifier: PropertyIdentifier::OUT_OF_SERVICE,
+        property_array_index: None,
+        list_of_elements: vec![0x11],
+    };
+    vec![
+        MutationTarget::WriteProperty(WritePropertyRequest {
+            object_identifier: analog_input(),
+            property_identifier: PropertyIdentifier::OUT_OF_SERVICE,
+            property_array_index: None,
+            property_value: vec![0x11],
+            priority: None,
+        }),
+        MutationTarget::WritePropertyMultiple(WritePropertyAttempt {
+            reference: BACnetObjectPropertyReference::new(
+                analog_input(),
+                PropertyIdentifier::OUT_OF_SERVICE.to_raw(),
+            ),
+            value: vec![0x11],
+            priority: None,
+        }),
+        MutationTarget::CreateObject(CreateObjectRequest {
+            object_specifier: ObjectSpecifier::Type(ObjectType::ANALOG_VALUE),
+            list_of_initial_values: Vec::new(),
+        }),
+        MutationTarget::DeleteObject(DeleteObjectRequest {
+            object_identifier: analog_input(),
+        }),
+        MutationTarget::AddListElement(list.clone()),
+        MutationTarget::RemoveListElement(list),
+        MutationTarget::AtomicWriteFile(AtomicWriteFileRequest {
+            file_identifier: ObjectIdentifier::new(ObjectType::FILE, 1).unwrap(),
+            access: FileWriteAccessMethod::Stream {
+                file_start_position: 0,
+                file_data: vec![1],
+            },
+        }),
+        MutationTarget::SubscribeCov(SubscribeCOVRequest {
+            subscriber_process_identifier: 1,
+            monitored_object_identifier: analog_input(),
+            issue_confirmed_notifications: Some(false),
+            lifetime: Some(60),
+        }),
+        MutationTarget::SubscribeCovProperty(SubscribeCOVPropertyRequest {
+            subscriber_process_identifier: 1,
+            monitored_object_identifier: analog_input(),
+            issue_confirmed_notifications: Some(false),
+            lifetime: Some(60),
+            monitored_property_identifier: PropertyIdentifier::PRESENT_VALUE,
+            monitored_property_array_index: None,
+            cov_increment: None,
+        }),
+        MutationTarget::SubscribeCovPropertyMultiple(SubscribeCOVPropertyMultipleRequest {
+            subscriber_process_identifier: 1,
+            issue_confirmed_notifications: false,
+            lifetime: Some(60),
+            max_notification_delay: None,
+            list_of_cov_subscription_specifications: Vec::new(),
+        }),
+        MutationTarget::WriteGroup(WriteGroupTarget {
+            channel: ObjectIdentifier::new(ObjectType::CHANNEL, 1).unwrap(),
+            group_number: 1,
+            channel_number: 1,
+            priority: 16,
+            value: vec![0x11],
+            inhibit_delay: false,
+        }),
+    ]
+}
+
+/// What the read-only stance answers, written out per variant. The match
+/// has no wildcard, so a variant added to [`MutationTarget`] stops this
+/// test building until someone decides its answer here.
+fn read_only_answer(target: &MutationTarget) -> bool {
+    match target {
+        MutationTarget::SubscribeCov(_)
+        | MutationTarget::SubscribeCovProperty(_)
+        | MutationTarget::SubscribeCovPropertyMultiple(_) => true,
+        MutationTarget::WriteProperty(_)
+        | MutationTarget::WritePropertyMultiple(_)
+        | MutationTarget::CreateObject(_)
+        | MutationTarget::DeleteObject(_)
+        | MutationTarget::AddListElement(_)
+        | MutationTarget::RemoveListElement(_)
+        | MutationTarget::AtomicWriteFile(_)
+        | MutationTarget::WriteGroup(_) => false,
+    }
+}
+
+/// `"read_only"` answers every mutation target as
+/// `bacnet_endpoint::read_only_server()` does: both ask
+/// `bacnet_endpoint::read_only_allows`, and both are held here to the
+/// answers written out per variant, so either drifting fails.
+#[test]
+fn read_only_answers_every_target_as_read_only_server_does() {
+    let targets = every_target();
+    let kinds: std::collections::BTreeSet<_> = targets.iter().map(MutationTarget::kind).collect();
+    assert_eq!(kinds.len(), 11, "one of each variant: {kinds:?}");
+    let setting = mutation_policy("read_only");
+    for audit_allow_all in [false, true] {
+        let policy = crate::mutation_policy::server_policy(audit_allow_all, &setting).unwrap();
+        for target in &targets {
+            let expected = read_only_answer(target);
+            assert_eq!(
+                bacnet_endpoint::read_only_allows(target),
+                expected,
+                "read_only_server: {}",
+                target.kind()
+            );
+            let context = asking(target.clone(), ConfirmedServiceChoice::WRITE_PROPERTY);
+            assert_eq!(
+                policy.authorize_mutation(&context),
+                expected,
+                "\"read_only\": {} (audit_allow_all: {audit_allow_all})",
+                target.kind()
+            );
+        }
+    }
+}

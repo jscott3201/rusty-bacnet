@@ -26,5 +26,5 @@ pub use bacnet_transport::link;
 pub use identity::{DeviceIdentity, NetworkPortEntry, build_database_with_extra};
 pub use node::{
     ClassifierCounters, Node, NodeBuilder, NodeCounters, NodeExit, RequestSettings, StartError,
-    read_only_server,
+    read_only_allows, read_only_server,
 };

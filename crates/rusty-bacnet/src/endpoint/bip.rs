@@ -284,8 +284,8 @@ impl PyBipEndpoint {
     ///         the reads and writes of its `client()` (#2617). It needs
     ///         `audit_recipient`, the Device's Audit recipient (an
     ///         `AuditRecipientInput`), and a `mutation_policy` that decides
-    ///         writes: none (read-only), `"deny_all"` or a callable, never
-    ///         `"permissive"`. `audit_device_bindings` is a list of
+    ///         writes: none or `"read_only"`, `"deny_all"` or a callable,
+    ///         never `"permissive"`. `audit_device_bindings` is a list of
     ///         `(ObjectIdentifier, "ipv4:port")` routes to recipient
     ///         Devices, or `"network:0xMAC[:one-station]"` for one behind a router, or a
     ///         `RoutedTarget` with no router, which can mark the address

@@ -54,7 +54,7 @@ use crate::types::{PyObjectIdentifier, PyObjectType, PyPropertyIdentifier};
 pub(crate) struct MutationSetting {
     pub(crate) mode: MutationPolicy,
     /// `"read_only"`: the policy decides, letting only COV subscriptions
-    /// through ([`read_only_allows`]).
+    /// through ([`bacnet_endpoint::read_only_allows`]).
     pub(crate) read_only: bool,
     pub(crate) callback: Option<Arc<PyMutationPolicy>>,
 }
@@ -101,25 +101,13 @@ pub(crate) fn parse(value: &Bound<'_, PyAny>) -> PyResult<MutationSetting> {
     Err(PyTypeError::new_err(EXPECTED))
 }
 
-/// The mutations the read-only stance lets a peer make: the three COV
-/// subscription services, as the policy of
-/// [`bacnet_endpoint::read_only_server`] lets them. Every other target, a
-/// write, a create, a delete, a list change, a file write or a WriteGroup,
-/// is refused.
-fn read_only_allows(target: &MutationTarget) -> bool {
-    matches!(
-        target,
-        MutationTarget::SubscribeCov(_)
-            | MutationTarget::SubscribeCovProperty(_)
-            | MutationTarget::SubscribeCovPropertyMultiple(_)
-    )
-}
-
 /// The one `ServerPolicy` a Python server installs, if it needs one: every
 /// decision Python configures, since installing a second policy would
 /// replace the first. With `audit_allow_all` it stores both Audit
 /// notification services; with a callable in `setting`, that callable
-/// decides mutations; with `"read_only"`, [`read_only_allows`] does.
+/// decides mutations; with `"read_only"`,
+/// [`bacnet_endpoint::read_only_allows`] does, as in
+/// [`bacnet_endpoint::read_only_server`].
 ///
 /// A callable's policy never [decides
 /// inline](bacnet_server::ServerPolicy::decides_inline), and Python can't
@@ -131,9 +119,9 @@ pub(crate) fn server_policy(
     audit_allow_all: bool,
     setting: &MutationSetting,
 ) -> Option<bacnet_server::FnPolicy> {
-    // Without a callback this policy runs no Python code, only these two
-    // closures, so it could safely be declared inline; it isn't, which costs
-    // each Audit notification one pool trip and keeps one rule for Python.
+    // These two closures run no Python code. Alone, the policy isn't
+    // declared inline, which costs each Audit notification one pool trip;
+    // beside "read_only" it is, so they run inline there.
     let audit = audit_allow_all.then(|| {
         bacnet_server::FnPolicy::new()
             .audit_notification(|_| true)
@@ -151,7 +139,7 @@ pub(crate) fn server_policy(
             audit
                 .unwrap_or_default()
                 .inline()
-                .mutation(|context| read_only_allows(&context.target)),
+                .mutation(|context| bacnet_endpoint::read_only_allows(&context.target)),
         );
     }
     audit
