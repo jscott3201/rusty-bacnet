@@ -166,13 +166,21 @@ pub struct BACnetServer {
     device_storage: Option<bacnet_objects::object_profile::FileTagsPersistence>,
     audit_notification_sink: Option<AuditNotificationSink>,
     audit_reporters: Option<server::AuditReportersConfig>,
-    audit_recipient: Arc<std::sync::Mutex<Option<bacnet_types::constructed::BACnetRecipient>>>,
+    /// The settings `configure_audit_reporters` gave its Reporters, which
+    /// each start gives them again: the Reporters added after a stop are
+    /// new objects.
+    audit_reporter_configs: Vec<audit_configuration::ReporterConfiguration>,
+    /// The parents `configure_audit_log_parent` gave Audit Logs, by log,
+    /// which each start gives them again, as for the Reporters.
+    audit_log_parents: std::collections::BTreeMap<
+        bacnet_types::primitives::ObjectIdentifier,
+        BACnetDeviceObjectReference,
+    >,
+    audit_recipient: Option<bacnet_types::constructed::BACnetRecipient>,
     /// The Device's Audit_Level and Auditable_Operations, set beside the
     /// recipient (`configure_audit_recipient`, #2960).
     audit_recipient_policy: bacnet_objects::audit::ObjectAuditPolicy,
     device_bindings: std::collections::BTreeMap<u32, server::DeviceBinding>,
-    /// Freeze forwarding and Reporter settings at ownership transfer, including startup in flight.
-    forwarding_configuration_started: Arc<AtomicBool>,
     /// Whether a `start()` holds the registrations it took and has not
     /// finished: `add_*` and a second `start()` refuse meanwhile, so what
     /// a refused start gives back cannot clash with a later call.

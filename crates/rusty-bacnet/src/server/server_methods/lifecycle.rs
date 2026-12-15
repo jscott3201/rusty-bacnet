@@ -29,10 +29,17 @@ impl BACnetServer {
     fn start<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.owned("start()")?;
         crate::logging_bridge::refresh_at_start(py);
-        // What the start takes, and the settings it starts with. It binds
-        // the after_reinitialize callable to this event loop.
+        // What the start takes and the settings it starts with, read now.
+        // Its checks run first, before the Device file, TLS or the serial
+        // port are touched, and take the registrations: what any later step
+        // refuses, dropping the start gives back (#2748). What the Rust
+        // server's builder would refuse about the registered port is
+        // checked with them, while the registrations are still here.
         let plan = self.start_plan(py)?;
-        plan.check_not_started()?;
+        let mut taken = plan.take(|pending| self.check_registered_port(pending))?;
+        // Only a start that passed its checks points after_reinitialize at
+        // this event loop: a refused one leaves a running server's.
+        taken.bind_event_loop(py);
         let identity = bacnet_objects::DeviceIdentity::new(self.device_instance, 555)
             .map_err(to_py_err)?
             .with_name(self.device_name.clone())
@@ -43,9 +50,9 @@ impl BACnetServer {
             // (#2852).
             .with_device_uuid(self.sc_device_uuid);
         identity.validate().map_err(to_py_err)?;
-        // Load the Device's file once before anything is drained, so one
-        // that can't be loaded raises and leaves the registrations for the
-        // next start (#2730). The Device loads it again as it is built,
+        // Load the Device's file once before the startup future, so one
+        // that can't be loaded raises here and the registrations go back
+        // for the next start (#2730). The Device loads it again as it is built,
         // after the transport is prepared: its identity needs the link's
         // receive capacity first, and a file of at most 1 MiB is cheap to
         // read twice.
@@ -81,8 +88,8 @@ impl BACnetServer {
         } else {
             None
         };
-        // MS/TP serial open is synchronous and must succeed before pending
-        // registrations are moved into the startup future.
+        // MS/TP serial open is synchronous: one that fails gives the
+        // registrations back here, before the startup future.
         let mut mstp_transport: Option<AnyTransport> = if self.transport_type == "mstp" {
             Some(crate::mstp_py::build_mstp_transport(&self.mstp)?)
         } else {
@@ -108,12 +115,6 @@ impl BACnetServer {
         let ipv6_interface = self.ipv6_interface.clone();
         let router = self.router.clone();
 
-        // What the Rust server's builder would refuse about the registered
-        // port is checked while the registrations are still here to keep.
-        // The last fallible step before the start owns them: what it takes
-        // goes back if the start is refused before the objects reach the
-        // database (#2748).
-        let mut taken = plan.take(|pending| self.check_registered_port(pending))?;
         // The Audit routes, sink and settings, before the objects are
         // taken from the claim: a binding refused here gives them back.
         let builder = taken.builder(builder)?;

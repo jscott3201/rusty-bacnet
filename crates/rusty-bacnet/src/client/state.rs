@@ -178,13 +178,11 @@ impl ClientState {
         self.owner
     }
 
-    /// Start this seated state on `core`, the node's full client, with the
-    /// high-level client over it that a standalone one has, under
-    /// `settings`. Called by the node's start, before any call can reach
-    /// the client, so the slot is never contended; `false` if it was
-    /// already filled. `own_instance` is the node's device instance, when
-    /// it has one. A node's client is filled again at each start, once the
-    /// close before it has emptied it.
+    /// Start this seated state on `core`, the session's full client, with
+    /// the high-level client over it that a standalone one has, under
+    /// `settings`; `false` if the slot is filled or held. `own_instance` is
+    /// the endpoint's or node's device instance, when it has one. For an
+    /// endpoint's new client, whose slot nothing else can reach yet.
     pub(crate) fn seat(
         &self,
         core: CoreClient,
@@ -192,19 +190,44 @@ impl ClientState {
         settings: &SeatSettings,
     ) -> bool {
         match self.client.try_write() {
-            Ok(mut slot) if slot.is_none() => {
-                let started = Started::new(core, settings.write_policy, settings.resolve_scope);
-                *slot = Some(match &settings.watch_settings {
-                    Some(watches) => started.with_watches(watches.clone()),
-                    None => started,
-                });
-                if let Some(instance) = own_instance {
-                    let _ = self.own_instance.set(instance);
-                }
-                true
-            }
-            _ => false,
+            Ok(mut slot) => self.fill(&mut slot, core, own_instance, settings),
+            Err(_) => false,
         }
+    }
+
+    /// [`seat`](Self::seat) for a node's client, which lives as long as
+    /// the node: a call already made on it holds the slot for a moment, to
+    /// find it empty, and the start waits for it rather than fail. The write
+    /// guard is held for no await. `false` if the slot is filled.
+    pub(crate) async fn seat_waiting(
+        &self,
+        core: CoreClient,
+        own_instance: Option<u32>,
+        settings: &SeatSettings,
+    ) -> bool {
+        let mut slot = self.client.write().await;
+        self.fill(&mut slot, core, own_instance, settings)
+    }
+
+    fn fill(
+        &self,
+        slot: &mut Option<Started>,
+        core: CoreClient,
+        own_instance: Option<u32>,
+        settings: &SeatSettings,
+    ) -> bool {
+        if slot.is_some() {
+            return false;
+        }
+        let started = Started::new(core, settings.write_policy, settings.resolve_scope);
+        *slot = Some(match &settings.watch_settings {
+            Some(watches) => started.with_watches(watches.clone()),
+            None => started,
+        });
+        if let Some(instance) = own_instance {
+            let _ = self.own_instance.set(instance);
+        }
+        true
     }
 
     /// The MAC the started client sends from, or `None` when it isn't

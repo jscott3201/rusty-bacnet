@@ -201,11 +201,10 @@ impl super::BACnetServer {
         let mut server = Self::unconfigured(ServerHost::Endpoint(host), identity.instance());
         server.protocol_revision = identity.protocol_revision();
         server.transport_type = transport.to_string();
+        // Started for good: what a standalone server's start reads is
+        // refused here, its configuration calls included.
         server
             .started
-            .store(true, std::sync::atomic::Ordering::Release);
-        server
-            .forwarding_configuration_started
             .store(true, std::sync::atomic::Ordering::Release);
         server
     }
@@ -289,10 +288,11 @@ impl super::BACnetServer {
             device_storage: None,
             audit_notification_sink: None,
             audit_reporters: None,
-            audit_recipient: Arc::new(std::sync::Mutex::new(None)),
+            audit_reporter_configs: Vec::new(),
+            audit_log_parents: std::collections::BTreeMap::new(),
+            audit_recipient: None,
             audit_recipient_policy: Default::default(),
             device_bindings: std::collections::BTreeMap::new(),
-            forwarding_configuration_started: Arc::new(AtomicBool::new(false)),
             start_in_flight: Arc::new(AtomicBool::new(false)),
             started: Arc::new(AtomicBool::new(false)),
             pending_objects: Arc::new(std::sync::Mutex::new(Vec::new())),

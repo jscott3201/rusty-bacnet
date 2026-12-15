@@ -164,6 +164,44 @@ impl Running {
     }
 }
 
+impl Running {
+    /// Fill `node.client` with this run's full client. A client whose stop
+    /// failed at the node's last close is stopped first: the node starts
+    /// and stops it, so its next start finishes that stop.
+    async fn seat_node_client(&self, start: &NodeStart) -> PyResult<()> {
+        if !matches!(start.state.liveness(), Liveness::Stopped) {
+            crate::client::close(Arc::clone(&start.state))
+                .await
+                .map_err(|error| {
+                    lifecycle_error(
+                        Lifecycle::Stopping,
+                        format!(
+                            "the node's client failed to stop at its last close ({error}), and \
+                             failed again at this start: start the node again to retry"
+                        ),
+                    )
+                })?;
+        }
+        let core = (**self).client().map_err(to_py_err)?;
+        let own_instance = self.identity().map(|identity| identity.instance());
+        if !start
+            .state
+            .seat_waiting(core, own_instance, &start.settings)
+            .await
+        {
+            return Err(lifecycle_error(
+                Lifecycle::AlreadyStarted,
+                "the node's client is already started",
+            ));
+        }
+        *self.client.locked() = Some(Seated {
+            object: Arc::clone(&start.client),
+            state: Arc::clone(&start.state),
+        });
+        Ok(())
+    }
+}
+
 impl Deref for Running {
     type Target = Session;
 
@@ -215,14 +253,24 @@ impl super::lifecycle::Session for Running {
             }
             return Err(to_py_err(error));
         }
-        // A node's start is done: its server publishes, and its client is
-        // filled. Nothing here fails.
+        // A node's start is done once its client is filled, and then its
+        // server publishes: nothing fails after that. A client that can't
+        // be filled stops the run, and the server takes its objects back.
         if let Some(start) = self.node.take() {
+            if let Err(error) = self.seat_node_client(&start).await {
+                let _ = (**self).stop().await;
+                if let Some(mut server) = start.server
+                    && let Some(session) = self.session.take()
+                    && let Ok(database) = session.into_database().await
+                {
+                    server.take_back(database);
+                }
+                return Err(error);
+            }
             if let Some(server) = start.server {
                 self.server_started = Some(server.started_flag());
                 server.publish();
             }
-            self.client(start.client, start.state, &start.settings)?;
         }
         Ok(())
     }

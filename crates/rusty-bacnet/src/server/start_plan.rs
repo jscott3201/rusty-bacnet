@@ -1,15 +1,22 @@
 //! What a start takes from a Python `BACnetServer`, and the steps a
 //! standalone server's `start()` and a node's start share (#2617).
 //!
-//! [`BACnetServer::start_plan`] reads what the server was configured with
-//! when a start is asked for. [`StartPlan::take`] makes the checks a start
-//! makes before it takes the registrations, under the registrations' lock,
-//! and takes them ([`StartClaim`]). The [`TakenStart`] then gives the
-//! Device its Audit recipient, the Rust server builder its Audit routes,
-//! sink and settings, and fills the database; a refused build hands the
-//! database back to [`TakenStart::take_back`], and dropping the start
-//! gives back what it took. [`TakenStart::publish`] ends a start that
+//! [`BACnetServer::start_plan`] reads, all at once, what the server was
+//! configured with when a start is asked for: the Audit recipient,
+//! Reporters, Audit Log parents, bindings and sink, and the settings.
+//! [`StartPlan::take`] makes the checks a start makes before it takes the
+//! registrations, under the registrations' lock, gives the Reporters and
+//! Audit Logs added since the last run their configured settings, and
+//! takes the registrations ([`StartClaim`]). The [`TakenStart`] then gives
+//! the Device its Audit recipient, the Rust server builder its Audit
+//! routes, sink and settings, and fills the database; a refused build
+//! hands the database back to [`TakenStart::take_back`], and dropping the
+//! start gives back what it took. [`TakenStart::publish`] ends a start that
 //! succeeded.
+//!
+//! Only the objects are a run's own: the configuration stays the server's,
+//! in force for the next start and open to change between runs (lead
+//! decision, 2026-12-15). After a stop the program adds its objects again.
 //!
 //! A standalone server takes its plan in `start()` itself. A node takes it
 //! in its own start's preparation, once its lifecycle has admitted the
@@ -23,14 +30,14 @@ use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::server::{self, ServerBuilder};
 use bacnet_transport::port::TransportPort;
-use bacnet_types::constructed::BACnetRecipient;
+use bacnet_types::constructed::{BACnetDeviceObjectReference, BACnetRecipient};
 use bacnet_types::error::Error;
 use bacnet_types::protocol_revision::ProtocolRevision;
 use bacnet_types::sync::MutexExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use super::audit_configuration::{self, AuditNotificationSink};
+use super::audit_configuration::{self, AuditNotificationSink, ReporterConfiguration};
 use super::start_claim::{StartCells, StartClaim};
 use super::{BACnetServer, ForwarderSaveCounterEntry, ServerSettings, already_started};
 
@@ -42,9 +49,18 @@ pub(crate) struct StartPlan {
     live_forwarder_save_counters: Arc<std::sync::Mutex<Vec<ForwarderSaveCounterEntry>>>,
     audit_notification_sink: Option<AuditNotificationSink>,
     audit_reporters: Option<server::AuditReportersConfig>,
+    reporter_configs: Vec<ReporterConfiguration>,
+    audit_log_parents: std::collections::BTreeMap<
+        bacnet_types::primitives::ObjectIdentifier,
+        BACnetDeviceObjectReference,
+    >,
     device_bindings: Vec<server::DeviceBinding>,
+    recipient: Option<BACnetRecipient>,
     audit_recipient_policy: ObjectAuditPolicy,
     settings: ServerSettings,
+    /// The event loop `after_reinitialize` is to be bound to, read when the
+    /// start was asked for and bound once its checks pass.
+    event_loop: Option<Py<PyAny>>,
     device_instance: u32,
     /// The B/IP broadcast address a recipient is checked against, `None`
     /// on other links; `Err` when the configured one doesn't parse, which
@@ -60,16 +76,19 @@ pub(crate) struct TakenStart {
     audit_notification_sink: Option<AuditNotificationSink>,
     audit_reporters: Option<server::AuditReportersConfig>,
     device_bindings: Vec<server::DeviceBinding>,
+    recipient: Option<BACnetRecipient>,
     audit_recipient_policy: ObjectAuditPolicy,
     settings: ServerSettings,
+    event_loop: Option<Py<PyAny>>,
 }
 
 impl BACnetServer {
-    /// What a start of this server takes and checks, read now. Binds the
-    /// `after_reinitialize` callable to the running event loop, so call it
-    /// with the interpreter attached, in the call that asks for the start.
+    /// What a start of this server takes and checks, read now, in the call
+    /// that asks for the start: it reads the running event loop, which
+    /// [`TakenStart::bind_event_loop`] binds `after_reinitialize` to once
+    /// the start's checks have passed.
     pub(crate) fn start_plan(&self, py: Python<'_>) -> PyResult<StartPlan> {
-        self.settings.bind_event_loop(py)?;
+        let event_loop = self.settings.running_loop(py)?;
         let bip_broadcast = if self.transport_type == "bip" {
             self.broadcast_address
                 .parse::<std::net::Ipv4Addr>()
@@ -82,19 +101,19 @@ impl BACnetServer {
             cells: StartCells {
                 pending_objects: Arc::clone(&self.pending_objects),
                 pending_forwarder_save_counters: Arc::clone(&self.pending_forwarder_save_counters),
-                audit_recipient: Arc::clone(&self.audit_recipient),
-                forwarding_configuration_started: Arc::clone(
-                    &self.forwarding_configuration_started,
-                ),
                 start_in_flight: Arc::clone(&self.start_in_flight),
             },
             started: Arc::clone(&self.started),
             live_forwarder_save_counters: Arc::clone(&self.forwarder_save_counters),
             audit_notification_sink: self.audit_notification_sink,
             audit_reporters: self.audit_reporters.clone(),
+            reporter_configs: self.audit_reporter_configs.clone(),
+            audit_log_parents: self.audit_log_parents.clone(),
             device_bindings: self.device_bindings.values().cloned().collect(),
+            recipient: self.audit_recipient.clone(),
             audit_recipient_policy: self.audit_recipient_policy,
             settings: self.settings.clone(),
+            event_loop,
             device_instance: self.device_instance,
             bip_broadcast,
         })
@@ -120,7 +139,9 @@ impl StartPlan {
     /// registrations' lock: the Audit notification sink and Reporters
     /// against the objects added, the Audit recipient they need, each
     /// forwarding Audit Log's parent, and `more` (a standalone server's
-    /// registered port). A refusal here takes nothing.
+    /// registered port). The Audit Logs and Reporters added get their
+    /// configured parents and settings, which they already have unless
+    /// they were added again after a stop. A refusal here takes nothing.
     pub(crate) fn take(
         self,
         more: impl FnOnce(&[Box<dyn BACnetObject + Send>]) -> PyResult<()>,
@@ -131,13 +152,11 @@ impl StartPlan {
         if let Some(sink) = self.audit_notification_sink {
             sink.validate(&pending)?;
         }
-        let audit_recipient = Arc::clone(&self.cells.audit_recipient);
-        let mut recipient_input = audit_recipient.locked();
         if let Some(profile) = &self.audit_reporters {
             for reporter in &profile.reporters {
                 audit_configuration::pending_audit_reporter_index(&pending, *reporter)?;
             }
-            let recipient = recipient_input.as_ref().ok_or_else(|| {
+            let recipient = self.recipient.as_ref().ok_or_else(|| {
                 PyValueError::new_err(
                     "target Audit requires configure_audit_recipient before start",
                 )
@@ -152,6 +171,7 @@ impl StartPlan {
                 "recipient",
             )?;
         }
+        audit_configuration::apply_audit_log_parents(&mut pending, &self.audit_log_parents)?;
         for object in pending.iter() {
             if object
                 .audit_log()
@@ -162,17 +182,13 @@ impl StartPlan {
             }
         }
         more(&pending)?;
+        audit_configuration::apply_reporters(&mut pending, &self.reporter_configs)?;
         // Taken under the registrations' lock, with the forwarders they
         // belong to. The last fallible step: nothing is taken until it has
         // passed.
         let forwarder_save_counters =
             std::mem::take(&mut *self.cells.pending_forwarder_save_counters.locked());
-        let claim = StartClaim::take(
-            self.cells,
-            &mut pending,
-            forwarder_save_counters,
-            recipient_input.take(),
-        );
+        let claim = StartClaim::take(self.cells, &mut pending, forwarder_save_counters);
         Ok(TakenStart {
             claim,
             started: self.started,
@@ -180,8 +196,10 @@ impl StartPlan {
             audit_notification_sink: self.audit_notification_sink,
             audit_reporters: self.audit_reporters,
             device_bindings: self.device_bindings,
+            recipient: self.recipient,
             audit_recipient_policy: self.audit_recipient_policy,
             settings: self.settings,
+            event_loop: self.event_loop,
         })
     }
 }
@@ -189,7 +207,16 @@ impl StartPlan {
 impl TakenStart {
     /// The target Audit recipient the server was configured with, if any.
     pub(crate) fn recipient(&self) -> Option<&BACnetRecipient> {
-        self.claim.recipient()
+        self.recipient.as_ref()
+    }
+
+    /// Bind `after_reinitialize` to the event loop the start was asked for
+    /// on: called once the start's checks have passed, so a start refused
+    /// beside a running owner leaves that owner's loop.
+    pub(crate) fn bind_event_loop(&mut self, py: Python<'_>) {
+        if let Some(event_loop) = self.event_loop.take() {
+            self.settings.bind_event_loop(py, event_loop);
+        }
     }
 
     /// Give `device` the target Audit recipient and the Audit policy it
@@ -198,7 +225,7 @@ impl TakenStart {
         &self,
         device: &mut bacnet_objects::device::DeviceAuthority<'_>,
     ) -> Result<(), Error> {
-        if let Some(recipient) = self.claim.recipient() {
+        if let Some(recipient) = &self.recipient {
             device.provision_audit_recipient(recipient.clone())?;
             device.set_audit_policy(self.audit_recipient_policy);
         }

@@ -36,7 +36,18 @@ A start takes the objects added to `node.server` and builds the node
 from them; `close()` stops it. After `close()` the program adds its
 objects again before the next `start()`: the run's objects, with
 what peers wrote to them, go with it. A start refused before the node
-runs gives the objects back.
+runs gives the objects back. The server's configuration (its Audit
+recipient, Reporters and their settings, Audit Log parents, device
+bindings and Audit sink) stays in force for the next start, and may
+change between runs.
+
+A start that is cancelled, or that `close()` meets, gives the
+objects back only while it has not yet put them in the node's
+database, which it does just before it opens the link. After that they
+are spent: a start cancelled while it opens the link drops them, and
+one cancelled once the link is open finishes, then stops the run. The
+awaiting call sees CancelledError either way, so add the objects again
+before the next start.
 
 Each constructor takes its link's keywords without a link prefix
 (`hub`, not `sc_hub`), and a keyword of another link is a
@@ -290,7 +301,8 @@ def start(self) -> Awaitable[None]
 
 Take the objects added to `node.server`, build the node on its
 link and start both roles. A second start while it runs raises
-BacnetStateError.
+BacnetStateError. A start cancelled once it has put the objects in
+the node's database spends them (see the class docs).
 
 ### BACnetNode.close
 

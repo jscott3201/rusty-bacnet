@@ -181,6 +181,18 @@ class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     rb.PropertyValue.boolean(False))
                 await peer.client.read_property(address, AV1, P.OBJECT_NAME)
 
+    async def test_the_nodes_client_works_on_a_second_run(self):
+        owner = node()
+        other = BACnetNode.bip(INSTANCE + 1, **LOOPBACK)
+        other.server.add_analog_input(1, "AI 1", present_value=5.0)
+        async with other:
+            target = await other.local_address()
+            for run in (1, 2):
+                with self.subTest(run=run):
+                    async with owner:
+                        value = await owner.client.read_property(target, AI1, P.PRESENT_VALUE)
+                        self.assertEqual(value, rb.PropertyValue.real(5.0))
+
     async def test_a_restart_without_new_objects_serves_the_device_alone(self):
         owner = node()
         async with silent() as peer:
@@ -221,7 +233,52 @@ class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         owner = node(reinit_password="secret")
         with self.assertRaisesRegex(rb.BacnetError, "reinit_password needs on_reinitialize"):
             await owner.start()
+        # The Rust node refused it once it held the objects: they are back.
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            owner.server.add_analog_input(1, "AI 1")
         await owner.close()
+
+    async def test_an_ipv6_port_in_use_gives_the_objects_back(self):
+        # The B/IPv6 link binds only as the Rust node starts, with the
+        # objects in its database.
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as taken:
+            taken.bind(("::1", 0))
+            port = taken.getsockname()[1]
+            owner = BACnetNode.ipv6(1234, interface="::1", port=port)
+            owner.server.add_analog_input(1, "AI 1", present_value=3.0)
+            with self.assertRaises(rb.BacnetError):
+                await owner.start()
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                owner.server.add_analog_input(1, "AI 1")
+        async with owner:
+            value = await owner.server.read_property(AI1, P.PRESENT_VALUE)
+            self.assertEqual(value, rb.PropertyValue.real(3.0))
+
+    async def test_a_start_from_another_loop_leaves_the_runs_loop(self):
+        # after_reinitialize runs on the loop of the start that ran the
+        # node. A second start, refused, or an `async with` that takes the
+        # running node, from another loop, does not repoint it.
+        ran_on = []
+        owner = node(on_reinitialize=lambda request: None,
+                     after_reinitialize=lambda request: ran_on.append(asyncio.get_running_loop()))
+
+        def elsewhere():
+            async def attempts():
+                with self.assertRaises(RuntimeError):
+                    await owner.start()
+                await owner.__aenter__()
+            asyncio.run(attempts())
+
+        async with owner:
+            await asyncio.to_thread(elsewhere)
+            client = rb.BACnetClient(interface="127.0.0.1", port=0, apdu_timeout_ms=1000)
+            async with client:
+                await client.reinitialize_device(await owner.local_address(),
+                                                rb.ReinitializedState.COLDSTART)
+            async with asyncio.timeout(5):
+                while not ran_on:
+                    await asyncio.sleep(0.01)
+        self.assertIs(ran_on[0], asyncio.get_running_loop())
 
     async def test_a_silent_node_answers_no_who_is(self):
         async with silent() as quiet, node() as device, silent() as asker:

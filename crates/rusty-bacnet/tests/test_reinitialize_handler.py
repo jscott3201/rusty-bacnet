@@ -337,6 +337,31 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 await self.run_server(owner, exchange)
                 self.assertEqual(notified, [5])
 
+    async def test_a_refused_start_from_another_loop_leaves_the_runs_loop(self):
+        """A second start() from another event loop is refused, and the
+        running server's after_reinitialize stays on the loop it started on
+        (#2617)."""
+        ran_on = []
+
+        def record(request):
+            ran_on.append(asyncio.get_running_loop())
+            self.peer.mark()
+
+        owner = server(on_reinitialize=lambda request: None, after_reinitialize=record)
+
+        def elsewhere():
+            async def refused():
+                with self.assertRaises(RuntimeError):
+                    await owner.start()
+            asyncio.run(refused())
+
+        async def exchange(address):
+            await asyncio.to_thread(elsewhere)
+            self.assertEqual(await self.peer.ask(address, 6, S.COLDSTART), ack(6))
+            self.assertEqual(await self.peer.take(), MARKER)
+        await self.run_server(owner, exchange)
+        self.assertEqual(ran_on, [asyncio.get_running_loop()])
+
     async def test_after_reinitialize_never_runs_for_a_refusal(self):
         notified = []
 

@@ -133,18 +133,75 @@ impl AuditNotificationSink {
 }
 
 impl BACnetServer {
+    /// Refuse a change to the Audit configuration while a start holds it or
+    /// the server runs. Between runs it may change, and what was given
+    /// stays in force for the next start (lead decision, 2026-12-15).
     fn check_forwarding_configuration(&self) -> PyResult<()> {
-        if self
-            .forwarding_configuration_started
-            .load(Ordering::Acquire)
-            || self.started.load(Ordering::Acquire)
-        {
+        if self.start_in_flight.load(Ordering::Acquire) || self.started.load(Ordering::Acquire) {
             return Err(already_started(
-                "cannot configure bindings or Audit parents after start() has consumed configuration",
+                "cannot configure bindings or Audit settings while start() is in progress or \
+                 the server runs",
             ));
         }
         Ok(())
     }
+}
+
+/// Give the selected Reporters among `pending` their settings: each is
+/// checked before any changes. Called by `configure_audit_reporters` and
+/// again by each start, for the Reporters added since the last run.
+pub(super) fn apply_reporters(
+    pending: &mut [Box<dyn BACnetObject + Send>],
+    configs: &[ReporterConfiguration],
+) -> PyResult<()> {
+    let indices = configs
+        .iter()
+        .map(|value| pending_audit_reporter_index(pending, value.identifier))
+        .collect::<PyResult<Vec<_>>>()?;
+    for index in &indices {
+        pending[*index]
+            .audit_reporter_mut()
+            .ok_or_else(|| {
+                PyValueError::new_err("selected object lacks concrete Reporter authority")
+            })?
+            .validate_installation()
+            .map_err(to_py_err)?;
+    }
+    for (config, index) in configs.iter().zip(indices) {
+        pending[index]
+            .audit_reporter_mut()
+            .ok_or_else(|| {
+                PyValueError::new_err("selected object lacks concrete Reporter authority")
+            })?
+            .configure(
+                config.level,
+                config.operations,
+                config.confirmed,
+                config.selectors.clone(),
+                config.priorities,
+                config.maximum_send_delay,
+            )
+            .map_err(to_py_err)?;
+    }
+    Ok(())
+}
+
+/// Give each Audit Log among `pending` the parent configured for it, if
+/// any: a log not added again since the last run keeps its entry for a
+/// later one.
+pub(super) fn apply_audit_log_parents(
+    pending: &mut [Box<dyn BACnetObject + Send>],
+    parents: &std::collections::BTreeMap<ObjectIdentifier, BACnetDeviceObjectReference>,
+) -> PyResult<()> {
+    for object in pending.iter_mut() {
+        let Some(parent) = parents.get(&object.object_identifier()) else {
+            continue;
+        };
+        if let Some(log) = object.audit_log_mut() {
+            log.set_parent(parent.clone()).map_err(to_py_err)?;
+        }
+    }
+    Ok(())
 }
 
 #[pymethods]
@@ -158,39 +215,14 @@ impl BACnetServer {
         {
             let mut pending = self.lock_pending();
             self.check_forwarding_configuration()?;
-            let indices = configs
-                .iter()
-                .map(|value| pending_audit_reporter_index(&pending, value.identifier))
-                .collect::<PyResult<Vec<_>>>()?;
-            for index in &indices {
-                pending[*index]
-                    .audit_reporter_mut()
-                    .ok_or_else(|| {
-                        PyValueError::new_err("selected object lacks concrete Reporter authority")
-                    })?
-                    .validate_installation()
-                    .map_err(to_py_err)?;
-            }
-            for (config, index) in configs.into_iter().zip(indices) {
-                pending[index]
-                    .audit_reporter_mut()
-                    .ok_or_else(|| {
-                        PyValueError::new_err("selected object lacks concrete Reporter authority")
-                    })?
-                    .configure(
-                        config.level,
-                        config.operations,
-                        config.confirmed,
-                        config.selectors,
-                        config.priorities,
-                        config.maximum_send_delay,
-                    )
-                    .map_err(to_py_err)?;
-            }
+            apply_reporters(&mut pending, &configs)?;
         }
         self.audit_reporters = Some(server::AuditReportersConfig {
             reporters: identities,
         });
+        // Kept for each later start, which gives the Reporters added again
+        // after a stop the same settings.
+        self.audit_reporter_configs = configs;
         Ok(())
     }
 
@@ -213,7 +245,7 @@ impl BACnetServer {
         let policy = crate::object_audit_policy::parse(audit_level, auditable_operations, None)?;
         self.validate_audit_recipient_input(&value)?;
         self.check_forwarding_configuration()?;
-        *self.audit_recipient.locked() = Some(value);
+        self.audit_recipient = Some(value);
         self.audit_recipient_policy = policy;
         Ok(())
     }
@@ -258,7 +290,7 @@ impl BACnetServer {
     /// Invalid/missing/duplicate local instances leave the registered object unchanged.
     #[pyo3(signature = (instance, *, parent_device_instance, parent_audit_log_instance))]
     fn configure_audit_log_parent(
-        &self,
+        &mut self,
         instance: &Bound<'_, PyAny>,
         parent_device_instance: &Bound<'_, PyAny>,
         parent_audit_log_instance: &Bound<'_, PyAny>,
@@ -277,21 +309,26 @@ impl BACnetServer {
         if device.instance_number() == self.device_instance {
             return Err(PyValueError::new_err("parent Device must be remote"));
         }
-        let mut pending = self.lock_pending();
-        self.check_forwarding_configuration()?;
-        let index = pending_audit_log_index(&pending, object_id)?;
-        pending[index]
-            .audit_log_mut()
-            .map_or_else(
-                || Err(bacnet_objects::traits::not_supported()),
-                |log| {
-                    log.set_parent(BACnetDeviceObjectReference {
-                        device_identifier: Some(device),
-                        object_identifier: parent_log,
-                    })
-                },
-            )
-            .map_err(to_py_err)
+        let parent = BACnetDeviceObjectReference {
+            device_identifier: Some(device),
+            object_identifier: parent_log,
+        };
+        {
+            let mut pending = self.lock_pending();
+            self.check_forwarding_configuration()?;
+            let index = pending_audit_log_index(&pending, object_id)?;
+            pending[index]
+                .audit_log_mut()
+                .map_or_else(
+                    || Err(bacnet_objects::traits::not_supported()),
+                    |log| log.set_parent(parent.clone()),
+                )
+                .map_err(to_py_err)?;
+        }
+        // Kept for each later start, which gives the log the same parent
+        // when it is added again after a stop.
+        self.audit_log_parents.insert(object_id, parent);
+        Ok(())
     }
 
     /// Select one registered Audit Log before start(), with an explicit static policy.
@@ -423,7 +460,9 @@ pub(crate) fn reporter_auditable_operations(
     AuditOperationFlags::from_bits(bits).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
-struct ReporterConfiguration {
+/// One Reporter's settings, as `configure_audit_reporters` takes them.
+#[derive(Clone)]
+pub(super) struct ReporterConfiguration {
     identifier: ObjectIdentifier,
     level: AuditLevel,
     operations: AuditOperationFlags,

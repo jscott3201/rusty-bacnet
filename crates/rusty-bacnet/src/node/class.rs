@@ -35,6 +35,10 @@ use crate::client::{BACnetClient, ClientInner, Owner, SeatSettings};
 use crate::errors::to_py_err;
 use crate::server::{BACnetServer, StartPlan, TakenStart};
 
+#[cfg(test)]
+#[path = "class_tests.rs"]
+mod tests;
+
 /// A node's Device: its identity and what its start builds with it.
 #[derive(Clone)]
 pub(crate) struct NodeDevice {
@@ -109,7 +113,9 @@ impl PyBACnetNode {
     }
 
     /// The future a start awaits, `reenter` for `async with`, which takes
-    /// a running node as it is.
+    /// a running node as it is. What the server was configured with is
+    /// read here, all at once, when the start is asked for; the objects
+    /// when the start takes them.
     fn start_future<'py>(&self, py: Python<'py>, reenter: bool) -> PyResult<Prepare> {
         crate::logging_bridge::refresh_at_start(py);
         let plan = match &self.server {
@@ -190,6 +196,13 @@ impl Prepare {
         let (mut server, built) = match (&config.device, plan) {
             (Some(device), Some(plan)) => {
                 let mut taken = plan.take(|_| Ok(()))?;
+                // Only a start that passed its checks points
+                // after_reinitialize at its event loop: an `async with` on a
+                // running node, or a refused start, leaves the run's.
+                crate::py_async::attach(|py| {
+                    taken.bind_event_loop(py);
+                    Ok(())
+                })?;
                 // The server's Audit routes and settings first: a binding
                 // refused here leaves the objects to be given back.
                 let builder =

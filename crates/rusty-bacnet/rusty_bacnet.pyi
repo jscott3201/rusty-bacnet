@@ -9776,9 +9776,10 @@ class BACnetServer:
         Other transports or parsed address lengths raise ValueError without retention.
         The shared parser's broader grammar remains available to other APIs, not bindings.
         Invalid instance/address or duplicate Device raises ValueError. No overwrite,
-        routing or discovery. Syntax validation precedes the frozen-state check; after
-        start() consumes configuration, parseable calls raise RuntimeError before the
-        transport/shape checks, including after stop. start() refuses a binding at a
+        routing or discovery. Syntax validation precedes the state check: while a
+        start is in progress or the server runs, parseable calls raise RuntimeError
+        before the transport/shape checks. After stop() they work again, and the
+        bindings stay in force for the next start. start() refuses a binding at a
         broadcast or other group address of the link (a multicast address,
         255.255.255.255, or the broadcast IP at another port), raising BacnetError
         naming the device and the address; bind each device at its unicast address.
@@ -9791,8 +9792,9 @@ class BACnetServer:
 
         Identifiers are integers in 0..=4194303, not bool. Invalid/missing/duplicate
         local logs or a local parent Device raise ValueError without mutation.
-        Startup revalidates local identity; settings freeze at ownership transfer.
-        Reapply on a new server after reopen. Only the selected inbound sink forwards,
+        Startup revalidates local identity. While a start is in progress or the
+        server runs it raises RuntimeError. The parent stays in force: a log
+        added again after stop() gets it at the next start. Only the selected inbound sink forwards,
         using a configured direct B/IP binding with the existing one-attempt confirmed
         policy, never deletion or a durable queue. IPv6/SC/MS/TP forwarding is not exposed.
         """
@@ -9817,8 +9819,10 @@ class BACnetServer:
         requires provision even at Audit_Level NONE. Add Device routes with
         add_device_binding independently. Missing Device routes start with
         CONFIGURATION_ERROR; live changes require usable old and new routes.
-        This setter freezes at ownership transfer. Use Device property writes
-        after start for atomic old/new delivery. No NULL recipient sentinel.
+        While a start is in progress or the server runs it raises RuntimeError;
+        the recipient stays in force for each later start, and may change
+        after stop(). Use Device property writes after start for atomic
+        old/new delivery. No NULL recipient sentinel.
 
         The Device serves Audit_Level and Auditable_Operations beside the
         recipient, both writable. audit_level and auditable_operations take
@@ -9834,7 +9838,9 @@ class BACnetServer:
         Invalid instance values (including bool and non-int), duplicate identities,
         invalid settings or missing objects raise ValueError. Wrong container types
         and wrong types for other setting fields raise TypeError. The entire input
-        is copied and validated before pending changes. Startup freezes this API.
+        is copied and validated before pending changes. While a start is in
+        progress or the server runs it raises RuntimeError. The settings stay
+        in force: Reporters added again after stop() get them at the next start.
         Omitted optional fields reset to catch-all selectors, all priorities and
         absent delay/control properties. maximum_send_delay accepts None or an
         integer 0..3600: zero exposes immediate Maximum_Send_Delay/Send_Now;
@@ -10868,9 +10874,8 @@ class BACnetServer:
         """Start the server and begin accepting BACnet requests.
 
         Every registration was checked at its ``add_*`` call, so the database
-        takes them all. A refused start keeps them, with the Audit recipient,
-        the forwarders' save counters and the forwarding configuration, for
-        the next call: a ``registered_network_port`` that names no port or
+        takes them all. A refused start keeps them, with the forwarders' save
+        counters, for the next call: a ``registered_network_port`` that names no port or
         differs from the transport's, an SC hub that refuses the dial, a
         Device that cannot be prepared (#2748), and a refusal from the Rust
         server's own start, such as a port already in use or start-up
@@ -10886,6 +10891,12 @@ class BACnetServer:
         selection and a second ``start()`` while a start is in progress. An endpoint's server
         (``await endpoint.server()``) raises RuntimeError: it started with its
         endpoint.
+
+        A start takes the registered objects; after ``stop()``, add them
+        again before the next start. The Audit configuration (recipient,
+        Reporters and their settings, Audit Log parents, device bindings and
+        sink) is not taken: it stays in force for the next start, and may
+        change between runs.
         """
         ...
 
@@ -12086,7 +12097,18 @@ class BACnetNode:
     from them; ``close()`` stops it. After ``close()`` the program adds its
     objects again before the next ``start()``: the run's objects, with
     what peers wrote to them, go with it. A start refused before the node
-    runs gives the objects back.
+    runs gives the objects back. The server's configuration (its Audit
+    recipient, Reporters and their settings, Audit Log parents, device
+    bindings and Audit sink) stays in force for the next start, and may
+    change between runs.
+
+    A start that is cancelled, or that ``close()`` meets, gives the
+    objects back only while it has not yet put them in the node's
+    database, which it does just before it opens the link. After that they
+    are spent: a start cancelled while it opens the link drops them, and
+    one cancelled once the link is open finishes, then stops the run. The
+    awaiting call sees CancelledError either way, so add the objects again
+    before the next start.
 
     Each constructor takes its link's keywords without a link prefix
     (``hub``, not ``sc_hub``), and a keyword of another link is a
@@ -12322,7 +12344,8 @@ class BACnetNode:
     def start(self) -> Awaitable[None]:
         """Take the objects added to ``node.server``, build the node on its
         link and start both roles. A second start while it runs raises
-        BacnetStateError."""
+        BacnetStateError. A start cancelled once it has put the objects in
+        the node's database spends them (see the class docs)."""
         ...
     def close(self) -> Awaitable[None]:
         """Stop both roles and release the link; safe before start and

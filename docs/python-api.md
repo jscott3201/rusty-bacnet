@@ -5987,13 +5987,15 @@ finally:
 - Malformed address strings raise `ValueError`; non-string addresses raise
   `TypeError`. Instance and address syntax validation precede the frozen-state
   check. For parsed bindings, frozen-state rejection precedes the new transport
-  and six-byte shape checks. Configuration calls with otherwise valid inputs after
-  `start()` takes the registrations raise `RuntimeError`, including while startup
-  is in flight and after stop.
-  A refused start, the Rust server's own startup included (#2752), does not freeze
-  these settings and keeps the registrations. After a stop, recreate the server,
-  register the same storage paths and reapply settings on reopen: parent
-  references and bindings are not durable snapshot data.
+  and six-byte shape checks. Configuration calls with otherwise valid inputs
+  raise `RuntimeError` while a start is in progress or the server runs.
+  A refused start, the Rust server's own startup included (#2752), keeps the
+  registrations. The configuration is the server's, not a run's (#2617): after
+  `stop()` the program adds its objects again, and the next start gives the
+  Audit Logs and Reporters among them the parents and Reporter settings
+  configured before, with the same recipient, bindings and sink. Each may be
+  changed between runs. Parent references and bindings are not durable
+  snapshot data: a new server is configured again.
 
 Only the **selected inbound sink** forwards accepted batches that change retained
 record content. Parent configuration alone does not enable receipt or Reporter
@@ -8588,7 +8590,17 @@ raise `RuntimeError`, as does `async with node.client`.
 A start takes the objects added to `node.server` and builds the node from
 them; `close()` stops it. After `close()`, add the objects again before the
 next `start()`: the run's objects, and what peers wrote to them, go with it.
-A start refused before the node runs gives the objects back.
+A start refused before the node runs gives the objects back. The server's
+configuration (its Audit recipient, Reporters and their settings, Audit Log
+parents, device bindings and Audit sink) stays in force for the next start,
+and may change between runs.
+
+A start that is cancelled, or that a `close()` meets, gives the objects back
+only while it has not yet put them in the node's database, which it does just
+before it opens the link. After that they are spent: a start cancelled while
+it opens the link drops them, and one cancelled once the link is open
+finishes, then stops the run. The awaiting call sees `CancelledError` either
+way, so add the objects again before the next start.
 
 Each constructor takes its link's keywords without a link prefix (`interface`,
 `port`; on B/IP also `broadcast_address`, `bbmd`, `foreign_device`,
