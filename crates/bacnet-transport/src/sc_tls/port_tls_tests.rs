@@ -164,24 +164,53 @@ fn the_pem_encoder_round_trips_every_length() {
     }
 }
 
+/// A hub dialer's clone has its own port configuration, made from what the
+/// dialer was built with: a set restored on one, or a dial begun through
+/// it, leaves the other as built and free to restore.
+#[tokio::test]
+async fn a_hub_dialer_s_clones_change_apart() {
+    let site = Site::new();
+    let first = crate::sc::ScHubDialer::new(
+        "wss://hub.example/",
+        site.node(&[&site.first, &site.second]),
+    );
+    let as_built = first.port_tls().certificates();
+    let second = first.clone();
+    let set = stored(site.set_of(&site.second));
+    assert_eq!(first.port_tls().restore_stored(&set), Ok(None));
+    assert_eq!(first.port_tls().certificates(), set.certificates);
+    assert_eq!(second.port_tls().certificates(), as_built);
+    assert_eq!(first.clone().port_tls().certificates(), as_built);
+
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = closed.local_addr().unwrap();
+    drop(closed);
+    assert!(
+        bounded(first.port_tls().dial_hub(&url(addr)))
+            .await
+            .is_err()
+    );
+    assert_eq!(second.port_tls().restore_stored(&set), Ok(None));
+    assert_eq!(second.port_tls().certificates(), set.certificates);
+}
+
 /// The stored set goes in force before the first dial, with the start's
-/// verdict, and never once a dial has begun; the start then finds it
-/// running and changes nothing, and refuses any other set. A setting
-/// turned on is refused: the link holds no direct connection.
+/// verdict and its direct-connect settings, and never once a dial has
+/// begun; the start then finds it running and changes nothing, and
+/// refuses any other set.
 #[tokio::test]
 async fn a_stored_set_runs_before_the_first_dial_and_never_after() {
     let site = Site::new();
     let port = ScPortTls::new(site.node(&[&site.first, &site.second]));
+    assert!(port.initiates() && port.accepts(), "on until stored off");
     let mut on = stored(site.set_of(&site.second));
     on.direct_accept = Some(true);
-    let refused = port.restore_stored(&on).unwrap_err();
-    assert_eq!(
-        refused.property,
-        Some(PropertyIdentifier::SC_DIRECT_CONNECT_ACCEPT_ENABLE)
-    );
+    assert_eq!(port.restore_stored(&on), Ok(None));
+    assert!(port.accepts() && !port.initiates());
     let set = stored(site.set_of(&site.second));
     assert_eq!(port.restore_stored(&set), Ok(None));
     assert_eq!(port.certificates(), set.certificates);
+    assert!(!port.initiates() && !port.accepts());
 
     let restore = port.restore_at_start(&set).unwrap();
     assert_eq!(restore.outside_validity, None);
@@ -243,11 +272,11 @@ async fn the_new_issuers_must_verify_the_hub_s_chain() {
     let hub_url = url(hub.local_addr().unwrap());
     let port = ScPortTls::new(site.node(&[&site.first]));
 
-    let unchecked = port.prepare(&written(site.set_of(&site.second)));
+    let unchecked = port.prepare(&written(site.set_of(&site.second)), Default::default());
     assert!(unchecked.is_ok(), "no chain held: {:?}", unchecked.err());
 
     let _ws = bounded(port.dial_hub(&hub_url)).await.unwrap();
-    let Err(refusal) = port.prepare(&written(site.set_of(&site.second))) else {
+    let Err(refusal) = port.prepare(&written(site.set_of(&site.second)), Default::default()) else {
         panic!("the hub's chain does not verify under the second CA");
     };
     assert_eq!(
@@ -260,7 +289,7 @@ async fn the_new_issuers_must_verify_the_hub_s_chain() {
     );
     let mut both = site.set_of(&site.second);
     both.issuers[1] = site.first.pem().into_bytes();
-    assert!(port.prepare(&written(both)).is_ok());
+    assert!(port.prepare(&written(both), Default::default()).is_ok());
 
     // A hub reissued under the second CA is refused under the first: the
     // operator's new issuer goes ahead, and so does a set that would refuse
@@ -271,9 +300,17 @@ async fn the_new_issuers_must_verify_the_hub_s_chain() {
     assert!(bounded(refused.dial_hub(&reissued_url)).await.is_err());
     let mut with_second = site.set_of(&site.first);
     with_second.issuers[1] = site.second.pem().into_bytes();
-    assert!(refused.prepare(&written(with_second)).is_ok());
+    assert!(
+        refused
+            .prepare(&written(with_second), Default::default())
+            .is_ok()
+    );
     let first_only = site.set_of(&site.first);
-    assert!(refused.prepare(&written(first_only)).is_ok());
+    assert!(
+        refused
+            .prepare(&written(first_only), Default::default())
+            .is_ok()
+    );
 }
 
 /// Only a chain a dial under the running configuration took can refuse a
@@ -293,13 +330,18 @@ async fn only_a_hub_the_running_trust_took_can_refuse_a_change() {
     let mut keeps = site.set_of(&site.second);
     keeps.issuers[1] = site.first.pem().into_bytes();
     let drops = site.set_of(&site.second);
-    let refuses = |set: &ScPortCertificatePems| port.prepare(&written(set.clone())).is_err();
+    let refuses = |set: &ScPortCertificatePems| {
+        port.prepare(&written(set.clone()), Default::default())
+            .is_err()
+    };
 
     bounded(port.dial_hub(&hub_url)).await.unwrap();
     assert!(refuses(&drops), "the hub the running trust took is cut off");
     assert!(bounded(port.dial_hub(&stranger_url)).await.is_err());
     assert!(!refuses(&keeps), "a stranger's chain blocks an activation");
-    assert!(!refuses(&drops));
+    // The real hub's chain is kept beside the stranger's: a stranger who
+    // answers after it does not turn the check into a log line.
+    assert!(refuses(&drops), "a stranger's chain hid the hub's");
 
     let resumed = bounded(port.dial_hub(&hub_url)).await.unwrap();
     assert_eq!(
@@ -308,10 +350,37 @@ async fn only_a_hub_the_running_trust_took_can_refuse_a_change() {
     );
     assert!(refuses(&drops), "a resumed dial gives the hub's chain");
 
-    port.prepare(&written(keeps)).unwrap().swap().unwrap().run();
+    port.prepare(&written(keeps), Default::default())
+        .unwrap()
+        .swap()
+        .unwrap()
+        .run();
     assert!(!refuses(&drops), "taken before the swap");
     bounded(port.dial_hub(&hub_url)).await.unwrap();
     assert!(refuses(&drops), "taken again under the new configuration");
+}
+
+/// A hub the running trust took, then reissued under an issuer it does
+/// not trust: the operator's set that drops the old issuer for the new
+/// one takes the later chain, so it goes ahead even though it refuses
+/// the chain taken before; a set that takes neither is refused.
+#[tokio::test]
+async fn a_reissued_hub_s_later_chain_lets_its_new_issuer_in() {
+    let site = Site::new();
+    let hub = site.hub(&site.first).await;
+    let port = ScPortTls::new(site.node(&[&site.first]));
+    bounded(port.dial_hub(&url(hub.local_addr().unwrap())))
+        .await
+        .unwrap();
+    let reissued = site.hub(&site.second).await;
+    let reissued_url = url(reissued.local_addr().unwrap());
+    assert!(bounded(port.dial_hub(&reissued_url)).await.is_err());
+
+    let takes_new = port.prepare(&written(site.set_of(&site.second)), Default::default());
+    assert!(takes_new.is_ok(), "{:?}", takes_new.err());
+    let third = Ca::new();
+    let takes_neither = port.prepare(&written(site.set_of(&third)), Default::default());
+    assert!(takes_neither.is_err(), "a set that takes neither chain");
 }
 
 /// The swap installs new TLS configurations: a session from before it is
@@ -327,8 +396,12 @@ async fn a_swap_resumes_nothing_and_closes_a_dial_it_overtook() {
     let again = bounded(port.dial_hub(&hub_url)).await.unwrap();
     assert_eq!(again.peer_info().handshake_kind(), ScHandshakeKind::Resumed);
 
-    let first = port.prepare(&written(site.set_of(&site.first))).unwrap();
-    let overtaken = port.prepare(&written(site.set_of(&site.first))).unwrap();
+    let first = port
+        .prepare(&written(site.set_of(&site.first)), Default::default())
+        .unwrap();
+    let overtaken = port
+        .prepare(&written(site.set_of(&site.first)), Default::default())
+        .unwrap();
     first.swap().unwrap().run();
     assert!(overtaken.swap().is_err());
     let fresh = bounded(port.dial_hub(&hub_url)).await.unwrap();
@@ -340,7 +413,9 @@ async fn a_swap_resumes_nothing_and_closes_a_dial_it_overtook() {
     let dialling = port.clone();
     let dial = tokio::spawn(async move { dialling.dial_hub(&url(relay_addr)).await });
     let (mut held, _) = bounded(relay.accept()).await.unwrap();
-    let swap = port.prepare(&written(site.set_of(&site.first))).unwrap();
+    let swap = port
+        .prepare(&written(site.set_of(&site.first)), Default::default())
+        .unwrap();
     swap.swap().unwrap().run();
     let hub_addr = hub.local_addr().unwrap();
     tokio::spawn(async move {

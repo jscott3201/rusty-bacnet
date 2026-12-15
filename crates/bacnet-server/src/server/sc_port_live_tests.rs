@@ -228,8 +228,10 @@ async fn a_stored_set_that_passes_runs_from_the_first_dial() {
 }
 
 /// Storage that can't be read refuses the build before any connection,
-/// as does a set stored for a port that shares the link with another:
-/// the builder refuses any set once the link has more than one port.
+/// as does a set stored for a port that shares the link with another
+/// (the builder refuses any set once the link has more than one port),
+/// and a direct-connect setting stored on: the builder's link has no
+/// direct function.
 #[tokio::test]
 async fn unreadable_storage_and_a_shared_link_refuse_the_build_before_any_connection() {
     let site = Site::new();
@@ -238,12 +240,20 @@ async fn unreadable_storage_and_a_shared_link_refuse_the_build_before_any_connec
     unreadable.fail_loads("the disk is gone");
     let shared = Arc::new(Store::default());
     shared.put(port(), site.stored([&site.second, &site.first]));
+    let accepting = Arc::new(Store::default());
+    let mut on = site.stored([&site.second, &site.first]);
+    on.direct_accept = true;
+    accepting.put(port(), on);
     for (builder, why) in [
         (
             site.builder(hub, &unreadable),
             "its storage could not be read",
         ),
         (site.builder_of(&[2, 3], hub, &shared), "it shares its link"),
+        (
+            site.builder(hub, &accepting),
+            "the stored values were refused: stored on, but the link was not built to accept",
+        ),
     ] {
         let Err(error) = bounded(builder.build()).await else {
             panic!("refused: {why}");

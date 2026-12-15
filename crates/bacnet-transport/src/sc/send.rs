@@ -43,7 +43,10 @@ impl<W: WebSocketPort> ScTransport<W> {
             }
         }
 
-        let Some(direct) = self.direct_shared().filter(|_| dest_vmac != BROADCAST_VMAC) else {
+        let direct = self.direct_shared();
+        let Some(direct) =
+            direct.filter(|direct| dest_vmac != BROADCAST_VMAC && direct.initiates())
+        else {
             return self.send_via_hub(dest_vmac, npdu, data_attributes).await;
         };
         let (Some(ws_shared), Some(conn)) = (&self.ws_shared, &self.connection) else {

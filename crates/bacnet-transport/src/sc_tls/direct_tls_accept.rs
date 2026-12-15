@@ -120,6 +120,7 @@ pub(super) async fn accept(
         peer_address: peer_addr,
         principal: crate::port::ScPrincipal::from_leaf_sha256(leaf_sha256),
         tls: Arc::new(session),
+        trust: None,
     };
     Some((stream, session))
 }

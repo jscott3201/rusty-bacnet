@@ -386,6 +386,24 @@ impl core::fmt::Debug for ScPortRestore {
     }
 }
 
+/// A BACnet/SC port configuration a link will dial through, before the
+/// link opens (#2852): what an owner that keeps the port's stored set
+/// puts it in force on, so no connection is made under anything else.
+/// Free of any feature, so the restore compiles wherever a link can name
+/// one.
+pub trait ScPortBeforeDial: Send + Sync {
+    /// The certificates in effect, as the port's certificate Files hold
+    /// them; `None` when they don't fit there.
+    fn certificates(&self) -> Option<ScPortCertificatePems>;
+
+    /// Put `stored` in force before the first connection, giving the
+    /// refusal its date alone made; refused once anything has connected.
+    fn restore_stored(
+        &self,
+        stored: &ScPortChanges,
+    ) -> Result<Option<ScPortRefusal>, ScPortRefusal>;
+}
+
 /// What a link prepared for one activation ([`ScPortStatus::prepare`]):
 /// the values checked and everything built to run on them, held until the
 /// activation's guard.

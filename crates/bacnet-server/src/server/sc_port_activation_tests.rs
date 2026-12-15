@@ -548,3 +548,25 @@ async fn a_failed_check_activates_nothing() {
     assert_eq!(site.read(ACCEPT).await, off());
     site.stop().await;
 }
+
+/// The fallback runs on the runtime the activation ran on, whose handle
+/// the reconnect took when it was made: dropped on a thread outside that
+/// runtime, it still runs two seconds later there, not at the drop.
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_dropped_off_its_runtime_still_waits_out_the_fallback_on_it() {
+    use crate::server::sc_port_activation::{RECONNECT_FALLBACK, Reconnect};
+    let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&ran);
+    let reconnect = Reconnect::new(vec![ScPortReconnect::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    })])
+    .unwrap();
+    std::thread::spawn(move || drop(reconnect)).join().unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "ran at the drop");
+    tokio::time::sleep(RECONNECT_FALLBACK - Duration::from_millis(1)).await;
+    settle().await;
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "ran before the fallback");
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    settle().await;
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+}

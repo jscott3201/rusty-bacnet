@@ -141,7 +141,7 @@ pub struct DirectAcceptConfig {
     bind_addr: SocketAddr,
     local_vmac: Vmac,
     device_uuid: [u8; 16],
-    tls: ScNodeTlsConfig,
+    pub(super) tls: ScNodeTlsConfig,
     connect_timeout: Duration,
     idle_timeout: Duration,
     max_established_peers: usize,
@@ -149,6 +149,9 @@ pub struct DirectAcceptConfig {
     npdu_admission_policy: ScNpduAdmissionPolicy,
     max_bvlc_length: u16,
     max_apdu_length: u16,
+    /// The port configuration each accept takes its TLS configuration
+    /// from, in place of `tls`, when built by [`Self::for_port`] (#2852).
+    pub(super) port: Option<super::ScPortTls>,
 }
 
 impl DirectAcceptConfig {
@@ -182,6 +185,7 @@ impl DirectAcceptConfig {
             npdu_admission_policy: ScNpduAdmissionPolicy::default(),
             max_bvlc_length: crate::sc_limits::DEFAULT_MAX_BVLC_LENGTH,
             max_apdu_length: crate::sc_limits::LOCAL_RECEIVE_NPDU_CAPACITY,
+            port: None,
         }
     }
 
@@ -338,6 +342,9 @@ impl DirectListener {
             return refused("direct accepted-peer limit overflows physical socket capacity");
         }
         membership.accepts_up_to(config.max_established_peers);
+        if let Some(port) = &config.port {
+            port.bind_direct(&membership);
+        }
         if config.max_handshakes_per_source == 0 {
             return refused("direct accept handshakes per source must be nonzero");
         }
@@ -630,6 +637,11 @@ async fn serve_connection(
         membership,
         warnings,
     } = shared;
+    // The port's accept setting is off: the connection closes unanswered
+    // (#2852).
+    let Some((tls, trust)) = config.tls_now() else {
+        return;
+    };
     // The first cause kept for this attempt stands (#2852).
     let first = crate::sc::failed_requests::FirstFailure::default();
     let failed = |failure| {
@@ -638,15 +650,16 @@ async fn serve_connection(
         }
     };
     let accept = super::direct_tls_accept::accept(
-        &config.tls,
+        &tls,
         tcp,
         (peer_addr, tls_deadline),
         &warnings.connection,
         &failed,
     );
-    let Some((tls_stream, session)) = accept.await else {
+    let Some((tls_stream, mut session)) = accept.await else {
         return;
     };
+    session.trust = trust;
     // The principal the TLS accept took from the verified leaf: this
     // connection's identity, and the holder of what it claims (#2954).
     let leaf_sha256 = session.principal.leaf_sha256();

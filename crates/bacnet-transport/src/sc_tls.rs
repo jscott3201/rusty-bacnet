@@ -42,6 +42,7 @@ pub use port_certificates::{
     ScPortCertificateUse, ScPortCertificates, certificate_sha256, is_port_certificate,
 };
 pub use port_tls::ScPortTls;
+pub(crate) use port_tls::{Functions, PortTrust};
 // The policy types live in `sc`, which builds without `sc-tls`.
 pub use crate::sc::{
     MAX_OID_TEXT, MAX_PRESENTED, ScAuthenticationCertificateFault, ScAuthenticationFailure,
@@ -103,6 +104,9 @@ pub struct TlsWebSocket {
     peer_info: std::sync::Arc<ScTlsPeerInfo>,
     pub(crate) peer_address: std::net::SocketAddr,
     link_tls: crate::sc::ScLinkTls,
+    /// The port configuration a direct dial was made through, which its
+    /// registry admits it by (#2852); `None` for every other socket.
+    pub(crate) port_trust: Option<PortTrust>,
     write: Mutex<futures_util::stream::SplitSink<WsStream, Message>>,
     read: Mutex<futures_util::stream::SplitStream<WsStream>>,
 }
@@ -332,6 +336,7 @@ impl TlsWebSocket {
             peer_info,
             peer_address,
             link_tls,
+            port_trust: None,
             write: Mutex::new(write),
             read: Mutex::new(read),
         })
