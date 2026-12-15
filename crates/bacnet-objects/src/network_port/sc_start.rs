@@ -45,6 +45,10 @@ pub struct ScPortAtStart {
     /// one link runs one set, so a set stored for such a port can't be
     /// put in force.
     pub shares_link: bool,
+    /// Whether the port's declaration lends a hub. Such a port takes only
+    /// the direct-connect settings from storage, and runs the
+    /// certificates its link was built with (design note §6.6).
+    pub lends_hub: bool,
     status: Option<Arc<dyn ScPortStatus>>,
     settings: ScPortSettings,
 }
@@ -69,7 +73,9 @@ impl ScPortAtStart {
     /// build what would run it ([`ScPortStatus::restore`]), with no guard
     /// held. An enable stored on for a function the link was not built
     /// for is refused first: it would be taken and then do nothing (§6.6).
-    /// So is a port lent no link.
+    /// So is a port lent no link. A port that lends a hub asks with the
+    /// certificates its link names in place of the stored ones
+    /// ([`Self::lends_hub`]).
     pub fn restore(&self, stored: &ScPortSnapshot) -> Result<ScPortRestore, ScPortRefusal> {
         let unbuilt = |property, function: &'static str| {
             let error = (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA);
@@ -93,10 +99,13 @@ impl ScPortAtStart {
         let mut changes = ScPortChanges::default();
         changes.direct_initiate = Some(stored.direct_initiate);
         changes.direct_accept = Some(stored.direct_accept);
-        changes.certificates = Some(ScPortCertificatePems::new(
-            stored.operational_certificate.clone(),
-            stored.issuer_certificates.clone(),
-        ));
+        changes.certificates = match self.lends_hub {
+            true => status.certificates(),
+            false => Some(ScPortCertificatePems::new(
+                stored.operational_certificate.clone(),
+                stored.issuer_certificates.clone(),
+            )),
+        };
         status.restore(&changes)
     }
 
@@ -133,6 +142,7 @@ impl NetworkPortObject {
             port: self.oid,
             takes_changes: self.claimed >= ProtocolRevision::R24 && sc.could_take_changes(),
             shares_link: sc.shares_link(),
+            lends_hub: sc.profile.hub_function.is_some(),
             status: sc.status.clone(),
             settings: sc.settings.clone(),
         })

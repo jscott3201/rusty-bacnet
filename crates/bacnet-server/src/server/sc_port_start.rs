@@ -192,10 +192,19 @@ async fn ready_port(
         );
     }
     let configured = port.link_certificates();
-    let stored_pems = ScPortCertificatePems::new(
+    let mut stored_pems = ScPortCertificatePems::new(
         stored.operational_certificate.clone(),
         stored.issuer_certificates.clone(),
     );
+    let mut stored = stored;
+    if port.lends_hub
+        && let Some(link) = configured.clone()
+    {
+        lent_hub_keeps(at, &stored_pems, &link);
+        stored.operational_certificate = link.operational.clone();
+        stored.issuer_certificates = link.issuers.clone();
+        stored_pems = link;
+    }
     let stored_enables = [stored.direct_initiate, stored.direct_accept];
     let built_enables = port.built_enables();
     if configured.as_ref() != Some(&stored_pems) || stored_enables != built_enables {
@@ -214,6 +223,27 @@ async fn ready_port(
         in_force: Some(stored),
         restored: Some(restored),
     })
+}
+
+/// A port that lends its hub takes only the direct-connect settings from
+/// storage and keeps the certificates its link was built with (Decision
+/// (lead, 2026-12-14)); said at info, with both sets' fingerprints, when
+/// storage holds others.
+fn lent_hub_keeps(
+    at: ObjectIdentifier,
+    stored: &ScPortCertificatePems,
+    link: &ScPortCertificatePems,
+) {
+    if stored != link {
+        info!(
+            port = %at,
+            stored = %fingerprints(Some(stored)),
+            configured = %fingerprints(Some(link)),
+            "BACnet/SC port: the port lends its hub, so it runs the certificates its link \
+             was built with, not the stored ones; it takes only the stored direct-connect \
+             settings"
+        );
+    }
 }
 
 impl Prepared {
@@ -369,11 +399,19 @@ pub(in crate::server) async fn restore_before_dial(
     let mut changes = bacnet_types::sc_port::ScPortChanges::default();
     changes.direct_initiate = Some(stored.direct_initiate);
     changes.direct_accept = Some(stored.direct_accept);
-    changes.certificates = Some(ScPortCertificatePems::new(
+    let stored_pems = ScPortCertificatePems::new(
         stored.operational_certificate.clone(),
         stored.issuer_certificates.clone(),
-    ));
+    );
     let built = tls.certificates();
+    let lends_hub = ports.iter().any(|port| port.port == at && port.lends_hub);
+    changes.certificates = match (lends_hub, &built) {
+        (true, Some(link)) => {
+            lent_hub_keeps(at, &stored_pems, link);
+            Some(link.clone())
+        }
+        _ => Some(stored_pems),
+    };
     tls.restore_stored(&changes).map_err(|refusal| {
         refused(
             at,
