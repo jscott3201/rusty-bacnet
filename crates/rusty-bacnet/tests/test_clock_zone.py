@@ -229,7 +229,7 @@ class ClockZoneTests(unittest.IsolatedAsyncioTestCase):
         assert method.returns is not None
         self.assertEqual(ast.unparse(method.returns), "Awaitable[None]")
         init = next(node for node in classes["BACnetServer"].body
-                    if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+                    if isinstance(node, ast.FunctionDef) and node.name == "__new__")
         keywords = {arg.arg: (ast.unparse(arg.annotation), ast.unparse(default))
                     for arg, default in zip(init.args.kwonlyargs, init.args.kw_defaults)
                     if default is not None}

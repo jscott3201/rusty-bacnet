@@ -43,18 +43,17 @@ Properties:
 - `next_hop_rejects: bool`: Whether only a route's next router may change it with a reject.
 - `control_policy: Literal["permissive", "hardened"]`: The wire-control policy.
 
-### BACnetRouter.__init__
+### BACnetRouter()
 
 ```python
-def __init__(
-    self,
+BACnetRouter(
     ports: Sequence[BipRouterPort],
     *,
     application: Optional[Literal["client", "client_and_server"]] = None,
     remote_table_updates: bool = False,
     next_hop_rejects: bool = False,
     control_policy: Literal["permissive", "hardened"] = "permissive",
-) -> None
+)
 ```
 
 An `application` other than None, `"client"` or
@@ -183,11 +182,10 @@ Properties:
 - `mode: Literal["normal", "bbmd", "foreign_device"]`
 - `isolated: bool`: Whether the router keeps this port apart from its other isolated ports.
 
-### BipRouterPort.__init__
+### BipRouterPort()
 
 ```python
-def __init__(
-    self,
+BipRouterPort(
     network_number: int,
     *,
     interface: str = "0.0.0.0",
@@ -196,7 +194,7 @@ def __init__(
     bbmd: Bbmd | None = None,
     foreign_device: ForeignDevice | None = None,
     isolated: bool = False,
-) -> None
+)
 ```
 
 ## RouterPortInfo

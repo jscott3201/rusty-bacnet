@@ -55,13 +55,13 @@ def stub_arg_names(method: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
 def stub_arg_kinds(
     method: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> list[tuple[str, inspect._ParameterKind]]:
-    """Each stub parameter but ``self`` with the kind its position gives it."""
+    """Each stub parameter but ``self`` or ``cls`` with the kind its position gives it."""
     kinds = [
         * [(arg.arg, inspect.Parameter.POSITIONAL_ONLY) for arg in method.args.posonlyargs],
         * [(arg.arg, inspect.Parameter.POSITIONAL_OR_KEYWORD) for arg in method.args.args],
         * [(arg.arg, inspect.Parameter.KEYWORD_ONLY) for arg in method.args.kwonlyargs],
     ]
-    return [(name, kind) for name, kind in kinds if name != "self"]
+    return [(name, kind) for name, kind in kinds if name not in ("self", "cls")]
 
 
 def runtime_arg_kinds(callable_: object) -> list[tuple[str, inspect._ParameterKind]]:
@@ -147,7 +147,8 @@ class EndpointStubParityTests(unittest.TestCase):
             with self.subTest(cls=cls.__name__):
                 runtime = list(inspect.signature(cls).parameters)
                 self.assertEqual(runtime, expected)
-                method = stub_method(classes[cls.__name__], "__init__")
+                # PyO3 constructors are __new__ (#2930).
+                method = stub_method(classes[cls.__name__], "__new__")
                 self.assertEqual(stub_arg_names(method)[1:], expected)
                 # Kinds too: a parameter that turns keyword-only (or stops
                 # being so) on either side fails here.

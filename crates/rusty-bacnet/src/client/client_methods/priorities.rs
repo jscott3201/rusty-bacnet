@@ -81,18 +81,18 @@ impl BACnetClient {
         PyWritePolicy(self.write_policy)
     }
 
-    /// The COV lifetime of a `Device.watch` that names none, in seconds,
-    /// as `watch_lifetime=` set it.
+    /// The COV lifetime of a `Device.watch` that names none, in
+    /// milliseconds, as `watch_lifetime_ms=` set it.
     #[getter]
-    fn watch_lifetime(&self) -> u32 {
-        self.watch_settings.lifetime.secs()
+    fn watch_lifetime_ms(&self) -> u64 {
+        u64::from(self.watch_settings.lifetime.secs()) * 1000
     }
 
-    /// The poll interval of a `Device.watch` that names none, in seconds,
-    /// as `watch_poll_interval=` set it.
+    /// The poll interval of a `Device.watch` that names none, in
+    /// milliseconds, as `watch_poll_interval_ms=` set it.
     #[getter]
-    fn watch_poll_interval(&self) -> f64 {
-        self.watch_settings.poll_every.as_secs_f64()
+    fn watch_poll_interval_ms(&self) -> u64 {
+        u64::try_from(self.watch_settings.poll_every.as_millis()).unwrap_or(u64::MAX)
     }
 
     /// Whether a `Device.watch` that doesn't say subscribes its points for

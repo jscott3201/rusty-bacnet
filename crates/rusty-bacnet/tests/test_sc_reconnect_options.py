@@ -65,7 +65,7 @@ class ScReconnectOptionsTests(unittest.TestCase):
                                                   "sc_control_rate_limit", "router",
                                                   "write_policy", "resolve_scope",
                                                   "accept_complex_ack_for_simple_services",
-                                                  "watch_lifetime", "watch_poll_interval",
+                                                  "watch_lifetime_ms", "watch_poll_interval_ms",
                                                   "watch_subscribe"])
         self.assertEqual(parameters["reconnect"].kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertIsNone(parameters["reconnect"].default)

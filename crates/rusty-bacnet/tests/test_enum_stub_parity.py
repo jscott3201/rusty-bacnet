@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import enum
 import unittest
 from pathlib import Path
 
@@ -45,6 +46,18 @@ class EnumStubParityTests(unittest.TestCase):
                     attr for attr, value in vars(cls).items() if isinstance(value, cls)
                 }
                 self.assertTrue(registered, f"{name} has no registered constants")
+                if issubclass(cls, enum.IntEnum):
+                    # An IntEnum's members are `NAME = value`, as the typing
+                    # spec writes them (#2930): each value the runtime's.
+                    values = {
+                        node.targets[0].id: ast.literal_eval(node.value)
+                        for node in classes[name].body
+                        if isinstance(node, ast.Assign)
+                        and isinstance(node.targets[0], ast.Name)
+                        and node.targets[0].id.isupper()
+                    }
+                    self.assertEqual(values, {attr: int(getattr(cls, attr)) for attr in registered})
+                    continue
                 declarations = {
                     node.target.id: ast.unparse(node.annotation)
                     for node in classes[name].body

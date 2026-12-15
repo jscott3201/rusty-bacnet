@@ -89,7 +89,7 @@ class ScNpduOptionsTests(unittest.TestCase):
             self.assertIsInstance(node, ast.FunctionDef)
             self.assertEqual(ast.unparse(node.returns), "Awaitable[ScNpduDropCounts]")
             self.assertEqual(runtime_arg_kinds(api.sc_npdu_drop_counts), stub_arg_kinds(node))
-            method = stub_method(classes[api.__name__], "__init__")
+            method = stub_method(classes[api.__name__], "__new__")
             self.assertEqual(runtime_arg_kinds(api), stub_arg_kinds(method))
             arg = next(arg for arg in method.args.kwonlyargs
                        if arg.arg == "sc_npdu_per_origin_limit")

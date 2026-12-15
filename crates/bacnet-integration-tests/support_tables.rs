@@ -87,7 +87,7 @@ const PYTHON_METHOD_SUFFIXES: &[&str] = &[
 /// fails on a method that is neither here nor named after a service, and on
 /// an entry here the stub no longer has.
 const PYTHON_OTHER_METHODS: &[&str] = &[
-    "__init__",
+    "__new__",
     "__aenter__",
     "__aexit__",
     "stop",
@@ -99,8 +99,8 @@ const PYTHON_OTHER_METHODS: &[&str] = &[
     "write_policy",
     "device",
     "resolve_scope",
-    "watch_lifetime",
-    "watch_poll_interval",
+    "watch_lifetime_ms",
+    "watch_poll_interval_ms",
     "watch_subscribe",
     "i_have_events",
     "cov_notifications",

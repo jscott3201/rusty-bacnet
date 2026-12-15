@@ -6,7 +6,7 @@ Demonstrates:
 - a watch of a handle made from an instance, which follows the device to a
   new address (`update.moved`), and telling a value that changed from a
   point the watch gave up
-- the client's watch defaults (`watch_lifetime=`), which a watch may override
+- the client's watch defaults (`watch_lifetime_ms=`), which a watch may override
 - `Watch.add()` and `Watch.remove()`, changing the points while iterating
 - `async with`, which cancels the subscriptions on the way out
 """
@@ -43,7 +43,7 @@ async def main():
     # Every watch of this client takes one-minute subscriptions unless it
     # names its own; watches with equal settings share their subscriptions.
     async with BACnetClient(interface="127.0.0.1", port=0, broadcast_address="127.0.0.1",
-                            watch_lifetime=60) as client:
+                            watch_lifetime_ms=60_000) as client:
         # A handle made from the device's instance follows it: a watch of it
         # moves with the device once its own reads find it at a new address.
         # One made from an address (`client.device(address)`) watches there.
@@ -52,8 +52,8 @@ async def main():
         changes = asyncio.ensure_future(change_values(server))
         seen = 0
         changed = False
-        # A point the device won't subscribe is polled every `poll_interval`
-        # seconds instead (`subscribe=False` polls every point).
+        # A point the device won't subscribe is polled every
+        # `poll_interval_ms` instead (`subscribe=False` polls every point).
         async with await ahu.watch(["ai:1", "bv:1"]) as watch:
             async for update in watch:
                 if update.moved is not None and update.state == "starting":
