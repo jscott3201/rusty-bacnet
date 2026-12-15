@@ -258,6 +258,10 @@ pub(crate) struct DirectShared<W: WebSocketPort> {
     physical: Arc<Semaphore>,
     #[cfg(feature = "sc-tls")]
     intake: StdMutex<Option<super::direct_pool::DirectIntake>>,
+    /// The port configuration dials go through, whose initiate setting
+    /// turns discovery on and off (#2852).
+    #[cfg(feature = "sc-tls")]
+    port: StdMutex<Option<crate::sc_tls::ScPortTls>>,
 }
 
 impl<W: WebSocketPort> DirectShared<W> {
@@ -276,7 +280,19 @@ impl<W: WebSocketPort> DirectShared<W> {
             physical: Arc::new(Semaphore::new(DIRECT_POOL_MAX_ENTRIES * 2)),
             #[cfg(feature = "sc-tls")]
             intake: StdMutex::new(None),
+            #[cfg(feature = "sc-tls")]
+            port: StdMutex::new(None),
         }
+    }
+
+    /// Whether discovery and dials run: not disabled, and, through a
+    /// port's configuration, its initiate setting on (#2852).
+    pub(super) fn initiates(&self) -> bool {
+        #[cfg(feature = "sc-tls")]
+        if (self.port.locked().as_ref()).is_some_and(|port| !port.initiates()) {
+            return false;
+        }
+        self.enabled.load(Ordering::Acquire)
     }
 }
 
@@ -315,6 +331,8 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         F: Fn(String) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<W, Error>> + Send + 'static,
     {
+        // A dial of the application's own (#2852).
+        self.observer.unbind_port_tls();
         let shared = match self.direct.take() {
             Some(shared) => shared,
             None => Arc::new(DirectShared::new(self.direct_membership.clone())),
@@ -331,14 +349,49 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     /// Before start, enable direct discovery using the built-in authenticated TLS
     /// adapter. Only this path admits outbound application NPDUs with verified
     /// leaf/incarnation evidence and an original-socket response capability.
+    ///
+    /// A transport whose hub dials go through a port's TLS configuration
+    /// ([`ScPortTls::connect`](crate::sc_tls::ScPortTls::connect)) no longer
+    /// takes its port's changes once given another configuration here: use
+    /// [`with_direct_port_tls`](Self::with_direct_port_tls) for that.
     #[cfg(feature = "sc-tls")]
     pub fn with_direct_tls(mut self, config: crate::sc_tls::ScNodeTlsConfig) -> Self {
+        self.observer.unbind_port_tls();
         self = self.with_direct_discovery(true);
         if let Some(shared) = &self.direct {
             *shared
                 .dialer
                 .try_lock()
                 .expect("builder has no active dial") = Some(DirectDialer::Tls(config));
+        }
+        self
+    }
+
+    /// [`with_direct_tls`](Self::with_direct_tls), dialling through
+    /// `port`, a BACnet/SC port's TLS configuration (#2852): each dial
+    /// takes the configuration in effect there when it begins, and while
+    /// the port's initiate setting is off there is no discovery and no
+    /// dial. A connection dialled under a configuration an activation has
+    /// replaced since is closed before any NPDU crosses it, and the
+    /// activation's reconnect retires the rest. With the hub dialled
+    /// through the same configuration
+    /// ([`ScPortTls::connect`](crate::sc_tls::ScPortTls::connect)), the
+    /// link takes its port's changes; through another, or none, it takes
+    /// none.
+    #[cfg(feature = "sc-tls")]
+    pub fn with_direct_port_tls(mut self, port: &crate::sc_tls::ScPortTls) -> Self {
+        let bound = self.observer.port_tls.locked().clone();
+        if !bound.is_some_and(|bound| bound.same(port)) {
+            self.observer.unbind_port_tls();
+        }
+        port.bind_direct(&self.direct_membership);
+        self = self.with_direct_discovery(true);
+        if let Some(shared) = &self.direct {
+            *shared.port.locked() = Some(port.clone());
+            *shared
+                .dialer
+                .try_lock()
+                .expect("builder has no active dial") = Some(DirectDialer::Port(port.clone()));
         }
         self
     }
@@ -353,6 +406,12 @@ impl<W: WebSocketPort> super::ScTransport<W> {
 
     pub(super) fn direct_shared(&self) -> Option<Arc<DirectShared<W>>> {
         self.direct.clone()
+    }
+
+    /// Whether discovery and dials run now; `None` without discovery.
+    #[cfg(test)]
+    pub(crate) fn direct_initiates_for_test(&self) -> Option<bool> {
+        self.direct.as_ref().map(|shared| shared.initiates())
     }
 
     #[cfg(test)]
@@ -669,7 +728,7 @@ impl<W: WebSocketPort> DirectShared<W> {
             heartbeat_ms,
             disconnect_wait,
         } = timing;
-        if !self.enabled.load(Ordering::Acquire) || dest == BROADCAST_VMAC {
+        if !self.initiates() || dest == BROADCAST_VMAC {
             return Err(Failure::Unavailable);
         }
         if let Some(route) = self.membership.route(&dest) {
@@ -756,7 +815,7 @@ impl<W: WebSocketPort> DirectShared<W> {
             let mut contested = None;
             let pooled: Result<PooledDirect, Failure> = 'pooled: {
                 let mut pool = self.pool.locked();
-                if !self.enabled.load(Ordering::Acquire) {
+                if !self.initiates() {
                     break 'pooled Err(Failure::Unavailable);
                 }
                 pool.prune(Instant::now());
@@ -799,7 +858,13 @@ impl<W: WebSocketPort> DirectShared<W> {
                     }
                 };
                 let reached = socket.as_ref().and_then(DirectSocket::peer_address);
-                let member = (reservation.dialled(&uri, reached)).commit_with_limits(limits, wait);
+                let reservation = reservation.dialled(&uri, reached);
+                // Admitted only while the port configuration it was dialled
+                // through is in effect (#2852).
+                #[cfg(feature = "sc-tls")]
+                let reservation =
+                    reservation.under(socket.as_ref().and_then(DirectSocket::port_trust));
+                let member = reservation.commit_with_limits(limits, wait);
                 pool.prune(Instant::now());
                 let (pooled, worker) = PooledDirect::start(
                     socket.take().expect("the socket goes to its worker once"),

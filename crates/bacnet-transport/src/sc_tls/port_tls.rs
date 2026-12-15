@@ -7,9 +7,10 @@
 //!
 //! - **Before the first connection**, [`ScPortTls::restore_stored`] puts
 //!   the set the port's storage holds in force, through the TLS library's
-//!   start verdict. A set it refuses never runs, and nothing has dialled
-//!   yet. Once anything has dialled, it refuses: the stored set must be in
-//!   force before the link's first connection, never after it.
+//!   start verdict, with its direct-connect settings. A set it refuses
+//!   never runs, and nothing has connected yet. Once anything has dialled
+//!   or accepted, it refuses: the stored set must be in force before the
+//!   link's first connection, never after it.
 //! - **At the server's start**, the port asks the link to run the stored
 //!   set again ([`ScPortTls::restore_at_start`]). The set restored before
 //!   the first connection runs already, so nothing changes; any other set
@@ -20,18 +21,36 @@
 //!   check on it, with no guard held. The swap replaces the configuration
 //!   and moves the generation on, at once. Its reconnect, run after the
 //!   reply, tells the receive loop to give up the hub connection, which
-//!   recovery dials again under the new configuration.
+//!   recovery dials again under the new configuration, and retires every
+//!   direct connection.
+//!
+//! **Direct connections** go through it too, on a link that dials them
+//! with [`ScTransport::with_direct_port_tls`] and accepts them with a
+//! listener from [`DirectAcceptConfig::for_port`]: each dial and accept
+//! takes the configuration in effect, and the direct-connect settings in
+//! effect turn each role on or off. A role turned off refuses new
+//! connections from the swap on, and its reconnect retires those it has.
 //!
 //! **Generations.** Each configuration the swap installs has its own TLS
 //! configurations, so no session made under the old trust is resumed.
 //! A hub dial notes the generation it started under; one that finishes
 //! after a swap is closed before the transport takes it, and one admitted
-//! before the swap is given up by the reconnect.
+//! before the swap is given up by the reconnect. A direct dial or accept
+//! notes it too, and the direct registry admits it only while that
+//! generation is in effect and its role is on, checked under the
+//! registry's lock, so a connection made across a swap is closed before
+//! any NPDU crosses it.
 //!
-//! **Locks.** One leaf mutex, held for a copy or a replacement only: no
-//! I/O, no verification and no await under it.
+//! **Locks.** One mutex, held for a copy or a replacement only: no I/O,
+//! no verification and no await under it. The direct registry takes it
+//! inside its own, to admit a connection; nothing here takes the
+//! registry's while holding it.
+//!
+//! [`ScTransport::with_direct_port_tls`]: crate::sc::ScTransport::with_direct_port_tls
+//! [`DirectAcceptConfig::for_port`]: super::DirectAcceptConfig::for_port
 
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
 use bacnet_types::error::Error;
@@ -44,6 +63,7 @@ use tokio::sync::watch;
 use tracing::info;
 
 use super::{ScNodeTlsConfig, TlsWebSocket};
+use crate::sc::direct_membership::{DirectMembership, DirectRole};
 use crate::sc::{ScConnectError, ScTransport, ScWebSocketErrorKind};
 use crate::sc_frame::Vmac;
 
@@ -51,12 +71,15 @@ use crate::sc_frame::Vmac;
 /// link's hub dials and its port. Clones share it.
 ///
 /// A link built through [`connect`](Self::connect) dials its hub, and
-/// redials it, with the configuration in effect here. Such a link puts the
-/// set its port's storage holds in force before it first connects
-/// ([`restore_stored`](Self::restore_stored)), and, once started with
-/// reconnects on and no direct connections, takes its port's certificate
-/// changes. A link given another connector, a failover hub or a direct
-/// function takes none.
+/// redials it, with the configuration in effect here, and dials and
+/// accepts direct connections through it when it is given them
+/// ([`ScTransport::with_direct_port_tls`],
+/// [`DirectAcceptConfig::for_port`](super::DirectAcceptConfig::for_port)).
+/// Such a link puts the set its port's storage holds in force before it
+/// first connects ([`restore_stored`](Self::restore_stored)), and, once
+/// started with reconnects on, takes its port's certificate and
+/// direct-connect changes. A link given another connector, a failover hub
+/// or a direct dial or listener of another configuration takes none.
 #[derive(Clone)]
 pub struct ScPortTls {
     shared: Arc<Shared>,
@@ -67,6 +90,12 @@ struct Shared {
     /// The generation each reconnect asks the hub connection to be made
     /// under; the receive loop gives up its connection when it moves.
     sweeps: watch::Sender<u64>,
+    /// Whether direct connections are initiated, and accepted: the
+    /// settings in effect, on until a stored set or a change turns one
+    /// off. Written under `state`'s lock; read without it on the send
+    /// path, and under it where a connection is admitted.
+    initiates: AtomicBool,
+    accepts: AtomicBool,
 }
 
 struct State {
@@ -79,12 +108,44 @@ struct State {
     /// The stored set [`ScPortTls::restore_stored`] put in force, and the
     /// refusal its date alone made.
     restored: Option<(ScPortChanges, Option<ScPortRefusal>)>,
-    /// Whether a hub dial has begun.
+    /// Whether a hub dial, a direct dial or a direct accept has begun.
     dialled: bool,
     /// The chain the hub presented on the latest attempt that got one,
     /// accepted or refused. A resumed dial gives the chain of the session
     /// it resumes, which the TLS library keeps with the ticket.
     hub_chain: Option<HubChain>,
+    /// The chain of the latest dial that came through, kept beside the
+    /// latest, so a stranger who answers after the real hub can't hide
+    /// the real hub's chain from the check.
+    taken_chain: Option<HubChain>,
+    /// The direct registries of the links that connect through this; a
+    /// reconnect retires their members.
+    directs: Vec<Weak<DirectMembership>>,
+}
+
+/// The direct functions a link was built with: what a direct-connect
+/// setting may turn on.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Functions {
+    pub(crate) initiate: bool,
+    pub(crate) accept: bool,
+}
+
+/// The configuration a direct connection was made through, and its
+/// generation then: the registry admits the connection only while that is
+/// the one in effect and the connection's role is on.
+#[derive(Clone, Debug)]
+pub(crate) struct PortTrust {
+    port: ScPortTls,
+    generation: u64,
+}
+
+impl PortTrust {
+    /// Whether a connection of `role` made under this may be admitted now.
+    pub(crate) fn admits(&self, role: DirectRole) -> bool {
+        let state = self.port.shared.state.locked();
+        state.generation == self.generation && self.port.role_on(role)
+    }
 }
 
 /// The chain a hub presented on one dial, and what that dial made of it.
@@ -114,8 +175,12 @@ impl ScPortTls {
                     restored: None,
                     dialled: false,
                     hub_chain: None,
+                    taken_chain: None,
+                    directs: Vec::new(),
                 }),
                 sweeps: watch::Sender::new(0),
+                initiates: AtomicBool::new(true),
+                accepts: AtomicBool::new(true),
             }),
         }
     }
@@ -139,16 +204,17 @@ impl ScPortTls {
     /// the TLS library's start verdict, by the system clock
     /// ([`ScNodeTlsConfig::restore_port_certificates`]): the refusal the
     /// operational certificate's date alone makes comes back for the
-    /// caller to report, and every other fault refuses, as does a setting
-    /// turned on (a link dialled through this holds no direct connection).
+    /// caller to report, and every other fault refuses. A setting stored
+    /// off keeps that role from connecting at all; one stored on for a
+    /// function the link is not built with is the start's to refuse.
     ///
-    /// Refused once a dial has begun: the set must be in force before the
-    /// first connection. Call it with no database guard held.
+    /// Refused once a dial or an accept has begun: the set must be in
+    /// force before the first connection. Call it with no database guard
+    /// held.
     pub fn restore_stored(
         &self,
         stored: &ScPortChanges,
     ) -> Result<Option<ScPortRefusal>, ScPortRefusal> {
-        refuse_enables(stored)?;
         let running = {
             let state = self.shared.state.locked();
             if state.dialled {
@@ -164,7 +230,68 @@ impl ScPortTls {
         state.config = config;
         state.certificates = stored.certificates.clone();
         state.restored = Some((stored.clone(), expired.clone()));
+        self.set_roles(stored);
         Ok(expired)
+    }
+
+    /// Turn each role on or off as `changes` says; called under the lock.
+    fn set_roles(&self, changes: &ScPortChanges) {
+        if let Some(on) = changes.direct_initiate {
+            self.shared.initiates.store(on, Ordering::Release);
+        }
+        if let Some(on) = changes.direct_accept {
+            self.shared.accepts.store(on, Ordering::Release);
+        }
+    }
+
+    /// Whether `role` is on.
+    fn role_on(&self, role: DirectRole) -> bool {
+        match role {
+            DirectRole::Outbound => self.shared.initiates.load(Ordering::Acquire),
+            DirectRole::Accepted => self.shared.accepts.load(Ordering::Acquire),
+        }
+    }
+
+    /// Whether direct connections are initiated now: the setting in
+    /// effect. Read with no lock, on the send path; the registry's
+    /// admission checks it again under the lock.
+    pub(crate) fn initiates(&self) -> bool {
+        self.role_on(DirectRole::Outbound)
+    }
+
+    /// Whether direct connections are accepted now.
+    pub(crate) fn accepts(&self) -> bool {
+        self.role_on(DirectRole::Accepted)
+    }
+
+    /// The configuration a direct connection of `role` is to be made
+    /// through now, and what its registry admits it by; `None` while the
+    /// role is off. Counts as a connection begun.
+    pub(crate) fn for_direct(&self, role: DirectRole) -> Option<(ScNodeTlsConfig, PortTrust)> {
+        let mut state = self.shared.state.locked();
+        if !self.role_on(role) {
+            return None;
+        }
+        state.dialled = true;
+        let trust = PortTrust {
+            port: self.clone(),
+            generation: state.generation,
+        };
+        Some((state.config.clone(), trust))
+    }
+
+    /// Retire the members of `membership` from each reconnect on.
+    pub(crate) fn bind_direct(&self, membership: &Arc<DirectMembership>) {
+        let mut state = self.shared.state.locked();
+        state.directs.retain(|bound| bound.strong_count() > 0);
+        if !(state.directs.iter()).any(|bound| bound.as_ptr() == Arc::as_ptr(membership)) {
+            state.directs.push(Arc::downgrade(membership));
+        }
+    }
+
+    /// Whether `other` is this configuration, not one like it.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
     }
 
     /// Dial the hub at `hub_url` through this configuration, and give the
@@ -214,12 +341,16 @@ impl ScPortTls {
         });
         let mut state = self.shared.state.locked();
         if let (Some(chain), Ok(name)) = (chain.filter(|chain| !chain.is_empty()), name) {
-            state.hub_chain = Some(HubChain {
+            let kept = HubChain {
                 chain,
                 name,
                 generation,
                 accepted: dialled.is_ok(),
-            });
+            };
+            if kept.accepted {
+                state.taken_chain = Some(kept.clone());
+            }
+            state.hub_chain = Some(kept);
         }
         if dialled.is_ok() && state.generation != generation {
             return Err(ScConnectError::websocket(
@@ -247,7 +378,6 @@ impl ScPortTls {
         &self,
         stored: &ScPortChanges,
     ) -> Result<ScPortRestore, ScPortRefusal> {
-        refuse_enables(stored)?;
         match &self.shared.state.locked().restored {
             Some((restored, expired)) if restored == stored => {
                 Ok(ScPortRestore::new(Box::new(Unchanged), expired.clone()))
@@ -257,52 +387,128 @@ impl ScPortTls {
     }
 
     /// Check `changes` and build what would run them, with no guard held:
-    /// the candidate's verdict on the certificates, then the hub-chain
-    /// check under the new configuration (design note §6.5). The check
-    /// refuses only a change that would cut off a hub the running
-    /// configuration took: a chain its dial did not take (a stranger at
-    /// the hub's address, or a hub reissued under issuers this end does
-    /// not trust yet), or one taken before the latest swap, never refuses.
+    /// a direct-connect setting turned on for a function `built` lacks is
+    /// refused; then the candidate's verdict on the certificates, and the
+    /// hub-chain check under the new configuration (design note §6.5).
     pub(crate) fn prepare(
         &self,
         changes: &ScPortChanges,
+        built: Functions,
     ) -> Result<Box<dyn ScPortSwap>, ScPortRefusal> {
-        refuse_enables(changes)?;
-        let (running, generation, hub_chain) = {
+        refuse_unbuilt(changes, built)?;
+        let (running, generation, chains) = {
             let state = self.shared.state.locked();
-            (
-                state.config.clone(),
-                state.generation,
-                state.hub_chain.clone(),
-            )
+            let chains = (state.taken_chain.clone(), state.hub_chain.clone());
+            (state.config.clone(), state.generation, chains)
         };
-        let Some(config) = running.prepare_port_changes(changes, false)? else {
+        let accepting = built.accept && self.accepts();
+        let config = running.prepare_port_changes(changes, accepting)?;
+        if let Some(config) = &config {
+            check_hub(config, generation, chains)?;
+        }
+        let roles = [
+            (DirectRole::Outbound, changes.direct_initiate),
+            (DirectRole::Accepted, changes.direct_accept),
+        ];
+        let moves =
+            |(role, on): (DirectRole, Option<bool>)| on.is_some_and(|on| on != self.role_on(role));
+        if config.is_none() && !roles.into_iter().any(moves) {
             return Ok(Box::new(Unchanged));
-        };
-        match &hub_chain {
-            Some(kept) => {
-                let taken = kept.accepted && kept.generation == generation;
-                match check_hub_chain(&config, &kept.chain, &kept.name) {
-                    Ok(()) => {}
-                    Err(refusal) if taken => return Err(refusal),
-                    Err(_) => info!(
-                        "BACnet/SC port: the new issuers would refuse the hub's last certificate \
-                         chain, which the running configuration did not take either; the change \
-                         goes ahead"
-                    ),
-                }
-            }
-            None => info!(
-                "BACnet/SC port: no hub certificate chain is held yet, so the new issuers \
-                 were not checked against the hub's"
-            ),
         }
         Ok(Box::new(Swap {
             port: self.clone(),
             generation,
             config,
-            certificates: changes.certificates.clone(),
+            changes: changes.clone(),
         }))
+    }
+}
+
+/// The hub-chain check (§6.5): the chain the hub presented, under
+/// `config`, the new configuration. It refuses only a change that would
+/// cut off a hub the running configuration took: when the chain of the
+/// latest dial that came through, under the running `generation`, is
+/// refused, unless a later chain the running trust refused is taken (a
+/// hub reissued under issuers this end is only now given). Any other
+/// chain refuses nothing: one the running trust refused (a stranger at
+/// the hub's address), or one taken before the latest swap.
+fn check_hub(
+    config: &ScNodeTlsConfig,
+    generation: u64,
+    (taken, latest): (Option<HubChain>, Option<HubChain>),
+) -> Result<(), ScPortRefusal> {
+    let taken = taken.filter(|taken| taken.generation == generation);
+    let refused_later = latest.filter(|latest| !latest.accepted);
+    match (taken, refused_later) {
+        (Some(taken), later) => match check_hub_chain(config, &taken.chain, &taken.name) {
+            Ok(()) => Ok(()),
+            Err(refusal) => match later {
+                Some(later) if check_hub_chain(config, &later.chain, &later.name).is_ok() => {
+                    info!(
+                        "BACnet/SC port: the new issuers refuse the hub's last chain the running \
+                         configuration took, but take a later one it refused: the hub was \
+                         reissued; the change goes ahead"
+                    );
+                    Ok(())
+                }
+                _ => Err(refusal),
+            },
+        },
+        (None, Some(later)) => {
+            if check_hub_chain(config, &later.chain, &later.name).is_err() {
+                info!(
+                    "BACnet/SC port: the new issuers would refuse the hub's last certificate \
+                     chain, which the running configuration did not take either; the change \
+                     goes ahead"
+                );
+            }
+            Ok(())
+        }
+        (None, None) => {
+            info!(
+                "BACnet/SC port: no hub certificate chain taken under the running \
+                 configuration is held, so the new issuers were not checked against the hub's"
+            );
+            Ok(())
+        }
+    }
+}
+
+impl super::DirectAcceptConfig {
+    /// [`new`](Self::new), accepting through `port`, a BACnet/SC port's
+    /// TLS configuration (#2852): each accept takes the configuration in
+    /// effect there when it begins, and none is taken while the port's
+    /// accept setting is off. A connection accepted under a configuration
+    /// an activation has replaced since is closed before any NPDU crosses
+    /// it, and the activation's reconnect retires the rest. A link whose
+    /// listener accepts through the configuration it dials its hub with
+    /// ([`ScPortTls::connect`]) takes its port's
+    /// changes.
+    pub fn for_port(
+        bind_addr: std::net::SocketAddr,
+        local_vmac: Vmac,
+        device_uuid: [u8; 16],
+        port: &ScPortTls,
+    ) -> Self {
+        let mut config = Self::new(bind_addr, local_vmac, device_uuid, port.config());
+        config.port = Some(port.clone());
+        config
+    }
+
+    /// The port configuration this accepts through, if any.
+    pub(crate) fn port(&self) -> Option<&ScPortTls> {
+        self.port.as_ref()
+    }
+
+    /// The TLS configuration an accept beginning now runs on, and the
+    /// port's admission of it; `None` while the port accepts nothing.
+    pub(super) fn tls_now(&self) -> Option<(ScNodeTlsConfig, Option<PortTrust>)> {
+        match &self.port {
+            None => Some((self.tls.clone(), None)),
+            Some(port) => {
+                (port.for_direct(DirectRole::Accepted)).map(|(tls, trust)| (tls, Some(trust)))
+            }
+        }
     }
 }
 
@@ -343,22 +549,27 @@ fn check_hub_chain(
     }
 }
 
-/// A direct-connect setting turned on: a link dialled through
-/// [`ScPortTls`] holds no direct connection, so it would be taken and do
-/// nothing.
-fn refuse_enables(changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
-    let refused = |property| {
+/// A direct-connect setting turned on for a function the link was not
+/// built with: it would be taken and do nothing (#2886).
+fn refuse_unbuilt(changes: &ScPortChanges, built: Functions) -> Result<(), ScPortRefusal> {
+    let refused = |property, function| {
         Err(ScPortRefusal::new(
             (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA),
-            "the link was not built for direct connections",
+            function,
         )
         .with_property(property))
     };
-    if changes.direct_initiate == Some(true) {
-        return refused(PropertyIdentifier::SC_DIRECT_CONNECT_INITIATE_ENABLE);
+    if changes.direct_initiate == Some(true) && !built.initiate {
+        return refused(
+            PropertyIdentifier::SC_DIRECT_CONNECT_INITIATE_ENABLE,
+            "the link was not built to initiate direct connections",
+        );
     }
-    if changes.direct_accept == Some(true) {
-        return refused(PropertyIdentifier::SC_DIRECT_CONNECT_ACCEPT_ENABLE);
+    if changes.direct_accept == Some(true) && !built.accept {
+        return refused(
+            PropertyIdentifier::SC_DIRECT_CONNECT_ACCEPT_ENABLE,
+            "the link was not built to accept direct connections",
+        );
     }
     Ok(())
 }
@@ -382,27 +593,32 @@ impl ScPortSwap for Unchanged {
     }
 }
 
-/// A new configuration, verified, to put in force under the guard.
+/// What an activation puts in force under the guard: a new
+/// configuration, verified, when certificates change, and the
+/// direct-connect settings written.
 struct Swap {
     port: ScPortTls,
     /// The generation it was prepared against.
     generation: u64,
-    config: ScNodeTlsConfig,
-    certificates: Option<ScPortCertificatePems>,
+    config: Option<ScNodeTlsConfig>,
+    changes: ScPortChanges,
 }
 
 impl ScPortSwap for Swap {
-    /// Replace the configuration, at once: no I/O and no verification.
-    /// Refused when another swap was made since the preparation. The
-    /// reconnect moves the sweep on; it neither blocks nor spawns.
+    /// Replace the configuration and the settings, at once: no I/O and no
+    /// verification. Refused when another swap was made since the
+    /// preparation. The reconnect moves the sweep on and retires every
+    /// direct connection when the configuration changed, and otherwise
+    /// retires those of each role turned off; it neither blocks nor
+    /// spawns.
     fn swap(self: Box<Self>) -> Result<ScPortReconnect, ScPortRefusal> {
         let Self {
             port,
             generation,
             config,
-            certificates,
+            changes,
         } = *self;
-        let next = {
+        let (next, off, directs) = {
             let mut state = port.shared.state.locked();
             if state.generation != generation {
                 return Err(ScPortRefusal::new(
@@ -410,13 +626,34 @@ impl ScPortSwap for Swap {
                     "the link changed since the preparation",
                 ));
             }
-            state.generation += 1;
-            state.config = config;
-            state.certificates = certificates;
-            state.generation
+            let renewed = config.is_some();
+            if let Some(config) = config {
+                state.generation += 1;
+                state.config = config;
+                state.certificates = changes.certificates.clone();
+            }
+            let off = [DirectRole::Outbound, DirectRole::Accepted].map(|role| {
+                let turned_off = match role {
+                    DirectRole::Outbound => changes.direct_initiate,
+                    DirectRole::Accepted => changes.direct_accept,
+                } == Some(false);
+                renewed || (turned_off && port.role_on(role))
+            });
+            port.set_roles(&changes);
+            let next = renewed.then_some(state.generation);
+            (next, off, state.directs.clone())
         };
+        if next.is_none() && off == [false, false] {
+            return Ok(ScPortReconnect::none());
+        }
         Ok(ScPortReconnect::new(move || {
-            port.shared.sweeps.send_replace(next);
+            if let Some(next) = next {
+                port.shared.sweeps.send_replace(next);
+            }
+            let [outbound, accepted] = off;
+            for membership in directs.iter().filter_map(Weak::upgrade) {
+                membership.retire_roles(outbound, accepted);
+            }
         }))
     }
 }
@@ -466,3 +703,7 @@ fn pem(der: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 #[path = "port_tls_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "port_tls_direct_tests.rs"]
+mod direct_tests;

@@ -315,10 +315,12 @@ fn log_activation(activation: &ScPortActivation) {
 /// `tls`, the TLS configuration the SC server builder dials its hub
 /// through, before that first dial (Decision (lead, 2026-12-13)). The
 /// refusals are the start's: storage that can't be read, a set stored
-/// for a port that shares the link, and a set the link refuses (the TLS
-/// library's start verdict, by the system clock). A set that differs from
-/// what the link was built with is logged at warn, as the start logs it.
-/// No guard is held: the database is still the build's own.
+/// for a port that shares the link, a direct-connect setting stored on
+/// (the builder's link has no direct function), and a set the link
+/// refuses (the TLS library's start verdict, by the system clock). A set
+/// that differs from what the link was built with is logged at warn, as
+/// the start logs it. No guard is held: the database is still the
+/// build's own.
 #[cfg(feature = "sc-tls")]
 pub(in crate::server) async fn restore_before_dial(
     db: &ObjectDatabase,
@@ -349,6 +351,20 @@ pub(in crate::server) async fn restore_before_dial(
             at,
             "it shares its link with another port, which runs one set of values".into(),
         ));
+    }
+    for (on, function) in [
+        (stored.direct_initiate, "initiate"),
+        (stored.direct_accept, "accept"),
+    ] {
+        if on {
+            return Err(refused(
+                at,
+                format!(
+                    "the stored values were refused: stored on, but the link was not built to \
+                     {function} direct connections"
+                ),
+            ));
+        }
     }
     let mut changes = bacnet_types::sc_port::ScPortChanges::default();
     changes.direct_initiate = Some(stored.direct_initiate);

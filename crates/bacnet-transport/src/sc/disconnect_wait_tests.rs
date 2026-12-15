@@ -409,7 +409,11 @@ async fn a_sweep_ready_beside_a_stop_leaves_the_stop_waiting_for_its_ack() {
             renewed.pem().into_bytes(),
             [ca.pem().into_bytes(), Vec::new()],
         ));
-        port.prepare(&changes).unwrap().swap().unwrap().run();
+        port.prepare(&changes, Default::default())
+            .unwrap()
+            .swap()
+            .unwrap()
+            .run();
         let began = Instant::now();
         transport.stop().await.unwrap();
         let took = began.elapsed();

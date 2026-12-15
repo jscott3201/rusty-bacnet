@@ -24,6 +24,10 @@ pub(crate) enum DirectDialer<W> {
     Custom(CustomDialer<W>),
     #[cfg(feature = "sc-tls")]
     Tls(crate::sc_tls::ScNodeTlsConfig),
+    /// Through a port's TLS configuration (#2852): the one in effect when
+    /// the dial begins, and none while its initiate setting is off.
+    #[cfg(feature = "sc-tls")]
+    Port(crate::sc_tls::ScPortTls),
     /// `Tls`, then a wait on the test's gate once the socket is connected,
     /// so a test can order a verified dial against another connection.
     #[cfg(all(test, feature = "sc-tls"))]
@@ -38,6 +42,8 @@ impl<W> Clone for DirectDialer<W> {
             Self::Custom(f) => Self::Custom(f.clone()),
             #[cfg(feature = "sc-tls")]
             Self::Tls(c) => Self::Tls(c.clone()),
+            #[cfg(feature = "sc-tls")]
+            Self::Port(port) => Self::Port(port.clone()),
             #[cfg(all(test, feature = "sc-tls"))]
             Self::GatedTls(c, gate) => Self::GatedTls(c.clone(), gate.clone()),
         }
@@ -51,6 +57,16 @@ impl<W: WebSocketPort> DirectDialer<W> {
             Self::Tls(config) => crate::sc_tls::TlsWebSocket::connect_direct(&uri, config.clone())
                 .await
                 .map(|ws| DirectSocket::Verified(Box::new(ws))),
+            #[cfg(feature = "sc-tls")]
+            Self::Port(port) => {
+                let role = super::direct_membership::DirectRole::Outbound;
+                let (config, trust) = port.for_direct(role).ok_or_else(|| {
+                    Error::invalid_config("the port's direct connections are turned off")
+                })?;
+                let mut ws = crate::sc_tls::TlsWebSocket::connect_direct(&uri, config).await?;
+                ws.port_trust = Some(trust);
+                Ok(DirectSocket::Verified(Box::new(ws)))
+            }
             #[cfg(all(test, feature = "sc-tls"))]
             Self::GatedTls(config, gate) => {
                 let ws = crate::sc_tls::TlsWebSocket::connect_direct(&uri, config.clone()).await?;
@@ -67,6 +83,14 @@ impl<W: WebSocketPort> DirectSocket<W> {
             Self::Custom(_) => None,
             #[cfg(feature = "sc-tls")]
             Self::Verified(ws) => Some(ws.verified_leaf),
+        }
+    }
+    /// The port configuration a TLS dial was made through, if any.
+    #[cfg(feature = "sc-tls")]
+    pub(crate) fn port_trust(&self) -> Option<crate::sc_tls::PortTrust> {
+        match self {
+            Self::Custom(_) => None,
+            Self::Verified(ws) => ws.port_trust.clone(),
         }
     }
     /// The verified leaf certificate of a TLS dial, for the provenance of
