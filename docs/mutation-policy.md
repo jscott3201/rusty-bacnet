@@ -307,6 +307,10 @@ WritePropertyMultiple, CreateObject, DeleteObject, AddListElement,
 RemoveListElement, AtomicWriteFile, SubscribeCOV, SubscribeCOVProperty and
 SubscribeCOVPropertyMultiple decisions through the existing Rust gate. Denials
 use SERVICES / SERVICE_REQUEST_DENIED (with WPM's existing failed-reference shape).
+`"read_only"` (#2617) installs the policy of `read_only_server()`: the same
+denials but for the three COV subscription services, which it allows. It
+decides inline, as that policy does, and leaves time synchronization to
+`time_sync_policy`.
 
 The keyword also takes a callable (#1966), installed as the mutation decision of
 the server's `ServerPolicy`, so it is asked exactly where `authorize_mutation`

@@ -9020,7 +9020,7 @@ class BACnetServer:
         dcc_password: Optional[str] = None,
         reinit_password: Optional[str] = None,
         *,
-        mutation_policy: Literal["permissive", "deny_all"] | MutationHandler = ...,
+        mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler = ...,
         dcc_policy: str = "deny_all",
         dcc_source_restriction: list[tuple[int | None, bytes]] | None = None,
         dcc_disable_rate_limit: tuple[int, int] | None = None,
@@ -9095,6 +9095,18 @@ class BACnetServer:
         ``sc_peer_chain_limit`` (#2891), ``sc_hub_name_check`` and
         ``sc_hub_key_pins`` (#2855), and ``sc_authentication`` (#2872),
         each SC only, else ValueError: as on ``BACnetClient``.
+
+        ``mutation_policy`` (keyword-only, default ``"permissive"``): who
+        may change the server's objects. ``"permissive"`` lets every peer,
+        ``"deny_all"`` none, COV subscriptions included, and a callable
+        decides each mutation from its ``MutationContext``.
+        ``"read_only"`` (#2617) refuses every write, create, delete, list
+        change, file write and WriteGroup Channel write and answers the
+        three COV subscription services: the stance of the Rust
+        ``read_only_server()``. It leaves time synchronization to
+        ``time_sync_policy``; ``{"enabled": False}`` there keeps peers off
+        the clock too. Any other string raises ValueError, any other type
+        TypeError.
 
         ``dcc_password`` and ``reinit_password`` hold 1 to 20
         characters; a longer one (#2060) or an empty one (#2094) raises
@@ -12104,7 +12116,7 @@ class BipEndpoint:
         on_reinitialize: Optional[ReinitializeHandler] = None,
         after_reinitialize: Optional[AfterReinitialize] = None,
         reinit_password: Optional[str] = None,
-        mutation_policy: Literal["permissive", "deny_all"] | MutationHandler | None = None,
+        mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler | None = None,
         cov_policy: CovPolicy | None = None,
         time_sync_policy: TimeSyncPolicy | None = None,
         device_storage_path: Optional[str] = None,
@@ -12115,7 +12127,8 @@ class BipEndpoint:
         """``mutation_policy`` (#2617): who may change the endpoint's
         objects, as ``BACnetServer``'s keyword of the same name takes it:
         ``"permissive"`` (any peer), ``"deny_all"`` (no peer, COV
-        subscriptions included) or a callable that gets a ``MutationContext``
+        subscriptions included), ``"read_only"`` (the stance the endpoint
+        takes without one) or a callable that gets a ``MutationContext``
         for each mutation and returns a bool, with that keyword's fail-closed
         rules. Without it (None, the default) the server is read-only: every
         write, create and delete is denied, and reads, discovery, COV
@@ -12151,7 +12164,7 @@ class BipEndpoint:
         Reporter's level and
         operations. It needs ``audit_recipient`` (the Device's Audit
         recipient) and a ``mutation_policy`` that decides writes, so that no
-        peer redirects the audit trail unasked: none (read-only),
+        peer redirects the audit trail unasked: none or ``"read_only"``,
         ``"deny_all"`` or a callable, never ``"permissive"`` (ValueError).
         The bindings are ``(Device identifier, "ipv4:port")``
         routes to recipient Devices, or ``"network:0xMAC[:one-station]"`` for one behind a
@@ -12465,7 +12478,7 @@ class ScEndpoint:
         on_reinitialize: Optional[ReinitializeHandler] = None,
         after_reinitialize: Optional[AfterReinitialize] = None,
         reinit_password: Optional[str] = None,
-        mutation_policy: Literal["permissive", "deny_all"] | MutationHandler | None = None,
+        mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler | None = None,
         cov_policy: CovPolicy | None = None,
         time_sync_policy: TimeSyncPolicy | None = None,
         device_storage_path: Optional[str] = None,
@@ -12780,7 +12793,7 @@ class MstpEndpoint:
         on_reinitialize: Optional[ReinitializeHandler] = None,
         after_reinitialize: Optional[AfterReinitialize] = None,
         reinit_password: Optional[str] = None,
-        mutation_policy: Literal["permissive", "deny_all"] | MutationHandler | None = None,
+        mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler | None = None,
         cov_policy: CovPolicy | None = None,
         time_sync_policy: TimeSyncPolicy | None = None,
         device_storage_path: Optional[str] = None,

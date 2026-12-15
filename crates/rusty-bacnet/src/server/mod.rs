@@ -59,11 +59,13 @@ mod audit_configuration;
 use audit_configuration::AuditNotificationSink;
 mod host;
 mod registered_port;
+mod settings;
 mod start_claim;
 pub(crate) use audit_configuration::{
     reporter_audit_level, reporter_auditable_operations, validate_audit_recipient,
 };
 pub(crate) use host::{SeatedHost, ServerHost};
+pub(crate) use settings::{ServerKeywordArgs, ServerSettings};
 
 /// What a call only an unstarted server takes raises once a start has
 /// begun (#2819): `BacnetStateError`, `state` `"already_started"`.
@@ -149,36 +151,12 @@ pub struct BACnetServer {
     ipv6_interface: Option<String>,
     /// The MS/TP keywords, `serial_port` included.
     mstp: crate::mstp_py::MstpOptions,
-    // Passwords
-    dcc_password: Option<String>,
-    mutation_policy: bacnet_server::mutation::MutationPolicy,
-    /// The `mutation_policy` callable, when one was given (#1966).
-    mutation_callback: Option<Arc<crate::mutation_policy::PyMutationPolicy>>,
-    dcc_policy: server::DccPolicy,
-    dcc_source_restriction: Option<server::DccSourceRestriction>,
-    dcc_disable_rate_limit: Option<server::DccDisableRateLimit>,
-    reinit_password: Option<String>,
-    /// The throttle on wrong DCC and ReinitializeDevice passwords
-    /// (`password_throttle`, #2915).
-    password_throttle: server::PasswordThrottle,
-    /// The `on_reinitialize` and `after_reinitialize` callables (#1566).
-    reinitialize: Option<Arc<crate::reinitialize::PyReinitialize>>,
-    request_admission_policy: server::RequestAdmissionPolicy,
-    read_property_multiple_budget: bacnet_device_core::read::ReadPropertyMultipleBudget,
-    get_alarm_summary_budget: server::GetAlarmSummaryBudget,
-    get_enrollment_summary_budget: server::GetEnrollmentSummaryBudget,
-    atomic_read_file_budget: server::AtomicReadFileBudget,
-    atomic_write_file_budget: server::AtomicWriteFileBudget,
-    read_range_budget: server::ReadRangeBudget,
-    get_event_information_budget: bacnet_device_core::event::GetEventInformationBudget,
-    cov_policy: bacnet_device_core::cov::CovPolicy,
-    time_sync_policy: server::TimeSyncPolicy,
-    /// The zone the Device clock starts in (`utc_offset_minutes`,
-    /// `daylight_savings`).
-    clock_zone: server::ClockConfig,
-    /// Whether a peer may write the Device's UTC_Offset and
-    /// Daylight_Savings_Status (`clock_zone_writable`, #2395).
-    clock_zone_writable: bool,
+    /// The server keywords (#2617): mutation policy, DCC, passwords and
+    /// their throttle, ReinitializeDevice callables, admission limits,
+    /// service budgets, COV and time synchronization policies, and the
+    /// clock zone, read by [`ServerKeywordArgs::parse`], which a node's
+    /// constructor is to share.
+    settings: ServerSettings,
     /// The file that keeps what peers write to the Device
     /// (`device_storage_path`, #2730).
     device_storage: Option<bacnet_objects::object_profile::FileTagsPersistence>,
@@ -382,7 +360,7 @@ mod server_methods {
     mod channel_methods;
     mod clock_zone;
     mod constructor;
-    mod constructor_budgets;
+    pub(super) mod constructor_budgets;
     mod cov_counters;
     pub(crate) mod cov_policy;
     mod dcc_outcomes;
@@ -396,7 +374,7 @@ mod server_methods {
     mod loop_methods;
     mod network_port;
     mod notification_forwarder;
-    mod password_throttle;
+    pub(super) mod password_throttle;
     mod policy_dict;
     mod program_methods;
     mod registration;

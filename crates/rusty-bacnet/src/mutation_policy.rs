@@ -1,8 +1,14 @@
 //! A Python mutation policy (#1966): `BACnetServer(mutation_policy=...)`
-//! takes `"permissive"`, `"deny_all"` or a callable that receives a frozen,
-//! redacted `MutationContext` and returns a bool. The endpoints take the same
-//! keyword with the same values (#2617), and with no value their server
-//! is read-only.
+//! takes `"permissive"`, `"deny_all"`, `"read_only"` or a callable that
+//! receives a frozen, redacted `MutationContext` and returns a bool. The
+//! endpoints take the same keyword with the same values (#2617), and with
+//! no value their server is read-only.
+//!
+//! `"read_only"` (#2617) is the stance of
+//! [`bacnet_endpoint::read_only_server`]: its policy refuses every write,
+//! create and delete and lets peers subscribe to COV. It leaves time
+//! synchronization to `time_sync_policy`. `"deny_all"` is stricter: it
+//! refuses the COV subscription services too.
 //!
 //! The callable stands in for the Rust `ServerPolicy::authorize_mutation`,
 //! so it is asked wherever that is: each covered confirmed service, each
@@ -40,57 +46,90 @@ use pyo3::types::{PyBool, PyBytes, PyString};
 
 use crate::types::{PyObjectIdentifier, PyObjectType, PyPropertyIdentifier};
 
-/// The `mutation_policy` keyword: the native mode, and the callable that
-/// decides each mutation when one was given (in permissive mode, so that it
-/// is asked). The default is `"permissive"`.
+/// The `mutation_policy` keyword: the native mode, whether it is the
+/// read-only stance, and the callable that decides each mutation when one
+/// was given. The read-only stance and a callable both run in permissive
+/// mode, so that their policy is asked. The default is `"permissive"`.
 #[derive(Clone, Default)]
 pub(crate) struct MutationSetting {
     pub(crate) mode: MutationPolicy,
+    /// `"read_only"`: the policy decides, letting only COV subscriptions
+    /// through ([`read_only_allows`]).
+    pub(crate) read_only: bool,
     pub(crate) callback: Option<Arc<PyMutationPolicy>>,
 }
+
+impl MutationSetting {
+    /// Whether this setting decides every mutation itself, as a node needs
+    /// beside a source Audit Reporter so that no peer rewrites the Device's
+    /// Audit recipient unasked: `"deny_all"`, `"read_only"` and a callable
+    /// do, `"permissive"` doesn't.
+    pub(crate) fn decides_mutations(&self) -> bool {
+        self.mode == MutationPolicy::DenyAll || self.read_only || self.callback.is_some()
+    }
+}
+
+/// What the keyword takes, for its errors.
+const EXPECTED: &str =
+    "mutation_policy must be 'permissive', 'deny_all', 'read_only' or a callable";
 
 /// Parse the `mutation_policy` keyword: a mode name or a callable.
 pub(crate) fn parse(value: &Bound<'_, PyAny>) -> PyResult<MutationSetting> {
     if let Ok(name) = value.cast::<PyString>() {
-        let mode = match name.to_str()? {
-            "permissive" => MutationPolicy::Permissive,
-            "deny_all" => MutationPolicy::DenyAll,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "mutation_policy must be 'permissive', 'deny_all' or a callable",
-                ));
-            }
+        let (mode, read_only) = match name.to_str()? {
+            "permissive" => (MutationPolicy::Permissive, false),
+            "deny_all" => (MutationPolicy::DenyAll, false),
+            "read_only" => (MutationPolicy::Permissive, true),
+            _ => return Err(PyValueError::new_err(EXPECTED)),
         };
         return Ok(MutationSetting {
             mode,
+            read_only,
             callback: None,
         });
     }
     if value.is_callable() {
         return Ok(MutationSetting {
             mode: MutationPolicy::Permissive,
+            read_only: false,
             callback: Some(Arc::new(PyMutationPolicy {
                 callable: value.clone().unbind(),
                 keyword: "mutation_policy",
             })),
         });
     }
-    Err(PyTypeError::new_err(
-        "mutation_policy must be 'permissive', 'deny_all' or a callable",
-    ))
+    Err(PyTypeError::new_err(EXPECTED))
+}
+
+/// The mutations the read-only stance lets a peer make: the three COV
+/// subscription services, as the policy of
+/// [`bacnet_endpoint::read_only_server`] lets them. Every other target, a
+/// write, a create, a delete, a list change, a file write or a WriteGroup,
+/// is refused.
+fn read_only_allows(target: &MutationTarget) -> bool {
+    matches!(
+        target,
+        MutationTarget::SubscribeCov(_)
+            | MutationTarget::SubscribeCovProperty(_)
+            | MutationTarget::SubscribeCovPropertyMultiple(_)
+    )
 }
 
 /// The one `ServerPolicy` a Python server installs, if it needs one: every
 /// decision Python configures, since installing a second policy would
 /// replace the first. With `audit_allow_all` it stores both Audit
-/// notification services; with `callback`, that callable decides mutations.
+/// notification services; with a callable in `setting`, that callable
+/// decides mutations; with `"read_only"`, [`read_only_allows`] does.
 ///
-/// It never [decides inline](bacnet_server::ServerPolicy::decides_inline),
-/// and Python can't ask it to (#2049): a callable may block, so the server
-/// asks it on Tokio's blocking pool, where `stop()` doesn't wait for it.
+/// A callable's policy never [decides
+/// inline](bacnet_server::ServerPolicy::decides_inline), and Python can't
+/// ask it to (#2049): a callable may block, so the server asks it on
+/// Tokio's blocking pool, where `stop()` doesn't wait for it. The read-only
+/// stance runs no Python code and decides inline, as
+/// [`bacnet_endpoint::read_only_server`]'s policy does.
 pub(crate) fn server_policy(
     audit_allow_all: bool,
-    callback: Option<Arc<PyMutationPolicy>>,
+    setting: &MutationSetting,
 ) -> Option<bacnet_server::FnPolicy> {
     // Without a callback this policy runs no Python code, only these two
     // closures, so it could safely be declared inline; it isn't, which costs
@@ -100,14 +139,22 @@ pub(crate) fn server_policy(
             .audit_notification(|_| true)
             .unconfirmed_audit_notification(|_| true)
     });
-    match callback {
-        Some(callback) => Some(
+    if let Some(callback) = setting.callback.clone() {
+        return Some(
             audit
                 .unwrap_or_default()
                 .mutation(move |context| callback.decide(context)),
-        ),
-        None => audit,
+        );
     }
+    if setting.read_only {
+        return Some(
+            audit
+                .unwrap_or_default()
+                .inline()
+                .mutation(|context| read_only_allows(&context.target)),
+        );
+    }
+    audit
 }
 
 /// A server's Python mutation callable, an endpoint's server's among them.

@@ -4956,7 +4956,7 @@ server = BACnetServer(
     apdu_segment_timeout_ms=5000, # keyword-only; shared Device/runtime segment timeout
     protocol_revision=22,        # keyword-only; the claimed Protocol_Revision: 22, 23 or 24
     # SC options same as BACnetClient
-    mutation_policy="permissive", # keyword-only; "deny_all", or a callable deciding each mutation
+    mutation_policy="permissive", # keyword-only; "deny_all", "read_only", or a callable deciding each mutation
     dcc_password=None,           # 1 to 20 characters ("" raises); password alone does not enable DCC
     dcc_policy="deny_all",       # keyword-only; explicit require_password or INSECURE legacy_permissive
     dcc_source_restriction=None, # optional list[(network_or_None, bytes)]; [] denies all; requires require_password
@@ -7532,6 +7532,14 @@ Rust gate. Denials return SERVICES / SERVICE_REQUEST_DENIED, preserving WPM's
 failed-reference error shape. It also denies each Channel write of an inbound
 WriteGroup, silently, since nothing answers one. Remote reads and trusted local
 writes still work.
+
+`mutation_policy="read_only"` (#2617) denies the same writes, creates,
+deletes, list changes, file writes and WriteGroup Channel writes, and answers
+the three COV subscription services, so peers can watch the device but not
+change it. It is the stance of the Rust `read_only_server()` and of an
+endpoint given no `mutation_policy`. Time synchronization is not a mutation:
+`time_sync_policy` decides it, so pass `time_sync_policy={"enabled": False}`
+beside it to keep peers off the clock too.
 
 `mutation_policy` also takes a callable (#1966), asked about every mutation
 `"deny_all"` covers, wherever the Rust `ServerPolicy::authorize_mutation` is:
