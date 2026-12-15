@@ -4,9 +4,10 @@ use super::device_bindings::BindingFreshness;
 use super::event_recipient_route::{ConfirmedRecipientRoute, RecipientRoute};
 use super::notification_transactions::{NotificationWorkerResult, run_notification_worker};
 use super::*;
-use bacnet_objects::audit::AuditLogForwarding;
+use bacnet_objects::audit::{AuditLogForwarding, OwedForward};
 use bacnet_objects::database::LocalDevice;
 use bacnet_types::constructed::BACnetAuditNotification;
+use tokio::sync::OwnedSemaphorePermit;
 
 const DEADLINE: Duration = Duration::from_secs(3);
 
@@ -132,11 +133,19 @@ impl ForwardBatch {
     // forward is a ConfirmedAuditNotification, which Clause 16.1 leaves
     // running under DISABLE_INITIATION, so DCC state never holds it back.
     //
-    // The held notifications go first, re-encoded into as many requests as
-    // the APDU limit needs, then the batch's own payload. They are started
-    // under the profile's hand-off lock, so a forward another task starts
-    // meanwhile goes after them: the parent is sent records in numbering
-    // order, as far as concurrent workers keep it.
+    // What the profile owes goes first (#3088): held notifications,
+    // re-encoded into as many requests as the APDU limit needs, and
+    // requests not sent yet. They are sent under the profile's hand-off
+    // lock, so a forward another task starts meanwhile goes after them:
+    // the parent is sent records in numbering order, as far as concurrent
+    // workers keep it. While anything stays owed, the batch's own payload
+    // is queued behind it rather than sent.
+    //
+    // An owed request is sent only while half the shared Audit permits
+    // stay free after it (`try_admit_audit_above_reserve`); the rest stays
+    // owed, in order, for the next pass (once a second) or batch. So one
+    // call sends at most `AUDIT_RESERVE` (32) requests, which bounds the
+    // encoding and sends done here under the hand-off's std mutex.
     #[inline(never)]
     pub(super) fn start<T: TransportPort + 'static>(
         self,
@@ -150,25 +159,42 @@ impl ForwardBatch {
             local,
             payload,
         } = self;
-        let send = |payload: Bytes| {
-            send_one(
-                &profile,
-                local,
-                payload,
-                network,
-                transactions,
-                bindings,
-                max_apdu,
-            );
+        let forwarder = Forwarder {
+            profile: &profile,
+            local,
+            network,
+            transactions,
+            bindings,
+            max_apdu,
         };
-        profile.owed(|held| {
-            if !held.is_empty() {
-                held_payloads(held, request_limit(max_apdu))
-                    .into_iter()
-                    .for_each(send);
+        let send = |payload: Bytes, permit| forwarder.send(payload, permit);
+        profile.owed(|owed| {
+            while !owed.is_empty() {
+                let Some(permit) = transactions.try_admit_audit_above_reserve() else {
+                    break;
+                };
+                match owed.pop_front() {
+                    Some(OwedForward::Request(payload)) => send(payload, Some(permit)),
+                    Some(OwedForward::Held(held)) => {
+                        for payload in held_payloads(held, request_limit(max_apdu))
+                            .into_iter()
+                            .rev()
+                        {
+                            owed.push_front_request(payload);
+                        }
+                    }
+                    None => {}
+                }
             }
-            if let Some(payload) = payload {
-                send(payload);
+            let Some(payload) = payload else {
+                return;
+            };
+            if owed.is_empty() {
+                send(payload, transactions.try_admit_audit().ok());
+            } else if !owed.push_back_request(payload) {
+                // Past the hand-off's bound: a failed forward, as a held
+                // chunk past it is.
+                Completion::new(Arc::clone(&profile)).finish(false);
             }
         });
     }
@@ -183,7 +209,7 @@ fn request_limit(max_apdu: u32) -> usize {
 /// Held notifications re-encoded as AuditNotification service requests of
 /// at most `limit` octets each, in order: each holds as many as fit. A
 /// notification too long to fit alone is a request of its own, which
-/// [`send_one`] then refuses as too long, a failed forward as on the request
+/// [`Forwarder::send`] then refuses as too long, a failed forward as on the request
 /// path.
 pub(super) fn held_payloads(held: Vec<BACnetAuditNotification>, limit: usize) -> Vec<Bytes> {
     // The service request is the notifications inside context tag [0]: an
@@ -218,107 +244,120 @@ pub(super) fn held_payloads(held: Vec<BACnetAuditNotification>, limit: usize) ->
     payloads
 }
 
-/// Start one forward of `payload`: a failed best-effort attempt, which
-/// sets COMMUNICATION_FAILURE, when it cannot start.
-fn send_one<T: TransportPort + 'static>(
-    profile: &Arc<AuditLogForwarding>,
+/// What one forward's start needs besides its payload and permit.
+struct Forwarder<'a, T: TransportPort + 'static> {
+    profile: &'a Arc<AuditLogForwarding>,
     local: Option<LocalDevice>,
-    payload: Bytes,
-    network: &Arc<NetworkLayer<T>>,
-    transactions: &Arc<NotificationTransactions>,
-    bindings: &Arc<RwLock<DeviceBindingTable>>,
+    network: &'a Arc<NetworkLayer<T>>,
+    transactions: &'a Arc<NotificationTransactions>,
+    bindings: &'a Arc<RwLock<DeviceBindingTable>>,
     max_apdu: u32,
-) {
-    let completion = Completion::new(Arc::clone(profile));
-    let deadline = tokio::time::Instant::now() + DEADLINE;
-    // No queue, waiting permit, retry, or AuditingFailure producer.
-    let Ok(permit) = transactions.try_admit_audit() else {
-        return;
-    };
-    // Resolve synchronously before spawn: contention is a failed best-effort
-    // attempt, not permission to accumulate tasks waiting for bindings.
-    let Ok(bindings) = bindings.try_read() else {
-        return;
-    };
-    let route = resolve(
-        profile,
-        local,
-        &bindings,
-        network.local_mac(),
-        network.local_network_number().get(),
-        |mac| network.transport().is_group_destination(mac),
-    );
-    drop(bindings);
-    profile.status().set_configured(route.is_some());
-    let Some(route) = route else {
-        return;
-    };
-    // Four-octet unsegmented confirmed header; preserve the original service
-    // bytes (including every optional notification field), not merged records.
-    if payload.len() > request_limit(max_apdu) {
-        return;
-    }
-    let Ok((operation, receiver)) = transactions.reserve(
-        route.canonical_peer.clone(),
-        ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
-    ) else {
-        return;
-    };
-    let pdu = Apdu::ConfirmedRequest(ConfirmedRequestPdu {
-        segmented: false,
-        more_follows: false,
-        segmented_response_accepted: false,
-        max_segments: None,
-        max_apdu_length: apdu::max_apdu_header_at_or_below(max_apdu)
-            .expect("validated local APDU capacity"),
-        invoke_id: operation.invoke_id(),
-        sequence_number: None,
-        proposed_window_size: None,
-        service_choice: ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
-        service_request: payload,
-    });
-    let mut bytes = BytesMut::new();
-    if encode_apdu(&mut bytes, &pdu).is_err() {
-        return;
-    }
-    route.record_next_hop(&operation);
-    let network = Arc::clone(network);
-    transactions.spawn(async move {
-        let _permit = permit;
-        let delivered = tokio::time::timeout_at(
-            deadline,
-            run_notification_worker(operation, receiver, DEADLINE, 0, |_| async {
-                // timeout_at polls its inner future first. Do not initiate
-                // I/O if scheduling consumed the entire delivery budget.
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(forwarding_deadline_expired());
-                }
-                match (&route.local_target, &route.remote) {
-                    (Some(mac), None) => {
-                        network
-                            .send_apdu(&bytes, mac, true, NetworkPriority::Normal)
-                            .await
+}
+
+impl<T: TransportPort + 'static> Forwarder<'_, T> {
+    /// Start one forward of `payload` on `permit`, the Audit permit admitted
+    /// for it: a failed best-effort attempt, which sets COMMUNICATION_FAILURE,
+    /// when it cannot start (with no permit among other reasons).
+    fn send(&self, payload: Bytes, permit: Option<OwnedSemaphorePermit>) {
+        let Self {
+            profile,
+            local,
+            network,
+            transactions,
+            bindings,
+            max_apdu,
+        } = *self;
+        let completion = Completion::new(Arc::clone(profile));
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        // No waiting permit, retry, or AuditingFailure producer.
+        let Some(permit) = permit else {
+            return;
+        };
+        // Resolve synchronously before spawn: contention is a failed best-effort
+        // attempt, not permission to accumulate tasks waiting for bindings.
+        let Ok(bindings) = bindings.try_read() else {
+            return;
+        };
+        let route = resolve(
+            profile,
+            local,
+            &bindings,
+            network.local_mac(),
+            network.local_network_number().get(),
+            |mac| network.transport().is_group_destination(mac),
+        );
+        drop(bindings);
+        profile.status().set_configured(route.is_some());
+        let Some(route) = route else {
+            return;
+        };
+        // Four-octet unsegmented confirmed header; preserve the original service
+        // bytes (including every optional notification field), not merged records.
+        if payload.len() > request_limit(max_apdu) {
+            return;
+        }
+        let Ok((operation, receiver)) = transactions.reserve(
+            route.canonical_peer.clone(),
+            ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
+        ) else {
+            return;
+        };
+        let pdu = Apdu::ConfirmedRequest(ConfirmedRequestPdu {
+            segmented: false,
+            more_follows: false,
+            segmented_response_accepted: false,
+            max_segments: None,
+            max_apdu_length: apdu::max_apdu_header_at_or_below(max_apdu)
+                .expect("validated local APDU capacity"),
+            invoke_id: operation.invoke_id(),
+            sequence_number: None,
+            proposed_window_size: None,
+            service_choice: ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
+            service_request: payload,
+        });
+        let mut bytes = BytesMut::new();
+        if encode_apdu(&mut bytes, &pdu).is_err() {
+            return;
+        }
+        route.record_next_hop(&operation);
+        let network = Arc::clone(network);
+        transactions.spawn(async move {
+            let _permit = permit;
+            let delivered = tokio::time::timeout_at(
+                deadline,
+                run_notification_worker(operation, receiver, DEADLINE, 0, |_| async {
+                    // timeout_at polls its inner future first. Do not initiate
+                    // I/O if scheduling consumed the entire delivery budget.
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(forwarding_deadline_expired());
                     }
-                    (None, Some((net, mac, Some(router)))) => {
-                        network
-                            .send_apdu_routed(
-                                &bytes,
-                                *net,
-                                mac,
-                                router,
-                                true,
-                                NetworkPriority::Normal,
-                            )
-                            .await
+                    match (&route.local_target, &route.remote) {
+                        (Some(mac), None) => {
+                            network
+                                .send_apdu(&bytes, mac, true, NetworkPriority::Normal)
+                                .await
+                        }
+                        (None, Some((net, mac, Some(router)))) => {
+                            network
+                                .send_apdu_routed(
+                                    &bytes,
+                                    *net,
+                                    mac,
+                                    router,
+                                    true,
+                                    NetworkPriority::Normal,
+                                )
+                                .await
+                        }
+                        _ => Err(route.unplaced()),
                     }
-                    _ => Err(route.unplaced()),
-                }
-            }),
-        )
-        .await
-        .is_ok_and(|result| result == NotificationWorkerResult::Ack);
-        completion.finish(delivered);
-    });
+                }),
+            )
+            .await
+            .is_ok_and(|result| result == NotificationWorkerResult::Ack);
+            completion.finish(delivered);
+        });
+    }
 }
 
 /// A forwarded record whose delivery budget ran out before its send began

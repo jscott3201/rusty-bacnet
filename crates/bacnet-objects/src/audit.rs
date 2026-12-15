@@ -34,7 +34,7 @@ pub use policy_authority::{AuditPolicyAuthority, PreparedAuditPolicyWrite};
 mod buffer;
 mod forwarding;
 mod log_metadata;
-pub use forwarding::AuditLogForwarding;
+pub use forwarding::{AuditLogForwarding, OwedForward, OwedForwards};
 mod notification;
 pub(crate) mod persistence;
 mod receipt;

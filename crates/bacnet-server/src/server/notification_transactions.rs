@@ -22,6 +22,15 @@ use tokio::task::{JoinError, JoinSet};
 use super::event_recipient_route::ConfirmedRecipientRoute;
 use super::{CommState, CovAckResult};
 
+/// Audit deliveries in flight at once: the device's reports, peer
+/// batches' forwards and held records' forwards share them.
+const AUDIT_PERMITS: usize = 64;
+
+/// Permits a held record's forward leaves free (#3088), so the writes
+/// mandatory audit covers and the other deliveries are never starved by
+/// a long run of held records.
+pub(super) const AUDIT_RESERVE: usize = AUDIT_PERMITS / 2;
+
 #[path = "notification_attempts.rs"]
 mod attempts;
 pub use attempts::run_notification_worker;
@@ -196,7 +205,7 @@ impl NotificationTransactions {
     }
 
     pub(super) fn audit_idle(&self) -> bool {
-        self.audit_permits.available_permits() == 64
+        self.audit_permits.available_permits() == AUDIT_PERMITS
             && self
                 .audit_failures
                 .get()
@@ -209,6 +218,18 @@ impl NotificationTransactions {
         &self,
     ) -> Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::TryAcquireError> {
         Arc::clone(&self.audit_permits).try_acquire_owned()
+    }
+
+    /// Admit one Audit delivery that must leave room for the rest (#3088):
+    /// a held Audit Log record's forward, which may come many at once. It
+    /// is admitted only while half the pool stays free after it, so the
+    /// writes mandatory audit covers, the device's own reports and peer
+    /// batches' forwards still find permits. `None` takes nothing.
+    pub(super) fn try_admit_audit_above_reserve(
+        &self,
+    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        let permit = self.try_admit_audit().ok()?;
+        (self.audit_permits.available_permits() >= AUDIT_RESERVE).then_some(permit)
     }
 
     #[doc(hidden)]
@@ -235,7 +256,7 @@ impl NotificationTransactions {
                 }),
             }),
             workers: Mutex::new(NotificationWorkers::default()),
-            audit_permits: Arc::new(tokio::sync::Semaphore::new(64)),
+            audit_permits: Arc::new(tokio::sync::Semaphore::new(AUDIT_PERMITS)),
             audit_association: std::sync::OnceLock::new(),
             audit_failures: std::sync::OnceLock::new(),
             run_slots: crate::command_lists::RemoteSlots::default(),

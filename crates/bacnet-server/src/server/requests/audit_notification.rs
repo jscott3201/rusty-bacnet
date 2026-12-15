@@ -67,7 +67,7 @@ pub(super) async fn receive_confirmed_audit_notification(
         db,
         crate::local_device::initiating_device(&config.device),
         sink,
-        &request,
+        request.notifications.into(),
         Some(receipt),
         &confirmed.service_request,
     )
@@ -134,7 +134,7 @@ async fn store_staged(
     db: &Arc<RwLock<ObjectDatabase>>,
     device: ObjectIdentifier,
     sink: ObjectIdentifier,
-    request: &bacnet_services::audit::AuditNotificationRequest,
+    notifications: Arc<[bacnet_types::constructed::BACnetAuditNotification]>,
     receipt: Option<bacnet_objects::audit::CompletedAuditReceipt>,
     payload: &Bytes,
 ) -> Result<
@@ -153,7 +153,7 @@ async fn store_staged(
                 &mut db,
                 device,
                 sink,
-                request,
+                Arc::clone(&notifications),
                 receipt.clone(),
             )? {
                 AuditBatchStage::Done(outcome, changed) => {
@@ -228,7 +228,15 @@ pub(super) async fn receive_unconfirmed_audit_notification(
         return Err(request_denied());
     }
     let device = crate::local_device::initiating_device(&config.device);
-    let (_, forward) = store_staged(db, device, sink, &request, None, service_request).await?;
+    let (_, forward) = store_staged(
+        db,
+        device,
+        sink,
+        request.notifications.into(),
+        None,
+        service_request,
+    )
+    .await?;
     Ok(forward)
 }
 

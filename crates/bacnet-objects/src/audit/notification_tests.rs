@@ -635,11 +635,12 @@ fn a_sink_with_only_the_required_methods_stores_through_the_defaults() {
     // The defaults keep no receipts.
     assert!(!sink.has_completed_confirmed_receipt(b"a", 1).unwrap());
     assert!(matches!(
-        sink.stage_notification_batch(&batch, 4_000, None).unwrap(),
+        sink.stage_notification_batch(batch.to_vec().into(), 4_000, None)
+            .unwrap(),
         AuditBatchStage::Done(Stored, false)
     ));
     assert!(matches!(
-        sink.stage_notification_batch(&batch, 5_000, Some(receipt(b"c", 1)))
+        sink.stage_notification_batch(batch.to_vec().into(), 5_000, Some(receipt(b"c", 1)))
             .unwrap(),
         AuditBatchStage::Done(Stored, false)
     ));
@@ -655,9 +656,12 @@ fn a_sink_with_only_the_required_methods_stores_through_the_defaults() {
         sink.store_confirmed_notifications(&batch, 1_000, receipt(b"d", 1))
             .is_err()
     );
-    assert!(sink.stage_notification_batch(&batch, 1_000, None).is_err());
     assert!(
-        sink.stage_notification_batch(&batch, 1_000, Some(receipt(b"e", 1)))
+        sink.stage_notification_batch(batch.to_vec().into(), 1_000, None)
+            .is_err()
+    );
+    assert!(
+        sink.stage_notification_batch(batch.to_vec().into(), 1_000, Some(receipt(b"e", 1)))
             .is_err()
     );
     assert_eq!(sink.stored.len(), 5);

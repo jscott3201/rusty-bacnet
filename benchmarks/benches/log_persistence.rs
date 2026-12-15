@@ -240,12 +240,12 @@ impl AuditBench {
     fn staged_batch_guard(&mut self, iters: u64) -> Duration {
         let mut timed = Duration::ZERO;
         for _ in 0..iters {
-            let batch = [audit_notification(self.next)];
+            let batch: Arc<[_]> = Arc::from([audit_notification(self.next)]);
             self.next += 1;
             let started = Instant::now();
             let stage = AuditLogNotificationSink::stage_notification_batch(
                 &mut self.log,
-                &batch,
+                batch,
                 APDU_TIMEOUT_MS,
                 None,
             );

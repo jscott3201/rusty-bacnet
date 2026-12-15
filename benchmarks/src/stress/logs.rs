@@ -233,7 +233,7 @@ async fn append(
             added.is_ok()
         }
         Kind::Audit => {
-            let batch = [audit_notification(number)];
+            let batch: Arc<[_]> = Arc::from([audit_notification(number)]);
             loop {
                 let mut guard = db.write().await;
                 let started = Instant::now();
@@ -242,7 +242,7 @@ async fn append(
                     .and_then(|log| log.audit_log_mut())
                     .and_then(|log| log.notification_sink())
                     .expect("an Audit Log")
-                    .stage_notification_batch(&batch, APDU_TIMEOUT_MS, None);
+                    .stage_notification_batch(Arc::clone(&batch), APDU_TIMEOUT_MS, None);
                 drop(guard);
                 let staging = started.elapsed();
                 held.record(staging);

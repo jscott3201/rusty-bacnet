@@ -159,7 +159,7 @@ fn a_write_stored_before_its_checkpoint_failed_stays_stored_through_a_pass() {
 /// storage written again with the count past it at once, so the next
 /// record's number follows on from storage's and a restart serves it.
 #[test]
-fn a_change_an_image_from_memory_dropped_before_it_was_stored_is_refused() {
+fn an_unconfirmed_batch_whose_change_an_image_from_memory_dropped_is_held() {
     let files = MemoryLogFiles::new();
     let images = Images::on(&files);
     let (mut log, id) = near_a_checkpoint(&files, &images);

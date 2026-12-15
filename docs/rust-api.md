@@ -12787,7 +12787,9 @@ confirmed one its SimpleACK, only after its records and receipt are durable,
 and a commit that fails leaves the log as it was. One commit is staged per log
 at a time; a second batch waits for the first without holding the guard.
 `AuditLogNotificationSink::stage_notification_batch` and
-`finish_notification_batch` are the sink's side of this. Their defaults store
+`finish_notification_batch` are the sink's side of this. The batch comes as a
+shared `Arc<[BACnetAuditNotification]>`, so a sink can keep an unconfirmed
+batch to hold if its commit fails without copying it under the guard. Their defaults store
 the batch at once, so a custom sink keeps committing where it did. The server
 waits for a staged commit on Tokio's blocking pool, so under a paused test
 clock (`tokio::time::pause`) virtual time does not jump to the next timer

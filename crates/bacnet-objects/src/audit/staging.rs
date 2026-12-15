@@ -96,10 +96,14 @@ pub(super) enum StagedKind {
         token: u64,
         outcome: ConfirmedAuditNotificationOutcome,
         changed: bool,
-        /// An unconfirmed batch's notifications, held if its job fails
-        /// (#3088): its sender gets no answer to retry on. `None` for a
-        /// confirmed batch, which is refused instead.
-        unconfirmed: Option<Vec<BACnetAuditNotification>>,
+        /// An unconfirmed batch's notifications, shared with the request
+        /// that staged them (no copy), held if its job fails (#3088): its
+        /// sender gets no answer to retry on. `None` for a confirmed
+        /// batch, which is refused instead.
+        unconfirmed: Option<Arc<[BACnetAuditNotification]>>,
+        /// The batch's APDU_Timeout, which sets the matching window when
+        /// it is held and stored later.
+        apdu_timeout_ms: u32,
     },
     /// Unconfirmed notifications the log held while it refused records,
     /// staged as one batch once it took records again, and the octets
@@ -368,6 +372,7 @@ impl AuditLogObject {
                 outcome,
                 changed,
                 unconfirmed,
+                apdu_timeout_ms,
             } => {
                 let taken = commit.ticket.take_outcome();
                 let result = match (self.settle_job(&commit.changes, 0..1, taken), unconfirmed) {
@@ -380,7 +385,8 @@ impl AuditLogObject {
                     // for, so the request ends as a held batch does:
                     // nothing stored now, nothing to forward.
                     (Err(_), Some(notifications)) => {
-                        self.hold_again(notifications);
+                        self.held.apdu_timeout_ms = apdu_timeout_ms;
+                        self.hold_again(notifications.to_vec());
                         Ok((outcome, false))
                     }
                     (Err(error), None) => Err(error),
@@ -470,15 +476,29 @@ impl AuditLogObject {
         saved
     }
 
-    /// Stage a notification batch: build its transaction as
-    /// `store_confirmed_notifications_with_change` (with a receipt) or
-    /// `store_notifications_with_change` (without) would, and queue it.
+    /// [`stage_shared`](Self::stage_shared) from a slice, for tests.
+    #[cfg(test)]
     pub(super) fn stage_notification_batch(
         &mut self,
         notifications: &[BACnetAuditNotification],
         apdu_timeout_ms: u32,
         receipt: Option<CompletedAuditReceipt>,
     ) -> Result<AuditBatchStage, Error> {
+        self.stage_shared(Arc::from(notifications), apdu_timeout_ms, receipt)
+    }
+
+    /// Stage a notification batch: build its transaction as
+    /// `store_confirmed_notifications_with_change` (with a receipt) or
+    /// `store_notifications_with_change` (without) would, and queue it.
+    /// An unconfirmed batch keeps `notifications`, shared, to hold them if
+    /// its job fails.
+    pub(super) fn stage_shared(
+        &mut self,
+        shared: Arc<[BACnetAuditNotification]>,
+        apdu_timeout_ms: u32,
+        receipt: Option<CompletedAuditReceipt>,
+    ) -> Result<AuditBatchStage, Error> {
+        let notifications = &*shared;
         if let Some(wait) = self.make_way() {
             return Ok(AuditBatchStage::Busy(wait));
         }
@@ -533,7 +553,8 @@ impl AuditLogObject {
                 token,
                 outcome: ConfirmedAuditNotificationOutcome::Stored,
                 changed,
-                unconfirmed: receipt.is_none().then(|| notifications.to_vec()),
+                unconfirmed: receipt.is_none().then(|| Arc::clone(&shared)),
+                apdu_timeout_ms,
             },
         );
         Ok(AuditBatchStage::Staged(StagedAuditBatch { token, saved }))

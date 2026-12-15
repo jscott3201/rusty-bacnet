@@ -2902,29 +2902,52 @@ that alone is a request of its own, which the send refuses, a failed
 forward as on the request path. Each request is one best-effort attempt
 with its own permit and deadline, as a peer batch's forward is.
 
-Every forward starts through `AuditLogForwarding::owed`, which takes
-what is owed and runs the starts under the hand-off's lock, after the
-database guard is released: the server's pass (the operation task,
-which settles held jobs) starts one for the sink each time, and a
-batch's own forward sends what is owed before its own payload. So a
-held record reaches the parent ahead of a batch stored after it, as far
-as concurrent workers keep send order. A failed send of a held request
-sets COMMUNICATION_FAILURE, the same path as any forward. Delete_On_Forward
-is fixed FALSE, so nothing is deleted after forwarding, held or not. The
-hand-off is bounded at `MAX_HELD_NOTIFICATION_OCTETS`; a chunk past it is
-not kept and counts as a failed forward. A restart loses what is owed,
-as it loses any forward in progress.
+Every forward starts through `AuditLogForwarding::owed`, which hands
+the server what is owed (`OwedForwards`: held chunks and requests not
+sent yet, oldest first) and runs the starts under the hand-off's lock,
+after the database guard is released: the server's pass (the operation
+task, which settles held jobs, about once a second) starts one for the
+sink each time, and a batch's own forward sends what is owed before its
+own payload. So a held record reaches the parent ahead of a batch stored
+after it, as far as concurrent workers keep send order. A failed send of
+a held request sets COMMUNICATION_FAILURE, the same path as any forward.
+Delete_On_Forward is fixed FALSE, so nothing is deleted after
+forwarding, held or not. The hand-off is bounded at
+`MAX_HELD_NOTIFICATION_OCTETS`; a chunk past it is not kept and counts
+as a failed forward.
 
-A chunk can be up to 64 KiB, so at the usual 1,476-octet APDU one
-chunk's forward is up to about 45 requests started at once against the
-64 shared Audit delivery permits; past them an attempt fails as any
-saturated attempt does.
+**The Audit permit reserve.** The server's 64 Audit delivery permits
+are shared: the device's own reports, the writes mandatory audit covers
+(refused when no permit is free), peer batches' forwards and held
+forwards. A chunk can be up to 64 KiB, about 45 requests at the usual
+1,476-octet APDU, each holding its permit up to the three-second
+deadline, so started at once they could refuse audited writes and
+count reporter batches as losses. A held request is therefore sent only
+while half the pool (`AUDIT_RESERVE`, derived from the pool's size)
+stays free after it. A chunk is encoded into its requests when its turn
+comes; what is not sent stays at the front of the hand-off, in order,
+for the next pass or batch, so one `owed` call sends at most 32
+requests. While anything is owed, a batch's own payload is queued
+behind it rather than sent, against the same 1 MiB bound, and past it
+counts as a failed forward, as a held chunk does. Owed requests count
+their encoded length against the bound.
 
-**An unconfirmed batch whose own job fails is held.** The staged batch
-keeps a copy of its notifications while it is unconfirmed. If its job
-fails (storage failed after the batch was staged with no fault in
-sight), they are held again ahead of anything held since, under the
-same bound and drop-newest rule, and stored once storage is back; the
+**What is owed and never sent.** `set_member_of` replaces the
+forwarding `Arc`, so what is owed to the old parent is let go; it is
+logged at warn with the count of records and requests, not counted as a
+failed forward, since COMMUNICATION_FAILURE on the new parent's status
+would report a fault of a configuration no longer in place. A server
+stop or a restart loses what is owed, as it loses any forward in
+progress; nothing reports it.
+
+**An unconfirmed batch whose own job fails is held.** The request path
+decodes a batch's notifications into an `Arc<[_]>` the staged batch
+shares while it is unconfirmed, so nothing is copied under the database
+guard; only a batch whose job fails copies them out, to hold them. If
+its job fails (storage failed after the batch was staged with no fault
+in sight), they are held again ahead of anything held since, under the
+same bound and drop-newest rule, with the batch's APDU_Timeout as the
+held queue's matching window, and stored once storage is back; the
 request ends as a held one does, with nothing stored and nothing to
 forward. A confirmed batch keeps its DEVICE / OPERATIONAL_PROBLEM.
 
@@ -2941,13 +2964,18 @@ gets `ImageFailed` drops it, which closes the storage as before. The
 
 Tests: `audit/held_forward_tests.rs` (owed only once stored, not while
 a job fails; the bound; an unconfirmed batch whose own job fails held and
-stored later), `audit/storage_fault_tests.rs` (the lock kept across the
+stored later, a complementary pair in it still merged; forwards owed to
+a replaced parent let go), `audit/storage_fault_tests.rs` (the lock kept across the
 failed image, a second writer refused, the fault cleared by the next
 image), and through the server `audit_held_forward_tests.rs` (forwarded
 by the server's pass, a held job that fails not forwarded until a later
 pass stores it, COMMUNICATION_FAILURE on a failed send, held records ahead
-of a later batch, requests split at the APDU limit) and the updated
-`audit_forwarding_unconfirmed_merge_failure_and_no_receipt`. Mutations
-checked: dropping the settle's hand-off, dropping the pass's start,
-sending the batch before what is owed, dropping the hold-again, and
-closing instead of keeping the journal each failed a test.
+of a later batch, requests split at the APDU limit, held forwards
+stopping at the permit reserve with a mandatory-audit admission still
+free and the rest sent later in order behind which a batch waits) and
+the updated `audit_forwarding_unconfirmed_merge_failure_and_no_receipt`.
+Mutations checked: dropping the settle's hand-off, dropping the pass's
+start, sending the batch before what is owed, dropping the hold-again,
+closing instead of keeping the journal, dropping the permit reserve,
+sending a batch past what is owed, and dropping the held window each
+failed a test.

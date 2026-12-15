@@ -80,7 +80,7 @@ pub(super) struct Held {
     octets: usize,
     /// The newest batch's APDU_Timeout, which sets the matching window
     /// when they are stored.
-    apdu_timeout_ms: u32,
+    pub(super) apdu_timeout_ms: u32,
     /// Notifications dropped since the log opened.
     dropped: u64,
 }

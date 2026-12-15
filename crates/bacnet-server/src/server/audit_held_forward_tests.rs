@@ -5,6 +5,7 @@
 
 use super::super::audit_forwarder::{ForwardBatch, held_payloads};
 use super::super::audit_notification_tests::database;
+use super::super::notification_transactions::AUDIT_RESERVE;
 use super::*;
 use bacnet_objects::audit::AuditBatchStage;
 use bacnet_services::audit::AuditNotificationRequest;
@@ -155,26 +156,25 @@ async fn a_failed_forward_of_a_held_chunk_is_a_communication_failure() {
     f.server.stop().await.unwrap();
 }
 
-/// Held notifications a log stored reach the parent ahead of a batch
-/// stored after them, whichever forward starts first: the batch's own
-/// forward sends what is owed first. The log here sits in a database of
-/// its own, which no server pass reaches, so only the batch's forward can
-/// send the held ones.
-#[tokio::test(start_paused = true)]
-async fn held_records_reach_the_parent_ahead_of_a_batch_stored_after_them() {
-    let mut f = ready().await;
+/// An Audit Log (instance 8) in a database of its own, which no server
+/// pass reaches, forwarding to the fixture's parent, that has stored `held`
+/// after holding them while storage failed: they are owed its parent.
+async fn held_in_a_database_of_its_own(
+    held: Vec<BACnetAuditNotification>,
+) -> (Arc<RwLock<ObjectDatabase>>, ObjectIdentifier) {
     let store = Arc::new(HeldAuditStorage::default());
     let other = oid(ObjectType::AUDIT_LOG, 8);
     let db = database(store.clone(), 8);
-    let with_log = |db: &mut ObjectDatabase| {
-        db.get_mut(&other)
-            .and_then(|object| object.audit_log_mut())
-            .map(|log| {
-                log.set_parent(parent()).unwrap();
-            })
-    };
-    with_log(&mut *db.write().await).expect("an Audit Log");
-    // Storage fails the log, which then holds 1 and 2.
+    let count_held = held.len() as u64;
+    db.write()
+        .await
+        .get_mut(&other)
+        .and_then(|object| object.audit_log_mut())
+        .map(|log| {
+            log.set_parent(parent()).unwrap();
+        })
+        .expect("an Audit Log");
+    // Storage fails the log, which then holds `held`.
     store.fail.store(true, Ordering::Release);
     store.fail_images.store(true, Ordering::Release);
     {
@@ -186,14 +186,15 @@ async fn held_records_reach_the_parent_ahead_of_a_batch_stored_after_them() {
             .unwrap();
         assert!(sink.store_notifications(&[numbered(90)], 2_000).is_err());
         let stage = sink
-            .stage_notification_batch(&[numbered(1), numbered(2)], 2_000, None)
+            .stage_notification_batch(held.into(), 2_000, None)
             .unwrap();
         assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
     }
     store.fail.store(false, Ordering::Release);
     store.fail_images.store(false, Ordering::Release);
+    let (_, spent) = count(&db, other).await;
     for second in 1..=10 {
-        if count(&db, other).await.0 == 2 {
+        if count(&db, other).await.1 == spent + count_held {
             break;
         }
         db.write()
@@ -204,7 +205,23 @@ async fn held_records_reach_the_parent_ahead_of_a_batch_stored_after_them() {
             .advance_monotonic_time(Duration::from_secs(100 * second));
         audit_log_settled(&db, other).await;
     }
-    assert_eq!(count(&db, other).await.0, 2, "what was held is stored");
+    assert_eq!(
+        count(&db, other).await.1,
+        spent + count_held,
+        "what was held is stored"
+    );
+    (db, other)
+}
+
+/// Held notifications a log stored reach the parent ahead of a batch
+/// stored after them, whichever forward starts first: the batch's own
+/// forward sends what is owed first. The log here sits in a database of
+/// its own, which no server pass reaches, so only the batch's forward can
+/// send the held ones.
+#[tokio::test(start_paused = true)]
+async fn held_records_reach_the_parent_ahead_of_a_batch_stored_after_them() {
+    let mut f = ready().await;
+    let (db, other) = held_in_a_database_of_its_own(vec![numbered(1), numbered(2)]).await;
     let forward = {
         let db = db.read().await;
         ForwardBatch::after_commit(&db, other, true, request_bytes(vec![numbered(3)]))
@@ -218,6 +235,83 @@ async fn held_records_reach_the_parent_ahead_of_a_batch_stored_after_them() {
     );
     settle().await;
     assert_eq!(forwarded(&f), [vec![1, 2], vec![3]]);
+    f.server.stop().await.unwrap();
+}
+
+/// Held forwards never take the shared Audit permits below the reserve
+/// (#3088): with 20 permits taken by other deliveries and 60 held records
+/// owed, one request each, a forward sends only until half the pool is
+/// free, so a write mandatory audit covers is still admitted. The rest stay
+/// owed, in order, and go out as permits free on later starts, with a
+/// batch stored meanwhile queued behind them.
+#[tokio::test(start_paused = true)]
+async fn held_forwards_leave_the_audit_reserve_and_send_the_rest_later() {
+    let mut f = ready().await;
+    // Small requests: one held notification each at this APDU limit.
+    let max_apdu = 50;
+    let held: Vec<_> = (1..=60).map(numbered).collect();
+    assert!(request_bytes(vec![numbered(60)]).len() + 4 <= max_apdu as usize);
+    assert!(request_bytes(vec![numbered(1), numbered(2)]).len() + 4 > max_apdu as usize);
+    let (db, other) = held_in_a_database_of_its_own(held).await;
+    let transactions = &f.server.notification_transactions;
+    let others: Vec<_> = (0..20)
+        .map(|_| transactions.try_admit_audit().unwrap())
+        .collect();
+    let start = |payload: Option<Bytes>| {
+        let db = db.try_read().unwrap();
+        let forward = match payload {
+            Some(payload) => ForwardBatch::after_commit(&db, other, true, payload),
+            None => ForwardBatch::held(&db, other),
+        };
+        forward.expect("the log forwards").start(
+            f.server.test_network(),
+            transactions,
+            &f.server.device_bindings,
+            max_apdu,
+        );
+    };
+    start(None);
+    settle().await;
+    // The permit a write mandatory audit covers takes (the same admission
+    // `audit_policy_precommit` makes).
+    let write = transactions.try_admit_audit();
+    assert!(write.is_ok(), "a mandatory-audit write is still admitted");
+    drop(write);
+    assert_eq!(
+        f.requests().len(),
+        64 - 20 - AUDIT_RESERVE,
+        "stopped at the reserve"
+    );
+    assert_eq!(transactions.audit_resources().2, AUDIT_RESERVE);
+
+    // A batch stored now goes behind what is still owed.
+    start(Some(request_bytes(vec![numbered(100)])));
+    settle().await;
+    assert_eq!(
+        f.requests().len(),
+        12,
+        "nothing more while the reserve holds"
+    );
+
+    // Permits free as the parent answers; each later start sends more.
+    drop(others);
+    let mut answered = 0;
+    for _ in 0..10 {
+        let requests = f.requests();
+        for request in &requests[answered..] {
+            assert!(f.ack(request.invoke_id, &[2], request.service_choice));
+        }
+        answered = requests.len();
+        settle().await;
+        start(None);
+        settle().await;
+        if f.requests().len() == answered {
+            break;
+        }
+    }
+    let mut expected: Vec<_> = (1..=60).map(|id| vec![id]).collect();
+    expected.push(vec![100]);
+    assert_eq!(forwarded(&f), expected, "all of it, in order");
     f.server.stop().await.unwrap();
 }
 

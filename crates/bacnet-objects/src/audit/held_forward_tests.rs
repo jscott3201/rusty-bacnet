@@ -15,7 +15,7 @@ use super::staging_tests::block_on;
 use super::storage_fault_tests::fault;
 use super::{
     AuditBatchStage, AuditLogForwarding, AuditLogObject, ConfirmedAuditNotificationOutcome,
-    MAX_HELD_NOTIFICATION_OCTETS,
+    MAX_HELD_NOTIFICATION_OCTETS, OwedForward,
 };
 use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 use crate::traits::{AuditLog, Timed};
@@ -33,7 +33,16 @@ fn forwarding(log: &AuditLogObject) -> Arc<AuditLogForwarding> {
 
 /// The ids of the notifications owed a forward, taking them.
 fn owed(forwarding: &AuditLogForwarding) -> Vec<u8> {
-    forwarding.owed(|held| held.iter().filter_map(|held| held.invoke_id).collect())
+    forwarding.owed(|owed| {
+        let mut ids = Vec::new();
+        while let Some(forward) = owed.pop_front() {
+            let OwedForward::Held(held) = forward else {
+                panic!("only held notifications are owed here: {forward:?}");
+            };
+            ids.extend(held.iter().filter_map(|held| held.invoke_id));
+        }
+        ids
+    })
 }
 
 fn passes(log: &mut AuditLogObject, seconds: &[u64]) {
@@ -160,4 +169,66 @@ fn an_unconfirmed_batch_whose_own_job_fails_is_held_and_stored_later() {
     block_on(staged.saved());
     assert!(log.finish_notification_batch(staged).is_err());
     assert_eq!(log.held_notifications(), 0, "a confirmed batch is not held");
+}
+
+/// An unconfirmed batch held again after its own job fails keeps the
+/// matching window its APDU_Timeout sets (#3088): a source and a target
+/// notification of one operation, four seconds apart, still merge into one
+/// record when the batch is stored later. A 0 ms window would store two.
+#[test]
+fn a_batch_held_again_keeps_its_window_and_merges_a_complementary_pair() {
+    let files = MemoryLogFiles::new();
+    let images = Images::on(&files);
+    let mut log = clocked(
+        AuditLogObject::new(INSTANCE, "AL-1", 200, images.clone(), LockPolicy::Require).unwrap(),
+    );
+    let mut source = notification(9, 0);
+    source.target_timestamp = None;
+    let mut target = notification(9, 0);
+    target.source_timestamp = None;
+    target.target_timestamp = Some(bacnet_types::primitives::BACnetTimeStamp::Time(
+        bacnet_types::primitives::Time {
+            hour: 12,
+            minute: 0,
+            second: 4,
+            hundredths: 0,
+        },
+    ));
+    images.fail.store(true, Ordering::SeqCst);
+    images.inner.fail_next();
+    let AuditBatchStage::Staged(staged) = unconfirmed(&mut log, &[source, target]) else {
+        panic!("staged: storage showed no fault");
+    };
+    block_on(staged.saved());
+    log.finish_notification_batch(staged).unwrap();
+    assert_eq!(log.held_notifications(), 2, "held again");
+
+    images.fail.store(false, Ordering::SeqCst);
+    passes(&mut log, &[100, 200, 300, 400, 500]);
+    assert_eq!(log.held_notifications(), 0);
+    assert_eq!(log.records().len(), 1, "the pair merged into one record");
+}
+
+/// A parent replaced while forwards are still owed to the old one: they
+/// are let go (warned of with their count), and the new parent is owed
+/// nothing of them.
+#[test]
+fn forwards_owed_to_a_replaced_parent_are_let_go() {
+    let files = MemoryLogFiles::new();
+    let mut log = clocked(
+        AuditLogObject::new(
+            INSTANCE,
+            "AL-1",
+            200,
+            Images::on(&files),
+            LockPolicy::Require,
+        )
+        .unwrap(),
+    );
+    log.set_member_of(Some(parent()));
+    let old = forwarding(&log);
+    old.owe(vec![notification(1, 0), notification(2, 0)], 10);
+    log.set_member_of(Some(parent()));
+    assert!(owed(&old).is_empty(), "let go");
+    assert!(owed(&forwarding(&log)).is_empty());
 }
