@@ -119,9 +119,9 @@ pub(crate) fn server_policy(
     audit_allow_all: bool,
     setting: &MutationSetting,
 ) -> Option<bacnet_server::FnPolicy> {
-    // These two closures run no Python code. Alone, the policy isn't
-    // declared inline, which costs each Audit notification one pool trip;
-    // beside "read_only" it is, so they run inline there.
+    // These two closures run no Python code. Without "read_only" the
+    // policy isn't declared inline, which costs each Audit notification one
+    // pool trip; beside "read_only" it is, so they run inline there.
     let audit = audit_allow_all.then(|| {
         bacnet_server::FnPolicy::new()
             .audit_notification(|_| true)

@@ -8771,8 +8771,9 @@ async with endpoint:
   which both roles use while they segment. `client()` reassembles a
   segmented COV notification while the Device takes segments (#2646).
 - **Who may write.** The keyword-only `mutation_policy` takes what
-  `BACnetServer`'s does: `"permissive"` (any peer), `"deny_all"` (no peer,
-  COV subscriptions included) or a callable that gets a `MutationContext`
+  `BACnetServer`'s does: `"permissive"` (any peer), `"read_only"` (no peer
+  writes, creates or deletes; COV subscriptions answered), `"deny_all"` (no
+  peer, COV subscriptions included) or a callable that gets a `MutationContext`
   for each covered mutation of every object and returns a bool, with that
   keyword's fail-closed rules (see
   [Server authorization policy](mutation-policy.md)). **Without it the
@@ -9967,7 +9968,7 @@ Native code retains a verified direct leaf fingerprint
 and connection incarnation through queued server work, duplicate/replay admission,
 and partial request reassembly. Python does not expose a principal authorizer or
 the direct listener through this API; its `mutation_policy` is `permissive`,
-`deny_all` or a callable whose `MutationContext.principal` is always `None` (see
+`read_only`, `deny_all` or a callable whose `MutationContext.principal` is always `None` (see
 [Runtime Object Access](#runtime-object-access)). The Rust identity APIs are new in
 0.12.0. Hub admission's scope-only channel assertion and Hub-relayed application
 traffic never become downstream direct leaf identities. See the

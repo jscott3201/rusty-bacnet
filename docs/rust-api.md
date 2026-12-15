@@ -13105,7 +13105,7 @@ only). This policy governs standalone-server mutations, and those of the
 full server an endpoint node with a server role runs (#2617); direct
 handler calls and trusted local writes stay outside it. Python exposes the
 same native policy through
-`BACnetServer(..., mutation_policy="permissive" | "deny_all" | callable)`, and
+`BACnetServer(..., mutation_policy="permissive" | "read_only" | "deny_all" | callable)`, and
 the endpoints take the same keyword for the full server each runs, which is
 read-only without one (#2617). See
 
