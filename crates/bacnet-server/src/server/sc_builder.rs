@@ -123,7 +123,9 @@ impl ScServerBuilder {
         self
     }
 
-    /// Enable automatic reconnection with the given configuration.
+    /// Enable automatic reconnection with the given configuration. The
+    /// port's certificate changes need it: an activation makes the hub
+    /// connection again under the new configuration (#2852).
     pub fn reconnect(mut self, config: bacnet_transport::sc::ScReconnectConfig) -> Self {
         self.reconnect = Some(config);
         self
@@ -215,38 +217,29 @@ impl ScServerBuilder {
             &mut self.config, db,
             bacnet_transport::sc::ScTransport::<bacnet_transport::sc_tls::TlsWebSocket>::LOCAL_RECEIVE_APDU_CAPACITY,
         )?;
+        // Every dial and redial of the hub goes through the port's TLS
+        // configuration, which runs what the port's storage holds before
+        // the first (#2852).
+        let port_tls = bacnet_transport::sc_tls::ScPortTls::new(tls_config);
         let dialled = async {
             super::segmented_receive::validate_segment_timeout(&self.config)?;
-            bacnet_transport::sc_tls::TlsWebSocket::connect(&self.hub_url, tls_config.clone()).await
+            super::sc_port_start::restore_before_dial(&db, &self.config, &port_tls).await?;
+            port_tls.connect(&self.hub_url, self.vmac).await
         };
-        let ws = match dialled.await {
-            Ok(ws) => ws,
+        let mut transport = match dialled.await {
+            Ok(transport) => transport
+                .with_device_uuid(self.device_uuid)
+                .with_heartbeat_interval_ms(self.heartbeat_interval_ms)
+                .with_heartbeat_timeout_ms(self.heartbeat_timeout_ms),
             Err(error) => return Err(StartError::new(error, Some(db))),
         };
-
-        let mut transport = bacnet_transport::sc::ScTransport::new(ws, self.vmac)
-            .with_device_uuid(self.device_uuid)
-            // What the Network Port reports as its primary hub (#2852).
-            .with_hub_uris(self.hub_url.clone(), String::new())
-            .with_heartbeat_interval_ms(self.heartbeat_interval_ms)
-            .with_heartbeat_timeout_ms(self.heartbeat_timeout_ms);
         if let Some(rc) = self.reconnect {
-            let hub_url = self.hub_url.clone();
-            let tls_config = tls_config.clone();
-            transport = transport
-                .with_connector(move || {
-                    let hub_url = hub_url.clone();
-                    let tls_config = tls_config.clone();
-                    async move {
-                        bacnet_transport::sc_tls::TlsWebSocket::connect(&hub_url, tls_config).await
-                    }
-                })
-                .with_reconnect(rc);
+            transport = transport.with_reconnect(rc);
         }
 
         // Read back from the configuration the server dials with, for its
         // PICS (#2871).
-        let algorithms = tls_config.algorithms();
+        let algorithms = port_tls.config().algorithms();
         let mut server = BACnetServer::start_with_clock_mode_and_bindings(
             self.config,
             db,

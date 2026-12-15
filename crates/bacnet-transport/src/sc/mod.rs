@@ -298,6 +298,8 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
         let advertised_payload = self.advertised_uris.join(" ").into_bytes();
         let direct = self.direct.clone();
         let mut direct_intake = std::mem::take(&mut self.direct_intake);
+        // Watched from before the task runs, so no sweep can slip past it.
+        let mut sweeps = self.observer.port_sweeps();
         let task = tokio::spawn(async move {
             let _release = release;
             let mut primary_restore_interval =
@@ -607,6 +609,19 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                     break;
                                 }
                             }
+                        }
+                        // An activation changed the TLS configuration: give up the
+                        // connection made under the old one, and dial again (#2852).
+                        // A stop that began since the guard was read wins.
+                        Some(()) = port_status::swept(&mut sweeps), if !disconnecting => {
+                            if *connection_states.borrow() == ScConnectionState::Disconnecting {
+                                continue;
+                            }
+                            current_reusable = false;
+                            recovery::retire(&ws_clone, &mut primary_ws, &conn, &state_tx, &restore_disconnect_task).await;
+                            observer.disconnected(Cause::LocalClose);
+                            close_within_grace(&*ws_clone, Some(CLOSE_NORMAL)).await;
+                            break;
                         }
                         _ = connection_states.changed() => {
                             if *connection_states.borrow_and_update() != ScConnectionState::Connected {

@@ -835,5 +835,8 @@ mod files;
 mod files_unjudged;
 #[path = "sc_port_change_guard_tests.rs"]
 mod guard;
+#[cfg(feature = "sc-tls")]
+#[path = "sc_port_live_tests.rs"]
+mod live;
 #[path = "sc_port_start_tests.rs"]
 mod start;

@@ -1036,16 +1036,34 @@ late-finishing handshake is closed.
 chain a hub presents on each attempt, successful or refused, bounded by
 the peer chain limit (`attempt_capture.rs`, #2891); today that copy goes
 only into the attempt's refusal or the session's peer details
-(`sc_tls.rs:220-240`). PR 3 keeps the last one on the link. Step 3 runs the new configuration's own
-hub verifier on it, with the host of the hub URL the link dials, so the
-name check, key pins, chain limit and authentication policy all take
-part. Keeping the chain of a refused attempt matters for recovery: a hub
-reissued under a new CA is refused under the old trust, and the operator
-who installs the new issuer needs the check to see that hub's chain.
-When no chain is held (after a restart, before the first attempt), the
-check cannot run; the activation goes ahead, and the log and
-Command_Validation_Result's detail say the hub was not checked. A
-failover hub we have no chain for is treated the same.
+(`sc_tls.rs:220-240`). PR 3 keeps the last one on the link, with
+whether the configuration that attempt ran under took it and which
+configuration that was. Step 3 runs the new configuration's own hub
+verifier on it, with the host of the hub URL the link dials, so the name
+check, key pins and chain limit take part. The authentication policy
+does not: it judges the handshake after the verifier, in `connect`, and
+a port change leaves it as it was.
+
+The check refuses only a change that would cut off a hub the running
+configuration took (Decision (lead, 2026-12-14)). A chain the running
+configuration took, on an attempt made since the latest swap, must pass
+the new verifier, or the activation is refused. A chain it did not take
+never refuses: anyone who answers once at the hub's address (a spoofed
+name, a misconfigured replacement) leaves such a chain, and if it could
+refuse, it would block every later activation, the one that removes a
+compromised CA included. So a refused chain is checked under the new
+configuration all the same: when it passes, the change goes ahead (a hub
+reissued under a new CA, refused under the old trust, which the operator
+installs the new issuer for); when it fails too, the change goes ahead
+and the link logs at info that the hub's last chain is refused under the
+running trust and the new one alike, so the change makes the hub no
+worse. A chain taken before the latest swap counts as not taken. A
+resumed handshake gives the chain of the session it resumes, which the
+TLS library keeps with the ticket, and every session it resumes was made
+under the running configuration. When no chain is held (after a restart, before the first attempt),
+the check cannot run; the activation goes ahead, and the log says the
+hub was not checked. A failover hub we have no chain for is treated the
+same.
 
 **No fallback** (decided, §10.1). If the device cannot reach its hub
 after an activation, it stays on the activated configuration, reports
@@ -2139,6 +2157,143 @@ refused as activation off.
   shutdown.
 - *Link-wide activation* needs one store per port:
   `FileScPortPersistence` refuses a second port.
+
+### 6.18 As built (PR 3b-4, part 1)
+
+3b-4 is cut in two by size. This first part is the hub path: a link
+built by `ScServerBuilder` runs the stored set from before its first
+connection and takes its port's certificate changes, with the hub-chain
+check and the reconnect sweep. The direct path, the endpoint's and
+`ScHubDialer`'s links, the lent-hub rule, the reconnect's runtime handle
+and one store per port follow in part 2.
+
+**What was built.**
+
+- *The port's TLS configuration* is `ScPortTls` (`transport/sc_tls/port_tls.rs`):
+  the configuration in effect, its generation, the stored set put in
+  force before the first connection, whether a hub dial has begun, and
+  the chain the hub last presented with the name it was dialled at. One
+  leaf mutex, held for a copy or a replacement; no I/O, verification or
+  await under it. `ScPortTls::connect` dials the hub through it and
+  gives the unstarted transport, whose connector redials through it, and
+  binds the transport's port view to it.
+- *The gate* (Decision (lead, 2026-12-13)). `ScServerBuilder::build`,
+  once the database is prepared and before its first dial, loads port
+  storage on the blocking pool and puts the set in force on the
+  configuration (`sc_port_start::restore_before_dial`,
+  `ScPortTls::restore_stored`): the TLS library's start verdict by the
+  system clock, the start's refusals in the start's words (storage that
+  can't be read, a set stored for a port that shares the link, a set the
+  link refuses, an enable stored on), and the warning that the stored
+  set differs from the built one. Every refusal comes before any
+  connection. Once a dial has begun, `restore_stored` refuses. The
+  start's step 2 then asks the link to restore the same set
+  (`ScPortTls::restore_at_start`): it runs already, so the swap changes
+  nothing and the start reports the date verdict saved at the build; a
+  different set (storage changed between the two loads) is refused, since
+  the link has connected under what it runs. Holding connections until
+  the start was not needed.
+- *Which link takes changes* (`ScLinkMonitor`, `transport/sc/port_status.rs`).
+  A link restores a stored set once it has started, is bound to a port's
+  configuration and holds no direct function; it takes changes when it
+  also reconnects, which the sweep needs (`ScServerBuilder::reconnect`).
+  `with_connector`, `with_failover_connector` and `with_failover` unbind
+  it: a socket or dial of the application's own reaches a hub. An unbound
+  link names no certificates, refuses a stored set and takes no change,
+  as before.
+- *The certificates in effect* are the leaf and each CA as one PEM block
+  (`Material` now keeps each CA's DER as given); a chain longer than the
+  leaf or more than two CAs does not fit the Files, so the link names
+  none and the probe reports `LinkNamesNoCertificates`. A set restored
+  or activated is named as written. The PEM is written here, standard
+  base64 at 64 characters a line, and read back through the TLS
+  library's reader in the tests: no dependency gives an encoder.
+- *Prepare* refuses an enable turned on (the link holds no direct
+  function), builds the configuration through
+  `prepare_port_changes` (the candidate's `verified`, by the system
+  clock), and then runs the hub-chain check: the new configuration's own
+  hub verifier stack, the one its hub dial installs below the observing
+  wrapper (chain limit, the library's chain and date checks, the name
+  check and pins), now kept in `ClientConfigs`, asked about the chain the
+  hub last presented, at the dialled name, by the system clock. The
+  chain is kept from accepted and refused attempts alike, each with its
+  dial's verdict (the dial came through) and generation, and the
+  rule of §6.5 applies: a failure is CERTIFICATE_INVALID on
+  Issuer_Certificate_Files only for a chain taken under the running
+  generation; any other failure goes ahead with an info log. A dial the
+  hub refused after this end's verifier passed counts as not taken, which
+  can only let a change through. A resumed dial gives the chain of the
+  session it resumes (tested). With none held the activation goes ahead and
+  the link logs at info that the hub was not checked.
+- *The swap* checks that no swap was made since the preparation, then
+  replaces the configuration and the certificates and moves the
+  generation on. Every configuration it installs has new TLS
+  configurations, so nothing made before resumes (tested: resumed before
+  the swap, full after). The reconnect only sends the new generation on
+  a watch: it neither blocks nor spawns.
+- *The sweep.* The hub receive loop watches that generation, subscribed
+  before its task is spawned. When it moves, the loop retires the hub
+  connection (Disconnected with `LocalClose`, which the connection row
+  does not count as an error), closes it with 1000 and lets recovery
+  dial again through the configuration. A hub dial notes the generation
+  it began under; one that finishes after a swap is closed before the
+  transport takes it, and recovery tries again. A sweep sent while
+  recovery runs is seen on the next connection, which is then made once
+  more: a spare reconnect, never a connection on the old trust.
+- *Stop and an activation.* The swap is synchronous under the guard and
+  the reconnect a watch send, so neither waits on the link. The sweep's
+  branch is off while stop's Disconnect-Request is out, and checks the
+  state again when it is taken, as the heartbeat's does, so a sweep
+  ready in the same poll as a stop's Disconnecting leaves the stop
+  waiting for its Disconnect-ACK (tested on Tokio's paused clock). A
+  sweep after stop reaches no receiver. A stop during the recovery a sweep
+  started ends it as any stop ends recovery.
+
+**Where the note was silent, and what was decided here.**
+
+- *No hub chain note in Command_Validation_Result.* `check` answers only
+  a refusal, so "the hub was not checked" is the log line alone; carrying
+  it into the result needs a change to `ScPortStatus`.
+- *Reconnects are required.* A link without them would lose its hub at
+  the first activation and never dial again, so it takes no change; it
+  still restores a stored set before its first dial.
+- *The swap does not check the hub chain again.* A dial that keeps a
+  new chain between `prepare` and the swap is not seen by that
+  activation: the window is inside one activation call, and the next
+  activation checks the new chain.
+- *The PEM text of a built link* is what this stack writes from DER, not
+  the text the application loaded: comparisons with storage are of whole
+  files, so a stored set from another writer whose text differs only in
+  layout reads as different at start, and logs the warning.
+
+**Not built here, and the window it leaves.** Links built without
+`ScPortTls` (an application's own `TlsWebSocket::connect` and
+`ScTransport::new`, `ScHubDialer`, the endpoint's `ScHubLink`) and every
+link with a direct function still connect before the start finds a
+stored set and refuses it: the window of 2026-12-13, unchanged. No link
+that implements `restore` has it.
+
+**For 3b-4, part 2.**
+
+- The direct path: direct dials and the listener's accept through the
+  port's configuration, the pool closing a session from an older
+  generation at admission, `retire_all` in the sweep, the listener and
+  discovery re-opened or sealed by the enables; then a link with direct
+  functions restores and takes changes.
+- `ScHubDialer` and the endpoint's SC link bound to the configuration,
+  with the stored set restored before `link.open` (the endpoint's
+  files are another stream's at the time of writing).
+- The lent-hub rule (Decision (lead, 2026-12-14)): a start takes only
+  the enables from storage and the certificates from the link, and logs
+  at info when they differ.
+- The server's reconnect fallback captures its runtime handle rather
+  than calling `tokio::spawn`, and says it never runs during runtime
+  shutdown.
+- One store per port: `FileScPortPersistence` takes a second port, with
+  the same counted save, writer exclusion and durable publish.
+
+**For 3c.** The signing request, the claim-24 conditions in place of the
+refusal, client commands, and the Python port API (part 2c).
 
 ## 7. Identity
 
