@@ -208,6 +208,18 @@ impl ScPortTls {
         self.shared.state.locked().certificates.clone()
     }
 
+    /// A certificate signing request for the key in effect, with the
+    /// names of the operational certificate in effect:
+    /// [`ScNodeTlsConfig::signing_request`] of [`config`](Self::config).
+    /// A port builds it at start and after each activation that changes
+    /// its operational certificate (#2852).
+    pub fn signing_request(
+        &self,
+        device_uuid: [u8; 16],
+    ) -> Result<String, super::ScSigningRequestError> {
+        self.config().signing_request(device_uuid)
+    }
+
     /// Put `stored`, the set a BACnet/SC port's storage holds, in force
     /// before the link's first connection: its three certificates and both
     /// direct-connect settings, all given. The certificates are judged by

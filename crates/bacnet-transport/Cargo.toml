@@ -45,6 +45,9 @@ libc = { workspace = true }
 # `std` for the library's own conversion of its error to an I/O error.
 getrandom = { workspace = true, features = ["std"] }
 x509-parser = { version = "0.18.1", default-features = false, features = ["verify-aws"], optional = true }
+# A BACnet/SC port's certificate signing request (#2852): the request
+# builder, signed through rustls's own signer.
+rcgen = { workspace = true, optional = true }
 
 # Safe recvmsg, sendmsg and socket options for UDP packet info and receive
 # stamps (#1882), on the targets where nix covers them; on Linux, the MS/TP
@@ -76,6 +79,7 @@ sc-tls = [
     "dep:aws-lc-rs",
     "dep:x509-parser",
     "dep:zeroize",
+    "dep:rcgen",
 ]
 serial = ["dep:tokio-serial"]
 serial-gpio = ["serial", "dep:gpiocdev"]
