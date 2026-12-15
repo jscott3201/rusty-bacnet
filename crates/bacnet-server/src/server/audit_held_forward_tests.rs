@@ -5,7 +5,7 @@
 
 use super::super::audit_forwarder::{ForwardBatch, held_payloads};
 use super::super::audit_notification_tests::database;
-use super::super::notification_transactions::AUDIT_RESERVE;
+use super::super::notification_transactions::{AUDIT_RESERVE, NotificationTransactions};
 use super::*;
 use bacnet_objects::audit::AuditBatchStage;
 use bacnet_services::audit::AuditNotificationRequest;
@@ -312,6 +312,56 @@ async fn held_forwards_leave_the_audit_reserve_and_send_the_rest_later() {
     let mut expected: Vec<_> = (1..=60).map(|id| vec![id]).collect();
     expected.push(vec![100]);
     assert_eq!(forwarded(&f), expected, "all of it, in order");
+    f.server.stop().await.unwrap();
+}
+
+/// At the reserve, an above-reserve admission takes nothing; one permit
+/// above it, it takes exactly that one (#3088). The check comes before the
+/// permit is taken, so a write mandatory audit covers is never refused
+/// for a permit a held forward holds for a moment and gives back.
+#[tokio::test]
+async fn an_above_reserve_admission_takes_nothing_at_the_reserve() {
+    let transactions = NotificationTransactions::new();
+    let free = |t: &NotificationTransactions| t.audit_resources().2;
+    let mut taken: Vec<_> = std::iter::repeat_with(|| transactions.try_admit_audit().unwrap())
+        .take(free(&transactions) - AUDIT_RESERVE - 1)
+        .collect();
+    assert_eq!(free(&transactions), AUDIT_RESERVE + 1);
+    let above = transactions.try_admit_audit_above_reserve();
+    assert!(above.is_some(), "one above the reserve is admitted");
+    assert_eq!(free(&transactions), AUDIT_RESERVE);
+    assert!(transactions.try_admit_audit_above_reserve().is_none());
+    assert_eq!(free(&transactions), AUDIT_RESERVE, "nothing taken");
+    taken.push(transactions.try_admit_audit().unwrap());
+    assert!(transactions.try_admit_audit_above_reserve().is_none());
+    assert_eq!(free(&transactions), AUDIT_RESERVE - 1, "nothing taken");
+}
+
+/// A batch's own forward with nothing owed before it is admitted from the
+/// whole pool, as before held forwards (#3088): below the reserve it is
+/// still sent.
+#[tokio::test(start_paused = true)]
+async fn a_batch_with_nothing_owed_uses_the_whole_pool() {
+    let mut f = ready().await;
+    let transactions = &f.server.notification_transactions;
+    let others: Vec<_> = (0..40)
+        .map(|_| transactions.try_admit_audit().unwrap())
+        .collect();
+    assert!(transactions.audit_resources().2 < AUDIT_RESERVE);
+    let forward = {
+        let db = f.server.db.read().await;
+        ForwardBatch::after_commit(&db, sink(), true, request_bytes(vec![numbered(5)]))
+            .expect("the sink forwards")
+    };
+    forward.start(
+        f.server.test_network(),
+        transactions,
+        &f.server.device_bindings,
+        1476,
+    );
+    settle().await;
+    assert_eq!(forwarded(&f), [vec![5]], "sent below the reserve");
+    drop(others);
     f.server.stop().await.unwrap();
 }
 

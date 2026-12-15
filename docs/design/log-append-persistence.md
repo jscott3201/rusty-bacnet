@@ -2909,7 +2909,10 @@ after the database guard is released: the server's pass (the operation
 task, which settles held jobs, about once a second) starts one for the
 sink each time, and a batch's own forward sends what is owed before its
 own payload. So a held record reaches the parent ahead of a batch stored
-after it, as far as concurrent workers keep send order. A failed send of
+after it, as far as concurrent workers keep send order. The order holds
+within one start, not across a guard release: each start runs after its
+own guard is released, so a batch numbered before a held chunk reaches
+the parent after it when the pass's start runs first. A failed send of
 a held request sets COMMUNICATION_FAILURE, the same path as any forward.
 Delete_On_Forward is fixed FALSE, so nothing is deleted after
 forwarding, held or not. The hand-off is bounded at

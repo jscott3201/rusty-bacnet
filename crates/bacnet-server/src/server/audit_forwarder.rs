@@ -139,7 +139,10 @@ impl ForwardBatch {
     // lock, so a forward another task starts meanwhile goes after them:
     // the parent is sent records in numbering order, as far as concurrent
     // workers keep it. While anything stays owed, the batch's own payload
-    // is queued behind it rather than sent.
+    // is queued behind it rather than sent. That order holds within one
+    // start, not across a guard release: a batch stored before a held
+    // chunk can reach the parent after it when the pass, which stored the
+    // chunk, gets to its start first once both have released the guard.
     //
     // An owed request is sent only while half the shared Audit permits
     // stay free after it (`try_admit_audit_above_reserve`); the rest stays

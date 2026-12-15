@@ -25,7 +25,9 @@ the actual log. Configure both ends consistently.
   re-encoded from the held notifications within the local APDU limit. The
   next forward to start, the server's pass or a later batch's, sends them
   first, so the parent gets records in the order they are numbered as far as
-  concurrent workers keep it. A held chunk whose job fails is held again and
+  concurrent workers keep it. That holds within one forward's start: a batch
+  stored just before the pass stores a held chunk can still reach the parent
+  after the chunk when the pass starts its forward first. A held chunk whose job fails is held again and
   not forwarded. What is waiting to go is bounded at 1 MiB of encoded
   notifications; a chunk past that is a failed forward.
 - Held forwards share the server's 64 Audit delivery permits with the

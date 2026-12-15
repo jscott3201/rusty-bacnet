@@ -224,10 +224,17 @@ impl NotificationTransactions {
     /// a held Audit Log record's forward, which may come many at once. It
     /// is admitted only while half the pool stays free after it, so the
     /// writes mandatory audit covers, the device's own reports and peer
-    /// batches' forwards still find permits. `None` takes nothing.
+    /// batches' forwards still find permits. `None` takes nothing: the
+    /// reserve is checked before a permit is taken, so at the reserve no
+    /// admission is held even for a moment, and again after, for two held
+    /// forwards that took the last permit above it at once (the one that
+    /// lost gives its permit back).
     pub(super) fn try_admit_audit_above_reserve(
         &self,
     ) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        if self.audit_permits.available_permits() <= AUDIT_RESERVE {
+            return None;
+        }
         let permit = self.try_admit_audit().ok()?;
         (self.audit_permits.available_permits() >= AUDIT_RESERVE).then_some(permit)
     }
