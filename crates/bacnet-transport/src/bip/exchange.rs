@@ -144,7 +144,7 @@ impl NodeHandle {
         // As every send goes (#2617): it fails once the node has stopped,
         // and one the socket makes wait holds no socket.
         let sent = self
-            .send_now(|_| Ok((OutgoingDatagram::whole(&buf), peer)))
+            .send_now(|_: &bacnet_bip_core::node::Link| Ok((OutgoingDatagram::whole(&buf), peer)))
             .await;
         if let Err(error) = sent {
             exchange.failed();
