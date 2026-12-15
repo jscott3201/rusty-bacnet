@@ -123,6 +123,21 @@ fn request_der(pem: &str) -> Vec<u8> {
     block.contents
 }
 
+/// The contents of the request's signatureAlgorithm, which follows its
+/// request info (`info`, a slice of `der`): the bytes the library's
+/// `alg_id` constants hold, an RSA identifier's NULL parameters included.
+fn signature_algorithm<'a>(der: &'a [u8], info: &[u8]) -> &'a [u8] {
+    use x509_parser::x509::AlgorithmIdentifier;
+    let start = (info.as_ptr() as usize - der.as_ptr() as usize) + info.len();
+    let field = &der[start..];
+    let (rest, _) = AlgorithmIdentifier::from_der(field).expect("an algorithm identifier");
+    let whole = &field[..field.len() - rest.len()];
+    // A short identifier: one tag octet, one length octet, then contents.
+    assert_eq!(whole[0], 0x30);
+    assert_eq!(usize::from(whole[1]), whole.len() - 2);
+    &whole[2..]
+}
+
 /// Whether the TLS library's verifier for a key of `key_id` signing with
 /// `signature_id` accepts `signature` over `message` by `bits`.
 fn library_verifies(
@@ -172,6 +187,11 @@ fn every_key_type_gives_a_request_with_rustls_s_key_that_verifies() {
         // what was signed.
         let oid = request.signature_algorithm.algorithm.to_id_string();
         assert_eq!(ScSignatureAlgorithm::from_oid(&oid), named, "{keys:?}");
+        assert_eq!(
+            signature_algorithm(&der, info.raw),
+            signature_id.as_ref(),
+            "{keys:?}: the signature's identifier, parameters included"
+        );
         let signature = request.signature_value.data.as_ref();
         assert!(
             library_verifies(key_id, signature_id, bits, info.raw, signature),

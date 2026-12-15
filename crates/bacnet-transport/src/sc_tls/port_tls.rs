@@ -211,8 +211,8 @@ impl ScPortTls {
     /// A certificate signing request for the key in effect, with the
     /// names of the operational certificate in effect:
     /// [`ScNodeTlsConfig::signing_request`] of [`config`](Self::config).
-    /// A port builds it at start and after each activation that changes
-    /// its operational certificate (#2852).
+    /// What a BACnet/SC port serves in its signing request File (#2852);
+    /// the server does not build it yet.
     pub fn signing_request(
         &self,
         device_uuid: [u8; 16],

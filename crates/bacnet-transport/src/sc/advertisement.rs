@@ -52,6 +52,14 @@ struct ListenerStatus {
 }
 
 impl DirectIntake {
+    /// Whether the listener accepts through `port` (#2852).
+    #[cfg(feature = "sc-tls")]
+    pub(super) fn listens_through(&self, port: &crate::sc_tls::ScPortTls) -> bool {
+        (self.listener.as_ref())
+            .and_then(|listener| listener.port.as_ref())
+            .is_some_and(|listening| listening.same(port))
+    }
+
     pub(super) async fn recv(&mut self) -> Option<ReceivedNpdu> {
         match &mut self.npdus {
             Some(rx) => {

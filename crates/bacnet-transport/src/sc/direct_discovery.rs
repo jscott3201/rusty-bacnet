@@ -398,7 +398,8 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     /// bound to, by [`with_direct_port_tls`](Self::with_direct_port_tls)
     /// or by its hub dials: discovery no longer follows its initiate
     /// setting, the link takes none of its changes, and its activations no
-    /// longer retire this link's members.
+    /// longer retire this link's members, unless its listener accepts
+    /// through it.
     #[cfg(feature = "sc-tls")]
     fn forget_direct_port(&self, keep: Option<&crate::sc_tls::ScPortTls>) {
         let kept = |port: &crate::sc_tls::ScPortTls| keep.is_some_and(|keep| keep.same(port));
@@ -407,7 +408,7 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         if !hub.as_ref().is_some_and(kept) {
             self.forget_hub_port();
         }
-        if let Some(port) = direct.filter(|port| !kept(port)) {
+        if let Some(port) = direct.filter(|port| !kept(port) && !self.direct_through(port)) {
             port.unbind_direct(&self.direct_membership);
         }
     }

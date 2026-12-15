@@ -2423,6 +2423,9 @@ ValueError there today), which belongs with the Python work.
   for, and a name those forms cannot carry (not ASCII) is left out.
   Refusals are `ScSigningRequestError::Key`, naming the key's type as
   its public half reads (`ScPublicKeyAlgorithm`).
+- *A runtime dependency.* rcgen is now built into every `sc-tls` build,
+  and its `aws_lc_rs` feature turns on `aws-lc-rs/aws-lc-sys`; the
+  parked FIPS build (#2899, 0.18.0) must account for it.
 - *Tests.* For P-256, P-384, P-521 (added to the test PKI), RSA-2048,
   RSA-3072, Ed25519 and ML-DSA-44, -65 and -87: the request's
   SubjectPublicKeyInfo equals rustls's `public_key()` byte for byte, its
@@ -2435,7 +2438,9 @@ ValueError there today), which belongs with the Python work.
   `with_failover_connector` and a listener of another configuration go
   through one helper, `forget_hub_port`, as `forget_direct_port` does: the
   hub's port is forgotten with the membership it took, unless the
-  link's direct dials still go through that port.
+  link's direct dials or its direct listener still go through that port.
+  `forget_direct_port` keeps a port the listener accepts through as well
+  (review of part 1).
 
 **Still to come in 3c.** The server builds the request at start and
 after each activation that changes the operational certificate, and

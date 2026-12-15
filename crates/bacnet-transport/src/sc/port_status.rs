@@ -61,19 +61,27 @@ impl<W: WebSocketPort> ScTransport<W> {
     /// Forget the port configuration this link's hub dials went through
     /// (#2852), for a socket or dial of the application's own: the link
     /// takes none of that port's changes, and the port's activations no
-    /// longer retire this link's members, unless its direct dials still go
-    /// through it. Every place that unbinds the hub comes through here.
+    /// longer retire this link's members, unless its direct dials or its
+    /// listener still go through it. Every place that unbinds the hub
+    /// comes through here.
     pub(super) fn forget_hub_port(&self) {
         #[cfg(feature = "sc-tls")]
         {
             let Some(hub) = self.observer.port_tls.locked().take() else {
                 return;
             };
-            let dials = (self.direct.as_ref()).and_then(|shared| shared.port.locked().clone());
-            if !dials.is_some_and(|dials| dials.same(&hub)) {
+            if !self.direct_through(&hub) {
                 hub.unbind_direct(&self.direct_membership);
             }
         }
+    }
+
+    /// Whether this link's direct dials or its direct listener go through
+    /// `port`, whose activations must then keep retiring its members.
+    #[cfg(feature = "sc-tls")]
+    pub(super) fn direct_through(&self, port: &crate::sc_tls::ScPortTls) -> bool {
+        let dials = (self.direct.as_ref()).and_then(|shared| shared.port.locked().clone());
+        dials.is_some_and(|dials| dials.same(port)) || self.direct_intake.listens_through(port)
     }
 
     /// The wait [`with_disconnect_wait`](Self::with_disconnect_wait) set.
