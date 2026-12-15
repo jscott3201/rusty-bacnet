@@ -442,8 +442,10 @@ fn a_routed_table_query_on_an_isolated_port_lists_only_visible_rows_across_chunk
         let port = if network % 4 == 0 { 1 } else { 0 };
         learn(&mut router, network, port, R7);
     }
+    // From network 300, which the table doesn't hold: an SNET behind
+    // another port would be dropped (#2837).
     let query = bytes(&Npdu {
-        source: Some(addr(77, &[5])),
+        source: Some(addr(300, &[5])),
         ..Npdu::message(Msg::INITIALIZE_ROUTING_TABLE, &[0])
     });
     let (outcome, sent) = deliver(&mut router, &mut Permissive, 2, NODE, &query, at(1));
@@ -454,7 +456,7 @@ fn a_routed_table_query_on_an_isolated_port_lists_only_visible_rows_across_chunk
         assert_eq!((ack.port, ack.to.as_deref()), (2, Some(NODE)));
         let npdu = ack.parsed();
         assert_eq!(npdu.message_type, Some(Msg::INITIALIZE_ROUTING_TABLE_ACK));
-        assert_eq!(npdu.destination, Some(addr(77, &[5])));
+        assert_eq!(npdu.destination, Some(addr(300, &[5])));
         assert_eq!(npdu.source, None);
         let entries = RoutingEntries::parse(npdu.payload).unwrap();
         assert!(entries.count() > 0);

@@ -101,3 +101,36 @@ async fn next_hop_rejects_leave_an_off_path_route_alone_when_asked() {
         (Some(Reachability::Unreachable), 0)
     );
 }
+
+/// An answer from node 7 on port 0 (network 1000) for node 9 on that same
+/// network, claiming device 5 on network 2000, which is port 1's: the
+/// forged answer of #2837. The router doesn't send it back out of port 0,
+/// and counts it in the totals. The same answer claiming network 4000,
+/// which the table lacks, is relayed back as before; it goes after the
+/// two forged ones through the same port's queue, so once it is out they
+/// have been dropped.
+#[tokio::test]
+async fn an_answer_claiming_a_network_behind_another_port_is_not_relayed_back() {
+    let forged = vec![
+        1, 0x28, 0x03, 0xE8, 1, 9, 0x07, 0xD0, 1, 5, 255, 0x20, 1, 0x0C,
+    ];
+    let unknown = vec![
+        1, 0x28, 0x03, 0xE8, 1, 9, 0x0F, 0xA0, 1, 5, 255, 0x20, 1, 0x0C,
+    ];
+    let (mut router, _apdus, mut peers) = start(2).await;
+    receive(&peers[0], forged.clone(), 0).await;
+    receive(&peers[0], forged, 0).await;
+    receive(&peers[0], unknown, 0).await;
+    let relayed = sending(&mut peers[0]).await;
+    assert_eq!(relayed.to.as_deref(), Some(&[9][..]));
+    // No DNET now; SNET 4000 and SADR 5 kept.
+    assert_eq!(&relayed.npdu[..7], &[1, 0x08, 0x0F, 0xA0, 1, 5, 0x20]);
+    relayed.complete.send(Ok(())).unwrap();
+    spin_until("two drops in the totals", async || {
+        router.counters().source_behind_other_port_drops == 2
+    })
+    .await;
+    assert!(peers[0].sent.try_recv().is_err(), "nothing else sent back");
+    assert!(peers[1].sent.try_recv().is_err(), "nothing sent on");
+    router.stop().await.unwrap();
+}

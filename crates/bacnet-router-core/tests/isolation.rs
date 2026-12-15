@@ -185,12 +185,23 @@ fn isolated_routes_are_protected_from_peer_management_and_rejects() {
         r.table().lookup(9).unwrap().reachability(),
         bacnet_router_core::table::Reachability::Reachable
     );
+    // A search for an unknown network asks only the ordinary ports. Its
+    // reject goes back to the sender on port 2.
     let mut unknown = Npdu::apdu(UNCONFIRMED);
     unknown.destination = Some(addr(99, &[7]));
-    unknown.source = Some(addr(2, &[7]));
     let sent = sends(&mut r, 2, &bytes(&unknown));
-    assert_eq!(egress(&sent), [0, 3]);
-    assert!(sent.iter().all(|s| s.kind == Kind::Solicit));
+    let solicits: Vec<_> = sent
+        .iter()
+        .filter(|s| s.kind == Kind::Solicit)
+        .cloned()
+        .collect();
+    assert_eq!(egress(&solicits), [0, 3]);
+    assert_eq!(egress(&sent), [0, 3, 2]);
+    // One whose SNET is network 2, behind the other isolated port, is
+    // dropped before any search or reject (#2837).
+    unknown.source = Some(addr(2, &[7]));
+    assert!(sends(&mut r, 2, &bytes(&unknown)).is_empty());
+    assert_eq!(r.counters().source_behind_other_port_drops, 1);
 }
 
 #[test]

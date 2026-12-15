@@ -62,6 +62,23 @@
 //! between takes, for the caller to add to totals as wide as it needs, and
 //! [`Router::counters`] looks without taking.
 //!
+//! A frame's SNET is its sender's claim. The router drops, and counts, one
+//! whose SNET names a network its table places behind a port other than
+//! the arrival one ([`Discard::SourceBehindOtherPort`](router::Discard::SourceBehindOtherPort),
+//! #2837). An internetwork has one path between any two nodes (Clauses 4.2
+//! and 6.2.3), so such a frame is forged or has come round a loop; relayed
+//! back onto its own network, it would reach a client there from the
+//! router's own address as if a remote device had answered. The check is
+//! as strong as the table: a directly connected network is safe, as no
+//! claim moves a direct route, but one I-Am-Router moves a learned route
+//! under [`Convergence::Standard`](table::Convergence::Standard), so a
+//! station claiming a network from the wrong port turns the check against
+//! that network's real frames and lets its own pass. A learned route that
+//! ages out ([`Options::learned_age`](router::Options::learned_age)) and an
+//! SNET the table never held pass; a network that really moved is dropped
+//! until it is learned again; and routers from other vendors relay such a
+//! frame as Clause 6.5.4 describes.
+//!
 //! The types that may grow are `#[non_exhaustive]`. Start the
 //! [`Options`](router::Options) from `STANDARD` (or `HOSTED`, the hosted
 //! router's, with its 256-route cap) and set the fields to change;

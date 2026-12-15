@@ -13549,6 +13549,7 @@ class RouterCounters(TypedDict):
     originated: int
     isolated_drops: int
     isolated_refusals: int
+    source_behind_other_port_drops: int
     control: RouterControlCounters
 
 @final
@@ -13649,7 +13650,9 @@ class BACnetRouter:
         ``isolated_drops`` counts frames whose way on lay between two
         isolated ports, and ``isolated_refusals`` route changes refused
         because an isolated port sent them (``BipRouterPort(isolated=True)``).
-        ``denied`` counts protected controls the policy refused and remote
+        ``source_behind_other_port_drops`` counts frames whose source network
+        the table places behind another port than the one they came in on
+        (#2837). ``denied`` counts protected controls the policy refused and remote
         table updates dropped; ``control`` has each class's decisions. All
         are read as of one moment, so a policy denial in ``control`` shows
         with its ``denied`` (#2843)."""

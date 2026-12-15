@@ -76,7 +76,8 @@ pub struct Counters {
     pub duplicate_drops: u64,
     /// Global broadcasts and Who-Is-Router queries dropped because their
     /// SNET and SADR name the router itself: its own, come back round a
-    /// loop (#2021).
+    /// loop (#2021). Any other frame naming the router so, through a port
+    /// other than that network's, counts here too (#2837).
     pub own_source_drops: u64,
     /// Networks a received reject or flow-control message named whose
     /// learned route goes through another router, left unchanged
@@ -102,4 +103,9 @@ pub struct Counters {
     /// I-Am-Router is counted to its end; a routing table Ack only up to
     /// the entry where the route cap ends its learning.
     pub isolated_refusals: u64,
+    /// Frames dropped because their SNET names a network the routing table
+    /// places behind a port other than the one they came in on: forged, or
+    /// come round a loop (#2837). A frame that names the router's own
+    /// address so counts in `own_source_drops` instead.
+    pub source_behind_other_port_drops: u64,
 }

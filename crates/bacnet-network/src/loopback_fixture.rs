@@ -241,6 +241,14 @@ impl RouterFixture {
         self.peer_b.send_unicast(bytes, &[0x02]).await.unwrap();
     }
 
+    /// [`Self::send_from_b`], with `data_attributes` on the frame.
+    pub(crate) async fn send_from_b_with(&self, bytes: &[u8], data_attributes: &[DataAttribute]) {
+        self.peer_b
+            .send_unicast_with_data_attributes(bytes, &[0x02], data_attributes)
+            .await
+            .unwrap();
+    }
+
     pub(crate) async fn stop(mut self) {
         self.router.stop().await.unwrap();
         self.peer_a.stop().await.unwrap();

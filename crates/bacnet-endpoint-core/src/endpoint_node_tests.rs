@@ -97,6 +97,83 @@ async fn stray_answers_leave_room_for_the_clients_own() {
     assert_eq!((counters.apdus, counters.full_drops), (5, 4));
 }
 
+/// `apdu` as router `from` relays it, with SNET `snet` and SADR `sadr`.
+fn relayed(from: &[u8], snet: u16, sadr: &[u8], apdu: &[u8]) -> ReceivedNpdu {
+    let npdu = Npdu {
+        source: Some(NpduAddress {
+            network: snet,
+            mac_address: MacAddr::from_slice(sadr),
+        }),
+        payload: Bytes::copy_from_slice(apdu),
+        ..Npdu::default()
+    };
+    let mut buffer = BytesMut::new();
+    encode_npdu(&mut buffer, &npdu).unwrap();
+    let mut received = received_npdu(apdu);
+    received.npdu = buffer.freeze();
+    received.source_mac = MacAddr::from_slice(from);
+    received
+}
+
+/// Eight answers the client would only refuse, then the client's own:
+/// four of them fill the half of the seat a copy may take, the other four
+/// are dropped and counted, and the client's own answer finds the room
+/// they left (#2837), as it does behind stray answers (#2635).
+async fn refused_answers_leave_room(
+    endpoint: &EndpointIngress<TestTransport>,
+    mut client: crate::seat::ClientSeat<TestTransport>,
+    link: &Link,
+    refused: impl Fn() -> ReceivedNpdu,
+    own: ReceivedNpdu,
+) {
+    for _ in 0..8 {
+        link.sender.send(refused()).await.unwrap();
+    }
+    let answer = own.npdu.clone();
+    link.sender.send(own).await.unwrap();
+    let mut taken = Vec::new();
+    for _ in 0..5 {
+        taken.push(receive(&mut client.0.apdus).await);
+    }
+    assert!(client.0.apdus.try_recv().is_err());
+    assert!(answer.ends_with(&taken[4].apdu));
+    assert!(
+        taken[..4]
+            .iter()
+            .all(|refused| refused.source_network.is_some())
+    );
+    let counters = endpoint.client_seat_counters();
+    assert_eq!((counters.apdus, counters.full_drops), (5, 4));
+}
+
+/// An answer relayed with this network's number for a request the client
+/// sent straight to the station, which admission refuses (#2831), takes
+/// only the stray share of the client's seat. The lease and the network
+/// number are made as the client's TSM and the network port make them.
+#[tokio::test]
+async fn relayed_answers_the_client_refuses_leave_room_for_its_own() {
+    let (endpoint, ingress, link) = started(8).await;
+    ingress
+        .link
+        .egress
+        .local_network_number()
+        .publish(bacnet_types::network_number::NetworkNumber::configured(300).unwrap());
+    let coordinator = Arc::new(OutboundTransactionCoordinator::new());
+    let client = endpoint
+        .client_seat(Arc::clone(&coordinator), SeatRoles::new(true), 8)
+        .unwrap();
+    let lease = coordinator
+        .reserve(LeaseMetadata::requester(
+            CanonicalPeer::direct(&[0x11]),
+            ConfirmedServiceChoice::READ_PROPERTY,
+            TerminalPolicy::EitherAck,
+        ))
+        .unwrap();
+    let answer = [0x30, lease.invoke_id(), 0x0c, 0xc4];
+    let refused = || relayed(&[0x22], 300, &[0x11], &answer);
+    refused_answers_leave_room(&endpoint, client, &link, refused, received_npdu(&answer)).await;
+}
+
 /// Every state a gate was told, in order.
 #[derive(Default)]
 struct Told(Mutex<Vec<bool>>);

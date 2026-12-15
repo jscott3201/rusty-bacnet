@@ -136,7 +136,10 @@ pub enum Discard {
     Duplicate,
     /// A global broadcast or a Who-Is-Router whose SNET and SADR name the
     /// router itself, on one of its ports: the router's own, come back
-    /// round a loop (#2021). Neither relayed nor delivered.
+    /// round a loop (#2021). Neither relayed nor delivered. Any other frame
+    /// that names the router so, arriving through a port other than that
+    /// network's, is counted here too, not as
+    /// [`SourceBehindOtherPort`](Self::SourceBehindOtherPort).
     OwnSource,
     /// Its way on lies between two isolated ports
     /// ([`PortConfig::isolated`](super::PortConfig::isolated), #2684): a
@@ -149,6 +152,33 @@ pub enum Discard {
     /// names one network is for a device elsewhere, which a node that
     /// doesn't route drops (Clauses 6.5.2.1, 6.5.2.2 and 6.5.4).
     NotRouted,
+    /// Its SNET names a network the router's table places behind a port
+    /// other than the arrival port: one directly connected there, or one
+    /// reached through a router there (#2837). An internetwork has one
+    /// path between any two nodes (Clauses 4.2 and 6.2.3), so a frame
+    /// from that network can only come in through that port; this one is
+    /// forged, or has come round a loop. It is dropped before the routing
+    /// and network-message rules read its SNET or change the table,
+    /// whatever its destination: routed, relayed back
+    /// onto the arrival network, for the router's own application, or a
+    /// network message. No reject is sent: Clause 6.4.4 sends one to the
+    /// source the frame names, which here is the claim in doubt; for the
+    /// same reason a frame refused at admission (an over-long DADR, say)
+    /// draws no reject toward such an SNET, though it is counted under its
+    /// own reason. An SNET the table doesn't hold passes, and so does one
+    /// whose learned route has aged out. The check is as strong as the
+    /// table: a direct route is never moved by a claim, but a learned one
+    /// moves on one I-Am-Router under
+    /// [`Convergence::Standard`](crate::table::Convergence::Standard), so a
+    /// false claim turns the check against the real network's frames, and
+    /// a network that really moved is dropped until it is relearned. One
+    /// that names the router itself is [`OwnSource`](Self::OwnSource).
+    SourceBehindOtherPort {
+        /// The SNET.
+        snet: u16,
+        /// The port the table places it behind.
+        behind: PortId,
+    },
 }
 
 /// What the router knows about the frame in hand.
@@ -242,9 +272,14 @@ impl<
                     Ok(npdu) => return self.dispatch(&at, &npdu, options, host),
                     Err(refused) => {
                         // A global broadcast draws no reject, and an NPDU
-                        // without a DNET has no network to name.
+                        // without a DNET has no network to name. Nor does
+                        // one whose SNET lies behind another port: the
+                        // source it names is in doubt (#2837).
                         if let Some((Some(dnet), source)) = refused.reject_to
                             && dnet != GLOBAL_NETWORK
+                            && !source.is_some_and(|source| {
+                                self.port_behind(at.port, source.network).is_some()
+                            })
                         {
                             self.reject(
                                 &at,
@@ -263,7 +298,11 @@ impl<
         Received::Discarded(refused.discard)
     }
 
-    /// Hand an admitted frame to the network-message or the APDU path.
+    /// Hand an admitted frame to the network-message or the APDU path,
+    /// once its SNET, if it has one, is known to lie behind the arrival
+    /// port or not to be in the table ([`Discard::SourceBehindOtherPort`]).
+    /// Every path after this one that reads the SNET, or changes the table,
+    /// sees only a frame that passed.
     fn dispatch<'f>(
         &mut self,
         at: &Arrival<'f>,
@@ -271,10 +310,41 @@ impl<
         options: &Options,
         host: &mut impl Host,
     ) -> Received<'f> {
+        if let Some(source) = npdu.source
+            && let Some(behind) = self.port_behind(at.port, source.network)
+        {
+            return self.source_port_drop(source, behind);
+        }
         if let Some(kind) = npdu.message_type {
             return self.network_message(at, npdu, kind, options, host);
         }
         self.route_apdu(at, npdu, options, host)
+    }
+
+    /// The port the table places `snet` behind, when it isn't `port`.
+    fn port_behind(&self, port: PortId, snet: u16) -> Option<PortId> {
+        self.table
+            .lookup(snet)
+            .map(|route| route.port())
+            .filter(|behind| *behind != port)
+    }
+
+    /// Count a frame whose SNET lies behind another port (#2837). One whose
+    /// SNET and SADR name the router itself is its own, come back round a
+    /// loop, and is counted as that, the narrower reason (#2021). Out of
+    /// line, so the path every frame takes carries none of it.
+    #[cold]
+    #[inline(never)]
+    fn source_port_drop<'f>(&mut self, source: Address<'_>, behind: PortId) -> Received<'f> {
+        if self.is_own(source) {
+            bump(&mut self.counters.own_source_drops);
+            return Received::Discarded(Discard::OwnSource);
+        }
+        bump(&mut self.counters.source_behind_other_port_drops);
+        Received::Discarded(Discard::SourceBehindOtherPort {
+            snet: source.network,
+            behind,
+        })
     }
 
     /// Deliver or route an APDU by its DNET.

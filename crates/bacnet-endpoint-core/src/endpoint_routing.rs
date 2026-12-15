@@ -415,9 +415,11 @@ enum SeatShare {
     Copy,
     /// The APDU itself, with its reply authority.
     Whole,
-    /// The APDU itself, answering nothing the node asked: held to the share
-    /// a copy may take, so a flood of these leaves room for the client's
-    /// own answers (#2635).
+    /// The APDU itself, answering nothing the node asked, or an answer
+    /// relayed for a request the client sent straight to a station, which
+    /// it only refuses ([`relayed_to_a_client_request`], #2837): held to
+    /// the share a copy may take, so a flood of these leaves room for the
+    /// client's own answers (#2635).
     Stray,
     /// A copy with no reply authority, held to the share a [`Self::Stray`]
     /// may take: a requester's Abort, which may end a request the client
@@ -466,37 +468,49 @@ fn lease_holder(
         return None;
     }
     received.apdu.get(1).and_then(|invoke_id| {
-        coordinator
-            .holder_of_source(
-                &received.source_mac,
-                received.source_network.as_ref(),
-                local_network,
-                *invoke_id,
-            )
-            .or_else(|| {
-                relayed_to_a_client_request(coordinator, received, local_network, *invoke_id)
-            })
+        coordinator.holder_of_source(
+            &received.source_mac,
+            received.source_network.as_ref(),
+            local_network,
+            *invoke_id,
+        )
     })
 }
 
-/// The client, when `received` is relayed with this network as its SNET and
-/// the client has a request with its invoke ID open straight to the station
-/// its SADR names. Such an answer completes nothing (#2831), but the client
-/// takes it, to refuse it and count it in its off-path answer drops as it
-/// does on a link of its own. Looked up only for that SNET.
+/// Whether `received`, an answer no lease holds, is relayed with this
+/// network as its SNET while the client has a request with its invoke ID
+/// open straight to the station its SADR names. Such an answer completes
+/// nothing (#2831), but the client takes it, to refuse it and count it in
+/// its off-path answer drops as it does on a link of its own; it answers
+/// nothing the client asked, so it is held to the stray share, as a stray
+/// answer is (#2837). Looked up only for that SNET, and out of line, so an
+/// answer a lease holds pays nothing for it.
+///
+/// A routed answer from another station than the router a client request
+/// went through is not found here: it matches the client's lease, and
+/// client leases record no next hop (`bacnet-client` checks the path
+/// itself), so it takes a whole share and the client refuses it.
+#[inline(never)]
 fn relayed_to_a_client_request(
     coordinator: &OutboundTransactionCoordinator,
     received: &ReceivedApdu,
     local_network: Option<u16>,
-    invoke_id: u8,
-) -> Option<LeaseHolder> {
-    let station = received
+) -> bool {
+    if from_requester(&received.apdu) {
+        return false;
+    }
+    let Some(invoke_id) = received.apdu.get(1) else {
+        return false;
+    };
+    let Some(station) = received
         .source_network
         .as_ref()
-        .filter(|source| !source.mac_address.is_empty() && Some(source.network) == local_network)?;
-    coordinator
-        .holder_of(&CanonicalPeer::direct(&station.mac_address), invoke_id)
-        .filter(|holder| *holder == LeaseHolder::Client)
+        .filter(|source| !source.mac_address.is_empty() && Some(source.network) == local_network)
+    else {
+        return false;
+    };
+    coordinator.holder_of(&CanonicalPeer::direct(&station.mac_address), *invoke_id)
+        == Some(LeaseHolder::Client)
 }
 
 /// The share of a Confirmed-Request for `service`, whole or `segmented`, of
@@ -596,6 +610,7 @@ fn client_share(
     route: IngressRoute,
     received: &ReceivedApdu,
     holder: Option<LeaseHolder>,
+    local_network: Option<u16>,
 ) -> SeatShare {
     let apdu = &received.apdu;
     let first = apdu.first().copied().unwrap_or(0);
@@ -612,12 +627,16 @@ fn client_share(
             SeatShare::Whole
         }
         // No lease holds it: a segmented answer is the client's to abort,
-        // and a requester's Abort may end a request it reassembles.
+        // a requester's Abort may end a request it reassembles, and an
+        // answer relayed for a request sent straight to a station is the
+        // client's to refuse.
         (IngressRoute::TerminalOrSegment, _) if holder.is_none() => {
             if client_stray(apdu) {
                 SeatShare::Stray
             } else if requester_abort(apdu) {
                 SeatShare::StrayCopy
+            } else if relayed_to_a_client_request(&attached.coordinator, received, local_network) {
+                SeatShare::Stray
             } else {
                 SeatShare::None
             }
@@ -655,7 +674,7 @@ fn share_out(
         });
         if let Some(client) = client {
             let apdu = received.as_ref()?;
-            match client_share(client, route, apdu, holder) {
+            match client_share(client, route, apdu, holder, local_network) {
                 SeatShare::None => {}
                 SeatShare::Copy => {
                     if seats.takes(client, apdu) {
