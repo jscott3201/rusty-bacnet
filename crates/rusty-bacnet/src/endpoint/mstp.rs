@@ -15,13 +15,15 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::endpoint::common::{
-    PendingObject, build_database, build_identity, build_pending_boxes, not_running, owner_error,
-    parse_device_uuid, parse_segmentation, pending_group,
+    PendingObject, build_pending_boxes, parse_segmentation, pending_group,
 };
-use crate::endpoint::lifecycle::Lifecycle;
-use crate::endpoint::running::Running;
 use crate::errors::to_py_err;
 use crate::mstp_py::MstpTiming;
+use crate::node::Lifecycle;
+use crate::node::Running;
+use crate::node::identity::{
+    build_database, build_identity, not_running, owner_error, parse_device_uuid,
+};
 use crate::types::{PyReadAccessSpec, PySegmentation};
 
 /// The largest `max_apdu` the link carries, which the identity may
@@ -85,7 +87,7 @@ struct MstpEndpointConfig {
     /// The full server's keywords (#2617).
     server: super::server_role::ServerKeywords,
     /// The source Audit Reporter keywords, if any (#2357).
-    source_audit: Option<super::source_audit::SourceAuditKeywords>,
+    source_audit: Option<crate::node::source_audit::SourceAuditKeywords>,
 }
 
 #[cfg(test)]
@@ -328,7 +330,7 @@ impl PyMstpEndpoint {
         audit_device_bindings: Option<
             Vec<(
                 crate::types::PyObjectIdentifier,
-                super::source_audit::BindingAddress,
+                crate::node::source_audit::BindingAddress,
             )>,
         >,
     ) -> PyResult<Self> {
@@ -395,12 +397,12 @@ impl PyMstpEndpoint {
             uuid,
             (protocol_revision, false),
         )?;
-        let source_audit = super::source_audit::SourceAuditKeywords::parse(
+        let source_audit = crate::node::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,
             audit_recipient,
             audit_device_bindings,
             device_instance,
-            super::source_audit::AuditLink::Mstp(mstp_mac),
+            crate::node::source_audit::AuditLink::Mstp(mstp_mac),
             server.decides_mutations(),
         )?;
         Ok(Self {
@@ -511,7 +513,7 @@ impl PyMstpEndpoint {
     /// audited with `source_audit_reporter`. Its requests wait for this
     /// node's token as the server role's answers do.
     fn client<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let client = super::running::client(py, self.lifecycle.session.clone(), "mstp")?;
+        let client = crate::node::running::client(py, self.lifecycle.session.clone(), "mstp")?;
         crate::py_async::future_into_py(py, client)
     }
 
@@ -519,7 +521,7 @@ impl PyMstpEndpoint {
     /// (#2617), as `BipEndpoint.server()` gives one. Its answers wait for
     /// this node's token as the client's requests do.
     fn server<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let server = super::running::server(
+        let server = crate::node::running::server(
             self.lifecycle.session.clone(),
             "mstp",
             self.config.identity.clone(),

@@ -93,14 +93,16 @@ class ServerStateTests(StateErrorCase):
                 lambda: server.configure_audit_notification_sink(1, policy="deny_all"),
                 "already_started",
                 "cannot configure Audit receipt after start() — server is already running")
+            self.refused_now(
+                lambda: server.add_device_binding(281999, "127.0.0.1:47808"), "already_started",
+                "cannot configure bindings or Audit settings while start() is in progress or "
+                "the server runs")
         finally:
             await finish(server.stop)
         await self.refused(server.local_address, "not_running", "server not started")
-        # The first start consumed the forwarding configuration for good: a
-        # stopped server still refuses it.
-        self.refused_now(
-            lambda: server.add_device_binding(281999, "127.0.0.1:47808"), "already_started",
-            "cannot configure bindings or Audit parents after start() has consumed configuration")
+        # The configuration is the server's, not a run's (#2617): a stopped
+        # server takes it again, for the next start.
+        server.add_device_binding(281999, "127.0.0.1:47808")
         # "not_running": a standalone server starts again after its stop.
         await asyncio.wait_for(server.start(), 10)
         try:

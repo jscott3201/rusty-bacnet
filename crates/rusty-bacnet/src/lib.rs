@@ -52,6 +52,7 @@ mod log_records;
 mod logging_bridge;
 mod mstp_py;
 mod mutation_policy;
+mod node;
 mod object_audit_policy;
 mod object_options;
 mod point_registration;
@@ -102,6 +103,7 @@ fn rusty_bacnet(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Register client and server classes
     m.add_class::<client::BACnetClient>()?;
     m.add_class::<server::BACnetServer>()?;
+    m.add_class::<node::PyBACnetNode>()?;
     m.add_class::<hub::PyScHub>()?;
     m.add_class::<hub_bindings::PyScHubCertificateBinding>()?;
     m.add_class::<bip_options::PyForeignDevice>()?;

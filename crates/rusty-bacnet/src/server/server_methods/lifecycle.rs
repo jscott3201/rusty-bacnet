@@ -1,12 +1,10 @@
-use super::super::start_claim::{StartCells, StartClaim};
 use super::super::*;
 use bacnet_objects::object_profile::TagsPersistence;
 use bacnet_transport::port::TransportPort;
-use bacnet_types::sync::MutexExt;
 
 /// The ValueError for an object the database refuses: a duplicate name, or
 /// another refusal such as the reserved instance 4194303 (#2171).
-fn refused_object(error: bacnet_types::error::Error) -> PyErr {
+pub(crate) fn refused_object(error: bacnet_types::error::Error) -> PyErr {
     use bacnet_types::enums::{ErrorClass, ErrorCode};
     use bacnet_types::error::{Error, RemoteError};
     let duplicate = matches!(
@@ -31,46 +29,17 @@ impl BACnetServer {
     fn start<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let inner = self.inner.owned("start()")?;
         crate::logging_bridge::refresh_at_start(py);
-        // Validate the selected sink before TLS/serial/network preparation or
-        // ownership transfer. Keep registration stable until it is drained.
-        let mut pending = self.lock_pending();
-        if self.start_in_flight.load(Ordering::Acquire) {
-            return Err(already_started("start() is already in progress"));
-        }
-        if self.started.load(Ordering::Acquire) {
-            return Err(already_started(
-                "cannot start() — server is already running",
-            ));
-        }
-        let audit_notification_sink = self.audit_notification_sink;
-        if let Some(sink) = audit_notification_sink {
-            sink.validate(&pending)?;
-        }
-        let audit_reporter = self.audit_reporters.clone();
-        let mut recipient_input = self.audit_recipient.locked();
-        if let Some(profile) = &audit_reporter {
-            for reporter in &profile.reporters {
-                audit_configuration::pending_audit_reporter_index(&pending, *reporter)?;
-            }
-            let recipient = recipient_input.as_ref().ok_or_else(|| {
-                pyo3::exceptions::PyValueError::new_err(
-                    "target Audit requires configure_audit_recipient before start",
-                )
-            })?;
-            self.validate_audit_recipient_input(recipient)?;
-        }
-        for object in pending.iter() {
-            if object
-                .audit_log()
-                .and_then(|log| log.forwarding())
-                .is_some()
-            {
-                audit_configuration::pending_audit_log_index(&pending, object.object_identifier())?;
-            }
-        }
-        // What the Rust server's builder would refuse about the registered
-        // port, checked while the registrations are still here to keep.
-        self.check_registered_port(&pending)?;
+        // What the start takes and the settings it starts with, read now.
+        // Its checks run first, before the Device file, TLS or the serial
+        // port are touched, and take the registrations: what any later step
+        // refuses, dropping the start gives back (#2748). What the Rust
+        // server's builder would refuse about the registered port is
+        // checked with them, while the registrations are still here.
+        let plan = self.start_plan(py)?;
+        let mut taken = plan.take(|pending| self.check_registered_port(pending))?;
+        // Only a start that passed its checks points after_reinitialize at
+        // this event loop: a refused one leaves a running server's.
+        taken.bind_event_loop(py);
         let identity = bacnet_objects::DeviceIdentity::new(self.device_instance, 555)
             .map_err(to_py_err)?
             .with_name(self.device_name.clone())
@@ -81,9 +50,9 @@ impl BACnetServer {
             // (#2852).
             .with_device_uuid(self.sc_device_uuid);
         identity.validate().map_err(to_py_err)?;
-        // Load the Device's file once before anything is drained, so one
-        // that can't be loaded raises and leaves the registrations for the
-        // next start (#2730). The Device loads it again as it is built,
+        // Load the Device's file once before the startup future, so one
+        // that can't be loaded raises here and the registrations go back
+        // for the next start (#2730). The Device loads it again as it is built,
         // after the transport is prepared: its identity needs the link's
         // receive capacity first, and a file of at most 1 MiB is cheap to
         // read twice.
@@ -104,14 +73,6 @@ impl BACnetServer {
             .map_err(to_py_err)?;
             builder = builder.registered_network_port(oid);
         }
-        if let Some(profile) = audit_reporter {
-            builder = builder.audit_reporters(profile);
-        }
-        for binding in self.device_bindings.values() {
-            builder = builder
-                .device_binding(binding.clone())
-                .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
-        }
         // Local TLS failures must leave pending registrations available for retry.
         // Load on each start, not in the constructor, so repaired files are used.
         let sc_tls_config = if self.transport_type == "sc" {
@@ -127,15 +88,14 @@ impl BACnetServer {
         } else {
             None
         };
-        // MS/TP serial open is synchronous and must succeed before pending
-        // registrations are moved into the startup future.
+        // MS/TP serial open is synchronous: one that fails gives the
+        // registrations back here, before the startup future.
         let mut mstp_transport: Option<AnyTransport> = if self.transport_type == "mstp" {
             Some(crate::mstp_py::build_mstp_transport(&self.mstp)?)
         } else {
             None
         };
 
-        let started = self.started.clone();
         let device_instance = self.device_instance;
         let transport_type = self.transport_type.clone();
         let interface = self.interface;
@@ -153,34 +113,11 @@ impl BACnetServer {
         let sc_heartbeat_interval_ms = self.sc_heartbeat_interval_ms;
         let sc_heartbeat_timeout_ms = self.sc_heartbeat_timeout_ms;
         let ipv6_interface = self.ipv6_interface.clone();
-        let settings = self.settings.clone();
-        settings.bind_event_loop(py)?;
         let router = self.router.clone();
-        let audit_recipient_policy = self.audit_recipient_policy;
 
-        // Taken under the pending lock, with the forwarders they belong to.
-        // The last fallible step: nothing is taken until it has passed.
-        let forwarder_save_counters =
-            std::mem::take(&mut *self.pending_forwarder_save_counters.locked());
-        let live_forwarder_save_counters = Arc::clone(&self.forwarder_save_counters);
-        // What the start takes goes back if the start is refused before the
-        // objects reach the database (#2748).
-        let mut claim = StartClaim::take(
-            StartCells {
-                pending_objects: Arc::clone(&self.pending_objects),
-                pending_forwarder_save_counters: Arc::clone(&self.pending_forwarder_save_counters),
-                audit_recipient: Arc::clone(&self.audit_recipient),
-                forwarding_configuration_started: Arc::clone(
-                    &self.forwarding_configuration_started,
-                ),
-                start_in_flight: Arc::clone(&self.start_in_flight),
-            },
-            &mut pending,
-            forwarder_save_counters,
-            recipient_input.take(),
-        );
-        drop(recipient_input);
-        drop(pending);
+        // The Audit routes, sink and settings, before the objects are
+        // taken from the claim: a binding refused here gives them back.
+        let builder = taken.builder(builder)?;
 
         let future = async move {
             // Prepare non-SC transports locally before constructing our Device.
@@ -251,7 +188,6 @@ impl BACnetServer {
 
             // Validate the generated Device before SC I/O.
             let identity = identity.resolve(local_capacity).map_err(to_py_err)?;
-            let device_oid = identity.device_oid();
             let claimed = identity.protocol_revision();
             let config = DeviceConfig {
                 identity,
@@ -264,11 +200,8 @@ impl BACnetServer {
                 None => DeviceObject::new(config),
             }
             .map_err(to_py_err)?;
-            if let Some(recipient) = claim.recipient() {
-                device
-                    .provision_audit_recipient(recipient.clone())
-                    .map_err(to_py_err)?;
-                device.set_audit_policy(audit_recipient_policy);
+            if let Some(mut authority) = device.device_authority_internal() {
+                taken.provision(&mut authority).map_err(to_py_err)?;
             }
 
             let transport = match (prepared_transport, router) {
@@ -318,16 +251,11 @@ impl BACnetServer {
             // were added (#2669). Should it refuse one anyway, the claim
             // keeps them all; a refusal from the Rust server's start hands
             // the database back, and the registrations go back with it.
-            let db = claim
-                .fill_database(Box::new(device), claimed)
+            let db = taken
+                .fill_database(vec![Box::new(device)], claimed)
                 .map_err(refused_object)?;
 
-            let mut builder = builder.database(db).transport(transport);
-            if let Some(sink) = audit_notification_sink {
-                builder = builder.audit_notification_sink(sink.object_id);
-            }
-            let audit_allow_all = audit_notification_sink.is_some_and(|sink| sink.allow_all);
-            let builder = settings.apply(builder, audit_allow_all);
+            let builder = builder.database(db).transport(transport);
             let srv = match builder.build().await {
                 Ok(srv) => srv,
                 Err(refused) => {
@@ -335,7 +263,7 @@ impl BACnetServer {
                     // has every registration again (#2752).
                     let (error, db) = refused.into_parts();
                     if let Some(db) = db {
-                        claim.take_back(db, device_oid);
+                        taken.take_back(db);
                     }
                     return Err(to_py_err(error));
                 }
@@ -343,10 +271,9 @@ impl BACnetServer {
 
             // No fallible step once the server runs: it must reach `inner`.
             let mut published = inner.write().await;
-            *live_forwarder_save_counters.locked() = claim.take_forwarder_save_counters();
+            taken.publish();
             *published = Some(srv);
             drop(published);
-            started.store(true, Ordering::Release);
             Ok(())
         };
         crate::py_async::future_into_py(py, crate::unit_result(future))

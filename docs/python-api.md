@@ -4961,7 +4961,7 @@ server = BACnetServer(
     dcc_policy="deny_all",       # keyword-only; explicit require_password or INSECURE legacy_permissive
     dcc_source_restriction=None, # optional list[(network_or_None, bytes)]; [] denies all; requires require_password
     dcc_disable_rate_limit=None, # optional (capacity, refill_interval_ms); (3, 20000) enables default rate
-    reinit_password=None,        # password for ReinitializeDevice, 1 to 20 characters
+    reinit_password=None,        # password for ReinitializeDevice, 1 to 20 characters; needs on_reinitialize
     password_throttle=None,      # keyword-only dict; throttles wrong DCC and Reinit passwords, see DCC policy
     sc_control_rate_limit=None,  # keyword-only; SC only, see "SC ingress quotas and drop counters"
     on_reinitialize=None,        # keyword-only; see "ReinitializeDevice"
@@ -5985,15 +5985,18 @@ finally:
   nonselected logs, before transfer so later duplicate registration cannot silently
   discard its configuration. The parent log is not remotely discovered or validated.
 - Malformed address strings raise `ValueError`; non-string addresses raise
-  `TypeError`. Instance and address syntax validation precede the frozen-state
-  check. For parsed bindings, frozen-state rejection precedes the new transport
-  and six-byte shape checks. Configuration calls with otherwise valid inputs after
-  `start()` takes the registrations raise `RuntimeError`, including while startup
-  is in flight and after stop.
-  A refused start, the Rust server's own startup included (#2752), does not freeze
-  these settings and keeps the registrations. After a stop, recreate the server,
-  register the same storage paths and reapply settings on reopen: parent
-  references and bindings are not durable snapshot data.
+  `TypeError`. Instance and address syntax validation precede the lifecycle
+  check. For parsed bindings, the lifecycle refusal precedes the new transport
+  and six-byte shape checks. Configuration calls with otherwise valid inputs
+  raise `RuntimeError` while a start is in progress or the server runs.
+  A start reads the whole Audit configuration at one point, when it takes the
+  registered objects: on a node that is after `start()` returns, so a call made
+  before the take applies to that run and one made after it raises.
+  A refused start, the Rust server's own startup included (#2752), keeps the
+  registrations. The configuration is the server's, not a run's (#2617), and
+  persists across runs. See [Audit configuration across runs](#audit-configuration-across-runs).
+  Parent references and bindings are not durable snapshot data: a new server
+  is configured again.
 
 Only the **selected inbound sink** forwards accepted batches that change retained
 record content. Parent configuration alone does not enable receipt or Reporter
@@ -6115,11 +6118,11 @@ child.add_device_binding(9, await parent.local_address())
   and the fault bit in `STATUS_FLAGS`, without emitting or queuing ordinary records.
   Use existing `read_property()` on these properties; there is no separate status API.
 - Startup revalidates every selected pending identity before draining registrations.
-  Configuration freezes at ownership transfer: valid calls during startup, while
-  running or after stop raise `RuntimeError`. Input validation precedes that check.
-  A refused start leaves it retryable, a refusal inside the Rust server's own
-  startup included (#2752). After a stop, recreate and reapply static
-  settings/bindings on a new server; they are not persisted.
+  Valid calls while a start is under way or the server runs raise `RuntimeError`;
+  input validation precedes that check. A refused start leaves it retryable, a
+  refusal inside the Rust server's own startup included (#2752). The Reporter
+  settings persist across runs, as the rest of the Audit configuration does: see
+  [Audit configuration across runs](#audit-configuration-across-runs).
 
 By default `Monitored_Objects` remains absent (catch-all) and `Audit_Priority_Filter`
 selects all priorities; `Audit_Source_Reporter` remains false. The Rust producer covers inbound WP/WPM elements, AddListElement/RemoveListElement,
@@ -6144,7 +6147,7 @@ No durable outbox, replay or restart-delivery guarantee is provided; the receive
 file-backed storage is a separate contract. Installed-extension loopback tests in
 `test_audit_api.py` prove queryable target WRITEs for both confirmation modes,
 strict atomic validation, replacement, selector/priority filtering and Reporter-write
-bypass, suppression, unresolved-recipient no growth and lifecycle freezing.
+bypass, suppression, unresolved-recipient no growth and lifecycle refusals.
 An inbound WriteGroup is audited as one WRITE per Channel it writes, from the
 requester's address and with no invoke ID (`WriteGroupAuditTests`). Broader
 source/bounds evidence remains the existing Rust Reporter suites, not
@@ -6160,6 +6163,39 @@ below. No Python live configuration/callbacks, payload-origin verification, stan
 source-side reporting, ordinary sample/event production,
 source batching, durability, full Reporter/Audit/BIBB/BTL/certification,
 independent interop or #345 closure is claimed.
+
+#### Audit configuration across runs
+
+The Audit configuration belongs to the server, not to one run (#2617). That
+covers the recipient with its Audit_Level and Auditable_Operations, the Reporter
+settings, Audit Log parents, device bindings and the inbound sink, on a
+standalone `BACnetServer` and on `node.server` alike. It persists across runs:
+`stop()` keeps it, and the next `start()` applies it again. A start reads all of
+it at one point, when it takes the registered objects; a call made before that
+point applies to the run, and one made after it raises `RuntimeError` until the
+server stops. Between runs each call works again and replaces what it set
+before. There is no call that clears the configuration.
+
+A run takes the registered objects and does not give them back at `stop()`, so
+a restart adds them again. Each configured Reporter and the sink's Audit Log
+must be among them; otherwise `start()` raises the `ValueError` it raises for
+any missing selection, `no pending Audit Reporter object with instance N` or
+`no pending Audit Log object with instance N`. A parent stays with its Audit Log
+instance: the log added again under that instance gets the same parent and
+forwards to it, without another `configure_audit_log_parent()` call. A device
+binding is still held after a stop, so adding it again raises `ValueError`
+(`duplicate configured Device identifier`).
+
+```python
+server.configure_audit_reporters([{"instance": 1, "audit_level": "audit_all"}])
+server.configure_audit_recipient({"kind": "device", "object_identifier": parent_device})
+await server.start()
+await server.stop()
+# The configuration is still in force; the objects are not.
+server.add_audit_reporter(1, "Target Reporter")
+server.add_binary_value(1, "Target")
+await server.start()
+```
 
 #### Object-owned AV/BV Audit policy
 
@@ -8556,6 +8592,88 @@ Two limits:
   the decode runs where the records are read, never on the transport's path,
   and a read yields after 32 frames that are no record, so a burst of other
   traffic doesn't hold it. `missed` is read with the GIL released.
+
+## BACnetNode (one link, both roles)
+
+`BACnetNode` (#2617) runs a full client and, with a Device, a full server on
+one link and one address. It is made by its link's constructor,
+`BACnetNode.bip(...)` or `BACnetNode.ipv6(...)`; `BACnetNode(...)` itself
+raises `TypeError` naming them. Give `device_instance` for a node with a
+Device, or `silent=True` for a node with none, which answers no Who-Is and
+serves nothing; neither or both raises `ValueError`.
+
+```python
+node = BACnetNode.bip(1001, interface="192.168.1.10")
+node.server.add_analog_input(1, "Zone Temp", present_value=21.5)
+async with node:
+    value = await node.client.read_property("192.168.1.20:47808", oid, pid)
+
+scanner = BACnetNode.bip(silent=True, interface="192.168.1.10", port=0)
+async with scanner:
+    devices = await scanner.client.discover(wait=2.0)
+```
+
+`node.client` is a `BACnetClient` and `node.server` a `BACnetServer` (None on
+a silent node), the same two objects for the node's life. Objects go on
+`node.server` with its `add_*` calls before `start()`; while the node runs an
+`add_*` raises `BacnetStateError`. The client's calls before `start()` and
+after `close()` raise `BacnetStateError`. The node starts and stops both
+roles, so `node.client.stop()`, `node.server.start()` and `node.server.stop()`
+raise `RuntimeError`, as does `async with node.client`.
+
+A start takes the objects added to `node.server` and builds the node from
+them; `close()` stops it. After `close()`, add the objects again before the
+next `start()`: the run's objects, and what peers wrote to them, go with it.
+A start refused before the node runs gives the objects back. The server's
+configuration (its Audit recipient, Reporters and their settings, Audit Log
+parents, device bindings and Audit sink) persists across runs and may change
+between them; no call clears it. A start reads it when it takes the objects,
+after `start()` has returned its awaitable: a call before that applies to the
+run, and one after it raises `RuntimeError`. A restart needs each configured
+Reporter and the sink's Audit Log added again, or the start raises
+`ValueError`; an Audit Log added again keeps its parent and forwards to it.
+See [Audit configuration across runs](#audit-configuration-across-runs).
+
+A start that is cancelled, or that a `close()` meets, gives the objects back
+only while it has not yet put them in the node's database, which it does just
+before it opens the link. After that they are spent: a start cancelled while
+it opens the link drops them, and one cancelled once the link is open
+finishes, then stops the run. The awaiting call sees `CancelledError` either
+way, so add the objects again before the next start.
+
+Each constructor takes its link's keywords without a link prefix (`interface`,
+`port`; on B/IP also `broadcast_address`, `bbmd`, `foreign_device`,
+`multicast` and the port-sharing keywords; on B/IPv6 `foreign_device`), and a
+keyword of another link is a `TypeError`. Every constructor also takes:
+
+- the Device keywords of the endpoint classes, with `segmentation_supported`
+  for their `segmentation`;
+- the request keywords: `apdu_timeout_ms`, `apdu_retries`,
+  `apdu_segment_timeout_ms`, `min_request_interval_ms`, `queue_capacity` and
+  `max_apdu`;
+- every non-link keyword of `BACnetServer()`, with its name and default
+  (`rpm_max_result_elements` for the endpoint classes' `read_work_limit`);
+- `BACnetClient()`'s `write_policy`, `resolve_scope`,
+  `accept_complex_ack_for_simple_services` and `watch_*` keywords.
+
+A silent node raises `ValueError` for a Device keyword or a server keyword,
+even one given its default value.
+
+The server's defaults are `BACnetServer()`'s, not the endpoint classes':
+peers may write, create and delete (`mutation_policy="permissive"`), and time
+synchronization is accepted. `mutation_policy="read_only"` denies writes,
+creates and deletes and leaves time synchronization to `time_sync_policy`;
+with `time_sync_policy={"enabled": False}` too it is the endpoint classes'
+stance. A `reinit_password` without `on_reinitialize` makes `start()` raise
+`BacnetError`, on a node as on `BACnetServer`.
+
+On the node itself: `start()`, `close()`, `async with`, `status()` (a
+`NodeStatus` dict: `EndpointStatus`'s keys, with `device_instance` and
+`vendor_id` None on a silent node), `local_address()` (`"ip:port"` on B/IP,
+the VMAC as `"bip6:0x..."` on B/IPv6), `broadcast_i_am()`, and the
+`device_instance`, `vendor_id` and `protocol_revision` properties (None on a
+silent node). BBMD table reads, frames, I-Am arrivals and foreign
+registration are `node.client`'s calls.
 
 ## Endpoint (one transport, both roles)
 

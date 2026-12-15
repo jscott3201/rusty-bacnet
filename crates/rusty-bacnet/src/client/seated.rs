@@ -1,5 +1,5 @@
-//! A `BACnetClient` on an endpoint's link (#2617): what
-//! `await endpoint.client()` returns. It is the standalone class, running
+//! A `BACnetClient` on an endpoint's or a node's link (#2617): what
+//! `await endpoint.client()` returns, and `node.client`. It is the standalone class, running
 //! on the endpoint node's full client, so every method works the same;
 //! only its lifetime differs. The endpoint starts it, its `stop()` ends the
 //! client role alone, and the endpoint's close stops it too.
@@ -7,16 +7,16 @@
 use super::*;
 
 impl BACnetClient {
-    /// An empty client for an endpoint on a `transport` link (`"bip"`,
-    /// `"sc"` or `"mstp"`), which takes the addresses that link's
-    /// standalone client takes. The endpoint fills it with the node's
-    /// full client ([`state::ClientState::seat`]) before handing it out.
-    /// The start keywords of a standalone client have no use here; they
-    /// keep their defaults.
-    pub(crate) fn seated(transport: &str) -> Self {
+    /// An empty client for an endpoint or a node (`owner`) on a
+    /// `transport` link (`"bip"`, `"ipv6"`, `"sc"` or `"mstp"`), which
+    /// takes the addresses that link's standalone client takes. The
+    /// endpoint fills it with the node's full client
+    /// ([`state::ClientState::seat`]) before handing it out; a node fills
+    /// it at each start. The start keywords of a standalone client have no
+    /// use here; they keep their defaults.
+    pub(crate) fn seated(transport: &str, owner: state::Owner) -> Self {
         Self {
-            inner: Arc::new(state::ClientState::seated()),
-            seated: true,
+            inner: Arc::new(state::ClientState::seated(owner)),
             transport_type: transport.to_string(),
             interface: std::net::Ipv4Addr::UNSPECIFIED,
             port: 0,

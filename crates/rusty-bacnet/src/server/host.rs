@@ -19,7 +19,7 @@ use pyo3::prelude::*;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use crate::app_transport::AppTransport;
-use crate::endpoint::Running;
+use crate::node::Running;
 
 /// The Rust server a Python `BACnetServer` calls.
 type Server = bacnet_server::server::BACnetServer<AppTransport>;
@@ -31,6 +31,9 @@ pub(crate) enum ServerHost {
     Own(Arc<RwLock<Option<Server>>>),
     /// An endpoint's, borrowed per call from its node (#2617).
     Endpoint(SeatedHost),
+    /// A node's (`node.server`), borrowed per call from whichever run of
+    /// the node is current (#2617): the one object serves every start.
+    Node(Weak<RwLock<Option<Running>>>),
 }
 
 /// An endpoint's node, and the run of it whose server this is: a server
@@ -48,6 +51,7 @@ pub(crate) struct SeatedHost {
 pub(crate) enum HostGuard<'a> {
     Own(RwLockReadGuard<'a, Option<Server>>),
     Endpoint(Option<OwnedRwLockReadGuard<Option<Running>>>, u64),
+    Node(Option<OwnedRwLockReadGuard<Option<Running>>>),
 }
 
 impl ServerHost {
@@ -56,17 +60,24 @@ impl ServerHost {
         Self::Own(Arc::new(RwLock::new(None)))
     }
 
-    /// Whether this is an endpoint's server.
+    /// Whether this is an endpoint's server, which takes no objects of
+    /// its own.
     pub(crate) fn is_seated(&self) -> bool {
         matches!(self, Self::Endpoint(_))
     }
 
+    /// Whether this is a node's server.
+    pub(crate) fn is_node(&self) -> bool {
+        matches!(self, Self::Node(_))
+    }
+
     /// A standalone server's own slot, for its `start()` and `stop()`; an
-    /// endpoint's server refuses `what` with a RuntimeError.
+    /// endpoint's or a node's server refuses `what` with a RuntimeError.
     pub(crate) fn owned(&self, what: &str) -> PyResult<Arc<RwLock<Option<Server>>>> {
         match self {
             Self::Own(inner) => Ok(Arc::clone(inner)),
             Self::Endpoint(_) => Err(seated_refusal(what)),
+            Self::Node(_) => Err(node_refusal(what)),
         }
     }
 
@@ -81,6 +92,13 @@ impl ServerHost {
                     None => None,
                 };
                 HostGuard::Endpoint(guard, seated.run)
+            }
+            Self::Node(session) => {
+                let guard = match session.upgrade() {
+                    Some(session) => Some(session.read_owned().await),
+                    None => None,
+                };
+                HostGuard::Node(guard)
             }
         }
     }
@@ -100,6 +118,27 @@ impl HostGuard<'_> {
                 .and_then(Option::as_ref)
                 .and_then(|running| running.server_of_run(*run))
                 .ok_or_else(endpoint_closed),
+            Self::Node(guard) => guard
+                .as_deref()
+                .and_then(Option::as_ref)
+                .and_then(|running| running.server())
+                .ok_or_else(node_not_running),
+        }
+    }
+
+    /// The running node a node's or an endpoint's server is on, or the
+    /// error its call raises without one.
+    fn running(&self) -> PyResult<&Running> {
+        match self {
+            Self::Own(_) => unreachable!("a standalone server runs on no node"),
+            Self::Endpoint(guard, _) => guard
+                .as_deref()
+                .and_then(Option::as_ref)
+                .ok_or_else(endpoint_closed),
+            Self::Node(guard) => guard
+                .as_deref()
+                .and_then(Option::as_ref)
+                .ok_or_else(node_not_running),
         }
     }
 
@@ -115,18 +154,23 @@ impl HostGuard<'_> {
                 .report_device_reset_local()
                 .await
                 .map_err(crate::errors::to_py_err),
-            Self::Endpoint(guard, _) => {
-                let running = guard
-                    .as_deref()
-                    .and_then(Option::as_ref)
-                    .ok_or_else(endpoint_closed)?;
-                running
-                    .report_device_reset_local()
-                    .await
-                    .map_err(crate::errors::to_py_err)
-            }
+            Self::Endpoint(..) | Self::Node(_) => self
+                .running()?
+                .report_device_reset_local()
+                .await
+                .map_err(crate::errors::to_py_err),
         }
     }
+}
+
+/// A node's server outside a run of its node: before the node's start,
+/// after its close, or once the node is gone.
+fn node_not_running() -> PyErr {
+    crate::errors::lifecycle_error(
+        Lifecycle::NotRunning,
+        "this server is its node's, and the node is not running: start the node with \
+         'await node.start()' or 'async with node'",
+    )
 }
 
 /// An endpoint's server after the endpoint's close (or its drop): that
@@ -157,12 +201,37 @@ impl super::BACnetServer {
         let mut server = Self::unconfigured(ServerHost::Endpoint(host), identity.instance());
         server.protocol_revision = identity.protocol_revision();
         server.transport_type = transport.to_string();
+        // Started for good: what a standalone server's start reads is
+        // refused here, its configuration calls included.
         server
             .started
             .store(true, std::sync::atomic::Ordering::Release);
         server
-            .forwarding_configuration_started
-            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// `node.server` (#2617): the server a node's runs borrow, on the
+    /// node's `link`, for its Device `identity`. It takes `add_*` calls
+    /// before each start, checked against the Device and against
+    /// `reserved`, the objects each start builds beside it, and starts with
+    /// `settings`. Its `start()` and `stop()` raise RuntimeError.
+    pub(crate) fn for_node(
+        session: std::sync::Weak<RwLock<Option<Running>>>,
+        link: &crate::node::NodeLink,
+        identity: &bacnet_objects::DeviceIdentity,
+        settings: super::ServerSettings,
+        reserved: Vec<(bacnet_types::enums::ObjectType, u32, String)>,
+    ) -> Self {
+        let mut server = Self::unconfigured(ServerHost::Node(session), identity.instance());
+        server.protocol_revision = identity.protocol_revision();
+        server.transport_type = link.transport().to_string();
+        server.device_name = identity.name().to_string();
+        server.segmentation_supported = identity.segmentation();
+        server.apdu_segment_timeout_ms = identity.apdu_segment_timeout_ms();
+        if let Some(broadcast) = link.bip_broadcast() {
+            server.broadcast_address = broadcast.to_string();
+        }
+        server.settings = settings;
+        server.reserved = reserved;
         server
     }
 
@@ -217,20 +286,25 @@ impl super::BACnetServer {
             },
             settings: super::ServerSettings::default(),
             device_storage: None,
-            audit_notification_sink: None,
-            audit_reporters: None,
-            audit_recipient: Arc::new(std::sync::Mutex::new(None)),
-            audit_recipient_policy: Default::default(),
-            device_bindings: std::collections::BTreeMap::new(),
-            forwarding_configuration_started: Arc::new(AtomicBool::new(false)),
+            audit: Default::default(),
             start_in_flight: Arc::new(AtomicBool::new(false)),
             started: Arc::new(AtomicBool::new(false)),
             pending_objects: Arc::new(std::sync::Mutex::new(Vec::new())),
             pending_forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
             forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
             router: None,
+            reserved: Vec::new(),
         }
     }
+}
+
+/// What a node's server refuses (`call`, its `start()` or `stop()`): its
+/// node starts and stops it.
+fn node_refusal(call: &str) -> PyErr {
+    PyRuntimeError::new_err(format!(
+        "{call} refused: this BACnetServer is a node's, which starts it with the node's \
+         start() and stops it with the node's close()"
+    ))
 }
 
 /// What an endpoint's server refuses (`call`, its `start()` or `stop()`):

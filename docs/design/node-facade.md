@@ -333,10 +333,14 @@ every other handle has gone, reusing the hand-back a refused start performs
 the SC dial, the registered port's reservation and the source Audit
 installation each have an undo path only for a refused start.
 
-A Python `BACnetNode` does restart, as the endpoint classes do: `close()`
-then `start()` builds a new Rust node from the objects the node was given.
-Values that peers wrote during the earlier run are not carried over.
-Whether they should be is a follow-up (§14), not part of the rename.
+A Python `BACnetNode` does restart, as the endpoint classes do: each
+`start()` builds a new Rust node from the objects added to `node.server`
+since the last start, and takes them; after `close()` the program adds its
+objects again before the next `start()` (lead decision, 2026-12-14, as
+`test_endpoint_server.py` and `test_endpoint.py` restart). A start refused
+before the node runs gives them back. Values that peers wrote during the
+earlier run are not carried over. Whether they should be is a follow-up
+(§14), not part of the rename.
 
 ## 6. Errors
 
@@ -700,8 +704,8 @@ The six questions of the draft are decided (§2). One remains, and it
 blocks nothing in this plan.
 
 **Should a Python node's restart keep the values peers wrote?** Today a
-restart rebuilds from the objects the program gave, and this plan keeps
-that (lead, 2026-12-06).
+restart builds from the objects the program adds again after `close()`,
+and this plan keeps that (lead, 2026-12-06 and 2026-12-14).
 
 1. *(Recommended)* A follow-up issue after PR 12: carrying the database
    over needs `into_database` to succeed on every stop path, which is not

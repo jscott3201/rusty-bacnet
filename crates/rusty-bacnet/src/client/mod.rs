@@ -283,9 +283,6 @@ async fn send_who_has(
 #[pyclass(name = "BACnetClient", module = "rusty_bacnet")]
 pub struct BACnetClient {
     inner: ClientInner,
-    /// A client on an endpoint's link (#2617): its endpoint starts it,
-    /// and `async with` only enters it.
-    seated: bool,
     transport_type: String,
     // BIP config
     interface: std::net::Ipv4Addr,
@@ -376,7 +373,7 @@ mod state;
 mod watches;
 
 pub(crate) use handles::DeviceTie;
-pub(crate) use state::{Held, Liveness, close};
+pub(crate) use state::{Held, Liveness, Owner, SeatSettings, close};
 pub(crate) use watches::{END_WAIT, WatchTie};
 
 // ---------------------------------------------------------------------------

@@ -192,7 +192,10 @@ TypeError.
 
 `dcc_password` and `reinit_password` hold 1 to 20
 characters; a longer one (#2060) or an empty one (#2094) raises
-ValueError here. None configures no password.
+ValueError here. None configures no password. `reinit_password`
+needs `on_reinitialize`: without a handler every
+ReinitializeDevice is refused before its password is compared, so
+`start()` raises BacnetError naming both.
 
 `password_throttle` (keyword-only, default None: the defaults): a
 `PasswordThrottle` dict for the throttle on wrong `dcc_password`
@@ -1090,9 +1093,11 @@ Accept IPv4:port or exactly six hex bytes (four IPv4 octets and two port octets)
 Other transports or parsed address lengths raise ValueError without retention.
 The shared parser's broader grammar remains available to other APIs, not bindings.
 Invalid instance/address or duplicate Device raises ValueError. No overwrite,
-routing or discovery. Syntax validation precedes the frozen-state check; after
-start() consumes configuration, parseable calls raise RuntimeError before the
-transport/shape checks, including after stop. start() refuses a binding at a
+routing or discovery. Syntax validation precedes the state check: once a
+start has taken the objects and while the server runs, parseable calls
+raise RuntimeError before the transport/shape checks. Bindings persist
+across runs: after stop() the call works again, and adding a binding
+still held raises ValueError. start() refuses a binding at a
 broadcast or other group address of the link (a multicast address,
 255.255.255.255, or the broadcast IP at another port), raising BacnetError
 naming the device and the address; bind each device at its unicast address.
@@ -1113,8 +1118,11 @@ Set a registered Audit Log's remote parent; valid pre-start calls replace it.
 
 Identifiers are integers in 0..=4194303, not bool. Invalid/missing/duplicate
 local logs or a local parent Device raise ValueError without mutation.
-Startup revalidates local identity; settings freeze at ownership transfer.
-Reapply on a new server after reopen. Only the selected inbound sink forwards,
+Startup revalidates local identity. Once a start has taken the objects
+and while the server runs it raises RuntimeError. The parent persists
+across runs with its log instance: the log added again after stop()
+gets it at the next start and forwards, with no second call. No call
+clears it. Only the selected inbound sink forwards,
 using a configured direct B/IP binding with the existing one-attempt confirmed
 policy, never deletion or a durable queue. IPv6/SC/MS/TP forwarding is not exposed.
 
@@ -1133,7 +1141,10 @@ Select one registered Audit Log before start(); omission denies receipt.
 
 Invalid policy/instance, missing or duplicate log raises ValueError without
 mutation. Startup revalidates before transport preparation/registration
-transfer. A running server raises RuntimeError. Payload Source\_Device and
+transfer. Once a start has taken the objects and while the server runs
+it raises RuntimeError. The sink persists across runs: a restart needs
+its Audit Log added again, or start() raises ValueError ("no pending
+Audit Log object with instance N"). Payload Source\_Device and
 Target\_Device remain peer-reported, not verified origin. No Python callbacks.
 
 ### BACnetServer.add_audit_reporter
@@ -1161,8 +1172,10 @@ direct unicast IPv4 BACnetAddress on B/IP. The selected target Reporter
 requires provision even at Audit\_Level NONE. Add Device routes with
 add\_device\_binding independently. Missing Device routes start with
 CONFIGURATION\_ERROR; live changes require usable old and new routes.
-This setter freezes at ownership transfer. Use Device property writes
-after start for atomic old/new delivery. No NULL recipient sentinel.
+A start reads it when it takes the objects; from then until stop() the
+call raises RuntimeError. The recipient persists across runs and may
+change after stop(); no call clears it. Use Device property writes after start for atomic
+old/new delivery. No NULL recipient sentinel.
 
 The Device serves Audit\_Level and Auditable\_Operations beside the
 recipient, both writable. audit\_level and auditable\_operations take
@@ -1182,7 +1195,12 @@ Each configuration identifies a registered concrete Reporter (0..4194302).
 Invalid instance values (including bool and non-int), duplicate identities,
 invalid settings or missing objects raise ValueError. Wrong container types
 and wrong types for other setting fields raise TypeError. The entire input
-is copied and validated before pending changes. Startup freezes this API.
+is copied and validated before pending changes. Once a start has taken
+the objects and while the server runs it raises RuntimeError. The
+settings persist across runs: a restart needs each configured Reporter
+added again, which gets them at the next start; otherwise start() raises
+ValueError ("no pending Audit Reporter object with instance N"). No call
+clears them.
 Omitted optional fields reset to catch-all selectors, all priorities and
 absent delay/control properties. maximum\_send\_delay accepts None or an
 integer 0..3600: zero exposes immediate Maximum\_Send\_Delay/Send\_Now;
@@ -2420,9 +2438,8 @@ def start(self) -> Awaitable[None]
 Start the server and begin accepting BACnet requests.
 
 Every registration was checked at its `add_*` call, so the database
-takes them all. A refused start keeps them, with the Audit recipient,
-the forwarders' save counters and the forwarding configuration, for
-the next call: a `registered_network_port` that names no port or
+takes them all. A refused start keeps them, with the forwarders' save
+counters, for the next call: a `registered_network_port` that names no port or
 differs from the transport's, an SC hub that refuses the dial, a
 Device that cannot be prepared (#2748), and a refusal from the Rust
 server's own start, such as a port already in use or start-up
@@ -2438,6 +2455,16 @@ server raises RuntimeError; so do `add_*`, `set_file_*`, Audit
 selection and a second `start()` while a start is in progress. An endpoint's server
 (`await endpoint.server()`) raises RuntimeError: it started with its
 endpoint.
+
+A start takes the registered objects; after `stop()`, add them
+again before the next start. The Audit configuration (recipient,
+Reporters and their settings, Audit Log parents, device bindings and
+sink) is not taken: it persists across runs and may change between
+them, and no call clears it. A restart therefore needs each configured
+Reporter and the sink's Audit Log added again; otherwise start()
+raises ValueError ("no pending Audit Reporter object with instance N",
+"no pending Audit Log object with instance N"). An Audit Log added
+again under its instance keeps its parent and forwards to it.
 
 ### BACnetServer.stop
 

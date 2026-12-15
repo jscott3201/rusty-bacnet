@@ -347,6 +347,6 @@ async fn lifecycle_refusals_name_their_state() {
     state.closing.store(true, Ordering::Release);
     assert_eq!(state_of(started(&state).await.err().unwrap()), "stopping");
     assert_eq!(state_of(starting(&state).await.err().unwrap()), "stopping");
-    let seated: ClientInner = Arc::new(ClientState::seated());
+    let seated: ClientInner = Arc::new(ClientState::seated(Owner::Endpoint));
     assert_eq!(state_of(started(&seated).await.err().unwrap()), "closed");
 }

@@ -56,16 +56,19 @@ use crate::point_registration::admit;
 use crate::types::{PyEventType, PyObjectIdentifier, PyPropertyIdentifier, PyPropertyValue};
 
 mod audit_configuration;
-use audit_configuration::AuditNotificationSink;
 mod host;
 mod registered_port;
 mod settings;
 mod start_claim;
+mod start_plan;
 pub(crate) use audit_configuration::{
     reporter_audit_level, reporter_auditable_operations, validate_audit_recipient,
 };
 pub(crate) use host::{SeatedHost, ServerHost};
+pub(crate) use server_methods::constructor_budgets::BudgetKeywords;
+pub(crate) use server_methods::refused_object;
 pub(crate) use settings::{ServerKeywordArgs, ServerSettings};
+pub(crate) use start_plan::{StartPlan, TakenStart};
 
 /// What a call only an unstarted server takes raises once a start has
 /// begun (#2819): `BacnetStateError`, `state` `"already_started"`.
@@ -160,15 +163,9 @@ pub struct BACnetServer {
     /// The file that keeps what peers write to the Device
     /// (`device_storage_path`, #2730).
     device_storage: Option<bacnet_objects::object_profile::FileTagsPersistence>,
-    audit_notification_sink: Option<AuditNotificationSink>,
-    audit_reporters: Option<server::AuditReportersConfig>,
-    audit_recipient: Arc<std::sync::Mutex<Option<bacnet_types::constructed::BACnetRecipient>>>,
-    /// The Device's Audit_Level and Auditable_Operations, set beside the
-    /// recipient (`configure_audit_recipient`, #2960).
-    audit_recipient_policy: bacnet_objects::audit::ObjectAuditPolicy,
-    device_bindings: std::collections::BTreeMap<u32, server::DeviceBinding>,
-    /// Freeze forwarding and Reporter settings at ownership transfer, including startup in flight.
-    forwarding_configuration_started: Arc<AtomicBool>,
+    /// The Audit configuration, under a lock of its own taken after the
+    /// registrations' lock: see [`audit_configuration::AuditSettings`].
+    audit: Arc<std::sync::Mutex<audit_configuration::AuditSettings>>,
     /// Whether a `start()` holds the registrations it took and has not
     /// finished: `add_*` and a second `start()` refuse meanwhile, so what
     /// a refused start gives back cannot clash with a later call.
@@ -187,6 +184,10 @@ pub struct BACnetServer {
     /// The router whose application entity `transport="router"` runs on
     /// (#2071).
     router: Option<crate::router::application::RouterApplication>,
+    /// The objects a node's start builds beside the Device, its declared
+    /// Network Ports (#2617): an `add_*` call is checked against them as
+    /// against the Device. Empty on a standalone server.
+    reserved: Vec<(ObjectType, u32, String)>,
 }
 
 /// One Notification Forwarder's instance and its shared save counters.
@@ -283,6 +284,10 @@ impl BACnetServer {
             self.device_instance,
             self.device_name.as_str(),
         );
+        let reserved = self
+            .reserved
+            .iter()
+            .map(|(object_type, instance, name)| (*object_type, *instance, name.as_str()));
         let kept = pending.iter().map(|object| {
             let identifier = object.object_identifier();
             (
@@ -291,7 +296,7 @@ impl BACnetServer {
                 object.object_name(),
             )
         });
-        std::iter::once(device).chain(kept)
+        std::iter::once(device).chain(reserved).chain(kept)
     }
 
     /// Refuse a change to the pending registrations while a `start()` holds
@@ -318,9 +323,12 @@ impl BACnetServer {
         }
         self.check_start_not_in_flight()?;
         if self.started.load(Ordering::Acquire) {
-            return Err(already_started(
-                "cannot add objects after start() — server is already running",
-            ));
+            return Err(already_started(if self.inner.is_node() {
+                "cannot add objects while the node runs: add them before node.start(), or \
+                 again after node.close()"
+            } else {
+                "cannot add objects after start() — server is already running"
+            }));
         }
         Ok(())
     }
@@ -348,6 +356,7 @@ impl BACnetServer {
 pub(crate) use server_methods::{cov_policy, time_sync_policy};
 
 mod server_methods {
+    pub(crate) use lifecycle::refused_object;
     mod access_control_methods;
     mod access_credential_methods;
     mod access_input_methods;
@@ -360,7 +369,7 @@ mod server_methods {
     mod channel_methods;
     mod clock_zone;
     mod constructor;
-    pub(super) mod constructor_budgets;
+    pub(crate) mod constructor_budgets;
     mod cov_counters;
     pub(crate) mod cov_policy;
     mod dcc_outcomes;
@@ -368,7 +377,7 @@ mod server_methods {
     mod file_configuration;
     mod foreign_registration;
     mod life_safety_methods;
-    mod lifecycle;
+    pub(super) mod lifecycle;
     mod lighting_methods;
     mod load_control_methods;
     mod loop_methods;
