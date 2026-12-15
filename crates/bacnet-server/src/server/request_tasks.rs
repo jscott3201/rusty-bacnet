@@ -1,7 +1,7 @@
 use super::durable_writes::StageReleases;
 use super::request_admission::{Admission, Class, Rejection};
 use super::{RequestAdmissionCounters, RequestAdmissionPolicy};
-use crate::caller_waits::{CallerTask, for_caller};
+use crate::host::caller_waits::{CallerTask, for_caller};
 use bacnet_device_core::write::Unfinished;
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sync::MutexExt;

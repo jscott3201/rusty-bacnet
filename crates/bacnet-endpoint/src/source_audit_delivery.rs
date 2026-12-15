@@ -4,10 +4,7 @@ use super::*;
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, UnconfirmedRequest, encode_apdu};
 use bacnet_endpoint_core::endpoint_ingress::EndpointEgressAdmissionError;
 use bacnet_npdu::NetworkPriority;
-use bacnet_server::server::{
-    __endpoint_NotificationWorkerResult as NotificationWorkerResult,
-    __endpoint_run_notification_worker as run_notification_worker,
-};
+use bacnet_server::host::{NotificationWorkerResult, run_notification_worker};
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};
 use bytes::BytesMut;
@@ -90,7 +87,7 @@ pub(super) fn admit(
             ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
         ) {
             Ok(reserved) => Some(reserved),
-            Err(bacnet_server::server::__endpoint_NotificationReserveError::Coordinator(
+            Err(bacnet_server::host::NotificationReserveError::Coordinator(
                 bacnet_endpoint_core::coordinator::ReserveError::Exhausted,
             )) => {
                 failures::record_drop(source, owner, failure, timestamp);
@@ -221,7 +218,7 @@ pub(super) fn admit_encoded(
 /// router may carry the answer to one sent with the link's broadcast
 /// address. A record to a station on this link records nothing.
 fn record_next_hop(
-    operation: &bacnet_server::server::__endpoint_NotificationOperation,
+    operation: &bacnet_server::host::NotificationOperation,
     destination: &EndpointApduDestination,
 ) {
     match destination {
@@ -252,7 +249,7 @@ pub(super) fn admit_global_broadcast(
 }
 
 pub(super) type Reservation = (
-    bacnet_server::server::__endpoint_NotificationOperation,
+    bacnet_server::host::NotificationOperation,
     oneshot::Receiver<bacnet_server::server::CovAckResult>,
 );
 
@@ -386,9 +383,9 @@ mod tests {
             AdmissionOutcome, CanonicalPeer, OutboundTransactionCoordinator,
         };
         let coordinator = Arc::new(OutboundTransactionCoordinator::new());
-        let pool = bacnet_server::server::__endpoint_NotificationTransactions::with_coordinator(
-            Arc::clone(&coordinator),
-        );
+        let pool = bacnet_server::host::NotificationTransactions::with_coordinator(Arc::clone(
+            &coordinator,
+        ));
         let station = bacnet_encoding::npdu::NpduAddress {
             network: 2,
             mac_address: MacAddr::from_slice(&[5]),

@@ -1,7 +1,8 @@
 //! What [`NodeBuilder::build`] does: the checks that need no I/O, then the
 //! node composed over the opened link (#2617).
 
-use bacnet_server::server::{BACnetServer, NodeBuilderFacts, ServerBuilder};
+use bacnet_server::host::NodeBuilderFacts;
+use bacnet_server::server::{BACnetServer, ServerBuilder};
 use bacnet_transport::link::{LinkHandles, LinkNode, LinkSpec, OpenLink};
 use bacnet_transport::port::GroupDestinations;
 use bacnet_types::MacAddr;
@@ -324,7 +325,9 @@ impl<L: LinkSpec> NodeBuilder<L> {
             mut settings,
             server,
         } = self;
-        let facts = server.as_deref().map(ServerBuilder::node_facts);
+        let facts = server
+            .as_deref()
+            .map(bacnet_server::host::NodeServerBuilder::node_facts);
         match settings.check(&link, facts.as_ref()) {
             Ok(sc_ports) => {
                 let prepared = Prepared {

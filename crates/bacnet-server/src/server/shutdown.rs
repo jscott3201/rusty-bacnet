@@ -331,7 +331,7 @@ impl<T: TransportPort> Drop for BACnetServer<T> {
 
 impl<T: TransportPort> BACnetServer<T> {
     /// Seal the server, as a drop and the node's
-    /// [`__endpoint_into_database`](BACnetServer::__endpoint_into_database)
+    /// [`into_database`](crate::host::NodeServer::into_database)
     /// both do first.
     fn seal(&mut self) {
         if let Some(network) = self.network.as_ref().filter(|_| self.owns_link()) {
@@ -435,15 +435,22 @@ impl<T: TransportPort> BACnetServer<T> {
     }
 }
 
+impl<T: TransportPort + 'static> crate::host::NodeServer for BACnetServer<T> {
+    fn notification_pool(&self) -> &Arc<NotificationTransactions> {
+        &self.notification_transactions
+    }
+
+    fn into_database(self) -> impl Future<Output = Arc<RwLock<ObjectDatabase>>> + Send {
+        self.hand_back_database()
+    }
+}
+
 impl<T: TransportPort + 'static> BACnetServer<T> {
-    /// The node's (#2766): a server on a node's seat that the node has
-    /// stopped hands back its handle on the database once what a drop
-    /// would join has let go of theirs, where a drop leaves that to a task.
-    /// The node's own handle is then the only one, so its refused start can
-    /// give the database to its caller. Cancelled before it returns, the
-    /// server drops as any server does.
-    #[doc(hidden)]
-    pub async fn __endpoint_into_database(mut self) -> Arc<RwLock<ObjectDatabase>> {
+    /// [`NodeServer::into_database`](crate::host::NodeServer::into_database)
+    /// (#2766): a server on a node's seat that the node has stopped hands
+    /// back its handle on the database once what a drop would join has let
+    /// go of theirs, where a drop leaves that to a task.
+    async fn hand_back_database(mut self) -> Arc<RwLock<ObjectDatabase>> {
         self.retire().await;
         self.database_handed_back = true;
         Arc::clone(&self.db)

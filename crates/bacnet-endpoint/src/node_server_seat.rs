@@ -1,9 +1,10 @@
 //! The full `BACnetServer` the node builds on its own link (#2617).
 use super::*;
 use bacnet_endpoint_core::seat::{NodeDevice, ServerSeat, ServerSeatCounters};
+use bacnet_server::host::NodeLink;
+use bacnet_server::host::{NodeSeatedServerBuilder as _, NodeServerBuilder as _};
 use bacnet_server::mutation::MutationTarget;
 use bacnet_server::policy::FnPolicy;
-use bacnet_server::server::NodeLink;
 use bacnet_server::server::{BACnetServer, ServerBuilder};
 
 /// Where the node's source Audit is, once it is: the seated server's
@@ -212,9 +213,7 @@ impl<T: TransportPort + 'static> Node<T> {
             }
             if let Some(server) = self.server.take() {
                 // The node keeps its own handle: this one just goes.
-                drop(drop_database_off_runtime(
-                    server.__endpoint_into_database().await,
-                ));
+                drop(drop_database_off_runtime(server.into_database().await));
             }
         }
         self.server_gate = None;

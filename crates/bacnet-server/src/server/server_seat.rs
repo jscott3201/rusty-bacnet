@@ -56,6 +56,7 @@ use bacnet_network::layer::{ApduReceiver, ReceivedApdu, ReceivedNetworkControl};
 use bacnet_network::router_learning::RouterReports;
 
 use super::audit_recipient_routes::AuditRoutes;
+use super::reinitialize::ReinitializeAudit;
 use super::*;
 use crate::device_view::DeviceExecution;
 use bacnet_types::error::Refusal;
@@ -126,6 +127,8 @@ pub(super) struct Started<T: TransportPort, A> {
     /// On a seat, where a request reassembled from segments that the node's
     /// client hears a copy of goes (#2743).
     pub(super) client_copies: Option<ClientCopies>,
+    /// On a seat, told of each ReinitializeDevice the server accepts.
+    pub(super) accepted_reinitialize: Option<ReinitializeAudit>,
 }
 
 /// How the server comes by its network layer.
@@ -186,6 +189,7 @@ impl<T: TransportPort + 'static> Link<T> for Own<T> {
             dcc: None,
             number: None,
             client_copies: None,
+            accepted_reinitialize: None,
         })
     }
 
@@ -197,8 +201,13 @@ impl<T: TransportPort + 'static> Link<T> for Own<T> {
     }
 }
 
-/// A node's seat, and the node's gate on its queue.
-pub(super) struct Seat<T: TransportPort>(ServerSeat<T>, Option<oneshot::Receiver<()>>);
+/// A node's seat, the node's gate on its queue, and what the node's source
+/// Audit is told of each accepted ReinitializeDevice.
+pub(super) struct Seat<T: TransportPort>(
+    ServerSeat<T>,
+    Option<oneshot::Receiver<()>>,
+    Option<ReinitializeAudit>,
+);
 
 impl<T: TransportPort + 'static> Link<T> for Seat<T> {
     type Apdus = SeatApdus;
@@ -248,6 +257,7 @@ impl<T: TransportPort + 'static> Link<T> for Seat<T> {
             dcc: Some(dcc),
             number: Some(number),
             client_copies: Some(client_copies),
+            accepted_reinitialize: self.2,
         })
     }
 
@@ -289,6 +299,9 @@ pub struct SeatedServerBuilder<T: TransportPort> {
     gate: Option<oneshot::Receiver<()>>,
     /// The node's registered Network Port, which it reserved and published.
     node_port: Option<ObjectIdentifier>,
+    /// What the node's source Audit is told of each accepted
+    /// ReinitializeDevice.
+    accepted_reinitialize: Option<ReinitializeAudit>,
 }
 
 impl<T: TransportPort + 'static> ServerBuilder<T> {
@@ -308,12 +321,13 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
             node_identity: None,
             gate: None,
             node_port: None,
+            accepted_reinitialize: None,
         }
     }
+}
 
-    /// What a node checks of this builder before its link starts (#2617).
-    #[doc(hidden)]
-    pub fn node_facts(&self) -> NodeBuilderFacts {
+impl<T: TransportPort + 'static> crate::host::NodeServerBuilder for ServerBuilder<T> {
+    fn node_facts(&self) -> NodeBuilderFacts {
         NodeBuilderFacts {
             transport: self.transport.is_some(),
             database: self.db.is_some(),
@@ -331,18 +345,7 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
         }
     }
 
-    /// Refuse, before a node's link starts, what a seated build of this
-    /// builder would refuse without the started link (#2617), so the node
-    /// stays as it was: an identity, `cov_retry_timeout_ms` or
-    /// `notification_retries` that contradicts the node's, a database
-    /// Device, the node's own `db`, that declares other APDU timing, and
-    /// whatever every start checks of its settings (its policies and
-    /// budgets, the Device's segment timeout, the device bindings against
-    /// the link's group rule, the Audit Reporters and their routes), on the
-    /// settings the seat gives the server. Checking the Audit routes marks
-    /// each Reporter's route as a start does, which the start marks again.
-    #[doc(hidden)]
-    pub fn check_node(
+    fn check_node(
         &self,
         identity: &bacnet_objects::DeviceIdentity,
         node: NodeDevice,
@@ -368,8 +371,7 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
 }
 
 /// What a node's link says of itself before it starts (#2617), for
-/// [`ServerBuilder::check_node`].
-#[doc(hidden)]
+/// [`NodeServerBuilder::check_node`](crate::host::NodeServerBuilder::check_node).
 pub struct NodeLink<'a> {
     /// The largest APDU the link will accept.
     pub capacity: u16,
@@ -382,7 +384,6 @@ pub struct NodeLink<'a> {
 
 /// What a node checks of a [`ServerBuilder`] before it builds the server on
 /// its seat, so a refusal leaves its link unstarted (#2617).
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeBuilderFacts {
     /// A transport of its own is set.
@@ -545,7 +546,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         BACnetServer::start_on_link(
             self.config,
             db,
-            Seat(self.seat, self.gate),
+            Seat(self.seat, self.gate, self.accepted_reinitialize),
             Some(self.clock_zone),
             self.configured_device_bindings,
         )
@@ -553,46 +554,29 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     }
 }
 
-impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
-    /// The node's Device identity, which the server serves when the seat
-    /// carries the node's device settings (the endpoint's node gives
-    /// both).
-    #[doc(hidden)]
-    pub fn node_identity(mut self, identity: bacnet_objects::DeviceIdentity) -> Self {
+impl<T: TransportPort + 'static> crate::host::NodeSeatedServerBuilder for SeatedServerBuilder<T> {
+    fn node_identity(mut self, identity: bacnet_objects::DeviceIdentity) -> Self {
         self.node_identity = Some(identity);
         self
     }
 
-    /// Take nothing from the seat's queue until `gate` is sent or dropped:
-    /// the node finishes its own start first, and what arrives meanwhile
-    /// waits in the queue, which the node's ingress bounds (#2617). The
-    /// hold delays only the server's reading of its queue: its stop and
-    /// drop end its dispatch whether or not the node has let go.
-    #[doc(hidden)]
-    pub fn hold_requests_until(mut self, gate: oneshot::Receiver<()>) -> Self {
+    fn hold_requests_until(mut self, gate: oneshot::Receiver<()>) -> Self {
         self.gate = Some(gate);
         self
     }
 
-    /// Serve `oid`, the registered Network Port the node reserved and
-    /// published, for wildcard reads (#2617).
-    #[doc(hidden)]
-    pub fn node_registered_port(mut self, oid: ObjectIdentifier) -> Self {
+    fn node_registered_port(mut self, oid: ObjectIdentifier) -> Self {
         self.node_port = Some(oid);
         self
     }
 
-    /// Tell `observer` of each ReinitializeDevice the server accepts: the
-    /// node's source Audit records it (#2617).
-    #[doc(hidden)]
-    pub fn on_accepted_reinitialize(
-        mut self,
-        observer: super::reinitialize::EndpointReinitializeAudit,
-    ) -> Self {
-        self.config.accepted_reinitialize_audit = Some(observer);
+    fn on_accepted_reinitialize(mut self, observer: ReinitializeAudit) -> Self {
+        self.accepted_reinitialize = Some(observer);
         self
     }
+}
 
+impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
     /// Take the node's device settings in place of the builder's, refusing
     /// any the builder set that differ from them (#2617). Whether the
     /// Device is to be given the node's timing: a stock one is, and a

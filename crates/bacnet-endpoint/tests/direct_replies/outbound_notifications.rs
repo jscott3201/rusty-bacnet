@@ -6,10 +6,8 @@ use bacnet_encoding::apdu::SimpleAck;
 use bacnet_endpoint_core::coordinator::{CanonicalPeer, OutboundTransactionCoordinator};
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
-use bacnet_server::server::{
-    __endpoint_NotificationTransactions as NotificationTransactions,
-    __endpoint_NotificationWorkerResult as NotificationWorkerResult,
-    __endpoint_run_notification_worker as run_notification_worker,
+use bacnet_server::host::{
+    NotificationTransactions, NotificationWorkerResult, run_notification_worker,
 };
 use std::{sync::Arc, time::Duration};
 

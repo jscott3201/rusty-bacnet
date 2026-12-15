@@ -10,9 +10,9 @@ use bacnet_objects::{
     database::{AuditOwnership, EventSequence},
     device::{AuditRecipientChangeSink, AuditWriteSource, DeviceAuthority},
 };
-use bacnet_types::constructed::{AuditPropertyReference, BACnetAuditNotification, BACnetRecipient};
+use bacnet_types::constructed::BACnetRecipient;
+use bacnet_types::primitives::BACnetTimeStamp;
 use bacnet_types::sync::MutexExt;
-use bacnet_types::{enums::AuditOperation, primitives::BACnetTimeStamp};
 
 pub(super) struct TargetAudit<T: TransportPort> {
     pub(super) batches: Arc<super::audit_batch_queue::AuditBatchQueue>,
@@ -246,34 +246,13 @@ impl<T: TransportPort + 'static> TargetAudit<T> {
                 None => return Err(denied()),
             };
             let new_route = self.routes.resolve(&new).ok_or_else(denied)?;
-            let mut old_value = BytesMut::new();
-            let mut new_value = BytesMut::new();
-            bacnet_encoding::constructed::encode_recipient(&mut old_value, current)?;
-            bacnet_encoding::constructed::encode_recipient(&mut new_value, &new)?;
-            let notification = BACnetAuditNotification {
-                source_timestamp: None,
-                target_timestamp: Some(timestamp),
-                source_device: source.map_or(BACnetRecipient::Device(self.device), |source| {
-                    source.device.clone()
-                }),
-                source_object: None,
-                operation: AuditOperation::WRITE,
-                source_comment: None,
-                target_comment: None,
-                invoke_id: source.map(|source| source.invoke_id),
-                source_user_id: None,
-                source_user_role: None,
-                target_device: BACnetRecipient::Device(self.device),
-                target_object: Some(self.device),
-                target_property: Some(AuditPropertyReference {
-                    property_identifier: PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT,
-                    property_array_index: None,
-                }),
-                target_priority: None,
-                target_value: Some(new_value.to_vec()),
-                current_value: Some(old_value.to_vec()),
-                result: None,
-            };
+            let notification = crate::host::recipient_change_record(
+                self.device,
+                current,
+                &new,
+                source,
+                timestamp,
+            )?;
             let mut contexts = Vec::with_capacity(self.association.reporters().len());
             for (_, reporter) in self.association.reporters() {
                 super::audit_context_preparation::validate_summary(

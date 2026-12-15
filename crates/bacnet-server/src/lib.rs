@@ -3,8 +3,6 @@
 #![forbid(unsafe_code)]
 
 pub mod audit_notification;
-#[doc(hidden)]
-pub mod caller_waits;
 mod command_lists;
 mod committed_cov;
 pub mod cov;
@@ -13,14 +11,12 @@ mod device_view;
 pub mod event_enrollment;
 pub mod fault_detection;
 pub mod handlers;
+pub mod host;
 pub mod life_safety;
 mod local_device;
 mod membership;
 pub mod mutation;
-#[doc(hidden)]
-pub mod network_number;
-#[doc(hidden)]
-pub mod network_port_registration;
+mod network_number;
 pub mod pics;
 pub mod policy;
 pub use policy::{FnPolicy, ServerPolicy};
@@ -32,6 +28,9 @@ pub mod server;
 mod test_event_state;
 #[cfg(test)]
 mod test_rows;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
 pub mod trend_log;
 
 #[cfg(test)]

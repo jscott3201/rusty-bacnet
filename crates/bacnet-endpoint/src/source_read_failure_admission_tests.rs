@@ -12,6 +12,7 @@ use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_test_support::bounded_for;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::bitstring::BACnetPriorityFilter;
+use bacnet_types::constructed::AuditPropertyReference;
 use bacnet_types::enums::{ConfirmedServiceChoice, Reliability};
 use tokio::time::Duration;
 

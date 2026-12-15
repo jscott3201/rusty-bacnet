@@ -35,6 +35,10 @@ pub(super) struct RequestServices<T: TransportPort + 'static> {
     /// On a node's seat, where a segmented request the server reassembled
     /// goes when the node's client hears a copy of it (#2743).
     pub(super) client_copies: Option<bacnet_endpoint_core::seat::ClientCopies>,
+    /// On a node's seat, told of each ReinitializeDevice the server
+    /// accepts, after its own Audit record and under the same database
+    /// guard: the node's source Audit records it too (#2617).
+    pub(super) accepted_reinitialize: Option<super::reinitialize::ReinitializeAudit>,
 }
 
 /// The server's throttles on warnings a peer can set off once per packet
@@ -75,6 +79,7 @@ impl<T: TransportPort + 'static> Clone for RequestServices<T> {
             config: Arc::clone(&self.config),
             execution: self.execution,
             client_copies: self.client_copies.clone(),
+            accepted_reinitialize: self.accepted_reinitialize.clone(),
         }
     }
 }
@@ -243,6 +248,7 @@ impl<T: TransportPort + 'static> RequestServices<T> {
             warnings: Arc::default(),
             execution: crate::device_view::DeviceExecution::server(false, &config.time_sync_policy),
             client_copies: None,
+            accepted_reinitialize: None,
             config,
         }
     }
@@ -369,6 +375,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             config: Arc::clone(&self.config),
             execution: self.execution,
             client_copies: None,
+            accepted_reinitialize: None,
         }
     }
 

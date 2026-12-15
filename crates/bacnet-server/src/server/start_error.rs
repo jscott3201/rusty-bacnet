@@ -78,12 +78,6 @@ impl Drop for OffRuntime {
     }
 }
 
-/// The endpoint's refusals (#2766): a [`StartError`] for `error`, with the
-/// database the endpoint's build or start took, if any.
-pub fn refused(error: Error, database: Option<ObjectDatabase>) -> StartError {
-    StartError::new(error, database)
-}
-
 impl StartError {
     pub(crate) fn new(error: Error, database: Option<ObjectDatabase>) -> Self {
         Self(Box::new(Refused {

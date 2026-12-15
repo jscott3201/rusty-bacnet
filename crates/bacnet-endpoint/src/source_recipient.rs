@@ -46,7 +46,7 @@ impl SourceLink {
     pub(crate) fn unicast(&self, mac: &[u8]) -> bool {
         match self {
             Self::Bip(broadcast) => {
-                bacnet_server::server::valid_bip_audit_address(&BACnetAddress {
+                bacnet_server::host::valid_bip_audit_address(&BACnetAddress {
                     network_number: 0,
                     mac_address: MacAddr::from_slice(mac),
                 }) && mac[..4] != broadcast.ip().octets()
@@ -356,34 +356,13 @@ impl SourceRecipient {
                 None => return Err(denied()),
             };
             let new_route = self.routes.resolve(&new).ok_or_else(denied)?;
-            let mut old_value = bytes::BytesMut::new();
-            let mut new_value = bytes::BytesMut::new();
-            bacnet_encoding::constructed::encode_recipient(&mut old_value, current)?;
-            bacnet_encoding::constructed::encode_recipient(&mut new_value, &new)?;
-            let record = BACnetAuditNotification {
-                source_timestamp: None,
-                target_timestamp: Some(timestamp),
-                source_device: source.map_or(BACnetRecipient::Device(self.device), |source| {
-                    source.device.clone()
-                }),
-                source_object: None,
-                operation: AuditOperation::WRITE,
-                source_comment: None,
-                target_comment: None,
-                invoke_id: source.map(|source| source.invoke_id),
-                source_user_id: None,
-                source_user_role: None,
-                target_device: BACnetRecipient::Device(self.device),
-                target_object: Some(self.device),
-                target_property: Some(AuditPropertyReference {
-                    property_identifier: PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT,
-                    property_array_index: None,
-                }),
-                target_priority: None,
-                target_value: Some(new_value.to_vec()),
-                current_value: Some(old_value.to_vec()),
-                result: None,
-            };
+            let record = bacnet_server::host::recipient_change_record(
+                self.device,
+                current,
+                &new,
+                source,
+                timestamp,
+            )?;
             self.status.commit_recipient_change(|confirmed, token| {
                 // Clause 12.11.66: the change's record reaches both
                 // recipients, or goes by global broadcast. Each recipient with

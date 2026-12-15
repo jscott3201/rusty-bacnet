@@ -1,6 +1,7 @@
 //! A server on a node's seat (#2617): it answers what the node hands it,
 //! leases from the node's pool, and its stop leaves the node its link.
 use super::*;
+use crate::host::NodeSeatedServerBuilder as _;
 use crate::server::test_transport::{SendLog, TestTransport, TestTransportHandle};
 use bacnet_endpoint_core::coordinator::{
     NOTIFICATION_RESERVE, OutboundTransactionCoordinator, REQUESTER_RESERVE,

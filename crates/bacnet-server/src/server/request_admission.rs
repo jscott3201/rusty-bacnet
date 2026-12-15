@@ -539,7 +539,9 @@ impl<T: super::TransportPort + 'static> super::BACnetServer<T> {
     /// The highest [`RequestAdmissionCounters::confirmed_active`] since
     /// startup: the most confirmed handlers live at once, protected recovery
     /// handlers included. A measurement hook for the admission experiments
-    /// (#1979): the stress benchmark reads it, and it is not a supported API.
+    /// (#1979): the stress benchmark reads it, with the `test-support`
+    /// feature, and it is not a supported API.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn request_admission_confirmed_peak(&self) -> usize {
         self.request_tasks.confirmed_peak_active()

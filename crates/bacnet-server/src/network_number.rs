@@ -25,7 +25,6 @@ thread_local! {
 /// queued": the server's own tasks queue for the guard too (#2507). Counted
 /// per thread, so it is exact for a test on a current-thread runtime.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub fn control_writers_requested() -> usize {
     CONTROL_WRITERS.with(std::cell::Cell::get)
 }
@@ -35,9 +34,9 @@ enum State {
     Unregistered(Held),
 }
 
-/// A node's number for the shared Number owner. Hidden shared adapter, not
-/// a second configuration or lifecycle API.
-#[doc(hidden)]
+/// A node's network number for the shared Number owner: in its registered
+/// Network Port when it has one, or else in the owner's task. The server
+/// keeps its own number in one, and so does an endpoint's node.
 pub struct NodeNumber {
     state: State,
     slot: LocalNetworkNumber,
@@ -50,7 +49,6 @@ impl NodeNumber {
     /// With a registered port the copy is taken from the port's state under
     /// the same write guard that changed it, so the port stays the one
     /// authority.
-    #[doc(hidden)]
     pub fn new(
         selected: Option<(Arc<RwLock<ObjectDatabase>>, ObjectIdentifier)>,
         slot: LocalNetworkNumber,

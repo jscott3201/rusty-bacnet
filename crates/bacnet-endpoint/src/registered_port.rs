@@ -4,7 +4,7 @@
 //! [`TransportPort::bip6_port`] and publishes its VMAC and multicast group
 //! too, as the full server's does (#1579, #1940).
 use super::*;
-use bacnet_server::network_port_registration as registration;
+use bacnet_server::host::network_port_registration as registration;
 use bacnet_transport::port::{Bip6Port, BipPort};
 
 /// What the started link reports for its registered port, with the port

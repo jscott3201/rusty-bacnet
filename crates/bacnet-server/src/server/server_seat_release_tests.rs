@@ -19,7 +19,7 @@ async fn a_node_takes_back_its_servers_handle_on_the_database() {
         if stopped {
             server.stop().await.unwrap();
         }
-        let back = server.__endpoint_into_database().await;
+        let back = crate::host::NodeServer::into_database(server).await;
         assert!(Arc::ptr_eq(&back, &db));
         drop(back);
         assert_eq!(Arc::strong_count(&db), 1, "stopped first: {stopped}");

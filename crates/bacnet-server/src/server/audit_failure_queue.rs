@@ -2,18 +2,30 @@
 use super::*;
 use bacnet_types::sync::MutexExt;
 
-#[doc(hidden)]
+/// Where the summary of the Audit notifications an Audit Reporter could
+/// not deliver goes, and under which of its configurations: the records it
+/// drops are counted against one context.
 pub struct AuditFailureContext<R> {
+    /// The Reporter's status, whose failure epoch says whether it still
+    /// audits its delivery failures.
     pub status: Arc<AuditReporterStatus>,
+    /// The Reporter's configuration epoch this context belongs to.
     pub epoch: u64,
+    /// The reporting device.
     pub device: ObjectIdentifier,
+    /// Whether the summary goes confirmed.
     pub confirmed: bool,
+    /// The recipient's peer, for a confirmed summary's lease.
     pub peer: CanonicalPeer,
+    /// The caller's own route to the recipient.
     pub route: R,
+    /// The largest APDU the summary may take.
     pub max_apdu: u32,
 }
 
 impl<R: PartialEq> AuditFailureContext<R> {
+    /// Whether the Reporter still audits its delivery failures under this
+    /// context's epoch.
     pub fn enabled(&self) -> bool {
         self.status.auditing_failure_epoch() == Some(self.epoch)
     }
@@ -29,22 +41,28 @@ impl<R: PartialEq> AuditFailureContext<R> {
     }
 }
 
-#[doc(hidden)]
+/// One Audit notification's place in its context's order, taken when it is
+/// admitted, so a drop counted later keeps the order the records came in.
 #[derive(Clone)]
 pub struct AuditFailureTicket<R> {
+    /// The context the notification's drop is counted against.
     pub context: Arc<AuditFailureContext<R>>,
     order: u64,
 }
 
-#[doc(hidden)]
+/// The drops counted against one context since its last summary went.
 pub struct AuditFailureBatch<R> {
+    /// The context they were counted against.
     pub context: Arc<AuditFailureContext<R>>,
+    /// How many notifications were dropped.
     pub count: u64,
+    /// The timestamp of the earliest of them.
     pub earliest: BACnetTimeStamp,
     earliest_order: u64,
 }
 
 impl<R> AuditFailureBatch<R> {
+    /// The summary notification that reports this batch.
     pub fn notification(&self) -> bacnet_types::constructed::BACnetAuditNotification {
         self.context.notification(self.count, self.earliest.clone())
     }
@@ -124,7 +142,8 @@ impl<R> State<R> {
     }
 }
 
-#[doc(hidden)]
+/// One bounded coalescer of an Audit Reporter's delivery failures, shared
+/// by its source and target callers: each caller keeps its own routes.
 pub struct AuditFailureQueue<R> {
     state: Arc<Mutex<State<R>>>,
     changed: Arc<tokio::sync::Notify>,
@@ -292,6 +311,9 @@ impl<R: PartialEq> AuditFailureQueue<R> {
         state.order = order;
         Some(AuditFailureTicket { context, order })
     }
+    /// Count `count` notifications of `ticket` as dropped at `timestamp`:
+    /// the worker that sends the summaries, when none runs yet and the
+    /// pool is open.
     pub fn record_drop(
         &self,
         owner: &NotificationTransactions,
@@ -343,7 +365,8 @@ fn merge<R>(pending: &mut Option<AuditFailureBatch<R>>, batch: AuditFailureBatch
     }
 }
 
-#[doc(hidden)]
+/// The one task that sends an [`AuditFailureQueue`]'s summaries while
+/// any wait.
 pub struct AuditFailureWorker<R> {
     core: Arc<NotificationCore>,
     permits: Arc<tokio::sync::Semaphore>,
@@ -384,6 +407,9 @@ impl<R: PartialEq> AuditFailureWorker<R> {
             merge(&mut entry.pending, batch);
         }
     }
+    /// The next batch to summarize, with the delivery permit it takes and,
+    /// for a confirmed summary, its lease: `None` once nothing waits, or
+    /// the pool has closed.
     pub async fn next(
         &mut self,
     ) -> Option<(

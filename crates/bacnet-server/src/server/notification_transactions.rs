@@ -42,11 +42,14 @@ pub(super) use attempts::{
 #[path = "notification_worker_owner_tests.rs"]
 mod notification_worker_owner_tests;
 
+/// Why [`NotificationTransactions::reserve`] leased no invoke ID.
 #[derive(Debug)]
-#[doc(hidden)]
 pub enum NotificationReserveError {
+    /// The pool has closed: its server is stopping or gone.
     Closed,
+    /// The coordinator refused the lease.
     Coordinator(ReserveError),
+    /// The pool's state was poisoned by a panic under its lock.
     StatePoisoned,
 }
 
@@ -62,13 +65,17 @@ impl fmt::Display for NotificationReserveError {
     }
 }
 
+/// How a confirmed notification's worker ([`run_notification_worker`])
+/// ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[doc(hidden)]
 pub enum NotificationWorkerResult {
+    /// The recipient acknowledged it.
     Ack,
     /// The peer's Error, Reject or Abort, with what it said.
     Error(RemoteError),
+    /// Every attempt timed out, or no attempt could be sent.
     Exhausted,
+    /// The pool closed before an answer came.
     Closed,
 }
 
@@ -81,7 +88,11 @@ struct NotificationState {
     listening: answer_listeners::Listening,
 }
 
-#[doc(hidden)]
+/// The pool a server's confirmed notifications lease their invoke IDs and
+/// run their workers from, with the Audit deliveries' permits and failure
+/// queues. On a node's seat it leases from the node's coordinator, and the
+/// node's source Audit sends through it too, so the server completes and
+/// joins those records (#2617).
 pub struct NotificationTransactions {
     pub(super) audit_batch:
         std::sync::OnceLock<std::sync::Weak<super::audit_batch_queue::AuditBatchQueue>>,
@@ -161,7 +172,10 @@ pub(super) type NotificationReservation = (NotificationOperation, oneshot::Recei
 
 #[path = "audit_failure_queue.rs"]
 mod audit_failure_queue;
-pub use audit_failure_queue::{AuditFailureContext, AuditFailureQueue, AuditFailureTicket};
+pub use audit_failure_queue::{
+    AuditFailureBatch, AuditFailureContext, AuditFailureQueue, AuditFailureTicket,
+    AuditFailureWorker,
+};
 
 impl NotificationTransactions {
     pub(super) fn install_target_audit(
@@ -213,7 +227,8 @@ impl NotificationTransactions {
                 .flatten()
                 .all(|(_, q)| !q.has_pending())
     }
-    #[doc(hidden)]
+    /// Admit one Audit delivery: a permit from the pool's share of Audit
+    /// deliveries in flight at once, or the error when none is free.
     pub fn try_admit_audit(
         &self,
     ) -> Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::TryAcquireError> {
@@ -239,7 +254,7 @@ impl NotificationTransactions {
         (self.audit_permits.available_permits() >= AUDIT_RESERVE).then_some(permit)
     }
 
-    #[doc(hidden)]
+    /// A pool with a coordinator of its own: a server on its own link.
     pub fn new() -> Arc<Self> {
         Self::with_coordinator(Arc::new(OutboundTransactionCoordinator::new()))
     }
@@ -247,7 +262,6 @@ impl NotificationTransactions {
     /// Lease from `coordinator`: a node's pool, on a seat or for a node's
     /// source Audit, whose reserves (#2617) decide how much of it these
     /// transactions may hold.
-    #[doc(hidden)]
     pub fn with_coordinator(coordinator: Arc<OutboundTransactionCoordinator>) -> Arc<Self> {
         Arc::new(Self {
             audit_batch: std::sync::OnceLock::new(),
@@ -291,7 +305,8 @@ impl NotificationTransactions {
         &self.run_slots
     }
 
-    #[doc(hidden)]
+    /// Hold `owner` alive while any worker of this pool runs, so the Audit
+    /// ownership a node's source Audit holds outlives its deliveries.
     pub fn set_audit_owner(&self, owner: &Arc<bacnet_objects::database::AuditOwnership>) {
         self.workers.locked().audit_owner = Some(Arc::downgrade(owner));
     }
@@ -304,7 +319,8 @@ impl NotificationTransactions {
             .as_ref()
             .and_then(std::sync::Weak::upgrade)
     }
-    #[doc(hidden)]
+    /// Seal `owner` under the workers' lock, so no Audit change commits
+    /// beside the seal: [`Self::commit_audit`] takes the same lock.
     pub fn seal_audit_owner(&self, owner: &bacnet_objects::database::AuditOwnership) {
         let _workers = self.workers.locked();
         owner.seal();
@@ -322,7 +338,10 @@ impl NotificationTransactions {
         commit()
     }
 
-    #[doc(hidden)]
+    /// Commit one Audit change and spawn its delivery: `prepare_commit`
+    /// runs under the workers' lock, so no seal or close comes between the
+    /// change and its delivery task, and returns that task. Refused with no
+    /// Tokio runtime, and once the pool has closed.
     pub fn commit_audit<F: Future<Output = ()> + Send + 'static>(
         &self,
         prepare_commit: impl FnOnce() -> Result<F, Error>,
@@ -357,7 +376,6 @@ impl NotificationTransactions {
 
     /// Run `task` as one of the owner's workers: `false`, with `task`
     /// dropped unpolled, once the owner has closed.
-    #[doc(hidden)]
     pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) -> bool {
         let mut workers = self.workers.locked();
         if workers.closed {
@@ -399,7 +417,8 @@ impl NotificationTransactions {
         self.workers.lock().unwrap().tasks.abort_all();
     }
 
-    #[doc(hidden)]
+    /// Close the pool: no lease, permit or worker is taken from now on,
+    /// the Audit batch queue closes, and every running worker is aborted.
     pub fn close(&self) {
         self.audit_permits.close();
         if let Some(queue) = self.audit_batch.get().and_then(std::sync::Weak::upgrade) {
@@ -421,7 +440,6 @@ impl NotificationTransactions {
     /// Dispatch is the sole consumer until joined by stop. An empty open set
     /// waits for producer admission, including when ingress is idle. Cancelling
     /// this future retains every outstanding join in the owner.
-    #[doc(hidden)]
     pub async fn join_next(&self) -> Option<Result<(), JoinError>> {
         poll_fn(|cx| {
             let mut workers = self.workers.locked();
@@ -436,7 +454,8 @@ impl NotificationTransactions {
         .await
     }
 
-    #[doc(hidden)]
+    /// Log a worker's join result from [`Self::join_next`] when the worker
+    /// failed other than by being cancelled.
     pub fn observe(result: Option<Result<(), JoinError>>) {
         if let Some(Err(error)) = result
             && !error.is_cancelled()
@@ -445,7 +464,8 @@ impl NotificationTransactions {
         }
     }
 
-    #[doc(hidden)]
+    /// Lease an invoke ID for one confirmed notification to `peer`: the
+    /// operation, and the receiver its answer arrives on.
     pub fn reserve(
         &self,
         peer: CanonicalPeer,
@@ -501,7 +521,6 @@ impl NotificationTransactions {
     /// routed form while the number was unknown, never one keyed to its
     /// SADR's MAC
     /// ([`OutboundTransactionCoordinator::admit_from_source`], #2831).
-    #[doc(hidden)]
     pub fn admit_terminal(
         &self,
         immediate_source: &[u8],
@@ -524,7 +543,6 @@ impl NotificationTransactions {
     ///
     /// The shared-coordinator `admit` owns exact-once claim; this releases
     /// the exact lease without re-admitting.
-    #[doc(hidden)]
     pub fn complete_pre_admitted(&self, admission: Admission, apdu: &Apdu) -> bool {
         self.core.complete_pre_admitted(admission, apdu)
     }
@@ -747,7 +765,9 @@ impl Drop for NotificationTransactions {
     }
 }
 
-#[doc(hidden)]
+/// One confirmed request's lease from a [`NotificationTransactions`] pool:
+/// its invoke ID, until an answer completes it. Dropped before then, it
+/// cancels the lease.
 pub struct NotificationOperation {
     transactions: Arc<NotificationCore>,
     token: LeaseToken,
@@ -755,7 +775,7 @@ pub struct NotificationOperation {
 }
 
 impl NotificationOperation {
-    #[doc(hidden)]
+    /// The invoke ID the request is sent with.
     pub fn invoke_id(&self) -> u8 {
         self.token.invoke_id()
     }
@@ -774,7 +794,6 @@ impl NotificationOperation {
     /// `None` for an attempt sent with the link's broadcast address, whose
     /// answer any router may carry. A request to a station on this link
     /// records nothing: its answer is matched by that station's own address.
-    #[doc(hidden)]
     pub fn route_through(&self, station: Option<&[u8]>) {
         self.transactions.route_through(self.token, station);
     }
@@ -841,13 +860,11 @@ enum Rearm {
     Closed,
 }
 
-#[doc(hidden)]
-pub fn canonical_direct_peer(mac: &[u8]) -> CanonicalPeer {
+pub(crate) fn canonical_direct_peer(mac: &[u8]) -> CanonicalPeer {
     CanonicalPeer::direct(mac)
 }
 
-#[doc(hidden)]
-pub fn canonical_routed_peer(network: u16, address: &[u8]) -> CanonicalPeer {
+pub(crate) fn canonical_routed_peer(network: u16, address: &[u8]) -> CanonicalPeer {
     CanonicalPeer::routed(network, address)
 }
 

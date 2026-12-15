@@ -47,7 +47,6 @@ use tracing::Instrument;
 
 /// The task that waits for a call (see the [module](self) documentation),
 /// for the call's host to run on its runtime.
-#[doc(hidden)]
 pub struct CallerTask(Pin<Box<dyn Future<Output = ()> + Send + Sync>>);
 
 impl Future for CallerTask {
@@ -73,7 +72,6 @@ type Answer<R> = Result<R, Box<dyn Any + Send>>;
 /// so `make` never ran, and the caller may do the call itself. `take` and
 /// `make` must be `Sync`, so the call's future stays `Sync`, as the
 /// server's local calls were before they waited here.
-#[doc(hidden)]
 pub async fn for_caller<G, R>(
     host: impl FnOnce(CallerTask) -> Result<(), CallerTask>,
     take: impl Future<Output = G> + Send + Sync + 'static,
@@ -157,7 +155,6 @@ pub(crate) fn on_runtime(task: CallerTask) -> Result<(), CallerTask> {
 /// wait would hold the worker for as long as storage takes. A holder that
 /// can outlive every other handle, such as a call's task whose caller has
 /// gone or an endpoint worker, holds the database through this.
-#[doc(hidden)]
 pub struct HeldDatabase(Option<Arc<RwLock<ObjectDatabase>>>);
 
 impl HeldDatabase {

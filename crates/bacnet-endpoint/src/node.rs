@@ -58,6 +58,7 @@
 //! lifecycle mutation is owner-exclusive (`&mut`) or via atomics and short
 //! synchronous locks.
 
+use bacnet_server::host::NodeServer as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -105,11 +106,12 @@ mod frame_observation;
 #[path = "registered_port.rs"]
 mod registered_port;
 
+use bacnet_server::host::start_refused;
 /// The refusal [`NodeBuilder::build`] and [`Node::start`] return,
 /// which hands back the object database (#2766). It is the server
 /// builders' type, re-exported so a caller need not name `bacnet_server`.
 pub use bacnet_server::server::StartError;
-use bacnet_server::server::{__endpoint_start_refused as start_refused, drop_database_off_runtime};
+use bacnet_server::server::drop_database_off_runtime;
 
 /// How many runtime turns a refused start waits, after its cleanup, for
 /// work it began to let go of the database (#2766).
@@ -872,7 +874,7 @@ impl<T: TransportPort + 'static> Node<T> {
         // The guard covers only this check, never the send below (#2199),
         // and is never waited for in the caller's task (#2772): with the
         // database busy, a task of the node's waits and checks.
-        let held = bacnet_server::caller_waits::HeldDatabase::new(Arc::clone(database));
+        let held = bacnet_server::host::caller_waits::HeldDatabase::new(Arc::clone(database));
         let device = identity.device_oid();
         let is_present = move |db: &ObjectDatabase| {
             db.get(&device)
@@ -886,7 +888,7 @@ impl<T: TransportPort + 'static> Node<T> {
         // The server's pool, which the stop closes; without one, the
         // runtime, as the task ends once its caller has its answer or has
         // gone.
-        let host = move |task: bacnet_server::caller_waits::CallerTask| {
+        let host = move |task: bacnet_server::host::caller_waits::CallerTask| {
             let Ok(runtime) = tokio::runtime::Handle::try_current() else {
                 return Err(task);
             };
@@ -900,7 +902,8 @@ impl<T: TransportPort + 'static> Node<T> {
             }
             Ok(())
         };
-        let checked = bacnet_server::caller_waits::for_caller(host, check, |present| present).await;
+        let checked =
+            bacnet_server::host::caller_waits::for_caller(host, check, |present| present).await;
         let present = match checked {
             Some(present) => present,
             // Its runtime, or the pool a stop closed, dropped the task

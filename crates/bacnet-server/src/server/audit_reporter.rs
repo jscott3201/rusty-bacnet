@@ -187,7 +187,6 @@ impl BipServerBuilder {
 
 /// Validate the supported direct unicast IPv4 Audit address shape. Link-kind
 /// and interface-specific broadcast checks remain the runtime owner's duty.
-#[doc(hidden)]
 pub fn valid_bip_audit_address(address: &BACnetAddress) -> bool {
     if address.network_number != 0 || address.mac_address.len() != 6 {
         return false;

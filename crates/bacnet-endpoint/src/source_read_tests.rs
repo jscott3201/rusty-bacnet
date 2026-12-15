@@ -6,7 +6,7 @@ use bacnet_encoding::apdu::{
 use bacnet_network::layer::NetworkLayer;
 use bacnet_npdu::NetworkPriority;
 use bacnet_objects::audit::AuditReporterObject;
-use bacnet_server::server::__endpoint_NotificationTransactions as NotificationTransactions;
+use bacnet_server::host::NotificationTransactions;
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_test_support::{bounded_for, wait_until_for};

@@ -8,7 +8,7 @@
 //! [`TransportPort::bip6_port`], and publishes its VMAC and multicast group
 //! too.
 use super::*;
-use crate::network_port_registration as registration;
+use crate::host::network_port_registration as registration;
 
 impl<T: TransportPort + 'static> ServerBuilder<T> {
     /// Select the concrete built-in Network Port for this owned B/IP or

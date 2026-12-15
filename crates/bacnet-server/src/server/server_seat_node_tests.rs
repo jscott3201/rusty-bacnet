@@ -2,6 +2,7 @@
 //! DeviceCommunicationControl state (#2617, PR 2): the node is one device.
 use super::tests::{Node, PEER, answered, answers, node};
 use super::*;
+use crate::host::NodeSeatedServerBuilder as _;
 use crate::server::test_transport::TestTransport;
 use bacnet_objects::DeviceIdentity;
 use bacnet_services::device_mgmt::DeviceCommunicationControlRequest;

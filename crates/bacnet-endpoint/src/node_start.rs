@@ -98,7 +98,7 @@ impl<T: TransportPort + 'static> Node<T> {
             // time it is read or changed, where the client and source
             // routes read it (#1403).
             let slot = egress.local_network_number().clone();
-            let store = bacnet_server::network_number::NodeNumber::new(
+            let store = bacnet_server::host::NodeNumber::new(
                 self.registered_network_port.map(|oid| {
                     (
                         Arc::clone(
@@ -141,7 +141,7 @@ impl<T: TransportPort + 'static> Node<T> {
                         let database = database
                             .as_ref()
                             .and_then(std::sync::Weak::upgrade)
-                            .map(bacnet_server::caller_waits::HeldDatabase::new);
+                            .map(bacnet_server::host::caller_waits::HeldDatabase::new);
                         if let (Some(source), Some(database)) = (source, database) {
                             source.number_changed(&*database.read().await);
                         }

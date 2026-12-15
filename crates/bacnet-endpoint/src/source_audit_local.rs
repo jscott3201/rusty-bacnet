@@ -27,7 +27,7 @@ impl SourceAudit {
     /// when the operation was not run: the server's pool is gone or
     /// closed, or `op` panicked in the task.
     ///
-    /// It stays apart from `bacnet_server::caller_waits::for_caller`
+    /// It stays apart from `bacnet_server::host::caller_waits::for_caller`
     /// (#2781): that helper raises a panic again in the caller where this
     /// answers `None`, and would bound `op` by `Sync` too.
     pub(crate) async fn under_write_guard<R: Send + 'static>(
