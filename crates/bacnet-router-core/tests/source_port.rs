@@ -321,3 +321,37 @@ fn the_routers_own_address_counts_as_its_own() {
         );
     }
 }
+
+/// A frame refused at admission for an over-long DADR draws reject reason 6
+/// toward its SNET and SADR, except when that SNET lies behind another
+/// port: the source it names is in doubt, so nothing is sent (#2837). It
+/// counts as an address length drop, as before.
+#[test]
+fn an_over_long_address_draws_no_reject_toward_an_snet_behind_another_port() {
+    let over_long = |snet: u16| {
+        let mut out = vec![1, 0x28, 0, 9, 19];
+        out.extend_from_slice(&[0xAA; 19]);
+        out.extend_from_slice(&snet.to_be_bytes());
+        out.extend_from_slice(&[1, 0x05, 255]);
+        out.extend_from_slice(CONFIRMED);
+        out
+    };
+    for (snet, rejected) in [(2, false), (9, false), (1, true), (70, true)] {
+        let mut router = routed();
+        let (outcome, sent) = deliver(
+            &mut router,
+            &mut Recorder::default(),
+            0,
+            NODE_A,
+            &over_long(snet),
+            at(1),
+        );
+        assert!(
+            matches!(outcome, Outcome::Discarded(Discard::AddressTooLong { .. })),
+            "SNET {snet}: {outcome:?}"
+        );
+        assert_eq!(sent.len(), usize::from(rejected), "SNET {snet}: {sent:?}");
+        assert_eq!(router.counters().address_length_drops, 1, "SNET {snet}");
+        assert_eq!(router.counters().source_behind_other_port_drops, 0);
+    }
+}

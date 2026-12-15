@@ -162,9 +162,11 @@ pub enum Discard {
     /// whatever its destination: routed, relayed back
     /// onto the arrival network, for the router's own application, or a
     /// network message. No reject is sent: Clause 6.4.4 sends one to the
-    /// source the frame names, which here is the claim in doubt. An SNET
-    /// the table doesn't hold passes. One that names the router itself is
-    /// [`OwnSource`](Self::OwnSource).
+    /// source the frame names, which here is the claim in doubt; for the
+    /// same reason a frame refused at admission (an over-long DADR, say)
+    /// draws no reject toward such an SNET, though it is counted under its
+    /// own reason. An SNET the table doesn't hold passes. One that names
+    /// the router itself is [`OwnSource`](Self::OwnSource).
     SourceBehindOtherPort {
         /// The SNET.
         snet: u16,
@@ -262,9 +264,14 @@ impl<
                     Ok(npdu) => return self.dispatch(&at, &npdu, options, host),
                     Err(refused) => {
                         // A global broadcast draws no reject, and an NPDU
-                        // without a DNET has no network to name.
+                        // without a DNET has no network to name. Nor does
+                        // one whose SNET lies behind another port: the
+                        // source it names is in doubt (#2837).
                         if let Some((Some(dnet), source)) = refused.reject_to
                             && dnet != GLOBAL_NETWORK
+                            && !source.is_some_and(|source| {
+                                self.behind_other_port(at.port, source.network)
+                            })
                         {
                             self.reject(
                                 &at,
