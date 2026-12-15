@@ -34,7 +34,7 @@ pub(super) struct RequestServices<T: TransportPort + 'static> {
     pub(super) execution: crate::device_view::DeviceExecution,
     /// On a node's seat, where a segmented request the server reassembled
     /// goes when the node's client hears a copy of it (#2743).
-    pub(super) client_copies: Option<bacnet_endpoint_core::seat::ClientCopies>,
+    pub(super) client_copies: Option<bacnet_endpoint_core::host::ClientCopies>,
     /// On a node's seat, told of each ReinitializeDevice the server
     /// accepts, after its own Audit record and under the same database
     /// guard: the node's source Audit records it too (#2617).

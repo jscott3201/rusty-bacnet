@@ -23,7 +23,7 @@ pub(super) type AuditOwner = Option<Arc<bacnet_objects::database::AuditOwnership
 /// notification APDU timeout; on a seat, the follower of the node's.
 pub(super) fn spawn_network_number<T: TransportPort + 'static>(
     network_controls: Option<mpsc::Receiver<bacnet_network::layer::ReceivedNetworkControl>>,
-    seat_number: Option<bacnet_endpoint_core::seat::SeatNumber>,
+    seat_number: Option<bacnet_endpoint_core::host::SeatNumber>,
     network: &Arc<NetworkLayer<T>>,
     db: &Arc<RwLock<ObjectDatabase>>,
     config: &ServerConfig,

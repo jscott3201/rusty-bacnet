@@ -36,8 +36,10 @@
 //!
 //! A registered Network Port is the node's: the node reserves it before its
 //! link starts and publishes it after, and a seated build takes the port it
-//! names ([`SeatedServerBuilder::node_registered_port`]) for wildcard reads,
-//! refusing one the builder names itself.
+//! names ([`NodeSeatedServerBuilder::node_registered_port`]) for wildcard
+//! reads, refusing one the builder names itself.
+//!
+//! [`NodeSeatedServerBuilder::node_registered_port`]: crate::host::NodeSeatedServerBuilder::node_registered_port
 //!
 //! The server and the node's client share the node's pool of invoke IDs by
 //! the reserves the node gave it (#2617): on a node with both roles each
@@ -49,9 +51,11 @@
 use std::any::Any;
 use std::future::Future;
 
-use bacnet_endpoint_core::seat::{
-    ClientCopies, NodeDevice, SeatHolds, SeatNumber, ServerDcc, ServerSeat,
+use bacnet_endpoint_core::host::SeatParts as _;
+use bacnet_endpoint_core::host::{
+    ClientCopies, NodeDevice, SeatHolds, SeatNumber, ServerDcc, ServerSeatParts,
 };
+use bacnet_endpoint_core::seat::ServerSeat;
 use bacnet_network::layer::{ApduReceiver, ReceivedApdu, ReceivedNetworkControl};
 use bacnet_network::router_learning::RouterReports;
 
@@ -204,7 +208,7 @@ impl<T: TransportPort + 'static> Link<T> for Own<T> {
 /// A node's seat, the node's gate on its queue, and what the node's source
 /// Audit is told of each accepted ReinitializeDevice.
 pub(super) struct Seat<T: TransportPort>(
-    ServerSeat<T>,
+    ServerSeatParts<T>,
     Option<oneshot::Receiver<()>>,
     Option<ReinitializeAudit>,
 );
@@ -224,7 +228,7 @@ impl<T: TransportPort + 'static> Link<T> for Seat<T> {
         config: &ServerConfig,
         routes: AuditRoutes,
     ) -> Result<Started<T, Self::Apdus>, Error> {
-        let ServerSeat {
+        let ServerSeatParts {
             network,
             coordinator,
             apdus,
@@ -286,7 +290,7 @@ impl Seated {
 pub struct SeatedServerBuilder<T: TransportPort> {
     config: ServerConfig,
     db: Option<ObjectDatabase>,
-    seat: ServerSeat<T>,
+    seat: ServerSeatParts<T>,
     configured_device_bindings: Vec<DeviceBinding>,
     clock_zone: ClockConfig,
     /// Whether the builder had a transport of its own set, which a seated
@@ -314,7 +318,7 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
         SeatedServerBuilder {
             config: self.config,
             db: self.db,
-            seat,
+            seat: seat.into_parts(),
             configured_device_bindings: self.configured_device_bindings,
             clock_zone: self.clock_zone,
             had_transport: self.transport.is_some(),

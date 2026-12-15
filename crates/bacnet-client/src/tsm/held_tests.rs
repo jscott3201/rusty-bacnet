@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use bacnet_endpoint_core::coordinator::{CanonicalPeer, LeaseMetadata, ReserveError};
+use bacnet_endpoint_core::host::LeaseHolds as _;
 use bacnet_types::enums::ConfirmedServiceChoice;
 use tokio::sync::oneshot::error::TryRecvError;
 

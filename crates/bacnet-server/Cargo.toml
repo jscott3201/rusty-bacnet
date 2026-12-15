@@ -44,9 +44,8 @@ sc-tls = ["bacnet-transport/sc-tls", "dep:tokio-rustls"]
 # Hooks for another crate's tests: the count of network-number controls that
 # asked for the database's write guard (#2507, `test_support`), the
 # ReinitializeDevice context's after-reply runner for the Python binding's
-# tests, the dispatcher's file, ReadRange and event-summary handlers with no
-# Device view for the CLI's tests and the benchmarks (#2924), and the
-# confirmed-request admission peak for the stress benchmark (#1979). Not for
+# tests, and the dispatcher's file, ReadRange and event-summary handlers with
+# no Device view for the CLI's tests and the benchmarks (#2924). Not for
 # production builds.
 test-support = []
 

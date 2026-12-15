@@ -38,6 +38,7 @@ async fn endpoint_egress_discards_expired_and_canceled_commands_before_transport
     let receivers = ingress.start().await.unwrap();
     let enqueue = |mac, deadline| {
         receivers
+            .link
             .egress
             .admit_apdu(
                 vec![0x10, 8],
@@ -98,6 +99,7 @@ async fn network_number_egress_cancellation_retracts_queued_and_in_progress_comm
     let receivers = ingress.start().await.unwrap();
     let enqueue = |mac| {
         receivers
+            .link
             .egress
             .admit_apdu(
                 vec![0x10, 8],
@@ -114,7 +116,7 @@ async fn network_number_egress_cancellation_retracts_queued_and_in_progress_comm
     let first = enqueue(2);
     assert_eq!(emissions.recv().await.unwrap(), vec![2]);
     let npdu = vec![1, 0x80, 0x13, 0, 17, 1];
-    let mut control = Box::pin(receivers.egress.send_network_number_is(npdu.clone()));
+    let mut control = Box::pin(receivers.link.egress.send_network_number_is(npdu.clone()));
     poll_fn(|cx| {
         assert!(control.as_mut().poll(cx).is_pending());
         Poll::Ready(())
@@ -127,7 +129,7 @@ async fn network_number_egress_cancellation_retracts_queued_and_in_progress_comm
     assert!(last.complete().await.result.is_ok());
     assert_eq!(emissions.recv().await.unwrap(), vec![3]);
     assert!(emissions.try_recv().is_err());
-    let mut control = Box::pin(receivers.egress.send_network_number_is(npdu.clone()));
+    let mut control = Box::pin(receivers.link.egress.send_network_number_is(npdu.clone()));
     tokio::select! { biased; result = &mut control => panic!("send unexpectedly completed: {result:?}"), sent = emissions.recv() => assert_eq!(sent.unwrap(), npdu) }
     drop(control); // in-progress transport future is now canceled
     let last = enqueue(4);
@@ -143,6 +145,7 @@ async fn network_number_egress_cancellation_retracts_queued_and_in_progress_comm
     assert!(emissions.try_recv().is_err());
     assert!(matches!(
         receivers
+            .link
             .egress
             .send_network_number_is(vec![1, 0, 0x10, 8])
             .await,
@@ -150,7 +153,7 @@ async fn network_number_egress_cancellation_retracts_queued_and_in_progress_comm
     ));
     ingress.stop().await.unwrap();
     assert!(matches!(
-        receivers.egress.send_network_number_is(npdu).await,
+        receivers.link.egress.send_network_number_is(npdu).await,
         Err(Error::State(error::Lifecycle::Closed, _))
     ));
 }

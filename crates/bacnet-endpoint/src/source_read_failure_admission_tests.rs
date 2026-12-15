@@ -6,6 +6,7 @@ use bacnet_endpoint_core::coordinator::{
     CanonicalPeer, LeaseMetadata, OutboundTransactionCoordinator, TerminalPolicy,
 };
 use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
+use bacnet_endpoint_core::host::NodeReceivers as _;
 use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_services::audit::AuditNotificationRequest;
@@ -85,7 +86,7 @@ impl Fixture {
             )
             .unwrap(),
             Ipv4Addr::BROADCAST,
-            receivers.egress,
+            receivers.link().egress.clone(),
             &owner,
             max_apdu,
         )

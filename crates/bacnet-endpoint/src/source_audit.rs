@@ -3,7 +3,7 @@ use bacnet_objects::property_metadata::has_property;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Weak};
 
-use bacnet_endpoint_core::endpoint_ingress::{EndpointApduDestination, EndpointEgress};
+use bacnet_endpoint_core::host::{EndpointApduDestination, EndpointEgress};
 use bacnet_objects::audit::AuditReporterStatus;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;

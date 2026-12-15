@@ -113,7 +113,7 @@ pub struct NotificationTransactions {
     /// event notification allocates nothing for them.
     pub(super) event_lanes: std::sync::OnceLock<Box<super::event_send::LaneState>>,
     /// How many times a confirmed event notification is sent again: the
-    /// server's [`ServerConfig::notification_retries`], set at start.
+    /// server's [`super::ServerConfig::notification_retries`], set at start.
     retries: std::sync::atomic::AtomicU8,
     /// The throttle on the warning for a request to another device (a
     /// Channel's or Command's write or read) the server doesn't start
@@ -287,8 +287,8 @@ impl NotificationTransactions {
         })
     }
 
-    /// Take the server's [`ServerConfig::notification_retries`], once, at
-    /// start (#2617).
+    /// Take the server's [`super::ServerConfig::notification_retries`], once,
+    /// at start (#2617).
     pub(super) fn set_retries(&self, retries: u8) {
         self.retries
             .store(retries, std::sync::atomic::Ordering::Relaxed);

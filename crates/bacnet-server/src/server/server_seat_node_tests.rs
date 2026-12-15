@@ -4,6 +4,7 @@ use super::tests::{Node, PEER, answered, answers, node};
 use super::*;
 use crate::host::NodeSeatedServerBuilder as _;
 use crate::server::test_transport::TestTransport;
+use bacnet_endpoint_core::host::{NodeIngress as _, NodeReceivers as _};
 use bacnet_objects::DeviceIdentity;
 use bacnet_services::device_mgmt::DeviceCommunicationControlRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
@@ -34,7 +35,7 @@ fn device() -> ObjectIdentifier {
 /// A seat that carries the node's settings, and its builder.
 pub(super) async fn seated_builder(client: bool) -> (Node, SeatedServerBuilder<TestTransport>) {
     let (node, mut seat) = node().await;
-    seat.node = Some(settings(client));
+    seat.parts_mut().node = Some(settings(client));
     let builder = BACnetServer::generic_builder()
         .seat(seat)
         .node_identity(identity());
@@ -208,7 +209,7 @@ async fn a_seated_build_refuses_settings_that_contradict_the_node() {
     }
 
     let (_node, mut seat) = node().await;
-    seat.node = Some(settings(true));
+    seat.parts_mut().node = Some(settings(true));
     refused(
         BACnetServer::generic_builder().seat(seat),
         "Device identity",
@@ -216,7 +217,7 @@ async fn a_seated_build_refuses_settings_that_contradict_the_node() {
     .await;
 
     let (_node, mut seat) = node().await;
-    seat.node = Some(settings(true));
+    seat.parts_mut().node = Some(settings(true));
     let other = DeviceIdentity::new(DEVICE + 1, 42).unwrap();
     refused(
         BACnetServer::generic_builder()
@@ -277,7 +278,7 @@ async fn a_seated_build_refuses_settings_that_contradict_the_node() {
         .unwrap()
         .set_apdu_timing(2_000, 1);
     let (_node, mut seat) = node().await;
-    seat.node = Some(settings(true));
+    seat.parts_mut().node = Some(settings(true));
     BACnetServer::generic_builder()
         .device(identity())
         .database(db)
@@ -379,7 +380,7 @@ async fn a_seated_server_audits_and_follows_the_nodes_number() {
             bacnet_endpoint_core::coordinator::OutboundTransactionCoordinator::new(),
         ))
         .unwrap();
-    let network = Arc::clone(&seat.network);
+    let network = Arc::clone(&seat.parts().network);
 
     let target = DeviceIdentity::new(10, 0).unwrap();
     let logger = ObjectIdentifier::new(ObjectType::DEVICE, 20).unwrap();
@@ -466,7 +467,7 @@ async fn a_seated_server_audits_and_follows_the_nodes_number() {
     network
         .local_network_number()
         .publish(bacnet_types::network_number::NetworkNumber::configured(5).unwrap());
-    receivers.seat_number.published();
+    receivers.link().seat_number.published();
     let mut faulted = false;
     for _ in 0..1_000 {
         faulted = reliability().await

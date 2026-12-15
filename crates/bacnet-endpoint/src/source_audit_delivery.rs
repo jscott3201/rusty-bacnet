@@ -2,7 +2,7 @@
 use super::routers::{Hop, SourceRoute, SourceRouters};
 use super::*;
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, UnconfirmedRequest, encode_apdu};
-use bacnet_endpoint_core::endpoint_ingress::EndpointEgressAdmissionError;
+use bacnet_endpoint_core::host::EndpointEgressAdmissionError;
 use bacnet_npdu::NetworkPriority;
 use bacnet_server::host::{NotificationWorkerResult, run_notification_worker};
 use bacnet_services::audit::AuditNotificationRequest;
@@ -185,7 +185,7 @@ pub(super) fn admit_encoded(
     deadline: Instant,
     reserved: Option<&Reservation>,
 ) -> (
-    Result<bacnet_endpoint_core::endpoint_ingress::EndpointSend, EndpointEgressAdmissionError>,
+    Result<bacnet_endpoint_core::host::EndpointSend, EndpointEgressAdmissionError>,
     Hop,
 ) {
     if !route.serves(confirmed) {
@@ -237,7 +237,7 @@ pub(super) fn admit_global_broadcast(
     egress: &EndpointEgress,
     encoded: Vec<u8>,
     deadline: Instant,
-) -> Result<bacnet_endpoint_core::endpoint_ingress::EndpointSend, EndpointEgressAdmissionError> {
+) -> Result<bacnet_endpoint_core::host::EndpointSend, EndpointEgressAdmissionError> {
     egress.admit_apdu(
         encoded,
         EndpointApduDestination::GlobalBroadcast,
@@ -261,10 +261,7 @@ pub(super) type Reservation = (
 /// send the local queue refused, expired in it or lost to shutdown never
 /// reached it, so none of those does; each still counts as undelivered.
 pub(super) async fn finish_send(
-    sent: Result<
-        bacnet_endpoint_core::endpoint_ingress::EndpointSend,
-        EndpointEgressAdmissionError,
-    >,
+    sent: Result<bacnet_endpoint_core::host::EndpointSend, EndpointEgressAdmissionError>,
     hop: Hop,
     reserved: Option<Reservation>,
     deadline: Instant,

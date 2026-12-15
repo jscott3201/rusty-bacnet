@@ -58,6 +58,7 @@
 //! lifecycle mutation is owner-exclusive (`&mut`) or via atomics and short
 //! synchronous locks.
 
+use bacnet_endpoint_core::host::{LeaseHolds as _, NodeIngress as _, NodeReceivers as _};
 use bacnet_server::host::NodeServer as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -328,7 +329,7 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     bip_local_address: Option<std::net::SocketAddrV4>,
     registered_network_port: Option<ObjectIdentifier>,
     registered_port_lease: std::sync::Weak<()>,
-    egress: Option<bacnet_endpoint_core::endpoint_ingress::EndpointEgress>,
+    egress: Option<bacnet_endpoint_core::host::EndpointEgress>,
     /// What the link gave beside its transport as it was opened: a B/IP
     /// link's BVLC status and table reader, the frame tap, MS/TP's
     /// counters, the BACnet/SC link monitor. Empty for a transport that
@@ -859,7 +860,7 @@ impl<T: TransportPort + 'static> Node<T> {
         if self
             .ingress
             .as_ref()
-            .and_then(EndpointIngress::node_dcc)
+            .and_then(bacnet_endpoint_core::host::NodeIngress::node_dcc)
             .is_some_and(|dcc| dcc.is_restricted())
         {
             return Err(Error::InitiationDisabled { sent: false });
@@ -917,7 +918,7 @@ impl<T: TransportPort + 'static> Node<T> {
         egress
             .send_apdu(
                 apdu,
-                bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::LocalBroadcast,
+                bacnet_endpoint_core::host::EndpointApduDestination::LocalBroadcast,
                 false,
                 bacnet_npdu::NetworkPriority::Normal,
                 Vec::new(),

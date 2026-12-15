@@ -43,7 +43,7 @@ impl<T: TransportPort + 'static> Node<T> {
         let (_, lease) =
             db.reserve_bip_port_internal(oid, address.ip().octets(), address.port())?;
         self.registered_port_lease = Arc::downgrade(&lease);
-        ingress.retain_network_port_lease_internal(lease)
+        ingress.retain_network_port_lease(lease)
     }
 
     /// [`prepare_registered_port`](Self::prepare_registered_port) for a
@@ -78,7 +78,7 @@ impl<T: TransportPort + 'static> Node<T> {
         let (_, lease) =
             db.reserve_bip6_port_internal(oid, address.ip().octets(), address.port())?;
         self.registered_port_lease = Arc::downgrade(&lease);
-        ingress.retain_network_port_lease_internal(lease)
+        ingress.retain_network_port_lease(lease)
     }
 
     pub(super) async fn publish_registered_port(

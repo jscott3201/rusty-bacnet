@@ -84,7 +84,7 @@ async fn congestion(mode: u8) {
         egress
             .admit_apdu(
                 vec![0x10, 8],
-                bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination::Direct {
+                bacnet_endpoint_core::host::EndpointApduDestination::Direct {
                     destination_mac: MacAddr::from_slice(&peer_mac),
                 },
                 false,

@@ -14,9 +14,10 @@ use std::task::{Context, Poll};
 use std::any::Any;
 use std::sync::Weak;
 
-use bacnet_endpoint_core::seat::{
-    ClientSeat, InitiationGate, NodeDcc, SeatHold, SeatHolds, SeatNumber,
+use bacnet_endpoint_core::host::{
+    ClientSeatParts, InitiationGate, NodeDcc, SeatHold, SeatHolds, SeatNumber, SeatParts as _,
 };
+use bacnet_endpoint_core::seat::ClientSeat;
 use bacnet_network::layer::{ApduReceiver, ReceivedApdu, ReceivedNetworkControl};
 
 use super::dispatch_turn::{Turn, TurnOrder};
@@ -484,11 +485,11 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         config.validate_request_settings()?;
         let _bucket = cap_max_apdu_to_transport(
             config.max_apdu_length,
-            seat.network.transport().egress_apdu_limit(),
+            seat.parts().network.transport().egress_apdu_limit(),
         )?;
         config.validate_window()?;
         options.validate()?;
-        let ClientSeat {
+        let ClientSeatParts {
             network,
             coordinator,
             apdus,
@@ -498,7 +499,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             holds,
             dcc,
             ..
-        } = seat;
+        } = seat.into_parts();
         let hold = holds.hold().ok_or(Error::state(
             Lifecycle::Stopping,
             "the seat's node is stopping",
