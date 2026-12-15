@@ -364,20 +364,15 @@ pub(crate) struct EndpointReinitialize {
 }
 
 impl EndpointReinitialize {
-    /// Validate an endpoint constructor's keywords. A password needs
-    /// `on_reinitialize`: without a handler the server refuses every
-    /// ReinitializeDevice, so a password alone would guard nothing.
+    /// Validate an endpoint constructor's keywords. A password without
+    /// `on_reinitialize` is the Rust server's to refuse, at start, as it
+    /// refuses one on every server (#2617).
     pub(crate) fn parse(
         on_reinitialize: Option<&Bound<'_, PyAny>>,
         after_reinitialize: Option<&Bound<'_, PyAny>>,
         password: Option<String>,
     ) -> PyResult<Self> {
         let callables = parse(on_reinitialize, after_reinitialize)?;
-        if password.is_some() && callables.is_none() {
-            return Err(PyValueError::new_err(
-                "reinit_password needs on_reinitialize",
-            ));
-        }
         password_limit("reinit_password", &password)?;
         Ok(Self {
             callables,
@@ -402,10 +397,10 @@ impl EndpointReinitialize {
     where
         T: bacnet_transport::port::TransportPort + 'static,
     {
-        let Some(callables) = &self.callables else {
-            return builder;
+        let builder = match &self.callables {
+            Some(callables) => builder.on_reinitialize(callables.handler()),
+            None => builder,
         };
-        let builder = builder.on_reinitialize(callables.handler());
         match &self.password {
             Some(password) => builder.reinit_password(password.clone()),
             None => builder,

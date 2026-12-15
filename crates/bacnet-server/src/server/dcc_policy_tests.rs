@@ -500,9 +500,52 @@ async fn configured_password_over_twenty_characters_rejected_before_start() {
     let config = ServerConfig {
         dcc_password: Some(fits.clone()),
         reinit_password: Some(fits),
+        on_reinitialize: Some(Arc::new(|_, _| Ok(()))),
         ..Default::default()
     };
     config.validate_dcc_config().unwrap();
+}
+
+/// A ReinitializeDevice password with no `on_reinitialize` handler would
+/// never be compared, since every such request is refused first, so the
+/// server refuses it before start, naming both settings; with a handler it
+/// starts (#2886's rule, #2617).
+#[tokio::test]
+async fn a_reinit_password_without_a_handler_is_refused_before_start() {
+    let config = ServerConfig {
+        reinit_password: Some("secret".into()),
+        ..Default::default()
+    };
+    let started = Arc::new(AtomicBool::new(false));
+    let error = BACnetServer::start(config, ObjectDatabase::new(), never_start(&started))
+        .await
+        .map_err(Error::from)
+        .err()
+        .unwrap();
+    let names_both = |error: &Error| {
+        matches!(error, Error::InvalidConfig(m)
+            if m.to_string().contains("reinit_password needs on_reinitialize"))
+    };
+    assert!(names_both(&error), "{error:?}");
+    assert!(!started.load(Ordering::Acquire));
+    // The builders take the same check.
+    let built = BACnetServer::bip_builder()
+        .interface(std::net::Ipv4Addr::LOCALHOST)
+        .port(0)
+        .reinit_password("secret")
+        .build()
+        .await;
+    let error = Error::from(built.err().expect("refused"));
+    assert!(names_both(&error), "{error:?}");
+    let mut server = BACnetServer::bip_builder()
+        .interface(std::net::Ipv4Addr::LOCALHOST)
+        .port(0)
+        .reinit_password("secret")
+        .on_reinitialize(|_, _| Ok(()))
+        .build()
+        .await
+        .unwrap();
+    server.stop().await.unwrap();
 }
 
 /// An empty DCC or ReinitializeDevice password could never match, since a

@@ -9110,7 +9110,10 @@ class BACnetServer:
 
         ``dcc_password`` and ``reinit_password`` hold 1 to 20
         characters; a longer one (#2060) or an empty one (#2094) raises
-        ValueError here. None configures no password.
+        ValueError here. None configures no password. ``reinit_password``
+        needs ``on_reinitialize``: without a handler every
+        ReinitializeDevice is refused before its password is compared, so
+        ``start()`` raises BacnetError naming both.
 
         ``password_throttle`` (keyword-only, default None: the defaults): a
         ``PasswordThrottle`` dict for the throttle on wrong ``dcc_password``
@@ -12184,9 +12187,9 @@ class BipEndpoint:
         format (#2357) or the routed form.
         ``on_reinitialize`` / ``after_reinitialize``: execute
         ReinitializeDevice, as ``BACnetServer``'s keywords do (#1566);
-        ``reinit_password`` (needs ``on_reinitialize``, else ValueError; 1 to
-        20 characters, else ValueError) is the password a request must
-        carry. Without ``on_reinitialize`` the server denies every
+        ``reinit_password`` (1 to 20 characters, else ValueError) is the
+        password a request must carry; it needs ``on_reinitialize``, without
+        which ``start()`` raises BacnetError naming both. Without ``on_reinitialize`` the server denies every
         ReinitializeDevice.
         ``bbmd`` / ``foreign_device`` (at most one, else ValueError): run
         the endpoint as a BBMD, or register it as a foreign device (#938).

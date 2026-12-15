@@ -806,7 +806,10 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
 }
 
 impl<T: TransportPort + 'static> ServerBuilder<T> {
-    /// Set the password required for ReinitializeDevice requests.
+    /// Set the password required for ReinitializeDevice requests. It needs
+    /// [`on_reinitialize`](Self::on_reinitialize): without a handler every
+    /// such request is refused before its password is compared, so the
+    /// build refuses a password alone with [`Error::InvalidConfig`].
     pub fn reinit_password(mut self, password: impl Into<String>) -> Self {
         self.config.reinit_password = Some(password.into());
         self
@@ -827,7 +830,10 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
 }
 
 impl BipServerBuilder {
-    /// Set the password required for ReinitializeDevice requests.
+    /// Set the password required for ReinitializeDevice requests. It needs
+    /// [`on_reinitialize`](Self::on_reinitialize): without a handler every
+    /// such request is refused before its password is compared, so the
+    /// build refuses a password alone with [`Error::InvalidConfig`].
     pub fn reinit_password(mut self, password: impl Into<String>) -> Self {
         self.config.reinit_password = Some(password.into());
         self
@@ -849,7 +855,10 @@ impl BipServerBuilder {
 
 #[cfg(feature = "sc-tls")]
 impl super::ScServerBuilder {
-    /// Set the password required for ReinitializeDevice requests.
+    /// Set the password required for ReinitializeDevice requests. It needs
+    /// [`on_reinitialize`](Self::on_reinitialize): without a handler every
+    /// such request is refused before its password is compared, so the
+    /// build refuses a password alone with [`Error::InvalidConfig`].
     pub fn reinit_password(mut self, password: impl Into<String>) -> Self {
         self.config.reinit_password = Some(password.into());
         self

@@ -259,10 +259,11 @@ async fn deny_all_is_denied_whatever_the_password_and_spends_nothing() {
     server.stop().await.unwrap();
 }
 
-/// With no `on_reinitialize` handler every ReinitializeDevice is refused, so
-/// it is refused before its password is compared: a wrong, missing and
-/// right password all get SERVICE_REQUEST_DENIED, and nothing is spent from
-/// the throttle the server shares with DCC (#2938).
+/// With no `on_reinitialize` handler every ReinitializeDevice is refused
+/// before any password is looked at: a missing password and any given one
+/// get SERVICE_REQUEST_DENIED, and nothing is spent from the throttle the
+/// server shares with DCC (#2938). Such a server has no ReinitializeDevice
+/// password to give: the build refuses one without a handler (#2617).
 #[tokio::test]
 async fn a_reinit_without_a_handler_is_denied_before_its_password_and_spends_nothing() {
     let mut server = BACnetServer::bip_builder()
@@ -272,7 +273,6 @@ async fn a_reinit_without_a_handler_is_denied_before_its_password_and_spends_not
         .device(bacnet_objects::DeviceIdentity::new(1234, 555).unwrap())
         .dcc_policy(DccPolicy::RequirePassword)
         .dcc_password(RIGHT)
-        .reinit_password(RIGHT)
         .password_throttle(one_guess())
         .build()
         .await

@@ -9,7 +9,7 @@ import unittest
 import warnings
 
 from rusty_bacnet import (
-    BACnetClient, BACnetServer, Bbmd, BipEndpoint, ErrorClass, ErrorCode,
+    BACnetClient, BACnetServer, BacnetError, Bbmd, BipEndpoint, ErrorClass, ErrorCode,
     ForeignDevice, ObjectIdentifier, ObjectType, PropertyIdentifier as P,
     PropertyValue as V, ReinitializedState as S, ReinitializeRequest,
 )
@@ -113,10 +113,26 @@ class ConstructorTests(unittest.TestCase):
             server(on_reinitialize=lambda request: None, after_reinitialize="later")
         with self.assertRaisesRegex(ValueError, "after_reinitialize needs on_reinitialize"):
             server(after_reinitialize=lambda request: None)
-        with self.assertRaisesRegex(ValueError, "reinit_password needs on_reinitialize"):
-            BipEndpoint(4101, reinit_password="secret")
         with self.assertRaisesRegex(ValueError, "after_reinitialize needs on_reinitialize"):
             BipEndpoint(4101, after_reinitialize=lambda request: None)
+
+
+class PasswordWithoutHandlerTests(unittest.IsolatedAsyncioTestCase):
+    """A reinit_password with no on_reinitialize would never be compared:
+    every ReinitializeDevice is refused first. The Rust server refuses it at
+    start, naming both keywords, on every Python owner of a server (#2617)."""
+
+    async def test_a_server_refuses_to_start(self):
+        owner = server(reinit_password="secret")
+        with self.assertRaisesRegex(BacnetError, "reinit_password needs on_reinitialize"):
+            await owner.start()
+
+    async def test_an_endpoint_refuses_to_start(self):
+        owner = BipEndpoint(4101, interface="127.0.0.1", port=0,
+                            broadcast_address="127.0.0.1", reinit_password="secret")
+        with self.assertRaisesRegex(BacnetError, "reinit_password needs on_reinitialize"):
+            await owner.start()
+        await owner.close()
 
     def test_password_over_twenty_characters_is_refused(self):
         # The limit counts characters, not octets (#2060).

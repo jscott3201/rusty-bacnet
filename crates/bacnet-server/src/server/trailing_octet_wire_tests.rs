@@ -231,13 +231,20 @@ fn reinitialize(password: Option<&str>, tail: &[u8]) -> Vec<u8> {
 
 #[tokio::test(start_paused = true)]
 async fn reinitialize_device_with_trailing_octets_is_rejected() {
+    // A password needs a handler (#2617); this one refuses every request.
     let mut h = Harness::start(ServerConfig {
         reinit_password: Some("secret".into()),
+        on_reinitialize: Some(std::sync::Arc::new(|_, _| {
+            Err(bacnet_types::error::Error::protocol(
+                ErrorClass::SERVICES,
+                ErrorCode::SERVICE_REQUEST_DENIED,
+            ))
+        })),
         ..Default::default()
     })
     .await;
     let service = ConfirmedServiceChoice::REINITIALIZE_DEVICE;
-    // The server never reinitializes: a well-formed request with the right
+    // The handler never reinitializes: a well-formed request with the right
     // password is refused as SERVICE_REQUEST_DENIED.
     match answer_to(&mut h, service, &reinitialize(Some("secret"), &[])).await {
         Apdu::Error(error) => assert_eq!(

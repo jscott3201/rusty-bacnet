@@ -171,6 +171,15 @@ impl super::ServerConfig {
                 ));
             }
         }
+        // Without a handler every ReinitializeDevice is refused before its
+        // password is compared, so a password alone would be taken and
+        // then guard nothing (#2886's rule).
+        if self.reinit_password.is_some() && self.on_reinitialize.is_none() {
+            return Err(Error::invalid_config(
+                "reinit_password needs on_reinitialize: without a handler every \
+                 ReinitializeDevice is refused and the password is never compared",
+            ));
+        }
         if let Some(restriction) = &self.dcc_source_restriction {
             restriction.validate_policy(self.dcc_policy)?;
         }
