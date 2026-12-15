@@ -190,7 +190,6 @@ impl BACnetServer {
             apdu_segment_timeout_ms,
             "apdu_segment_timeout_ms",
         )?;
-        let reinitialize = crate::reinitialize::parse(on_reinitialize, after_reinitialize)?;
         let sc_npdu_admission_policy =
             crate::sc_npdu::policy(transport, sc_npdu_per_origin_limit, sc_control_rate_limit)?;
         let segmentation_supported = super::constructor_budgets::segmentation(
@@ -217,61 +216,49 @@ impl BACnetServer {
             multicast,
         )?;
         super::constructor_budgets::registered_network_port(registered_network_port, transport)?;
-        let crate::mutation_policy::MutationSetting {
-            mode: mutation_policy,
-            callback: mutation_callback,
-        } = mutation_policy;
-        let super::constructor_budgets::DccConfiguration {
-            policy: dcc_policy,
-            source_restriction: dcc_source_restriction,
-            disable_rate_limit: dcc_disable_rate_limit,
-        } = super::constructor_budgets::dcc_configuration(
+        let settings = crate::server::ServerKeywordArgs {
+            mutation_policy,
+            dcc_password,
             dcc_policy,
-            &dcc_password,
             dcc_source_restriction,
             dcc_disable_rate_limit,
-        )?;
-        crate::reinitialize::password_limit("reinit_password", &reinit_password)?;
-        let super::constructor_budgets::Budgets {
-            request_admission_policy,
-            read_property_multiple_budget,
-            get_alarm_summary_budget,
-            get_enrollment_summary_budget,
-            atomic_read_file_budget,
-            atomic_write_file_budget,
-            read_range_budget,
-            get_event_information_budget,
-        } = super::constructor_budgets::budgets(super::constructor_budgets::BudgetKeywords {
-            max_confirmed_in_flight,
-            max_unconfirmed_in_flight,
-            max_confirmed_in_flight_per_peer,
-            max_unconfirmed_in_flight_per_peer,
-            confirmed_recovery_reserve,
-            max_recovery_in_flight_per_peer,
-            max_segmented_responses_per_peer,
-            rpm_max_result_elements,
-            rpm_max_service_ack_bytes,
-            alarm_summary_max_objects,
-            alarm_summary_max_service_ack_bytes,
-            enrollment_summary_max_objects,
-            enrollment_summary_max_service_ack_bytes,
-            atomic_read_file_max_requested_stream_octets,
-            atomic_read_file_max_requested_records,
-            atomic_read_file_max_service_ack_bytes,
-            atomic_write_file_max_stream_payload_octets,
-            atomic_write_file_max_records,
-            atomic_write_file_max_record_payload_bytes,
-            read_range_max_returned_items,
-            read_range_max_service_ack_bytes,
-            event_information_max_objects,
-            event_information_max_returned_summaries,
-            event_information_max_service_ack_bytes,
-        })?;
-        let cov_policy = super::cov_policy::cov_policy(cov_policy)?;
-        let time_sync_policy = super::time_sync_policy::time_sync_policy(time_sync_policy)?;
-        let password_throttle = super::password_throttle::password_throttle(password_throttle)?;
-        let clock_zone = server::ClockConfig::new(utc_offset_minutes, daylight_savings)
-            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+            reinit_password,
+            password_throttle,
+            on_reinitialize,
+            after_reinitialize,
+            budgets: super::constructor_budgets::BudgetKeywords {
+                max_confirmed_in_flight,
+                max_unconfirmed_in_flight,
+                max_confirmed_in_flight_per_peer,
+                max_unconfirmed_in_flight_per_peer,
+                confirmed_recovery_reserve,
+                max_recovery_in_flight_per_peer,
+                max_segmented_responses_per_peer,
+                rpm_max_result_elements,
+                rpm_max_service_ack_bytes,
+                alarm_summary_max_objects,
+                alarm_summary_max_service_ack_bytes,
+                enrollment_summary_max_objects,
+                enrollment_summary_max_service_ack_bytes,
+                atomic_read_file_max_requested_stream_octets,
+                atomic_read_file_max_requested_records,
+                atomic_read_file_max_service_ack_bytes,
+                atomic_write_file_max_stream_payload_octets,
+                atomic_write_file_max_records,
+                atomic_write_file_max_record_payload_bytes,
+                read_range_max_returned_items,
+                read_range_max_service_ack_bytes,
+                event_information_max_objects,
+                event_information_max_returned_summaries,
+                event_information_max_service_ack_bytes,
+            },
+            cov_policy,
+            time_sync_policy,
+            utc_offset_minutes,
+            daylight_savings,
+            clock_zone_writable,
+        }
+        .parse()?;
         let device_storage = crate::object_options::device_storage(device_storage_path)?;
         if transport == "sc" {
             crate::tls::required_sc_credentials(
@@ -334,27 +321,7 @@ impl BACnetServer {
                     reply_timeout_ms: mstp_reply_timeout_ms,
                 },
             },
-            dcc_password,
-            mutation_policy,
-            mutation_callback,
-            dcc_policy,
-            dcc_source_restriction,
-            dcc_disable_rate_limit,
-            reinit_password,
-            password_throttle,
-            reinitialize,
-            request_admission_policy,
-            read_property_multiple_budget,
-            get_alarm_summary_budget,
-            get_enrollment_summary_budget,
-            atomic_read_file_budget,
-            atomic_write_file_budget,
-            read_range_budget,
-            get_event_information_budget,
-            cov_policy,
-            time_sync_policy,
-            clock_zone,
-            clock_zone_writable,
+            settings,
             device_storage,
             audit_notification_sink: None,
             audit_reporters: None,

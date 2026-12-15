@@ -100,7 +100,7 @@ BACnetServer(
     dcc_password: Optional[str] = None,
     reinit_password: Optional[str] = None,
     *,
-    mutation_policy: Literal["permissive", "deny_all"] | MutationHandler = ...,
+    mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler = ...,
     dcc_policy: str = "deny_all",
     dcc_source_restriction: list[tuple[int | None, bytes]] | None = None,
     dcc_disable_rate_limit: tuple[int, int] | None = None,
@@ -177,6 +177,18 @@ name; any other value raises ValueError. None, the default, is
 `sc_peer_chain_limit` (#2891), `sc_hub_name_check` and
 `sc_hub_key_pins` (#2855), and `sc_authentication` (#2872),
 each SC only, else ValueError: as on `BACnetClient`.
+
+`mutation_policy` (keyword-only, default `"permissive"`): who
+may change the server's objects. `"permissive"` lets every peer,
+`"deny_all"` none, COV subscriptions included, and a callable
+decides each mutation from its `MutationContext`.
+`"read_only"` (#2617) refuses every write, create, delete, list
+change, file write and WriteGroup Channel write and answers the
+three COV subscription services: the stance of the Rust
+`read_only_server()`. It leaves time synchronization to
+`time_sync_policy`; `{"enabled": False}` there keeps peers off
+the clock too. Any other string raises ValueError, any other type
+TypeError.
 
 `dcc_password` and `reinit_password` hold 1 to 20
 characters; a longer one (#2060) or an empty one (#2094) raises

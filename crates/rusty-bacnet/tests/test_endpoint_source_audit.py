@@ -93,10 +93,12 @@ class EndpointSourceAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(found[1]["invoke_id"])
 
     async def test_a_policy_that_decides_writes_takes_a_source_reporter(self):
-        # The read-only default, "deny_all" and a callable each decide every
-        # mutation, so the session takes the source Reporter beside them
-        # (#2617); "permissive" is refused (test_bad_keywords_are_refused).
-        for count, policy in enumerate(("deny_all", lambda context: False), start=1):
+        # The read-only default, "read_only", "deny_all" and a callable each
+        # decide every mutation, so the session takes the source Reporter
+        # beside them (#2617); "permissive" is refused
+        # (test_bad_keywords_are_refused).
+        policies = ("read_only", "deny_all", lambda context: False)
+        for count, policy in enumerate(policies, start=1):
             with self.subTest(policy=policy):
                 owner = endpoint(self.destination, mutation_policy=policy)
                 owner.add_audit_reporter(1, "Source", audit_level="audit_all",

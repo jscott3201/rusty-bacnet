@@ -4956,7 +4956,7 @@ server = BACnetServer(
     apdu_segment_timeout_ms=5000, # keyword-only; shared Device/runtime segment timeout
     protocol_revision=22,        # keyword-only; the claimed Protocol_Revision: 22, 23 or 24
     # SC options same as BACnetClient
-    mutation_policy="permissive", # keyword-only; "deny_all", or a callable deciding each mutation
+    mutation_policy="permissive", # keyword-only; "deny_all", "read_only", or a callable deciding each mutation
     dcc_password=None,           # 1 to 20 characters ("" raises); password alone does not enable DCC
     dcc_policy="deny_all",       # keyword-only; explicit require_password or INSECURE legacy_permissive
     dcc_source_restriction=None, # optional list[(network_or_None, bytes)]; [] denies all; requires require_password
@@ -7533,6 +7533,14 @@ failed-reference error shape. It also denies each Channel write of an inbound
 WriteGroup, silently, since nothing answers one. Remote reads and trusted local
 writes still work.
 
+`mutation_policy="read_only"` (#2617) denies the same writes, creates,
+deletes, list changes, file writes and WriteGroup Channel writes, and answers
+the three COV subscription services, so peers can watch the device but not
+change it. It is the stance of the Rust `read_only_server()` and of an
+endpoint given no `mutation_policy`. Time synchronization is not a mutation:
+`time_sync_policy` decides it, so pass `time_sync_policy={"enabled": False}`
+beside it to keep peers off the clock too.
+
 `mutation_policy` also takes a callable (#1966), asked about every mutation
 `"deny_all"` covers, wherever the Rust `ServerPolicy::authorize_mutation` is:
 once per WritePropertyMultiple element and once per Channel an inbound
@@ -8763,8 +8771,9 @@ async with endpoint:
   which both roles use while they segment. `client()` reassembles a
   segmented COV notification while the Device takes segments (#2646).
 - **Who may write.** The keyword-only `mutation_policy` takes what
-  `BACnetServer`'s does: `"permissive"` (any peer), `"deny_all"` (no peer,
-  COV subscriptions included) or a callable that gets a `MutationContext`
+  `BACnetServer`'s does: `"permissive"` (any peer), `"read_only"` (no peer
+  writes, creates or deletes; COV subscriptions answered), `"deny_all"` (no
+  peer, COV subscriptions included) or a callable that gets a `MutationContext`
   for each covered mutation of every object and returns a bool, with that
   keyword's fail-closed rules (see
   [Server authorization policy](mutation-policy.md)). **Without it the
@@ -8913,8 +8922,8 @@ endpoint.add_audit_reporter(1, "Source", audit_level="audit_all",
   binding starts, records nothing, and the Reporter's Reliability reads
   CONFIGURATION_ERROR.
 - The Reporter needs `audit_recipient` and a server whose `mutation_policy`
-  decides writes: the read-only default, `"deny_all"` or a callable, never
-  `"permissive"` (`ValueError`). The Device's Audit recipient is writable,
+  decides writes: the read-only default or `"read_only"`, `"deny_all"` or a
+  callable, never `"permissive"` (`ValueError`). The Device's Audit recipient is writable,
   and a policy that allows every peer lets any of them redirect the audit
   trail, so a callable should allow that write only from the sources you
   trust. A peer's write of the recipient that the policy allows is recorded
@@ -9959,7 +9968,7 @@ Native code retains a verified direct leaf fingerprint
 and connection incarnation through queued server work, duplicate/replay admission,
 and partial request reassembly. Python does not expose a principal authorizer or
 the direct listener through this API; its `mutation_policy` is `permissive`,
-`deny_all` or a callable whose `MutationContext.principal` is always `None` (see
+`read_only`, `deny_all` or a callable whose `MutationContext.principal` is always `None` (see
 [Runtime Object Access](#runtime-object-access)). The Rust identity APIs are new in
 0.12.0. Hub admission's scope-only channel assertion and Hub-relayed application
 traffic never become downstream direct leaf identities. See the
