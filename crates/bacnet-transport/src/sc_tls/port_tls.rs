@@ -2,7 +2,8 @@
 //! dials and its port (#2852, design note §6.5 and §6.6).
 //!
 //! [`ScPortTls`] holds the configuration in effect. A link dials its hub
-//! through it ([`ScPortTls::connect`]), and the port reads and changes it
+//! through it ([`ScPortTls::connect`], or an
+//! [`ScHubDialer`](crate::sc::ScHubDialer)), and the port reads and changes it
 //! through the link's [`ScPortStatus`](bacnet_types::sc_port::ScPortStatus):
 //!
 //! - **Before the first connection**, [`ScPortTls::restore_stored`] puts
@@ -21,15 +22,18 @@
 //!   check on it, with no guard held. The swap replaces the configuration
 //!   and moves the generation on, at once. Its reconnect, run after the
 //!   reply, tells the receive loop to give up the hub connection, which
-//!   recovery dials again under the new configuration, and retires every
-//!   direct connection.
+//!   recovery dials again under the new configuration, and retires each
+//!   direct connection the port no longer admits. A swap of the
+//!   direct-connect settings alone leaves the generation but moves a swap
+//!   count: every preparation made before any other swap is refused.
 //!
 //! **Direct connections** go through it too, on a link that dials them
 //! with [`ScTransport::with_direct_port_tls`] and accepts them with a
 //! listener from [`DirectAcceptConfig::for_port`]: each dial and accept
 //! takes the configuration in effect, and the direct-connect settings in
 //! effect turn each role on or off. A role turned off refuses new
-//! connections from the swap on, and its reconnect retires those it has.
+//! connections from the swap on, and its reconnect retires those it has;
+//! a connection admitted under the configuration in effect stays.
 //!
 //! **Generations.** Each configuration the swap installs has its own TLS
 //! configurations, so no session made under the old trust is resumed.
@@ -105,6 +109,11 @@ struct State {
     certificates: Option<ScPortCertificatePems>,
     /// Moved on by each swap that changes `config`.
     generation: u64,
+    /// Moved on by every swap, of the configuration or of the direct
+    /// settings alone: a preparation made before another swap is
+    /// refused, since what it checked (whether the port accepts, for
+    /// one) may have changed since.
+    swaps: u64,
     /// The stored set [`ScPortTls::restore_stored`] put in force, and the
     /// refusal its date alone made.
     restored: Option<(ScPortChanges, Option<ScPortRefusal>)>,
@@ -172,6 +181,7 @@ impl ScPortTls {
                     config,
                     certificates,
                     generation: 0,
+                    swaps: 0,
                     restored: None,
                     dialled: false,
                     hub_chain: None,
@@ -289,6 +299,22 @@ impl ScPortTls {
         }
     }
 
+    /// Stop retiring the members of `membership`: its link dials through
+    /// another configuration now.
+    pub(crate) fn unbind_direct(&self, membership: &Arc<DirectMembership>) {
+        let mut state = self.shared.state.locked();
+        state
+            .directs
+            .retain(|bound| bound.as_ptr() != Arc::as_ptr(membership));
+    }
+
+    /// Whether this retires the members of `membership`.
+    #[cfg(test)]
+    pub(crate) fn binds_direct(&self, membership: &Arc<DirectMembership>) -> bool {
+        let state = self.shared.state.locked();
+        (state.directs.iter()).any(|bound| bound.as_ptr() == Arc::as_ptr(membership))
+    }
+
     /// Whether `other` is this configuration, not one like it.
     pub(crate) fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.shared, &other.shared)
@@ -399,8 +425,15 @@ impl ScPortTls {
         let (running, generation, chains) = {
             let state = self.shared.state.locked();
             let chains = (state.taken_chain.clone(), state.hub_chain.clone());
-            (state.config.clone(), state.generation, chains)
+            (
+                state.config.clone(),
+                (state.generation, state.swaps),
+                chains,
+            )
         };
+        // Read after the swap count, so a swap that changes it in between
+        // is caught at the swap.
+        let (generation, swaps) = generation;
         let accepting = built.accept && self.accepts();
         let config = running.prepare_port_changes(changes, accepting)?;
         if let Some(config) = &config {
@@ -417,7 +450,7 @@ impl ScPortTls {
         }
         Ok(Box::new(Swap {
             port: self.clone(),
-            generation,
+            swaps,
             config,
             changes: changes.clone(),
         }))
@@ -598,61 +631,52 @@ impl ScPortSwap for Unchanged {
 /// direct-connect settings written.
 struct Swap {
     port: ScPortTls,
-    /// The generation it was prepared against.
-    generation: u64,
+    /// The swap count it was prepared against.
+    swaps: u64,
     config: Option<ScNodeTlsConfig>,
     changes: ScPortChanges,
 }
 
 impl ScPortSwap for Swap {
     /// Replace the configuration and the settings, at once: no I/O and no
-    /// verification. Refused when another swap was made since the
-    /// preparation. The reconnect moves the sweep on and retires every
-    /// direct connection when the configuration changed, and otherwise
-    /// retires those of each role turned off; it neither blocks nor
+    /// verification. Refused when another swap, of either kind, was made
+    /// since the preparation. The reconnect moves the sweep on when the
+    /// configuration changed, and retires each direct connection the port
+    /// no longer admits (made under an older configuration, or for a role
+    /// now off); one admitted since the swap stays. It neither blocks nor
     /// spawns.
     fn swap(self: Box<Self>) -> Result<ScPortReconnect, ScPortRefusal> {
         let Self {
             port,
-            generation,
+            swaps,
             config,
             changes,
         } = *self;
-        let (next, off, directs) = {
+        let (next, directs) = {
             let mut state = port.shared.state.locked();
-            if state.generation != generation {
+            if state.swaps != swaps {
                 return Err(ScPortRefusal::new(
                     (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA),
                     "the link changed since the preparation",
                 ));
             }
+            state.swaps += 1;
             let renewed = config.is_some();
             if let Some(config) = config {
                 state.generation += 1;
                 state.config = config;
                 state.certificates = changes.certificates.clone();
             }
-            let off = [DirectRole::Outbound, DirectRole::Accepted].map(|role| {
-                let turned_off = match role {
-                    DirectRole::Outbound => changes.direct_initiate,
-                    DirectRole::Accepted => changes.direct_accept,
-                } == Some(false);
-                renewed || (turned_off && port.role_on(role))
-            });
             port.set_roles(&changes);
             let next = renewed.then_some(state.generation);
-            (next, off, state.directs.clone())
+            (next, state.directs.clone())
         };
-        if next.is_none() && off == [false, false] {
-            return Ok(ScPortReconnect::none());
-        }
         Ok(ScPortReconnect::new(move || {
             if let Some(next) = next {
                 port.shared.sweeps.send_replace(next);
             }
-            let [outbound, accepted] = off;
             for membership in directs.iter().filter_map(Weak::upgrade) {
-                membership.retire_roles(outbound, accepted);
+                membership.retire_unadmitted();
             }
         }))
     }

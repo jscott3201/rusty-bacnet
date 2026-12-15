@@ -401,8 +401,8 @@ fn a_dial_is_admitted_only_under_the_configuration_in_effect() {
     let port = ScPortTls::new(site.node(&[&site.first]));
     let membership = Arc::new(DirectMembership::default());
     port.bind_direct(&membership);
-    let commit = |trust| {
-        let claim = Claim::unverified(PEER_UUID, PEER_VMAC);
+    let commit = |peer: u8, trust| {
+        let claim = Claim::unverified([peer; 16], [0x02, 0, 0, 0, 0, peer]);
         let role = DirectRole::Outbound;
         let reservation = membership.reserve(claim, LISTENER_UUID, LISTENER_VMAC, role, 4);
         reservation.unwrap().under(trust).commit()
@@ -410,22 +410,34 @@ fn a_dial_is_admitted_only_under_the_configuration_in_effect() {
 
     let (_, admitted) = port.for_direct(DirectRole::Outbound).unwrap();
     let (_, overtaken) = port.for_direct(DirectRole::Outbound).unwrap();
-    let held = commit(Some(admitted));
+    let held = commit(0x43, Some(admitted));
     assert!(held.is_current());
     let swap = port.prepare(&written(site.set_of(&site.first)), BOTH);
     let reconnect = swap.unwrap().swap().unwrap();
-    let late = commit(Some(overtaken));
+    let late = commit(0x43, Some(overtaken));
     assert!(!late.is_current(), "a dial across the swap was admitted");
     assert!(held.is_current(), "a stale commit replaced the member");
+    // Admitted under the new configuration before the reconnect runs.
+    let (_, fresh) = port.for_direct(DirectRole::Outbound).unwrap();
+    let since = commit(0x44, Some(fresh));
+    assert!(since.is_current());
     reconnect.run();
     assert!(!held.is_current(), "the reconnect left a member");
+    assert!(
+        since.is_current(),
+        "the reconnect retired one the new trust admits"
+    );
 
     let (_, before_off) = port.for_direct(DirectRole::Outbound).unwrap();
     let mut off = ScPortChanges::default();
     off.direct_initiate = Some(false);
     port.prepare(&off, BOTH).unwrap().swap().unwrap().run();
     assert!(port.for_direct(DirectRole::Outbound).is_none());
-    assert!(!commit(Some(before_off)).is_current(), "a role turned off");
+    assert!(
+        !commit(0x45, Some(before_off)).is_current(),
+        "a role turned off"
+    );
+    assert!(!since.is_current(), "the role turned off kept its member");
 }
 
 /// A link whose hub dials, direct dials and listener all go through the
@@ -484,4 +496,33 @@ async fn a_link_with_direct_functions_bound_to_the_port_takes_changes() {
     let _rx = bounded(transport.start()).await.unwrap();
     assert!(!transport.link_monitor().can_change());
     transport.stop().await.unwrap();
+}
+
+/// A preparation is refused once any other swap was made since, a change
+/// of a direct-connect setting alone included: a certificate change
+/// prepared while accept was off was not checked for serving, so it may
+/// not run once accept is on.
+#[test]
+fn a_swap_of_the_settings_alone_overtakes_an_older_preparation() {
+    let site = Site::new();
+    let port = ScPortTls::new(site.node(&[&site.first]));
+    port.prepare(&accept_set_to(false), BOTH)
+        .unwrap()
+        .swap()
+        .unwrap()
+        .run();
+    let unchecked = port
+        .prepare(&written(site.set_of(&site.first)), BOTH)
+        .unwrap();
+    port.prepare(&accept_set_to(true), BOTH)
+        .unwrap()
+        .swap()
+        .unwrap()
+        .run();
+    let Err(refusal) = unchecked.swap() else {
+        panic!("a certificate swap prepared before accept was turned on ran");
+    };
+    let said = format!("{refusal:?}");
+    assert!(said.contains("changed since the preparation"), "{said}");
+    assert!(port.accepts());
 }

@@ -201,6 +201,9 @@ mod file {
     #[derive(Clone, Debug)]
     struct PortFile {
         path: PathBuf,
+        /// The file as two values naming it are compared: its directory
+        /// canonicalized when it exists, then its name.
+        key: PathBuf,
         holder: Arc<Mutex<Option<ObjectIdentifier>>>,
     }
 
@@ -236,8 +239,11 @@ mod file {
 
         /// Keep `port`'s state in the file at `path`, a file of its own
         /// with its own lock. Refuses a path as [`new`](Self::new) does, a
-        /// path this value already names (compared as given, so name each
-        /// file by one spelling), and a port named before.
+        /// file this value already names, and a port named before. Two
+        /// paths name one file when their directories are one once
+        /// canonicalized (links and `.` or `..` resolved) and the names
+        /// match; a directory that does not exist yet is compared as
+        /// given.
         pub fn with_port(
             mut self,
             port: ObjectIdentifier,
@@ -245,7 +251,7 @@ mod file {
         ) -> Result<Self, Error> {
             let file = PortFile::new(path.as_ref())?;
             let mut files = core::iter::once(&self.first).chain(self.named.iter().map(|(_, f)| f));
-            if files.any(|named| named.path == file.path) {
+            if files.any(|named| named.key == file.key) {
                 return Err(file.refused(&file.path, "file is named for another port already"));
             }
             if self.named.iter().any(|(named, _)| *named == port) {
@@ -321,8 +327,21 @@ mod file {
                     "BACnet/SC port persistence path must name a file",
                 )));
             }
+            let key = match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) => {
+                    let parent = if parent.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        parent
+                    };
+                    let canonical = fs::canonicalize(parent).unwrap_or_else(|_| parent.into());
+                    canonical.join(name)
+                }
+                _ => path.to_path_buf(),
+            };
             Ok(Self {
                 path: path.to_path_buf(),
+                key,
                 holder: Arc::default(),
             })
         }

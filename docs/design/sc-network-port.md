@@ -2302,10 +2302,9 @@ that implements `restore` has it.
 
 ### 6.19 As built (PR 3b-4, part 2)
 
-This part is the direct path, the lent-hub rule, the reconnect's
-runtime handle, one store per port, and two review items of part 1.
-`ScHubDialer` and the endpoint's `ScHubLink` are not bound here: see
-the end of this section.
+This part is the direct path, `ScHubDialer` and the endpoint's link,
+the lent-hub rule, the reconnect's runtime handle, one store per port,
+and two review items of part 1.
 
 **What was built.**
 
@@ -2321,14 +2320,27 @@ the end of this section.
   taken (tested over real TLS, an accept begun before a swap whose
   Connect-Request comes after it). A direct dialer or listener of any
   other configuration unbinds the link, which then takes no change.
-- *The swap* retires every direct connection made under the old
-  generation (`retire_roles`, from the activation's reconnect), and an
-  enable turned off retires that role's connections. Turning accept off
-  seals the listener: it still holds its socket, and closes each new
-  TCP connection before TLS; turned on, it takes peers again. Turning
-  initiate off stops discovery's dials and the send path's direct
-  route; on, they run again. The registry is not sealed by either, so
-  each can turn back on.
+- *The swap* retires each direct connection the port no longer admits
+  (`retire_unadmitted`, from the activation's reconnect): one made under
+  an older generation, or for a role now off. Each member keeps the
+  configuration and generation it was admitted under, so one admitted
+  between the swap and its reconnect stays (review of part 2). Turning
+  accept off seals the listener: it still holds its socket, and closes
+  each new TCP connection before TLS; turned on, it takes peers again.
+  Turning initiate off stops discovery's dials and the send path's
+  direct route (a unicast goes to the hub with no Address-Resolution);
+  on, they run again. The registry is not sealed by either, so each can
+  turn back on. A connection closed at admission is logged at debug.
+- *Every swap counts.* A swap of the direct-connect settings alone
+  leaves the generation (nothing to sweep) but moves a swap count, and a
+  preparation made before any other swap is refused at its swap. A
+  certificate change prepared while accept was off skips the serving
+  check, so it may not run once a later swap has turned accept on
+  (review of part 2).
+- *A dialer of the link's own.* `with_direct_tls` or
+  `with_custom_direct_dialer` after `with_direct_port_tls` forgets the
+  port: discovery no longer follows its initiate setting, and the port's
+  activations no longer retire the link's members.
 - *Storage before the first connection.* A link with direct functions
   bound to the port restores the stored set, enables included, through
   `ScPortTls::restore_stored` before its first dial or accept, and
@@ -2345,7 +2357,8 @@ the end of this section.
   runtime it runs the reconnects at once. It never runs while that
   runtime shuts down: a task spawned then is dropped unpolled.
 - *One store per port.* `FileScPortPersistence::with_port` gives a port
-  a file of its own, with its own lock held across each load and save,
+  a file of its own (two paths name one file when their directories are
+  one once canonicalized), with its own lock held across each load and save,
   so two saves of one port never overlap and another port's file is not
   held up. `new`'s file serves the first port that uses it and refuses
   any other, saying to give it its own file; before this, a second port's
@@ -2358,15 +2371,23 @@ the end of this section.
   (tested on a multi-thread runtime, the stop set while the sweep waits
   for the lock).
 
-**Not built here: `ScHubDialer` and the endpoint's link.** The endpoint
-has no store for a port's state: nothing in `bacnet-endpoint` holds an
-`ScPortPersistence`, and the transport cannot reach one (it does not
-depend on `bacnet-objects`). Restoring before `link.open` first needs a
-decision on where the endpoint takes its store from: a node builder
-setting of its own, or the seated server's configuration, which is
-built after the link opens. Until then those links connect before the
-start finds a stored set, and the start refuses it: the window of
-2026-12-13, unchanged for them.
+- *`ScHubDialer` and the endpoint's link* (Decision (maintainer,
+  2026-12-14)). `ScHubDialer` makes one `ScPortTls` from the
+  configuration it is given, dials every hub through it (the first
+  dial, and each redial of either hub), and binds the transport to it;
+  `ScHubLink` gives it to its owner (`LinkSpec::sc_port_tls`). Before
+  `link.open`, a node reads its store from the server builder given to
+  `NodeBuilder::server` (`ServerBuilder::sc_port_store`, the
+  `sc_port_persistence` the server's start reads, so the two cannot
+  disagree) and puts the stored set in force with the SC server
+  builder's rule, now public as `restore_sc_port_before_dial`. The ports
+  are those of the node's database, or of one built from its identity
+  when none was given. A refused set refuses the build before any
+  connection; a node without a server has no Network Port object and
+  restores nothing. The window of 2026-12-13 is closed for these links
+  (tested on a real hub: the stored trust holds from the first dial, a
+  refused set makes no connection, and the server's start finds the set
+  running). It stays open only for a link the application dials itself.
 
 **For 3c.** The signing request, the claim-24 conditions in place of the
 refusal, client commands, and the Python port API (part 2c).

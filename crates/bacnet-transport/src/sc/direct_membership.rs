@@ -84,6 +84,10 @@ struct Entry {
     /// so the list of them is bounded by the accepted-peer limit.
     #[cfg(feature = "sc-tls")]
     session: Option<DirectSession>,
+    /// The port configuration the connection was made through, and its
+    /// generation (#2852): `None` for a link of its own TLS.
+    #[cfg(feature = "sc-tls")]
+    trust: Option<crate::sc_tls::PortTrust>,
 }
 
 /// What a direct listener keeps about an accepted peer's TLS session: the
@@ -281,6 +285,8 @@ impl DirectMembership {
                 route: None,
                 #[cfg(feature = "sc-tls")]
                 session: None,
+                #[cfg(feature = "sc-tls")]
+                trust: None,
             },
         );
         Ok(Reservation {
@@ -302,20 +308,19 @@ impl DirectMembership {
             .find(|entry| &entry.vmac == vmac)
             .and_then(|entry| entry.route.clone())
     }
-    /// Retire every established member, without sealing: those this node
-    /// dialled when `outbound`, those it accepted when `accepted`. An
-    /// activation's reconnect (#2852); a connection committed later is
-    /// judged by its own admission.
+    /// Retire, without sealing, each established member its port no
+    /// longer admits: made under a configuration an activation replaced,
+    /// or for a role now off. An activation's reconnect (#2852); a member
+    /// admitted since the swap stays, and one committed later is judged by
+    /// its own admission. Takes the port's lock under this one, the
+    /// order every caller keeps.
     #[cfg(feature = "sc-tls")]
-    pub(crate) fn retire_roles(&self, outbound: bool, accepted: bool) {
+    pub(crate) fn retire_unadmitted(&self) {
         let mut state = self.state.locked();
-        let retires = |role| match role {
-            DirectRole::Outbound => outbound,
-            DirectRole::Accepted => accepted,
-        };
         let mut retired = Vec::new();
         state.established.retain(|generation, entry| {
-            let retire = retires(entry.role);
+            let admitted = |trust: &crate::sc_tls::PortTrust| trust.admits(entry.role);
+            let retire = !entry.trust.as_ref().is_none_or(admitted);
             if retire {
                 entry.retired.send_replace(true);
                 retired.push(*generation);
@@ -445,8 +450,20 @@ impl Reservation {
         // before its swap.
         #[cfg(feature = "sc-tls")]
         let stale = (self.trust.as_ref()).is_some_and(|trust| !trust.admits(entry.role));
+        #[cfg(feature = "sc-tls")]
+        {
+            entry.trust = self.trust.take();
+        }
         #[cfg(not(feature = "sc-tls"))]
         let stale = false;
+        if stale {
+            tracing::debug!(
+                vmac = ?entry.vmac,
+                role = ?entry.role,
+                "BACnet/SC direct connection closed at admission: made under a TLS \
+                 configuration an activation replaced, or for a role now off"
+            );
+        }
         let previous = state
             .established
             .values()

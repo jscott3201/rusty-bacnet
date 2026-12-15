@@ -683,3 +683,7 @@ async fn interop_repeated_send_uses_cache_without_stall() {
 
 #[path = "direct_send_disposition_tests.rs"]
 mod disposition;
+
+#[cfg(feature = "sc-tls")]
+#[path = "direct_port_discovery_tests.rs"]
+mod port;

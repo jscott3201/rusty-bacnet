@@ -333,6 +333,8 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     {
         // A dial of the application's own (#2852).
         self.observer.unbind_port_tls();
+        #[cfg(feature = "sc-tls")]
+        self.forget_direct_port();
         let shared = match self.direct.take() {
             Some(shared) => shared,
             None => Arc::new(DirectShared::new(self.direct_membership.clone())),
@@ -357,6 +359,7 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     #[cfg(feature = "sc-tls")]
     pub fn with_direct_tls(mut self, config: crate::sc_tls::ScNodeTlsConfig) -> Self {
         self.observer.unbind_port_tls();
+        self.forget_direct_port();
         self = self.with_direct_discovery(true);
         if let Some(shared) = &self.direct {
             *shared
@@ -394,6 +397,17 @@ impl<W: WebSocketPort> super::ScTransport<W> {
                 .expect("builder has no active dial") = Some(DirectDialer::Port(port.clone()));
         }
         self
+    }
+
+    /// Forget the port configuration [`with_direct_port_tls`](Self::with_direct_port_tls)
+    /// gave: discovery no longer follows its initiate setting, and its
+    /// activations no longer retire this link's members.
+    #[cfg(feature = "sc-tls")]
+    fn forget_direct_port(&self) {
+        let port = (self.direct.as_ref()).and_then(|shared| shared.port.locked().take());
+        if let Some(port) = port {
+            port.unbind_direct(&self.direct_membership);
+        }
     }
 
     #[cfg(all(test, feature = "sc-tls"))]

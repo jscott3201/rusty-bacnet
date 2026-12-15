@@ -598,6 +598,18 @@ fn a_second_port_is_given_a_file_of_its_own() {
     let other = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 4).unwrap();
     let shared = store.clone().with_port(other, scratch.file("port-2"));
     assert!(refused_with(&shared.unwrap_err(), "another port"));
+    // Another spelling of the same file is the same file.
+    fs::create_dir(scratch.file("sub")).unwrap();
+    for spelled in [
+        scratch.0.join(".").join("port-2"),
+        scratch.0.join("sub").join("..").join("port-2"),
+    ] {
+        let shared = store.clone().with_port(other, &spelled);
+        assert!(
+            refused_with(&shared.unwrap_err(), "another port"),
+            "{spelled:?}"
+        );
+    }
     let twice = store.with_port(second_port(), scratch.file("port-4"));
     assert!(refused_with(&twice.unwrap_err(), "one file"));
 }
