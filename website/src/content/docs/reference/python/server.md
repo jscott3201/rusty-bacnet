@@ -192,7 +192,10 @@ TypeError.
 
 `dcc_password` and `reinit_password` hold 1 to 20
 characters; a longer one (#2060) or an empty one (#2094) raises
-ValueError here. None configures no password.
+ValueError here. None configures no password. `reinit_password`
+needs `on_reinitialize`: without a handler every
+ReinitializeDevice is refused before its password is compared, so
+`start()` raises BacnetError naming both.
 
 `password_throttle` (keyword-only, default None: the defaults): a
 `PasswordThrottle` dict for the throttle on wrong `dcc_password`

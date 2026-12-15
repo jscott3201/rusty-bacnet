@@ -20,12 +20,14 @@ use pyo3::types::PyDict;
 
 use crate::app_transport::AppTransport;
 use crate::endpoint::common::{
-    PendingObject, build_database, build_identity, build_pending_boxes, not_running, owner_error,
-    parse_device_uuid, parse_segmentation, pending_group, with_sc_port,
+    PendingObject, build_pending_boxes, parse_segmentation, pending_group,
 };
-use crate::endpoint::lifecycle::Lifecycle;
-use crate::endpoint::running::Running;
 use crate::errors::to_py_err;
+use crate::node::Lifecycle;
+use crate::node::Running;
+use crate::node::identity::{
+    build_database, build_identity, not_running, owner_error, parse_device_uuid, with_sc_port,
+};
 use crate::sc_events::{FirstScEvents, PyScEventIterator, PyScLinkStatus};
 use crate::types::{PyReadAccessSpec, PySegmentation};
 
@@ -46,7 +48,7 @@ struct ScEndpointConfig {
     /// The full server's keywords (#2617).
     server: super::server_role::ServerKeywords,
     /// The source Audit Reporter keywords, if any (#2357).
-    source_audit: Option<super::source_audit::SourceAuditKeywords>,
+    source_audit: Option<crate::node::source_audit::SourceAuditKeywords>,
     /// The `reconnect` keyword's policy, if any (#1946).
     reconnect: Option<ScReconnectConfig>,
     /// The `sc_failover_hub` URL, if any; needs `reconnect`.
@@ -312,7 +314,7 @@ impl PyScEndpoint {
         audit_device_bindings: Option<
             Vec<(
                 crate::types::PyObjectIdentifier,
-                super::source_audit::BindingAddress,
+                crate::node::source_audit::BindingAddress,
             )>,
         >,
         reconnect: Option<PyRef<'_, crate::sc_reconnect::PyScReconnect>>,
@@ -419,12 +421,12 @@ impl PyScEndpoint {
             vmac,
             profile,
         )?;
-        let source_audit = super::source_audit::SourceAuditKeywords::parse(
+        let source_audit = crate::node::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,
             audit_recipient,
             audit_device_bindings,
             device_instance,
-            super::source_audit::AuditLink::Sc(vmac),
+            crate::node::source_audit::AuditLink::Sc(vmac),
             server.decides_mutations(),
         )?;
         Ok(Self {
@@ -544,14 +546,14 @@ impl PyScEndpoint {
     /// `connection_status()`, or this endpoint's `connection_events()`,
     /// whose first call holds the events from the start.
     fn client<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let client = super::running::client(py, self.lifecycle.session.clone(), "sc")?;
+        let client = crate::node::running::client(py, self.lifecycle.session.clone(), "sc")?;
         crate::py_async::future_into_py(py, client)
     }
 
     /// The `BACnetServer` the endpoint's node runs on its hub
     /// connection (#2617), as `BipEndpoint.server()` gives one.
     fn server<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let server = super::running::server(
+        let server = crate::node::running::server(
             self.lifecycle.session.clone(),
             "sc",
             self.config.identity.clone(),

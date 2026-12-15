@@ -24,12 +24,15 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use crate::endpoint::common::{
-    PendingObject, build_database, build_identity, build_pending_boxes, not_running, owner_error,
-    parse_device_uuid, parse_ipv4, parse_segmentation, pending_group, with_bip_port,
+    PendingObject, build_pending_boxes, parse_segmentation, pending_group,
 };
-use crate::endpoint::lifecycle::Lifecycle;
-use crate::endpoint::running::Running;
 use crate::errors::to_py_err;
+use crate::node::Lifecycle;
+use crate::node::Running;
+use crate::node::identity::{
+    build_database, build_identity, not_running, owner_error, parse_device_uuid, parse_ipv4,
+    with_bip_port,
+};
 use crate::types::{PyReadAccessSpec, PySegmentation};
 
 /// Owned, validated B/IP endpoint startup configuration.
@@ -57,7 +60,7 @@ struct BipEndpointConfig {
     /// The full server's keywords (#2617).
     server: super::server_role::ServerKeywords,
     /// The source Audit Reporter keywords, if any (#2348).
-    source_audit: Option<super::source_audit::SourceAuditKeywords>,
+    source_audit: Option<crate::node::source_audit::SourceAuditKeywords>,
 }
 
 /// The running session's BBMD table reader, taken under the session lock
@@ -369,7 +372,7 @@ impl PyBipEndpoint {
         audit_device_bindings: Option<
             Vec<(
                 crate::types::PyObjectIdentifier,
-                super::source_audit::BindingAddress,
+                crate::node::source_audit::BindingAddress,
             )>,
         >,
     ) -> PyResult<Self> {
@@ -402,12 +405,12 @@ impl PyBipEndpoint {
             crate::client::parse_min_request_interval_ms(min_request_interval_ms)?;
         let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         let broadcast = parse_ipv4(broadcast_address, "broadcast_address")?;
-        let source_audit = super::source_audit::SourceAuditKeywords::parse(
+        let source_audit = crate::node::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,
             audit_recipient,
             audit_device_bindings,
             device_instance,
-            super::source_audit::AuditLink::Bip(broadcast),
+            crate::node::source_audit::AuditLink::Bip(broadcast),
             server.decides_mutations(),
         )?;
         if let Some(selected) = registered_network_port
@@ -610,7 +613,7 @@ impl PyBipEndpoint {
     /// failed (naming the cause). With `source_audit_reporter`, its reads
     /// and writes are audited (#2617).
     fn client<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let client = super::running::client(py, self.lifecycle.session.clone(), "bip")?;
+        let client = crate::node::running::client(py, self.lifecycle.session.clone(), "bip")?;
         crate::py_async::future_into_py(py, client)
     }
 
@@ -621,7 +624,7 @@ impl PyBipEndpoint {
     /// starts it, and the endpoint's close stops it, after which its calls
     /// raise RuntimeError too. RuntimeError before start and after close.
     fn server<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let server = super::running::server(
+        let server = crate::node::running::server(
             self.lifecycle.session.clone(),
             "bip",
             self.config.identity.clone(),

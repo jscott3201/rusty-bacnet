@@ -27,9 +27,9 @@ use bacnet_types::sync::MutexExt;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 
+use super::not_running;
 use crate::app_transport::AppTransport;
 use crate::client::{BACnetClient, ClientInner, Liveness};
-use crate::endpoint::common::not_running;
 use crate::errors::{lifecycle_error, to_py_err};
 use crate::server::{BACnetServer, SeatedHost};
 
@@ -46,7 +46,9 @@ static RUNS: AtomicU64 = AtomicU64::new(0);
 
 /// A running session, and the client `endpoint.client()` last handed out.
 pub(crate) struct Running {
-    session: Session,
+    /// Taken only by a node's refused start, for the database it keeps,
+    /// once nothing else can reach this run ([`Running::start`]).
+    session: Option<Session>,
     /// Under a lock of its own, so `endpoint.client()` shares the session
     /// lock with the server's calls rather than waiting for them all. It is
     /// held for no await.
@@ -54,6 +56,24 @@ pub(crate) struct Running {
     /// This run's number: a server handle names the run it came from, so
     /// one kept past a close never reaches a later start's server.
     run: u64,
+    /// What a `BACnetNode`'s start finishes once the node runs, `None` on
+    /// an endpoint's run, and once it is done.
+    node: Option<NodeStart>,
+    /// The flag that says a node's server runs, which this run's stop
+    /// clears: `node.server` takes objects again.
+    server_started: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// What a `BACnetNode`'s start finishes once its Rust node has started
+/// (#2617): the server's start, which hands back the registrations on a
+/// refusal and publishes the server on success, and `node.client`, which
+/// the run fills.
+pub(crate) struct NodeStart {
+    /// `None` on a silent node, which has no server.
+    pub(crate) server: Option<crate::server::TakenStart>,
+    pub(crate) client: Arc<Py<BACnetClient>>,
+    pub(crate) state: ClientInner,
+    pub(crate) settings: crate::client::SeatSettings,
 }
 
 /// The Python client on the session's link, and its state, which the
@@ -66,9 +86,20 @@ struct Seated {
 impl Running {
     pub(crate) fn new(session: Session) -> Self {
         Self {
-            session,
+            session: Some(session),
             client: std::sync::Mutex::new(None),
             run: RUNS.fetch_add(1, Ordering::Relaxed) + 1,
+            node: None,
+            server_started: None,
+        }
+    }
+
+    /// A `BACnetNode`'s run of `session`, which its start finishes with
+    /// `start`.
+    pub(crate) fn for_node(session: Session, start: NodeStart) -> Self {
+        Self {
+            node: Some(start),
+            ..Self::new(session)
         }
     }
 
@@ -78,7 +109,7 @@ impl Running {
         &self,
         run: u64,
     ) -> Option<&bacnet_server::server::BACnetServer<AppTransport>> {
-        (self.run == run).then(|| self.session.server()).flatten()
+        (self.run == run).then(|| self.server()).flatten()
     }
 
     /// The client to hand out: the one now running, or `candidate`, filled
@@ -88,6 +119,7 @@ impl Running {
         &self,
         candidate: Arc<Py<BACnetClient>>,
         state: ClientInner,
+        settings: &crate::client::SeatSettings,
     ) -> PyResult<Arc<Py<BACnetClient>>> {
         let mut slot = self.client.locked();
         if let Some(seated) = slot.as_ref() {
@@ -113,11 +145,11 @@ impl Running {
                 Liveness::Stopped => {}
             }
         }
-        let core = self.session.client().map_err(to_py_err)?;
-        let own_instance = self.session.identity().map(|identity| identity.instance());
+        let core = (**self).client().map_err(to_py_err)?;
+        let own_instance = self.identity().map(|identity| identity.instance());
         // Not reached: the candidate is new and its slot empty, and nothing
         // else holds it yet. Kept as a guard against a second seat.
-        if !state.seat(core, own_instance) {
+        if !state.seat(core, own_instance, settings) {
             return Err(lifecycle_error(
                 Lifecycle::AlreadyStarted,
                 "the endpoint's new client is already started",
@@ -135,30 +167,61 @@ impl Deref for Running {
     type Target = Session;
 
     fn deref(&self) -> &Session {
-        &self.session
+        self.session.as_ref().expect(TAKEN)
     }
 }
 
 impl DerefMut for Running {
     fn deref_mut(&mut self) -> &mut Session {
-        &mut self.session
+        self.session.as_mut().expect(TAKEN)
     }
 }
+
+/// Why a run's session is always there: only a node's refused start takes
+/// it, and the lifecycle drops that run without another call.
+const TAKEN: &str = "a run's session is taken only by its refused start";
 
 /// Session cleanup is awaited by the private lifecycle worker, never its waiter.
 impl super::lifecycle::Session for Running {
     type Error = PyErr;
 
     async fn start(&mut self) -> PyResult<()> {
-        if let Err(error) = self.session.start().await {
+        if let Err(error) = (**self).start().await {
+            let (error, database) = error.into_parts();
             // Start errors before role setup leave no spawned transport workers;
             // role-setup errors already clean up. Settle Running before dropping.
-            if self.session.is_running() {
-                let _ = self.session.stop().await;
+            if self.is_running() {
+                let _ = (**self).stop().await;
             }
-            // Its database goes: the next start builds the objects again
-            // from their registrations (#2766).
-            return Err(to_py_err(error.into()));
+            // An endpoint's database goes: the next start builds the
+            // objects again from their registrations (#2766). A node's
+            // server takes back the registrations, from the database the
+            // start handed back or the one the node kept, so its `add_*`
+            // calls need not be made again.
+            if let Some(NodeStart {
+                server: Some(server),
+                ..
+            }) = self.node.as_mut()
+            {
+                let database = match (database, self.session.take()) {
+                    (Some(database), _) => Some(database),
+                    (None, Some(session)) => session.into_database().await.ok(),
+                    (None, None) => None,
+                };
+                if let Some(database) = database {
+                    server.take_back(database);
+                }
+            }
+            return Err(to_py_err(error));
+        }
+        // A node's start is done: its server publishes, and its client is
+        // filled. Nothing here fails.
+        if let Some(start) = self.node.take() {
+            if let Some(server) = start.server {
+                self.server_started = Some(server.started_flag());
+                server.publish();
+            }
+            self.client(start.client, start.state, &start.settings)?;
         }
         Ok(())
     }
@@ -171,7 +234,7 @@ impl super::lifecycle::Session for Running {
     /// iterators and handles and drops the Rust client. A client whose own
     /// stop fails keeps its state; the error says the link is released.
     async fn stop(&mut self) -> PyResult<()> {
-        let stopped = self.session.stop().await.map(drop).map_err(to_py_err);
+        let stopped = (**self).stop().await.map(drop).map_err(to_py_err);
         let seated = self.client.get_mut_locked().take();
         let closed = match seated {
             Some(seated) => crate::client::close(seated.state).await.map_err(|error| {
@@ -182,6 +245,9 @@ impl super::lifecycle::Session for Running {
             }),
             None => Ok(()),
         };
+        if let Some(started) = self.server_started.take() {
+            started.store(false, Ordering::Release);
+        }
         stopped.and(closed)
     }
 }
@@ -221,8 +287,8 @@ impl SeatCounts {
 impl Running {
     /// The seats' counts now.
     pub(crate) fn seat_counts(&self) -> SeatCounts {
-        let counters = self.session.client_seat_counters();
-        let server = self.session.server_seat_counters();
+        let counters = self.client_seat_counters();
+        let server = self.server_seat_counters();
         SeatCounts {
             apdus: counters.apdus,
             full_drops: counters.full_drops,
@@ -276,7 +342,10 @@ pub(crate) fn client(
 ) -> PyResult<impl Future<Output = PyResult<Py<BACnetClient>>> + Send + 'static> {
     // Made here, with the interpreter attached, and filled under the
     // session lock; unused when a client already runs.
-    let candidate = Py::new(py, BACnetClient::seated(transport))?;
+    let candidate = Py::new(
+        py,
+        BACnetClient::seated(transport, crate::client::Owner::Endpoint),
+    )?;
     let state = candidate.borrow(py).state();
     let candidate = Arc::new(candidate);
     Ok(async move {
@@ -285,7 +354,11 @@ pub(crate) fn client(
             let running = guard.as_ref().ok_or_else(|| {
                 not_running("endpoint not started — use 'async with' or await start()")
             })?;
-            running.client(Arc::clone(&candidate), state)?
+            running.client(
+                Arc::clone(&candidate),
+                state,
+                &crate::client::SeatSettings::default(),
+            )?
         };
         crate::py_async::attach(move |py| {
             let object = chosen.clone_ref(py);

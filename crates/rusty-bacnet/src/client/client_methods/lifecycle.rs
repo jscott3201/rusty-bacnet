@@ -184,7 +184,6 @@ impl BACnetClient {
         let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         Ok(Self {
             inner: Arc::new(state::ClientState::default()),
-            seated: false,
             transport_type: transport.to_string(),
             interface,
             port,
@@ -237,15 +236,21 @@ impl BACnetClient {
     /// Start the client (called by `async with`). A client from
     /// `endpoint.client()` is already started on the endpoint's link: this
     /// only enters it, and raises RuntimeError once it is stopped (#2617).
+    /// A node's client (`node.client`) raises RuntimeError: its node starts
+    /// and stops it.
     fn __aenter__<'py>(slf: Bound<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         crate::logging_bridge::refresh_at_start(py);
         let self_ref = slf.clone().unbind();
         let inner = slf.borrow().inner.clone();
-        if slf.borrow().seated {
-            return crate::py_async::future_into_py(py, async move {
-                drop(started(&inner).await?);
-                Ok(self_ref)
-            });
+        match inner.owner() {
+            state::Owner::Standalone => {}
+            state::Owner::Endpoint => {
+                return crate::py_async::future_into_py(py, async move {
+                    drop(started(&inner).await?);
+                    Ok(self_ref)
+                });
+            }
+            state::Owner::Node => return Err(node_refusal("async with")),
         }
         let transport_type = slf.borrow().transport_type.clone();
         let interface = slf.borrow().interface;
@@ -441,10 +446,24 @@ impl BACnetClient {
     /// Cancelling this Future leaves shutdown running. A later stop joins that
     /// same task. Draining depends on request completion or cancellation.
     /// On a client from `endpoint.client()` this ends the client role alone:
-    /// the endpoint keeps its link and its server role (#2617).
+    /// the endpoint keeps its link and its server role (#2617). A node's
+    /// client (`node.client`) raises RuntimeError: its node's close stops
+    /// it.
     fn stop<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        if self.inner.owner() == state::Owner::Node {
+            return Err(node_refusal("stop()"));
+        }
         crate::py_async::future_into_py(py, crate::unit_result(state::close(self.inner.clone())))
     }
+}
+
+/// What a node's client refuses (`call`, its `async with` or `stop()`):
+/// its node starts and stops it (#2617).
+fn node_refusal(call: &str) -> PyErr {
+    PyRuntimeError::new_err(format!(
+        "{call} refused: this BACnetClient is a node's, which starts it with the node's \
+         start() and stops it with the node's close()"
+    ))
 }
 
 /// The `ipv6_device_instance` keyword: the device instance whose VMAC an ipv6

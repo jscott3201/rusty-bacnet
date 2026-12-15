@@ -335,6 +335,7 @@ impl BACnetServer {
             pending_forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
             forwarder_save_counters: Arc::new(std::sync::Mutex::new(Vec::new())),
             router,
+            reserved: Vec::new(),
         })
     }
 

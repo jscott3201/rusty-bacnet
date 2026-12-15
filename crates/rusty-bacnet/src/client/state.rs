@@ -118,9 +118,8 @@ pub(crate) struct ClientState {
     /// `Device`'s drop removes its entry without waiting.
     handles: std::sync::Mutex<HashMap<HandleId, OpsDevice>>,
     next_handle: AtomicU64,
-    /// A client on an endpoint's link (#2617), which its endpoint starts
-    /// and which can't be started again once stopped.
-    seated: bool,
+    /// Who starts and stops this client (#2617).
+    owner: Owner,
     /// The lookups in flight for routed stations, one per station (#2617).
     pub(super) route_misses: super::routed::StationLookups,
     /// Why the last stop failed, until a stop is tried again: an endpoint
@@ -130,6 +129,22 @@ pub(crate) struct ClientState {
     /// at the seat: its I-Am arrivals leave out that device's own I-Am come
     /// back, as the endpoint's do (#2612).
     own_instance: std::sync::OnceLock<u32>,
+}
+
+/// Who starts and stops a client (#2617).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// A standalone `BACnetClient`: `async with` starts it, and it starts
+    /// again after its stop.
+    #[default]
+    Standalone,
+    /// One `await endpoint.client()` handed out: started on the endpoint's
+    /// link, and done once its own `stop()` or the endpoint's close ends it.
+    Endpoint,
+    /// `node.client`, one object for the node's life: each start of the
+    /// node fills it and each close empties it. Its own `async with` and
+    /// `stop()` raise RuntimeError.
+    Node,
 }
 
 /// Where a client on an endpoint's link stands, for the endpoint deciding
@@ -149,29 +164,40 @@ pub(crate) enum Liveness {
 }
 
 impl ClientState {
-    /// The state of a client on an endpoint's link (#2617), empty until
-    /// [`Self::seat`] puts the endpoint's full client in it.
-    pub(super) fn seated() -> Self {
+    /// The state of a client on an endpoint's or a node's link (#2617),
+    /// empty until [`Self::seat`] puts the node's full client in it.
+    pub(super) fn seated(owner: Owner) -> Self {
         Self {
-            seated: true,
+            owner,
             ..Self::default()
         }
     }
 
-    /// Start this seated state on `core`, the endpoint node's full
-    /// client, with the high-level client over it that the standalone one
-    /// has: the default write policy, and a bare instance asked for on this
-    /// network alone. Called once, before the Python object is handed out,
-    /// so the slot is never contended; `false` if it was already filled.
-    /// `own_instance` is the endpoint's device instance, when it has one.
-    pub(crate) fn seat(&self, core: CoreClient, own_instance: Option<u32>) -> bool {
+    /// Who starts and stops this client.
+    pub(crate) fn owner(&self) -> Owner {
+        self.owner
+    }
+
+    /// Start this seated state on `core`, the node's full client, with the
+    /// high-level client over it that a standalone one has, under
+    /// `settings`. Called by the node's start, before any call can reach
+    /// the client, so the slot is never contended; `false` if it was
+    /// already filled. `own_instance` is the node's device instance, when
+    /// it has one. A node's client is filled again at each start, once the
+    /// close before it has emptied it.
+    pub(crate) fn seat(
+        &self,
+        core: CoreClient,
+        own_instance: Option<u32>,
+        settings: &SeatSettings,
+    ) -> bool {
         match self.client.try_write() {
             Ok(mut slot) if slot.is_none() => {
-                *slot = Some(Started::new(
-                    core,
-                    bacnet_ops::WritePolicy::default(),
-                    bacnet_ops::ResolveScope::Local,
-                ));
+                let started = Started::new(core, settings.write_policy, settings.resolve_scope);
+                *slot = Some(match &settings.watch_settings {
+                    Some(watches) => started.with_watches(watches.clone()),
+                    None => started,
+                });
                 if let Some(instance) = own_instance {
                     let _ = self.own_instance.set(instance);
                 }
@@ -179,6 +205,15 @@ impl ClientState {
             }
             _ => false,
         }
+    }
+
+    /// The MAC the started client sends from, or `None` when it isn't
+    /// started: a node's `local_address()` on a link whose address the
+    /// node has no other handle on (#2617).
+    pub(crate) async fn local_mac(&self) -> Option<Vec<u8>> {
+        let slot = self.client.read().await;
+        slot.as_ref()
+            .map(|started| started.core.local_mac().to_vec())
     }
 
     /// The device instance of the endpoint this client is seated on;
@@ -206,6 +241,17 @@ impl ClientState {
             Err(_) => Liveness::Stopping,
         }
     }
+}
+
+/// The high-level settings a seated client starts with: the `BACnetClient`
+/// keywords that aren't about its link (#2617). An endpoint's client takes
+/// the defaults; a node's, its constructor's keywords.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SeatSettings {
+    pub(crate) write_policy: bacnet_ops::WritePolicy,
+    pub(crate) resolve_scope: bacnet_ops::ResolveScope,
+    /// `None` leaves the high-level client's own watch settings.
+    pub(crate) watch_settings: Option<bacnet_ops::WatchSettings>,
 }
 
 /// What names one Python `Device`'s handle among its client's.
@@ -339,19 +385,25 @@ async fn admitted<G>(inner: &ClientInner, guard: impl Future<Output = G>) -> PyR
 }
 
 fn not_started(inner: &ClientInner) -> pyo3::PyErr {
-    if inner.seated {
+    match inner.owner {
         // Its endpoint started it; once stopped it is done (#2617).
-        return lifecycle_error(
+        Owner::Endpoint => lifecycle_error(
             Lifecycle::Closed,
             "this client ran on an endpoint and is stopped, or its endpoint is: ask the \
              running endpoint for another with 'await endpoint.client()'",
-        );
+        ),
+        // The node fills it at each start (#2617).
+        Owner::Node => lifecycle_error(
+            Lifecycle::NotRunning,
+            "this client is its node's, and the node is not running: start the node with \
+             'await node.start()' or 'async with node'",
+        ),
+        // A standalone client starts again after its stop.
+        Owner::Standalone => lifecycle_error(
+            Lifecycle::NotRunning,
+            "client not started — use 'async with'",
+        ),
     }
-    // A standalone client starts again after its stop.
-    lifecycle_error(
-        Lifecycle::NotRunning,
-        "client not started — use 'async with'",
-    )
 }
 
 /// Hold shared ownership through a native operation, without serializing readers.

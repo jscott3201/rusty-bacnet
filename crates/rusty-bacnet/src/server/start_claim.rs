@@ -54,6 +54,9 @@ pub(super) struct StartClaim {
     recipient: Option<BACnetRecipient>,
     forwarding_before: bool,
     handed_off: bool,
+    /// What [`fill_database`](Self::fill_database) put in beside the
+    /// registrations, which a refused database's objects leave out.
+    built: Vec<ObjectIdentifier>,
 }
 
 fn relock<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -112,6 +115,7 @@ impl StartClaim {
             recipient,
             forwarding_before,
             handed_off: false,
+            built: Vec::new(),
         }
     }
 
@@ -121,21 +125,24 @@ impl StartClaim {
     }
 
     /// The database the start serves: the registrations in the order they
-    /// were added, and the start's `device`, which Object_List puts first
-    /// (#2669). Each was checked at its `add_*` call, so the database takes
-    /// them all. Should it refuse one anyway, the claim keeps every
-    /// registration, the refused one included, and gives them back as for a
-    /// refusal before the hand-off (#2752). Once it is filled, only
+    /// were added, then `built`, the objects the start makes itself (its
+    /// Device, and on a node the Device's Network Ports, #2617), which
+    /// Object_List puts first (#2669). Each registration was checked at its
+    /// `add_*` call, so the database takes them all. Should it refuse one
+    /// anyway, the claim keeps every registration, the refused one
+    /// included, and gives them back as for a refusal before the hand-off
+    /// (#2752); the built objects go. Once it is filled, only
     /// [`take_back`](Self::take_back) returns them.
     ///
     /// The database is made claiming `claimed`, the Protocol_Revision the
-    /// `device` was built with (#2846): the registrations go in before the
+    /// Device was built with (#2846): the registrations go in before the
     /// Device does, and each has to fit its claim.
     pub(super) fn fill_database(
         &mut self,
-        device: Box<dyn BACnetObject + Send>,
+        built: Objects,
         claimed: bacnet_types::protocol_revision::ProtocolRevision,
     ) -> Result<ObjectDatabase, Error> {
+        self.built = built.iter().map(|o| o.object_identifier()).collect();
         let mut db = ObjectDatabase::with_protocol_revision(claimed);
         let mut pending = std::mem::take(&mut self.objects).into_iter();
         let mut refusal = None;
@@ -147,18 +154,25 @@ impl StartClaim {
         }
         let (error, kept) = match refusal {
             Some(refused) => refused,
-            None => match admit(&mut db, device) {
-                Ok(()) => {
-                    self.handed_off = true;
-                    return Ok(db);
+            None => {
+                let mut built = built.into_iter();
+                let refused = built
+                    .by_ref()
+                    .find_map(|object| admit(&mut db, object).err());
+                match refused {
+                    None => {
+                        self.handed_off = true;
+                        return Ok(db);
+                    }
+                    Some((error, object)) => {
+                        drop_off_runtime(object.into_iter().chain(built).collect());
+                        (error, None)
+                    }
                 }
-                Err((error, device)) => {
-                    drop_off_runtime(device.into_iter().collect());
-                    (error, None)
-                }
-            },
+            }
         };
-        let mut back: Objects = db.into_objects().into_iter().map(sendable).collect();
+        let (made, mut back) = self.split_built(db);
+        drop_off_runtime(made);
         back.extend(kept);
         back.extend(pending);
         self.objects = back;
@@ -166,20 +180,26 @@ impl StartClaim {
     }
 
     /// Take the registrations back from `database`, which the Rust server's
-    /// refused start handed back (#2752), leaving out the Device the start
-    /// built: the claim then gives back everything it took, as for a refusal
-    /// before the hand-off. They come back in the order they were added,
-    /// which the database's Object_List keeps. The Device goes off the
-    /// runtime, as the server lets go of a database.
-    pub(super) fn take_back(&mut self, database: ObjectDatabase, device: ObjectIdentifier) {
-        let (built, registered): (Objects, Objects) = database
-            .into_objects()
-            .into_iter()
-            .map(sendable)
-            .partition(|object| object.object_identifier() == device);
+    /// or the node's refused start handed back (#2752), leaving out the
+    /// objects the start built: the claim then gives back everything it
+    /// took, as for a refusal before the hand-off. They come back in the
+    /// order they were added, which the database's Object_List keeps. The
+    /// built objects go off the runtime, as the server lets go of a
+    /// database.
+    pub(super) fn take_back(&mut self, database: ObjectDatabase) {
+        let (built, registered) = self.split_built(database);
         drop_off_runtime(built);
         self.objects = registered;
         self.handed_off = false;
+    }
+
+    /// The objects of `database` this start built, and the registrations.
+    fn split_built(&self, database: ObjectDatabase) -> (Objects, Objects) {
+        database
+            .into_objects()
+            .into_iter()
+            .map(sendable)
+            .partition(|object| self.built.contains(&object.object_identifier()))
     }
 
     /// The forwarders' save counters, for the running server.
@@ -323,7 +343,7 @@ mod tests {
         let mut claim = claim(&cells);
         assert_eq!(
             claim
-                .fill_database(device(), Default::default())
+                .fill_database(vec![device()], Default::default())
                 .unwrap()
                 .len(),
             3
@@ -349,8 +369,10 @@ mod tests {
     fn objects_taken_back_from_a_refused_database_are_given_back_whole() {
         let cells = cells();
         let mut claim = claim(&cells);
-        let db = claim.fill_database(device(), Default::default()).unwrap();
-        claim.take_back(db, ObjectIdentifier::new(ObjectType::DEVICE, 9).unwrap());
+        let db = claim
+            .fill_database(vec![device()], Default::default())
+            .unwrap();
+        claim.take_back(db);
         relock(&cells.pending_objects).push(object(3));
         drop(claim);
         assert_eq!(instances(&cells), [1, 2, 3]);
@@ -372,7 +394,11 @@ mod tests {
         ] {
             let cells = cells();
             let mut claim = claim_over(&cells, pending);
-            assert!(claim.fill_database(device(), Default::default()).is_err());
+            assert!(
+                claim
+                    .fill_database(vec![device()], Default::default())
+                    .is_err()
+            );
             drop(claim);
             assert_eq!(instances(&cells), expected);
             given_back_whole(&cells);

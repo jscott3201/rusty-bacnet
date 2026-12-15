@@ -8557,6 +8557,73 @@ Two limits:
   and a read yields after 32 frames that are no record, so a burst of other
   traffic doesn't hold it. `missed` is read with the GIL released.
 
+## BACnetNode (one link, both roles)
+
+`BACnetNode` (#2617) runs a full client and, with a Device, a full server on
+one link and one address. It is made by its link's constructor,
+`BACnetNode.bip(...)` or `BACnetNode.ipv6(...)`; `BACnetNode(...)` itself
+raises `TypeError` naming them. Give `device_instance` for a node with a
+Device, or `silent=True` for a node with none, which answers no Who-Is and
+serves nothing; neither or both raises `ValueError`.
+
+```python
+node = BACnetNode.bip(1001, interface="192.168.1.10")
+node.server.add_analog_input(1, "Zone Temp", present_value=21.5)
+async with node:
+    value = await node.client.read_property("192.168.1.20:47808", oid, pid)
+
+scanner = BACnetNode.bip(silent=True, interface="192.168.1.10", port=0)
+async with scanner:
+    devices = await scanner.client.discover(wait=2.0)
+```
+
+`node.client` is a `BACnetClient` and `node.server` a `BACnetServer` (None on
+a silent node), the same two objects for the node's life. Objects go on
+`node.server` with its `add_*` calls before `start()`; while the node runs an
+`add_*` raises `BacnetStateError`. The client's calls before `start()` and
+after `close()` raise `BacnetStateError`. The node starts and stops both
+roles, so `node.client.stop()`, `node.server.start()` and `node.server.stop()`
+raise `RuntimeError`, as does `async with node.client`.
+
+A start takes the objects added to `node.server` and builds the node from
+them; `close()` stops it. After `close()`, add the objects again before the
+next `start()`: the run's objects, and what peers wrote to them, go with it.
+A start refused before the node runs gives the objects back.
+
+Each constructor takes its link's keywords without a link prefix (`interface`,
+`port`; on B/IP also `broadcast_address`, `bbmd`, `foreign_device`,
+`multicast` and the port-sharing keywords; on B/IPv6 `foreign_device`), and a
+keyword of another link is a `TypeError`. Every constructor also takes:
+
+- the Device keywords of the endpoint classes, with `segmentation_supported`
+  for their `segmentation`;
+- the request keywords: `apdu_timeout_ms`, `apdu_retries`,
+  `apdu_segment_timeout_ms`, `min_request_interval_ms`, `queue_capacity` and
+  `max_apdu`;
+- every non-link keyword of `BACnetServer()`, with its name and default
+  (`rpm_max_result_elements` for the endpoint classes' `read_work_limit`);
+- `BACnetClient()`'s `write_policy`, `resolve_scope`,
+  `accept_complex_ack_for_simple_services` and `watch_*` keywords.
+
+A silent node raises `ValueError` for a Device keyword or a server keyword,
+even one given its default value.
+
+The server's defaults are `BACnetServer()`'s, not the endpoint classes':
+peers may write, create and delete (`mutation_policy="permissive"`), and time
+synchronization is accepted. `mutation_policy="read_only"` denies writes,
+creates and deletes and leaves time synchronization to `time_sync_policy`;
+with `time_sync_policy={"enabled": False}` too it is the endpoint classes'
+stance. A `reinit_password` without `on_reinitialize` makes `start()` raise
+`BacnetError`, on a node as on `BACnetServer`.
+
+On the node itself: `start()`, `close()`, `async with`, `status()` (a
+`NodeStatus` dict: `EndpointStatus`'s keys, with `device_instance` and
+`vendor_id` None on a silent node), `local_address()` (`"ip:port"` on B/IP,
+the VMAC as `"bip6:0x..."` on B/IPv6), `broadcast_i_am()`, and the
+`device_instance`, `vendor_id` and `protocol_revision` properties (None on a
+silent node). BBMD table reads, frames, I-Am arrivals and foreign
+registration are `node.client`'s calls.
+
 ## Endpoint (one transport, both roles)
 
 `BipEndpoint`, `ScEndpoint`, and `MstpEndpoint` own one transport above both
