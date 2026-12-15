@@ -23,8 +23,6 @@
 //! - [`start_refused`], [`valid_bip_audit_address`] and
 //!   [`recipient_change_record`]: refusals and Audit records a node makes as
 //!   the server does.
-//! - [`request_admission_confirmed_peak`]: a measurement the stress
-//!   benchmark reads (#1979).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -37,9 +35,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
 use tokio::sync::{RwLock, oneshot};
 
-use bacnet_transport::port::TransportPort;
-
-use crate::server::{BACnetServer, StartError};
+use crate::server::StartError;
 
 #[path = "caller_waits.rs"]
 pub mod caller_waits;
@@ -55,18 +51,6 @@ pub use crate::server::notification_transactions::{
 };
 pub use crate::server::reinitialize::ReinitializeAudit;
 pub use crate::server::server_seat::{NodeBuilderFacts, NodeLink};
-
-/// The highest [`RequestAdmissionCounters::confirmed_active`] since
-/// `server` started: the most confirmed handlers live at once, protected
-/// recovery handlers included. A measurement for the admission experiments
-/// (#1979), which the stress benchmark reads.
-///
-/// [`RequestAdmissionCounters::confirmed_active`]: crate::server::RequestAdmissionCounters::confirmed_active
-pub fn request_admission_confirmed_peak<T: TransportPort + 'static>(
-    server: &BACnetServer<T>,
-) -> usize {
-    server.request_admission_confirmed_peak()
-}
 
 /// A [`StartError`] for a node's refusal (#2766): `error`, with the database
 /// the node's build or start took, if any, which goes off the runtime when
@@ -168,10 +152,13 @@ pub trait NodeSeatedServerBuilder: Sized {
 }
 
 /// What a node does with the server on its seat (#2617, #2766).
-pub trait NodeServer {
+pub trait NodeServer: Sized {
     /// The pool the server's confirmed notifications take their invoke IDs
     /// and workers from: on a node's seat, the node's source Audit sends
     /// through it too, so the server completes and joins those records.
+    /// What it offers outside this crate is what that Audit needs: leases,
+    /// Audit permits and commits, workers, and the Audit owner's seal. Its
+    /// closing and the completion of answers stay the server's.
     fn notification_pool(&self) -> &Arc<NotificationTransactions>;
 
     /// Hand back the server's handle on the database once what a drop
@@ -179,5 +166,11 @@ pub trait NodeServer {
     /// (#2766). The node's own handle is then the only one, so its refused
     /// start can give the database to its caller. Cancelled before it
     /// returns, the server drops as any server does.
-    fn into_database(self) -> impl Future<Output = Arc<RwLock<ObjectDatabase>>> + Send;
+    ///
+    /// A server that is not on a node's seat is handed back as it is: its
+    /// drop moves the database off the runtime, and nothing would take
+    /// that over from it.
+    fn into_database(
+        self,
+    ) -> impl Future<Output = Result<Arc<RwLock<ObjectDatabase>>, Self>> + Send;
 }

@@ -255,14 +255,14 @@ impl NotificationTransactions {
     }
 
     /// A pool with a coordinator of its own: a server on its own link.
-    pub fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Self::with_coordinator(Arc::new(OutboundTransactionCoordinator::new()))
     }
 
     /// Lease from `coordinator`: a node's pool, on a seat or for a node's
     /// source Audit, whose reserves (#2617) decide how much of it these
     /// transactions may hold.
-    pub fn with_coordinator(coordinator: Arc<OutboundTransactionCoordinator>) -> Arc<Self> {
+    pub(crate) fn with_coordinator(coordinator: Arc<OutboundTransactionCoordinator>) -> Arc<Self> {
         Arc::new(Self {
             audit_batch: std::sync::OnceLock::new(),
             application_sealed: std::sync::atomic::AtomicBool::new(false),
@@ -419,7 +419,7 @@ impl NotificationTransactions {
 
     /// Close the pool: no lease, permit or worker is taken from now on,
     /// the Audit batch queue closes, and every running worker is aborted.
-    pub fn close(&self) {
+    pub(crate) fn close(&self) {
         self.audit_permits.close();
         if let Some(queue) = self.audit_batch.get().and_then(std::sync::Weak::upgrade) {
             drop(queue.close());
@@ -440,7 +440,7 @@ impl NotificationTransactions {
     /// Dispatch is the sole consumer until joined by stop. An empty open set
     /// waits for producer admission, including when ingress is idle. Cancelling
     /// this future retains every outstanding join in the owner.
-    pub async fn join_next(&self) -> Option<Result<(), JoinError>> {
+    pub(crate) async fn join_next(&self) -> Option<Result<(), JoinError>> {
         poll_fn(|cx| {
             let mut workers = self.workers.locked();
             match workers.tasks.poll_join_next(cx) {
@@ -456,7 +456,7 @@ impl NotificationTransactions {
 
     /// Log a worker's join result from [`Self::join_next`] when the worker
     /// failed other than by being cancelled.
-    pub fn observe(result: Option<Result<(), JoinError>>) {
+    pub(crate) fn observe(result: Option<Result<(), JoinError>>) {
         if let Some(Err(error)) = result
             && !error.is_cancelled()
         {
@@ -521,7 +521,7 @@ impl NotificationTransactions {
     /// routed form while the number was unknown, never one keyed to its
     /// SADR's MAC
     /// ([`OutboundTransactionCoordinator::admit_from_source`], #2831).
-    pub fn admit_terminal(
+    pub(crate) fn admit_terminal(
         &self,
         immediate_source: &[u8],
         routed_source: Option<&NpduAddress>,
@@ -539,11 +539,12 @@ impl NotificationTransactions {
         self.core.coordinator.off_path_answers().unwrap_or(0)
     }
 
-    /// Completes one already-admitted terminal (session dispatch only).
-    ///
-    /// The shared-coordinator `admit` owns exact-once claim; this releases
-    /// the exact lease without re-admitting.
-    pub fn complete_pre_admitted(&self, admission: Admission, apdu: &Apdu) -> bool {
+    /// Completes one already-admitted terminal: the shared coordinator's
+    /// `admit` owns the exact-once claim; this releases the exact lease
+    /// without admitting again. The pool's own path is
+    /// [`Self::admit_terminal`]; tests check the step alone.
+    #[cfg(test)]
+    pub(crate) fn complete_pre_admitted(&self, admission: Admission, apdu: &Apdu) -> bool {
         self.core.complete_pre_admitted(admission, apdu)
     }
 

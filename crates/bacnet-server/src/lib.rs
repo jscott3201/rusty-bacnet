@@ -29,7 +29,6 @@ mod test_event_state;
 #[cfg(test)]
 mod test_rows;
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub mod test_support;
 pub mod trend_log;
 

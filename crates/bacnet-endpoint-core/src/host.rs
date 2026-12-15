@@ -151,7 +151,6 @@ pub trait SeatParts {
 }
 
 /// What a [`ClientSeat`] carries.
-#[non_exhaustive]
 pub struct ClientSeatParts<T: TransportPort> {
     /// The node's started network layer. The seat never stops it.
     pub network: Arc<NetworkLayer<T>>,
@@ -173,7 +172,6 @@ pub struct ClientSeatParts<T: TransportPort> {
 }
 
 /// What a [`ServerSeat`] carries.
-#[non_exhaustive]
 pub struct ServerSeatParts<T: TransportPort> {
     /// The node's started network layer. The seat never stops it.
     pub network: Arc<NetworkLayer<T>>,

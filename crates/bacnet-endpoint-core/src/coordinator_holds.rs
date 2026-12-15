@@ -76,7 +76,6 @@ impl OutboundTransactionCoordinator {
     /// ends, so this is no count of leases still active. For other crates'
     /// tests, with the `test-support` feature.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub fn held_count(&self) -> usize {
         locked(&self.holds).tokens.len()
     }

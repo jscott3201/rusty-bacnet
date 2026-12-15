@@ -498,7 +498,6 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             number,
             holds,
             dcc,
-            ..
         } = seat.into_parts();
         let hold = holds.hold().ok_or(Error::state(
             Lifecycle::Stopping,

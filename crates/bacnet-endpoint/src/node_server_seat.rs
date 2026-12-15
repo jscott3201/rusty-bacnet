@@ -216,8 +216,11 @@ impl<T: TransportPort + 'static> Node<T> {
                 self.server_stop_error.get_or_insert(error);
             }
             if let Some(server) = self.server.take() {
-                // The node keeps its own handle: this one just goes.
-                drop(drop_database_off_runtime(server.into_database().await));
+                // The node keeps its own handle: this one just goes. The
+                // node's server is always seated, so it hands its handle back.
+                if let Ok(database) = server.into_database().await {
+                    drop(drop_database_off_runtime(database));
+                }
             }
         }
         self.server_gate = None;

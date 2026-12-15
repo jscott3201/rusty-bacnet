@@ -255,7 +255,6 @@ impl ReinitializeContext {
     /// For a binding's tests of a handler built on [`after_reply`](Self::after_reply),
     /// so built only for tests and with the `test-support` feature.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub fn run_after_reply_for_test(&self) -> usize {
         let hooks = self.after_reply.take();
         let count = hooks.0.len();

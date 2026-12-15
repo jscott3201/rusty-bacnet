@@ -440,8 +440,11 @@ impl<T: TransportPort + 'static> crate::host::NodeServer for BACnetServer<T> {
         &self.notification_transactions
     }
 
-    fn into_database(self) -> impl Future<Output = Arc<RwLock<ObjectDatabase>>> + Send {
-        self.hand_back_database()
+    async fn into_database(self) -> Result<Arc<RwLock<ObjectDatabase>>, Self> {
+        if self.seated.is_none() {
+            return Err(self);
+        }
+        Ok(self.hand_back_database().await)
     }
 }
 

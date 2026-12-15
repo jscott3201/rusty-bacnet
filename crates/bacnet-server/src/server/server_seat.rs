@@ -238,7 +238,6 @@ impl<T: TransportPort + 'static> Link<T> for Seat<T> {
             node,
             client_copies,
             router_reports,
-            ..
         } = self.0;
         // The node's link is up already: the Audit routes take its facts
         // now. A refusal leaves the link as it is; it is the node's.

@@ -380,9 +380,7 @@ mod tests {
             AdmissionOutcome, CanonicalPeer, OutboundTransactionCoordinator,
         };
         let coordinator = Arc::new(OutboundTransactionCoordinator::new());
-        let pool = bacnet_server::host::NotificationTransactions::with_coordinator(Arc::clone(
-            &coordinator,
-        ));
+        let pool = bacnet_server::test_support::notification_pool(Arc::clone(&coordinator));
         let station = bacnet_encoding::npdu::NpduAddress {
             network: 2,
             mac_address: MacAddr::from_slice(&[5]),

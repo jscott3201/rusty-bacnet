@@ -19,7 +19,9 @@ async fn a_node_takes_back_its_servers_handle_on_the_database() {
         if stopped {
             server.stop().await.unwrap();
         }
-        let back = crate::host::NodeServer::into_database(server).await;
+        let Ok(back) = crate::host::NodeServer::into_database(server).await else {
+            panic!("a seated server hands its handle back");
+        };
         assert!(Arc::ptr_eq(&back, &db));
         drop(back);
         assert_eq!(Arc::strong_count(&db), 1, "stopped first: {stopped}");
@@ -56,4 +58,22 @@ async fn a_cancelled_retire_leaves_the_drop_its_tasks() {
     }
     assert_eq!(Arc::strong_count(&db), 1);
     node.ingress.stop().await.unwrap();
+}
+
+/// A server on no seat keeps its database: the seam hands the server back,
+/// whose own drop then moves the database off the runtime.
+#[tokio::test(start_paused = true)]
+async fn a_standalone_server_is_handed_back_whole() {
+    let server = BACnetServer::generic_builder()
+        .transport(crate::server::test_transport::TestTransport::new())
+        .build()
+        .await
+        .unwrap();
+    let db = Arc::clone(server.database());
+    let Err(server) = crate::host::NodeServer::into_database(server).await else {
+        panic!("a server on no seat keeps its database");
+    };
+    assert!(!server.database_handed_back);
+    drop(server);
+    drop(db);
 }

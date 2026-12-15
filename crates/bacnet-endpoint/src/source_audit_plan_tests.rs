@@ -112,7 +112,7 @@ async fn a_refused_spawn_ends_the_read_with_the_shutdown_error() {
     let source = Arc::clone(endpoint.node.source_audit.as_ref().unwrap());
     let db = Arc::clone(endpoint.node.database.as_ref().unwrap());
     let client = endpoint.the_client();
-    pool(&endpoint.node).close();
+    bacnet_server::test_support::close_notifications(pool(&endpoint.node));
     let station = direct_read();
     let shutdown = |result: Result<ReadPropertyACK, Error>| {
         matches!(result, Err(Error::State(bacnet_types::error::Lifecycle::Closed, message))
