@@ -415,8 +415,9 @@ enum SeatShare {
     Copy,
     /// The APDU itself, with its reply authority.
     Whole,
-    /// The APDU itself, answering nothing the node asked, or an answer the
-    /// client only refuses ([`Holder::Refused`], #2837): held to the share
+    /// The APDU itself, answering nothing the node asked, or an answer
+    /// relayed for a request the client sent straight to a station, which
+    /// it only refuses ([`Holder::Refused`], #2837): held to the share
     /// a copy may take, so a flood of these leaves room for the client's
     /// own answers (#2635).
     Stray,
@@ -461,10 +462,12 @@ enum Holder {
     Lease(LeaseHolder),
     /// An answer the client takes only to refuse it and count it in its
     /// off-path answer drops (#2831): relayed with this network as its SNET
-    /// for a request sent straight to the station its SADR names, or routed
-    /// from another station than the one the request's current attempt went
-    /// through. It answers nothing the client asked, so it is held to the
-    /// stray share, as a stray answer is (#2837).
+    /// for a request sent straight to the station its SADR names. It
+    /// answers nothing the client asked, so it is held to the stray share,
+    /// as a stray answer is (#2837). A routed answer from another station
+    /// than the router a client request went through is not found here:
+    /// client leases record no next hop (`bacnet-client` checks the path
+    /// itself), so it takes a whole share and the client refuses it.
     Refused,
 }
 
@@ -481,33 +484,14 @@ fn lease_holder(
         return None;
     }
     let invoke_id = *received.apdu.get(1)?;
-    let source = received.source_network.as_ref();
-    match coordinator.holder_of_source(&received.source_mac, source, local_network, invoke_id) {
-        // Matched by its SNET and SADR: admission checks the path too.
-        Some(LeaseHolder::Client)
-            if source.is_some_and(|source| !source.mac_address.is_empty()) =>
-        {
-            Some(routed_to_the_client(coordinator, received, invoke_id))
-        }
+    match coordinator.holder_of_source(
+        &received.source_mac,
+        received.source_network.as_ref(),
+        local_network,
+        invoke_id,
+    ) {
         Some(holder) => Some(Holder::Lease(holder)),
         None => relayed_to_a_client_request(coordinator, received, local_network, invoke_id),
-    }
-}
-
-/// A routed answer whose lease is the client's: refused when the lease's
-/// current attempt went through another station than the one it came from
-/// ([`OutboundTransactionCoordinator::on_path`], #2831). Out of line, as
-/// only a routed answer comes here.
-#[inline(never)]
-fn routed_to_the_client(
-    coordinator: &OutboundTransactionCoordinator,
-    received: &ReceivedApdu,
-    invoke_id: u8,
-) -> Holder {
-    if coordinator.on_path(invoke_id, &received.source_mac) {
-        Holder::Lease(LeaseHolder::Client)
-    } else {
-        Holder::Refused
     }
 }
 

@@ -132,7 +132,10 @@ fn an_snet_behind_the_other_port_is_dropped_whatever_the_frame() {
             let case = format!("SNET {snet}, {name}");
             assert_eq!(
                 outcome,
-                Outcome::Discarded(Discard::SourceBehindOtherPort { snet }),
+                Outcome::Discarded(Discard::SourceBehindOtherPort {
+                    snet,
+                    behind: PortId(1)
+                }),
                 "{case}"
             );
             assert!(sent.is_empty(), "{case}: {sent:?}");
@@ -159,7 +162,10 @@ fn a_broadcast_one_is_dropped_too() {
         let (outcome, sent) = deliver_broadcast(&mut router, &mut host, 0, NODE_A, &frame, at(1));
         assert_eq!(
             outcome,
-            Outcome::Discarded(Discard::SourceBehindOtherPort { snet: 9 }),
+            Outcome::Discarded(Discard::SourceBehindOtherPort {
+                snet: 9,
+                behind: PortId(1)
+            }),
             "{name}"
         );
         assert!(sent.is_empty(), "{name}: {sent:?}");
@@ -188,7 +194,10 @@ fn a_forged_answer_is_not_relayed_back_to_its_network() {
         );
         assert_eq!(
             outcome,
-            Outcome::Discarded(Discard::SourceBehindOtherPort { snet: 9 })
+            Outcome::Discarded(Discard::SourceBehindOtherPort {
+                snet: 9,
+                behind: PortId(1)
+            })
         );
         assert!(sent.is_empty(), "{sent:?}");
         assert_eq!(router.counters(), dropped(tries));
@@ -266,7 +275,10 @@ fn the_check_follows_the_table() {
     );
     assert_eq!(
         outcome,
-        Outcome::Discarded(Discard::SourceBehindOtherPort { snet: 70 })
+        Outcome::Discarded(Discard::SourceBehindOtherPort {
+            snet: 70,
+            behind: PortId(1)
+        })
     );
     let relay = bacnet_router_core::npdu::Mac::from_slice(NODE_A).unwrap();
     assert!(

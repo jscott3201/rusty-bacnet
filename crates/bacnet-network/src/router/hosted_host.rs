@@ -9,7 +9,9 @@
 //!   level the router used before the engine. The two that can come once
 //!   per frame, a spent hop count and an NPDU too long for its egress port
 //!   (#1665), warn at most once per interval, with the count since, as a
-//!   failed send does (#1672), and log the rest at debug.
+//!   failed send does (#1672), and log the rest at debug. So does a frame
+//!   dropped because its source network lies behind another port (#2837),
+//!   which dispatch reports through [`EngineWarnings::source_behind_other_port`].
 //!
 //! The hooks run under the engine's lock, so they never block and never
 //! call into the router.
@@ -31,6 +33,35 @@ pub(super) struct EngineWarnings {
     hop_count: WarnThrottle,
     /// NPDUs too long for an egress port (R1, #1665).
     too_long: WarnThrottle,
+    /// Frames whose source network lies behind another port (#2837).
+    source_port: WarnThrottle,
+}
+
+impl EngineWarnings {
+    /// Log a frame dropped because the table places its SNET behind
+    /// another port than the one it arrived on (#2837): at warn level at
+    /// most once per interval, with the count since, as the engine's other
+    /// per-frame warnings, and at debug otherwise. Each names the SNET and
+    /// both ports by index and network number. Returns the drops reported,
+    /// when it warns.
+    pub(super) fn source_behind_other_port(
+        &self,
+        snet: u16,
+        (port, network): (u8, u16),
+        (behind, behind_network): (u8, u16),
+    ) -> Option<u64> {
+        bacnet_transport::warn_throttled!(
+            self.source_port,
+            snet,
+            port,
+            network,
+            behind,
+            behind_network,
+            "Router dropped a frame from a source network its table places behind another \
+             port: a duplicate network number, a loop, a station forging its source, or a \
+             route moved by a false I-Am-Router"
+        )
+    }
 }
 
 /// The [`Host`] for one call into the engine.
@@ -270,5 +301,26 @@ fn log(event: Event) {
         }
         // An event a later engine adds.
         _ => debug!(?event, "Router engine event"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bacnet_transport::warn_throttle::WARNING_INTERVAL;
+
+    use super::*;
+
+    /// A flood of frames naming a source network behind another port warns
+    /// once, then again an interval later with the count since (#2837).
+    #[tokio::test(start_paused = true)]
+    async fn a_flood_of_source_port_drops_warns_once_per_interval() {
+        let warnings = EngineWarnings::default();
+        let drop = || warnings.source_behind_other_port(9, (0, 1), (1, 2));
+        assert_eq!(drop(), Some(1));
+        for _ in 0..5 {
+            assert_eq!(drop(), None);
+        }
+        tokio::time::advance(WARNING_INTERVAL).await;
+        assert_eq!(drop(), Some(6));
     }
 }

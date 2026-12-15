@@ -68,9 +68,16 @@
 //! #2837). An internetwork has one path between any two nodes (Clauses 4.2
 //! and 6.2.3), so such a frame is forged or has come round a loop; relayed
 //! back onto its own network, it would reach a client there from the
-//! router's own address as if a remote device had answered. Two cases stay
-//! open: an SNET the table doesn't hold passes, and routers from other
-//! vendors relay such a frame as Clause 6.5.4 describes.
+//! router's own address as if a remote device had answered. The check is
+//! as strong as the table: a directly connected network is safe, as no
+//! claim moves a direct route, but one I-Am-Router moves a learned route
+//! under [`Convergence::Standard`](table::Convergence::Standard), so a
+//! station claiming a network from the wrong port turns the check against
+//! that network's real frames and lets its own pass. A learned route that
+//! ages out ([`Options::learned_age`](router::Options::learned_age)) and an
+//! SNET the table never held pass; a network that really moved is dropped
+//! until it is learned again; and routers from other vendors relay such a
+//! frame as Clause 6.5.4 describes.
 //!
 //! The types that may grow are `#[non_exhaustive]`. Start the
 //! [`Options`](router::Options) from `STANDARD` (or `HOSTED`, the hosted

@@ -751,9 +751,10 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
     /// the first answer any station relays completes it; a client on a
     /// router's application port, whose requests the router's own table
     /// routes, so its routed answers have no link hop to check; and B/IPv6,
-    /// where a frame's source virtual address is the sender's own claim. A rise means a station is answering for other
-    /// devices: one guessing invoke IDs, a router relaying a local device's
-    /// answers, or a second path to a network, which Clause 4.2 rules out.
+    /// where a frame's source virtual address is the sender's own claim. A
+    /// rise means a station is answering for other devices: one guessing
+    /// invoke IDs, a router relaying a local device's answers, or a second
+    /// path to a network, which Clause 4.2 rules out.
     pub fn off_path_answer_drops(&self) -> u64 {
         self.routed_path_limits.off_path_answers()
     }

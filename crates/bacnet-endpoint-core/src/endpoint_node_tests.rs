@@ -148,7 +148,8 @@ async fn refused_answers_leave_room(
 
 /// An answer relayed with this network's number for a request the client
 /// sent straight to the station, which admission refuses (#2831), takes
-/// only the stray share of the client's seat.
+/// only the stray share of the client's seat. The lease and the network
+/// number are made as the client's TSM and the network port make them.
 #[tokio::test]
 async fn relayed_answers_the_client_refuses_leave_room_for_its_own() {
     let (endpoint, ingress, link) = started(8).await;
@@ -171,30 +172,6 @@ async fn relayed_answers_the_client_refuses_leave_room_for_its_own() {
     let answer = [0x30, lease.invoke_id(), 0x0c, 0xc4];
     let refused = || relayed(&[0x22], 300, &[0x11], &answer);
     refused_answers_leave_room(&endpoint, client, &link, refused, received_npdu(&answer)).await;
-}
-
-/// A routed answer from another station than the router the request went
-/// through, which admission refuses (#2831), takes only the stray share of
-/// the client's seat.
-#[tokio::test]
-async fn off_path_routed_answers_leave_room_for_the_clients_own() {
-    let (endpoint, _ingress, link) = started(8).await;
-    let coordinator = Arc::new(OutboundTransactionCoordinator::new());
-    let client = endpoint
-        .client_seat(Arc::clone(&coordinator), SeatRoles::new(true), 8)
-        .unwrap();
-    let lease = coordinator
-        .reserve(LeaseMetadata::requester(
-            CanonicalPeer::routed(7, &[0x05]),
-            ConfirmedServiceChoice::READ_PROPERTY,
-            TerminalPolicy::EitherAck,
-        ))
-        .unwrap();
-    coordinator.route_through(lease, Some(&[0x10])).unwrap();
-    let answer = [0x30, lease.invoke_id(), 0x0c, 0xc4];
-    let forged = || relayed(&[0x66], 7, &[0x05], &answer);
-    let own = relayed(&[0x10], 7, &[0x05], &answer);
-    refused_answers_leave_room(&endpoint, client, &link, forged, own).await;
 }
 
 /// Every state a gate was told, in order.

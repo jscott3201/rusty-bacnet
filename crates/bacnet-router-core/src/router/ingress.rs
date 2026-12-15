@@ -165,11 +165,19 @@ pub enum Discard {
     /// source the frame names, which here is the claim in doubt; for the
     /// same reason a frame refused at admission (an over-long DADR, say)
     /// draws no reject toward such an SNET, though it is counted under its
-    /// own reason. An SNET the table doesn't hold passes. One that names
-    /// the router itself is [`OwnSource`](Self::OwnSource).
+    /// own reason. An SNET the table doesn't hold passes, and so does one
+    /// whose learned route has aged out. The check is as strong as the
+    /// table: a direct route is never moved by a claim, but a learned one
+    /// moves on one I-Am-Router under
+    /// [`Convergence::Standard`](crate::table::Convergence::Standard), so a
+    /// false claim turns the check against the real network's frames, and
+    /// a network that really moved is dropped until it is relearned. One
+    /// that names the router itself is [`OwnSource`](Self::OwnSource).
     SourceBehindOtherPort {
         /// The SNET.
         snet: u16,
+        /// The port the table places it behind.
+        behind: PortId,
     },
 }
 
@@ -270,7 +278,7 @@ impl<
                         if let Some((Some(dnet), source)) = refused.reject_to
                             && dnet != GLOBAL_NETWORK
                             && !source.is_some_and(|source| {
-                                self.behind_other_port(at.port, source.network)
+                                self.port_behind(at.port, source.network).is_some()
                             })
                         {
                             self.reject(
@@ -303,9 +311,9 @@ impl<
         host: &mut impl Host,
     ) -> Received<'f> {
         if let Some(source) = npdu.source
-            && self.behind_other_port(at.port, source.network)
+            && let Some(behind) = self.port_behind(at.port, source.network)
         {
-            return self.source_port_drop(source);
+            return self.source_port_drop(source, behind);
         }
         if let Some(kind) = npdu.message_type {
             return self.network_message(at, npdu, kind, options, host);
@@ -313,11 +321,12 @@ impl<
         self.route_apdu(at, npdu, options, host)
     }
 
-    /// Whether the table places `snet` behind a port other than `port`.
-    fn behind_other_port(&self, port: PortId, snet: u16) -> bool {
+    /// The port the table places `snet` behind, when it isn't `port`.
+    fn port_behind(&self, port: PortId, snet: u16) -> Option<PortId> {
         self.table
             .lookup(snet)
-            .is_some_and(|route| route.port() != port)
+            .map(|route| route.port())
+            .filter(|behind| *behind != port)
     }
 
     /// Count a frame whose SNET lies behind another port (#2837). One whose
@@ -326,7 +335,7 @@ impl<
     /// line, so the path every frame takes carries none of it.
     #[cold]
     #[inline(never)]
-    fn source_port_drop<'f>(&mut self, source: Address<'_>) -> Received<'f> {
+    fn source_port_drop<'f>(&mut self, source: Address<'_>, behind: PortId) -> Received<'f> {
         if self.is_own(source) {
             bump(&mut self.counters.own_source_drops);
             return Received::Discarded(Discard::OwnSource);
@@ -334,6 +343,7 @@ impl<
         bump(&mut self.counters.source_behind_other_port_drops);
         Received::Discarded(Discard::SourceBehindOtherPort {
             snet: source.network,
+            behind,
         })
     }
 

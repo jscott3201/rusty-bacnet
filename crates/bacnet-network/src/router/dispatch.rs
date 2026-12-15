@@ -202,6 +202,18 @@ impl PortDispatch {
                 outputs.local_control.deliver(header, offset, &received);
             }
             Outcome::ToRouter(None) => {}
+            Outcome::Discarded(Discard::SourceBehindOtherPort { snet, behind }) => {
+                let behind_network = shared
+                    .networks
+                    .get(usize::from(behind.0))
+                    .copied()
+                    .unwrap_or_default();
+                shared.warnings.source_behind_other_port(
+                    snet,
+                    (self.port, network),
+                    (behind.0, behind_network),
+                );
+            }
             Outcome::Discarded(reason) => {
                 log_discard(reason, self.port, received.source_mac.len());
             }
@@ -249,10 +261,8 @@ fn log_discard(reason: Discard, port: u8, source_len: usize) {
         | Discard::BadMessage
         | Discard::Unroutable => {}
         Discard::Isolated => debug!(port, "Router dropped a frame between two isolated ports"),
-        Discard::SourceBehindOtherPort { snet } => debug!(
-            port,
-            snet, "Router dropped a frame whose source network lies behind another port"
-        ),
+        // Warned through its throttle by the dispatch.
+        Discard::SourceBehindOtherPort { .. } => {}
         // A reason a later engine adds.
         _ => debug!(port, ?reason, "Router dropped a frame"),
     }

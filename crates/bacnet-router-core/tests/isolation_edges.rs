@@ -224,7 +224,10 @@ fn an_origin_on_the_other_isolated_ports_network_gets_no_reject() {
     let (outcome, sent) = deliver(&mut router, &mut Permissive, 2, NODE, &bytes(&frame), at(1));
     assert_eq!(
         outcome,
-        Outcome::Discarded(Discard::SourceBehindOtherPort { snet: 2 })
+        Outcome::Discarded(Discard::SourceBehindOtherPort {
+            snet: 2,
+            behind: PortId(1)
+        })
     );
     assert!(sent.is_empty(), "{sent:?}");
     assert_eq!(

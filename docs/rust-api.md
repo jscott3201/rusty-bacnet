@@ -4591,9 +4591,21 @@ it would go to is the claim in doubt. Without it, a station could hand the
 router an answer that claims a remote device and is addressed to a client on
 the station's own network; the router would send it back from its own
 address, which is where the client expects that device's answers. One that
-names the router's own address counts in `own_source_drops`. What it can't
-catch: an SNET the table doesn't hold passes, and routers from other vendors
-relay such a frame as Clause 6.5.4 describes.
+names the router's own address counts in `own_source_drops`. Its limits:
+
+- It is only as strong as the table. A directly connected network is safe:
+  no claim moves a direct route. A learned route moves on one I-Am-Router
+  under `Convergence::Standard`, the default, so a station that claims
+  network N from the wrong port can turn the check round: frames from the
+  real N, arriving on N's own port, are then dropped, and its own frames
+  naming N pass. `Convergence::Hardened` wants a second claim first, which
+  slows this but authenticates nothing.
+- A learned route ages out after `Options::learned_age` (300 s by default)
+  unless a claim confirms it again, and its SNET then passes.
+- An SNET the table doesn't hold passes.
+- A network that really moved to another port has its frames dropped until
+  the table learns the new port.
+- Routers from other vendors relay such a frame as Clause 6.5.4 describes.
 
 Every port of one router has the same transport type. `RouterPort`'s
 defaults to `AnyTransport` (#2043), so a router that mixes link types takes
@@ -11094,6 +11106,12 @@ same way. What the check doesn't cover:
 - A client that is the router's own application, whose requests the
   router's own table routes, has no link hop to record, so its routed
   answers are not checked against a path.
+- On a node (`bacnet-endpoint`), a forged routed answer to a client request
+  still takes a whole answer's share of the client seat before the client
+  refuses it: client leases record no next hop, since the client checks the
+  path itself. A flood of them can crowd out the real answer. An answer
+  relayed with this network's number for a request sent straight to a
+  device is held to the stray share (#2837).
 - B/IPv6, where a frame's source virtual address is the sender's own claim.
 
 A reject is addressed to the station that sent the refused message, so one
