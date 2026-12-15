@@ -33,7 +33,7 @@
 //! **Before the first connection.** The SC server builder, and an endpoint
 //! node whose hub link dials through the port's TLS configuration
 //! (`ScPortTls`, feature `sc-tls`), put the stored set in force on it
-//! before that dial ([`restore_sc_port_before_dial`]), with the same
+//! before that dial (`restore_sc_port_before_dial`), with the same
 //! refusals; the start's step 2 then finds it running. A
 //! link that did not do so refuses a stored set at step 2: it has
 //! connected under what it was built with.
