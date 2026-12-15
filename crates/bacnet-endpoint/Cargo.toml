@@ -74,5 +74,13 @@ tokio-rustls.workspace = true
 bacnet-time.workspace = true
 rustls.workspace = true
 
+# The node's SC port store runs wherever a hub link can name a port: with
+# the transport's `sc-tls` alone too, which another crate can turn on
+# without this crate's (#2852).
+[[test]]
+name = "sc_port_store"
+path = "tests/sc_port_store.rs"
+required-features = ["bacnet-transport/sc-tls"]
+
 [lints]
 workspace = true

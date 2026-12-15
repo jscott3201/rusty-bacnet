@@ -80,3 +80,36 @@ fn a_dialer_of_its_own_forgets_the_port() {
     let transport = transport.with_custom_direct_dialer(fake_dialer(attempted, peers));
     assert!(!port.binds_direct(&transport.direct_membership));
 }
+
+/// The membership a hub link's port took when the transport was bound to
+/// it (#2852) is given back with the binding: a dialer of the link's own,
+/// or a second port for the direct dials, unbinds the first port, and the
+/// same port given again keeps both.
+#[test]
+fn another_direct_dialer_unbinds_the_hub_s_port() {
+    // What `bind_port_tls` does for a TLS transport's hub dials.
+    fn bound_to(transport: &ScTransport<LoopbackWebSocket>, port: &crate::sc_tls::ScPortTls) {
+        port.bind_direct(&transport.direct_membership);
+        *transport.observer.port_tls.locked() = Some(port.clone());
+    }
+    use crate::sc_tls::direct_accept::direct_accept_tests::TestCa;
+    let ca = TestCa::generate();
+    let (hub, other) = (
+        crate::sc_tls::ScPortTls::new(ca.node()),
+        crate::sc_tls::ScPortTls::new(ca.node()),
+    );
+    let transport = ScTransport::new(LoopbackWebSocket::pair().0, [1; 6]);
+    bound_to(&transport, &hub);
+    let transport = transport.with_direct_tls(ca.node());
+    assert!(!hub.binds_direct(&transport.direct_membership));
+    assert!(transport.observer.port_tls.locked().is_none());
+
+    bound_to(&transport, &hub);
+    let transport = transport.with_direct_port_tls(&hub);
+    assert!(hub.binds_direct(&transport.direct_membership));
+    assert!(transport.observer.port_tls.locked().is_some());
+    let transport = transport.with_direct_port_tls(&other);
+    assert!(!hub.binds_direct(&transport.direct_membership));
+    assert!(other.binds_direct(&transport.direct_membership));
+    assert!(transport.observer.port_tls.locked().is_none());
+}

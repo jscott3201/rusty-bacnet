@@ -353,14 +353,17 @@ impl Prepared {
     /// server builder's
     /// ([`restore_sc_port_before_dial`](bacnet_server::server::restore_sc_port_before_dial)).
     /// A node without a server has no Network Port object to restore.
-    #[cfg(feature = "sc-tls")]
+    ///
+    /// Compiled with or without this crate's `sc-tls` feature: a link that
+    /// names a port ([`LinkSpec::sc_port`]) exists whenever the transport
+    /// crate has its own, which another crate can turn on.
     pub(crate) async fn restore_sc_port<L: LinkSpec>(
         &self,
         link: &L,
         server: Option<&ServerBuilder<L::Transport>>,
     ) -> Result<(), Error> {
         let storage = server.and_then(ServerBuilder::sc_port_store);
-        let (Some(port), Some(storage)) = (link.sc_port_tls(), storage) else {
+        let (Some(port), Some(storage)) = (link.sc_port(), storage) else {
             return Ok(());
         };
         let built;

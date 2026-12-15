@@ -682,7 +682,6 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// dial that fails is the dial's error.
     pub async fn build(self) -> Result<Node<L::Transport>, StartError> {
         let (link, server, prepared) = self.prepare()?;
-        #[cfg(feature = "sc-tls")]
         if let Err(error) = Box::pin(prepared.restore_sc_port(&link, server.as_deref())).await {
             return Err(prepared.refused(error));
         }

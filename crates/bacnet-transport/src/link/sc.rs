@@ -417,7 +417,7 @@ mod hub {
         }
 
         /// The dialer's port configuration: every hub dial goes through it.
-        fn sc_port_tls(&self) -> Option<&crate::sc_tls::ScPortTls> {
+        fn sc_port(&self) -> Option<&dyn bacnet_types::sc_port::ScPortBeforeDial> {
             Some(self.hubs.port_tls())
         }
     }

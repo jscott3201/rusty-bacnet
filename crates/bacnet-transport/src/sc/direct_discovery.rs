@@ -332,9 +332,8 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         Fut: Future<Output = Result<W, Error>> + Send + 'static,
     {
         // A dial of the application's own (#2852).
-        self.observer.unbind_port_tls();
         #[cfg(feature = "sc-tls")]
-        self.forget_direct_port();
+        self.forget_direct_port(None);
         let shared = match self.direct.take() {
             Some(shared) => shared,
             None => Arc::new(DirectShared::new(self.direct_membership.clone())),
@@ -358,8 +357,7 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     /// [`with_direct_port_tls`](Self::with_direct_port_tls) for that.
     #[cfg(feature = "sc-tls")]
     pub fn with_direct_tls(mut self, config: crate::sc_tls::ScNodeTlsConfig) -> Self {
-        self.observer.unbind_port_tls();
-        self.forget_direct_port();
+        self.forget_direct_port(None);
         self = self.with_direct_discovery(true);
         if let Some(shared) = &self.direct {
             *shared
@@ -383,10 +381,7 @@ impl<W: WebSocketPort> super::ScTransport<W> {
     /// none.
     #[cfg(feature = "sc-tls")]
     pub fn with_direct_port_tls(mut self, port: &crate::sc_tls::ScPortTls) -> Self {
-        let bound = self.observer.port_tls.locked().clone();
-        if !bound.is_some_and(|bound| bound.same(port)) {
-            self.observer.unbind_port_tls();
-        }
+        self.forget_direct_port(Some(port));
         port.bind_direct(&self.direct_membership);
         self = self.with_direct_discovery(true);
         if let Some(shared) = &self.direct {
@@ -399,14 +394,23 @@ impl<W: WebSocketPort> super::ScTransport<W> {
         self
     }
 
-    /// Forget the port configuration [`with_direct_port_tls`](Self::with_direct_port_tls)
-    /// gave: discovery no longer follows its initiate setting, and its
-    /// activations no longer retire this link's members.
+    /// Forget every port configuration but `keep` that this link was
+    /// bound to, by [`with_direct_port_tls`](Self::with_direct_port_tls)
+    /// or by its hub dials: discovery no longer follows its initiate
+    /// setting, the link takes none of its changes, and its activations no
+    /// longer retire this link's members.
     #[cfg(feature = "sc-tls")]
-    fn forget_direct_port(&self) {
-        let port = (self.direct.as_ref()).and_then(|shared| shared.port.locked().take());
-        if let Some(port) = port {
-            port.unbind_direct(&self.direct_membership);
+    fn forget_direct_port(&self, keep: Option<&crate::sc_tls::ScPortTls>) {
+        let kept = |port: &crate::sc_tls::ScPortTls| keep.is_some_and(|keep| keep.same(port));
+        let direct = (self.direct.as_ref()).and_then(|shared| shared.port.locked().take());
+        let hub = self.observer.port_tls.locked().clone();
+        if !hub.as_ref().is_some_and(kept) {
+            self.observer.unbind_port_tls();
+        }
+        for port in [direct, hub].into_iter().flatten() {
+            if !kept(&port) {
+                port.unbind_direct(&self.direct_membership);
+            }
         }
     }
 

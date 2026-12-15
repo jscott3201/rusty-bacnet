@@ -507,6 +507,19 @@ fn check_hub(
     }
 }
 
+impl bacnet_types::sc_port::ScPortBeforeDial for ScPortTls {
+    fn certificates(&self) -> Option<ScPortCertificatePems> {
+        ScPortTls::certificates(self)
+    }
+
+    fn restore_stored(
+        &self,
+        stored: &ScPortChanges,
+    ) -> Result<Option<ScPortRefusal>, ScPortRefusal> {
+        ScPortTls::restore_stored(self, stored)
+    }
+}
+
 impl super::DirectAcceptConfig {
     /// [`new`](Self::new), accepting through `port`, a BACnet/SC port's
     /// TLS configuration (#2852): each accept takes the configuration in

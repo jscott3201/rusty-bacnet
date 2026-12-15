@@ -164,6 +164,36 @@ fn the_pem_encoder_round_trips_every_length() {
     }
 }
 
+/// A hub dialer's clone has its own port configuration, made from what the
+/// dialer was built with: a set restored on one, or a dial begun through
+/// it, leaves the other as built and free to restore.
+#[tokio::test]
+async fn a_hub_dialer_s_clones_change_apart() {
+    let site = Site::new();
+    let first = crate::sc::ScHubDialer::new(
+        "wss://hub.example/",
+        site.node(&[&site.first, &site.second]),
+    );
+    let as_built = first.port_tls().certificates();
+    let second = first.clone();
+    let set = stored(site.set_of(&site.second));
+    assert_eq!(first.port_tls().restore_stored(&set), Ok(None));
+    assert_eq!(first.port_tls().certificates(), set.certificates);
+    assert_eq!(second.port_tls().certificates(), as_built);
+    assert_eq!(first.clone().port_tls().certificates(), as_built);
+
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = closed.local_addr().unwrap();
+    drop(closed);
+    assert!(
+        bounded(first.port_tls().dial_hub(&url(addr)))
+            .await
+            .is_err()
+    );
+    assert_eq!(second.port_tls().restore_stored(&set), Ok(None));
+    assert_eq!(second.port_tls().certificates(), set.certificates);
+}
+
 /// The stored set goes in force before the first dial, with the start's
 /// verdict and its direct-connect settings, and never once a dial has
 /// begun; the start then finds it running and changes nothing, and

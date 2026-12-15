@@ -4,7 +4,11 @@
 //! link opens, so no connection is made under anything else (Decision
 //! (maintainer, 2026-12-14)). Real TLS on loopback; the hubs count the
 //! TCP connections they take and the handshakes that complete.
-#![cfg(feature = "sc-tls")]
+//!
+//! Built with the transport's `sc-tls` feature, with or without this
+//! crate's (`required-features` in the manifest): the restore must not
+//! depend on the endpoint's feature, which another crate's unification
+//! can leave off while the hub link exists.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -18,7 +22,7 @@ use bacnet_server::server::ServerBuilder;
 use bacnet_test_pki::{Ca, Leaf, Spec};
 use bacnet_test_support::{bounded, wait_until};
 use bacnet_transport::link::ScHubLink;
-use bacnet_transport::sc::ScHubDialer;
+use bacnet_transport::sc::{ScHubDialer, ScReconnectConfig};
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
 use bacnet_types::enums::ObjectType;
@@ -86,15 +90,28 @@ impl Site {
         hub: SocketAddr,
         server: Option<ServerBuilder<bacnet_transport::sc::ScTransport<TlsWebSocket>>>,
     ) -> Result<Node<bacnet_transport::sc::ScTransport<TlsWebSocket>>, Error> {
-        let hubs = ScHubDialer::new(&format!("wss://127.0.0.1:{}", hub.port()), self.built())
-            .connect_timeout_ms(5_000);
-        let builder = Node::builder(ScHubLink::new(hubs, VMAC, UUID));
+        let hubs = ScHubDialer::new(&url(hub), self.built()).connect_timeout_ms(5_000);
+        self.build_on(ScHubLink::new(hubs, VMAC, UUID), server)
+            .await
+    }
+
+    /// A node at port 2 over `link`, with `server` when given.
+    async fn build_on(
+        &self,
+        link: ScHubLink,
+        server: Option<ServerBuilder<bacnet_transport::sc::ScTransport<TlsWebSocket>>>,
+    ) -> Result<Node<bacnet_transport::sc::ScTransport<TlsWebSocket>>, Error> {
+        let builder = Node::builder(link);
         let builder = match server {
             Some(server) => builder.device(identity()).server(server),
             None => builder.silent_client(),
         };
         bounded(builder.build()).await.map_err(Error::from)
     }
+}
+
+fn url(hub: SocketAddr) -> String {
+    format!("wss://127.0.0.1:{}", hub.port())
 }
 
 fn identity() -> DeviceIdentity {
@@ -230,4 +247,55 @@ async fn a_stored_set_that_passes_runs_and_the_start_finds_it() {
     let mut node = site.build(addr, Some(with_store(&store))).await.unwrap();
     bounded(node.start()).await.unwrap();
     bounded(node.stop()).await.unwrap();
+}
+
+/// The stored set is in force on the failover hub's dial too: with the
+/// primary hub unreachable, the node dials the failover hub, whose
+/// certificate the first CA issued, under the built trust (a handshake
+/// completes) or, storage dropping the first CA, under the stored one
+/// (none does).
+#[tokio::test]
+async fn the_failover_hub_is_dialled_under_the_stored_set_too() {
+    let site = Site::new();
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary = closed.local_addr().unwrap();
+    drop(closed);
+    let (failover, counts) = counting_hub(&site.first).await;
+    let link = || {
+        let hubs = ScHubDialer::new(&url(primary), site.built())
+            .failover_url(&url(failover))
+            .connect_timeout_ms(5_000);
+        ScHubLink::new(hubs, VMAC, UUID).reconnect(ScReconnectConfig::default())
+    };
+
+    let empty = Arc::new(Store::default());
+    assert!(
+        site.build_on(link(), Some(with_store(&empty)))
+            .await
+            .is_err()
+    );
+    wait_until("the built trust's handshake", async || {
+        counts[1].load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    let store = Arc::new(Store::default());
+    store
+        .save(port(), &site.stored([&site.second, &site.second]))
+        .unwrap();
+    let taken = counts[0].load(Ordering::SeqCst);
+    assert!(
+        site.build_on(link(), Some(with_store(&store)))
+            .await
+            .is_err()
+    );
+    wait_until("the stored trust's attempt", async || {
+        counts[0].load(Ordering::SeqCst) > taken
+    })
+    .await;
+    assert_eq!(
+        counts[1].load(Ordering::SeqCst),
+        1,
+        "a handshake under the stored trust"
+    );
 }

@@ -123,9 +123,10 @@ pub trait LinkSpec: sealed::Sealed + Send + Sized {
     /// link is made through, when it has one (#2852): an owner that keeps
     /// the port's stored set puts it in force here before
     /// [`open`](Self::open), so no connection is made under anything
-    /// else. `None` (the default) for every other link.
-    #[cfg(feature = "sc-tls")]
-    fn sc_port_tls(&self) -> Option<&crate::sc_tls::ScPortTls> {
+    /// else. `None` (the default) for every other link. Present with or
+    /// without the `sc-tls` feature, so an owner built without it still
+    /// restores.
+    fn sc_port(&self) -> Option<&dyn bacnet_types::sc_port::ScPortBeforeDial> {
         None
     }
 }

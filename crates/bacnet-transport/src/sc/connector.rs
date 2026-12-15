@@ -168,14 +168,34 @@ pub(super) async fn dial_connector<W: WebSocketPort>(
 ///     Ok(())
 /// }
 /// ```
+///
+/// A clone is a second dialer with the same hubs and timeout and its own
+/// port configuration, made fresh from the TLS configuration given to
+/// [`new`](Self::new): nothing restored, swapped or dialled on the first
+/// carries over, and a change to either leaves the other alone (#2852).
 #[cfg(feature = "sc-tls")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
-#[derive(Clone)]
 pub struct ScHubDialer {
     primary: String,
     failover: Option<String>,
+    /// What [`new`](Self::new) was given, from which a clone makes its own
+    /// port configuration.
+    built: crate::sc_tls::ScNodeTlsConfig,
     tls: crate::sc_tls::ScPortTls,
     connect_timeout_ms: u64,
+}
+
+#[cfg(feature = "sc-tls")]
+impl Clone for ScHubDialer {
+    fn clone(&self) -> Self {
+        Self {
+            primary: self.primary.clone(),
+            failover: self.failover.clone(),
+            built: self.built.clone(),
+            tls: crate::sc_tls::ScPortTls::new(self.built.clone()),
+            connect_timeout_ms: self.connect_timeout_ms,
+        }
+    }
 }
 
 #[cfg(feature = "sc-tls")]
@@ -192,7 +212,8 @@ impl ScHubDialer {
         Self {
             primary: primary_url.to_owned(),
             failover: None,
-            tls: crate::sc_tls::ScPortTls::new(tls),
+            tls: crate::sc_tls::ScPortTls::new(tls.clone()),
+            built: tls,
             connect_timeout_ms: 10_000,
         }
     }

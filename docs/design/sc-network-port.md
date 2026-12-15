@@ -2375,7 +2375,12 @@ and two review items of part 1.
   2026-12-14)). `ScHubDialer` makes one `ScPortTls` from the
   configuration it is given, dials every hub through it (the first
   dial, and each redial of either hub), and binds the transport to it;
-  `ScHubLink` gives it to its owner (`LinkSpec::sc_port_tls`). Before
+  a clone of the dialer makes its own from the same configuration, so
+  two links never share one. `ScHubLink` gives it to its owner
+  (`LinkSpec::sc_port`, as a `bacnet-types` trait, `ScPortBeforeDial`,
+  so the restore needs no feature of the owner's: a crate built without
+  the endpoint's `sc-tls` while another turns the transport's on still
+  restores). Before
   `link.open`, a node reads its store from the server builder given to
   `NodeBuilder::server` (`ServerBuilder::sc_port_store`, the
   `sc_port_persistence` the server's start reads, so the two cannot
@@ -2386,8 +2391,9 @@ and two review items of part 1.
   connection; a node without a server has no Network Port object and
   restores nothing. The window of 2026-12-13 is closed for these links
   (tested on a real hub: the stored trust holds from the first dial, a
-  refused set makes no connection, and the server's start finds the set
-  running). It stays open only for a link the application dials itself.
+  refused set makes no connection, the failover hub's dial runs the
+  stored set too, and the server's start finds the set running). It
+  stays open only for a link the application dials itself.
 
 **For 3c.** The signing request, the claim-24 conditions in place of the
 refusal, client commands, and the Python port API (part 2c).
