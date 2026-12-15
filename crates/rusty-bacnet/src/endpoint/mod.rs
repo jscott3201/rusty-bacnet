@@ -15,17 +15,13 @@ use pyo3::types::PyModuleMethods;
 mod bip;
 mod builders;
 mod common;
-mod lifecycle;
 mod mstp;
-mod running;
 mod sc;
 mod server_role;
-mod source_audit;
 mod table_reads;
 
 pub(crate) use bip::PyBipEndpoint;
 pub(crate) use mstp::PyMstpEndpoint;
-pub(crate) use running::Running;
 pub(crate) use sc::PyScEndpoint;
 
 /// Register endpoint classes with the module.

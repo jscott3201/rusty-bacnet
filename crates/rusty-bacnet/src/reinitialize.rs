@@ -160,18 +160,28 @@ impl PyReinitialize {
     /// `start()` on the Python thread, so the loop is the one the owner runs
     /// on.
     pub(crate) fn bind_event_loop(&self, py: Python<'_>) -> PyResult<()> {
+        if let Some(event_loop) = self.running_loop(py)? {
+            self.set_event_loop(py, event_loop.into_bound(py));
+        }
+        Ok(())
+    }
+
+    /// The running event loop, when there is an `after_reinitialize` to
+    /// point at it: read by a start on the Python thread, and set with
+    /// [`set_event_loop`](Self::set_event_loop) once the start's checks
+    /// have passed, so a refused start leaves a running owner's loop.
+    pub(crate) fn running_loop(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         if self.after_reinitialize.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let event_loop = py
             .import(intern!(py, "asyncio"))?
             .call_method0(intern!(py, "get_running_loop"))?;
-        self.set_event_loop(py, event_loop);
-        Ok(())
+        Ok(Some(event_loop.unbind()))
     }
 
     /// Point the notification at `event_loop`, keeping the one task set.
-    fn set_event_loop(&self, py: Python<'_>, event_loop: Bound<'_, PyAny>) {
+    pub(crate) fn set_event_loop(&self, py: Python<'_>, event_loop: Bound<'_, PyAny>) {
         let after = AfterReply {
             event_loop: event_loop.unbind(),
             tasks: self.tasks.clone_ref(py),
@@ -364,20 +374,15 @@ pub(crate) struct EndpointReinitialize {
 }
 
 impl EndpointReinitialize {
-    /// Validate an endpoint constructor's keywords. A password needs
-    /// `on_reinitialize`: without a handler the server refuses every
-    /// ReinitializeDevice, so a password alone would guard nothing.
+    /// Validate an endpoint constructor's keywords. A password without
+    /// `on_reinitialize` is the Rust server's to refuse, at start, as it
+    /// refuses one on every server (#2617).
     pub(crate) fn parse(
         on_reinitialize: Option<&Bound<'_, PyAny>>,
         after_reinitialize: Option<&Bound<'_, PyAny>>,
         password: Option<String>,
     ) -> PyResult<Self> {
         let callables = parse(on_reinitialize, after_reinitialize)?;
-        if password.is_some() && callables.is_none() {
-            return Err(PyValueError::new_err(
-                "reinit_password needs on_reinitialize",
-            ));
-        }
         password_limit("reinit_password", &password)?;
         Ok(Self {
             callables,
@@ -402,10 +407,10 @@ impl EndpointReinitialize {
     where
         T: bacnet_transport::port::TransportPort + 'static,
     {
-        let Some(callables) = &self.callables else {
-            return builder;
+        let builder = match &self.callables {
+            Some(callables) => builder.on_reinitialize(callables.handler()),
+            None => builder,
         };
-        let builder = builder.on_reinitialize(callables.handler());
         match &self.password {
             Some(password) => builder.reinit_password(password.clone()),
             None => builder,

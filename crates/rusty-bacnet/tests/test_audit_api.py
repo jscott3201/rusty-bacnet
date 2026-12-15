@@ -663,7 +663,7 @@ class AuditContractArtifactTests(unittest.TestCase):
         # Failed calls must not reserve the Device identifier.
         add(99, ADDRESS)
 
-    def test_device_recipient_provision_retry_copy_and_freeze(self) -> None:
+    def test_device_recipient_provision_retry_copy_and_hold(self) -> None:
         async def exercise() -> None:
             server = BACnetServer(device_instance=8, interface="127.0.0.1", port=0)
             server.add_audit_reporter(1, "Selected")
@@ -696,8 +696,9 @@ class AuditContractArtifactTests(unittest.TestCase):
                                                "object_identifier": ObjectIdentifier(ObjectType.DEVICE, 9)})
             finally:
                 await server.stop()
-            with self.assertRaises(RuntimeError):
-                server.configure_audit_recipient(cast(Any, recipient))
+            # The recipient is the server's, not the run's (#2617): a stopped
+            # server takes another for its next start.
+            server.configure_audit_recipient(cast(Any, recipient))
         asyncio.run(bounded_reporter_test(exercise()))
 
     def test_device_recipient_address_is_copied_and_exposed_through_any_transport(self) -> None:
@@ -938,7 +939,7 @@ class AuditContractArtifactTests(unittest.TestCase):
         self.assertEqual(getattr(server, "_pending_registration_count")(), 1)
         configure([{"instance": 1, **{**settings, "audit_level": "none"}}])
 
-    def test_reporter_configuration_freezes_at_transfer_but_not_preparation_failure(self) -> None:
+    def test_reporter_configuration_is_held_while_a_start_holds_it(self) -> None:
         async def exercise() -> None:
             # No live SC destination claim: missing local TLS files fail before transfer.
             with tempfile.TemporaryDirectory() as directory:
@@ -971,8 +972,13 @@ class AuditContractArtifactTests(unittest.TestCase):
                             configure()
                     finally:
                         await server.stop()
-                    with self.assertRaises(RuntimeError):
+                    # The run took the Reporter object; the configuration
+                    # opens again once it stops (#2617), for the Reporter
+                    # added again.
+                    with self.assertRaisesRegex(ValueError, "no pending Audit Reporter"):
                         configure()
+                    server.add_audit_reporter(2**22 - 2, "Frozen")
+                    configure()
         asyncio.run(bounded_reporter_test(exercise()))
 
     def test_reporter_loopback_production_filters_replacement_and_unresolved_recipient(self) -> None:
@@ -1229,7 +1235,7 @@ class AuditContractArtifactTests(unittest.TestCase):
             self.assertEqual(getattr(server, "_pending_registration_count")(), 1)
             server.configure_audit_log_parent(1, parent_device_instance=10, parent_audit_log_instance=2)
 
-    def test_forwarding_configuration_freezes_at_start_ownership_transfer(self) -> None:
+    def test_forwarding_configuration_is_held_while_a_start_holds_it(self) -> None:
         async def exercise() -> None:
             with tempfile.TemporaryDirectory() as directory:
                 server = BACnetServer(device_instance=8, interface="127.0.0.1", port=0)
@@ -1254,7 +1260,14 @@ class AuditContractArtifactTests(unittest.TestCase):
                     rejected()
                 finally:
                     await server.stop()
-                rejected()  # Static settings do not become mutable after stop.
+                # The configuration is the server's, not the run's (#2617):
+                # after stop it changes again, for the next start; the run
+                # took the Audit Log, so it is added again first.
+                server.add_device_binding(9, ADDRESS)
+                server.add_audit_log(1, "Child", str(Path(directory) / "child"))
+                server.configure_audit_log_parent(
+                    1, parent_device_instance=9, parent_audit_log_instance=7,
+                )
 
         asyncio.run(exercise())
 

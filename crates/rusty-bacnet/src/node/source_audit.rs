@@ -1,4 +1,4 @@
-//! The endpoints' source Audit Reporter keywords (#2348, #2357):
+//! The source Audit Reporter keywords (#2348, #2357): `BACnetNode` and
 //! `BipEndpoint`, `ScEndpoint` and `MstpEndpoint` take the same ones, each
 //! binding address in its link's format, or a Device behind a router as
 //! `"network:0xMAC[:one-station]"` or a `RoutedTarget` on any of them (#2371, #2738). They
@@ -24,13 +24,15 @@ use crate::types::{PyObjectIdentifier, PyRoutedTarget};
 
 /// The endpoint's link, with what its bindings are checked against.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum AuditLink {
+pub(crate) enum AuditLink {
     /// IPv4 B/IP, with the configured broadcast address.
     Bip(Ipv4Addr),
     /// BACnet/SC, with this node's VMAC.
     Sc([u8; 6]),
     /// MS/TP, with this node's station.
     Mstp(u8),
+    /// B/IPv6, with this node's VMAC (#2617).
+    Bip6([u8; 3]),
 }
 
 impl AuditLink {
@@ -63,6 +65,11 @@ impl AuditLink {
                     .map(|station| Binding::Mac(MacAddr::from_slice(&[station])))
             }
             Self::Mstp(_) => None,
+            // `bip6:` and a device instance or six hex digits, as a B/IPv6
+            // server's `local_address()` writes its own.
+            Self::Bip6(_) => bacnet_transport::bip6::parse_vmac_text(address)
+                .ok()
+                .map(|vmac| Binding::Mac(MacAddr::from_slice(&vmac.octets()))),
         }
     }
 
@@ -73,6 +80,7 @@ impl AuditLink {
         match self {
             Self::Sc(own) => mac.len() == 6 && mac != own && mac != [0xFF; 6] && mac != [0; 6],
             Self::Mstp(own) => mac.len() == 1 && mac != [own] && mac != [0xFF],
+            Self::Bip6(own) => mac.len() == 3 && mac != own,
             Self::Bip(_) => false,
         }
     }
@@ -126,6 +134,10 @@ impl AuditLink {
             Self::Bip(_) => "'ipv4:port' or a routed 'network:0xMAC[:one-station]'",
             Self::Sc(_) => "a VMAC, 'xx:xx:xx:xx:xx:xx', or a routed 'network:0xMAC[:one-station]'",
             Self::Mstp(_) => "a station, 0 to 254, or a routed 'network:0xMAC[:one-station]'",
+            Self::Bip6(_) => {
+                "a VMAC, 'bip6:<device instance>' or 'bip6:0x<6 hex digits>', or a routed \
+                 'network:0xMAC[:one-station]'"
+            }
         }
     }
 }
@@ -230,7 +242,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for BindingAddress {
 /// A validated source Reporter selection: the Reporter, the Device's Audit
 /// recipient and the routes to recipient Devices.
 #[derive(Clone, Debug)]
-pub(super) struct SourceAuditKeywords {
+pub(crate) struct SourceAuditKeywords {
     reporter: ObjectIdentifier,
     recipient: BACnetRecipient,
     bindings: Vec<(ObjectIdentifier, Binding)>,
@@ -248,7 +260,7 @@ impl SourceAuditKeywords {
     /// unicast MAC by `link`'s rule), and bad or duplicate bindings, by the
     /// same rule. Whether the Reporter is in the database is checked at
     /// start, once the `add_*` calls are in.
-    pub(super) fn parse(
+    pub(crate) fn parse(
         reporter: Option<PyObjectIdentifier>,
         recipient: Option<&Bound<'_, PyAny>>,
         bindings: Option<Vec<(PyObjectIdentifier, BindingAddress)>>,
@@ -286,7 +298,10 @@ impl SourceAuditKeywords {
             // An address on this network, or on one the session's number
             // may yet name, as the Rust session resolves it on any link
             // (#2357): another node's unicast MAC there, by the link's rule.
-            (AuditLink::Sc(_) | AuditLink::Mstp(_), BACnetRecipient::Address(address)) => {
+            (
+                AuditLink::Sc(_) | AuditLink::Mstp(_) | AuditLink::Bip6(_),
+                BACnetRecipient::Address(address),
+            ) => {
                 if address.network_number == u16::MAX
                     || !link.unicast(address.mac_address.as_slice())
                 {
@@ -302,12 +317,14 @@ impl SourceAuditKeywords {
                 Some(broadcast),
                 "audit_recipient",
             )?,
-            (AuditLink::Sc(_) | AuditLink::Mstp(_), _) => crate::server::validate_audit_recipient(
-                &recipient,
-                device_instance,
-                None,
-                "audit_recipient",
-            )?,
+            (AuditLink::Sc(_) | AuditLink::Mstp(_) | AuditLink::Bip6(_), _) => {
+                crate::server::validate_audit_recipient(
+                    &recipient,
+                    device_instance,
+                    None,
+                    "audit_recipient",
+                )?
+            }
         }
         let mut parsed: Vec<(ObjectIdentifier, Binding)> = Vec::new();
         for (index, (device, address)) in bindings.into_iter().flatten().enumerate() {
@@ -367,7 +384,7 @@ impl SourceAuditKeywords {
 
     /// Provision the Device's Audit recipient in the database built for this
     /// start.
-    pub(super) fn provision(
+    pub(crate) fn provision(
         &self,
         identity: &DeviceIdentity,
         db: &mut ObjectDatabase,
@@ -388,7 +405,7 @@ impl SourceAuditKeywords {
     /// meets another link's address. The node's start refuses a Reporter
     /// that isn't an Audit Reporter in the database, with a BacnetError
     /// naming it.
-    pub(super) fn select<L: LinkSpec>(
+    pub(crate) fn select<L: LinkSpec>(
         &self,
         builder: NodeBuilder<L>,
         bip: impl Fn(SocketAddrV4) -> Option<L::Peer>,

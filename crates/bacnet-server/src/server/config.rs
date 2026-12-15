@@ -152,7 +152,9 @@ pub struct ServerConfig {
     pub dcc_source_restriction: Option<DccSourceRestriction>,
     /// Optional global DISABLE_INITIATION budget; does not enable DCC authorization.
     pub dcc_disable_rate_limit: Option<DccDisableRateLimit>,
-    /// Optional password required for ReinitializeDevice.
+    /// Optional password required for ReinitializeDevice. A start refuses
+    /// it without [`on_reinitialize`](Self::on_reinitialize), which every
+    /// accepted request needs: the password would never be compared.
     pub reinit_password: Option<String>,
     /// The throttle on wrong DeviceCommunicationControl and
     /// ReinitializeDevice passwords, per source and for the whole server

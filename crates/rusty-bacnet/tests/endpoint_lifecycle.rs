@@ -1,5 +1,5 @@
 //! Executes the exact private owner without linking or initializing Python.
-#[path = "../src/endpoint/lifecycle.rs"]
+#[path = "../src/node/lifecycle.rs"]
 mod lifecycle;
 
 use lifecycle::{Lifecycle, LifecycleError, Session};

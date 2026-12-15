@@ -147,12 +147,21 @@ impl Default for ServerSettings {
 }
 
 impl ServerSettings {
-    /// Bind the `after_reinitialize` callable to the running event loop;
-    /// called by the start, with the interpreter attached.
-    pub(crate) fn bind_event_loop(&self, py: Python<'_>) -> PyResult<()> {
+    /// The running event loop the `after_reinitialize` callable is to be
+    /// bound to, read by a start with the interpreter attached; `None`
+    /// without one. [`bind_event_loop`](Self::bind_event_loop) binds it
+    /// once the start's checks have passed.
+    pub(crate) fn running_loop(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         match &self.reinitialize {
-            Some(reinitialize) => reinitialize.bind_event_loop(py),
-            None => Ok(()),
+            Some(reinitialize) => reinitialize.running_loop(py),
+            None => Ok(None),
+        }
+    }
+
+    /// Bind the `after_reinitialize` callable to `event_loop`.
+    pub(crate) fn bind_event_loop(&self, py: Python<'_>, event_loop: Py<PyAny>) {
+        if let Some(reinitialize) = &self.reinitialize {
+            reinitialize.set_event_loop(py, event_loop.into_bound(py));
         }
     }
 
