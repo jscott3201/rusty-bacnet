@@ -423,8 +423,8 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                         Ok(false) => {},
                                         Err(rejection::RejectionExpired) => {
                                             warn!("BACnet/SC rejection NAK exhausted heartbeat budget — retiring socket");
+                                            if !recovery::retire(&ws_clone, &mut primary_ws, &conn, &state_tx, &restore_disconnect_task).await { continue; }
                                             current_reusable = false;
-                                            recovery::retire(&ws_clone, &mut primary_ws, &conn, &state_tx, &restore_disconnect_task).await;
                                             observer.disconnected(Cause::RejectionExpired);
                                             break;
                                         }
@@ -612,13 +612,11 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                         }
                         // An activation changed the TLS configuration: give up the
                         // connection made under the old one, and dial again (#2852).
-                        // A stop that began since the guard was read wins.
+                        // A stop that began since the guard was read wins: the
+                        // retire finds it under the connection's lock.
                         Some(()) = port_status::swept(&mut sweeps), if !disconnecting => {
-                            if *connection_states.borrow() == ScConnectionState::Disconnecting {
-                                continue;
-                            }
+                            if !recovery::retire(&ws_clone, &mut primary_ws, &conn, &state_tx, &restore_disconnect_task).await { continue; }
                             current_reusable = false;
-                            recovery::retire(&ws_clone, &mut primary_ws, &conn, &state_tx, &restore_disconnect_task).await;
                             observer.disconnected(Cause::LocalClose);
                             close_within_grace(&*ws_clone, Some(CLOSE_NORMAL)).await;
                             break;
@@ -678,8 +676,10 @@ impl<W: WebSocketPort> TransportPort for ScTransport<W> {
                                 continue;
                             }
                             if pending_heartbeat_id.is_some() {
+                                // A stop that began since the check above wins.
+                                if !recovery::give_up(&conn, &state_tx).await { continue; }
                                 warn!("BACnet/SC heartbeat timeout — disconnecting");
-                                observer.lose(&conn, &state_tx, Cause::HeartbeatTimeout).await;
+                                observer.disconnected(Cause::HeartbeatTimeout);
                                 // The hub stopped answering: a close with no status (#2520).
                                 if !keeps(active_hub) {
                                     close_within_grace(&*ws_clone, None).await;

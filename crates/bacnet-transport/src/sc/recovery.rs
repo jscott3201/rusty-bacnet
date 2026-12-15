@@ -55,20 +55,43 @@ pub(super) fn retries_lost_socket(
         }
 }
 
+/// Mark the hub connection Disconnected, unless stop's Disconnect-Request
+/// is out: then nothing changes, so stop still waits for its
+/// Disconnect-ACK, and `false` comes back. The receive loop's arms check
+/// the state before they are taken, but on a multi-thread runtime stop
+/// can begin between that check and this lock (#2852); the check made
+/// here, under the lock, is the one that holds.
+pub(super) async fn give_up(
+    conn: &Arc<Mutex<ScConnection>>,
+    state_tx: &watch::Sender<ScConnectionState>,
+) -> bool {
+    #[cfg(test)]
+    hook::reached(conn);
+    let mut c = conn.lock().await;
+    let gave_up = c.state != ScConnectionState::Disconnecting;
+    if gave_up {
+        c.state = ScConnectionState::Disconnected;
+        state_tx.send_replace(c.state);
+    }
+    #[cfg(test)]
+    hook::decided(conn, gave_up);
+    gave_up
+}
+
+/// Give up the current hub socket for recovery ([`give_up`] first): `false`,
+/// and nothing done, when stop's Disconnect-Request is out.
 pub(super) async fn retire<W: WebSocketPort>(
     current_ws: &Arc<W>,
     primary_ws: &mut Option<Arc<W>>,
     conn: &Arc<Mutex<ScConnection>>,
     state_tx: &watch::Sender<ScConnectionState>,
     restore_disconnect_task: &Arc<StdMutex<Option<JoinHandle<()>>>>,
-) {
+) -> bool {
     // Seal new public send/stop admission before any recovery await. The NAK
     // future has already been dropped. Previously admitted application sends
     // may finish; neither their writes nor buffered NAK bytes are rolled back.
-    {
-        let mut c = conn.lock().await;
-        c.state = ScConnectionState::Disconnected;
-        state_tx.send_replace(c.state);
+    if !give_up(conn, state_tx).await {
+        return false;
     }
     if primary_ws
         .as_ref()
@@ -83,6 +106,55 @@ pub(super) async fn retire<W: WebSocketPort>(
     if let Some(task) = task {
         task.abort();
         let _ = task.await;
+    }
+    true
+}
+
+/// What a test waits on in [`give_up`]: that it is about to lock the
+/// connection, and what it decided under the lock. Keyed by the
+/// connection, so tests that run side by side don't see each other's.
+#[cfg(test)]
+pub(super) mod hook {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    type Watch = (
+        usize,
+        Option<oneshot::Sender<()>>,
+        Option<oneshot::Sender<bool>>,
+    );
+    static WATCHES: StdMutex<Vec<Watch>> = StdMutex::new(Vec::new());
+
+    fn key(conn: &Arc<Mutex<ScConnection>>) -> usize {
+        Arc::as_ptr(conn) as usize
+    }
+
+    /// Be told when `conn`'s next give-up is about to lock it, and what it
+    /// decided.
+    pub(in crate::sc) fn watch(
+        conn: &Arc<Mutex<ScConnection>>,
+    ) -> (oneshot::Receiver<()>, oneshot::Receiver<bool>) {
+        let (reached, reaching) = oneshot::channel();
+        let (decided, deciding) = oneshot::channel();
+        (WATCHES.locked()).push((key(conn), Some(reached), Some(decided)));
+        (reaching, deciding)
+    }
+
+    pub(super) fn reached(conn: &Arc<Mutex<ScConnection>>) {
+        let mut watches = WATCHES.locked();
+        let found = watches.iter_mut().find(|(at, ..)| *at == key(conn));
+        if let Some(reached) = found.and_then(|(_, reached, _)| reached.take()) {
+            let _ = reached.send(());
+        }
+    }
+
+    pub(super) fn decided(conn: &Arc<Mutex<ScConnection>>, gave_up: bool) {
+        let mut watches = WATCHES.locked();
+        if let Some(at) = watches.iter().position(|(at, ..)| *at == key(conn))
+            && let Some(decided) = watches.remove(at).2
+        {
+            let _ = decided.send(gave_up);
+        }
     }
 }
 
@@ -523,3 +595,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "sc-tls"))]
+#[path = "retire_guard_tests.rs"]
+mod retire_guard_tests;
