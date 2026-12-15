@@ -4,8 +4,10 @@ use super::device_bindings::BindingFreshness;
 use super::event_recipient_route::{ConfirmedRecipientRoute, RecipientRoute};
 use super::notification_transactions::{NotificationWorkerResult, run_notification_worker};
 use super::*;
-use bacnet_objects::audit::AuditLogForwarding;
+use bacnet_objects::audit::{AuditLogForwarding, OwedForward};
 use bacnet_objects::database::LocalDevice;
+use bacnet_types::constructed::BACnetAuditNotification;
+use tokio::sync::OwnedSemaphorePermit;
 
 const DEADLINE: Duration = Duration::from_secs(3);
 
@@ -88,10 +90,13 @@ pub(super) fn initialize<T: TransportPort>(
     }
 }
 
+/// The forwards one commit allows, started once the database guard is
+/// released: the held notifications the log has stored since the last
+/// start (#3088), then the batch's own payload, if it changed records.
 pub(super) struct ForwardBatch {
     profile: Arc<AuditLogForwarding>,
     local: Option<LocalDevice>,
-    payload: Bytes,
+    payload: Option<Bytes>,
 }
 
 impl ForwardBatch {
@@ -104,13 +109,22 @@ impl ForwardBatch {
         if !changed {
             return None;
         }
+        let mut forward = Self::held(db, sink)?;
+        forward.payload = Some(payload);
+        Some(forward)
+    }
+
+    /// The forward of held notifications `sink` stored and owes its parent
+    /// log, for a pass that stored them (#3088): `None` when the sink
+    /// forwards nowhere. Starting it sends nothing when nothing is owed.
+    pub(super) fn held(db: &ObjectDatabase, sink: ObjectIdentifier) -> Option<Self> {
         Some(Self {
             profile: db
                 .get(&sink)?
                 .audit_log()
                 .and_then(|log| log.forwarding())?,
             local: present_local(db),
-            payload,
+            payload: None,
         })
     }
 
@@ -118,6 +132,24 @@ impl ForwardBatch {
     // waits, and workers belong to the existing joined shutdown owner. A
     // forward is a ConfirmedAuditNotification, which Clause 16.1 leaves
     // running under DISABLE_INITIATION, so DCC state never holds it back.
+    //
+    // What the profile owes goes first (#3088): held notifications,
+    // re-encoded into as many requests as the APDU limit needs, and
+    // requests not sent yet. They are sent under the profile's hand-off
+    // lock, so a forward another task starts meanwhile goes after them:
+    // the parent is sent records in numbering order, as far as concurrent
+    // workers keep it. While anything stays owed, the batch's own payload
+    // is queued behind it rather than sent. That order holds within one
+    // start, not across a guard release: a batch stored before a held
+    // chunk can reach the parent after it when the pass, which stored the
+    // chunk, gets to its start first once both have released the guard.
+    //
+    // An owed request is sent only while half the shared Audit permits
+    // stay free after it (`try_admit_audit_above_reserve`); the rest stays
+    // owed, in order, for the next pass (once a second) or batch. So one
+    // call sends at most `AUDIT_RESERVE` (32) requests, which bounds the
+    // encoding and sends done here under the hand-off's std mutex.
+    #[inline(never)]
     pub(super) fn start<T: TransportPort + 'static>(
         self,
         network: &Arc<NetworkLayer<T>>,
@@ -125,10 +157,123 @@ impl ForwardBatch {
         bindings: &Arc<RwLock<DeviceBindingTable>>,
         max_apdu: u32,
     ) {
-        let completion = Completion::new(Arc::clone(&self.profile));
+        let Self {
+            profile,
+            local,
+            payload,
+        } = self;
+        let forwarder = Forwarder {
+            profile: &profile,
+            local,
+            network,
+            transactions,
+            bindings,
+            max_apdu,
+        };
+        let send = |payload: Bytes, permit| forwarder.send(payload, permit);
+        profile.owed(|owed| {
+            while !owed.is_empty() {
+                let Some(permit) = transactions.try_admit_audit_above_reserve() else {
+                    break;
+                };
+                match owed.pop_front() {
+                    Some(OwedForward::Request(payload)) => send(payload, Some(permit)),
+                    Some(OwedForward::Held(held)) => {
+                        for payload in held_payloads(held, request_limit(max_apdu))
+                            .into_iter()
+                            .rev()
+                        {
+                            owed.push_front_request(payload);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            let Some(payload) = payload else {
+                return;
+            };
+            if owed.is_empty() {
+                send(payload, transactions.try_admit_audit().ok());
+            } else if !owed.push_back_request(payload) {
+                // Past the hand-off's bound: a failed forward, as a held
+                // chunk past it is.
+                Completion::new(Arc::clone(&profile)).finish(false);
+            }
+        });
+    }
+}
+
+/// The most octets of service request one unsegmented confirmed request
+/// carries within `max_apdu`, after its four-octet header.
+fn request_limit(max_apdu: u32) -> usize {
+    (max_apdu as usize).saturating_sub(4)
+}
+
+/// Held notifications re-encoded as AuditNotification service requests of
+/// at most `limit` octets each, in order: each holds as many as fit. A
+/// notification too long to fit alone is a request of its own, which
+/// [`Forwarder::send`] then refuses as too long, a failed forward as on the request
+/// path.
+pub(super) fn held_payloads(held: Vec<BACnetAuditNotification>, limit: usize) -> Vec<Bytes> {
+    // The service request is the notifications inside context tag [0]: an
+    // opening and a closing tag of one octet each.
+    const FRAMING: usize = 2;
+    let mut payloads = Vec::new();
+    let mut body = BytesMut::new();
+    let mut each = BytesMut::new();
+    let mut flush = |body: &mut BytesMut| {
+        let mut payload = BytesMut::with_capacity(body.len() + FRAMING);
+        bacnet_encoding::tags::encode_opening_tag(&mut payload, 0);
+        payload.extend_from_slice(body);
+        bacnet_encoding::tags::encode_closing_tag(&mut payload, 0);
+        payloads.push(payload.freeze());
+        body.clear();
+    };
+    for notification in &held {
+        each.clear();
+        // Held only once it encoded, so this does not fail.
+        if bacnet_encoding::constructed::encode_audit_notification(notification, &mut each).is_err()
+        {
+            continue;
+        }
+        if !body.is_empty() && FRAMING + body.len() + each.len() > limit {
+            flush(&mut body);
+        }
+        body.extend_from_slice(&each);
+    }
+    if !body.is_empty() {
+        flush(&mut body);
+    }
+    payloads
+}
+
+/// What one forward's start needs besides its payload and permit.
+struct Forwarder<'a, T: TransportPort + 'static> {
+    profile: &'a Arc<AuditLogForwarding>,
+    local: Option<LocalDevice>,
+    network: &'a Arc<NetworkLayer<T>>,
+    transactions: &'a Arc<NotificationTransactions>,
+    bindings: &'a Arc<RwLock<DeviceBindingTable>>,
+    max_apdu: u32,
+}
+
+impl<T: TransportPort + 'static> Forwarder<'_, T> {
+    /// Start one forward of `payload` on `permit`, the Audit permit admitted
+    /// for it: a failed best-effort attempt, which sets COMMUNICATION_FAILURE,
+    /// when it cannot start (with no permit among other reasons).
+    fn send(&self, payload: Bytes, permit: Option<OwnedSemaphorePermit>) {
+        let Self {
+            profile,
+            local,
+            network,
+            transactions,
+            bindings,
+            max_apdu,
+        } = *self;
+        let completion = Completion::new(Arc::clone(profile));
         let deadline = tokio::time::Instant::now() + DEADLINE;
-        // No queue, waiting permit, retry, or AuditingFailure producer.
-        let Ok(permit) = transactions.try_admit_audit() else {
+        // No waiting permit, retry, or AuditingFailure producer.
+        let Some(permit) = permit else {
             return;
         };
         // Resolve synchronously before spawn: contention is a failed best-effort
@@ -137,21 +282,21 @@ impl ForwardBatch {
             return;
         };
         let route = resolve(
-            &self.profile,
-            self.local,
+            profile,
+            local,
             &bindings,
             network.local_mac(),
             network.local_network_number().get(),
             |mac| network.transport().is_group_destination(mac),
         );
         drop(bindings);
-        self.profile.status().set_configured(route.is_some());
+        profile.status().set_configured(route.is_some());
         let Some(route) = route else {
             return;
         };
         // Four-octet unsegmented confirmed header; preserve the original service
         // bytes (including every optional notification field), not merged records.
-        if self.payload.len().saturating_add(4) > max_apdu as usize {
+        if payload.len() > request_limit(max_apdu) {
             return;
         }
         let Ok((operation, receiver)) = transactions.reserve(
@@ -171,7 +316,7 @@ impl ForwardBatch {
             sequence_number: None,
             proposed_window_size: None,
             service_choice: ConfirmedServiceChoice::CONFIRMED_AUDIT_NOTIFICATION,
-            service_request: self.payload,
+            service_request: payload,
         });
         let mut bytes = BytesMut::new();
         if encode_apdu(&mut bytes, &pdu).is_err() {

@@ -458,7 +458,8 @@ impl AuditOpening {
                 let octets = octets(&live)?;
                 return Ok((AuditStore::owing(oid, starting, octets), live));
             }
-            Err(start::Unfinished::Failed(error)) => return Err(error),
+            // A start that fails closes its storage, as a refused start does.
+            Err(unfinished) => return Err(unfinished.into_error()),
         };
         let (served, octets) = match started.written {
             Some(written) => (written, started.journal.image_len()),

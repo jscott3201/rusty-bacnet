@@ -13,12 +13,20 @@
 //! loses them. Records taken while an image is queued or being written
 //! (local ones, and confirmed batches) are numbered ahead of them.
 //!
-//! Held notifications, once stored, are not forwarded to a parent log,
-//! although Clause 12.64.13 has a log with Member_Of send on every record
-//! it collects: the server builds a forward on the request path, from the
-//! batch it answers for, and a held batch leaves that path before it is
-//! stored (maintainer decision 2026-12-13; a follow-up issue covers
-//! forwarding them).
+//! An unconfirmed batch staged while storage showed no fault, whose own
+//! job then fails, is held too, ahead of anything held since, as a held
+//! chunk is after a failed job (#3088).
+//!
+//! Held notifications, once stored, are forwarded to a parent log as any
+//! stored batch is (Clause 12.64.13, #3088): a chunk whose job succeeds is
+//! owed its forward on the log's [`AuditLogForwarding`], and the server's
+//! next forward to start (its pass's, or a later batch's) sends what is
+//! owed first, re-encoded into requests within the APDU limit, once the
+//! database guard is released. A chunk whose job fails is owed nothing
+//! and is held again. What is owed is bounded as what is held is; past
+//! the bound a chunk is a failed forward.
+//!
+//! [`AuditLogForwarding`]: super::AuditLogForwarding
 //!
 //! The queue is bounded by the octets its notifications encode to
 //! ([`MAX_HELD_NOTIFICATION_OCTETS`]). Past it the newest notifications
@@ -72,7 +80,7 @@ pub(super) struct Held {
     octets: usize,
     /// The newest batch's APDU_Timeout, which sets the matching window
     /// when they are stored.
-    apdu_timeout_ms: u32,
+    pub(super) apdu_timeout_ms: u32,
     /// Notifications dropped since the log opened.
     dropped: u64,
 }
@@ -218,12 +226,16 @@ impl AuditLogObject {
             return None;
         }
         while !self.held.notifications.is_empty() {
-            let chunk = self.held_chunk();
+            let (chunk, octets) = self.held_chunk();
             let count = chunk.len() as u64;
             match self.notification_changes(&chunk, self.held.apdu_timeout_ms, None) {
                 Ok(Some((changes, true))) => match self.queue_holdable(&changes) {
                     Ok(ticket) => {
-                        return Some(self.stage(changes, ticket, StagedKind::Held(chunk)));
+                        let kind = StagedKind::Held {
+                            notifications: chunk,
+                            octets,
+                        };
+                        return Some(self.stage(changes, ticket, kind));
                     }
                     Err(_) if self.store.storage_fault() => {
                         self.hold_again(chunk);
@@ -240,8 +252,8 @@ impl AuditLogObject {
     }
 
     /// Take the oldest held notifications, up to one chunk's bounds; at
-    /// least one.
-    fn held_chunk(&mut self) -> Vec<BACnetAuditNotification> {
+    /// least one. Returns them and the octets they encode to.
+    fn held_chunk(&mut self) -> (Vec<BACnetAuditNotification>, usize) {
         let mut count = 0;
         let mut octets = 0usize;
         for length in &self.held.lengths {
@@ -254,7 +266,24 @@ impl AuditLogObject {
         }
         self.held.lengths.drain(..count);
         self.held.octets = self.held.octets.saturating_sub(octets);
-        self.held.notifications.drain(..count).collect()
+        (self.held.notifications.drain(..count).collect(), octets)
+    }
+
+    /// A held chunk's job has stored it: owe the parent log its forward,
+    /// as a batch the request path stores is forwarded (#3088). Not when
+    /// the log forwards nowhere, nor when it keeps no records (a
+    /// Buffer_Size of zero), which the request path does not forward
+    /// either.
+    pub(super) fn held_stored(
+        &mut self,
+        notifications: Vec<BACnetAuditNotification>,
+        octets: usize,
+    ) {
+        if let Some(forwarding) = &self.forwarding
+            && self.buffer_size != 0
+        {
+            forwarding.owe(notifications, octets);
+        }
     }
 
     /// Hold again, ahead of anything held since, notifications staging did

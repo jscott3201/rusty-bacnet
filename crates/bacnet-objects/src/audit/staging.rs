@@ -96,11 +96,23 @@ pub(super) enum StagedKind {
         token: u64,
         outcome: ConfirmedAuditNotificationOutcome,
         changed: bool,
+        /// An unconfirmed batch's notifications, shared with the request
+        /// that staged them (no copy), held if its job fails (#3088): its
+        /// sender gets no answer to retry on. `None` for a confirmed
+        /// batch, which is refused instead.
+        unconfirmed: Option<Arc<[BACnetAuditNotification]>>,
+        /// The batch's APDU_Timeout, which sets the matching window when
+        /// it is held and stored later.
+        apdu_timeout_ms: u32,
     },
     /// Unconfirmed notifications the log held while it refused records,
-    /// staged as one batch once it took records again. Held again if the
-    /// job fails.
-    Held(Vec<BACnetAuditNotification>),
+    /// staged as one batch once it took records again, and the octets
+    /// they encode to. Held again if the job fails; owed a forward to the
+    /// parent log once it succeeds.
+    Held {
+        notifications: Vec<BACnetAuditNotification>,
+        octets: usize,
+    },
     // Built only by staging, which needs `durable-writes`.
     /// The changes one request makes, in its order, all in one
     /// transaction. The request makes them one at a time under the guard,
@@ -359,21 +371,39 @@ impl AuditLogObject {
                 token,
                 outcome,
                 changed,
+                unconfirmed,
+                apdu_timeout_ms,
             } => {
                 let taken = commit.ticket.take_outcome();
-                let result = self
-                    .settle_job(&commit.changes, 0..1, taken)
-                    .map(|()| (outcome, changed));
+                let result = match (self.settle_job(&commit.changes, 0..1, taken), unconfirmed) {
+                    (Ok(()), _) => Ok((outcome, changed)),
+                    // Storage failed this unconfirmed batch's own job,
+                    // after it was staged with no fault in sight: it is
+                    // held, ahead of anything held since, as a held
+                    // chunk is after a failed job, and stored once
+                    // storage is back. Its sender has no answer to wait
+                    // for, so the request ends as a held batch does:
+                    // nothing stored now, nothing to forward.
+                    (Err(_), Some(notifications)) => {
+                        self.held.apdu_timeout_ms = apdu_timeout_ms;
+                        self.hold_again(notifications.to_vec());
+                        Ok((outcome, false))
+                    }
+                    (Err(error), None) => Err(error),
+                };
                 if self.settled.len() == MAX_SETTLED {
                     self.settled.pop_front();
                 }
                 self.settled.push_back(Settled { token, result });
             }
-            StagedKind::Held(notifications) => {
+            StagedKind::Held {
+                notifications,
+                octets,
+            } => {
                 let taken = commit.ticket.take_outcome();
-                let failed = taken.is_err();
-                let _ = self.settle_job(&commit.changes, 0..1, taken);
-                if failed {
+                if self.settle_job(&commit.changes, 0..1, taken).is_ok() {
+                    self.held_stored(notifications, octets);
+                } else {
                     self.hold_again(notifications);
                 }
             }
@@ -414,12 +444,12 @@ impl AuditLogObject {
     fn make_way(&mut self) -> Option<SaveWait> {
         let commit = self.staged.as_ref()?;
         let holds = match commit.kind {
-            StagedKind::Batch { .. } | StagedKind::Held(_) => !commit.ticket.is_done(),
+            StagedKind::Batch { .. } | StagedKind::Held { .. } => !commit.ticket.is_done(),
             StagedKind::Changes { .. } => !commit.ticket.outlived(),
         };
         if holds {
             return Some(match commit.kind {
-                StagedKind::Batch { .. } | StagedKind::Held(_) => commit.ticket.wait(),
+                StagedKind::Batch { .. } | StagedKind::Held { .. } => commit.ticket.wait(),
                 StagedKind::Changes { .. } => SaveWait::new(Arc::clone(&commit.released)),
             });
         }
@@ -446,15 +476,29 @@ impl AuditLogObject {
         saved
     }
 
-    /// Stage a notification batch: build its transaction as
-    /// `store_confirmed_notifications_with_change` (with a receipt) or
-    /// `store_notifications_with_change` (without) would, and queue it.
+    /// [`stage_shared`](Self::stage_shared) from a slice, for tests.
+    #[cfg(test)]
     pub(super) fn stage_notification_batch(
         &mut self,
         notifications: &[BACnetAuditNotification],
         apdu_timeout_ms: u32,
         receipt: Option<CompletedAuditReceipt>,
     ) -> Result<AuditBatchStage, Error> {
+        self.stage_shared(Arc::from(notifications), apdu_timeout_ms, receipt)
+    }
+
+    /// Stage a notification batch: build its transaction as
+    /// `store_confirmed_notifications_with_change` (with a receipt) or
+    /// `store_notifications_with_change` (without) would, and queue it.
+    /// An unconfirmed batch keeps `notifications`, shared, to hold them if
+    /// its job fails.
+    pub(super) fn stage_shared(
+        &mut self,
+        shared: Arc<[BACnetAuditNotification]>,
+        apdu_timeout_ms: u32,
+        receipt: Option<CompletedAuditReceipt>,
+    ) -> Result<AuditBatchStage, Error> {
+        let notifications = &*shared;
         if let Some(wait) = self.make_way() {
             return Ok(AuditBatchStage::Busy(wait));
         }
@@ -509,6 +553,8 @@ impl AuditLogObject {
                 token,
                 outcome: ConfirmedAuditNotificationOutcome::Stored,
                 changed,
+                unconfirmed: receipt.is_none().then(|| Arc::clone(&shared)),
+                apdu_timeout_ms,
             },
         );
         Ok(AuditBatchStage::Staged(StagedAuditBatch { token, saved }))
@@ -606,7 +652,7 @@ impl AuditLogObject {
         };
         let finished = commit.ticket.is_done()
             && match commit.kind {
-                StagedKind::Batch { .. } | StagedKind::Held(_) => true,
+                StagedKind::Batch { .. } | StagedKind::Held { .. } => true,
                 StagedKind::Changes { .. } => commit.ticket.outlived(),
             };
         if finished {

@@ -20,6 +20,26 @@ the actual log. Configure both ends consistently.
 - A batch that changes retained record content admits **at most one confirmed
   forward attempt**, preserving the original service payload and every Audit
   notification parameter. Only the outer transaction header/invoke ID is new.
+- An unconfirmed batch the log held in memory while its storage failed is
+  forwarded once a later job stores it (#3088), as one or more requests
+  re-encoded from the held notifications within the local APDU limit. The
+  next forward to start, the server's pass or a later batch's, sends them
+  first, so the parent gets records in the order they are numbered as far as
+  concurrent workers keep it. That holds within one forward's start: a batch
+  stored just before the pass stores a held chunk can still reach the parent
+  after the chunk when the pass starts its forward first. A held chunk whose job fails is held again and
+  not forwarded. What is waiting to go is bounded at 1 MiB of encoded
+  notifications; a chunk past that is a failed forward.
+- Held forwards share the server's 64 Audit delivery permits with the
+  device's own reports, the writes mandatory audit covers and peer batches'
+  forwards, so they never take the last half: a held request is sent only
+  while 32 permits stay free after it. The rest stays waiting, in order, and
+  goes out on the next pass (about once a second) or batch. While anything
+  is waiting, a new batch's forward waits behind it, under the same 1 MiB
+  bound (past it, a failed forward).
+- What is waiting is not sent if the log's parent is changed or removed
+  (`set_member_of`), which logs a warning with the count but sets no
+  COMMUNICATION_FAILURE, or when the server stops or restarts.
   Matching/merging still follows the existing storage rules. A complete-record
   match, a receipt-only commit, and a zero-capacity log do not forward.
 - Exact confirmed receipt duplicates are still silently discarded, without a

@@ -72,17 +72,20 @@ pub trait AuditLogNotificationSink: Send + Sync {
     /// [`store_notifications_with_change`](Self::store_notifications_with_change)
     /// does. Nothing changes in memory until
     /// [`finish_notification_batch`](Self::finish_notification_batch) takes
-    /// the committed batch.
+    /// the committed batch. The notifications come shared, so a sink can
+    /// keep them past the call (to hold an unconfirmed batch whose commit
+    /// fails, #3088) without copying them under the guard.
     ///
     /// The default stores the batch at once and returns
     /// [`AuditBatchStage::Done`], so a sink that does not stage keeps its
     /// commit where it was.
     fn stage_notification_batch(
         &mut self,
-        notifications: &[BACnetAuditNotification],
+        notifications: Arc<[BACnetAuditNotification]>,
         apdu_timeout_ms: u32,
         receipt: Option<CompletedAuditReceipt>,
     ) -> Result<AuditBatchStage, Error> {
+        let notifications = &*notifications;
         match receipt {
             Some(receipt) => self
                 .store_confirmed_notifications_with_change(notifications, apdu_timeout_ms, receipt)
@@ -331,11 +334,11 @@ impl AuditLogNotificationSink for AuditLogObject {
 
     fn stage_notification_batch(
         &mut self,
-        notifications: &[BACnetAuditNotification],
+        notifications: Arc<[BACnetAuditNotification]>,
         apdu_timeout_ms: u32,
         receipt: Option<CompletedAuditReceipt>,
     ) -> Result<AuditBatchStage, Error> {
-        AuditLogObject::stage_notification_batch(self, notifications, apdu_timeout_ms, receipt)
+        AuditLogObject::stage_shared(self, notifications, apdu_timeout_ms, receipt)
     }
 
     fn finish_notification_batch(

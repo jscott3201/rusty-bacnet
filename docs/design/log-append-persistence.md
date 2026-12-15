@@ -2720,13 +2720,11 @@ Held notifications the log no longer takes once storage is back (Enable
 turned off, or they no longer fit) are dropped and counted, with a
 warning of their own.
 
-Held notifications, once stored, are not forwarded to a parent log,
-although Clause 12.64.13 has a log with Member_Of send on every record
-it collects. The server builds a forward on the request path, from the
-batch it answers for; a held batch leaves that path before it is
-stored, and the server's pass that stores it builds none. Maintainer
-decision 2026-12-13: documented here, forwarding them is a follow-up
-issue.
+Held notifications, once stored, are forwarded to a parent log, as
+Clause 12.64.13 has a log with Member_Of do for every record it
+collects (#3088; §20.10 has how). In this PR they were not: the server
+built a forward only on the request path, which a held batch leaves
+before it is stored (maintainer decision 2026-12-13, follow-up #3088).
 
 Nothing held is answered as stored. A confirmed batch is never held and
 keeps DEVICE / OPERATIONAL_PROBLEM; the server's request path refuses a
@@ -2779,12 +2777,11 @@ away and the next try lands. They do not clear while the copy is still
 owed. The file backend logs the event at each try, at most once a
 minute once the backoff is full.
 
-A start whose copy was kept but whose image then fails
-(`Unfinished::Failed`) has closed its storage, as a refused start
-does. The log warns, keeps the fault and refuses records until the next
-start, which copies the journal again. Keeping the storage open would
-need `finish_copied` to hand back its journal at each of its six
-failure points. It is left as a follow-up.
+A start whose copy was kept but whose image then fails keeps its
+storage open under its lock (#3088, §20.10): the log warns, keeps the
+fault, refuses records, and the next image from memory on the backoff
+writes the log and clears the fault. In this PR it closed the storage
+until the next start, which copied the journal again.
 
 ### 20.5 From the review of the first PR
 
@@ -2833,8 +2830,8 @@ second.
 ### 20.8 Not verified
 
 - **Windows and Linux** were not run by the author.
-- **Held notifications and forwarding**: not forwarded, by decision
-  (§20.2); no test pins that they are not.
+- **Held notifications and forwarding**: forwarded since #3088
+  (§20.10).
 - **The owed start's two windows are closed by construction**:
   `finish_owed` returns at once on a checkpoint, before it looks at the
   queue, and takes a queued image and refuses when there is none under
@@ -2881,5 +2878,107 @@ failed appends but let images land, so the unconfirmed batch after a
 failed confirmed one was held or stored depending on whether the
 answering image had landed yet (spent numbers +1 or +2). It now fails
 images too, so the batch is held, only the confirmed batch's number is
-spent, and once storage is back the held one is stored and not
-forwarded. It passed 200 runs in a row, as did the held tests.
+spent, and once storage is back the held one is stored (and,
+since #3088, forwarded). It passed 200 runs in a row, as did the held tests.
+
+### 20.10 As built (#3088): held notifications forwarded, and two leftovers
+
+**Held notifications forwarded.** A held chunk whose job succeeds is
+owed its forward: the log moves its notifications (no copy) into a
+hand-off on its `AuditLogForwarding`, the `Arc` the server already holds
+for a log with Member_Of set, with their encoded length. A log without a
+parent, or with Buffer_Size zero, owes nothing, as the request path
+forwards nothing there. A chunk whose job fails is owed nothing and is
+held again; a later pass that stores it owes it then.
+
+The server re-encodes what is owed rather than keeping each held
+request's bytes: keeping them would double what a held notification
+costs against the 1 MiB bound, and the encoder is the one the codec
+already has (`encode_audit_notification`, framed in context tag 0, as
+the service request is). The notifications are packed in order into
+requests of at most the local max APDU less the four-octet confirmed
+header, the bound the request path's forward checks; one longer than
+that alone is a request of its own, which the send refuses, a failed
+forward as on the request path. Each request is one best-effort attempt
+with its own permit and deadline, as a peer batch's forward is.
+
+Every forward starts through `AuditLogForwarding::owed`, which hands
+the server what is owed (`OwedForwards`: held chunks and requests not
+sent yet, oldest first) and runs the starts under the hand-off's lock,
+after the database guard is released: the server's pass (the operation
+task, which settles held jobs, about once a second) starts one for the
+sink each time, and a batch's own forward sends what is owed before its
+own payload. So a held record reaches the parent ahead of a batch stored
+after it, as far as concurrent workers keep send order. The order holds
+within one start, not across a guard release: each start runs after its
+own guard is released, so a batch numbered before a held chunk reaches
+the parent after it when the pass's start runs first. A failed send of
+a held request sets COMMUNICATION_FAILURE, the same path as any forward.
+Delete_On_Forward is fixed FALSE, so nothing is deleted after
+forwarding, held or not. The hand-off is bounded at
+`MAX_HELD_NOTIFICATION_OCTETS`; a chunk past it is not kept and counts
+as a failed forward.
+
+**The Audit permit reserve.** The server's 64 Audit delivery permits
+are shared: the device's own reports, the writes mandatory audit covers
+(refused when no permit is free), peer batches' forwards and held
+forwards. A chunk can be up to 64 KiB, about 45 requests at the usual
+1,476-octet APDU, each holding its permit up to the three-second
+deadline, so started at once they could refuse audited writes and
+count reporter batches as losses. A held request is therefore sent only
+while half the pool (`AUDIT_RESERVE`, derived from the pool's size)
+stays free after it. A chunk is encoded into its requests when its turn
+comes; what is not sent stays at the front of the hand-off, in order,
+for the next pass or batch, so one `owed` call sends at most 32
+requests. While anything is owed, a batch's own payload is queued
+behind it rather than sent, against the same 1 MiB bound, and past it
+counts as a failed forward, as a held chunk does. Owed requests count
+their encoded length against the bound.
+
+**What is owed and never sent.** `set_member_of` replaces the
+forwarding `Arc`, so what is owed to the old parent is let go; it is
+logged at warn with the count of records and requests, not counted as a
+failed forward, since COMMUNICATION_FAILURE on the new parent's status
+would report a fault of a configuration no longer in place. A server
+stop or a restart loses what is owed, as it loses any forward in
+progress; nothing reports it.
+
+**An unconfirmed batch whose own job fails is held.** The request path
+decodes a batch's notifications into an `Arc<[_]>` the staged batch
+shares while it is unconfirmed, so nothing is copied under the database
+guard; only a batch whose job fails copies them out, to hold them. If
+its job fails (storage failed after the batch was staged with no fault
+in sight), they are held again ahead of anything held since, under the
+same bound and drop-newest rule, with the batch's APDU_Timeout as the
+held queue's matching window, and stored once storage is back; the
+request ends as a held one does, with nothing stored and nothing to
+forward. A confirmed batch keeps its DEVICE / OPERATIONAL_PROBLEM.
+
+**A failed image after a kept copy keeps the lock.** For a damaged
+journal the only call after the copy is the image (`write_resync`). When
+it fails, the start now hands back its journal, marked refusing, with
+the storage still open (`Unfinished::ImageFailed`, `Refusing::keep`).
+The owed start's writer keeps that journal as a writer keeps one after
+any failed image, so the next image from memory writes the log whole and
+empties the journal on the storage already open; nothing is reopened,
+and no second writer can take the files meanwhile. Any other start that
+gets `ImageFailed` drops it, which closes the storage as before. The
+"run of held chunks that store nothing" (§20.8) is unchanged.
+
+Tests: `audit/held_forward_tests.rs` (owed only once stored, not while
+a job fails; the bound; an unconfirmed batch whose own job fails held and
+stored later, a complementary pair in it still merged; forwards owed to
+a replaced parent let go), `audit/storage_fault_tests.rs` (the lock kept across the
+failed image, a second writer refused, the fault cleared by the next
+image), and through the server `audit_held_forward_tests.rs` (forwarded
+by the server's pass, a held job that fails not forwarded until a later
+pass stores it, COMMUNICATION_FAILURE on a failed send, held records ahead
+of a later batch, requests split at the APDU limit, held forwards
+stopping at the permit reserve with a mandatory-audit admission still
+free and the rest sent later in order behind which a batch waits) and
+the updated `audit_forwarding_unconfirmed_merge_failure_and_no_receipt`.
+Mutations checked: dropping the settle's hand-off, dropping the pass's
+start, sending the batch before what is owed, dropping the hold-again,
+closing instead of keeping the journal, dropping the permit reserve,
+sending a batch past what is owed, and dropping the held window each
+failed a test.

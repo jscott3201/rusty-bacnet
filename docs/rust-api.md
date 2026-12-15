@@ -12720,7 +12720,11 @@ unconfirmed notifications in memory, unnumbered and not stored: staging
 such a batch returns `AuditBatchStage::Held`. Once an image has landed they
 are stored, a peer batch at a time, ahead of batches that come after them;
 records taken while that image was queued or written are numbered first.
-Held notifications, once stored, are not forwarded to a parent log. The
+An unconfirmed batch staged while storage showed no fault, whose own write
+then fails, is held the same way (#3088). Held notifications, once stored,
+are forwarded to a parent log as other stored batches are (#3088): the
+server's next forward sends them first, in requests within its APDU limit,
+and a failed send sets COMMUNICATION_FAILURE as any failed forward does. The
 queue holds at most `MAX_HELD_NOTIFICATION_OCTETS` (1 MiB of encoded
 notifications, several times that in RAM, as they are kept decoded); past
 it the newest are dropped, counted by `held_notifications_dropped()`. A
@@ -12738,7 +12742,10 @@ were found under its lock, refuses records and holds unconfirmed
 notifications as above, and serves UNRELIABLE_OTHER. It tries the copy
 again on the server's pass, after a wait that doubles from a second to a
 minute, and at each start; once the copy is kept it writes its image and
-the fault clears.
+the fault clears. An image that fails after the copy was kept leaves the
+storage open under its lock (#3088): the log goes on refusing records with
+the fault, and the next image from memory, on the same backoff, writes it
+and clears the fault, with no restart.
 
 Unconfirmed receipt never emits a response and never stores a confirmed receipt.
 Query authorization, sustained rate limiting, and multi-log routing
@@ -12780,7 +12787,9 @@ confirmed one its SimpleACK, only after its records and receipt are durable,
 and a commit that fails leaves the log as it was. One commit is staged per log
 at a time; a second batch waits for the first without holding the guard.
 `AuditLogNotificationSink::stage_notification_batch` and
-`finish_notification_batch` are the sink's side of this. Their defaults store
+`finish_notification_batch` are the sink's side of this. The batch comes as a
+shared `Arc<[BACnetAuditNotification]>`, so a sink can keep an unconfirmed
+batch to hold if its commit fails without copying it under the guard. Their defaults store
 the batch at once, so a custom sink keeps committing where it did. The server
 waits for a staged commit on Tokio's blocking pool, so under a paused test
 clock (`tokio::time::pause`) virtual time does not jump to the next timer

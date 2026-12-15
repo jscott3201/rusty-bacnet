@@ -34,7 +34,7 @@ pub use policy_authority::{AuditPolicyAuthority, PreparedAuditPolicyWrite};
 mod buffer;
 mod forwarding;
 mod log_metadata;
-pub use forwarding::AuditLogForwarding;
+pub use forwarding::{AuditLogForwarding, OwedForward, OwedForwards};
 mod notification;
 pub(crate) mod persistence;
 mod receipt;
@@ -907,6 +907,9 @@ mod journal_family_tests;
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/exclusion_tests.rs"]
 mod exclusion_tests;
+#[cfg(all(test, feature = "std"))]
+#[path = "audit/held_forward_tests.rs"]
+mod held_forward_tests;
 #[cfg(all(test, feature = "std"))]
 #[path = "audit/held_tests.rs"]
 mod held_tests;

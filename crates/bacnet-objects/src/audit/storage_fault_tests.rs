@@ -194,11 +194,13 @@ fn a_notification_during_a_copy_try_keeps_the_backoff() {
     assert_eq!(images.copies.load(Ordering::SeqCst), tried + 1);
 }
 
-/// The copy is kept, but the image after it fails: the start closed the
-/// storage, so the log refuses records with the fault until a restart,
-/// which copies the journal again and starts from what it loaded.
+/// The copy is kept, but the image after it fails (#3088): the storage
+/// stays open under its lock, so a second writer is refused, and the log
+/// refuses records with the fault. The next image from memory, on the
+/// backoff, writes the log whole and clears the fault, with no second
+/// copy and no restart; a restart then serves what the log served.
 #[test]
-fn an_image_that_fails_after_the_copy_leaves_the_fault_until_a_restart() {
+fn an_image_that_fails_after_the_copy_keeps_the_lock_and_is_written_again() {
     let (files, _) = damaged_journal();
     let (mut log, images) = owing(&files);
     let loaded = served(&log);
@@ -209,21 +211,34 @@ fn an_image_that_fails_after_the_copy_leaves_the_fault_until_a_restart() {
         log.wait_for_commits();
     }
     assert_eq!(files.damaged().len(), 1, "the copy is kept");
-    assert!(!files.is_locked(), "the start closed the storage");
+    assert!(files.is_locked(), "the storage stays locked");
+    assert!(
+        AuditLogObject::new(INSTANCE, "AL-2", 200, storage(&files), LockPolicy::Require).is_err(),
+        "a second writer is refused"
+    );
     assert_eq!(fault(&log), (Reliability::UNRELIABLE_OTHER, true));
     assert!(log.add_record(record(3, 0)).is_err());
-    // Each try since has found the storage closed: the log still refuses,
-    // and holds a peer's unconfirmed notifications.
     let stage = log
         .stage_notification_batch(&[notification(4, 0)], 2_000, None)
         .unwrap();
     assert!(matches!(stage, AuditBatchStage::Held), "{stage:?}");
+
+    images.fail.store(false, Ordering::SeqCst);
+    for second in [300, 400, 500, 600] {
+        log.advance_monotonic_time(Duration::from_secs(second));
+        log.wait_for_commits();
+    }
+    assert_eq!(fault(&log), (Reliability::NO_FAULT_DETECTED, false));
+    assert_eq!(files.damaged().len(), 1, "no second copy");
+    assert_eq!(log.held_notifications(), 0, "what was held is stored");
+    log.add_record(record(5, 0)).unwrap();
+    let ended = served(&log);
+    assert_eq!(ended.records.len(), loaded.records.len() + 2);
     drop(log);
     let restarted =
         AuditLogObject::new(INSTANCE, "AL-1", 200, storage(&files), LockPolicy::Require).unwrap();
     assert_eq!(fault(&restarted), (Reliability::NO_FAULT_DETECTED, false));
-    assert_eq!(served(&restarted).records, loaded.records);
-    assert_eq!(files.damaged().len(), 2);
+    assert_eq!(served(&restarted), ended);
 }
 
 /// A log let go of while it still owes the copy wrote nothing: its

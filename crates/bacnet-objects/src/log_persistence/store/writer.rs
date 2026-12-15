@@ -341,10 +341,30 @@ impl<F: ImageFamily> WriterSide<F> {
                         *owed = Some(starting);
                         error
                     }
+                    Unfinished::ImageFailed(refusing, error) => {
+                        // The copy was kept, and the image after it
+                        // failed: the storage stays open and locked, and
+                        // the next image from memory, on the backoff,
+                        // finishes what the start did not (#3088).
+                        let journal = refusing.keep();
+                        queue.journal_len = journal.journal_len;
+                        queue.hard_cap = journal.hard_cap();
+                        queue.copy_owed = false;
+                        queue.fault = true;
+                        *slot = Some(journal);
+                        log_warn!(
+                            log = %oid,
+                            %error,
+                            "An Audit Log kept the copy of its damaged journal, but the image \
+                             after it failed: it keeps its storage locked, refuses records, and \
+                             writes the log again from memory on its backoff"
+                        );
+                        error
+                    }
                     Unfinished::Failed(error) => {
-                        // The copy was kept, and what came after it
-                        // failed: the start closed the storage, which
-                        // the next start finds as it was.
+                        // A storage call before the image failed: the
+                        // start closed the storage, which the next start
+                        // finds as it was.
                         queue.copy_owed = false;
                         queue.fault = true;
                         log_warn!(
@@ -582,6 +602,13 @@ impl<F: ImageFamily> Journal<F> {
 
     pub(super) fn image_generation(&self) -> u64 {
         self.image_generation
+    }
+
+    /// A call failed outside a writer's pass (a start's image): nothing is
+    /// taken until an image from memory lands, as after a pass that
+    /// failed.
+    pub(super) fn refuse_until_image(&mut self) {
+        self.refusing = true;
     }
 
     /// The newest image's octets.

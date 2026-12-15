@@ -499,24 +499,37 @@ fn make(log: &mut AuditLogObject, op: Op) -> Result<(), Error> {
             PropertyValue::CharacterString(text.into()),
         ),
         Op::Purge => log.purge().map(drop),
-        Op::StagedBatch(id) => {
+        Op::StagedBatch(id) => loop {
             match log.stage_notification_batch(&[notification(id, 0)], 2_000, None)? {
                 super::AuditBatchStage::Staged(batch) => {
+                    let held = log.held_notifications();
                     super::staging_tests::block_on(batch.saved());
                     // The server's pass may come before the request is back.
                     pass(log);
-                    log.finish_notification_batch(batch).map(drop)
+                    log.finish_notification_batch(batch)?;
+                    // A batch whose job failed is held (#3088): not
+                    // stored, so not acknowledged; a failed call.
+                    if log.held_notifications() > held {
+                        return Err(Error::protocol(
+                            ErrorClass::DEVICE,
+                            bacnet_types::enums::ErrorCode::OPERATIONAL_PROBLEM,
+                        ));
+                    }
+                    break Ok(());
                 }
-                super::AuditBatchStage::Done(..) => Ok(()),
-                super::AuditBatchStage::Busy(_) => panic!("nothing else is staged"),
+                super::AuditBatchStage::Done(..) => break Ok(()),
+                // What was held is staged first.
+                super::AuditBatchStage::Busy(wait) => super::staging_tests::block_on(wait),
                 // Held in memory while the log refuses records: not
                 // stored, so not acknowledged; refused as a service.
-                super::AuditBatchStage::Held => Err(Error::protocol(
-                    ErrorClass::SERVICES,
-                    bacnet_types::enums::ErrorCode::OPERATIONAL_PROBLEM,
-                )),
+                super::AuditBatchStage::Held => {
+                    break Err(Error::protocol(
+                        ErrorClass::SERVICES,
+                        bacnet_types::enums::ErrorCode::OPERATIONAL_PROBLEM,
+                    ));
+                }
             }
-        }
+        },
         Op::StagedEnable(on) => {
             use crate::durable::{DurableWrites, PendingWrite, StageStep};
             let value = PropertyValue::Boolean(on);
