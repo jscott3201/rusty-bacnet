@@ -1,11 +1,13 @@
 //! A server on a node's seat (#2617): it answers what the node hands it,
 //! leases from the node's pool, and its stop leaves the node its link.
 use super::*;
+use crate::host::NodeSeatedServerBuilder as _;
 use crate::server::test_transport::{SendLog, TestTransport, TestTransportHandle};
 use bacnet_endpoint_core::coordinator::{
     NOTIFICATION_RESERVE, OutboundTransactionCoordinator, REQUESTER_RESERVE,
 };
 use bacnet_endpoint_core::endpoint_ingress::{EndpointIngress, IngressReceivers};
+use bacnet_endpoint_core::host::NodeIngress as _;
 use bacnet_network::response_route::ResponseRoute;
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
@@ -116,7 +118,7 @@ pub(super) async fn answered(sent: &SendLog, count: usize) -> Vec<Apdu> {
 #[tokio::test(start_paused = true)]
 async fn a_seated_server_answers_and_its_stop_leaves_the_node_its_link() {
     let (mut node, seat) = node().await;
-    let network = Arc::clone(&seat.network);
+    let network = Arc::clone(&seat.parts().network);
     let mut server = BACnetServer::generic_builder()
         .seat(seat)
         .build()

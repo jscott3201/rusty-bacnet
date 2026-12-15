@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bacnet_endpoint_core::coordinator::CanonicalPeer;
-use bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination;
+use bacnet_endpoint_core::host::EndpointApduDestination;
 use bacnet_network::layer::ReceivedApdu;
 use bacnet_network::network_number::LocalNetworkNumber;
 use bacnet_network::router_learning::RouterLearning;

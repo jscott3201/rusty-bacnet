@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::server::test_transport::TestTransport;
+use bacnet_endpoint_core::host::NodeIngress as _;
 use bacnet_objects::DeviceIdentity;
 use bacnet_objects::device_identity::{NetworkPortEntry, build_database_with_extra};
 use bacnet_types::data_link::DataLink;

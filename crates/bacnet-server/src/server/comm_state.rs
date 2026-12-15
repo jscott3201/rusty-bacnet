@@ -58,13 +58,13 @@ impl From<DccState> for EnableDisable {
 #[derive(Debug, Default)]
 pub(crate) struct CommState {
     initiation_restricted: AtomicBool,
-    node: Option<bacnet_endpoint_core::seat::ServerDcc>,
+    node: Option<bacnet_endpoint_core::host::ServerDcc>,
 }
 
 impl CommState {
     /// ENABLE, as at every start, setting `node`'s state too when the
     /// server is on a node's seat.
-    pub(crate) fn new(node: Option<bacnet_endpoint_core::seat::ServerDcc>) -> Self {
+    pub(crate) fn new(node: Option<bacnet_endpoint_core::host::ServerDcc>) -> Self {
         Self {
             initiation_restricted: AtomicBool::new(false),
             node,

@@ -55,6 +55,12 @@
 //!   owner answers for the network number.
 //!
 //! [`LeaseOwner::Notification`]: crate::coordinator::LeaseOwner::Notification
+//! [`ClientCopies`]: crate::host::ClientCopies
+//! [`NodeDcc`]: crate::host::NodeDcc
+//! [`InitiationGate`]: crate::host::InitiationGate
+//! [`NodeDevice`]: crate::host::NodeDevice
+//! [`SeatHolds::abort_on_stop`]: crate::host::SeatHolds::abort_on_stop
+//! [`SeatHold`]: crate::host::SeatHold
 //!
 //! Ingress never waits for a seat. An APDU or control that finds a seat's
 //! queue full is dropped and counted ([`ClientSeatCounters`],
@@ -106,7 +112,6 @@
 //! and its drop changes nothing. A full server names no task and takes no
 //! hold: it has a graceful stop of its own, best run before the endpoint's.
 
-use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -114,14 +119,18 @@ use bacnet_network::layer::{NetworkLayer, ReceivedApdu, ReceivedNetworkControl};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::error::Error;
 use bacnet_types::sync::MutexExt;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::mpsc;
 
 use crate::coordinator::OutboundTransactionCoordinator;
 
 #[path = "seat_copies.rs"]
-mod copies;
-pub use copies::{ClientCopies, MAX_REASSEMBLED_COPY_OCTETS};
-pub(crate) use copies::{CopyBudget, ReservedCopy};
+pub(crate) mod copies;
+pub use copies::MAX_REASSEMBLED_COPY_OCTETS;
+pub(crate) use copies::{ClientCopies, CopyBudget, ReservedCopy};
+
+#[path = "seat_node.rs"]
+pub(crate) mod node;
+pub(crate) use node::{NodeDcc, SeatHolds, SeatNumber, SeatedRole};
 
 /// APDUs a client seat queues by default before ingress drops for it. A
 /// Who-Is can bring hundreds of I-Ams at once, and the seat's queue is the
@@ -150,354 +159,23 @@ impl SeatRoles {
     }
 }
 
-/// Held by each task that keeps a seat's network layer, and dropped with
-/// it, so the endpoint's stop can wait for those tasks before it stops the
-/// layer. Keep it in a field after the layer's `Arc`: fields drop in order,
-/// so the layer has been let go when the hold is seen to drop.
-#[doc(hidden)]
-#[derive(Clone, Debug)]
-pub struct SeatHold(#[allow(dead_code)] mpsc::Sender<()>);
-
-/// What the endpoint knows of the role on a seat.
-#[derive(Default)]
-struct SeatedRole {
-    /// The role's tasks, aborted when the endpoint stops.
-    tasks: Vec<tokio::task::AbortHandle>,
-    /// Dead once the role itself is dropped.
-    alive: Option<Weak<dyn Any + Send + Sync>>,
-}
-
-/// A seat's line back to its endpoint: the [`SeatHold`]s of the role's
-/// tasks, the tasks themselves, and whether the role still lives. It is
-/// not a hold itself, so a seat nobody started a role on doesn't keep the
-/// endpoint's stop waiting.
-#[doc(hidden)]
-#[derive(Clone)]
-pub struct SeatHolds {
-    holds: mpsc::WeakSender<()>,
-    role: Arc<Mutex<SeatedRole>>,
-}
-
-impl SeatHolds {
-    fn role(&self) -> std::sync::MutexGuard<'_, SeatedRole> {
-        self.role.locked()
-    }
-
-    /// A hold for one task, or `None` once the endpoint is stopping.
-    pub fn hold(&self) -> Option<SeatHold> {
-        self.holds.upgrade().map(SeatHold)
-    }
-
-    /// Have the endpoint's stop abort `task`, which keeps the layer: the
-    /// stop then never waits on that task's own progress.
-    pub fn abort_on_stop(&self, task: tokio::task::AbortHandle) {
-        self.role().tasks.push(task);
-    }
-
-    /// The role lives while `role` can be upgraded. Once it can't, the
-    /// endpoint takes another role on this seat at once, without waiting
-    /// for the dropped one's tasks to finish ending.
-    pub fn alive_while(&self, role: Weak<dyn Any + Send + Sync>) {
-        self.role().alive = Some(role);
-    }
-}
-
-/// Tells a seated role that the node's Number owner may have changed the
-/// layer's local network number. A seated role runs no Number owner of its
-/// own: the client folds its discovery table when this fires, and a server
-/// with target Audit routes its recipient again. Each seat waits on a
-/// notice of its own, so one publication reaches both.
-#[doc(hidden)]
-#[derive(Clone, Debug, Default)]
-pub struct SeatNumber {
-    seats: Arc<[Notify; 2]>,
-    /// Which seat's notice [`Self::changed`] waits on.
-    seat: usize,
-}
-
-impl SeatNumber {
-    /// This one's handle for `role`'s seat.
-    pub(crate) fn for_seat(&self, role: Role) -> Self {
-        Self {
-            seats: Arc::clone(&self.seats),
-            seat: role as usize,
-        }
-    }
-
-    /// The node's Number owner published the number.
-    pub fn published(&self) {
-        for seat in self.seats.iter() {
-            seat.notify_one();
-        }
-    }
-
-    /// Wait for the next publication. One made while nothing waited is kept.
-    pub async fn changed(&self) {
-        self.seats[self.seat].notified().await;
-    }
-}
-
-/// A seated client's part in the node's DeviceCommunicationControl
-/// (Clause 16.1): told when the node's server restricts initiation, and
-/// when it enables it again.
-#[doc(hidden)]
-pub trait InitiationGate: Send + Sync {
-    /// Initiation is now restricted (`true`) or enabled again (`false`).
-    fn restrict(&self, restricted: bool);
-}
-
-#[derive(Default)]
-struct NodeDccState {
-    restricted: bool,
-    /// The server seat whose state this is (see [`ServerDcc`]); 0 for none.
-    owner: u64,
-    last_owner: u64,
-    gates: Vec<Weak<dyn InitiationGate>>,
-    /// Clients started outside the node's state, by their operator's
-    /// choice: warned about, never restricted.
-    exempt: Vec<Weak<dyn Any + Send + Sync>>,
-}
-
-impl NodeDccState {
-    fn prune(&mut self) {
-        self.gates.retain(|gate| gate.strong_count() > 0);
-        self.exempt.retain(|client| client.strong_count() > 0);
-    }
-
-    fn warn_exempt(&self) {
-        if self.restricted && !self.exempt.is_empty() {
-            tracing::warn!(
-                exempt_clients = self.exempt.len(),
-                "DeviceCommunicationControl disabled initiation on this node, but a client \
-                 started outside the node's DeviceCommunicationControl keeps initiating \
-                 (an operator override of Clause 16.1)"
-            );
-        }
-    }
-
-    fn apply(&mut self, restricted: bool) {
-        self.prune();
-        if self.restricted == restricted {
-            return;
-        }
-        self.restricted = restricted;
-        for gate in self.gates.iter().filter_map(Weak::upgrade) {
-            gate.restrict(restricted);
-        }
-        self.warn_exempt();
-    }
-}
-
-/// The node's DeviceCommunicationControl state (Clause 16.1), which its
-/// seated server sets and every seated client follows: the standard binds
-/// the device, and the node is one device. Changes are applied to each
-/// client under one lock, before the server answers the request that made
-/// them.
-#[doc(hidden)]
-#[derive(Clone, Default)]
-pub struct NodeDcc(Arc<Mutex<NodeDccState>>);
-
-impl std::fmt::Debug for NodeDcc {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NodeDcc")
-            .field("restricted", &self.is_restricted())
-            .finish_non_exhaustive()
-    }
-}
-
-impl NodeDcc {
-    fn state(&self) -> std::sync::MutexGuard<'_, NodeDccState> {
-        self.0.locked()
-    }
-
-    /// Whether the node's server has restricted initiation now.
-    pub fn is_restricted(&self) -> bool {
-        self.state().restricted
-    }
-
-    /// Have `gate` follow the node's state from now on, starting from the
-    /// state in force. It is let go once it can't be upgraded.
-    pub fn follow(&self, gate: Weak<dyn InitiationGate>) {
-        let mut state = self.state();
-        state.prune();
-        if state.restricted
-            && let Some(gate) = gate.upgrade()
-        {
-            gate.restrict(true);
-        }
-        state.gates.push(gate);
-    }
-
-    /// A client that its operator started outside the node's state, alive
-    /// while `client` can be upgraded: it is never restricted, and a
-    /// warning is logged when DeviceCommunicationControl takes effect while
-    /// it is attached, or when it attaches while it is in effect.
-    pub fn exempt(&self, client: Weak<dyn Any + Send + Sync>) {
-        let mut state = self.state();
-        state.prune();
-        state.exempt.push(client);
-        state.warn_exempt();
-    }
-
-    /// The handle a newly seated server sets the state through. The state
-    /// is the newest server's: one that was seated before can no longer
-    /// change it.
-    fn claim(&self) -> ServerDcc {
-        let mut state = self.state();
-        state.last_owner += 1;
-        state.owner = state.last_owner;
-        let owner = state.owner;
-        state.apply(false);
-        ServerDcc {
-            node: self.clone(),
-            owner,
-        }
-    }
-}
-
-/// A seated server's hold on its node's DeviceCommunicationControl state.
-/// Released when it drops, or by [`Self::release`]: the node then enables
-/// initiation again, as a restarted device would.
-#[doc(hidden)]
-pub struct ServerDcc {
-    node: NodeDcc,
-    owner: u64,
-}
-
-impl std::fmt::Debug for ServerDcc {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ServerDcc").finish_non_exhaustive()
-    }
-}
-
-impl ServerDcc {
-    /// The server restricted initiation (`true`) or enabled it (`false`).
-    /// Does nothing once another server holds the node's state.
-    pub fn set(&self, restricted: bool) {
-        let mut state = self.node.state();
-        if state.owner == self.owner {
-            state.apply(restricted);
-        }
-    }
-
-    /// The server is going: the node enables initiation again, unless
-    /// another server holds its state by now.
-    pub fn release(&self) {
-        let mut state = self.node.state();
-        if state.owner == self.owner {
-            state.apply(false);
-            state.owner = 0;
-        }
-    }
-}
-
-impl Drop for ServerDcc {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
-
-/// The node's own device settings, which a full server on its seat follows
-/// so that the Device it serves states what the whole node does (#2617):
-/// whether the node has a client role, the largest APDU that role accepts,
-/// and the one APDU timeout and retry count both roles use.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NodeDevice {
-    /// The node has a client role, whose executed services the Device
-    /// lists beside the server's.
-    pub client: bool,
-    /// The largest APDU the node's client role accepts.
-    pub client_max_apdu_length: u16,
-    /// The node's APDU_Timeout.
-    pub apdu_timeout: core::time::Duration,
-    /// The node's Number_Of_APDU_Retries.
-    pub apdu_retries: u8,
-}
-
-impl NodeDevice {
-    /// The APDU timeout in the milliseconds a Device states it in. The
-    /// node's settings keep it within 32 bits of whole milliseconds.
-    pub fn apdu_timeout_ms(&self) -> u64 {
-        u64::try_from(self.apdu_timeout.as_millis()).unwrap_or(u64::MAX)
-    }
-}
-
 /// What a full client is handed in place of a transport: see the
-/// [module docs](self). Its parts are for the client that runs on it.
-#[non_exhaustive]
-pub struct ClientSeat<T: TransportPort> {
-    /// The node's started network layer. The seat never stops it.
-    #[doc(hidden)]
-    pub network: Arc<NetworkLayer<T>>,
-    /// The node's one pool of invoke IDs.
-    #[doc(hidden)]
-    pub coordinator: Arc<OutboundTransactionCoordinator>,
-    /// The APDUs that are the client's.
-    #[doc(hidden)]
-    pub apdus: mpsc::Receiver<ReceivedApdu>,
-    /// A copy of every network control the node receives.
-    #[doc(hidden)]
-    pub controls: mpsc::Receiver<ReceivedNetworkControl>,
-    /// The other roles on the node.
-    #[doc(hidden)]
-    pub roles: SeatRoles,
-    /// Fires when the node's Number owner publishes the network number.
-    #[doc(hidden)]
-    pub number: SeatNumber,
-    /// The line back to the endpoint, for each task that keeps the layer.
-    #[doc(hidden)]
-    pub holds: SeatHolds,
-    /// The node's DeviceCommunicationControl state, which the client
-    /// follows unless its operator started it outside it.
-    #[doc(hidden)]
-    pub dcc: NodeDcc,
-}
+/// [module docs](self). Its parts are for the client that runs on it, which
+/// takes them through [`SeatParts`](crate::host::SeatParts).
+pub struct ClientSeat<T: TransportPort>(pub(crate) crate::host::ClientSeatParts<T>);
 
 impl<T: TransportPort> std::fmt::Debug for ClientSeat<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClientSeat")
-            .field("roles", &self.roles)
+            .field("roles", &self.0.roles)
             .finish_non_exhaustive()
     }
 }
 
 /// What a full server is handed in place of a transport: see the
-/// [module docs](self). Its parts are for the server that runs on it.
-#[non_exhaustive]
-pub struct ServerSeat<T: TransportPort> {
-    /// The node's started network layer. The seat never stops it.
-    #[doc(hidden)]
-    pub network: Arc<NetworkLayer<T>>,
-    /// The node's one pool of invoke IDs.
-    #[doc(hidden)]
-    pub coordinator: Arc<OutboundTransactionCoordinator>,
-    /// The APDUs that are the server's.
-    #[doc(hidden)]
-    pub apdus: mpsc::Receiver<ReceivedApdu>,
-    /// The line back to the endpoint.
-    #[doc(hidden)]
-    pub holds: SeatHolds,
-    /// Fires when the node's Number owner publishes the network number.
-    #[doc(hidden)]
-    pub number: SeatNumber,
-    /// The server's hold on the node's DeviceCommunicationControl state.
-    #[doc(hidden)]
-    pub dcc: ServerDcc,
-    /// The node's device settings, when the node has them: the
-    /// node gives them; a seat made from the ingress alone has none,
-    /// and its server serves its own Device.
-    #[doc(hidden)]
-    pub node: Option<NodeDevice>,
-    /// Where the server hands the node's client a request it reassembled
-    /// from segments that the client hears a copy of (#2743).
-    #[doc(hidden)]
-    pub client_copies: ClientCopies,
-    /// The router announcements the node's link receives, for the server's
-    /// router learning (#2831).
-    #[doc(hidden)]
-    pub router_reports: bacnet_network::router_learning::RouterReports,
-}
+/// [module docs](self). Its parts are for the server that runs on it, which
+/// takes them through [`SeatParts`](crate::host::SeatParts).
+pub struct ServerSeat<T: TransportPort>(pub(crate) crate::host::ServerSeatParts<T>);
 
 impl<T: TransportPort> std::fmt::Debug for ServerSeat<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -610,7 +288,7 @@ impl Attached {
 struct State {
     /// By [`Role`].
     seats: [Option<Attached>; 2],
-    /// Mints each seat's [`SeatHold`]; gone once the endpoint is stopping.
+    /// Mints each seat's [`SeatHold`](crate::host::SeatHold); gone once the endpoint is stopping.
     holds: Option<mpsc::Sender<()>>,
 }
 
@@ -729,7 +407,7 @@ impl SeatSlot {
         capacity: usize,
     ) -> Result<ClientSeat<T>, Error> {
         let made = self.make(Role::Client, &coordinator, roles, capacity)?;
-        Ok(ClientSeat {
+        Ok(ClientSeat(crate::host::ClientSeatParts {
             network,
             coordinator,
             apdus: made.apdus,
@@ -738,7 +416,7 @@ impl SeatSlot {
             number: self.number.for_seat(Role::Client),
             holds: made.holds,
             dcc: self.dcc.clone(),
-        })
+        }))
     }
 
     /// Make the server's seat on `network`. One server at a time, as for
@@ -750,7 +428,7 @@ impl SeatSlot {
         capacity: usize,
     ) -> Result<ServerSeat<T>, Error> {
         let made = self.make(Role::Server, &coordinator, SeatRoles::default(), capacity)?;
-        Ok(ServerSeat {
+        Ok(ServerSeat(crate::host::ServerSeatParts {
             network,
             coordinator,
             apdus: made.apdus,
@@ -760,7 +438,7 @@ impl SeatSlot {
             node: None,
             client_copies: ClientCopies(Arc::downgrade(self)),
             router_reports: self.router_reports.clone(),
-        })
+        }))
     }
 
     fn make(

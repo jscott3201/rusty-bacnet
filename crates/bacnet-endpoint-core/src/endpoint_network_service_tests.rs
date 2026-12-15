@@ -193,7 +193,7 @@ async fn network_service_delegates_every_apdu_destination_with_attributes() {
     let (transport, mut handle) = capture_transport();
     let mut endpoint = EndpointIngress::new(transport, 8);
     let ingress = endpoint.start().await.unwrap();
-    let egress = ingress.egress;
+    let egress = ingress.link.egress;
 
     assert_command(
         &egress,
@@ -308,7 +308,7 @@ async fn effective_group_destinations_reject_confirmed_and_malformed_apdus_witho
     let (transport, mut handle) = capture_transport();
     let mut endpoint = EndpointIngress::new(transport, 8);
     let ingress = endpoint.start().await.unwrap();
-    let egress = ingress.egress;
+    let egress = ingress.link.egress;
 
     for destination in [
         EndpointApduDestination::LocalBroadcast,
@@ -382,7 +382,7 @@ async fn routed_destinations_without_a_dadr_refuse_all_but_an_unconfirmed_reques
     let (transport, mut handle) = capture_transport();
     let mut endpoint = EndpointIngress::new(transport, 8);
     let ingress = endpoint.start().await.unwrap();
-    let egress = ingress.egress;
+    let egress = ingress.link.egress;
     let routed = EndpointApduDestination::Routed {
         destination_network: 400,
         destination_mac: MacAddr::new(),
@@ -449,7 +449,7 @@ async fn routed_via_local_broadcast_accepts_confirmed_request_for_ultimate_unica
     let (transport, mut handle) = capture_transport();
     let mut endpoint = EndpointIngress::new(transport, 2);
     let ingress = endpoint.start().await.unwrap();
-    let egress = ingress.egress;
+    let egress = ingress.link.egress;
     let apdu = encoded_confirmed_request();
     let destination = NpduAddress {
         network: 300,
@@ -542,7 +542,7 @@ async fn the_egress_sends_a_destination_as_named_once_a_number_is_published() {
     let (transport, mut handle) = capture_transport();
     let mut endpoint = EndpointIngress::new(transport, 2);
     let ingress = endpoint.start().await.unwrap();
-    let egress = ingress.egress;
+    let egress = ingress.link.egress;
     let slot = egress.local_network_number().clone();
     slot.publish(bacnet_types::network_number::NetworkNumber::configured(300).unwrap());
     assert_eq!(egress.local_network_number().get(), Some(300));

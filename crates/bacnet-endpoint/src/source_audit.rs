@@ -3,22 +3,17 @@ use bacnet_objects::property_metadata::has_property;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Weak};
 
-use bacnet_endpoint_core::endpoint_ingress::{EndpointApduDestination, EndpointEgress};
+use bacnet_endpoint_core::host::{EndpointApduDestination, EndpointEgress};
 use bacnet_objects::audit::AuditReporterStatus;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_server::server::{
-    __endpoint_AuditFailureContext as AuditFailureContext,
-    __endpoint_AuditFailureQueue as AuditFailureQueue,
-    __endpoint_AuditFailureTicket as AuditFailureTicket,
-    __endpoint_NotificationTransactions as NotificationTransactions,
+use bacnet_server::host::{
+    AuditFailureContext, AuditFailureQueue, AuditFailureTicket, NotificationTransactions,
 };
 use bacnet_transport::bvll::decode_bip_mac;
 use bacnet_types::MacAddr;
 use bacnet_types::bitstring::AuditOperationFlags;
-use bacnet_types::constructed::{
-    AuditPropertyReference, BACnetAddress, BACnetAuditNotification, BACnetRecipient,
-};
+use bacnet_types::constructed::{BACnetAddress, BACnetAuditNotification, BACnetRecipient};
 use bacnet_types::enums::{AuditLevel, AuditOperation, ObjectType, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue};
@@ -48,7 +43,7 @@ pub(crate) use seated::SeatAuditor;
 pub(crate) struct SourceAudit {
     /// Released off the runtime by whichever caller, worker or node
     /// drops the source last (#1561).
-    db: bacnet_server::caller_waits::HeldDatabase,
+    db: bacnet_server::host::caller_waits::HeldDatabase,
     selected: ObjectIdentifier,
     device: ObjectIdentifier,
     runtime: Weak<SourceRecipient>,
@@ -115,7 +110,7 @@ impl SourceAudit {
             failures: Arc::clone(&failures),
         });
         let source = Arc::new(Self {
-            db: bacnet_server::caller_waits::HeldDatabase::new(Arc::clone(&db)),
+            db: bacnet_server::host::caller_waits::HeldDatabase::new(Arc::clone(&db)),
             selected,
             device,
             runtime: Arc::downgrade(&runtime),

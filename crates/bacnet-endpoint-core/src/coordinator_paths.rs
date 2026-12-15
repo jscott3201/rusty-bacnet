@@ -130,8 +130,7 @@ impl OutboundTransactionCoordinator {
     /// [`Self::admit_from_source`] would refuse. Claims and counts nothing:
     /// for an observer that must see only what admission could take
     /// (#2831).
-    #[doc(hidden)]
-    pub fn on_path(&self, invoke_id: u8, from: &[u8]) -> bool {
+    pub(crate) fn on_path(&self, invoke_id: u8, from: &[u8]) -> bool {
         // lock-poison: fail-closed (a half-done lease could repeat an invoke ID)
         self.state.lock().is_ok_and(|state| {
             let Some(active) = state.slots[usize::from(invoke_id)].as_ref() else {

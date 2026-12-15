@@ -50,6 +50,8 @@ bacnet-client = { workspace = true, features = ["test-support"] }
 # The control-writer count, to tell a control's queued write from the
 # server's own tasks' (#2507).
 bacnet-server = { workspace = true, features = ["test-support"] }
+# The count of held leases, for the node's hold tests (#3024).
+bacnet-endpoint-core = { workspace = true, features = ["test-support"] }
 # The local-write sources the tests hand the server, and the I-Am a Device
 # builds (#2617).
 bacnet-device-core = { workspace = true, features = ["std"] }

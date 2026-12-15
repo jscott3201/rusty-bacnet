@@ -9,6 +9,7 @@ use super::*;
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_endpoint_core::coordinator::{CanonicalPeer, LeaseMetadata, TerminalPolicy};
+use bacnet_endpoint_core::host::SeatParts as _;
 use bacnet_endpoint_core::seat::MAX_REASSEMBLED_COPY_OCTETS;
 use bacnet_transport::bvll::encode_bip_mac;
 use bacnet_transport::test_transport::SendLog;
@@ -47,7 +48,7 @@ async fn a_seat_nobody_reads_keeps_room_for_the_answer_to_its_clients_request() 
         .await
         .unwrap();
     node.start().await.unwrap();
-    let mut seat = node.client_seat().unwrap();
+    let mut seat = node.client_seat().unwrap().into_parts();
     let lease = seat
         .coordinator
         .reserve(LeaseMetadata::requester(
@@ -234,7 +235,7 @@ async fn a_full_seat_holds_up_no_answer_to_a_segmented_event_notification() {
         .await
         .unwrap();
     node.start().await.unwrap();
-    let mut seat = node.client_seat().unwrap();
+    let mut seat = node.client_seat().unwrap().into_parts();
 
     // Confirmed COV notifications nobody reads fill the seat down to the
     // last quarter that confirmed requests leave.
@@ -291,7 +292,7 @@ async fn copies_past_their_octets_are_dropped_and_the_server_still_answers() {
         .await
         .unwrap();
     node.start().await.unwrap();
-    let mut seat = node.client_seat().unwrap();
+    let mut seat = node.client_seat().unwrap().into_parts();
     // About as long as a request in segments gets: 255 segments of 1476
     // octets, 127 at a time. So many of their copies fit in the bound, and
     // one more doesn't.

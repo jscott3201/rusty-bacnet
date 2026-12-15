@@ -133,11 +133,12 @@ mod audit_forwarder;
 mod audit_forwarder_tests;
 mod audit_recipient;
 mod audit_recipient_routes;
-mod audit_reporter;
+pub(crate) mod audit_reporter;
 mod audit_reporter_changes;
 mod audit_send_now;
 mod heap_futures;
-pub use audit_reporter::{AuditReportersConfig, valid_bip_audit_address};
+pub use audit_reporter::AuditReportersConfig;
+pub(crate) use audit_reporter::valid_bip_audit_address;
 #[cfg(test)]
 mod audit_reporter_tests;
 
@@ -287,7 +288,8 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     /// to the drop.
     serving: Option<bacnet_objects::database::ServingInternal>,
     /// The node that stopped this server took its handle on the database
-    /// back (`__endpoint_into_database`, #2766): its drop lets go of none.
+    /// back ([`NodeServer::into_database`](crate::host::NodeServer::into_database),
+    /// #2766): its drop lets go of none.
     database_handed_back: bool,
     /// COV subscription table (also held by dispatch task; read by
     /// [`write_local`](Self::write_local) to fire post-write notifications).
@@ -368,12 +370,10 @@ mod bip_builder;
 pub use bip_builder::BipServerBuilder;
 mod start_error;
 pub use start_error::StartError;
-#[doc(hidden)]
-pub use start_error::refused as __endpoint_start_refused;
 mod clock;
 mod command_runs;
 pub(crate) mod device_storage;
-mod reinitialize;
+pub(crate) mod reinitialize;
 mod time_sync_policy;
 pub use reinitialize::{ReinitializeContext, ReinitializeHandler};
 mod write_group;
@@ -451,18 +451,7 @@ mod start_refusal_tests;
 pub use confirmed_answer::CovAckResult;
 mod remote_writes;
 pub(crate) use remote_writes::RemoteRequestError;
-mod notification_transactions;
-#[doc(hidden)]
-pub use notification_transactions::{
-    AuditFailureContext as __endpoint_AuditFailureContext,
-    AuditFailureQueue as __endpoint_AuditFailureQueue,
-    AuditFailureTicket as __endpoint_AuditFailureTicket,
-    NotificationOperation as __endpoint_NotificationOperation,
-    NotificationReserveError as __endpoint_NotificationReserveError,
-    NotificationTransactions as __endpoint_NotificationTransactions,
-    NotificationWorkerResult as __endpoint_NotificationWorkerResult,
-    run_notification_worker as __endpoint_run_notification_worker,
-};
+pub(crate) mod notification_transactions;
 mod requests;
 #[cfg(feature = "sc-tls")]
 mod sc_builder;
@@ -508,9 +497,9 @@ mod enrollment_summary_tests;
 mod request_peer;
 mod request_services;
 mod request_tasks;
-mod server_seat;
+pub(crate) mod server_seat;
 pub use request_admission::{RequestAdmissionCounters, RequestAdmissionPolicy};
-pub use server_seat::{NodeBuilderFacts, NodeLink, SeatedServerBuilder};
+pub use server_seat::SeatedServerBuilder;
 mod shutdown;
 pub use shutdown::drop_database_off_runtime;
 

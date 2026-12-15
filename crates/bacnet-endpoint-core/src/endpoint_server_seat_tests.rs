@@ -69,8 +69,8 @@ async fn settle(node: &mut Node) {
 
 /// Nothing is queued for either seat or for any of the endpoint's queues.
 fn assert_quiet(node: &mut Node) {
-    assert!(node.client.apdus.try_recv().is_err(), "client");
-    assert!(node.server.apdus.try_recv().is_err(), "server");
+    assert!(node.client.0.apdus.try_recv().is_err(), "client");
+    assert!(node.server.0.apdus.try_recv().is_err(), "server");
     assert!(node.ingress.inbound_requests.try_recv().is_err(), "inbound");
     assert!(
         node.ingress.terminal_or_segment.try_recv().is_err(),
@@ -86,8 +86,8 @@ async fn every_request_is_the_servers_but_the_clients_cov_notifications() {
     // An Unconfirmed-Request: the server's, and a copy for the client. The
     // endpoint's own request queue, whose place the server took, gets none.
     let _reply = inject_expecting_reply(&node.link, WHO_IS).await;
-    let served = receive(&mut node.server.apdus).await;
-    let copy = receive(&mut node.client.apdus).await;
+    let served = receive(&mut node.server.0.apdus).await;
+    let copy = receive(&mut node.client.0.apdus).await;
     assert_eq!((served.apdu.as_ref(), copy.apdu.as_ref()), (WHO_IS, WHO_IS));
     assert!(served.reply_tx.is_some());
     assert!(copy.reply_tx.is_none() && copy.direct_response.is_none());
@@ -97,7 +97,7 @@ async fn every_request_is_the_servers_but_the_clients_cov_notifications() {
     // reply sender.
     for apdu in [READ_PROPERTY, SEGMENTED_WRITE] {
         let _reply = inject_expecting_reply(&node.link, apdu).await;
-        let served = receive(&mut node.server.apdus).await;
+        let served = receive(&mut node.server.0.apdus).await;
         assert_eq!(served.apdu.as_ref(), apdu);
         assert!(served.reply_tx.is_some());
         assert_quiet(&mut node);
@@ -111,7 +111,7 @@ async fn every_request_is_the_servers_but_the_clients_cov_notifications() {
         SEGMENTED_COV_NOTIFICATION_MULTIPLE,
     ] {
         let _reply = inject_expecting_reply(&node.link, apdu).await;
-        let notified = receive(&mut node.client.apdus).await;
+        let notified = receive(&mut node.client.0.apdus).await;
         assert_eq!(notified.apdu.as_ref(), apdu);
         assert!(notified.reply_tx.is_some());
         assert_quiet(&mut node);
@@ -120,8 +120,8 @@ async fn every_request_is_the_servers_but_the_clients_cov_notifications() {
     // A ConfirmedEventNotification is the server's to answer; the client
     // hears a copy.
     let _reply = inject_expecting_reply(&node.link, EVENT_NOTIFICATION).await;
-    let served = receive(&mut node.server.apdus).await;
-    let copy = receive(&mut node.client.apdus).await;
+    let served = receive(&mut node.server.0.apdus).await;
+    let copy = receive(&mut node.client.0.apdus).await;
     assert!(served.reply_tx.is_some() && copy.reply_tx.is_none());
     assert_quiet(&mut node);
 
@@ -154,7 +154,7 @@ async fn an_answer_goes_to_the_role_whose_lease_holds_it() {
         .unwrap();
 
     inject(&node.link, &[0x20, client.invoke_id(), 0x0c]).await;
-    receive(&mut node.client.apdus).await;
+    receive(&mut node.client.0.apdus).await;
     assert_quiet(&mut node);
     // Every answer form, to the server's own request.
     let id = server.invoke_id();
@@ -165,7 +165,7 @@ async fn an_answer_goes_to_the_role_whose_lease_holds_it() {
         &[0x71, id, 0x00],
     ] {
         inject(&node.link, apdu).await;
-        assert_eq!(receive(&mut node.server.apdus).await.apdu.as_ref(), apdu);
+        assert_eq!(receive(&mut node.server.0.apdus).await.apdu.as_ref(), apdu);
         assert_quiet(&mut node);
     }
     // A requester's Abort or Segment-ACK is about a request the server
@@ -176,9 +176,9 @@ async fn an_answer_goes_to_the_role_whose_lease_holds_it() {
         &[0x40, 9, 0x00, 0x01],
     ] {
         inject(&node.link, apdu).await;
-        assert_eq!(receive(&mut node.server.apdus).await.apdu.as_ref(), apdu);
+        assert_eq!(receive(&mut node.server.0.apdus).await.apdu.as_ref(), apdu);
         if apdu[0] == 0x70 {
-            let copy = receive(&mut node.client.apdus).await;
+            let copy = receive(&mut node.client.0.apdus).await;
             assert_eq!(copy.apdu.as_ref(), apdu);
             assert!(copy.direct_response.is_none() && copy.router_response.is_none());
         }
@@ -215,7 +215,7 @@ async fn a_server_that_stops_reading_holds_up_neither_the_client_nor_the_link() 
         // notification at once, the server's full seat or not.
         for expected in [WHO_IS, &answer[..], COV_NOTIFICATION] {
             assert_eq!(
-                receive(&mut node.client.apdus).await.apdu.as_ref(),
+                receive(&mut node.client.0.apdus).await.apdu.as_ref(),
                 expected
             );
         }
@@ -264,7 +264,7 @@ async fn a_gone_server_gives_the_endpoint_its_requests_back() {
     // A server that is dropped frees its seat at once, before its tasks
     // have let go of the queue.
     let alive: Arc<dyn std::any::Any + Send + Sync> = Arc::new(());
-    server.holds.alive_while(Arc::downgrade(&alive));
+    server.0.holds.alive_while(Arc::downgrade(&alive));
     drop(alive);
     let other_pool = endpoint.server_seat(Arc::new(OutboundTransactionCoordinator::new()));
     assert!(matches!(
@@ -298,8 +298,8 @@ async fn one_stop_ends_both_seats_and_never_waits_for_the_server() {
         .expect("the stop doesn't wait on the server");
     assert!(matches!(exit.unwrap(), ClassifierExit::Cancelled));
     assert_eq!(link.stops(), 1);
-    assert!(server.apdus.recv().await.is_none());
-    assert!(server.holds.hold().is_none());
+    assert!(server.0.apdus.recv().await.is_none());
+    assert!(server.0.holds.hold().is_none());
     assert!(matches!(
         endpoint.server_seat(Arc::new(OutboundTransactionCoordinator::new())),
         Err(Error::State(error::Lifecycle::Closed, _))
@@ -338,7 +338,7 @@ async fn the_server_seat_takes_the_request_queues_depth_and_tiers() {
         settle(&mut node).await;
 
         let mut taken = [0; 3];
-        while let Ok(received) = node.server.apdus.try_recv() {
+        while let Ok(received) = node.server.0.apdus.try_recv() {
             let tier = match received.apdu[0] >> 4 {
                 1 => 0,
                 0 => 1,
@@ -376,7 +376,7 @@ async fn requests_on_the_link_at_start_are_the_seated_servers() {
         .expect("the start returned")
         .unwrap();
     for _ in 0..6 {
-        receive(&mut server.apdus).await;
+        receive(&mut server.0.apdus).await;
     }
     assert!(
         ingress.inbound_requests.try_recv().is_err(),

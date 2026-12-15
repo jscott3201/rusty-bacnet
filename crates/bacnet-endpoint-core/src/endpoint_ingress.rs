@@ -32,12 +32,12 @@ const EFFECTIVE_GROUP_APDU_ERROR: &str =
     "effective group destination requires a valid unconfirmed request APDU";
 
 #[path = "endpoint_destination.rs"]
-mod destination;
-pub use destination::EndpointApduDestination;
+pub(crate) mod destination;
+pub(crate) use destination::EndpointApduDestination;
 
 #[path = "endpoint_egress.rs"]
-mod egress;
-pub use egress::{EndpointEgress, EndpointEgressAdmissionError, EndpointSend, EndpointSendOutcome};
+pub(crate) mod egress;
+pub(crate) use egress::{EndpointEgress, EndpointSendOutcome};
 use egress::{NetworkServiceCommand, NetworkServicePayload, send_network_service_apdu};
 
 #[path = "endpoint_routing.rs"]
@@ -53,8 +53,10 @@ use routing::{ControlTee, IngressDrops, IngressQueues, next_apdu, route_received
 pub use routing::{DROP_LOG_INTERVAL, IngressDropCounters};
 pub(crate) use routing::{copied_when_reassembled, reserve, share_reassembled};
 
-/// What [`EndpointIngress::observe_sources`] calls with each APDU from
-/// another network that it shows.
+/// What [`NodeIngress::observe_sources`] calls with each APDU from another
+/// network that it shows.
+///
+/// [`NodeIngress::observe_sources`]: crate::host::NodeIngress::observe_sources
 pub type SourceObserver = Arc<dyn Fn(&ReceivedApdu) + Send + Sync>;
 
 /// Destination selected for one decoded APDU.
@@ -96,43 +98,15 @@ pub struct PolicyOutcome {
 /// Single-consumer queues produced when endpoint ingress starts.
 #[non_exhaustive]
 pub struct IngressReceivers {
-    /// Opted-in single-link local controls, currently NORMAL B/IP, B/IPv6 and SC;
-    /// other links retain discard behavior.
-    #[doc(hidden)]
-    pub network_controls: Option<mpsc::Receiver<bacnet_network::network_number::Received>>,
-    /// Post-bind registration capability, with the B/IP mode, and
-    /// independently supported port capacity.
-    #[doc(hidden)]
-    pub bip_port: Option<(bacnet_transport::port::BipPort, u16)>,
-    /// The same for a B/IPv6 link: its bound address, VMAC, group and mode,
-    /// with the port capacity.
-    #[doc(hidden)]
-    pub bip6_port: Option<(bacnet_transport::port::Bip6Port, u16)>,
-    /// Actual announced IPv4 address and bound UDP port, when this is B/IP.
-    #[doc(hidden)]
-    pub bip_local_address: Option<std::net::SocketAddrV4>,
-    /// Actual IPv4 B/IP broadcast endpoint after transport startup.
-    #[doc(hidden)]
-    pub bip_broadcast_endpoint: Option<std::net::SocketAddrV4>,
-    /// The link's own MAC after transport startup, in its own format (#2357).
-    #[doc(hidden)]
-    pub local_mac: MacAddr,
     /// Confirmed and unconfirmed request traffic.
     pub inbound_requests: mpsc::Receiver<ReceivedApdu>,
     /// Terminal response and segmentation traffic.
     pub terminal_or_segment: mpsc::Receiver<ReceivedApdu>,
     /// Traffic that endpoint policy must handle or reclaim.
     pub policy_outcomes: mpsc::Receiver<PolicyOutcome>,
-    /// Bounded network-service egress for endpoint role adapters.
-    #[doc(hidden)]
-    pub egress: EndpointEgress,
-    /// Tells a seated client the Number owner published the number (#2617).
-    #[doc(hidden)]
-    pub seat_number: crate::seat::SeatNumber,
-    /// The router announcements the link receives, for router learning
-    /// (#2831), with a count of the controls the layer's queue turned away.
-    #[doc(hidden)]
-    pub router_reports: bacnet_network::router_learning::RouterReports,
+    /// What the node takes beside the queues
+    /// ([`NodeReceivers`](crate::host::NodeReceivers)).
+    pub(crate) link: crate::host::LinkReceivers,
 }
 
 /// Terminal state reported by the classifier task. A full queue is none:
@@ -171,7 +145,7 @@ pub struct EndpointIngress<T: TransportPort> {
     drops: Arc<IngressDrops>,
     /// See [`Self::with_coordinator`].
     coordinator: Option<Arc<OutboundTransactionCoordinator>>,
-    /// See [`Self::observe_sources`].
+    /// See [`NodeIngress::observe_sources`](crate::host::NodeIngress::observe_sources).
     source_observer: Option<SourceObserver>,
     queue_capacity: usize,
     lifecycle: Lifecycle,
@@ -208,99 +182,9 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
         self
     }
 
-    /// Before start, have `observer` see what comes from another network
-    /// (an SNET in its NPDU) before any role takes it (#2617): every
-    /// request, and each answer that a lease of [`Self::with_coordinator`]'s
-    /// pool holds. A server's seat takes both, so the endpoint's own roles
-    /// would see neither. The look at the pool claims nothing.
-    #[doc(hidden)]
-    pub fn observe_sources(&mut self, observer: SourceObserver) {
-        self.source_observer = Some(observer);
-    }
-
-    /// Whether the link calls `mac` a group address, as its transport's own
-    /// [`TransportPort::is_group_destination`] says, before start as after
-    /// (#2617): what a server's start checks its bindings against.
-    #[doc(hidden)]
-    pub fn is_group_destination(&self, mac: &[u8]) -> bool {
-        match (&self.network, self.started.upgrade()) {
-            (Some(network), _) => network.transport().is_group_destination(mac),
-            (None, Some(network)) => network.transport().is_group_destination(mac),
-            (None, None) => false,
-        }
-    }
-
-    /// Pre-start link capability; never retains or exposes a transport reference.
-    #[doc(hidden)]
-    pub fn bip_broadcast_endpoint(&self) -> Option<std::net::SocketAddrV4> {
-        self.network.as_ref()?.transport().bip_broadcast_endpoint()
-    }
-
-    /// Pre-start unicast facts of any link (#2357): the transport's own MAC
-    /// as configured, and its group-destination rule. The MAC is empty when
-    /// the link learns it only at start: B/IPv6 reports a zero VMAC until
-    /// then, which is also Device 0's, so its self check waits for
-    /// [`IngressReceivers::local_mac`].
-    #[doc(hidden)]
-    pub fn link_unicast_facts(
-        &self,
-    ) -> Option<(MacAddr, bacnet_transport::port::GroupDestinations)> {
-        let transport = self.network.as_ref()?.transport();
-        let local = if transport.bip6_port().is_some() {
-            MacAddr::new()
-        } else {
-            MacAddr::from_slice(transport.local_mac())
-        };
-        Some((local, transport.group_destinations()))
-    }
-
-    /// Pre-bind B/IP registration capability, with the configured mode.
-    #[doc(hidden)]
-    pub fn bip_port(&self) -> Option<bacnet_transport::port::BipPort> {
-        self.network.as_ref()?.transport().bip_port()
-    }
-
-    /// Pre-bind B/IPv6 registration capability, with the configured mode.
-    #[doc(hidden)]
-    pub fn bip6_port(&self) -> Option<bacnet_transport::port::Bip6Port> {
-        self.network.as_ref()?.transport().bip6_port()
-    }
-
-    /// The live view a BACnet/SC link lends its Network Port (#2852).
-    #[doc(hidden)]
-    pub fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
-        self.network.as_ref()?.transport().sc_port_status()
-    }
-
-    /// Attach selected-object protection before starting the transport.
-    #[doc(hidden)]
-    pub fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
-        if self.lifecycle != Lifecycle::Ready {
-            return Err(started_once("ingress already started"));
-        }
-        self.network
-            .as_mut()
-            .ok_or_else(|| started_once("missing network"))?
-            .retain_network_port_lease_internal(lease)
-    }
-
     /// Starts the transport, network layer, and classifier task once.
     pub async fn start(&mut self) -> Result<IngressReceivers, Error> {
         Ok(self.start_seated(None).await?.0)
-    }
-
-    /// [`Self::start`] with a seat for a full server attached before the
-    /// classifier takes its first APDU (#2617), so no request reaches the
-    /// endpoint's own queue first; `coordinator` as for
-    /// [`Self::server_seat`]. Should the seat be refused, the endpoint is
-    /// still running when this fails: stop it.
-    #[doc(hidden)]
-    pub async fn start_with_server_seat(
-        &mut self,
-        coordinator: Arc<crate::coordinator::OutboundTransactionCoordinator>,
-    ) -> Result<(IngressReceivers, crate::seat::ServerSeat<T>), Error> {
-        let (receivers, seat) = self.start_seated(Some(coordinator)).await?;
-        Ok((receivers, seat.expect("a seat was asked for")?))
     }
 
     async fn start_seated(
@@ -421,74 +305,22 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
         self.lifecycle = Lifecycle::Running;
 
         let receivers = IngressReceivers {
-            network_controls: controls,
-            bip_port,
-            bip6_port,
-            bip_local_address,
-            bip_broadcast_endpoint,
-            local_mac,
             inbound_requests,
             terminal_or_segment,
             policy_outcomes,
-            egress,
-            seat_number,
-            router_reports,
+            link: crate::host::LinkReceivers {
+                network_controls: controls,
+                bip_port,
+                bip6_port,
+                bip_local_address,
+                bip_broadcast_endpoint,
+                local_mac,
+                egress,
+                seat_number,
+                router_reports,
+            },
         };
         Ok((receivers, server_seat))
-    }
-
-    /// A seat for a full client on the started link (#2617): the layer and
-    /// `coordinator` shared, and queues of `capacity` APDUs for what is the
-    /// client's to take (see [`crate::seat`]). One client at a time. Fails
-    /// before start and once the endpoint is stopping.
-    #[doc(hidden)]
-    pub fn client_seat(
-        &self,
-        coordinator: Arc<crate::coordinator::OutboundTransactionCoordinator>,
-        roles: crate::seat::SeatRoles,
-        capacity: usize,
-    ) -> Result<crate::seat::ClientSeat<T>, Error> {
-        let not_running = || self.not_running();
-        if self.lifecycle != Lifecycle::Running {
-            return Err(not_running());
-        }
-        let network = self.started.upgrade().ok_or_else(not_running)?;
-        self.seats
-            .as_ref()
-            .ok_or_else(not_running)?
-            .attach(network, coordinator, roles, capacity)
-    }
-
-    /// A seat for a full server on the started link (#2617): the layer and
-    /// `coordinator` shared, and a queue for what is the server's to take.
-    /// While it is attached it takes the place of the endpoint's own request
-    /// queue (see [`crate::seat`]), so its queue is as deep as that one, the
-    /// capacity [`Self::new`] was given. One server at a time; `coordinator`
-    /// must be the client seat's when one is attached. Fails before start
-    /// and once the endpoint is stopping.
-    #[doc(hidden)]
-    pub fn server_seat(
-        &self,
-        coordinator: Arc<crate::coordinator::OutboundTransactionCoordinator>,
-    ) -> Result<crate::seat::ServerSeat<T>, Error> {
-        let not_running = || self.not_running();
-        if self.lifecycle != Lifecycle::Running {
-            return Err(not_running());
-        }
-        let network = self.started.upgrade().ok_or_else(not_running)?;
-        self.seats.as_ref().ok_or_else(not_running)?.attach_server(
-            network,
-            coordinator,
-            self.queue_capacity,
-        )
-    }
-
-    /// The started link's network layer, which the session task owns:
-    /// `None` before start and once it has gone. A holder sends on it as a
-    /// seat does, and is stopped before the ingress (#2831).
-    #[doc(hidden)]
-    pub fn started_network(&self) -> Option<Arc<NetworkLayer<T>>> {
-        self.started.upgrade()
     }
 
     /// What a call that needs the ingress running finds instead, from its
@@ -527,13 +359,6 @@ impl<T: TransportPort + 'static> EndpointIngress<T> {
             .as_ref()
             .map(|seats| seats.server_counters())
             .unwrap_or_default()
-    }
-
-    /// The node's DeviceCommunicationControl state, which a full server on
-    /// its seat sets (#2617). `None` before start.
-    #[doc(hidden)]
-    pub fn node_dcc(&self) -> Option<crate::seat::NodeDcc> {
-        self.seats.as_ref().map(|seats| seats.dcc().clone())
     }
 
     /// Cancels classification, stops the network layer, and reports classifier exit.
@@ -887,6 +712,107 @@ fn validate_effective_group_apdu(
     match decode_apdu(apdu.to_vec().into()) {
         Ok(Apdu::UnconfirmedRequest(_)) => Ok(()),
         _ => Err(Error::invalid_argument(EFFECTIVE_GROUP_APDU_ERROR)),
+    }
+}
+
+impl<T: TransportPort + 'static> crate::host::NodeIngress for EndpointIngress<T> {
+    type Transport = T;
+
+    fn observe_sources(&mut self, observer: SourceObserver) {
+        self.source_observer = Some(observer);
+    }
+
+    fn is_group_destination(&self, mac: &[u8]) -> bool {
+        match (&self.network, self.started.upgrade()) {
+            (Some(network), _) => network.transport().is_group_destination(mac),
+            (None, Some(network)) => network.transport().is_group_destination(mac),
+            (None, None) => false,
+        }
+    }
+
+    fn bip_broadcast_endpoint(&self) -> Option<std::net::SocketAddrV4> {
+        self.network.as_ref()?.transport().bip_broadcast_endpoint()
+    }
+
+    fn link_unicast_facts(&self) -> Option<(MacAddr, bacnet_transport::port::GroupDestinations)> {
+        let transport = self.network.as_ref()?.transport();
+        let local = if transport.bip6_port().is_some() {
+            MacAddr::new()
+        } else {
+            MacAddr::from_slice(transport.local_mac())
+        };
+        Some((local, transport.group_destinations()))
+    }
+
+    fn bip_port(&self) -> Option<bacnet_transport::port::BipPort> {
+        self.network.as_ref()?.transport().bip_port()
+    }
+
+    fn bip6_port(&self) -> Option<bacnet_transport::port::Bip6Port> {
+        self.network.as_ref()?.transport().bip6_port()
+    }
+
+    fn sc_port_status(&self) -> Option<Arc<dyn bacnet_types::sc_port::ScPortStatus>> {
+        self.network.as_ref()?.transport().sc_port_status()
+    }
+
+    fn retain_network_port_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
+        if self.lifecycle != Lifecycle::Ready {
+            return Err(started_once("ingress already started"));
+        }
+        self.network
+            .as_mut()
+            .ok_or_else(|| started_once("missing network"))?
+            .retain_network_port_lease_internal(lease)
+    }
+
+    async fn start_with_server_seat(
+        &mut self,
+        coordinator: Arc<OutboundTransactionCoordinator>,
+    ) -> Result<(IngressReceivers, crate::seat::ServerSeat<T>), Error> {
+        let (receivers, seat) = self.start_seated(Some(coordinator)).await?;
+        Ok((receivers, seat.expect("a seat was asked for")?))
+    }
+
+    fn client_seat(
+        &self,
+        coordinator: Arc<OutboundTransactionCoordinator>,
+        roles: crate::seat::SeatRoles,
+        capacity: usize,
+    ) -> Result<crate::seat::ClientSeat<T>, Error> {
+        let not_running = || self.not_running();
+        if self.lifecycle != Lifecycle::Running {
+            return Err(not_running());
+        }
+        let network = self.started.upgrade().ok_or_else(not_running)?;
+        self.seats
+            .as_ref()
+            .ok_or_else(not_running)?
+            .attach(network, coordinator, roles, capacity)
+    }
+
+    fn server_seat(
+        &self,
+        coordinator: Arc<OutboundTransactionCoordinator>,
+    ) -> Result<crate::seat::ServerSeat<T>, Error> {
+        let not_running = || self.not_running();
+        if self.lifecycle != Lifecycle::Running {
+            return Err(not_running());
+        }
+        let network = self.started.upgrade().ok_or_else(not_running)?;
+        self.seats.as_ref().ok_or_else(not_running)?.attach_server(
+            network,
+            coordinator,
+            self.queue_capacity,
+        )
+    }
+
+    fn started_network(&self) -> Option<Arc<NetworkLayer<T>>> {
+        self.started.upgrade()
+    }
+
+    fn node_dcc(&self) -> Option<crate::seat::NodeDcc> {
+        self.seats.as_ref().map(|seats| seats.dcc().clone())
     }
 }
 

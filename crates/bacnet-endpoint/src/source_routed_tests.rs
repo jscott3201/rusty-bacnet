@@ -4,7 +4,7 @@
 use super::*;
 use crate::source_audit::routers::SourceRoute;
 use crate::{Node, read_only_server};
-use bacnet_endpoint_core::endpoint_ingress::EndpointApduDestination;
+use bacnet_endpoint_core::host::EndpointApduDestination;
 use bacnet_network::router::{BACnetRouter, RouterOptions, RouterPort, StartedRouter};
 use bacnet_transport::link::{BipLink, MstpLink, Prebuilt, ScSocketLink};
 use bacnet_transport::loopback::LoopbackTransport;

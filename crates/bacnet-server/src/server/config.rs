@@ -121,12 +121,6 @@ pub struct ServerConfig {
     /// with no storage a written value could not survive a restart. See
     /// [`ScPortPersistence`](bacnet_objects::network_port::ScPortPersistence).
     pub sc_port_persistence: Option<Arc<dyn bacnet_objects::network_port::ScPortPersistence>>,
-    /// Told of each ReinitializeDevice the server accepts, after its own
-    /// Audit record, under the same database guard: a node's source Audit
-    /// on its seat records it too (#2617). Set by the node, not by an
-    /// application.
-    #[doc(hidden)]
-    pub accepted_reinitialize_audit: Option<super::reinitialize::EndpointReinitializeAudit>,
     /// Local mutation authorization mode (default: permissive). SC mTLS channel/peer
     /// authentication is not service authorization. See [`MutationPolicy`].
     /// `DenyAll` denies every covered mutation without asking
@@ -406,7 +400,6 @@ impl Default for ServerConfig {
             on_time_sync: None,
             on_reinitialize: None,
             sc_port_persistence: None,
-            accepted_reinitialize_audit: None,
             mutation_policy: MutationPolicy::default(),
             policy: None,
             audit_notification_sink: None,

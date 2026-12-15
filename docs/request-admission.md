@@ -247,6 +247,7 @@ stable fields, described by the shipped `RequestAdmissionCounters` TypedDict:
 | Fields | Meaning |
 | --- | --- |
 | `confirmed_active`, `unconfirmed_active` | Registered handler futures not yet finished/dropped |
+| `confirmed_peak_active` | The highest `confirmed_active` since start, protected handlers included |
 | `confirmed_admitted_total`, `unconfirmed_admitted_total` | Cumulative handler registrations |
 | `confirmed_overloaded_total`, `unconfirmed_overloaded_total` | Capacity-rejected requests; unconfirmed requests are dropped |
 | `confirmed_global_overloaded_total`, `unconfirmed_global_overloaded_total` | Confirmed partition capacity or unconfirmed global capacity rejections, tested first |

@@ -27,7 +27,6 @@ pub const MAX_REASSEMBLED_COPY_OCTETS: usize = crate::segmented_request::MAX_SAV
 /// in the client's place, while no client was attached
 /// ([`unclaimed_cov_notification`](Self::unclaimed_cov_notification),
 /// #3029).
-#[doc(hidden)]
 #[derive(Clone)]
 pub struct ClientCopies(pub(super) Weak<SeatSlot>);
 

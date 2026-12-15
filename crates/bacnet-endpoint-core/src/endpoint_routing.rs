@@ -356,7 +356,7 @@ pub(super) struct IngressQueues {
     /// The endpoint's invoke-ID pool, whose leases' answers come before
     /// answers no lease holds.
     pub(super) coordinator: Option<Arc<OutboundTransactionCoordinator>>,
-    /// See [`EndpointIngress::observe_sources`].
+    /// See [`NodeIngress::observe_sources`](crate::host::NodeIngress::observe_sources).
     pub(super) observer: Option<SourceObserver>,
 }
 

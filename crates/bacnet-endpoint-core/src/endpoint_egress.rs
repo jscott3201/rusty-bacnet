@@ -33,7 +33,6 @@ struct ApduAdmission {
 }
 
 /// Completion of an admitted endpoint send, without claiming remote receipt.
-#[doc(hidden)]
 pub struct EndpointSendOutcome {
     /// Local send completion; success is not remote receipt or execution.
     pub result: Result<(), Error>,
@@ -43,11 +42,11 @@ pub struct EndpointSendOutcome {
 
 /// One queued send completion. Deadline-bound and explicitly owned sends cancel
 /// when this is dropped; ordinary deadline-free admission retains detached semantics.
-#[doc(hidden)]
 pub struct EndpointSend(oneshot::Receiver<EndpointSendOutcome>);
 
 impl EndpointSend {
-    #[doc(hidden)]
+    /// Wait for the send's local outcome; a shutdown error, not attempted,
+    /// when the endpoint stopped before it reported one.
     pub async fn complete(self) -> EndpointSendOutcome {
         self.0.await.unwrap_or_else(|_| EndpointSendOutcome {
             result: Err(shutdown_error()),
@@ -57,7 +56,6 @@ impl EndpointSend {
 }
 
 /// Known local outcome before any endpoint transport execution.
-#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointEgressAdmissionError {
     /// The bounded command queue has no free slot.
@@ -78,7 +76,6 @@ impl From<EndpointEgressAdmissionError> for Error {
 }
 
 /// Bounded APDU network-service sender for roles attached to an endpoint node.
-#[doc(hidden)]
 #[derive(Clone)]
 pub struct EndpointEgress {
     pub(super) commands: mpsc::Sender<NetworkServiceCommand>,
@@ -99,7 +96,6 @@ impl EndpointApduDestination {
     /// is unchanged. It checks nothing itself: the requester checks a routed
     /// unicast's DADR before calling it, and source Audit applies its stricter
     /// B/IP unicast check after.
-    #[doc(hidden)]
     pub fn localized(self, local_network: Option<u16>) -> Self {
         let here = |network: u16| Some(network) == local_network;
         match self {
@@ -127,30 +123,26 @@ impl EndpointEgress {
     /// traffic ([`EndpointApduDestination::localized`]); the egress itself
     /// sends every destination as its caller names it, so answers keep the
     /// route their request arrived by.
-    #[doc(hidden)]
     pub fn local_network_number(&self) -> &LocalNetworkNumber {
         &self.local_network
     }
 
     /// Whether a `Direct` send to `mac` would reach a group of nodes, by the
     /// rule the transport gave at start
-    /// ([`TransportPort::group_destinations`](bacnet_transport::port::TransportPort::group_destinations)).
+    /// ([`bacnet_transport::port::TransportPort::group_destinations`]).
     /// The egress refuses anything but an Unconfirmed-Request there when it
     /// sends; a sender that takes state for a send, such as a transaction,
     /// asks here first (#1479).
-    #[doc(hidden)]
     pub fn is_group_destination(&self, mac: &[u8]) -> bool {
         self.group_destinations.contains(mac)
     }
 
     /// Whether this ingress still admits transport work.
-    #[doc(hidden)]
     pub fn is_open(&self) -> bool {
         self.open.load(Ordering::Acquire) && !self.commands.is_closed()
     }
 
     /// Sends one APDU without granting network lifecycle access.
-    #[doc(hidden)]
     pub async fn send_apdu(
         &self,
         apdu: Vec<u8>,
@@ -175,7 +167,6 @@ impl EndpointEgress {
     /// Queue one send synchronously, distinguishing admission from execution.
     /// A deadline also makes receiver cancellation retract queued work. Sends
     /// already in progress may have reached the peer when cancellation wins.
-    #[doc(hidden)]
     pub fn admit_apdu(
         &self,
         apdu: Vec<u8>,
@@ -229,7 +220,6 @@ impl EndpointEgress {
 
     /// Queue a local Network-Number-Is NPDU, with caller-owned cancellation.
     /// Dropping the waiter retracts queued work; a started send may have hit wire.
-    #[doc(hidden)]
     pub async fn send_network_number_is(&self, npdu: Vec<u8>) -> Result<(), Error> {
         if npdu.len() != 6
             || npdu[..3] != [1, 0x80, 0x13]
@@ -268,7 +258,6 @@ impl EndpointEgress {
 
     /// Wait for queue capacity without retaining an ordinary notification.
     /// This is a wake hint, not a reserved slot; callers retry synchronous admission.
-    #[doc(hidden)]
     pub async fn wait_for_capacity(&self) -> Result<(), EndpointEgressAdmissionError> {
         if !self.open.load(Ordering::Acquire) {
             return Err(EndpointEgressAdmissionError::Closed);

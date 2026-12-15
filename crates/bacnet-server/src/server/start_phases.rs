@@ -80,7 +80,7 @@ use super::super::request_tasks::RequestTasks;
 use super::super::server_seat::{Apdus, Seated};
 use super::start_outputs::StartedOutputs;
 use super::*;
-use bacnet_endpoint_core::seat::{ClientCopies, SeatNumber, ServerDcc};
+use bacnet_endpoint_core::host::{ClientCopies, SeatNumber, ServerDcc};
 
 /// What [`BACnetServer::prepare`] hands the link's start: the link, the
 /// checked settings, the Audit routes, the shared config and clocks, and the
@@ -120,6 +120,7 @@ pub(super) struct Linked<T: TransportPort + 'static, A> {
     pub(super) node_dcc: Option<ServerDcc>,
     pub(super) seat_number: Option<SeatNumber>,
     pub(super) client_copies: Option<ClientCopies>,
+    pub(super) accepted_reinitialize: Option<super::super::reinitialize::ReinitializeAudit>,
     pub(super) local_mac: MacAddr,
     pub(super) target_audit: Option<Arc<super::super::audit_recipient::TargetAudit<T>>>,
     pub(super) sc_ports: super::super::sc_port_start::StartedScPorts,
@@ -223,6 +224,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             node_dcc,
             seat_number,
             client_copies,
+            accepted_reinitialize,
             local_mac,
             target_audit,
             sc_ports,
@@ -314,6 +316,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
                 config: Arc::clone(&config_dispatch),
                 execution,
                 client_copies,
+                accepted_reinitialize,
             }),
             confirmed_request_tracker: Arc::clone(&confirmed_request_tracker),
             clock: clock.clone(),

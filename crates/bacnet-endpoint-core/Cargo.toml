@@ -25,6 +25,11 @@ bytes = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 tracing.workspace = true
 
+[features]
+# Hooks for other crates' tests: the count of leases held past their
+# transactions' end (#3024). Not for production builds.
+test-support = []
+
 [dev-dependencies]
 # The tests' deadlines and waits (#2917).
 bacnet-test-support.workspace = true

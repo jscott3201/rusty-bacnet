@@ -521,12 +521,12 @@ async fn network_number_held_database_cancels_control_at_stop() {
         let mut f = Fixture::start(full, true, 0).await;
         let db = f.database();
         let guard = db.read().await;
-        let requested = bacnet_server::network_number::control_writers_requested();
+        let requested = bacnet_server::test_support::control_writers_requested();
         f.announce(19, 1).await;
         // Wait for the control's own write guard request: the server's tasks
         // queue for the guard too, so a queued writer alone proves nothing.
         spin_until("the control to ask for its write guard", async || {
-            bacnet_server::network_number::control_writers_requested() != requested
+            bacnet_server::test_support::control_writers_requested() != requested
         })
         .await;
         bounded(f.stop()).await;
@@ -565,7 +565,7 @@ async fn network_number_endpoint_held_learning_preserves_audit_ack_progress() {
     let mut f = Fixture::start(false, true, 0).await;
     let db = f.database();
     let guard = db.read().await;
-    let requested = bacnet_server::network_number::control_writers_requested();
+    let requested = bacnet_server::test_support::control_writers_requested();
     let Owner::Endpoint(endpoint) = &f.owner else {
         unreachable!()
     };
@@ -581,7 +581,7 @@ async fn network_number_endpoint_held_learning_preserves_audit_ack_progress() {
     // Wait for the control's own write guard request, not any queued
     // writer: the server's tasks queue for the guard too (#2507).
     spin_until("the control to ask for its write guard", async || {
-        bacnet_server::network_number::control_writers_requested() != requested
+        bacnet_server::test_support::control_writers_requested() != requested
     })
     .await;
     f.send(
@@ -639,7 +639,7 @@ async fn network_number_endpoint_input_closed_keeps_admitted_control_lease_until
             Fixture::start_options(false, true, 17, Some(gates.clone()), Some(receiver)).await;
         let db = f.database();
         let guard = db.read().await;
-        let requested = bacnet_server::network_number::control_writers_requested();
+        let requested = bacnet_server::test_support::control_writers_requested();
         input
             .send(ReceivedNpdu {
                 direct_response: None,
@@ -655,7 +655,7 @@ async fn network_number_endpoint_input_closed_keeps_admitted_control_lease_until
         // Wait for the control's own write guard request, not any queued
         // writer: the server's tasks queue for the guard too (#2507).
         spin_until("the control to ask for its write guard", async || {
-            bacnet_server::network_number::control_writers_requested() != requested
+            bacnet_server::test_support::control_writers_requested() != requested
         })
         .await;
         drop(input);

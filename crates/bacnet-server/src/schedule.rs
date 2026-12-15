@@ -133,9 +133,9 @@ pub(crate) fn schedule_instant(frame: ClockFrame) -> Option<(SpecificDate, Time)
 /// runtime say, ends them too. Outside a runtime it waits in its caller's
 /// task.
 pub async fn tick_schedules(db: &Arc<RwLock<ObjectDatabase>>) {
-    use crate::caller_waits::{HeldDatabase, for_caller, on_runtime};
+    use crate::host::caller_waits::{HeldDatabase, for_caller, on_runtime};
     let take = HeldDatabase::new(Arc::clone(db)).write_owned();
-    let make = |mut held: crate::caller_waits::HeldWrite| {
+    let make = |mut held: crate::host::caller_waits::HeldWrite| {
         let (database, db_w) = held.split();
         pass_all(database, db_w)
     };

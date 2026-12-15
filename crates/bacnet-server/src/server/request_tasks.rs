@@ -1,7 +1,7 @@
 use super::durable_writes::StageReleases;
 use super::request_admission::{Admission, Class, Rejection};
 use super::{RequestAdmissionCounters, RequestAdmissionPolicy};
-use crate::caller_waits::{CallerTask, for_caller};
+use crate::host::caller_waits::{CallerTask, for_caller};
 use bacnet_device_core::write::Unfinished;
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sync::MutexExt;
@@ -174,10 +174,6 @@ impl RequestTasks {
 
     pub(super) fn counters(&self) -> RequestAdmissionCounters {
         self.1.snapshot()
-    }
-
-    pub(super) fn confirmed_peak_active(&self) -> usize {
-        self.1.confirmed_peak_active()
     }
 
     /// Acquire and register synchronously with close; construct the future only

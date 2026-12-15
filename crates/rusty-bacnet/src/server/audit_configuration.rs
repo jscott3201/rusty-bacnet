@@ -376,10 +376,12 @@ pub(crate) fn validate_audit_recipient(
         BACnetRecipient::Address(address)
             if bip_broadcast.is_some_and(|broadcast| {
                 address.network_number != u16::MAX
-                    && server::valid_bip_audit_address(&bacnet_types::constructed::BACnetAddress {
-                        network_number: 0,
-                        mac_address: address.mac_address.clone(),
-                    })
+                    && bacnet_server::host::valid_bip_audit_address(
+                        &bacnet_types::constructed::BACnetAddress {
+                            network_number: 0,
+                            mac_address: address.mac_address.clone(),
+                        },
+                    )
                     && address.mac_address.as_slice()[..4] != broadcast.octets()
             }) =>
         {

@@ -7,7 +7,8 @@ use super::*;
 use crate::coordinator::{
     CanonicalPeer, LeaseMetadata, OutboundTransactionCoordinator, TerminalPolicy,
 };
-use crate::seat::{InitiationGate, SeatRoles};
+use crate::host::InitiationGate;
+use crate::seat::SeatRoles;
 use bacnet_types::enums::ConfirmedServiceChoice;
 
 /// A segmented Complex-ACK's first segment, a Segment-ACK and an Abort the
@@ -41,7 +42,7 @@ async fn a_segmented_answer_no_lease_holds_is_the_clients() {
         let mut server = with_server.then(|| endpoint.server_seat(coordinator).unwrap());
         for apdu in [SEGMENTED_ANSWER, SERVER_SEGMENT_ACK] {
             inject(&link, apdu).await;
-            assert_eq!(receive(&mut client.apdus).await.apdu.as_ref(), apdu);
+            assert_eq!(receive(&mut client.0.apdus).await.apdu.as_ref(), apdu);
         }
         for apdu in [SERVER_ABORT, UNSEGMENTED_ANSWER] {
             inject(&link, apdu).await;
@@ -53,9 +54,9 @@ async fn a_segmented_answer_no_lease_holds_is_the_clients() {
                 apdu
             );
         }
-        assert!(client.apdus.try_recv().is_err());
+        assert!(client.0.apdus.try_recv().is_err());
         if let Some(server) = server.as_mut() {
-            assert!(server.apdus.try_recv().is_err(), "the server takes none");
+            assert!(server.0.apdus.try_recv().is_err(), "the server takes none");
         }
         assert!(ingress.terminal_or_segment.try_recv().is_err());
     }
@@ -88,9 +89,9 @@ async fn stray_answers_leave_room_for_the_clients_own() {
     // dropped, and the client's own answer finds the room they left.
     let mut taken = Vec::new();
     for _ in 0..5 {
-        taken.push(receive(&mut client.apdus).await.apdu);
+        taken.push(receive(&mut client.0.apdus).await.apdu);
     }
-    assert!(client.apdus.try_recv().is_err());
+    assert!(client.0.apdus.try_recv().is_err());
     assert_eq!(taken[4].as_ref(), answer);
     let counters = endpoint.client_seat_counters();
     assert_eq!((counters.apdus, counters.full_drops), (5, 4));
@@ -112,7 +113,7 @@ impl Told {
     }
 }
 
-fn follow(dcc: &crate::seat::NodeDcc) -> Arc<Told> {
+fn follow(dcc: &crate::host::NodeDcc) -> Arc<Told> {
     let told = Arc::new(Told::default());
     let gate: std::sync::Weak<dyn InitiationGate> = Arc::downgrade(&told) as _;
     dcc.follow(gate);
@@ -127,21 +128,21 @@ async fn the_seated_server_sets_the_node_state_every_client_follows() {
         .client_seat(Arc::clone(&coordinator), SeatRoles::new(true), 8)
         .unwrap();
     let server = endpoint.server_seat(Arc::clone(&coordinator)).unwrap();
-    let early = follow(&client.dcc);
+    let early = follow(&client.0.dcc);
 
-    server.dcc.set(true);
-    assert!(client.dcc.is_restricted());
+    server.0.dcc.set(true);
+    assert!(client.0.dcc.is_restricted());
     // One that follows once it is in force starts restricted.
-    let late = follow(&client.dcc);
+    let late = follow(&client.0.dcc);
     // Only a change is passed on.
-    server.dcc.set(true);
-    server.dcc.set(false);
+    server.0.dcc.set(true);
+    server.0.dcc.set(false);
     assert_eq!(early.seen(), [true, false]);
     assert_eq!(late.seen(), [true, false]);
 
     // A gate that is gone is let go.
     drop(late);
-    server.dcc.set(true);
+    server.0.dcc.set(true);
     assert_eq!(early.seen(), [true, false, true]);
 }
 
@@ -155,18 +156,18 @@ async fn the_node_state_ends_with_its_server() {
     let told = follow(&node);
 
     let first = endpoint.server_seat(Arc::clone(&coordinator)).unwrap();
-    first.dcc.set(true);
-    first.dcc.release();
+    first.0.dcc.set(true);
+    first.0.dcc.release();
     assert!(!node.is_restricted());
     assert_eq!(told.seen(), [true, false]);
 
     // A dropped seat frees its place; its hold, kept elsewhere, is stale.
-    let crate::seat::ServerSeat {
+    let crate::host::ServerSeatParts {
         dcc: stale, apdus, ..
-    } = first;
+    } = first.into_parts();
     drop(apdus);
     let second = endpoint.server_seat(Arc::clone(&coordinator)).unwrap();
-    second.dcc.set(true);
+    second.0.dcc.set(true);
     stale.set(false);
     drop(stale);
     assert!(node.is_restricted(), "only the newest server sets it");

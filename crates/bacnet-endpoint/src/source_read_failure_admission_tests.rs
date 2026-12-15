@@ -6,12 +6,14 @@ use bacnet_endpoint_core::coordinator::{
     CanonicalPeer, LeaseMetadata, OutboundTransactionCoordinator, TerminalPolicy,
 };
 use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
+use bacnet_endpoint_core::host::NodeReceivers as _;
 use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_test_support::bounded_for;
 use bacnet_transport::loopback::LoopbackTransport;
 use bacnet_types::bitstring::BACnetPriorityFilter;
+use bacnet_types::constructed::AuditPropertyReference;
 use bacnet_types::enums::{ConfirmedServiceChoice, Reliability};
 use tokio::time::Duration;
 
@@ -63,7 +65,7 @@ impl Fixture {
         let status = reporter.status_internal();
         db.add(Box::new(reporter)).unwrap();
         let coordinator = Arc::new(OutboundTransactionCoordinator::new());
-        let owner = NotificationTransactions::with_coordinator(coordinator.clone());
+        let owner = bacnet_server::test_support::notification_pool(coordinator.clone());
         db.get_mut(&oid(ObjectType::DEVICE, 123))
             .unwrap()
             .device_authority_internal()
@@ -84,7 +86,7 @@ impl Fixture {
             )
             .unwrap(),
             Ipv4Addr::BROADCAST,
-            receivers.egress,
+            receivers.link().egress.clone(),
             &owner,
             max_apdu,
         )
@@ -191,8 +193,11 @@ impl Fixture {
     }
     async fn stop(mut self) {
         self.source.close();
-        self.owner.close();
-        while self.owner.join_next().await.is_some() {}
+        bacnet_server::test_support::close_notifications(&self.owner);
+        while bacnet_server::test_support::join_notification_worker(&self.owner)
+            .await
+            .is_some()
+        {}
         self.ingress.stop().await.unwrap();
         self.peer.stop().await.unwrap();
         assert_eq!(self.coordinator.active_count().unwrap(), 0);
@@ -224,10 +229,13 @@ async fn source_failure_global_requester_exhaustion_wakes_and_summary_timeout_ne
         .await;
     // Withhold ACK: one three-second attempt, no recursive loss summary.
     tokio::time::advance(Duration::from_secs(3)).await;
-    bounded_for(WAIT, fixture.owner.join_next())
-        .await
-        .unwrap()
-        .unwrap();
+    bounded_for(
+        WAIT,
+        bacnet_server::test_support::join_notification_worker(&fixture.owner),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(fixture.records.try_recv().is_err());
     assert_eq!(fixture.coordinator.active_count().unwrap(), 255);
     for lease in leases {
@@ -255,7 +263,8 @@ async fn source_failure_invalid_oversized_and_closed_records_do_not_enter_count(
             .summary(confirmed, 1, BACnetTimeStamp::SequenceNumber(3))
             .await;
         if let Some(invoke_id) = invoke {
-            assert!(fixture.owner.admit_terminal(
+            assert!(bacnet_server::test_support::admit_notification_answer(
+                &fixture.owner,
                 fixture.peer.local_mac(),
                 None,
                 None,
@@ -265,10 +274,13 @@ async fn source_failure_invalid_oversized_and_closed_records_do_not_enter_count(
                 })
             ));
         }
-        bounded_for(WAIT, fixture.owner.join_next())
-            .await
-            .unwrap()
-            .unwrap();
+        bounded_for(
+            WAIT,
+            bacnet_server::test_support::join_notification_worker(&fixture.owner),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
             fixture
                 .source
@@ -281,9 +293,13 @@ async fn source_failure_invalid_oversized_and_closed_records_do_not_enter_count(
                 .unwrap(),
             PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw())
         );
-        fixture.owner.close();
+        bacnet_server::test_support::close_notifications(&fixture.owner);
         fixture.record(BACnetTimeStamp::SequenceNumber(4), confirmed, false, false);
-        assert!(fixture.owner.join_next().await.is_none());
+        assert!(
+            bacnet_server::test_support::join_notification_worker(&fixture.owner)
+                .await
+                .is_none()
+        );
         assert!(fixture.records.try_recv().is_err());
         fixture.stop().await;
     }

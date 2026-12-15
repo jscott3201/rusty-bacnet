@@ -1,9 +1,11 @@
 //! The full `BACnetServer` the node builds on its own link (#2617).
 use super::*;
-use bacnet_endpoint_core::seat::{NodeDevice, ServerSeat, ServerSeatCounters};
+use bacnet_endpoint_core::host::{NodeDevice, SeatParts as _};
+use bacnet_endpoint_core::seat::{ServerSeat, ServerSeatCounters};
+use bacnet_server::host::NodeLink;
+use bacnet_server::host::{NodeSeatedServerBuilder as _, NodeServerBuilder as _};
 use bacnet_server::mutation::MutationTarget;
 use bacnet_server::policy::FnPolicy;
-use bacnet_server::server::NodeLink;
 use bacnet_server::server::{BACnetServer, ServerBuilder};
 
 /// Where the node's source Audit is, once it is: the seated server's
@@ -103,19 +105,22 @@ impl<T: TransportPort + 'static> Node<T> {
         #[cfg(test)]
         start_pause(|pauses| pauses.after_link).await;
         self.publish_registered_port(
-            (receivers.bip_port.clone(), receivers.bip6_port.clone()),
-            receivers.egress.local_network_number(),
+            (
+                receivers.link().bip_port.clone(),
+                receivers.link().bip6_port.clone(),
+            ),
+            receivers.link().egress.local_network_number(),
         )
         .await?;
         self.publish_sc_ports(sc_status).await?;
         let source = SourceSlot::default();
         if let Some(mut seat) = seat {
-            seat.node = Some(self.node_device());
+            seat.parts_mut().node = Some(self.node_device());
             self.build_server(seat, &source).await?;
         }
         #[cfg(test)]
         start_pause(|pauses| pauses.after_build).await;
-        let bip_local_address = receivers.bip_local_address;
+        let bip_local_address = receivers.link().bip_local_address;
         // Source Audit installs itself under the database's guard, which a
         // started server may be holding a moment.
         let database = self
@@ -211,10 +216,11 @@ impl<T: TransportPort + 'static> Node<T> {
                 self.server_stop_error.get_or_insert(error);
             }
             if let Some(server) = self.server.take() {
-                // The node keeps its own handle: this one just goes.
-                drop(drop_database_off_runtime(
-                    server.__endpoint_into_database().await,
-                ));
+                // The node keeps its own handle: this one just goes. The
+                // node's server is always seated, so it hands its handle back.
+                if let Ok(database) = server.into_database().await {
+                    drop(drop_database_off_runtime(database));
+                }
             }
         }
         self.server_gate = None;

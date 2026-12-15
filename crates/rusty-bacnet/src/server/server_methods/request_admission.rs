@@ -37,6 +37,10 @@ impl BACnetServer {
                 ),
                 ("confirmed_active", counters.confirmed_active as u64),
                 (
+                    "confirmed_peak_active",
+                    counters.confirmed_peak_active as u64,
+                ),
+                (
                     "confirmed_admitted_total",
                     counters.confirmed_admitted_total,
                 ),
