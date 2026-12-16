@@ -224,9 +224,26 @@ impl ScPortTls {
         self.config().signing_request(device_uuid)
     }
 
-    /// Put `stored`, the set a BACnet/SC port's storage holds, in force
-    /// before the link's first connection: its three certificates and both
-    /// direct-connect settings, all given. The certificates are judged by
+    /// Put `stored`, the set a BACnet/SC port is to run because a change was
+    /// activated on it, in force before the link's first connection: its
+    /// three certificates and both direct-connect settings, all given.
+    ///
+    /// **Not a storage record as it was loaded.** The server's builders and
+    /// nodes work the set out themselves. An application that dials its own
+    /// link has to do it, since a start saves its configuration to storage
+    /// too, and a record handed over whole would keep a CA that was since
+    /// taken out of the configuration:
+    ///
+    /// - take the certificates from the record only when its
+    ///   `certificates_origin` is `Changed`, and otherwise from
+    ///   [`certificates`](Self::certificates);
+    /// - take the two settings from it only when its `settings_origin` is
+    ///   `Changed`, and otherwise as the link was built for them;
+    /// - for a port that lends a hub, always take the certificates from
+    ///   [`certificates`](Self::certificates);
+    /// - with nothing taken from the record, don't call this.
+    ///
+    /// The certificates are judged by
     /// the TLS library's start verdict, by the system clock
     /// ([`ScNodeTlsConfig::restore_port_certificates`]): the refusal the
     /// operational certificate's date alone makes comes back for the

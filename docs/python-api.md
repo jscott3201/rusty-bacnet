@@ -7388,15 +7388,17 @@ of the file counts from the next one. **Once one has been activated, all the
 certificates the port ran then are kept in the storage
 file and run from the first dial of every start. Certificates changed in the
 configuration are then ignored, a CA taken out of `sc_ca_cert` included, until
-the storage file is deleted.** An activated direct-connect setting is kept the
+the storage file is deleted.** A start that ignores configured certificates says
+so with a warning in Python's `logging`, under `rusty_bacnet`: "the configured
+ones are ignored until the port's storage is cleared", with the SHA-256
+fingerprints of both sets. An activated direct-connect setting is kept the
 same way and leaves the certificates to the configuration. While the port lends
 a hub (`add_sc_network_port(hub=...)`) the server runs what `sc_ca_cert` and
-`sc_client_cert` name; activated certificates stay in the file, and run again
-once the port lends none. A start that ignores them says so with a warning
-in Python's `logging`, under `rusty_bacnet`: "the configured ones are ignored
-until the port's storage is cleared", with the SHA-256 fingerprints of both
-sets. With another `sc_client_key` the kept certificate no longer fits, and
-`start()` raises `BacnetError` naming the port until the file is deleted.
+`sc_client_cert` name, so it trusts each CA named there, one taken away on the
+device included; activated certificates stay in the file, and run again once the
+port lends none. With another `sc_client_key` the kept certificate no longer
+fits, and `start()` raises `BacnetError` naming the port until the file is
+deleted.
 
 The key is never in the file; `sc_client_key` is always the key. The path is resolved
 against the current directory when the server is made. Keep its directory

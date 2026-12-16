@@ -240,9 +240,11 @@ impl ScHubDialer {
         self
     }
 
-    /// The port configuration every hub dial goes through. Put a stored
-    /// set in force on it ([`ScPortTls::restore_stored`](crate::sc_tls::ScPortTls::restore_stored))
-    /// before [`connect`](Self::connect), so the first dial runs it.
+    /// The port configuration every hub dial goes through. What a change
+    /// left in the port's storage goes in force on it before
+    /// [`connect`](Self::connect), so the first dial runs it: see
+    /// [`ScPortTls::restore_stored`](crate::sc_tls::ScPortTls::restore_stored)
+    /// for which parts of the stored record that is.
     pub fn port_tls(&self) -> &crate::sc_tls::ScPortTls {
         &self.tls
     }

@@ -607,9 +607,9 @@ fn set_refused(
             return refused(at, format!("the stored values were refused: {why}"));
         }
         Error::InvalidConfig(Refusal::text(format!(
-            "BACnet/SC port {}: the certificates its link was built with were refused with the \
-             direct-connect settings stored for it: {why}; the start is refused: correct the \
-             link's configuration, or clear the port's storage",
+            "BACnet/SC port {}: the direct-connect settings stored for it and the certificates \
+             its link was built with can't run together: {why}; the start is refused: correct \
+             the link's configuration, or clear the port's storage",
             at.instance_number()
         )))
     }

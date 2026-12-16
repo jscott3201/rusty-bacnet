@@ -366,9 +366,10 @@ pub trait ScPortStatus: Send + Sync {
     /// The certificates the link runs on now, as its port's certificate
     /// Files hold them (Clauses 12.56.Y24 and Y25): the operational
     /// certificate and the issuers, each one PEM block, an empty issuer
-    /// slot empty. The device fills the Files with them while its storage
-    /// holds no activated change, compares them with one at a start,
-    /// and keeps them in storage once it can activate changes. Public
+    /// slot empty. The device fills the Files with them while no activated
+    /// certificates run in their place (its storage holds none, or the port
+    /// lends a hub), compares them with those at a start, and keeps them in
+    /// storage once it can activate changes and holds no others. Public
     /// material only, never a key. Refused, saying why, when what the link
     /// runs on does not fit the Files (one operational certificate with no
     /// intermediates, and at most two issuers). The default is a link
@@ -392,10 +393,12 @@ pub trait ScPortStatus: Send + Sync {
         Err(ScPortRefusal::no_signing_request())
     }
 
-    /// Get ready to run, from the start, the set an activation left in the
-    /// port's storage (`stored`: every field given, the three certificates
-    /// and both direct-connect settings), which wins over what the link was
-    /// built with (design note §6.6). The checks are an activation's
+    /// Get ready to run, from the start, the set the port is to run because
+    /// an activation left some of it in the port's storage (`stored`: every
+    /// field given, the three certificates and both direct-connect
+    /// settings). Each part an activation left there wins over what the link
+    /// was built with, and the other is what the link was built with (design
+    /// note §6.6). The checks are an activation's
     /// ([`prepare`](Self::prepare)), but with the TLS library's start
     /// verdict: an operational certificate whose only fault is its date
     /// (it expired since, say) is run all the same, and the refusal that
