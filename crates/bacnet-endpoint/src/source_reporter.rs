@@ -1,6 +1,6 @@
 //! Endpoint-private ownership projection. There is no source flag in bacnet-objects.
 
-use bacnet_objects::host::AuditOwnership;
+use bacnet_objects::host::{AuditOwnership, AuditReporterRuntime};
 use std::borrow::Cow;
 use std::sync::{Arc, Weak};
 

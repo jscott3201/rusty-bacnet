@@ -142,13 +142,10 @@ impl ObjectAuditPolicy {
             )
         })
     }
+}
 
-    /// Resolve this AV/BV instance's settings against its associated Reporter.
-    #[doc(hidden)]
-    pub fn effective_internal(
-        self,
-        reporter: &super::AuditReporterConfiguration,
-    ) -> EffectiveAuditPolicy {
+impl crate::host::AuditPolicyResolution for ObjectAuditPolicy {
+    fn effective(self, reporter: &super::AuditReporterConfiguration) -> EffectiveAuditPolicy {
         EffectiveAuditPolicy {
             reporter_enabled: reporter.audit_level != AuditLevel::NONE,
             level: self
@@ -169,15 +166,20 @@ fn bits((unused_bits, data): (u8, Vec<u8>)) -> PropertyValue {
 }
 
 /// Immutable per-operation policy snapshot; source reporting does not use it.
-#[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct EffectiveAuditPolicy {
+    /// Whether the Reporter reports anything (its Audit_Level isn't NONE).
     pub reporter_enabled: bool,
+    /// The level that applies, never DEFAULT.
     pub level: AuditLevel,
+    /// The operations reported.
     pub operations: AuditOperationFlags,
+    /// The command priorities reported.
     pub priorities: BACnetPriorityFilter,
 }
 impl EffectiveAuditPolicy {
+    /// Whether an operation on `property`, commanded at `priority` if it is
+    /// a command, is reported.
     pub fn reports(
         self,
         operation: AuditOperation,

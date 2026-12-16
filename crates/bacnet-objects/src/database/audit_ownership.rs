@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub struct AuditOwnership {
     device: ObjectIdentifier,
     reporters: Vec<ObjectIdentifier>,
-    association: Option<Arc<crate::audit::TargetAuditAssociation>>,
+    association: Option<Arc<crate::host::TargetAuditAssociation>>,
     active: AtomicBool,
 }
 
@@ -26,7 +26,7 @@ impl AuditOwnership {
     /// `association`, which learns of the objects added and removed.
     pub fn for_target(
         device: ObjectIdentifier,
-        association: Arc<crate::audit::TargetAuditAssociation>,
+        association: Arc<crate::host::TargetAuditAssociation>,
     ) -> Arc<Self> {
         Arc::new(Self {
             device,

@@ -1,5 +1,6 @@
 //! Per-element pre-state selection and successful policy-change exceptions.
 use super::*;
+use bacnet_objects::host::{AuditPolicyResolution, AuditReporterState};
 use bacnet_objects::property_metadata::has_property;
 use bacnet_types::error::RemoteError;
 
@@ -81,7 +82,7 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
             .audit_policy()
             .map(|policy| policy.object_policy())
             .unwrap_or_default();
-        let policy = object_policy.effective_internal(reporter);
+        let policy = object_policy.effective(reporter);
         let ordinary = if reporter_attempt {
             true
         } else {
@@ -106,9 +107,9 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
             ordinary,
             captured_revision: object
                 .audit_reporter()
-                .filter(|r| r.captures_changes_internal())
+                .filter(|r| r.captures_changes())
                 .map(|r| {
-                    let status = r.status_internal();
+                    let status = r.status();
                     let revision = status.capture_revision();
                     (status, revision)
                 }),

@@ -6,6 +6,7 @@ use crate::host::NodeSeatedServerBuilder as _;
 use crate::server::test_transport::TestTransport;
 use bacnet_endpoint_core::host::{NodeIngress as _, NodeReceivers as _};
 use bacnet_objects::DeviceIdentity;
+use bacnet_objects::host::DeviceRuntime;
 use bacnet_services::device_mgmt::DeviceCommunicationControlRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};

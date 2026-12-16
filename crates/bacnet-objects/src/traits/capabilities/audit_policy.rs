@@ -1,7 +1,8 @@
 //! The Audit policy capability: an object's own Audit_Level and
 //! Auditable_Operations overrides, which a target Audit Reporter reads.
 
-use crate::audit::{AuditPolicyAuthority, ObjectAuditPolicy};
+use crate::audit::ObjectAuditPolicy;
+use crate::host::AuditPolicyAuthority;
 
 /// An object that carries its own Audit overrides.
 ///
@@ -38,8 +39,8 @@ macro_rules! impl_audit_policy {
                 self.audit_policy
             }
 
-            fn policy_authority(&mut self) -> Option<$crate::audit::AuditPolicyAuthority<'_>> {
-                Some($crate::audit::AuditPolicyAuthority::new(
+            fn policy_authority(&mut self) -> Option<$crate::host::AuditPolicyAuthority<'_>> {
+                Some($crate::host::AuditPolicyAuthority::new(
                     &mut self.audit_policy,
                 ))
             }

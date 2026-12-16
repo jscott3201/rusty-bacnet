@@ -1,13 +1,14 @@
 use super::*;
+use crate::host::{AuditPolicyResolution, AuditReporterState};
 use bacnet_types::error::RemoteError;
 
 #[test]
 fn audit_reporter_write_filter_and_delivery_health() {
     let mut reporter = AuditReporterObject::new(1, "AR").unwrap();
     let pv = PropertyIdentifier::PRESENT_VALUE;
-    assert!(!reporter.reports_write_internal(pv, None));
+    assert!(!reporter.reports_write(pv, None));
     reporter.set_audit_level(AuditLevel::AUDIT_ALL).unwrap();
-    assert!(!reporter.reports_write_internal(pv, None));
+    assert!(!reporter.reports_write(pv, None));
     let mut operations = AuditOperationFlags::empty();
     operations.insert(AuditOperation::WRITE);
     reporter.set_auditable_operations(operations).unwrap();
@@ -16,20 +17,20 @@ fn audit_reporter_write_filter_and_delivery_health() {
         .unwrap();
     for priority in 0..=17 {
         assert_eq!(
-            reporter.reports_write_internal(pv, Some(priority)),
+            reporter.reports_write(pv, Some(priority)),
             matches!(priority, 1 | 16)
         );
     }
-    assert!(reporter.reports_write_internal(pv, None));
+    assert!(reporter.reports_write(pv, None));
     reporter.set_audit_level(AuditLevel::AUDIT_CONFIG).unwrap();
-    assert!(!reporter.reports_write_internal(pv, None));
-    assert!(reporter.reports_write_internal(PropertyIdentifier::DESCRIPTION, None));
+    assert!(!reporter.reports_write(pv, None));
+    assert!(reporter.reports_write(PropertyIdentifier::DESCRIPTION, None));
     reporter
         .set_auditable_operations(AuditOperationFlags::empty())
         .unwrap();
-    assert!(!reporter.reports_write_internal(PropertyIdentifier::DESCRIPTION, None));
+    assert!(!reporter.reports_write(PropertyIdentifier::DESCRIPTION, None));
 
-    let status = reporter.status_internal();
+    let status = reporter.status();
     status.set_configured(true);
     let earlier = status.begin_delivery();
     status.complete_delivery(earlier, false);
@@ -54,8 +55,8 @@ fn audit_reporter_write_filter_and_delivery_health() {
 fn audit_reporter_description_null_is_noop_and_indices_fail_before_value() {
     let mut reporter = AuditReporterObject::new(1, "Reporter").unwrap();
     reporter.set_description("retained").unwrap();
-    let before = reporter.configuration_internal();
-    let status = reporter.status_internal();
+    let before = reporter.configuration();
+    let status = reporter.status();
     let generation = status.begin_delivery();
     for index in [0, 1] {
         for value in [
@@ -68,7 +69,7 @@ fn audit_reporter_description_null_is_noop_and_indices_fail_before_value() {
             assert!(
                 matches!(error, Error::Remote(RemoteError::Error { class, code }) if class == ErrorClass::PROPERTY && code == ErrorCode::PROPERTY_IS_NOT_AN_ARRAY)
             );
-            assert_eq!(reporter.configuration_internal(), before);
+            assert_eq!(reporter.configuration(), before);
         }
     }
     reporter
@@ -79,7 +80,7 @@ fn audit_reporter_description_null_is_noop_and_indices_fail_before_value() {
             None,
         )
         .unwrap();
-    assert_eq!(reporter.configuration_internal(), before);
+    assert_eq!(reporter.configuration(), before);
     assert_eq!(status.begin_delivery(), generation);
     assert!(
         matches!(reporter.write_property(PropertyIdentifier::DESCRIPTION,None,PropertyValue::Boolean(false),None),Err(Error::Remote(RemoteError::Error { code,.. })) if code == ErrorCode::INVALID_DATA_TYPE)
@@ -110,7 +111,7 @@ fn audit_reporter_lifecycle_configuration_filters_do_not_use_priority() {
             for operation in [AuditOperation::CREATE, AuditOperation::DELETE] {
                 assert_eq!(
                     crate::audit::ObjectAuditPolicy::default()
-                        .effective_internal(&reporter.configuration_internal())
+                        .effective(&reporter.configuration())
                         .reports(operation, None, None),
                     level != AuditLevel::NONE && selected == operation
                 );
@@ -140,6 +141,6 @@ fn audit_reporter_unassigned_creation_selection_needs_type_or_catch_all() {
         (Some(vec![Selector::None, Selector::ObjectType(kind)]), true),
     ] {
         reporter.set_monitored_objects(selectors).unwrap();
-        assert_eq!(reporter.monitors_unassigned_create_internal(kind), expected);
+        assert_eq!(reporter.configuration().monitors_unassigned(kind), expected);
     }
 }

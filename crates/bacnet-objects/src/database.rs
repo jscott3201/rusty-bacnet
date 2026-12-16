@@ -1,6 +1,7 @@
 //! ObjectDatabase — stores and retrieves BACnet objects by identifier.
 
 use crate::collections::{HashMap, HashSet};
+use crate::host::AuditReporterState;
 use crate::prelude::*;
 use alloc::sync::Arc;
 
@@ -185,7 +186,7 @@ impl ObjectDatabase {
         let mut renamed = false;
         if let Some(old) = self.objects.get(&oid) {
             if let Some(reporter) = old.audit_reporter() {
-                reporter.status_internal().configuration_changed();
+                reporter.status().configuration_changed();
             }
             let old_name = old.object_name().to_string();
             renamed = old_name != name;
@@ -481,7 +482,7 @@ impl ObjectDatabase {
     /// back under `oid` is reset before it evaluates.
     fn end_removed(&mut self, oid: ObjectIdentifier, object: &mut dyn BACnetObject) {
         if let Some(reporter) = object.audit_reporter() {
-            reporter.status_internal().configuration_changed();
+            reporter.status().configuration_changed();
         }
         let reset = object.enrollment_eval_mut().map(|eval| {
             let reset = eval.set_eval_state(Default::default()).is_ok();

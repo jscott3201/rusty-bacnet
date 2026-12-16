@@ -10,7 +10,7 @@ use bacnet_endpoint_core::coordinator::{
     Admission, AdmissionKind, AdmissionOutcome, CanonicalPeer, LeaseMetadata, LeaseOwner,
     LeaseToken, OutboundTransactionCoordinator, ReserveError, Room,
 };
-use bacnet_objects::audit::AuditReporterStatus;
+use bacnet_objects::host::AuditReporterStatus;
 use bacnet_transport::warn_throttle::WarnThrottle;
 use bacnet_types::enums::ConfirmedServiceChoice;
 use bacnet_types::error::{Error, Lifecycle, RemoteError};
@@ -102,7 +102,7 @@ pub struct NotificationTransactions {
     workers: Mutex<NotificationWorkers>,
     audit_permits: Arc<tokio::sync::Semaphore>,
     pub(super) audit_association:
-        std::sync::OnceLock<Arc<bacnet_objects::audit::TargetAuditAssociation>>,
+        std::sync::OnceLock<Arc<bacnet_objects::host::TargetAuditAssociation>>,
     audit_failures: std::sync::OnceLock<Vec<ReporterFailureQueue>>,
     /// Where the requests the server's runs make in other devices wait, so
     /// they take a bounded share of the invoke IDs leased here.
@@ -180,7 +180,7 @@ pub use audit_failure_queue::{
 impl NotificationTransactions {
     pub(super) fn install_target_audit(
         &self,
-        association: Arc<bacnet_objects::audit::TargetAuditAssociation>,
+        association: Arc<bacnet_objects::host::TargetAuditAssociation>,
     ) {
         let budget = Arc::new(tokio::sync::Semaphore::new(256));
         let queues = association

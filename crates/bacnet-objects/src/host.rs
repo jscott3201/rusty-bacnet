@@ -23,6 +23,21 @@
 //!   adding and removing objects leaves for the server.
 //! - [`AuditProtection`] and [`AuditOwnership`]: an installed Audit
 //!   runtime's hold on its Device and Audit Reporters.
+//! - [`AuditReporterState`], [`AuditReporterRuntime`] and the Reporter's
+//!   [status](AuditReporterStatus), [configuration](AuditReporterConfiguration),
+//!   [delivery token](AuditDeliveryToken) and
+//!   [change sink](AuditReporterChangeSink): what a runtime reads of a
+//!   Reporter, and how it takes the changes to one.
+//! - [`TargetAuditAssociation`], [`SelectedAuditReporter`],
+//!   [`AuditPolicyResolution`] and [`EffectiveAuditPolicy`]: which Reporter
+//!   reports an operation, and whether it does.
+//!   [`AuditPolicyAuthority`] and [`PreparedAuditPolicyWrite`] check a
+//!   write of an object's own policy before it is made.
+//! - [`DeviceRuntime`], [`AuditRecipientChangeSink`] and
+//!   [`AuditWriteSource`]: what a runtime does to the served Device, and how
+//!   it takes the changes of the Audit recipient.
+//! - [`AuditLogForwarding`], [`OwedForwards`] and [`OwedForward`]: what an
+//!   Audit Log owes its parent log.
 
 use alloc::sync::Arc;
 
@@ -30,11 +45,21 @@ use bacnet_types::enums::PropertyIdentifier;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
+mod audit;
+
+pub use crate::audit::association::{SelectedAuditReporter, TargetAuditAssociation};
+pub use crate::audit::forwarding::{AuditLogForwarding, OwedForward, OwedForwards};
+pub use crate::audit::object_policy::EffectiveAuditPolicy;
+pub use crate::audit::policy_authority::{AuditPolicyAuthority, PreparedAuditPolicyWrite};
+pub use crate::audit::reporter_change::{AuditReporterChangeSink, AuditReporterConfiguration};
+pub use crate::audit::reporter_status::{AuditDeliveryToken, AuditReporterStatus};
 pub use crate::database::audit_ownership::AuditOwnership;
 pub use crate::database::event_sequence::{EventSequence, EventSequenceReservation};
 pub use crate::database::membership::{MembershipWaker, MembershipWork};
 pub use crate::database::revision::Serving;
+pub use crate::device::audit_recipient::{AuditRecipientChangeSink, AuditWriteSource};
 use crate::traits::BACnetObject;
+pub use audit::{AuditPolicyResolution, AuditReporterRuntime, AuditReporterState, DeviceRuntime};
 
 /// Keeps the host traits to this crate's own types.
 pub(crate) mod sealed {

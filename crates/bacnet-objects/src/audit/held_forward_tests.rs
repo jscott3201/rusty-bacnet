@@ -15,8 +15,9 @@ use super::staging_tests::block_on;
 use super::storage_fault_tests::fault;
 use super::{
     AuditBatchStage, AuditLogForwarding, AuditLogObject, ConfirmedAuditNotificationOutcome,
-    MAX_HELD_NOTIFICATION_OCTETS, OwedForward,
+    MAX_HELD_NOTIFICATION_OCTETS,
 };
+use crate::host::OwedForward;
 use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 use crate::traits::{AuditLog, Timed};
 

@@ -1,7 +1,7 @@
 //! Observable target recipient changes through the same wire and local owners.
 use super::*;
 use bacnet_objects::audit::AuditReporterObject;
-use bacnet_objects::host::EventNumbers;
+use bacnet_objects::host::{AuditReporterState, EventNumbers};
 use bacnet_objects::property_metadata::is_writable_property;
 use bacnet_services::common::BACnetPropertyValue;
 use bacnet_services::wpm::{WriteAccessSpecification, WritePropertyMultipleRequest};
@@ -196,7 +196,7 @@ async fn recipient_second_reservation_failure_and_noops_are_atomic() {
         .unwrap()
         .audit_reporter()
         .unwrap()
-        .status_internal();
+        .status();
     let before = status.begin_delivery();
     assert!(matches!(
         change(&fixture, &device(21)).await,
@@ -336,7 +336,7 @@ async fn recipient_invalid_and_unauthorized_requests_preserve_value_epoch_and_se
         .unwrap()
         .audit_reporter()
         .unwrap()
-        .status_internal();
+        .status();
     let before = status.begin_delivery();
     for (bytes, index, priority) in [
         (vec![0, 0], None, None),

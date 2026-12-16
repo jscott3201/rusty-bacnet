@@ -8,7 +8,8 @@ use bacnet_types::constructed::BACnetDeviceObjectReference;
 use bacnet_types::error::Error;
 
 use super::not_supported;
-use crate::audit::{AuditLogForwarding, AuditLogNotificationSink, AuditLogStorage};
+use crate::audit::{AuditLogNotificationSink, AuditLogStorage};
+use crate::host::AuditLogForwarding;
 
 /// An Audit Log whose records the host queries and fills.
 ///

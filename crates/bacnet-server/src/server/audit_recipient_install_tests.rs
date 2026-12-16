@@ -5,6 +5,7 @@ use super::*;
 use crate::server::test_transport::TestTransport;
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::host::AuditReporterState;
 
 fn identity() -> bacnet_objects::DeviceIdentity {
     bacnet_objects::DeviceIdentity::new(10, 0).unwrap()
@@ -84,7 +85,7 @@ fn observed(db: &mut ObjectDatabase) -> (Option<BACnetRecipient>, Option<u64>) {
     let epoch = db
         .get(&reporter_oid())
         .and_then(|object| object.audit_reporter())
-        .map(|reporter| reporter.status_internal().configuration_epoch());
+        .map(|reporter| reporter.status().configuration_epoch());
     (recipient, epoch)
 }
 

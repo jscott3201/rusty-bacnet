@@ -1,14 +1,17 @@
 //! Downstream-style integration coverage for the complete Reporter configuration contract.
 
+use bacnet_objects::host::{AuditPolicyResolution, AuditReporterState};
 use bacnet_objects::property_metadata::{PropertyMetadata, property_list};
 use std::borrow::Cow;
 
-use bacnet_objects::audit::{AuditReporterAuthority, AuditReporterObject};
+use bacnet_objects::audit::{AuditReporterAuthority, AuditReporterObject, ObjectAuditPolicy};
 use bacnet_objects::binary::BinaryValueObject;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::constructed::BACnetObjectSelector;
-use bacnet_types::enums::{AuditLevel, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier};
+use bacnet_types::enums::{
+    AuditLevel, AuditOperation, ErrorClass, ErrorCode, ObjectType, PropertyIdentifier,
+};
 use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
@@ -118,10 +121,22 @@ fn custom_reporter_configuration_replaces_every_setting_through_trait_object() {
         ])
     );
     let reporter = object.audit_reporter().unwrap();
-    assert!(reporter.monitors_object_internal(target));
-    assert!(reporter.reports_write_internal(PropertyIdentifier::PRESENT_VALUE, Some(8)));
-    assert!(reporter.reports_write_internal(PropertyIdentifier::PRESENT_VALUE, Some(16)));
-    assert!(!reporter.reports_write_internal(PropertyIdentifier::PRESENT_VALUE, Some(1)));
+    assert!(reporter.configuration().monitors(target));
+    assert!(reports_write(
+        reporter,
+        PropertyIdentifier::PRESENT_VALUE,
+        Some(8)
+    ));
+    assert!(reports_write(
+        reporter,
+        PropertyIdentifier::PRESENT_VALUE,
+        Some(16)
+    ));
+    assert!(!reports_write(
+        reporter,
+        PropertyIdentifier::PRESENT_VALUE,
+        Some(1)
+    ));
 
     // Empty selection retains the property and selects no ordinary targets.
     object
@@ -144,7 +159,8 @@ fn custom_reporter_configuration_replaces_every_setting_through_trait_object() {
         !object
             .audit_reporter()
             .unwrap()
-            .monitors_object_internal(target)
+            .configuration()
+            .monitors(target)
     );
     assert_eq!(
         read(object, PropertyIdentifier::AUDIT_LEVEL),
@@ -192,7 +208,8 @@ fn custom_reporter_configuration_replaces_every_setting_through_trait_object() {
         object
             .audit_reporter()
             .unwrap()
-            .monitors_object_internal(target)
+            .configuration()
+            .monitors(target)
     );
     assert_eq!(custom.lends, 3);
 }
@@ -250,4 +267,16 @@ fn non_reporter_lends_no_configuration_authority() {
     let object: &mut dyn BACnetObject = &mut other;
     assert!(object.audit_reporter().is_none());
     assert!(object.audit_reporter_mut().is_none());
+}
+
+/// Whether `reporter` reports a WRITE of `property`, on an object with no
+/// Audit policy of its own.
+fn reports_write(
+    reporter: &AuditReporterObject,
+    property: PropertyIdentifier,
+    priority: Option<u8>,
+) -> bool {
+    ObjectAuditPolicy::default()
+        .effective(&reporter.configuration())
+        .reports(AuditOperation::WRITE, Some(property), priority)
 }

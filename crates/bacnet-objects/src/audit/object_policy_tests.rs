@@ -1,5 +1,6 @@
 use super::*;
 use crate::audit::AuditReporterObject;
+use crate::host::{AuditPolicyResolution, AuditReporterState};
 use crate::{analog::AnalogValueObject, binary::BinaryValueObject, traits::BACnetObject};
 use bacnet_types::enums::EngineeringUnits;
 use bacnet_types::{enums::PropertyIdentifier as P, primitives::PropertyValue};
@@ -188,7 +189,7 @@ fn object_audit_policy_specific_priority_inheritance_and_reporter_master_none() 
             priority_filter: filter,
             ..Default::default()
         }
-        .effective_internal(&reporter.configuration_internal());
+        .effective(&reporter.configuration());
         assert!(policy.reports(
             bacnet_types::enums::AuditOperation::WRITE,
             Some(P::PRESENT_VALUE),
@@ -211,7 +212,7 @@ fn object_audit_policy_specific_priority_inheritance_and_reporter_master_none() 
         operations: Some(operations),
         ..Default::default()
     }
-    .effective_internal(&reporter.configuration_internal());
+    .effective(&reporter.configuration());
     assert!(!policy.reports(
         bacnet_types::enums::AuditOperation::WRITE,
         Some(P::DESCRIPTION),

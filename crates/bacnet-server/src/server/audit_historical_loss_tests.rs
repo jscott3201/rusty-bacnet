@@ -1,6 +1,7 @@
 //! Boundary tests for the same target/source coalescer, with captured target pins.
 use super::*;
 use bacnet_objects::audit::AuditReporterObject;
+use bacnet_objects::host::AuditReporterState;
 use bacnet_types::{
     bitstring::AuditOperationFlags,
     enums::{AuditLevel, AuditOperation, ObjectType},
@@ -30,7 +31,7 @@ fn context(status: &Arc<AuditReporterStatus>, epoch: u64, route: u8) -> AuditFai
 async fn target_historical_loss_survives_disable_aba_and_restores_by_original_order() {
     let owner = NotificationTransactions::new();
     let mut reporter = reporter();
-    let status = reporter.status_internal();
+    let status = reporter.status();
     let queue = AuditFailureQueue::target(
         Arc::new(tokio::sync::Semaphore::new(256)),
         status.configuration_epoch(),
@@ -117,7 +118,7 @@ async fn target_historical_loss_survives_disable_aba_and_restores_by_original_or
 #[test]
 fn target_historical_context_global_and_reporter_limits_have_rollback_owned_reservations() {
     let budget = Arc::new(tokio::sync::Semaphore::new(256));
-    let status = reporter().status_internal();
+    let status = reporter().status();
     let queues = (0..64)
         .map(|_| AuditFailureQueue::target(Arc::clone(&budget), 0, true))
         .collect::<Vec<_>>();

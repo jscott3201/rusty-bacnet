@@ -1,11 +1,9 @@
 //! Node-private source Audit ownership. No discovery cache or persistent outbox.
-use bacnet_objects::host::{AuditProtection, EventNumbers};
 use bacnet_objects::property_metadata::has_property;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Weak};
 
 use bacnet_endpoint_core::host::{EndpointApduDestination, EndpointEgress};
-use bacnet_objects::audit::AuditReporterStatus;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::host::{
@@ -24,8 +22,10 @@ use tokio::sync::{RwLock, oneshot};
 pub(crate) mod recipient;
 #[path = "source_routers.rs"]
 pub(crate) mod routers;
-use bacnet_objects::device::AuditRecipientChangeSink;
-use bacnet_objects::host::AuditOwnership;
+use bacnet_objects::host::{
+    AuditOwnership, AuditProtection, AuditRecipientChangeSink, AuditReporterState,
+    AuditReporterStatus, DeviceRuntime, EventNumbers,
+};
 use recipient::{SourceRecipient, SourceRoutes};
 use routers::{SourceRoute, SourceRouters};
 
@@ -82,7 +82,7 @@ impl SourceAudit {
             .get(&selected)
             .and_then(|object| object.audit_reporter())
             .expect("preflight Reporter")
-            .status_internal();
+            .status();
         let initial = database
             .get_mut(&device)
             .and_then(|object| object.device_authority_internal())
@@ -220,7 +220,7 @@ impl SourceAudit {
         self: &Arc<Self>,
         db: &mut ObjectDatabase,
         operation: AuditOperation,
-        source: Option<&bacnet_objects::device::AuditWriteSource>,
+        source: Option<&bacnet_objects::host::AuditWriteSource>,
     ) {
         if self.slots.is_closed() {
             return;
@@ -255,8 +255,8 @@ impl SourceAudit {
         if level == AuditLevel::NONE || !operations.contains(operation) {
             return;
         }
-        let status = reporter.status_internal();
-        let confirmed = reporter.confirmed_internal();
+        let status = reporter.status();
+        let confirmed = reporter.confirmed();
         let route = runtime
             .recipient_route(db)
             .filter(|route| route.serves(confirmed));

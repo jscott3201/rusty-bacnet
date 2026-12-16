@@ -4,11 +4,9 @@ use super::ObjectAuditPolicy;
 use bacnet_types::{enums::PropertyIdentifier, error::Error, primitives::PropertyValue};
 
 /// Borrowed built-in policy field. Only this crate can construct the authority.
-#[doc(hidden)]
 pub struct AuditPolicyAuthority<'a>(&'a mut ObjectAuditPolicy);
 
 /// A validated candidate tied to the original built-in field until assignment.
-#[doc(hidden)]
 pub struct PreparedAuditPolicyWrite<'a> {
     target: &'a mut ObjectAuditPolicy,
     next: ObjectAuditPolicy,

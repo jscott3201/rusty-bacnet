@@ -2,7 +2,8 @@
 use super::test_support::*;
 use super::*;
 use crate::clock::{ClockFrame, ClockReader};
-use crate::device::{AuditRecipientChangeSink, AuditWriteSource, DeviceConfig, DeviceObject};
+use crate::device::{DeviceConfig, DeviceObject};
+use crate::host::{AuditRecipientChangeSink, AuditWriteSource, DeviceRuntime};
 use crate::property_metadata::{PropertyConformance, PropertyWriteCapability};
 use crate::traits::BACnetObject;
 use crate::traits::Timed;

@@ -5,10 +5,13 @@ use super::audit_reporter::{
 use super::*;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_objects::{
-    audit::{AuditReporterChangeSink, AuditReporterStatus, TargetAuditAssociation},
     clock::ClockFrame,
-    device::{AuditRecipientChangeSink, AuditWriteSource, DeviceAuthority},
-    host::{AuditOwnership, AuditProtection, EventNumbers, EventSequence},
+    device::DeviceAuthority,
+    host::{
+        AuditOwnership, AuditProtection, AuditRecipientChangeSink, AuditReporterChangeSink,
+        AuditReporterRuntime, AuditReporterState, AuditReporterStatus, AuditWriteSource,
+        DeviceRuntime, EventNumbers, EventSequence, TargetAuditAssociation,
+    },
 };
 use bacnet_types::constructed::BACnetRecipient;
 use bacnet_types::primitives::BACnetTimeStamp;
@@ -67,7 +70,7 @@ fn reporter_status(
     db.get(selected)
         .and_then(|object| object.audit_reporter())
         .filter(|object| object.object_identifier() == *selected)
-        .map(|reporter| reporter.status_internal())
+        .map(|reporter| reporter.status())
         .ok_or_else(|| Error::invalid_config("invalid audit reporter: missing read capability"))
 }
 

@@ -18,33 +18,32 @@ use bacnet_types::error::{Error, RangeError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue, StatusFlags};
 
 use crate::clock::ClockReader;
+use crate::host::AuditReporterState;
 use crate::log_persistence::store::audit_store::AuditStore;
 use crate::log_persistence::{LockPolicy, LogStorage};
 use crate::property_metadata::PropertyMetadata;
 use crate::property_metadata::read_property_list;
 use crate::traits::BACnetObject;
 
-mod association;
-pub use association::{SelectedAuditReporter, TargetAuditAssociation};
-mod object_policy;
-mod policy_authority;
-pub use object_policy::{AuditPriorityPolicy, EffectiveAuditPolicy, ObjectAuditPolicy};
-pub use policy_authority::{AuditPolicyAuthority, PreparedAuditPolicyWrite};
+pub(crate) mod association;
+pub(crate) mod object_policy;
+pub(crate) mod policy_authority;
+pub use object_policy::{AuditPriorityPolicy, ObjectAuditPolicy};
 
 mod buffer;
-mod forwarding;
+pub(crate) mod forwarding;
 mod log_metadata;
-pub use forwarding::{AuditLogForwarding, OwedForward, OwedForwards};
+pub(crate) use forwarding::AuditLogForwarding;
 mod notification;
 pub(crate) mod persistence;
 mod receipt;
-mod reporter_change;
+pub(crate) mod reporter_change;
 mod reporter_delay;
 pub use reporter_delay::AuditSendDelay;
 mod held;
 mod reporter_metadata;
 mod reporter_object;
-mod reporter_status;
+pub(crate) mod reporter_status;
 mod staging;
 pub use notification::AuditLogNotificationSink;
 pub use persistence::{AuditLogSnapshot, MAX_AUDIT_RECORDS};
@@ -61,10 +60,9 @@ pub(crate) use receipt::insert_removing;
 pub use held::MAX_HELD_NOTIFICATION_OCTETS;
 #[cfg(test)]
 pub(crate) use receipt::validate_receipts;
-pub use reporter_change::{
-    AuditReporterAuthority, AuditReporterChangeSink, AuditReporterConfiguration,
-};
-pub use reporter_status::{AuditDeliveryToken, AuditReporterStatus};
+pub use reporter_change::AuditReporterAuthority;
+use reporter_change::{AuditReporterChangeSink, AuditReporterConfiguration};
+use reporter_status::AuditReporterStatus;
 pub use staging::{AuditBatchStage, StagedAuditBatch};
 #[cfg(any(test, feature = "test-support"))]
 #[path = "audit/test_support.rs"]
@@ -814,45 +812,54 @@ impl AuditReporterObject {
             None,
         )
     }
-    /// Nominal selector membership; mandatory self-reporting is a separate election.
-    #[doc(hidden)]
-    pub fn monitors_object_internal(&self, target: ObjectIdentifier) -> bool {
-        self.configuration_internal().monitors(target)
+    fn reliability(&self) -> Reliability {
+        if !self.configuration().enabled() {
+            Reliability::NO_FAULT_DETECTED
+        } else {
+            self.status.reliability()
+        }
     }
-    #[doc(hidden)]
-    pub fn monitors_unassigned_create_internal(&self, kind: ObjectType) -> bool {
-        self.configuration_internal().monitors_unassigned(kind)
+}
+
+impl AuditReporterState for AuditReporterObject {
+    fn status(&self) -> Arc<AuditReporterStatus> {
+        Arc::clone(&self.status)
     }
-    /// Evaluate an already associated Reporter's WRITE filter.
-    #[doc(hidden)]
-    pub fn reports_write_internal(
-        &self,
-        property: PropertyIdentifier,
-        command_priority: Option<u8>,
-    ) -> bool {
+
+    fn confirmed(&self) -> bool {
+        self.status.confirmed()
+    }
+
+    fn configuration(&self) -> AuditReporterConfiguration {
+        self.status.configuration()
+    }
+
+    fn captures_changes(&self) -> bool {
+        self.change_sink
+            .as_ref()
+            .and_then(alloc::sync::Weak::upgrade)
+            .is_some_and(|sink| sink.is_active())
+    }
+}
+
+/// What the tests ask of a Reporter's filters.
+#[cfg(test)]
+impl AuditReporterObject {
+    fn monitors_object(&self, target: ObjectIdentifier) -> bool {
+        self.configuration().monitors(target)
+    }
+
+    /// Whether the Reporter reports a WRITE of `property`, on an object
+    /// with no policy of its own.
+    fn reports_write(&self, property: PropertyIdentifier, command_priority: Option<u8>) -> bool {
+        use crate::host::AuditPolicyResolution;
         ObjectAuditPolicy::default()
-            .effective_internal(&self.configuration_internal())
+            .effective(&self.configuration())
             .reports(
                 bacnet_types::enums::AuditOperation::WRITE,
                 Some(property),
                 command_priority,
             )
-    }
-    /// Instance-owned configuration and delivery authority.
-    #[doc(hidden)]
-    pub fn status_internal(&self) -> Arc<AuditReporterStatus> {
-        Arc::clone(&self.status)
-    }
-    #[doc(hidden)]
-    pub fn confirmed_internal(&self) -> bool {
-        self.status.confirmed()
-    }
-    fn reliability(&self) -> Reliability {
-        if !self.configuration_internal().enabled() {
-            Reliability::NO_FAULT_DETECTED
-        } else {
-            self.status.reliability()
-        }
     }
 }
 

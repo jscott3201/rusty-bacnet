@@ -3,6 +3,7 @@
 //! lends them to the audit paths as its own policy (#2960).
 use super::*;
 use crate::audit::{AuditPriorityPolicy, ObjectAuditPolicy};
+use crate::host::{AuditRecipientChangeSink, AuditWriteSource, DeviceRuntime};
 use crate::property_metadata::{PropertyMetadata, PropertyWriteCapability};
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::constructed::BACnetRecipient;

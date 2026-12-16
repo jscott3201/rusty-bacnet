@@ -48,6 +48,7 @@
 //!
 //! [`NOTIFICATION_RESERVE`]: bacnet_endpoint_core::coordinator::NOTIFICATION_RESERVE
 
+use bacnet_objects::host::DeviceRuntime;
 use std::any::Any;
 use std::future::Future;
 

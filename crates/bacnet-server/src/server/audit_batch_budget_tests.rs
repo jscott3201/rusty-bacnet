@@ -1,21 +1,19 @@
 //! Storage-accounting boundary tests; wire encoding is exercised by the batch suites.
 use super::*;
-use bacnet_objects::audit::{AuditReporterObject, TargetAuditAssociation};
+use bacnet_objects::audit::AuditReporterObject;
+use bacnet_objects::host::{AuditReporterState, TargetAuditAssociation};
 
 fn queue() -> (Arc<AuditBatchQueue>, Vec<Arc<AuditReporterStatus>>) {
     let reporters = (1..=5)
         .map(|instance| AuditReporterObject::new(instance, "budget").unwrap())
         .collect::<Vec<_>>();
-    let statuses = reporters
-        .iter()
-        .map(|r| r.status_internal())
-        .collect::<Vec<_>>();
+    let statuses = reporters.iter().map(|r| r.status()).collect::<Vec<_>>();
     let association = TargetAuditAssociation::new(
         reporters
             .iter()
             .map(|r| {
                 use bacnet_objects::traits::BACnetObject;
-                (r.object_identifier(), r.status_internal())
+                (r.object_identifier(), r.status())
             })
             .collect(),
     );

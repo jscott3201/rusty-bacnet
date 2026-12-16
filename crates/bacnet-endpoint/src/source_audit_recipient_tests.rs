@@ -1,6 +1,7 @@
 //! Typed source recipient provision, route configuration and atomic preflight.
 
 use super::*;
+use bacnet_objects::host::AuditReporterState;
 use bacnet_objects::property_metadata::is_writable_property;
 use bacnet_transport::link::BipLink;
 use bacnet_types::enums::Reliability;
@@ -246,7 +247,7 @@ async fn retained_config_sets_availability_without_clearing_failure_or_sending()
         let (builder, _peer, observed) = node();
         let db = database();
         let reporter = db.get(&selected()).unwrap().audit_reporter().unwrap();
-        let status = reporter.status_internal();
+        let status = reporter.status();
         status.set_configured(configured);
         // Existing failures must not be cleared by static configuration.
         status.complete_delivery(status.begin_delivery(), false);
@@ -324,7 +325,7 @@ async fn direct_bip_ipv4_start_stop_silently() {
             .unwrap();
         let reporter = db.get(&selected()).unwrap().audit_reporter().unwrap();
         let original = std::ptr::from_ref(reporter);
-        let status = reporter.status_internal();
+        let status = reporter.status();
         let initial_delivery = status.begin_delivery();
         let configuration_error =
             PropertyValue::Enumerated(Reliability::CONFIGURATION_ERROR.to_raw());
@@ -345,7 +346,7 @@ async fn direct_bip_ipv4_start_stop_silently() {
             assert!(!source(&db, target()));
             let reporter = db.get(&selected()).unwrap().audit_reporter().unwrap();
             assert!(std::ptr::eq(original, reporter));
-            assert!(Arc::ptr_eq(&status, &reporter.status_internal()));
+            assert!(Arc::ptr_eq(&status, &reporter.status()));
             assert_eq!(
                 reliability(reporter),
                 PropertyValue::Enumerated(Reliability::NO_FAULT_DETECTED.to_raw())

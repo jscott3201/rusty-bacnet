@@ -7,6 +7,7 @@
 //! through later saves; dropped by the host's reset. Only a Device keeps
 //! one there.
 
+use crate::host::DeviceRuntime;
 use std::sync::Mutex as StdMutex;
 
 use bacnet_types::enums::ObjectType;

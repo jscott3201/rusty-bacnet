@@ -4,8 +4,8 @@ use super::device_bindings::BindingFreshness;
 use super::event_recipient_route::{ConfirmedRecipientRoute, RecipientRoute};
 use super::notification_transactions::{NotificationWorkerResult, run_notification_worker};
 use super::*;
-use bacnet_objects::audit::{AuditLogForwarding, OwedForward};
 use bacnet_objects::database::LocalDevice;
+use bacnet_objects::host::{AuditLogForwarding, OwedForward};
 use bacnet_types::constructed::BACnetAuditNotification;
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -378,7 +378,7 @@ pub(super) fn forwarding_deadline_expired() -> Error {
 
 struct Completion {
     profile: Arc<AuditLogForwarding>,
-    epoch: bacnet_objects::audit::AuditDeliveryToken,
+    epoch: bacnet_objects::host::AuditDeliveryToken,
     finished: bool,
 }
 

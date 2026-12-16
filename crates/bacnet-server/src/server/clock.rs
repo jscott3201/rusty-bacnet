@@ -1,3 +1,4 @@
+use bacnet_objects::host::DeviceRuntime;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 

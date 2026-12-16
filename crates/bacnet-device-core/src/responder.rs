@@ -316,6 +316,7 @@ impl Responder {
         // not yet taken, and the halves the Device's storage keeps (#2395).
         #[cfg(feature = "zone-writes")]
         {
+            use bacnet_objects::host::DeviceRuntime;
             if let Some(mut device) = db
                 .get_mut(&device)
                 .and_then(|device| device.device_authority_internal())
