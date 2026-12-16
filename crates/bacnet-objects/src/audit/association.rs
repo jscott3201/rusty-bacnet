@@ -21,8 +21,8 @@ pub struct TargetAuditAssociation {
     subjects: Mutex<HashSet<ObjectIdentifier>>,
 }
 impl TargetAuditAssociation {
-    /// The association of `reporters`, in ascending order of instance as
-    /// the elections expect, with no objects yet.
+    /// The association of `reporters`, in the order the elections try them,
+    /// with no objects yet.
     pub fn new(reporters: Vec<(ObjectIdentifier, Arc<AuditReporterStatus>)>) -> Arc<Self> {
         Arc::new(Self {
             reporters,
