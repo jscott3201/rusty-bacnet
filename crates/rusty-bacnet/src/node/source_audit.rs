@@ -286,9 +286,8 @@ impl SourceAuditKeywords {
         if !decides_mutations {
             return Err(PyValueError::new_err(
                 "source_audit_reporter needs a mutation_policy that decides writes, since \
-                 the Device's Audit recipient is writable: leave mutation_policy out (the \
-                 read-only server) or give 'read_only', 'deny_all' or a callable; 'permissive' \
-                 lets any peer redirect the audit trail",
+                 the Device's Audit recipient is writable: give 'read_only', 'deny_all' or a \
+                 callable; 'permissive' lets any peer redirect the audit trail",
             ));
         }
         let recipient = recipient
@@ -382,6 +381,11 @@ impl SourceAuditKeywords {
         }))
     }
 
+    /// The source Audit Reporter, which each start checks was added.
+    pub(crate) fn reporter(&self) -> ObjectIdentifier {
+        self.reporter
+    }
+
     /// Provision the Device's Audit recipient in the database built for this
     /// start.
     pub(crate) fn provision(
@@ -391,9 +395,7 @@ impl SourceAuditKeywords {
     ) -> PyResult<()> {
         db.get_mut(&identity.device_oid())
             .and_then(|device| device.device_authority())
-            .ok_or_else(|| {
-                PyRuntimeError::new_err("the endpoint Device lacks its Audit authority")
-            })?
+            .ok_or_else(|| PyRuntimeError::new_err("the Device lacks its Audit authority"))?
             .provision_audit_recipient(self.recipient.clone())
             .map_err(to_py_err)
     }
@@ -402,9 +404,8 @@ impl SourceAuditKeywords {
     /// one as the link's peer, which `bip` reads from an IPv4 B/IP address
     /// and `mac` from an SC or MS/TP MAC, and the routed ones of any link.
     /// The parse gives each link only its own format, so neither ever
-    /// meets another link's address. The node's start refuses a Reporter
-    /// that isn't an Audit Reporter in the database, with a BacnetError
-    /// naming it.
+    /// meets another link's address. A start has checked the Reporter
+    /// before it opens the link ([`crate::server::StartPlan::take`]).
     pub(crate) fn select<L: LinkSpec>(
         &self,
         builder: NodeBuilder<L>,

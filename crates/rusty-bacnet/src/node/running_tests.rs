@@ -111,7 +111,7 @@ async def closing():
     try:
         await endpoint.close()
     except RuntimeError as error:
-        assert "released its link" in str(error), repr(error)
+        assert "the link is stopped and released" in str(error), repr(error)
         assert "the link would not stop" in str(error), repr(error)
         # A stop's own failure, not a state refusal: plain RuntimeError.
         assert type(error) is RuntimeError, repr(error)

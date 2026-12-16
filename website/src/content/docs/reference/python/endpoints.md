@@ -15,7 +15,8 @@ One transport that runs both the client and server roles. The [Python reference]
 
 One BACnet node on one link (#2617): a full client and, with a
 Device, a full server, on one address. Made by its link's constructor,
-`BACnetNode.bip(...)` or `BACnetNode.ipv6(...)`; `BACnetNode(...)`
+`BACnetNode.bip(...)`, `BACnetNode.ipv6(...)`,
+`BACnetNode.sc(...)` or `BACnetNode.mstp(...)`; `BACnetNode(...)`
 itself raises TypeError.
 
 Give exactly one of `device_instance`, for a node with a Device, and
@@ -48,13 +49,27 @@ object with instance N", "no pending Audit Log object with instance
 N"). An Audit Log added again under its instance keeps its parent and
 forwards to it.
 
-A start that is cancelled, or that `close()` meets, gives the
-objects back only while it has not yet put them in the node's
-database, which it does just before it opens the link. After that they
-are spent: a start cancelled while it opens the link drops them, and
-one cancelled once the link is open finishes, then stops the run. The
-awaiting call sees CancelledError either way, so add the objects again
-before the next start.
+A start checks the configuration before it opens the link, so a fault
+there dials no hub and opens no serial port. It opens the link before it
+puts the objects in the node's database: on BACnet/SC it reads the TLS
+files and waits for the hub, on MS/TP it opens the serial port. So a
+start that fails there, is cancelled there or meets a `close()` there
+gives the objects back. One cancelled after that finishes, then stops
+the run, and its objects are spent: add them again before the next
+start. A cancelled start raises CancelledError. A start that meets a
+`close()` while it checks or opens the link raises RuntimeError ("node
+startup cancelled by close"); a `close()` that comes later lets the
+start return, then stops the run, whose objects are spent. An `add_*`
+of an object given back raises ValueError as a duplicate.
+
+What a cancelled start gives back returns a moment after the cancel, so
+an `add_*` or a `start()` straight after it can be refused as still
+in progress: `await node.close()` first, which waits for that start
+to end.
+
+When a start is refused once the node runs and its objects can't be
+given back, or the node doesn't stop, the error is a RuntimeError that
+says so, with the refusal as its `__cause__`.
 
 Each constructor takes its link's keywords without a link prefix
 (`hub`, not `sc_hub`), and a keyword of another link is a
@@ -68,9 +83,15 @@ for the link), `registered_network_port`, `max_apdu`,
 `source_audit_reporter`, `audit_recipient` and
 `audit_device_bindings`, as the endpoint classes take them
 (`segmentation_supported` was their `segmentation`).
-`audit_recipient` is the Device's one Audit recipient: a start
-beside `node.server.configure_audit_recipient(...)` raises
-ValueError.
+`max_apdu` left out is the most the link carries: 1476, or 480 on
+MS/TP without `extended_frames`. `sc` and `mstp` say which of
+the others differ there.
+`audit_recipient` is the Device's one Audit recipient: beside it
+`node.server.configure_audit_recipient(...)` and
+`configure_audit_reporters(...)` raise ValueError. Add the Reporter
+`source_audit_reporter` names with its settings,
+`node.server.add_audit_reporter(1, "Source", audit_level=..., auditable_operations=...)`: without them that call raises ValueError,
+and without the Reporter the start does.
 - The requests, on either kind of node: `apdu_timeout_ms`,
 `apdu_retries`, `apdu_segment_timeout_ms`,
 `min_request_interval_ms`, `queue_capacity` and, on a silent
@@ -148,7 +169,7 @@ def bip(
     network_number: int = ...,
     network_port_instance: int = ...,
     registered_network_port: Optional[int] = None,
-    max_apdu: int = 1476,
+    max_apdu: Optional[int] = None,
     segmentation_supported: Segmentation = ...,
     apdu_timeout_ms: int = 6000,
     apdu_retries: int = 3,
@@ -234,7 +255,7 @@ def ipv6(
     network_number: int = ...,
     network_port_instance: int = ...,
     registered_network_port: Optional[int] = None,
-    max_apdu: int = 1476,
+    max_apdu: Optional[int] = None,
     segmentation_supported: Segmentation = ...,
     apdu_timeout_ms: int = 6000,
     apdu_retries: int = 3,
@@ -300,6 +321,237 @@ gives it (Clause H.7.2); a silent node a random one.
 `BACnetClient(transport="ipv6")`'s keywords of the same names
 do.
 
+### BACnetNode.sc
+
+```python
+@classmethod
+def sc(
+    cls,
+    device_instance: Optional[int] = None,
+    *,
+    hub: str,
+    vmac: bytes,
+    device_uuid: bytes,
+    ca_cert: str,
+    client_cert: str,
+    client_key: str,
+    heartbeat_interval_ms: int = 30000,
+    heartbeat_timeout_ms: int = 60000,
+    reconnect: Optional[ScReconnect] = None,
+    failover_hub: str | None = None,
+    connect_timeout_ms: int | None = None,
+    key_exchange: ScKeyExchangePolicy = "prefer-hybrid",
+    peer_chain_limit: int = 4,
+    hub_name_check: ScHubNameCheck = "required",
+    hub_key_pins: Sequence[str] | None = None,
+    authentication: ScAuthenticationPolicy = "any-supported",
+    npdu_per_origin_limit: int | None = None,
+    control_rate_limit: tuple[int, int] | None = None,
+    operational_certificate_file: int | None = None,
+    issuer_certificate_files: tuple[int, int] | None = None,
+    certificate_signing_request_file: int | None = None,
+    silent: bool = False,
+    device_name: str = ...,
+    vendor_id: int = ...,
+    network_number: int = ...,
+    network_port_instance: int = ...,
+    registered_network_port: Optional[int] = None,
+    max_apdu: Optional[int] = None,
+    segmentation_supported: Segmentation = ...,
+    apdu_timeout_ms: int = 6000,
+    apdu_retries: int = 3,
+    apdu_segment_timeout_ms: int = 5000,
+    min_request_interval_ms: int = 0,
+    queue_capacity: int = 256,
+    protocol_revision: int = ...,
+    device_storage_path: Optional[str] = None,
+    source_audit_reporter: Optional[ObjectIdentifier] = None,
+    audit_recipient: Optional[AuditRecipientInput] = None,
+    audit_device_bindings: Optional[list[tuple[ObjectIdentifier, str | RoutedTarget]]] = None,
+    mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler = ...,
+    dcc_password: Optional[str] = None,
+    dcc_policy: str = ...,
+    dcc_source_restriction: list[tuple[int | None, bytes]] | None = None,
+    dcc_disable_rate_limit: tuple[int, int] | None = None,
+    reinit_password: Optional[str] = None,
+    password_throttle: PasswordThrottle | None = None,
+    on_reinitialize: Optional[ReinitializeHandler] = None,
+    after_reinitialize: Optional[AfterReinitialize] = None,
+    max_confirmed_in_flight: int = ...,
+    max_unconfirmed_in_flight: int = ...,
+    max_confirmed_in_flight_per_peer: int = ...,
+    max_unconfirmed_in_flight_per_peer: int = ...,
+    confirmed_recovery_reserve: int = ...,
+    max_recovery_in_flight_per_peer: int = ...,
+    max_segmented_responses_per_peer: int = ...,
+    rpm_max_result_elements: int = ...,
+    rpm_max_service_ack_bytes: int = ...,
+    alarm_summary_max_objects: int = ...,
+    alarm_summary_max_service_ack_bytes: int = ...,
+    enrollment_summary_max_objects: int = ...,
+    enrollment_summary_max_service_ack_bytes: int = ...,
+    atomic_read_file_max_requested_stream_octets: int = ...,
+    atomic_read_file_max_requested_records: int = ...,
+    atomic_read_file_max_service_ack_bytes: int = ...,
+    atomic_write_file_max_stream_payload_octets: int = ...,
+    atomic_write_file_max_records: int = ...,
+    atomic_write_file_max_record_payload_bytes: int = ...,
+    read_range_max_returned_items: int = ...,
+    read_range_max_service_ack_bytes: int = ...,
+    event_information_max_objects: int = ...,
+    event_information_max_returned_summaries: int = ...,
+    event_information_max_service_ack_bytes: int = ...,
+    cov_policy: CovPolicy | None = None,
+    time_sync_policy: TimeSyncPolicy | None = None,
+    utc_offset_minutes: int = ...,
+    daylight_savings: bool = ...,
+    clock_zone_writable: bool = ...,
+    write_policy: Optional[WritePolicy] = None,
+    resolve_scope: Literal["local", "global"] | int | None = None,
+    accept_complex_ack_for_simple_services: bool = False,
+    watch_lifetime_ms: int = 300000,
+    watch_poll_interval_ms: int = 10000,
+    watch_subscribe: bool = True,
+) -> BACnetNode
+```
+
+A node on one BACnet/SC hub connection.
+
+`hub` is the hub's `wss://` URL and `vmac` this node's six-byte
+VMAC. `device_uuid` (16 bytes, not all zero) is the node's one
+lasting identity: the link sends it to the hub, also on a silent
+node, and a node with a Device has it as the Device's UUID.
+`ca_cert`, `client_cert` and `client_key` are PEM file paths,
+read at each start, never here.
+
+The other link keywords read as `BACnetClient`'s with `sc_`
+before the name do: `heartbeat_interval_ms`,
+`heartbeat_timeout_ms`, `failover_hub` (needs `reconnect`),
+`connect_timeout_ms`, `key_exchange`, `peer_chain_limit`,
+`hub_name_check`, `hub_key_pins`, `authentication`,
+`npdu_per_origin_limit` and `control_rate_limit`; `reconnect`
+has the same name there.
+
+`operational_certificate_file`, `issuer_certificate_files` and
+`certificate_signing_request_file` name the File instances the
+Device's Network Port points at, as on `ScEndpoint`. They describe
+the Device, so a silent node refuses them with ValueError.
+
+`protocol_revision` is 22 or 23 here: 24 raises ValueError
+(#2852). `registered_network_port` raises ValueError: only the
+B/IP and B/IPv6 constructors register one.
+
+The connection's events and state are `node.client`'s:
+`connection_events()`, whose first caller in a run starts at that
+run's first connect, and `connection_status()`.
+
+### BACnetNode.mstp
+
+```python
+@classmethod
+def mstp(
+    cls,
+    device_instance: Optional[int] = None,
+    *,
+    serial_port: str,
+    mac: int = 1,
+    baud: int = 38400,
+    max_master: int = 127,
+    max_info_frames: int = 1,
+    extended_frames: bool = False,
+    echo: bool = False,
+    echo_grace_ms: Optional[int] = None,
+    transmit_latency_pad_ms: Optional[int] = None,
+    usage_timeout_ms: Optional[int] = None,
+    reply_timeout_ms: Optional[int] = None,
+    silent: bool = False,
+    device_name: str = ...,
+    vendor_id: int = ...,
+    device_uuid: Optional[bytes] = None,
+    network_number: int = ...,
+    network_port_instance: int = ...,
+    registered_network_port: Optional[int] = None,
+    max_apdu: Optional[int] = None,
+    segmentation_supported: Segmentation = ...,
+    apdu_timeout_ms: int = 6000,
+    apdu_retries: int = 3,
+    apdu_segment_timeout_ms: int = 5000,
+    min_request_interval_ms: int = 0,
+    queue_capacity: int = 256,
+    protocol_revision: int = ...,
+    device_storage_path: Optional[str] = None,
+    source_audit_reporter: Optional[ObjectIdentifier] = None,
+    audit_recipient: Optional[AuditRecipientInput] = None,
+    audit_device_bindings: Optional[list[tuple[ObjectIdentifier, str | RoutedTarget]]] = None,
+    mutation_policy: Literal["permissive", "deny_all", "read_only"] | MutationHandler = ...,
+    dcc_password: Optional[str] = None,
+    dcc_policy: str = ...,
+    dcc_source_restriction: list[tuple[int | None, bytes]] | None = None,
+    dcc_disable_rate_limit: tuple[int, int] | None = None,
+    reinit_password: Optional[str] = None,
+    password_throttle: PasswordThrottle | None = None,
+    on_reinitialize: Optional[ReinitializeHandler] = None,
+    after_reinitialize: Optional[AfterReinitialize] = None,
+    max_confirmed_in_flight: int = ...,
+    max_unconfirmed_in_flight: int = ...,
+    max_confirmed_in_flight_per_peer: int = ...,
+    max_unconfirmed_in_flight_per_peer: int = ...,
+    confirmed_recovery_reserve: int = ...,
+    max_recovery_in_flight_per_peer: int = ...,
+    max_segmented_responses_per_peer: int = ...,
+    rpm_max_result_elements: int = ...,
+    rpm_max_service_ack_bytes: int = ...,
+    alarm_summary_max_objects: int = ...,
+    alarm_summary_max_service_ack_bytes: int = ...,
+    enrollment_summary_max_objects: int = ...,
+    enrollment_summary_max_service_ack_bytes: int = ...,
+    atomic_read_file_max_requested_stream_octets: int = ...,
+    atomic_read_file_max_requested_records: int = ...,
+    atomic_read_file_max_service_ack_bytes: int = ...,
+    atomic_write_file_max_stream_payload_octets: int = ...,
+    atomic_write_file_max_records: int = ...,
+    atomic_write_file_max_record_payload_bytes: int = ...,
+    read_range_max_returned_items: int = ...,
+    read_range_max_service_ack_bytes: int = ...,
+    event_information_max_objects: int = ...,
+    event_information_max_returned_summaries: int = ...,
+    event_information_max_service_ack_bytes: int = ...,
+    cov_policy: CovPolicy | None = None,
+    time_sync_policy: TimeSyncPolicy | None = None,
+    utc_offset_minutes: int = ...,
+    daylight_savings: bool = ...,
+    clock_zone_writable: bool = ...,
+    write_policy: Optional[WritePolicy] = None,
+    resolve_scope: Literal["local", "global"] | int | None = None,
+    accept_complex_ack_for_simple_services: bool = False,
+    watch_lifetime_ms: int = 300000,
+    watch_poll_interval_ms: int = 10000,
+    watch_subscribe: bool = True,
+) -> BACnetNode
+```
+
+A node on one MS/TP serial port, as one master station.
+
+`serial_port` is the device's path or name, opened at each start
+and never here: a port that doesn't open makes `start()` raise
+BacnetTransportError, with the objects still on `node.server`.
+`mac` is this node's station.
+
+The other link keywords read as `BACnetClient`'s with `mstp_`
+before the name do: `baud`, `max_master`, `max_info_frames`,
+`extended_frames`, `echo`, `echo_grace_ms`,
+`transmit_latency_pad_ms`, `usage_timeout_ms` and
+`reply_timeout_ms`. A value out of range raises ValueError, as on
+`MstpEndpoint`.
+
+`max_apdu` left out is 480, or 1476 with `extended_frames=True`;
+a given value over that raises ValueError.
+
+The Device on MS/TP has no Network Port object, so
+`network_number`, `network_port_instance` and
+`registered_network_port` raise ValueError, even at their
+defaults.
+
 ### BACnetNode.start
 
 ```python
@@ -308,8 +560,9 @@ def start(self) -> Awaitable[None]
 
 Take the objects added to `node.server`, build the node on its
 link and start both roles. A second start while it runs raises
-BacnetStateError. A start cancelled once it has put the objects in
-the node's database spends them (see the class docs).
+BacnetStateError. A link that doesn't open gives the objects back,
+and so does a start cancelled while it opens (see the class
+docs).
 
 ### BACnetNode.close
 
@@ -344,8 +597,9 @@ def local_address(self) -> Awaitable[str]
 ```
 
 The node's address while it runs: `"ip:port"` on B/IP, the
-VMAC as `"bip6:0x..."` on B/IPv6. BacnetStateError before start
-and after close.
+VMAC as `"bip6:0x..."` on B/IPv6, the VMAC the link connected with
+as `"xx:xx:xx:xx:xx:xx"` on BACnet/SC, and the station in decimal
+on MS/TP. BacnetStateError before start and after close.
 
 ### BACnetNode.status
 

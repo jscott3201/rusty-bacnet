@@ -19,7 +19,7 @@ update the sample.
 | json | CLI arguments parsed by the CLI (--help) | 3 |
 | json | not checked (class G) | 1 |
 | powershell | not checked (class F) | 6 |
-| python | checked against the installed rusty_bacnet API | 4 |
+| python | checked against the installed rusty_bacnet API | 6 |
 | python | run against a loopback server | 2 |
 | python | run or compiled by another CI test | 5 |
 | python | run: builds configuration objects only | 3 |
@@ -36,7 +36,7 @@ update the sample.
 | text | run or compiled by another CI test | 9 |
 | toml | dependency table checked against the workspace | 1 |
 | toml | run or compiled by another CI test | 10 |
-| all | | 131 |
+| all | | 133 |
 
 ## Blocks
 
@@ -50,10 +50,11 @@ update the sample.
 | connect/bacnet-ip.md:26 | sh | `bacnet --port 47810 read 192.168.1.100:47809 ai:1 pv` | run against a loopback server |  |
 | connect/bacnet-sc.md:31 | sh | `cargo install --path crates/bacnet-cli --locked --feature...` | not checked (class F) | installs or builds software |
 | connect/bacnet-sc.md:37 | sh | `bacnet --sc \` | CLI arguments parsed by the CLI (--help) |  |
-| connect/bacnet-sc.md:136 | sh | `bacnet sc-check --sc-cert hub-cert.pem --json` | CLI arguments parsed by the CLI (--help) |  |
-| connect/bacnet-sc.md:173 | sh | `bacnet -v --sc --sc-key-exchange hybrid-required \` | CLI arguments parsed by the CLI (--help) |  |
-| connect/bacnet-sc.md:190 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
-| connect/bacnet-sc.md:229 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
+| connect/bacnet-sc.md:76 | python | `# One BACnet/SC node: a server and a client on one hub co...` | checked against the installed rusty_bacnet API |  |
+| connect/bacnet-sc.md:171 | sh | `bacnet sc-check --sc-cert hub-cert.pem --json` | CLI arguments parsed by the CLI (--help) |  |
+| connect/bacnet-sc.md:208 | sh | `bacnet -v --sc --sc-key-exchange hybrid-required \` | CLI arguments parsed by the CLI (--help) |  |
+| connect/bacnet-sc.md:225 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
+| connect/bacnet-sc.md:264 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/ipv6.mdx:46 | sh | `bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-inst...` | CLI arguments parsed by the CLI (--help) |  |
 | connect/ipv6.mdx:59 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/mstp-realtime.mdx:56 | sh | `cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer` | not checked (class F) | changes the system: a USB serial adapter's latency timer |
@@ -61,6 +62,7 @@ update the sample.
 | connect/mstp-realtime.mdx:101 | sh | `bacnet tui --mstp-monitor /dev/ttyUSB1 --mstp-baud 38400` | CLI arguments parsed by the CLI (--help) |  |
 | connect/mstp-realtime.mdx:115 | sh | `cargo run --release -p bacnet-benchmarks --bin stress-tes...` | not checked (class F) | a release build of the benchmarks |
 | connect/mstp.mdx:32 | sh | `python examples/python/mstp_mini_device.py \` | script options parsed by the script's own parser |  |
+| connect/mstp.mdx:48 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/multicast.mdx:30 | sh | `bacnet --interface 192.0.2.20 --bip-multicast 239.255.66....` | CLI arguments parsed by the CLI (--help) |  |
 | connect/multicast.mdx:36 | sh | `bacnet --interface 127.0.0.1 --port 0 --bip-multicast 239...` | CLI arguments parsed by the CLI (--help) |  |
 | connect/multicast.mdx:49 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |

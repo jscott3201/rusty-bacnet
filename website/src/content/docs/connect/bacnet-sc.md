@@ -69,6 +69,41 @@ The [Python credential example](https://github.com/jscott3201/rusty-bacnet/blob/
 
 Rust uses `ScNodeTlsConfig` and the transport's configured device identity. Raw `ScTransport::new(ws, vmac)` is initially unconfigured; set a valid UUID before start. Because the caller can dial `ws` first, transport validation cannot undo that earlier connection. A shared endpoint's node is built over an `ScHubLink`, which dials, or an `ScSocketLink` over a caller-dialed TLS WebSocket; see [shared endpoints](/rusty-bacnet/integrate/shared-endpoints/).
 
+### One Python node that serves and asks
+
+Python's `BACnetNode.sc(...)` runs a client and a server over one hub connection and one VMAC. Its connection keywords are `BACnetClient`'s without the `sc_` before them, and `device_uuid` is both the connection's identity and the Device's:
+
+```python
+# One BACnet/SC node: a server and a client on one hub connection.
+import asyncio
+
+from rusty_bacnet import BACnetNode, ScReconnect
+
+
+async def main() -> None:
+    node = BACnetNode.sc(
+        1001,
+        hub="wss://hub.example:4443",
+        vmac=bytes.fromhex("220102030405"),
+        device_uuid=bytes.fromhex("00112233445566778899aabbccddeeff"),
+        ca_cert="site-ca.pem",
+        client_cert="node-cert.pem",
+        client_key="node-key.pem",
+        reconnect=ScReconnect(),
+        mutation_policy="read_only",
+    )
+    node.server.add_analog_input(1, "Zone Temp", present_value=21.5)
+    async with node:
+        events = await node.client.connection_events()
+        async for event in events:
+            print(event.kind, event.hub)
+
+
+asyncio.run(main())
+```
+
+The TLS files are read and the hub dialed when the node starts, and a start that fails or is cancelled there keeps the objects on `node.server`. Without `mutation_policy="read_only"`, peers may write. For a node that only asks, pass `silent=True` in place of the device instance.
+
 `ScNodeTlsConfig::from_pem_files(ca, cert, key)` builds the configuration from the same three PEM files, and an error names the file at fault. Key memory: the Rust constructors clear the key file's text and every key they decode when they finish, on error paths too, and keep no copy of the key's PEM or DER in the configuration; it holds the parsed private key inside the TLS library, which clears that memory when the configuration drops. Not covered: the PEM decoder's own transient buffers, bytes or text you passed to `from_pem` (clear your own buffer), and Python `str` or `bytes` objects, which the interpreter owns.
 
 ## Know how idle links stay up

@@ -232,13 +232,15 @@ impl BACnetServer {
     /// Configure one through 64 registered target Reporters before start().
     /// Each dict owns one complete configuration; the entire list is validated
     /// before any pending object changes. A later valid call replaces the set.
+    /// A node with a source_audit_reporter raises ValueError.
     fn configure_audit_reporters(&mut self, reporters: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.check_no_source_reporter("configure_audit_reporters")?;
         let configs = parse_reporters(reporters)?;
         let identities = configs.iter().map(|value| value.identifier).collect();
         let mut pending = self.lock_pending();
         self.check_forwarding_configuration()?;
-        apply_reporters(&mut pending, &configs)?;
         let mut audit = self.audit.locked();
+        apply_reporters(&mut pending, &configs)?;
         audit.reporters = Some(server::AuditReportersConfig {
             reporters: identities,
         });
@@ -256,6 +258,9 @@ impl BACnetServer {
     /// forms `add_analog_value` takes; each left out keeps its default:
     /// `"default"`, which inherits the Reporter's level, and every operation
     /// but READ, NOTIFICATION and SUBSCRIPTION.
+    ///
+    /// A node with a source_audit_reporter raises ValueError: its Device's
+    /// recipient is the node's audit_recipient.
     #[pyo3(signature = (recipient, *, audit_level=None, auditable_operations=None))]
     fn configure_audit_recipient(
         &mut self,
@@ -263,6 +268,7 @@ impl BACnetServer {
         audit_level: Option<&str>,
         auditable_operations: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
+        self.check_no_source_reporter("configure_audit_recipient")?;
         let value = crate::types::audit_recipient_from_py(recipient, "recipient")?;
         let policy = crate::object_audit_policy::parse(audit_level, auditable_operations, None)?;
         self.validate_audit_recipient_input(&value)?;

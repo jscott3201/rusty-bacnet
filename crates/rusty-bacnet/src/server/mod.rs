@@ -58,6 +58,7 @@ use crate::types::{PyEventType, PyObjectIdentifier, PyPropertyIdentifier, PyProp
 mod audit_configuration;
 mod host;
 mod registered_port;
+mod reporter_settings;
 mod settings;
 mod start_claim;
 mod start_plan;
@@ -65,6 +66,7 @@ pub(crate) use audit_configuration::{
     reporter_audit_level, reporter_auditable_operations, validate_audit_recipient,
 };
 pub(crate) use host::{SeatedHost, ServerHost};
+pub(crate) use reporter_settings::ReporterSettings;
 pub(crate) use server_methods::constructor_budgets::BudgetKeywords;
 pub(crate) use server_methods::refused_object;
 pub(crate) use settings::{ServerKeywordArgs, ServerSettings};
@@ -137,6 +139,10 @@ pub struct BACnetServer {
     /// The B/IP multicast group `multicast=` asked for (#941).
     multicast: Option<bacnet_transport::bip::BipMulticast>,
     registered_network_port: Option<u32>,
+    /// The Reporter the node's `source_audit_reporter` names, on the server
+    /// of a node with source Audit: what `add_audit_reporter` gives its
+    /// settings to, and why target Audit is refused.
+    source_reporter: Option<bacnet_types::primitives::ObjectIdentifier>,
     // SC config
     sc_hub: Option<String>,
     sc_vmac: Option<Vec<u8>>,

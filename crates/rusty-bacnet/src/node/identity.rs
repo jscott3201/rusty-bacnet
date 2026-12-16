@@ -179,26 +179,26 @@ pub(crate) fn not_running(message: &str) -> PyErr {
     crate::errors::lifecycle_error(bacnet_types::error::Lifecycle::NotRunning, message)
 }
 
-/// What the endpoint owner's start or close failed with: a second start
-/// (`BacnetStateError`), a start that a close cancelled, the start's or
-/// stop's own error, or a worker that ended (`RuntimeError`).
-pub(crate) fn owner_error(error: super::lifecycle::LifecycleError<PyErr>) -> PyErr {
+/// What an owner's start or close failed with, `owner` being "node" or
+/// "endpoint": a second start (`BacnetStateError`), a start that a close
+/// cancelled, the start's or stop's own error, or a worker that ended
+/// (`RuntimeError`).
+pub(crate) fn owner_error(owner: &str, error: super::lifecycle::LifecycleError<PyErr>) -> PyErr {
+    use super::lifecycle::LifecycleError;
     match error {
         // A lifecycle refusal: BacnetStateError, `state` already_started
         // (#1833).
-        super::lifecycle::LifecycleError::AlreadyStarted => {
-            to_py_err(bacnet_types::error::Error::state(
-                bacnet_types::error::Lifecycle::AlreadyStarted,
-                "endpoint already started",
-            ))
-        }
-        super::lifecycle::LifecycleError::StartupCancelled => {
-            pyo3::exceptions::PyRuntimeError::new_err("endpoint startup cancelled by close")
-        }
-        super::lifecycle::LifecycleError::Operation(error) => error,
-        super::lifecycle::LifecycleError::WorkerEnded => pyo3::exceptions::PyRuntimeError::new_err(
-            "endpoint lifecycle worker ended unexpectedly",
+        LifecycleError::AlreadyStarted => crate::errors::lifecycle_error(
+            bacnet_types::error::Lifecycle::AlreadyStarted,
+            format!("{owner} already started"),
         ),
+        LifecycleError::StartupCancelled => {
+            pyo3::exceptions::PyRuntimeError::new_err(format!("{owner} startup cancelled by close"))
+        }
+        LifecycleError::Operation(error) => error,
+        LifecycleError::WorkerEnded => pyo3::exceptions::PyRuntimeError::new_err(format!(
+            "{owner} lifecycle worker ended unexpectedly"
+        )),
     }
 }
 
@@ -244,7 +244,10 @@ mod build_database_tests {
     #[test]
     fn a_second_start_raises_the_state_error() {
         Python::initialize();
-        let error = owner_error(super::super::lifecycle::LifecycleError::<PyErr>::AlreadyStarted);
+        let error = owner_error(
+            "endpoint",
+            super::super::lifecycle::LifecycleError::<PyErr>::AlreadyStarted,
+        );
         Python::attach(|py| {
             let class = crate::errors::state_error_type(py).unwrap().bind(py);
             let value = error.value(py);

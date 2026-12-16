@@ -138,6 +138,7 @@ impl BACnetClient {
             },
         )?;
         crate::sc_reconnect::hub_options(
+            "sc_",
             transport,
             reconnect.is_some(),
             sc_failover_hub.as_deref(),
@@ -173,6 +174,7 @@ impl BACnetClient {
         }
         if transport == "sc" {
             crate::tls::required_sc_credentials(
+                "sc_",
                 sc_ca_cert.as_deref(),
                 sc_client_cert.as_deref(),
                 sc_client_key.as_deref(),

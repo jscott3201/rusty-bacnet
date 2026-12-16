@@ -1,7 +1,6 @@
 //! Rebuild a validated endpoint registration from its saved parameters.
 
 use super::*;
-use bacnet_objects::audit::AuditReporterObject;
 
 impl PendingObject {
     pub(super) fn identity(&self) -> (ObjectType, u32, &str) {
@@ -40,20 +39,12 @@ impl PendingObject {
                 operations,
                 confirmed,
             } => {
-                let mut object = AuditReporterObject::new(*instance, name).map_err(to_py_err)?;
-                object
-                    .audit_reporter_mut()
-                    .ok_or_else(|| PyValueError::new_err("Audit Reporter lacks its capability"))?
-                    .configure(
-                        *level,
-                        *operations,
-                        *confirmed,
-                        None,
-                        BACnetPriorityFilter::all(),
-                        None,
-                    )
-                    .map_err(to_py_err)?;
-                Ok(Box::new(object))
+                let settings = crate::server::ReporterSettings {
+                    level: *level,
+                    operations: *operations,
+                    confirmed: *confirmed,
+                };
+                Ok(Box::new(settings.reporter(*instance, name)?))
             }
         }
     }

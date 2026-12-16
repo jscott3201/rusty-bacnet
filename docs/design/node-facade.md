@@ -474,6 +474,12 @@ goes: it is `rpm_max_result_elements`. Timers stay `_ms` integers
 ([request-settings.md](request-settings.md) §7). On a silent node a keyword
 that describes a Device, and every Server keyword, raises ValueError.
 
+`device_uuid` is a link keyword on `.sc`: required there, also with
+`silent=True`, and the Device's UUID when there is one. The three
+certificate-File keywords of `.sc` describe the Device's Network Port, so a
+silent node refuses them. A node on MS/TP has no Network Port object, so
+`.mstp` refuses the keywords that describe one.
+
 ### 8.3 Defaults (decision 4)
 
 | Setting | Endpoint classes today | `BACnetNode` |
@@ -537,6 +543,8 @@ model (six `IntEnum` types beside about 21 classes with `from_raw` and
 | no `time_sync_policy`: off | **accepted.** Pass a disabled policy to keep it off |
 | `BipEndpoint(...)`, `ScEndpoint(...)`, `MstpEndpoint(...)` | `BACnetNode.bip(...)`, `.sc(...)`, `.mstp(...)` |
 | `sc_hub=`, `sc_vmac=`, `mstp_mac=`, `mstp_baud=` and the like | `hub=`, `vmac=`, `mac=`, `baud=` inside the link's constructor |
+| `ScEndpoint`'s `network_port_instance` default of 2 | 1, as on every link; pass 2 to keep it |
+| `max_apdu` default of 480 on `MstpEndpoint`, 1476 elsewhere | not given, the link's own limit: 480 on MS/TP, 1476 there with `extended_frames=True` and on the other links |
 | `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server` |
 | `client.stop()` on an endpoint's client, then a fresh `await endpoint.client()` | RuntimeError; the node stops both roles |
 | `endpoint.add_*(...)` | `node.server.add_*(...)` |

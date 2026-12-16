@@ -63,6 +63,16 @@ from_link!(
     bacnet_transport::sc::ScTransport<bacnet_transport::sc_tls::TlsWebSocket>
 );
 
+impl<S: bacnet_transport::mstp::SerialPort> From<bacnet_transport::mstp::MstpTransport<S>>
+    for AppTransport
+{
+    /// The serial port is boxed, so the link is the one a standalone MS/TP
+    /// client has.
+    fn from(transport: bacnet_transport::mstp::MstpTransport<S>) -> Self {
+        Self::Link(transport.into())
+    }
+}
+
 /// Pass a call to the transport either variant holds.
 macro_rules! each {
     ($self:ident, $t:ident => $call:expr) => {

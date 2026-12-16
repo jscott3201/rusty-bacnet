@@ -1,14 +1,16 @@
 //! Private injection: exercises the actual MS/TP Python wrapper and session.
 //! Darwin PTYs reject the serial backend's ioctl; this is no hardware claim.
 use super::*;
+use crate::node::links::test_serial::{
+    PEER_MAC, SESSION_MAC, TestSerial, TrackedSerial, peer_opener,
+};
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu};
 use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_transport::mstp::codec::{self, FrameType};
-use bacnet_transport::mstp::{LoopbackSerial, SerialPort};
+use bacnet_transport::mstp::{Echo, LoopbackSerial, SerialPort};
 use bacnet_types::constructed::{PropertyReference, ReadAccessSpecification};
 use bacnet_types::enums::{AbortReason, ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
-use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::{Bytes, BytesMut};
 use std::sync::{
@@ -16,77 +18,12 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-pub(super) type SerialOpener = Arc<dyn Fn(&SerialConfig) -> PyResult<TestSerial> + Send + Sync>;
-
-pub(super) enum TestSerial {
-    Real(TokioSerialPort),
-    Injected(Box<TrackedSerial>),
-    /// The test drives the other end as a raw-frame MS/TP peer.
-    Peer(LoopbackSerial),
-}
-pub(super) struct TrackedSerial {
-    serial: LoopbackSerial,
-    _peer: LoopbackSerial,
-    live: Arc<AtomicUsize>,
-    /// The echo declared for it; the injected port itself returns nothing.
-    echo: Echo,
-}
-impl Drop for TrackedSerial {
-    fn drop(&mut self) {
-        self.live.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-impl TestSerial {
-    /// Declare the echo, as `TokioSerialPort::with_echo` does. A peer
-    /// loopback then hears its own writes.
-    pub(super) fn with_echo(self, echo: Echo) -> Self {
-        match self {
-            Self::Real(port) => Self::Real(port.with_echo(echo)),
-            Self::Injected(mut port) => {
-                port.echo = echo;
-                Self::Injected(port)
-            }
-            Self::Peer(port) => Self::Peer(port.with_echo(echo)),
-        }
-    }
-}
-impl SerialPort for TestSerial {
-    fn echo(&self) -> Echo {
-        match self {
-            Self::Real(port) => port.echo(),
-            Self::Injected(port) => port.echo,
-            Self::Peer(port) => port.echo(),
-        }
-    }
-    async fn write(&self, data: &[u8]) -> Result<(), Error> {
-        match self {
-            Self::Real(port) => port.write(data).await,
-            Self::Injected(port) => port.serial.write(data).await,
-            Self::Peer(port) => port.write(data).await,
-        }
-    }
-    async fn drain(&self) -> Result<(), Error> {
-        match self {
-            Self::Real(port) => port.drain().await,
-            Self::Injected(port) => port.serial.drain().await,
-            Self::Peer(port) => port.drain().await,
-        }
-    }
-    async fn read(&self, buf: &mut [u8]) -> Result<usize, Error> {
-        match self {
-            Self::Real(port) => port.read(buf).await,
-            Self::Injected(port) => port.serial.read(buf).await,
-            Self::Peer(port) => port.read(buf).await,
-        }
-    }
-}
-
 #[test]
 fn mstp_python_wrapper_owns_one_serial_and_returns_none() {
     Python::initialize();
     let opens = Arc::new(AtomicUsize::new(0));
     let live = Arc::new(AtomicUsize::new(0));
-    let mut endpoint = PyMstpEndpoint::new(
+    let endpoint = PyMstpEndpoint::new(
         8002,
         "injected-serial",
         "Lifecycle",
@@ -123,7 +60,7 @@ fn mstp_python_wrapper_owns_one_serial_and_returns_none() {
         None,
     )
     .unwrap();
-    endpoint.config.serial_opener = Some(Arc::new({
+    endpoint.config.link.inject_serial(Arc::new({
         let opens = opens.clone();
         let live = live.clone();
         move |_| {
@@ -174,9 +111,6 @@ asyncio.run(exercise())
         "awaited close releases serial owner"
     );
 }
-
-const SESSION_MAC: u8 = 3;
-const PEER_MAC: u8 = 7;
 
 /// ReadProperty of Group `instance`'s Present_Value, as the NPDU of a
 /// DataExpectingReply frame from the peer.
@@ -313,8 +247,8 @@ async fn read_group(peer: &LoopbackSerial, invoke_id: u8, instance: u32) -> Apdu
 #[test]
 fn mstp_python_wrapper_applies_its_read_work_limit() {
     Python::initialize();
-    let peer = Arc::new(std::sync::Mutex::new(None));
-    let mut endpoint = PyMstpEndpoint::new(
+    let (opener, peer) = peer_opener();
+    let endpoint = PyMstpEndpoint::new(
         8003,
         "injected-serial",
         "Read work limit",
@@ -351,14 +285,7 @@ fn mstp_python_wrapper_applies_its_read_work_limit() {
         None,
     )
     .unwrap();
-    endpoint.config.serial_opener = Some(Arc::new({
-        let peer = peer.clone();
-        move |_| {
-            let (serial, other) = LoopbackSerial::pair();
-            *peer.lock().unwrap() = Some(other);
-            Ok(TestSerial::Peer(serial))
-        }
-    }));
+    endpoint.config.link.inject_serial(opener);
     let device = ObjectIdentifier::new(ObjectType::DEVICE, 8003).unwrap();
     for (instance, properties) in [
         (
@@ -425,7 +352,7 @@ fn mstp_python_wrapper_applies_its_read_work_limit() {
 #[test]
 fn mstp_python_wrapper_hands_out_a_bacnet_client() {
     Python::initialize();
-    let mut endpoint = PyMstpEndpoint::new(
+    let endpoint = PyMstpEndpoint::new(
         8004,
         "injected-serial",
         "Full client",
@@ -463,15 +390,8 @@ fn mstp_python_wrapper_hands_out_a_bacnet_client() {
     )
     .unwrap();
     // The other end stays open for the test, so the link stays up.
-    let peer = Arc::new(std::sync::Mutex::new(None));
-    endpoint.config.serial_opener = Some(Arc::new({
-        let peer = peer.clone();
-        move |_| {
-            let (serial, other) = LoopbackSerial::pair();
-            *peer.lock().unwrap() = Some(other);
-            Ok(TestSerial::Peer(serial))
-        }
-    }));
+    let (opener, _peer) = peer_opener();
+    endpoint.config.link.inject_serial(opener);
     let endpoint = Python::attach(|py| Py::new(py, endpoint).unwrap());
     Python::attach(|py| {
         let globals = PyDict::new(py);
