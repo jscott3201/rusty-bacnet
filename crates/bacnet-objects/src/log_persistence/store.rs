@@ -887,7 +887,9 @@ pub(crate) trait DurableLog: BACnetObject {
         self.store().is_some_and(|store| !store.is_released())
     }
 
-    #[doc(hidden)]
+    /// Hand the log's storage what changed, to be synchronized as `when`
+    /// says. Nothing while a staged write holds the storage, or once the
+    /// log has let go of it.
     fn hand_over(&mut self, when: SyncWhen) {
         if self.store().is_none_or(LogStore::staged) {
             return;

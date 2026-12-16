@@ -35,7 +35,6 @@ impl ClaimToken {
     /// crates, under the `test-support` feature, which a product build
     /// never enables.
     #[cfg(feature = "test-support")]
-    #[doc(hidden)]
     pub const fn for_tests() -> Self {
         Self(())
     }

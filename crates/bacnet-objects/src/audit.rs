@@ -67,7 +67,6 @@ pub use reporter_change::{
 pub use reporter_status::{AuditDeliveryToken, AuditReporterStatus};
 pub use staging::{AuditBatchStage, StagedAuditBatch};
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 #[path = "audit/test_support.rs"]
 pub mod test_support;
 

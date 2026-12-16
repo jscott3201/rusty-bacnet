@@ -17,7 +17,7 @@ use super::log_directory_sync;
 /// memory instead of on disk, so a fuzz target restores without the file
 /// system (#2233). Clones share the octets.
 ///
-/// Hand it to a backend's hidden `in_memory` constructor. A two-slot backend
+/// Hand it to a backend's `in_memory` constructor. A two-slot backend
 /// (the logs' and the Audit Log's) keeps its slots in entries 0 and 1, a
 /// one-file backend its file in entry 0; `None` is a missing file. Each
 /// backend reads and writes the entries where it would read and write its
@@ -25,7 +25,6 @@ use super::log_directory_sync;
 /// them; only the file system calls are left out (open, read, write,
 /// synchronize, rename).
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
 #[derive(Clone, Debug, Default)]
 pub struct MemoryFiles(alloc::sync::Arc<std::sync::Mutex<[Option<Vec<u8>>; 2]>>);
 

@@ -647,8 +647,7 @@ impl ObjectDatabase {
     /// not a BACnet property or host callback, so built only for tests and
     /// with the `test-support` feature; `None` for any other object.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn lighting_blink_count_internal(&mut self, oid: &ObjectIdentifier) -> Option<u64> {
+    pub fn lighting_blink_count(&mut self, oid: &ObjectIdentifier) -> Option<u64> {
         use crate::lighting::{BinaryLightingOutputObject, LightingOutputObject};
         let object = self
             .objects
