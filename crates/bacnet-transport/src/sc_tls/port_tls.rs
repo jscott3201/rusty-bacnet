@@ -228,20 +228,23 @@ impl ScPortTls {
     /// activated on it, in force before the link's first connection: its
     /// three certificates and both direct-connect settings, all given.
     ///
-    /// **Not a storage record as it was loaded.** The server's builders and
-    /// nodes work the set out themselves. An application that dials its own
-    /// link has to do it, since a start saves its configuration to storage
-    /// too, and a record handed over whole would keep a CA that was since
-    /// taken out of the configuration:
+    /// **Not a storage record as it was loaded.** A start saves its
+    /// configuration to storage too, and a record handed over whole would
+    /// keep a CA that was since taken out of the configuration. The server's
+    /// builders and nodes work the set out themselves; an application that
+    /// dials its own link has `bacnet-objects` work it out, by the same
+    /// rules, with `ScPortInForce::before_dial` (in
+    /// `bacnet_objects::network_port`) over [`before_dial`](Self::before_dial),
+    /// and hands this its `to_dial()`, when there is one:
     ///
-    /// - take the certificates from the record only when its
+    /// - the certificates come from the record only when its
     ///   `certificates_origin` is `Changed`, and otherwise from
     ///   [`certificates`](Self::certificates);
-    /// - take the two settings from it only when its `settings_origin` is
+    /// - the two settings come from it only when its `settings_origin` is
     ///   `Changed`, and otherwise as the link was built for them;
-    /// - for a port that lends a hub, always take the certificates from
+    /// - a port that lends a hub always takes the certificates from
     ///   [`certificates`](Self::certificates);
-    /// - with nothing taken from the record, don't call this.
+    /// - with nothing taken from the record, this is not called.
     ///
     /// The certificates are judged by
     /// the TLS library's start verdict, by the system clock

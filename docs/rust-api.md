@@ -13910,6 +13910,15 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   `authorize_sc_port_change`, which refuses every change, returns `false` from
   `decides_sc_port_changes`.
 
+  The SC server builder and the nodes put the stored set in force before
+  their link's first dial. An application that opens and dials a BACnet/SC
+  link of its own, and hands it to a server with storage, does the same, or
+  the start refuses the stored set: `ScPortInForce::before_dial` (in
+  `bacnet_objects::network_port`) takes the loaded record and the link
+  (`ScPortTls::before_dial`), applies the rules above, and gives the set to
+  hand `ScPortTls::restore_stored` (`to_dial`, `None` when nothing a change
+  stored runs) and what storage is to hold (`record`).
+
   Add the port to the database before the start. `ObjectDatabase::add` refuses
   a BACnet/SC port at 24 (`Error::State`) while a server or an endpoint serves
   the database, since only a start gives a port its certificates. Give each
