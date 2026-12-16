@@ -2607,6 +2607,78 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
 Python; the typed client flow in `bacnet-ops` and its Python form; the
 CLI's `sc-cert` command.
 
+### 6.22 As built (PR 3c, part 2b: Rust)
+
+- *An application that dials its own link* has one public call for the
+  step before the first dial: `ScPortInForce::before_dial(stored, link,
+  lends_hub)`. It takes the stored record, if any, and the link's
+  `ScPortBeforeDial` view, and applies §6.21's rules. A changed part wins
+  and a configured part gives way. A lent hub runs its link's
+  certificates and takes only the enables an activation saved. An enable
+  stored on for a function the link was not built for is refused,
+  naming its row. `to_dial()` is what the link restores before it dials
+  (none when nothing stored changes it), `record()` what storage is to
+  hold, and `direct_connect()`, `certificates()` and `kept()` say the
+  rest. The server's `restore_before_dial` and the start call the same
+  core, so there is one implementation; no `doc(hidden)` item was added
+  (#2929). One check stays in the server: that a stored certificate set
+  is one the link's TLS library reads. It needs that library, and a link
+  that restores a set checks it there too.
+- *The client's steps* are `bacnet_ops::sc_port` and four `Device` calls,
+  each its own (Decision (lead, 2026-12-16): an activation cuts the
+  device's connections and nothing on the client undoes it, so no call
+  runs on to one).
+  - `sc_port` reads the port once, in one ReadPropertyMultiple: its
+    network type, the three certificate Files, the signing request's File
+    and Changes_Pending. A port that isn't SC at 24 or later, or names no
+    Files, stops there.
+  - `stage_sc_certificate` checks the PEM first, then writes File_Size 0
+    and the whole certificate at 0, each in its own turn, since the
+    server takes a certificate File only whole (§6.7). A second write
+    refused after the first is `ScPortFault::Emptied`: the File is
+    empty. It needs `sc-tls`, so no build has a weaker check.
+  - `validate_sc_port` writes VALIDATE_CHANGES to Command, then reads
+    Command_Validation_Result as a `Verdict` (`bacnet-ops-core`): passed
+    or failed with the decoded health, raw octets only when it doesn't
+    decode. A read that fails after the write is `VerdictUnread`.
+  - `activate_changes` sends ReinitializeDevice ACTIVATE_CHANGES.
+- *The input check* takes one PEM CERTIFICATE block that the TLS library
+  parses, and the slot's kind from its basic constraints: a CA for an
+  issuer slot, not one for the operational slot. The transport's
+  inspection now reports them (`ScInspectedCertificate::ca`). An absent
+  extension is no CA; a repeated or unparsable one is unknown, and
+  refused. It guards against a slip and is stricter than the TLS library
+  for a trust anchor with no CA mark. The device's validation judges.
+- *The CLI's `sc-cert`* has `stage`, `validate` and `activate`, on a
+  profile's desk as `write` is:
+  - `--profile` is needed from the first release (#3110).
+  - Each step is for a person only. It goes once the device instance is
+    typed at a terminal, and neither `--yes` nor `--accept-tier` covers
+    it. An activation also needs a profile with dangerous operations.
+  - The PEM is checked before anything is sent, discovery included.
+  - The confirmation warns when the profile's link is a hub's, or the
+    device is on another network.
+  - The step is recorded as `sending` before its first request and is not
+    sent without that record (#2969); its outcome follows. Nothing goes
+    in the ledger, as no step can be reverted. The records carry the
+    port, the File and the certificate's SHA-256, and a password only as
+    present.
+- *MCP* has none of these writes. The tier table keeps a Network Port's
+  Command for a person only, and a test pins that refusal with the tool
+  list, so a tool that would write a File's data or reinitialize a
+  device changes that test first.
+- *The request paths* of WriteProperty and AtomicWriteFile in the client
+  and the server are unchanged: the steps are new callers. The server's
+  change is to its start only.
+- *Found while testing.* ACTIVATE_CHANGES with nothing pending is
+  acknowledged without the policy being asked, since it asks once per
+  pending port; a device on the default policy acknowledges it and keeps
+  its connections.
+
+**For later.** Python's stage, validate and activate (the rest of part
+2b); emptying an issuer slot; DISCARD_CHANGES and GENERATE_CSR_FILE
+(#2862).
+
 ## 7. Identity
 
 ### 7.1 One helper
