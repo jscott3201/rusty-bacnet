@@ -119,11 +119,12 @@ pub trait LinkSpec: sealed::Sealed + Send + Sized {
     /// `peer` as a MAC on this link.
     fn peer_mac(peer: &Self::Peer) -> MacAddr;
 
-    /// The BACnet/SC port configuration every connection of the opened
-    /// link is made through, when it has one (#2852): an owner that keeps
+    /// The BACnet/SC port this link is of, when every connection it makes
+    /// goes through one port configuration (#2852): an owner that keeps
     /// the port's stored set puts it in force here before
     /// [`open`](Self::open), so no connection is made under anything
-    /// else. `None` (the default) for every other link. Present with or
+    /// else, and checks a claim of protocol revision 24 against what the
+    /// link will run. `None` (the default) for every other link. Present with or
     /// without the `sc-tls` feature, so an owner built without it still
     /// restores.
     fn sc_port(&self) -> Option<&dyn bacnet_types::sc_port::ScPortBeforeDial> {

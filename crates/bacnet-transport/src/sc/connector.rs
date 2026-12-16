@@ -247,6 +247,14 @@ impl ScHubDialer {
         &self.tls
     }
 
+    /// Say in `settings` what this dialer gives its link: the hub URLs and
+    /// the connect timeout.
+    pub(crate) fn describe(&self, settings: &mut bacnet_types::sc_port::ScPortSettings) {
+        settings.primary_hub_uri = self.primary.clone();
+        settings.failover_hub_uri = self.failover.clone().unwrap_or_default();
+        settings.connect_wait = Duration::from_millis(self.connect_timeout_ms);
+    }
+
     /// The checks [`connect`](Self::connect) makes before it dials.
     pub(crate) fn validate(&self, reconnect: Option<&ScReconnectConfig>) -> Result<(), Error> {
         use crate::sc_tls::TlsWebSocket;

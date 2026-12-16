@@ -257,6 +257,21 @@ impl TakenStart {
         Ok(self.settings.apply(builder, audit_allow_all))
     }
 
+    /// What the open of a BACnet/SC link needs of this start, whose server
+    /// `builder` builds: see [`StartClaim::sc_ports`].
+    pub(crate) fn sc_port_start<'a>(
+        &self,
+        builder: &'a ServerBuilder<crate::app_transport::AppTransport>,
+        built: &Vec<Box<dyn BACnetObject + Send>>,
+        claimed: ProtocolRevision,
+    ) -> crate::sc_port::ScPortStart<'a> {
+        crate::sc_port::ScPortStart {
+            builder,
+            claimed,
+            ports: self.claim.sc_ports(built, claimed),
+        }
+    }
+
     /// The database the start serves: see [`StartClaim::fill_database`].
     pub(crate) fn fill_database(
         &mut self,

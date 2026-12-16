@@ -121,7 +121,7 @@ fn served_ports(ports: &[u32], link: &Arc<Link>) -> (ObjectDatabase, Arc<()>) {
             .unwrap();
         db.add(Box::new(port)).unwrap();
     }
-    db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
+    db.set_protocol_revision(ProtocolRevision::R24).unwrap();
     let view: Arc<dyn ScPortStatus> = link.clone();
     db.publish_sc_ports_internal(Some(view), &Default::default(), [0; 16])
         .unwrap();

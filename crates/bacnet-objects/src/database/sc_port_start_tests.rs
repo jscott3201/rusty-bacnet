@@ -41,7 +41,7 @@ fn start(
     link: &Link,
     expired: Option<&ScPortRefusal>,
 ) -> Result<(), Error> {
-    db.start_sc_port_internal(change, &stored(), swap(link), expired)
+    db.start_sc_port_internal(change, &stored(), &[], swap(link), expired)
         .map(ScPortReconnect::run)
 }
 
@@ -119,7 +119,7 @@ fn a_start_that_fails_part_way_changes_nothing() {
     let mut unframed = stored();
     unframed.issuer_certificates[1] = b"not a certificate".to_vec();
     let change = ScPortChange::new_internal(&owner, port(2), Kind::Start);
-    let refused = db.start_sc_port_internal(change, &unframed, swap(&link), None);
+    let refused = db.start_sc_port_internal(change, &unframed, &[], swap(&link), None);
     assert!(
         matches!(refused, Err(Error::InvalidConfig(_))),
         "{refused:?}"

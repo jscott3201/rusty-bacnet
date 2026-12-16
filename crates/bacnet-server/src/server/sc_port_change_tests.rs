@@ -19,152 +19,22 @@ use bacnet_types::enums::{NetworkPortCommand as Command, ReinitializedState as S
 use bacnet_types::protocol_revision::ProtocolRevision;
 use bacnet_types::sc_port::{
     ScPortCertificatePems, ScPortChanges, ScPortReconnect, ScPortRefusal, ScPortRestore,
-    ScPortSettings, ScPortStatus, ScPortSwap,
+    ScPortSettings, ScPortStatus,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 #[path = "sc_port_test_store.rs"]
 mod store;
-use store::{Guards, Store};
+use store::Store;
+#[path = "sc_port_test_link.rs"]
+mod link;
+use link::Link;
 
 const INITIATE: PropertyIdentifier = PropertyIdentifier::SC_DIRECT_CONNECT_INITIATE_ENABLE;
 const ACCEPT: PropertyIdentifier = PropertyIdentifier::SC_DIRECT_CONNECT_ACCEPT_ENABLE;
 const PENDING: PropertyIdentifier = PropertyIdentifier::CHANGES_PENDING;
 const DENIED: (ErrorClass, ErrorCode) = (ErrorClass::SERVICES, ErrorCode::SERVICE_REQUEST_DENIED);
 const PASSWORD: &str = "open sesame";
-
-/// A link that takes changes and counts the activations it makes.
-#[derive(Default)]
-struct Link {
-    refuse: AtomicBool,
-    /// Set, the link refuses a prepared swap, as one started again since.
-    refuse_swap: Arc<AtomicBool>,
-    activated: Arc<AtomicUsize>,
-    /// How often a link swapped has reconnected.
-    reconnected: Arc<AtomicUsize>,
-    /// Set, the link takes no changes.
-    fixed: AtomicBool,
-    /// Set, its check panics.
-    panics: AtomicBool,
-    /// What it was last asked to check or to prepare.
-    asked: std::sync::Mutex<Option<ScPortChanges>>,
-    /// Whether each check, preparation and swap found the database free.
-    guards: Guards,
-    /// Set, the link checks the certificates that wait as a real link
-    /// does: with its TLS library, over the configuration it runs on.
-    #[cfg(feature = "sc-tls")]
-    tls: std::sync::OnceLock<bacnet_transport::sc_tls::ScNodeTlsConfig>,
-    /// The certificates it says it was built with; none until set.
-    built_with: std::sync::OnceLock<ScPortCertificatePems>,
-    /// How often a start had it build on a stored set.
-    restores: AtomicUsize,
-    /// Set, a start's restore is refused with this.
-    refuse_restore: std::sync::Mutex<Option<ScPortRefusal>>,
-    /// Set, a start's restore reports this as its date's refusal.
-    expired: std::sync::Mutex<Option<ScPortRefusal>>,
-}
-
-impl ScPortStatus for Link {
-    fn hub_connector_state(&self) -> bacnet_types::enums::ScHubConnectorState {
-        bacnet_types::enums::ScHubConnectorState::CONNECTED_TO_PRIMARY
-    }
-    fn vmac(&self) -> Option<[u8; 6]> {
-        None
-    }
-    fn settings(&self) -> Option<ScPortSettings> {
-        let mut settings = ScPortSettings::default();
-        settings.direct_initiate = true;
-        settings.direct_accept_uris = Some(vec!["wss://node.example:4443".into()]);
-        Some(settings)
-    }
-    fn can_change(&self) -> bool {
-        !self.fixed.load(Ordering::SeqCst)
-    }
-    fn check(&self, changes: &ScPortChanges) -> Result<(), ScPortRefusal> {
-        assert!(
-            !self.panics.load(Ordering::SeqCst),
-            "the link's check panics"
-        );
-        self.guards.note("check");
-        *self.asked.lock().unwrap() = Some(changes.clone());
-        #[cfg(feature = "sc-tls")]
-        if let Some(tls) = self.tls.get() {
-            return tls.check_port_changes(changes, true);
-        }
-        match self.refuse.load(Ordering::SeqCst) {
-            true => Err(ScPortRefusal::not_changeable()),
-            false => Ok(()),
-        }
-    }
-    fn prepare(&self, changes: &ScPortChanges) -> Result<Box<dyn ScPortSwap>, ScPortRefusal> {
-        self.guards.note("prepare");
-        *self.asked.lock().unwrap() = Some(changes.clone());
-        // A real link builds what it would run on through its TLS library.
-        #[cfg(feature = "sc-tls")]
-        if let Some(tls) = self.tls.get() {
-            tls.prepare_port_changes(changes, true)?;
-        }
-        if self.refuse.load(Ordering::SeqCst) {
-            return Err(ScPortRefusal::not_changeable());
-        }
-        Ok(self.swap())
-    }
-    fn certificates(&self) -> Option<ScPortCertificatePems> {
-        self.built_with.get().cloned()
-    }
-    fn restore(&self, stored: &ScPortChanges) -> Result<ScPortRestore, ScPortRefusal> {
-        self.guards.note("restore");
-        self.restores.fetch_add(1, Ordering::SeqCst);
-        *self.asked.lock().unwrap() = Some(stored.clone());
-        // A real link builds through its TLS library's start verdict.
-        #[cfg(feature = "sc-tls")]
-        let dated = match self.tls.get() {
-            Some(tls) => tls.restore_port_certificates(stored, true)?.1,
-            None => None,
-        };
-        #[cfg(not(feature = "sc-tls"))]
-        let dated = None;
-        if let Some(refusal) = self.refuse_restore.lock().unwrap().clone() {
-            return Err(refusal);
-        }
-        let dated = dated.or_else(|| self.expired.lock().unwrap().clone());
-        Ok(ScPortRestore::new(self.swap(), dated))
-    }
-}
-
-impl Link {
-    /// What it would swap in.
-    fn swap(&self) -> Box<dyn ScPortSwap> {
-        Box::new(Swap {
-            refuse: Arc::clone(&self.refuse_swap),
-            activated: Arc::clone(&self.activated),
-            reconnected: Arc::clone(&self.reconnected),
-            guards: self.guards.clone(),
-        })
-    }
-}
-
-/// What [`Link`] prepared.
-struct Swap {
-    refuse: Arc<AtomicBool>,
-    activated: Arc<AtomicUsize>,
-    reconnected: Arc<AtomicUsize>,
-    guards: Guards,
-}
-
-impl ScPortSwap for Swap {
-    fn swap(self: Box<Self>) -> Result<ScPortReconnect, ScPortRefusal> {
-        self.guards.note("swap");
-        if self.refuse.load(Ordering::SeqCst) {
-            return Err(ScPortRefusal::not_changeable());
-        }
-        self.activated.fetch_add(1, Ordering::SeqCst);
-        let reconnected = self.reconnected;
-        Ok(ScPortReconnect::new(move || {
-            reconnected.fetch_add(1, Ordering::SeqCst);
-        }))
-    }
-}
 
 fn port() -> ObjectIdentifier {
     oid(ObjectType::NETWORK_PORT, 2)
@@ -262,13 +132,14 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
     }];
     command.set_action(lists).unwrap();
     let logger = oid(ObjectType::DEVICE, 20);
-    let mut f = try_servers_with(
+    let mut f = try_servers_claiming(
         vec![reporter],
-        &[10],
+        DeviceSelection::Mirrored(&[10]),
         Some(BACnetRecipient::Device(logger)),
         vec![DeviceBinding::local(logger, LOGGER).unwrap()],
         (true, 1476, AuditCapture::default()),
         vec![Box::new(command)],
+        ProtocolRevision::R24,
     )
     .await
     .unwrap();
@@ -290,7 +161,6 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
             let third = NetworkPortObject::new_sc_with_profile(3, "sc-3", 8, [3; 6], 1476, profile);
             db.add(Box::new(third.unwrap())).unwrap();
         }
-        db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
         let view: Arc<dyn ScPortStatus> = link.clone();
         db.publish_sc_ports_internal(Some(view), &pems, [0; 16])
             .unwrap();

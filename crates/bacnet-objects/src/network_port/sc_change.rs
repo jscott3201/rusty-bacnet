@@ -238,11 +238,17 @@ impl ScPortPending {
             let (object, details) = (self.port, logged(&refusal.details));
             log_debug!(%object, details = ?details, "BACnet/SC port check refused");
         })?;
+        // Signed here, where no guard is held, for the certificate that
+        // will be in effect. A refusal stops no activation.
+        let signing_request = (self.kinds)
+            .contains(&ScPortChangeKind::OperationalCertificate)
+            .then(|| swap.signing_request());
         Ok(ScPortPrepared {
             port: self.port,
             generation: self.generation,
             changes: changes.clone(),
             swap,
+            signing_request,
         })
     }
 
@@ -337,9 +343,18 @@ pub struct ScPortPrepared {
     generation: u64,
     changes: ScPortChanges,
     swap: Box<dyn ScPortSwap>,
+    /// The signing request for the operational certificate that goes into
+    /// effect, or why there is none; `None` when that certificate stays.
+    signing_request: Option<Result<Vec<u8>, ScPortRefusal>>,
 }
 
 impl ScPortPrepared {
+    /// Take the signing request the port's File is to hold once the values
+    /// are in effect ([`ScPortSwap::signing_request`]).
+    pub(crate) fn take_signing_request(&mut self) -> Option<Result<Vec<u8>, ScPortRefusal>> {
+        self.signing_request.take()
+    }
+
     /// The port.
     pub fn port(&self) -> ObjectIdentifier {
         self.port
@@ -562,15 +577,9 @@ impl ScPort {
 impl NetworkPortObject {
     /// Whether this is a BACnet/SC port that takes changes now: it serves
     /// its SC rows, its owner activates changes and its link can change.
+    /// Its certificate Files' Read_Only says so too.
     pub(crate) fn sc_takes_changes(&self) -> bool {
         self.claimed >= ProtocolRevision::R24 && self.sc_port().is_some_and(ScPort::takes_changes)
-    }
-
-    /// Whether this port's certificate Files take writes now, which
-    /// their Read_Only says: the port takes changes and lends no hub.
-    pub(crate) fn sc_files_take_writes(&self) -> bool {
-        self.sc_takes_changes()
-            && (self.sc_port()).is_some_and(|sc| sc.profile.hub_function.is_none())
     }
 
     /// Whether `other` was lent the very link view this port was: the

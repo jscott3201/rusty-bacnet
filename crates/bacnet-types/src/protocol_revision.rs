@@ -20,14 +20,13 @@
 //! |---|---|---|
 //! | 22 | 135-2020 | the default |
 //! | 23 | Addendum 135-2020cd: one required TLS 1.3 suite, signature and key exchange for BACnet/SC | nothing to declare; the BACnet/SC transport offers all three |
-//! | 24 | Addenda 135-2020bv, ca, cc and ce | Color and Color Temperature (types 63 and 64), the Lighting Output trims, the lighting colour links and the Schedule's Write_Every_Scheduled_Action |
+//! | 24 | Addenda 135-2020bv, ca, cc and ce | Color and Color Temperature (types 63 and 64), the Lighting Output trims, the lighting colour links, the Schedule's Write_Every_Scheduled_Action and the BACnet/SC rows of the Network Port, whose certificate files and settings take writes: a server starts with such a port at this claim only when it can put them into effect (#2852) |
 //!
 //! Everything here is `no_std` and allocation-free, so a firmware Device
 //! builds its bit strings with the same code a hosted one does.
 
 use core::fmt;
 
-use crate::data_link::DataLink;
 use crate::enums::{ObjectType, PropertyIdentifier, ServiceSupported};
 use crate::primitives::ObjectIdentifier;
 
@@ -61,20 +60,6 @@ impl ProtocolRevision {
 
     /// The highest step of [`Self::LADDER`].
     pub const HIGHEST: Self = Self::R24;
-
-    /// The highest revision a device with a BACnet/SC data link can claim
-    /// for now (#2852): from revision 24 the Network Port object of such a
-    /// link must take writes to its certificate files and direct-connect
-    /// settings, waiting for activation (Addendum 135-2020cc), which this
-    /// stack's does not take yet. It serves the port's BACnet/SC rows.
-    ///
-    /// [`check_data_link`](Self::check_data_link) applies it wherever the
-    /// link is known: a server's and an endpoint's own transport at start,
-    /// and each port of a router whose application port hosts a device.
-    /// The BACnet/SC port object refuses the same claims itself, with the
-    /// same error, so a database that holds one refuses them too, on a
-    /// device whose link is not BACnet/SC as well.
-    pub const HIGHEST_WITH_SECURE_CONNECT: Self = Self::R23;
 
     /// Every revision a device built on this stack may claim, lowest first.
     pub const LADDER: &'static [Self] = &[Self::R22, Self::R23, Self::R24];
@@ -195,20 +180,6 @@ impl ProtocolRevision {
         match Self::introducing_property(property) {
             Some(needs) => needs.0 <= self.0,
             None => false,
-        }
-    }
-
-    /// Refuse this claim for a device on `link`: past
-    /// [`Self::HIGHEST_WITH_SECURE_CONNECT`] on BACnet/SC (#2852). Every
-    /// other link takes every step.
-    pub const fn check_data_link(self, link: DataLink) -> Result<(), RevisionError> {
-        if matches!(link, DataLink::Sc) && self.0 > Self::HIGHEST_WITH_SECURE_CONNECT.0 {
-            Err(RevisionError::SecureConnectPort {
-                claimed: self,
-                highest: Self::HIGHEST_WITH_SECURE_CONNECT,
-            })
-        } else {
-            Ok(())
         }
     }
 
@@ -484,19 +455,6 @@ pub enum RevisionError {
         /// The claim the database keeps.
         claimed: ProtocolRevision,
     },
-    /// A device with a BACnet/SC port can't claim `claimed` yet: from
-    /// revision 24 such a port must take writes to its certificate files,
-    /// and to its direct-connect settings where it has them, each waiting
-    /// for activation (Addendum 135-2020cc), which this stack's Network Port
-    /// object does not take yet (#2852). The highest claim it can make is
-    /// `highest`. A server or endpoint refuses it at start on a BACnet/SC
-    /// link, and the port object itself in any database that holds it.
-    SecureConnectPort {
-        /// The refused claim.
-        claimed: ProtocolRevision,
-        /// The highest claim a device with a BACnet/SC port can make.
-        highest: ProtocolRevision,
-    },
 }
 
 impl fmt::Display for RevisionError {
@@ -573,13 +531,6 @@ impl fmt::Display for RevisionError {
                 f,
                 "the claimed protocol revision stays {claimed} while a server or endpoint \
                  serves the database"
-            ),
-            Self::SecureConnectPort { claimed, highest } => write!(
-                f,
-                "a device with a BACnet/SC port can't claim protocol revision {claimed} yet: \
-                 that revision has the port take writes to its certificate files and \
-                 settings, which its Network Port object does not take (#2852); claim \
-                 {highest} or lower"
             ),
         }
     }
@@ -731,42 +682,6 @@ mod tests {
                 claimed.object_types_supported(types)
             );
         }
-    }
-
-    #[test]
-    fn the_secure_connect_limit_names_both_revisions() {
-        use crate::data_link::DataLink;
-        assert_eq!(
-            ProtocolRevision::HIGHEST,
-            *ProtocolRevision::LADDER.last().unwrap()
-        );
-        for link in [
-            DataLink::Bip,
-            DataLink::Bip6,
-            DataLink::Mstp,
-            DataLink::Ethernet,
-        ] {
-            for step in ProtocolRevision::LADDER {
-                assert_eq!(step.check_data_link(link), Ok(()), "{link:?} {step}");
-            }
-        }
-        assert_eq!(ProtocolRevision::R22.check_data_link(DataLink::Sc), Ok(()));
-        assert_eq!(ProtocolRevision::R23.check_data_link(DataLink::Sc), Ok(()));
-        let refused = ProtocolRevision::R24
-            .check_data_link(DataLink::Sc)
-            .unwrap_err();
-        assert_eq!(
-            refused,
-            RevisionError::SecureConnectPort {
-                claimed: ProtocolRevision::R24,
-                highest: ProtocolRevision::R23,
-            }
-        );
-        let text = std::format!("{refused}");
-        assert!(
-            text.contains("24") && text.contains("23") && text.contains("#2852"),
-            "{text}"
-        );
     }
 
     /// Clause 21 keeps position 38 as a removed entry: no step defines

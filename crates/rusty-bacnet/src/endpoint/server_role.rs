@@ -117,7 +117,7 @@ impl ServerKeywords {
             None => bacnet_endpoint::read_only_server(),
             Some(setting) => {
                 let builder = BACnetServer::generic_builder().mutation_policy(setting.mode);
-                match crate::mutation_policy::server_policy(false, setting) {
+                match crate::mutation_policy::server_policy(false, setting, None) {
                     Some(policy) => builder.policy(policy),
                     None => builder,
                 }

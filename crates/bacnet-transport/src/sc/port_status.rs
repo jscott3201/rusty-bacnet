@@ -30,7 +30,7 @@ use super::observability::ScObserver;
 use super::{ScLinkMonitor, ScTransport, WebSocketPort};
 use crate::sc_frame::Vmac;
 #[cfg(feature = "sc-tls")]
-use crate::sc_tls::Functions;
+use crate::sc_tls::BuiltWith;
 #[cfg(feature = "sc-tls")]
 use bacnet_types::sc_port::{
     ScPortCertificatePems, ScPortChanges, ScPortRefusal, ScPortRestore, ScPortSwap,
@@ -113,10 +113,7 @@ impl<W: WebSocketPort> ScTransport<W> {
         settings.primary_hub_uri = self.hub_uris.0.clone();
         settings.failover_hub_uri = self.hub_uris.1.clone();
         if let Some(reconnect) = &self.reconnect_config {
-            // `Some(0)` turns recovery off: the link never reconnects.
-            settings.reconnects = reconnect.max_retries != Some(0);
-            settings.minimum_reconnect = Duration::from_millis(reconnect.initial_delay_ms);
-            settings.maximum_reconnect = Duration::from_millis(reconnect.max_delay_ms);
+            reconnect.describe(&mut settings);
         }
         settings.connect_wait = Duration::from_millis(self.connect_timeout_ms);
         settings.disconnect_wait = self.disconnect_wait;
@@ -188,8 +185,14 @@ impl ScPortStatus for ScLinkMonitor {
     }
 
     #[cfg(feature = "sc-tls")]
-    fn certificates(&self) -> Option<ScPortCertificatePems> {
-        self.port_tls(false)?.0.certificates()
+    fn certificates(&self) -> Result<ScPortCertificatePems, ScPortRefusal> {
+        self.lent_port()?.0.certificates()
+    }
+
+    #[cfg(feature = "sc-tls")]
+    fn signing_request(&self) -> Result<Vec<u8>, ScPortRefusal> {
+        let (port, built) = self.lent_port()?;
+        crate::sc_tls::port_request(&port.config(), built.device_uuid)
     }
 
     #[cfg(feature = "sc-tls")]
@@ -203,17 +206,31 @@ impl ScPortStatus for ScLinkMonitor {
 
 #[cfg(feature = "sc-tls")]
 impl ScLinkMonitor {
+    /// [`port_tls`](Self::port_tls) to read what runs, or why nothing can
+    /// be read.
+    fn lent_port(&self) -> Result<(crate::sc_tls::ScPortTls, BuiltWith), ScPortRefusal> {
+        self.port_tls(false).ok_or_else(|| {
+            ScPortRefusal::unfit(
+                "the link does not make every connection through one port TLS configuration \
+                 (ScPortTls), so it names no certificates it runs",
+            )
+        })
+    }
+}
+
+#[cfg(feature = "sc-tls")]
+impl ScLinkMonitor {
     /// The configuration every connection of the started link was made
     /// through (hub dials, and direct dials and accepts, which unbind it
-    /// when given another), with the direct functions the link was built
-    /// with; for `changes`, only with reconnects on, which the sweep after
+    /// when given another), with what the link was built with; for `changes`, only with reconnects on, which the sweep after
     /// an activation needs. `None` otherwise, and before the link starts.
-    fn port_tls(&self, changes: bool) -> Option<(crate::sc_tls::ScPortTls, Functions)> {
+    fn port_tls(&self, changes: bool) -> Option<(crate::sc_tls::ScPortTls, BuiltWith)> {
         let port = self.observer.port_tls.locked().clone()?;
         let settings = self.observer.settings()?;
-        let built = Functions {
+        let built = BuiltWith {
             initiate: settings.direct_initiate,
             accept: settings.direct_accept_uris.is_some(),
+            device_uuid: settings.device_uuid,
         };
         (settings.reconnects || !changes).then_some((port, built))
     }

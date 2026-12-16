@@ -16,17 +16,6 @@ fn identity(claimed: ProtocolRevision) -> DeviceIdentity {
         .with_device_uuid([7; 16])
 }
 
-/// `identity`'s database at 23, claiming `claimed` past the SC port's
-/// refusal of 24 when `claimed` is 24 (design note §4.3).
-fn built(identity: &DeviceIdentity, claimed: ProtocolRevision) -> ObjectDatabase {
-    let below = identity
-        .clone()
-        .with_protocol_revision(claimed.min(ProtocolRevision::R23));
-    let mut db = below.build_database().unwrap();
-    db.claim_past_sc_refusal_for_tests(claimed);
-    db
-}
-
 fn network_type(db: &ObjectDatabase, instance: u32) -> PropertyValue {
     let oid = ObjectIdentifier::new(ObjectType::NETWORK_PORT, instance).unwrap();
     db.get(&oid)
@@ -47,8 +36,7 @@ fn retyped(entry: &NetworkPortEntry, network_type: NetworkType, mac: &[u8]) -> N
 }
 
 /// Annex AB.1.8 as Addendum cc amends it: our proprietary type below 24
-/// and SECURE_CONNECT from 24. The port refuses claim 24 for now (#2852),
-/// so at 24 it is read past that refusal.
+/// and SECURE_CONNECT from 24.
 #[test]
 fn an_sc_port_reads_64_below_24_and_secure_connect_from_24() {
     assert_eq!(SC_PROPRIETARY_NETWORK_TYPE.to_raw(), 64);
@@ -59,15 +47,11 @@ fn an_sc_port_reads_64_below_24_and_secure_connect_from_24() {
     ] {
         let identity = identity(claimed).with_sc_port(2, 20, VMAC).unwrap();
         assert_eq!(
-            network_type(&built(&identity, claimed), 2),
+            network_type(&identity.build_database().unwrap(), 2),
             PropertyValue::Enumerated(expected),
             "{claimed}"
         );
-        let below = identity
-            .clone()
-            .with_protocol_revision(claimed.min(ProtocolRevision::R23));
-        let mut assembled = build_database_with_extra(&below, Vec::new()).unwrap();
-        assembled.claim_past_sc_refusal_for_tests(claimed);
+        let assembled = build_database_with_extra(&identity, Vec::new()).unwrap();
         assert_eq!(
             network_type(&assembled, 2),
             PropertyValue::Enumerated(expected),
@@ -91,22 +75,21 @@ fn a_secure_connect_entry_builds_the_same_port() {
             .unwrap();
         let by_sc = identity(claimed).with_sc_port(2, 20, VMAC).unwrap();
         assert_eq!(
-            network_type(&built(&by_hand, claimed), 2),
-            network_type(&built(&by_sc, claimed), 2),
+            network_type(&by_hand.build_database().unwrap(), 2),
+            network_type(&by_sc.build_database().unwrap(), 2),
             "{claimed}"
         );
     }
 }
 
-/// The claim a database tells the port moves its type both ways (24
-/// past the port's refusal of it for now).
+/// The claim a database tells the port moves its type both ways.
 #[test]
 fn the_type_follows_the_database_s_claim_up_and_down() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     let port = NetworkPortObject::new_sc(2, "port-2", 20, VMAC, 1476).unwrap();
     db.add(Box::new(port)).unwrap();
     assert_eq!(network_type(&db, 2), PropertyValue::Enumerated(64));
-    db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
+    db.set_protocol_revision(ProtocolRevision::R24).unwrap();
     assert_eq!(
         network_type(&db, 2),
         PropertyValue::Enumerated(SECURE_CONNECT)

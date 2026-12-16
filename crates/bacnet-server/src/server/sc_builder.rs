@@ -206,25 +206,34 @@ impl ScServerBuilder {
     > {
         let mut db = self.db.take();
         let tls_config = self.check().map_err(StartError::taking(&mut db))?;
-        // Before the dial: a claim a BACnet/SC device can't make (#2852).
-        crate::local_device::check_claim_on_links(
-            &self.config.device,
-            Some(bacnet_types::data_link::DataLink::Sc),
-            &[],
-        )
-        .map_err(StartError::taking(&mut db))?;
         let db = crate::local_device::prepare_database(
             &mut self.config, db,
             bacnet_transport::sc::ScTransport::<bacnet_transport::sc_tls::TlsWebSocket>::LOCAL_RECEIVE_APDU_CAPACITY,
         )?;
         // Every dial and redial of the hub goes through the port's TLS
         // configuration, which runs what the port's storage holds before
-        // the first (#2852).
+        // the first; what a claim of protocol revision 24 needs is checked
+        // there too (#2852).
         let port_tls = bacnet_transport::sc_tls::ScPortTls::new(tls_config);
+        let mut settings = bacnet_types::sc_port::ScPortSettings::default();
+        settings.primary_hub_uri.clone_from(&self.hub_url);
+        settings.heartbeat = Duration::from_millis(self.heartbeat_interval_ms);
+        settings.device_uuid = self.device_uuid;
+        if let Some(reconnect) = &self.reconnect {
+            reconnect.describe(&mut settings);
+        }
         let dialled = async {
             super::segmented_receive::validate_segment_timeout(&self.config)?;
-            let storage = self.config.sc_port_persistence.as_ref();
-            super::sc_port_start::restore_sc_port_before_dial(&db, storage, &port_tls).await?;
+            crate::local_device::check_sc_ports_on_links(
+                &self.config.device,
+                &db,
+                Some(bacnet_types::data_link::DataLink::Sc),
+                &[],
+                Some(&self.vmac),
+            )?;
+            let ports = db.sc_ports_at_start_internal();
+            let link = port_tls.before_dial(settings);
+            super::sc_port_start::restore_before_dial(&ports, &self.config, &link).await?;
             port_tls.connect(&self.hub_url, self.vmac).await
         };
         let mut transport = match dialled.await {

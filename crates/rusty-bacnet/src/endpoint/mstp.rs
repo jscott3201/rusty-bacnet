@@ -289,7 +289,7 @@ impl PyMstpEndpoint {
             segmentation,
             apdu_segment_timeout_ms,
             uuid,
-            (protocol_revision, false),
+            protocol_revision,
         )?;
         let source_audit = crate::node::source_audit::SourceAuditKeywords::parse(
             source_audit_reporter,

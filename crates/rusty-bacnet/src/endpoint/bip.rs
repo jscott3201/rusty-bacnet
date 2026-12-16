@@ -435,7 +435,7 @@ impl PyBipEndpoint {
             segmentation,
             apdu_segment_timeout_ms,
             uuid,
-            (protocol_revision, false),
+            protocol_revision,
         )?
         .resolve(BipTransport::new(interface_ip, port, broadcast).local_receive_apdu_capacity())
         .map_err(|error| PyValueError::new_err(error.to_string()))?;

@@ -86,10 +86,11 @@ impl DeviceIdentity {
     /// that holds Color or Color Temperature objects, Lighting Output trims
     /// or a lighting colour link claims 24.
     ///
-    /// A device with a BACnet/SC link can't claim past
-    /// [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`] yet (#2852): a server
-    /// or an endpoint node refuses to start on one, with
-    /// [`Error::Revision`], since only it knows its link.
+    /// A device with a BACnet/SC port claims 24 only on a server that can
+    /// put the port's changes into effect and keep them: it has storage
+    /// for them, a ReinitializeDevice handler and a key that can sign a
+    /// certificate request, among what a start checks and refuses by name
+    /// (#2852).
     ///
     /// ```
     /// use bacnet_objects::device_identity::DeviceIdentity;

@@ -25,9 +25,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::network_port::ScPortAtStart;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::protocol_revision::ProtocolRevision;
 use bacnet_types::sync::MutexExt;
 
 use super::ForwarderSaveCounterEntry;
@@ -110,6 +112,22 @@ impl StartClaim {
         }
     }
 
+    /// The BACnet/SC ports among the registrations and `built`, the objects
+    /// the start makes itself, as a database claiming `claimed` would hold
+    /// them: what the link's open checks and restores before it dials
+    /// (#2852), while the claim still holds every registration.
+    pub(super) fn sc_ports(
+        &self,
+        built: &Objects,
+        claimed: ProtocolRevision,
+    ) -> Vec<ScPortAtStart> {
+        built
+            .iter()
+            .chain(&self.objects)
+            .filter_map(|object| ScPortAtStart::of(object.as_ref(), claimed))
+            .collect()
+    }
+
     /// The database the start serves: the registrations in the order they
     /// were added, then `built`, the objects the start makes itself (its
     /// Device, and on a node the Device's Network Ports, #2617), which
@@ -126,7 +144,7 @@ impl StartClaim {
     pub(super) fn fill_database(
         &mut self,
         built: Objects,
-        claimed: bacnet_types::protocol_revision::ProtocolRevision,
+        claimed: ProtocolRevision,
     ) -> Result<ObjectDatabase, Error> {
         self.built = built.iter().map(|o| o.object_identifier()).collect();
         let mut db = ObjectDatabase::with_protocol_revision(claimed);

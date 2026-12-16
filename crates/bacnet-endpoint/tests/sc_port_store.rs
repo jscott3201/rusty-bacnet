@@ -28,6 +28,7 @@ use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
 use bacnet_types::enums::ObjectType;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::protocol_revision::ProtocolRevision;
 use tokio::net::TcpListener;
 
 const VMAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
@@ -298,4 +299,82 @@ async fn the_failover_hub_is_dialled_under_the_stored_set_too() {
         1,
         "a handshake under the stored trust"
     );
+}
+
+/// A hub link of `site` that reconnects, as a claim of 24 needs.
+fn reconnecting(site: &Site, hub: SocketAddr) -> ScHubLink {
+    let hubs = ScHubDialer::new(&url(hub), site.built()).connect_timeout_ms(5_000);
+    ScHubLink::new(hubs, VMAC, UUID).reconnect(ScReconnectConfig::default())
+}
+
+/// A node claiming revision 24 (#2852): each piece it lacks refuses the
+/// build alone before any connection, a node given no server among them
+/// (the standalone default has no storage); with every piece there it
+/// starts, its port's changes activated. At 23 none is asked for.
+#[tokio::test]
+async fn a_claim_of_24_is_refused_before_any_connection_for_each_missing_piece() {
+    type Server = ServerBuilder<bacnet_transport::sc::ScTransport<TlsWebSocket>>;
+    let site = Site::new();
+    let (hub, counts) = counting_hub(&site.first).await;
+    let claimed = || identity().with_protocol_revision(ProtocolRevision::R24);
+    let build = async |identity: DeviceIdentity, link: ScHubLink, server: Option<Server>| {
+        let mut builder = Node::builder(link).device(identity);
+        if let Some(server) = server {
+            builder = builder.server(server);
+        }
+        bounded(builder.build()).await.map_err(Error::from)
+    };
+    let store = || Arc::new(Store::default());
+    let handles = |server: Server| server.on_reinitialize(|_, _| Ok(()));
+    let no_port = DeviceIdentity::new(2852, 42)
+        .unwrap()
+        .with_device_uuid(UUID)
+        .with_protocol_revision(ProtocolRevision::R24);
+    let once = || {
+        let hubs = ScHubDialer::new(&url(hub), site.built()).connect_timeout_ms(5_000);
+        ScHubLink::new(hubs, VMAC, UUID)
+    };
+    let whole = || Some(handles(with_store(&store())));
+    for (why, identity, link, server) in [
+        ("has no storage", claimed(), reconnecting(&site, hub), None),
+        (
+            "has no ReinitializeDevice handler",
+            claimed(),
+            reconnecting(&site, hub),
+            Some(with_store(&store())),
+        ),
+        ("does not reconnect", claimed(), once(), whole()),
+        (
+            "needs the link's Network Port object",
+            no_port,
+            reconnecting(&site, hub),
+            whole(),
+        ),
+    ] {
+        let Err(error) = build(identity, link, server).await else {
+            panic!("refused: {why}");
+        };
+        assert!(error.to_string().contains(why), "{error}");
+    }
+    assert_eq!(
+        counts[0].load(Ordering::SeqCst),
+        0,
+        "no connection was made"
+    );
+
+    let leaf = site.first.leaf(Spec::names(["127.0.0.1"]));
+    let cas = vec![site.first.der(), site.second.der()];
+    let tls = ScHubTlsConfig::from_der(cas, leaf.chain(), leaf.key().der()).unwrap();
+    let hub = bounded(ScHub::start("127.0.0.1:0", tls, [0x10; 6], [0x10; 16]))
+        .await
+        .unwrap();
+    let addr = hub.local_addr().unwrap();
+    let kept = store();
+    let server = Some(handles(with_store(&kept)));
+    let mut node = build(claimed(), reconnecting(&site, addr), server)
+        .await
+        .unwrap();
+    bounded(node.start()).await.unwrap();
+    assert!(kept.load(port()).unwrap().is_some(), "the start's save");
+    bounded(node.stop()).await.unwrap();
 }

@@ -294,7 +294,7 @@ impl ObjectDatabase {
             let Some(held) = self.builtin_sc_port(&port) else {
                 continue;
             };
-            let takes = held.sc_files_take_writes();
+            let takes = held.sc_takes_changes();
             let Some(files) = held
                 .sc_profile_internal()
                 .map(|profile| profile.certificate_files)
@@ -352,11 +352,12 @@ impl ObjectDatabase {
     }
 
     /// Each BACnet/SC port held, as a server's start finds it, to load its
-    /// storage for, check and probe with no guard held (`sc_start`).
+    /// storage for, check and probe with no guard held (`sc_start`), at the
+    /// revision the database claims.
     #[doc(hidden)]
     pub fn sc_ports_at_start_internal(&self) -> Vec<ScPortAtStart> {
         (self.sc_port_oids().iter())
-            .filter_map(|oid| self.builtin_sc_port(oid)?.sc_at_start())
+            .filter_map(|oid| (self.builtin_sc_port(oid)?).sc_at_start(self.protocol_revision))
             .collect()
     }
 
@@ -365,7 +366,8 @@ impl ObjectDatabase {
     /// from `stored` ([`ScPortAtStart::restore`]), is made first; then
     /// `stored` becomes the copy in effect and the two direct-connect
     /// settings, and each of the port's certificate Files the database
-    /// holds (claim 24 and later) holds its certificate. All or none: a
+    /// holds (claim 24 and later) holds its certificate, and the signing
+    /// request's `signing_request`. All or none: a
     /// token that is not the port's owner's or does not name its
     /// [`Start`](crate::network_port::ScPortChangeKind::Start), a
     /// certificate a File can't hold, or a refused swap changes nothing.
@@ -378,6 +380,7 @@ impl ObjectDatabase {
         &mut self,
         change: ScPortChange<'_>,
         stored: &ScPortSnapshot,
+        signing_request: &[u8],
         swap: Option<Box<dyn ScPortSwap>>,
         expired: Option<&ScPortRefusal>,
     ) -> Result<ScPortReconnect, Error> {
@@ -385,25 +388,22 @@ impl ObjectDatabase {
         let instances = (self.builtin_sc_port(&port))
             .and_then(NetworkPortObject::sc_profile_internal)
             .map(|profile| profile.certificate_files.instances());
-        let [operational, first, second] = [
+        let [first, second] = &stored.issuer_certificates;
+        let pems: [&[u8]; 4] = [
             &stored.operational_certificate,
-            &stored.issuer_certificates[0],
-            &stored.issuer_certificates[1],
+            first,
+            second,
+            signing_request,
         ];
         let mut files = Vec::new();
-        if let Some([at_operational, at_first, at_second, _]) = instances {
-            for (instance, pem) in [(at_operational, operational), (at_first, first)]
-                .into_iter()
-                .chain([(at_second, second)])
-            {
-                let oid = ObjectIdentifier::new(ObjectType::FILE, instance)?;
-                let Some(file) = self.certificate_file(&oid) else {
-                    continue;
-                };
-                if file.named_by().0 == port {
-                    file.check_in_force(pem)?;
-                    files.push((oid, pem));
-                }
+        for (instance, pem) in instances.into_iter().flatten().zip(pems) {
+            let oid = ObjectIdentifier::new(ObjectType::FILE, instance)?;
+            let Some(file) = self.certificate_file(&oid) else {
+                continue;
+            };
+            if file.named_by().0 == port {
+                file.check_in_force(pem)?;
+                files.push((oid, pem));
             }
         }
         let now = crate::clock::current_datetime(self.clocks.clock.as_deref());
@@ -429,20 +429,68 @@ impl ObjectDatabase {
     /// INVALID_CONFIGURATION_DATA. Either way the values stay waiting and
     /// the link runs as it did. The work on the link's connections comes
     /// back, to run once the reply is out.
+    ///
+    /// An activation that changes the operational certificate puts the
+    /// signing request prepared with it in the port's File. When none
+    /// could be made the activation stands and the File keeps the request
+    /// it holds, which is still one for the port's key, with the names of
+    /// the certificate it was made for; that is logged at warn.
     #[doc(hidden)]
     pub fn activate_sc_port_changes_internal(
         &mut self,
         change: ScPortChange<'_>,
-        prepared: ScPortPrepared,
+        mut prepared: ScPortPrepared,
     ) -> Result<ScPortReconnect, Error> {
         let port = prepared.port();
         let files = self.sc_waiting_pems(&port);
-        match self.builtin_sc_port_mut(&port) {
-            Some(port) => port.activate_sc_changes(change, prepared, files),
-            None => Err(Error::protocol(
-                ErrorClass::SERVICES,
-                ErrorCode::SERVICE_REQUEST_DENIED,
-            )),
+        let request = prepared.take_signing_request();
+        let reconnect = match self.builtin_sc_port_mut(&port) {
+            Some(port) => port.activate_sc_changes(change, prepared, files)?,
+            None => {
+                return Err(Error::protocol(
+                    ErrorClass::SERVICES,
+                    ErrorCode::SERVICE_REQUEST_DENIED,
+                ));
+            }
+        };
+        if let Some(request) = request {
+            self.serve_signing_request(&port, request);
+        }
+        Ok(reconnect)
+    }
+
+    /// Hold `request` in the signing request File of the BACnet/SC port
+    /// `port`, or keep what it holds and log why.
+    fn serve_signing_request(
+        &mut self,
+        port: &ObjectIdentifier,
+        request: Result<Vec<u8>, ScPortRefusal>,
+    ) {
+        let instance = (self.builtin_sc_port(port))
+            .and_then(NetworkPortObject::sc_profile_internal)
+            .map(|profile| profile.certificate_files.instances()[3]);
+        let file = instance
+            .and_then(|instance| ObjectIdentifier::new(ObjectType::FILE, instance).ok())
+            .and_then(|oid| self.certificate_file_mut(&oid))
+            .filter(|file| file.named_by().0 == *port);
+        let Some(file) = file else {
+            return;
+        };
+        let held = request
+            .map_err(|refusal| String::from(refusal.details))
+            .and_then(|pem| match file.check_in_force(&pem) {
+                Ok(()) => Ok(pem),
+                Err(error) => Err(error.to_string()),
+            });
+        match held {
+            Ok(pem) => file.set_in_force(&pem),
+            Err(why) => log_warn!(
+                object = %port,
+                why = ?why,
+                "BACnet/SC port: the new operational certificate is in effect, but no \
+                 certificate signing request could be made for it; the port's signing request \
+                 File keeps the earlier one"
+            ),
         }
     }
 }

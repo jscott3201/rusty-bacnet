@@ -29,6 +29,9 @@ struct Link {
     refuse: AtomicBool,
     /// Set, the link refuses a prepared swap.
     refuse_swap: Arc<AtomicBool>,
+    /// What a prepared swap gives as its signing request; none is a link
+    /// that makes none.
+    request: Mutex<Option<Vec<u8>>>,
     checked: Mutex<Vec<ScPortChanges>>,
     activated: Arc<Mutex<Vec<ScPortChanges>>>,
 }
@@ -37,6 +40,7 @@ struct Link {
 struct Swap {
     changes: ScPortChanges,
     refuse: Arc<AtomicBool>,
+    request: Option<Vec<u8>>,
     activated: Arc<Mutex<Vec<ScPortChanges>>>,
 }
 
@@ -47,6 +51,10 @@ impl ScPortSwap for Swap {
         }
         self.activated.lock().unwrap().push(self.changes);
         Ok(ScPortReconnect::none())
+    }
+    fn signing_request(&self) -> Result<Vec<u8>, ScPortRefusal> {
+        let unmade = || ScPortRefusal::unfit("no request for this key");
+        self.request.clone().ok_or_else(unmade)
     }
 }
 
@@ -77,6 +85,7 @@ impl ScPortStatus for Link {
         Ok(Box::new(Swap {
             changes: changes.clone(),
             refuse: Arc::clone(&self.refuse_swap),
+            request: self.request.lock().unwrap().clone(),
             activated: Arc::clone(&self.activated),
         }))
     }
@@ -158,7 +167,7 @@ fn site_of(ports: &[u32], link: Link, hub: bool, activation: bool) -> Site {
         let port = NetworkPortObject::new_sc_with_profile(instance, name, 7, [2; 6], 1476, profile);
         db.add(Box::new(port.unwrap())).unwrap();
     }
-    db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
+    db.set_protocol_revision(ProtocolRevision::R24).unwrap();
     let view: Arc<dyn ScPortStatus> = link.clone();
     db.publish_sc_ports_internal(Some(view), &published(), [0; 16])
         .unwrap();
@@ -810,3 +819,6 @@ fn a_write_dates_the_file() {
 
 #[path = "sc_port_files_refusal_tests.rs"]
 mod refusals;
+
+#[path = "sc_port_request_tests.rs"]
+mod request;

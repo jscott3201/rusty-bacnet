@@ -457,13 +457,13 @@ mod requests;
 mod sc_builder;
 mod sc_port_activation;
 mod sc_port_api;
+mod sc_port_claim;
 pub use sc_port_api::ScPortControl;
 mod sc_port_files;
 mod sc_port_gate;
 mod sc_port_start;
 #[cfg(test)]
 pub(crate) use requests::{EXECUTED_CONFIRMED, EXECUTED_UNCONFIRMED};
-pub use sc_port_start::restore_sc_port_before_dial;
 #[cfg(test)]
 mod audit_notification_tests;
 #[cfg(test)]

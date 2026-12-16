@@ -86,7 +86,10 @@ impl BACnetServer {
         sc_peer_chain_limit=None,
         sc_hub_name_check=None,
         sc_hub_key_pins=None,
-        sc_authentication=None
+        sc_authentication=None,
+        reconnect=None,
+        sc_port_change_policy=None,
+        sc_certificate_storage=None
     ))]
     fn new(
         py: Python<'_>,
@@ -173,16 +176,17 @@ impl BACnetServer {
         sc_hub_name_check: Option<&str>,
         sc_hub_key_pins: Option<Vec<String>>,
         sc_authentication: Option<&str>,
+        reconnect: Option<PyRef<'_, crate::sc_reconnect::PyScReconnect>>,
+        sc_port_change_policy: Option<&Bound<'_, PyAny>>,
+        sc_certificate_storage: Option<String>,
     ) -> PyResult<Self> {
         // The same check the endpoints make through their identity: an
         // instance past 4194303, or 4194303 itself, which no object may
         // have (#2171), is a ValueError now rather than a failed start().
         bacnet_objects::DeviceIdentity::new(device_instance, 555)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-        // The claimed Protocol_Revision, one of the ladder, and no higher
-        // than a BACnet/SC link allows (#2846, #2852).
-        let protocol_revision =
-            crate::protocol_revision::parse(protocol_revision, transport == "sc")?;
+        // The claimed Protocol_Revision, one of the ladder (#2846).
+        let protocol_revision = crate::protocol_revision::parse(protocol_revision)?;
         let router = crate::router::application::stack_router(
             transport,
             router,
@@ -216,7 +220,20 @@ impl BACnetServer {
             multicast,
         )?;
         super::constructor_budgets::registered_network_port(registered_network_port, transport)?;
-        let settings = crate::server::ServerKeywordArgs {
+        let sc_port = crate::sc_port::ScPortKeywords::parse(
+            crate::sc_port::SERVER_KEYWORDS,
+            sc_port_change_policy,
+            sc_certificate_storage,
+        )?;
+        let given = sc_port.given().into_iter();
+        for (keyword, given) in given.chain([("reconnect", reconnect.is_some())]) {
+            if given && transport != "sc" {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "{keyword} applies only to transport='sc'"
+                )));
+            }
+        }
+        let mut settings = crate::server::ServerKeywordArgs {
             mutation_policy,
             dcc_password,
             dcc_policy,
@@ -259,6 +276,8 @@ impl BACnetServer {
             clock_zone_writable,
         }
         .parse()?;
+        sc_port.check_policy(protocol_revision, &settings.mutation)?;
+        settings.sc_port = sc_port;
         let device_storage = crate::object_options::device_storage(device_storage_path)?;
         if transport == "sc" {
             crate::tls::required_sc_credentials(
@@ -297,6 +316,7 @@ impl BACnetServer {
             sc_client_key,
             sc_heartbeat_interval_ms,
             sc_heartbeat_timeout_ms,
+            sc_reconnect: reconnect.map(|options| options.config.clone()),
             sc_tls: crate::tls::sc_tls_settings_arg(
                 transport,
                 crate::tls::ScNodeTlsArgs {

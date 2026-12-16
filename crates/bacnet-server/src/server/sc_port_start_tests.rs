@@ -5,8 +5,8 @@
 //! whether written changes can be activated.
 //!
 //! The first tests start a server through its whole start, on a link
-//! that lends [`Link`], at a claim a start on BACnet/SC takes today (no
-//! certificate Files). The rest take a running site's ports again as a
+//! that lends [`Link`], at the default claim (no certificate Files); what
+//! a claim of 24 needs there is `claim`'s. The rest take a running site's ports again as a
 //! start takes them (`start_sc_ports_for_test`), at claim 24, where the
 //! Files and the rows that take changes are.
 use super::*;
@@ -379,8 +379,8 @@ async fn with_nothing_stored_the_probe_keeps_what_the_link_was_built_with() {
 }
 
 /// The probe's refusal turns activation off, says why, and leaves the
-/// rows read-only: storage that refuses the save, and a link that names
-/// no certificates to keep. With no handler nothing is probed.
+/// rows read-only. The start itself is not refused: the server was given
+/// what the claim needs, and reports that its storage takes no save.
 #[tokio::test]
 async fn a_probe_that_fails_leaves_the_port_read_only() {
     let (spy, _guard) = WarnSpy::install();
@@ -412,38 +412,6 @@ async fn a_probe_that_fails_leaves_the_port_read_only() {
             && warning.error.contains("the disk is full")),
         "{warned:?}"
     );
-    site.stop().await;
-
-    // A link that names no certificates: storage is never asked, and
-    // the log says so rather than blame the storage.
-    let (spy, _guard) = WarnSpy::install();
-    let mut site = site_at_start(None, None).await;
-    site.f.server.start_sc_ports_for_test().await.unwrap();
-    assert_eq!(
-        site.f.server.sc_port_activation(),
-        ScPortActivation::LinkNamesNoCertificates { port: port() }
-    );
-    assert_eq!(site.store.saves(), 0);
-    let warned = spy.warnings();
-    assert!(
-        (warned.iter()).any(|warning| warning.message.contains("names no certificates")
-            && warning.message.contains("storage was not asked")),
-        "{warned:?}"
-    );
-    assert!(
-        !(warned.iter()).any(|warning| warning.message.contains("on this storage")),
-        "{warned:?}"
-    );
-    site.stop().await;
-
-    let mut site = site_at_start(Some(built_with()), None).await;
-    site.f.server.config_mut().on_reinitialize = None;
-    site.f.server.start_sc_ports_for_test().await.unwrap();
-    assert_eq!(
-        site.f.server.sc_port_activation(),
-        ScPortActivation::NotConfigured
-    );
-    assert_eq!(site.store.saves(), 0);
     site.stop().await;
 }
 
@@ -605,3 +573,6 @@ async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
     assert!(keeps(&spy).is_none(), "{:?}", spy.warnings());
     site.stop().await;
 }
+
+#[path = "sc_port_claim_tests.rs"]
+mod claim;

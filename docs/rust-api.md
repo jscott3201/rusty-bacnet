@@ -2365,8 +2365,7 @@ when its handshake finishes, from the TLS library's own connection state.
   `sc_tls.node` from the caller is refused with `PicsScTlsMismatch`, whose
   message and `differences()` name what differs (policy, versions, suites,
   groups, schemes verified, signing scheme), from
-  `ScTlsAlgorithms::differing_parts`. `PicsConfig::check_claim` counts a
-  declared role as a BACnet/SC link.
+  `ScTlsAlgorithms::differing_parts`.
 - `ScKeyExchangeGroup::Other` holds an `ScOtherKeyExchangeGroup`, made by
   `from_code_point` alone, as for the version, suite and scheme types.
 
@@ -13853,16 +13852,35 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   initial value, the answer is PROPERTY / UNKNOWN_PROPERTY naming the first
   such value in the request (Clause 15.3.1.3); when it names none, OBJECT /
   DYNAMIC_CREATION_NOT_SUPPORTED with element zero.
-- **BACnet/SC.** A device on a BACnet/SC link can claim 22 or 23
-  (`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`), not yet 24: the start
-  refuses with `RevisionError::SecureConnectPort` until the SC Network Port
-  has the properties revision 24 asks for (#2852). The same holds for a
-  device on the application port of a `BACnetRouter` with a BACnet/SC port
-  (`TransportPort::attached_data_links`), and
-  `PicsConfig::check_claim(revision)` makes the check for a PICS generated
-  without a running server. A device on another link that only declares a
-  BACnet/SC port in its identity is not caught.
+- **BACnet/SC.** A device on a BACnet/SC link can claim 24 once it can take
+  what 24 lets peers do: change the port's certificates and settings (#2852).
+  The start refuses the claim, before the link's first dial and in words that
+  name the missing piece, unless it has all of these:
+  - the link's Network Port object, declared in the identity
+    (`with_sc_port`) or added to the database, as the bundled
+    `NetworkPortObject`, with no second port on the same link;
+  - storage for the port's certificates (`sc_port_persistence` on the server
+    builder, for example `FileScPortPersistence`);
+  - a ReinitializeDevice handler (`on_reinitialize`), which puts a peer's
+    changes into effect;
+  - a link that reconnects and whose timers are whole seconds
+    (`ScServerBuilder`, `ScHubLink` or another link dialling through one
+    `ScPortTls`);
+  - one operational certificate, at most two CA certificates, no
+    intermediates, and a private key a signing request can be signed with.
 
+  A device whose BACnet/SC port is not its own link's, such as one on the
+  application port of a `BACnetRouter` with a BACnet/SC port, claims 23 at
+  most. The certificates then run from storage: what a peer activated wins
+  over what the link was built with, from the first dial on. No peer changes
+  anything until the server's policy allows it
+  (`ServerPolicy::authorize_sc_port_change`, which denies by default).
+  The port's signing request File holds a request for the key the link runs
+  on, made at start and again when a new operational certificate goes into
+  effect. If that second request can't be made, the activation stands, the
+  File keeps the request it held, and the server logs a warning.
+
+### The Device's storage (#2730)
 ### The Device's storage (#2730)
 
 The Device keeps what a peer writes to it in the storage it is built with:

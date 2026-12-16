@@ -327,9 +327,9 @@ async fn each_file_size_element_needs_its_own_decision() {
 /// §6.7: a port whose declaration lends a hub refuses every certificate
 /// write before the policy is asked, FILE_ACCESS_DENIED to
 /// AtomicWriteFile and WRITE_ACCESS_DENIED to a write of File_Size, and
-/// says why in its log. The Files read Read_Only TRUE, as every File
-/// does that no write can take effect on, and the port's other rows
-/// still take their writes.
+/// says why in its log. The Files read Read_Only FALSE all the same
+/// (Decision (maintainer, 2026-12-07): writable, refused by a local rule
+/// the PICS names), and the port's other rows still take their writes.
 #[tokio::test]
 async fn a_port_that_lends_a_hub_refuses_certificate_writes_unasked() {
     let (spy, _guard) = crate::server::warn_spy::WarnSpy::install();
@@ -350,26 +350,11 @@ async fn a_port_that_lends_a_hub_refuses_certificate_writes_unasked() {
     let refusals = |warning: &&crate::server::warn_spy::Warning| {
         warning.message == "BACnet/SC port change refused"
     };
-    // An AtomicWriteFile is answered by the File's Read_Only; the reason
-    // is logged ahead of it.
+    // Refused where it is made, as a lent hub's and not as a write nobody
+    // decided on.
     assert_eq!(site.put(file(0), &new).await, Some(FILE_DENIED));
     let warned = spy.warnings();
     assert_eq!(warned.iter().filter(refusals).count(), 1, "{warned:?}");
-    // Should a File of such a port ever read as writable, the write is
-    // still refused where it is made, as a lent hub's and not as a
-    // write nobody decided on.
-    {
-        let writes = sc_port_gate::ScPortWrites::new(&site.f.server.sc_ports, Vec::new());
-        let mut db = site.f.server.db.write().await;
-        let start = bacnet_objects::file::FileWriteStart::At(0);
-        let refused = writes.commit_file(&mut db, file(0), start, &new);
-        let refused = refused.expect("a certificate File's write").unwrap_err();
-        let lent = bacnet_types::error::RemoteError::Error {
-            class: FILE_DENIED.0,
-            code: FILE_DENIED.1,
-        };
-        assert_eq!(refused.remote(), Some(lent));
-    }
     for index in 0..3 {
         let held = site.data(file(index)).await;
         assert_eq!(site.put(file(index), &new).await, Some(FILE_DENIED));
@@ -380,7 +365,7 @@ async fn a_port_that_lends_a_hub_refuses_certificate_writes_unasked() {
         let read_only = (db.get(&file(index)).unwrap())
             .read_property(PropertyIdentifier::READ_ONLY, None)
             .unwrap();
-        assert_eq!(read_only, PropertyValue::Boolean(true));
+        assert_eq!(read_only, PropertyValue::Boolean(false));
     }
     let mut request = BytesMut::new();
     WritePropertyMultipleRequest {

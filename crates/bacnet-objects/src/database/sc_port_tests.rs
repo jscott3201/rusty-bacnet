@@ -1,6 +1,6 @@
-//! The BACnet/SC ports a database holds (#2852): claim 24 refused for a
-//! database holding one, the certificate Files a publication adds at claim
-//! 24 only, their refusals, and the start check of a supplied database.
+//! The BACnet/SC ports a database holds (#2852): every claim taken with
+//! one held, the certificate Files a publication adds at claim 24 only,
+//! their refusals, and the start check of a supplied database.
 use super::*;
 use crate::DeviceIdentity;
 use crate::file::FileObject;
@@ -9,7 +9,6 @@ use crate::network_port::{NetworkPortObject, ScCertificateFiles, ScPortProfile};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{NetworkType, PropertyIdentifier as P, ScHubConnectorState};
 use bacnet_types::primitives::PropertyValue;
-use bacnet_types::protocol_revision::RevisionError;
 use bacnet_types::sc_port::{ScPortSettings, ScPortStatus};
 use core::net::Ipv4Addr;
 
@@ -60,12 +59,11 @@ fn sc_port(instance: u32) -> Box<NetworkPortObject> {
     Box::new(NetworkPortObject::new_sc(instance, name, 7, VMAC, 1476).unwrap())
 }
 
-/// A database claiming 23 with the SC port 2, then claiming 24 past the
-/// port's refusal.
+/// A database claiming 23 with the SC port 2, then claiming 24.
 fn at_24() -> ObjectDatabase {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     db.add(sc_port(2)).unwrap();
-    db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
+    db.set_protocol_revision(ProtocolRevision::R24).unwrap();
     db
 }
 
@@ -76,51 +74,35 @@ fn pems() -> ScCertificatePems {
     }
 }
 
-fn is_secure_connect_refusal(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Revision(RevisionError::SecureConnectPort { .. })
-    )
-}
-
-/// Claim 24 is refused for a database holding an SC port, however it
+/// A database holding an SC port takes every claim, however the port
 /// comes: raising the claim, adding the port at 24, or building a B/IP
-/// device's database that declares one. The refusal leaves the claim.
+/// device's database that declares one. Whether a device may start with it
+/// is its server's start to say.
 #[test]
-fn claim_24_is_refused_for_a_database_holding_an_sc_port() {
-    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
-    db.add(sc_port(2)).unwrap();
-    let error = db.set_protocol_revision(ProtocolRevision::R24).unwrap_err();
-    assert!(is_secure_connect_refusal(&error), "{error:?}");
-    assert_eq!(db.protocol_revision(), ProtocolRevision::R23);
-    let port = db.get(&ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap());
-    assert_eq!(
-        port.unwrap().read_property(P::NETWORK_TYPE, None).unwrap(),
-        PropertyValue::Enumerated(64)
-    );
+fn a_database_holding_an_sc_port_takes_claim_24() {
+    let secure_connect = PropertyValue::Enumerated(NetworkType::SECURE_CONNECT.to_raw());
+    let network_type = |db: &ObjectDatabase| {
+        let port = db.get(&ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap());
+        port.unwrap().read_property(P::NETWORK_TYPE, None).unwrap()
+    };
+    assert_eq!(network_type(&at_24()), secure_connect);
 
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
-    let error = db.add(sc_port(2)).unwrap_err();
-    assert!(is_secure_connect_refusal(&error), "{error:?}");
+    db.add(sc_port(2)).unwrap();
+    assert_eq!(network_type(&db), secure_connect);
 
-    // A B/IP device that declares an SC port: the link check can't see it.
-    for (claimed, refused) in [
-        (ProtocolRevision::R23, false),
-        (ProtocolRevision::R24, true),
-    ] {
-        let identity = DeviceIdentity::new(2852, 42)
-            .unwrap()
-            .with_protocol_revision(claimed)
-            .with_device_uuid(UUID)
-            .with_bip_port(1, 10, Ipv4Addr::LOCALHOST, 47808)
-            .unwrap()
-            .with_sc_port(2, 20, VMAC)
-            .unwrap();
-        match identity.build_database() {
-            Ok(_) => assert!(!refused, "{claimed}"),
-            Err(error) => assert!(refused && is_secure_connect_refusal(&error), "{error:?}"),
-        }
-    }
+    let identity = DeviceIdentity::new(2852, 42)
+        .unwrap()
+        .with_protocol_revision(ProtocolRevision::R24)
+        .with_device_uuid(UUID)
+        .with_bip_port(1, 10, Ipv4Addr::LOCALHOST, 47808)
+        .unwrap()
+        .with_sc_port(2, 20, VMAC)
+        .unwrap();
+    assert_eq!(
+        network_type(&identity.build_database().unwrap()),
+        secure_connect
+    );
 }
 
 /// Below 24 a publication adds no File, so one the application keeps at a
@@ -256,7 +238,7 @@ fn a_taken_instance_is_refused() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     db.add(sc_port(2)).unwrap();
     db.add(sc_port(3)).unwrap();
-    db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
+    db.set_protocol_revision(ProtocolRevision::R24).unwrap();
     let error = db
         .publish_sc_ports_internal(None, &pems(), [0; 16])
         .unwrap_err();
@@ -273,7 +255,7 @@ fn a_taken_instance_is_refused() {
         NetworkPortObject::new_sc_with_profile(3, "port-3", 7, VMAC, 1476, profile).unwrap(),
     ))
     .unwrap();
-    db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
+    db.set_protocol_revision(ProtocolRevision::R24).unwrap();
     db.publish_sc_ports_internal(None, &pems(), [0; 16])
         .unwrap();
     assert_eq!(db.find_by_type(ObjectType::FILE).len(), 8);
@@ -429,32 +411,51 @@ fn a_third_file_s_taken_instance_or_name_refuses_before_any_change() {
     }
 }
 
-/// The database refuses 24 for an SC port whose own check doesn't, as a
-/// wrapper that passes no claim on: when the claim is raised, and when the
-/// port comes into a database claiming 24 (#2852).
+/// At claim 24 the start check wants the bundled port: an application's own
+/// type that reads as a BACnet/SC port is refused by name on any link, and
+/// so is a database with no such port beside a BACnet/SC link. At 23
+/// neither is (#2852).
 #[test]
-fn the_database_refuses_24_for_a_port_that_does_not_itself() {
-    use crate::database::test_wrapper::Plain;
-    let deaf = || {
-        let mut port: Box<dyn BACnetObject> = sc_port(2);
-        Plain::deaf(&mut port);
-        port
-    };
-    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
-    db.add(deaf()).unwrap();
-    let schedule = add_schedule(&mut db);
-    let error = db.set_protocol_revision(ProtocolRevision::R24).unwrap_err();
-    assert!(is_secure_connect_refusal(&error), "{error:?}");
-    assert_eq!(db.protocol_revision(), ProtocolRevision::R23);
-    assert!(
-        !lists_a_24_row(&db, &schedule),
-        "the Schedule is at 23 again"
-    );
+fn at_24_only_a_bundled_port_passes_the_start_check() {
+    for (claimed, refused) in [
+        (ProtocolRevision::R23, false),
+        (ProtocolRevision::R24, true),
+    ] {
+        let check = |db: &ObjectDatabase, beside, words: &str| {
+            let checked = db.check_sc_ports_internal(beside, None, UUID);
+            assert_eq!(checked.is_err(), refused, "{claimed}: {checked:?}");
+            if let Err(error) = checked {
+                assert!(error.to_string().contains(words), "{error}");
+            }
+        };
+        let mut db = ObjectDatabase::with_protocol_revision(claimed);
+        check(&db, true, "needs the link's Network Port object");
+        db.check_sc_ports_internal(false, None, UUID).unwrap();
+        db.add(Box::new(OwnPort)).unwrap();
+        for beside in [true, false] {
+            check(&db, beside, "Network Port 3 reads as a BACnet/SC port");
+        }
+        let mut db = ObjectDatabase::with_protocol_revision(claimed);
+        db.add(sc_port(2)).unwrap();
+        db.check_sc_ports_internal(true, Some(&VMAC), UUID).unwrap();
+    }
+}
 
+/// A bundled port in a wrapper that keeps what it wraps to itself is the
+/// application's own type to the start: the server could not change it
+/// (#2852).
+#[test]
+fn at_24_a_wrapped_port_the_server_cannot_reach_is_refused() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
-    let error = db.add(deaf()).unwrap_err();
-    assert!(is_secure_connect_refusal(&error), "{error:?}");
-    assert!(db.find_by_type(ObjectType::NETWORK_PORT).is_empty());
+    db.add(deaf_sc_port(2)).unwrap();
+    assert!(db.sc_ports_at_start_internal().is_empty());
+    let error = db.check_sc_ports_internal(false, None, UUID).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Network Port 2 reads as a BACnet/SC port"),
+        "{error}"
+    );
 }
 
 /// A Device beside an SC port the database holds, though its identity
@@ -521,35 +522,6 @@ fn deaf_sc_port(instance: u32) -> Box<dyn BACnetObject> {
     port
 }
 
-/// The adapter hook refuses a slot left holding an SC port at 24, even
-/// one whose wrapper passes no claim on, and takes it out (#2852).
-#[test]
-fn the_adapter_hook_refuses_an_sc_port_at_24() {
-    use crate::network_port::BipPortConfig;
-    let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 1).unwrap();
-    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
-    let bip = BipPortConfig {
-        ip_address: [127, 0, 0, 1],
-        udp_port: 47808,
-        ..Default::default()
-    };
-    db.add(Box::new(
-        NetworkPortObject::new_bip(1, "port-1", bip).unwrap(),
-    ))
-    .unwrap();
-    let refused = db
-        .with_object_adapter(&port, |slot| *slot = deaf_sc_port(1))
-        .unwrap_err();
-    assert!(is_secure_connect_refusal(&refused.error), "{refused:?}");
-    let (_, taken) = db.retire_refused(refused);
-    assert!(taken.is_some());
-    assert!(db.get(&port).is_none());
-    // The public check a callback runs first says the same.
-    let error =
-        crate::database::check_claim(ProtocolRevision::R24, deaf_sc_port(1).as_ref()).unwrap_err();
-    assert!(is_secure_connect_refusal(&error), "{error:?}");
-}
-
 /// The Device hears of an SC port an adaptation leaves in a slot, and of
 /// one a refused adaptation takes out quietly (#2852).
 #[test]
@@ -586,28 +558,11 @@ fn a_wrapped_device_is_told_of_an_sc_port() {
     assert!(!uuid_required(&db, &device));
 }
 
-/// A Schedule at the database's claim: it lists
-/// Write_Every_Scheduled_Action at 24 only.
-fn add_schedule(db: &mut ObjectDatabase) -> ObjectIdentifier {
-    let schedule = crate::schedule::ScheduleObject::new(1, "SCH-1", PropertyValue::Null).unwrap();
-    let oid = schedule.object_identifier();
-    db.add(Box::new(schedule)).unwrap();
-    oid
-}
+/// A Network Port of an application's own type that reads as a BACnet/SC
+/// port.
+struct OwnPort;
 
-/// Whether the Schedule lists the row it has at 24 only.
-fn lists_a_24_row(db: &ObjectDatabase, schedule: &ObjectIdentifier) -> bool {
-    db.get(schedule)
-        .unwrap()
-        .property_metadata()
-        .iter()
-        .any(|row| row.property_identifier == P::WRITE_EVERY_SCHEDULED_ACTION)
-}
-
-/// A Network Port of an application's own type whose every read panics.
-struct PanickingPort;
-
-impl BACnetObject for PanickingPort {
+impl BACnetObject for OwnPort {
     fn object_identifier(&self) -> ObjectIdentifier {
         ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap()
     }
@@ -616,8 +571,14 @@ impl BACnetObject for PanickingPort {
         "port-3"
     }
 
-    fn read_property(&self, _: P, _: Option<u32>) -> Result<PropertyValue, Error> {
-        panic!("an application's port panics on a read")
+    fn read_property(&self, property: P, _: Option<u32>) -> Result<PropertyValue, Error> {
+        match property {
+            P::NETWORK_TYPE => Ok(PropertyValue::Enumerated(
+                crate::network_port::SC_PROPRIETARY_NETWORK_TYPE.to_raw(),
+            )),
+            P::MAC_ADDRESS => Ok(PropertyValue::OctetString(VMAC.to_vec())),
+            _ => Err(crate::common::unknown_property_error()),
+        }
     }
 
     fn write_property(
@@ -638,21 +599,6 @@ impl BACnetObject for PanickingPort {
     ) -> alloc::borrow::Cow<'_, [crate::property_metadata::PropertyMetadata]> {
         crate::test_rows::read_only(&[])
     }
-}
-
-/// The ports are judged before any object is told the claim, so a port's
-/// read that panics leaves every object at the claim it held (#2852).
-#[test]
-fn a_port_that_panics_on_a_read_leaves_no_object_told_24() {
-    let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
-    db.add(Box::new(PanickingPort)).unwrap();
-    let schedule = add_schedule(&mut db);
-    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        db.set_protocol_revision(ProtocolRevision::R24)
-    }));
-    assert!(raised.is_err(), "the port's read panicked");
-    assert_eq!(db.protocol_revision(), ProtocolRevision::R23);
-    assert!(!lists_a_24_row(&db, &schedule), "the Schedule was told 24");
 }
 
 #[path = "sc_port_clock_tests.rs"]

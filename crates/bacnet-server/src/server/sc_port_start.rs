@@ -14,8 +14,10 @@
 //! **The order, for each port** ([`prepare`], no guard held, nothing
 //! shared yet):
 //!
-//! 1. Load what storage holds, on the blocking pool. A load that fails
-//!    refuses the start.
+//! 1. From protocol revision 24, check what the server and the link were
+//!    given ([`sc_port_claim`](super::sc_port_claim)); then load what
+//!    storage holds, on the blocking pool. A load that fails refuses the
+//!    start.
 //! 2. With a set stored, have the link check it and build what would run
 //!    it ([`ScPortAtStart::restore`]): the TLS library's start verdict, by
 //!    the system clock. Any refusal refuses the start, naming the port and
@@ -24,19 +26,22 @@
 //!    same; the start logs it at warn and Command_Validation_Result shows
 //!    it. Stored state wins: when it differs from what the link was built
 //!    with, both sets' fingerprints are logged at warn.
-//! 3. The probe: for a port that can take changes on a server with storage
+//! 3. From protocol revision 24, check the certificates and the key the
+//!    link now runs on, and build the signing request the port's File
+//!    serves (§6.8). A key it can't be signed with refuses the start.
+//! 4. The probe: for a port that can take changes on a server with storage
 //!    and a ReinitializeDevice handler, save what is now in force (what
 //!    was stored, or with nothing stored, what the link was built with)
 //!    through the server's one counted save. The first that fails turns
 //!    activation off for every port, at warn, with the storage's words.
 //!
-//! **Before the first connection.** The SC server builder, and an endpoint
-//! node whose hub link dials through the port's TLS configuration
-//! (`ScPortTls`, feature `sc-tls`), put the stored set in force on it
-//! before that dial ([`restore_sc_port_before_dial`]), with the same
-//! refusals; the start's step 2 then finds it running. A
-//! link that did not do so refuses a stored set at step 2: it has
-//! connected under what it was built with.
+//! **Before the first connection.** The SC server builder, and a node, the
+//! endpoint's or Python's, whose hub link dials through the port's TLS
+//! configuration (`ScPortTls`, feature `sc-tls`), make the checks of steps
+//! 1 and 3 and put the stored set in force on it before that dial
+//! ([`restore_before_dial`]), with the same refusals; the start then finds
+//! it running. A link that did not do so refuses a stored set at step 2:
+//! it has connected under what it was built with.
 //!
 //! Then, holding the database ([`Prepared::install`]), the server takes
 //! its ports ([`own_sc_ports_internal`](bacnet_objects::database::ObjectDatabase::own_sc_ports_internal),
@@ -53,11 +58,13 @@ use bacnet_objects::network_port::{
 };
 use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
-use bacnet_types::sc_port::{ScPortCertificatePems, ScPortReconnect, ScPortRefusal, ScPortRestore};
+use bacnet_types::sc_port::{
+    ScPortBeforeDial, ScPortCertificatePems, ScPortReconnect, ScPortRefusal, ScPortRestore,
+};
 use tracing::{info, warn};
 
-use super::ServerConfig;
 use super::sc_port_activation::{Saves, save};
+use super::{ServerConfig, sc_port_claim};
 use crate::sc_port_change::ScPortActivation;
 
 /// What the start hands the server for its BACnet/SC ports: the lease its
@@ -70,15 +77,6 @@ pub(in crate::server) struct StartedScPorts {
     pub(in crate::server) saves: Arc<Saves>,
 }
 
-/// Why the start's probe could not give storage a port's values.
-pub(crate) enum ProbeFailure {
-    /// The port's link names no certificates it runs, so there was nothing
-    /// to keep: storage was not asked.
-    NoCertificates(ObjectIdentifier),
-    /// The port's storage refused the save, with its error.
-    Storage(ObjectIdentifier, Error),
-}
-
 /// One port, checked and probed with no guard held.
 struct Ready {
     port: ObjectIdentifier,
@@ -88,6 +86,9 @@ struct Ready {
     /// What the link built from what storage holds; none when nothing was
     /// stored.
     restored: Option<ScPortRestore>,
+    /// The signing request the port's File serves; empty below protocol
+    /// revision 24, where there is no File.
+    signing_request: Vec<u8>,
 }
 
 /// Every port, ready to be put in force ([`install`](Self::install)).
@@ -122,20 +123,18 @@ pub(in crate::server) async fn prepare(
     let saves = Arc::new(Saves::default());
     let mut ready = Vec::with_capacity(ports.len());
     for port in &ports {
-        ready.push(ready_port(port, config.sc_port_persistence.as_ref()).await?);
+        ready.push(ready_port(port, config).await?);
     }
     let mut probed = None;
     if let Some(storage) = config.sc_port_storage() {
         for (port, ready) in ports.iter().zip(&ready) {
-            if !port.takes_changes {
+            // A port that takes changes claims revision 24, so the checks
+            // above found the certificates it runs.
+            let (true, Some(snapshot)) = (port.takes_changes, ready.in_force.clone()) else {
                 continue;
-            }
-            let saved = match ready.in_force.clone() {
-                Some(snapshot) => save(&saves, storage, port.port, snapshot)
-                    .await
-                    .map_err(|error| ProbeFailure::Storage(port.port, error)),
-                None => Err(ProbeFailure::NoCertificates(port.port)),
             };
+            let saved = save(&saves, storage, port.port, snapshot).await;
+            let saved = saved.map_err(|error| (port.port, error));
             let failed = saved.is_err();
             probed = Some(saved);
             if failed {
@@ -153,20 +152,38 @@ pub(in crate::server) async fn prepare(
 
 /// `port` loaded, checked against its link and, with a set stored, built
 /// on by it.
-async fn ready_port(
-    port: &ScPortAtStart,
-    storage: Option<&Arc<dyn ScPortPersistence>>,
-) -> Result<Ready, Error> {
+async fn ready_port(port: &ScPortAtStart, config: &ServerConfig) -> Result<Ready, Error> {
     let at = port.port;
-    let stored = match storage {
+    if sc_port_claim::applies(port) && !port.has_link() {
+        return Err(sc_port_claim::refused(
+            port,
+            "it is not the port of the server's own BACnet/SC link, so nothing could put a \
+             peer's changes into effect",
+        ));
+    }
+    sc_port_claim::check_settings(port, port.shares_link, config, port.settings())?;
+    let stored = match &config.sc_port_persistence {
         Some(storage) => load(storage, at)
             .await
             .map_err(|error| refused(at, format!("its storage could not be read: {error}")))?,
         None => None,
     };
+    let material = || {
+        let request = || port.signing_request();
+        let request = sc_port_claim::check_material(port, port.link_certificates(), request)?;
+        if sc_port_claim::applies(port) && !port.takes_changes {
+            return Err(sc_port_claim::refused(
+                port,
+                "its link can't put changes into effect: every connection it makes has to go \
+                 through one port TLS configuration (ScPortTls)",
+            ));
+        }
+        Ok(request)
+    };
     let Some(stored) = stored else {
         return Ok(Ready {
             port: at,
+            signing_request: material()?,
             in_force: port.configured(),
             restored: None,
         });
@@ -191,7 +208,8 @@ async fn ready_port(
              period; it runs all the same"
         );
     }
-    let configured = port.link_certificates();
+    let signing_request = material()?;
+    let configured = port.link_certificates().ok();
     let mut stored_pems = ScPortCertificatePems::new(
         stored.operational_certificate.clone(),
         stored.issuer_certificates.clone(),
@@ -222,6 +240,7 @@ async fn ready_port(
         port: at,
         in_force: Some(stored),
         restored: Some(restored),
+        signing_request,
     })
 }
 
@@ -279,6 +298,7 @@ impl Prepared {
             port,
             in_force,
             restored,
+            signing_request,
         } in ports
         {
             let Some(in_force) = in_force else {
@@ -302,7 +322,7 @@ impl Prepared {
             };
             let token = ScPortChange::new_internal(owner, port, ScPortChangeKind::Start);
             let reconnect = db
-                .start_sc_port_internal(token, &in_force, swap, expired.as_ref())
+                .start_sc_port_internal(token, &in_force, &signing_request, swap, expired.as_ref())
                 .map_err(|error| {
                     refused(
                         port,
@@ -332,45 +352,60 @@ fn log_activation(activation: &ScPortActivation) {
             "BACnet/SC port changes can't be activated on this storage: the start's save \
              failed, so {READ_ONLY}"
         ),
-        ScPortActivation::LinkNamesNoCertificates { port } => warn!(
-            %port,
-            "BACnet/SC port changes can't be activated: the port's link names no certificates \
-             it runs, so the start had nothing to keep and storage was not asked; {READ_ONLY}"
-        ),
         _ => {}
     }
 }
 
-/// Put the set `storage` holds for `db`'s BACnet/SC port in force on `tls`,
-/// the TLS configuration a hub link dials through, before its first dial
-/// (Decision (lead, 2026-12-13)): what the SC server builder does, and an
-/// endpoint node with a server, which reads `storage` from its
-/// [`ServerBuilder`](super::ServerBuilder) (Decision (maintainer,
-/// 2026-12-14)). The start of the server then finds the set running.
+/// Before the first dial of `link`, the BACnet/SC link `ports` will be
+/// published on (a database's, from
+/// [`sc_ports_at_start_internal`](ObjectDatabase::sc_ports_at_start_internal)):
+/// check what a claim of protocol revision 24 asks of it and of the server
+/// `config` ([`sc_port_claim`]), and put the set the server's storage holds
+/// for the port in force on the link (Decision (lead, 2026-12-13)). The
+/// one rule of the SC server builder, of an endpoint's node and of Python's
+/// (Decision (lead, 2026-12-16)), the node's store being its server
+/// builder's (Decision (maintainer, 2026-12-14)). The server's start then
+/// finds the set running.
 ///
-/// For a link with no direct function. The refusals are the start's:
-/// storage that can't be read, a set stored for a port that shares the
-/// link, a direct-connect setting stored on, and a set the link refuses
-/// (the TLS library's start verdict, by the system clock); each names the
-/// port. A port that lends its hub takes only the stored settings. A set
-/// that differs from what the link was built with is logged at warn, as
-/// the start logs it. With no `storage`, or nothing stored, it changes
-/// nothing. Holds no guard: `db` is the caller's own.
-///
-/// # Errors
-///
-/// [`Error::InvalidConfig`] for each refusal, or the storage's error.
-pub async fn restore_sc_port_before_dial(
-    db: &ObjectDatabase,
-    storage: Option<&Arc<dyn ScPortPersistence>>,
-    tls: &dyn bacnet_types::sc_port::ScPortBeforeDial,
+/// For a link with no direct function. The refusals of a stored set are
+/// the start's: storage that can't be read, a set stored for a port that
+/// shares the link, a direct-connect setting stored on, and a set the link
+/// refuses (the TLS library's start verdict, by the system clock); each
+/// names the port. A port that lends its hub takes only the stored
+/// settings. A set that differs from what the link was built with is
+/// logged at warn, as the start logs it. With no storage, or nothing
+/// stored, the link keeps what it was built with. Holds no guard.
+pub(in crate::server) async fn restore_before_dial(
+    ports: &[ScPortAtStart],
+    config: &ServerConfig,
+    link: &dyn ScPortBeforeDial,
 ) -> Result<(), Error> {
-    let Some(storage) = storage else {
-        return Ok(());
-    };
-    let ports = db.sc_ports_at_start_internal();
+    // The start refuses a port that was lent the same link view as
+    // another; nothing is lent yet, but every BACnet/SC port of a builder's
+    // database is published on its one link, so any second port shares it.
+    // Counting ports can refuse more than the start would, never less.
+    let shared = ports.len() > 1;
+    let settings = link.settings();
+    for port in ports {
+        sc_port_claim::check_settings(port, shared, config, &settings)?;
+    }
+    if let Some(storage) = &config.sc_port_persistence {
+        restore_stored(ports, storage, link).await?;
+    }
+    for port in ports {
+        sc_port_claim::check_material(port, link.certificates(), || link.signing_request())?;
+    }
+    Ok(())
+}
+
+/// The stored set's half of [`restore_before_dial`].
+async fn restore_stored(
+    ports: &[ScPortAtStart],
+    storage: &Arc<dyn ScPortPersistence>,
+    link: &dyn ScPortBeforeDial,
+) -> Result<(), Error> {
     let mut stored = None;
-    for port in &ports {
+    for port in ports {
         let loaded = load(storage, port.port).await;
         let loaded = loaded.map_err(|error| {
             refused(port.port, format!("its storage could not be read: {error}"))
@@ -380,10 +415,6 @@ pub async fn restore_sc_port_before_dial(
     let Some((at, stored)) = stored else {
         return Ok(());
     };
-    // The start refuses a port that was lent the same link view as
-    // another; nothing is lent yet, but every BACnet/SC port of a builder's
-    // database is published on its one link, so any second port shares it.
-    // Counting ports can refuse more than the start would, never less.
     if ports.len() > 1 {
         return Err(refused(
             at,
@@ -411,21 +442,24 @@ pub async fn restore_sc_port_before_dial(
         stored.operational_certificate.clone(),
         stored.issuer_certificates.clone(),
     );
-    let built = tls.certificates();
-    let lends_hub = ports.iter().any(|port| port.port == at && port.lends_hub);
-    changes.certificates = match (lends_hub, &built) {
-        (true, Some(link)) => {
-            lent_hub_keeps(at, &stored_pems, link);
-            Some(link.clone())
-        }
-        _ => Some(stored_pems),
+    let set_refused = |refusal: ScPortRefusal| {
+        let why = format!("the stored values were refused: {}", described(&refusal));
+        refused(at, why)
     };
-    tls.restore_stored(&changes).map_err(|refusal| {
-        refused(
-            at,
-            format!("the stored values were refused: {}", described(&refusal)),
-        )
-    })?;
+    let built = link.certificates();
+    let lends_hub = ports.iter().any(|port| port.port == at && port.lends_hub);
+    changes.certificates = Some(match lends_hub {
+        true => {
+            // A hub's port runs its link's own, so one that names none that
+            // fit the port has nothing to run: never the stored ones.
+            let built = built.clone().map_err(set_refused)?;
+            lent_hub_keeps(at, &stored_pems, &built);
+            built
+        }
+        false => stored_pems,
+    });
+    link.restore_stored(&changes).map_err(set_refused)?;
+    let built = built.ok();
     if built != changes.certificates {
         warn!(
             port = %at,
@@ -462,7 +496,7 @@ fn refused(port: ObjectIdentifier, why: String) -> Error {
 
 /// `refusal` in a few words, the link's escaped and cut short, as the
 /// activation's logs show them.
-fn described(refusal: &ScPortRefusal) -> String {
+pub(super) fn described(refusal: &ScPortRefusal) -> String {
     let (class, code) = refusal.error;
     let mut words: &str = &refusal.details;
     if words.len() > MAX_WORDS {

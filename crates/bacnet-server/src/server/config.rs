@@ -357,9 +357,8 @@ impl ServerConfig {
     /// saved, and nothing is activated.
     pub(crate) fn sc_port_activation(
         &self,
-        probed: Option<Result<(), super::sc_port_start::ProbeFailure>>,
+        probed: Option<Result<(), (ObjectIdentifier, Error)>>,
     ) -> crate::sc_port_change::ScPortActivation {
-        use super::sc_port_start::ProbeFailure;
         use crate::sc_port_change::ScPortActivation;
         if self.sc_port_storage().is_none() {
             return ScPortActivation::NotConfigured;
@@ -367,10 +366,7 @@ impl ServerConfig {
         match probed {
             None => ScPortActivation::NoPortTakesChanges,
             Some(Ok(())) => ScPortActivation::Activates,
-            Some(Err(ProbeFailure::NoCertificates(port))) => {
-                ScPortActivation::LinkNamesNoCertificates { port }
-            }
-            Some(Err(ProbeFailure::Storage(port, error))) => ScPortActivation::StorageRefused {
+            Some(Err((port, error))) => ScPortActivation::StorageRefused {
                 port,
                 error: error.to_string(),
             },

@@ -510,15 +510,6 @@ impl<T: bacnet_transport::port::TransportPort + 'static> super::ServerBuilder<T>
         self.config.sc_port_persistence = Some(storage);
         self
     }
-
-    /// The storage [`sc_port_persistence`](Self::sc_port_persistence) gave,
-    /// if any. An endpoint node given this builder reads its BACnet/SC
-    /// port's stored set from it before its link opens
-    /// ([`restore_sc_port_before_dial`](super::restore_sc_port_before_dial)),
-    /// as the server's start reads it.
-    pub fn sc_port_store(&self) -> Option<&Arc<dyn ScPortPersistence>> {
-        self.config.sc_port_persistence.as_ref()
-    }
 }
 
 #[cfg(feature = "sc-tls")]

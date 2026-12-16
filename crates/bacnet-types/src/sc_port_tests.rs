@@ -182,7 +182,41 @@ fn a_link_prepares_nothing_by_default() {
     assert_eq!(refused, Err(ScPortRefusal::not_changeable()));
     let refused = Fixed.restore(&changes).map(drop);
     assert_eq!(refused, Err(ScPortRefusal::not_changeable()));
-    assert_eq!(Fixed.certificates(), None);
+    let unnamed = Fixed.certificates().unwrap_err();
+    assert_eq!(unnamed.details, "the link names no certificates it runs");
+    let unmade = Fixed.signing_request().unwrap_err();
+    assert_eq!(
+        unmade.property,
+        Some(crate::enums::PropertyIdentifier::CERTIFICATE_SIGNING_REQUEST_FILE)
+    );
+}
+
+/// Each timer row counts whole seconds: a link's timer with a part of one
+/// is refused alone, naming its row, and whole ones pass.
+#[test]
+fn a_timer_with_a_part_of_a_second_is_refused_by_name() {
+    use super::ScPortSettings;
+    use crate::enums::PropertyIdentifier as P;
+    use core::time::Duration;
+
+    assert_eq!(ScPortSettings::default().check_whole_seconds(), Ok(()));
+    type Set = fn(&mut ScPortSettings, Duration);
+    let timers: [(Set, P); 5] = [
+        (|s, t| s.minimum_reconnect = t, P::SC_MINIMUM_RECONNECT_TIME),
+        (|s, t| s.maximum_reconnect = t, P::SC_MAXIMUM_RECONNECT_TIME),
+        (|s, t| s.connect_wait = t, P::SC_CONNECT_WAIT_TIMEOUT),
+        (|s, t| s.disconnect_wait = t, P::SC_DISCONNECT_WAIT_TIMEOUT),
+        (|s, t| s.heartbeat = t, P::SC_HEARTBEAT_TIMEOUT),
+    ];
+    for (set, row) in timers {
+        let mut settings = ScPortSettings::default();
+        set(&mut settings, Duration::from_millis(5_500));
+        let refused = settings.check_whole_seconds().unwrap_err();
+        assert_eq!(refused.property, Some(row));
+        assert!(refused.details.contains("5.5s"), "{}", refused.details);
+        set(&mut settings, Duration::from_secs(5));
+        assert_eq!(settings.check_whole_seconds(), Ok(()), "{row}");
+    }
 }
 
 /// A link that implements only `prepare` checks through it: `check`

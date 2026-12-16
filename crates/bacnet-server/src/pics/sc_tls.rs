@@ -45,12 +45,6 @@ pub struct PicsScTls {
 }
 
 impl PicsScTls {
-    /// Whether any role is declared. A declared role is a BACnet/SC link
-    /// of the device, whatever its list of data links says.
-    pub fn declares_a_role(&self) -> bool {
-        self.node.is_some() || self.hub.is_some()
-    }
-
     /// The roles that are declared, with their labels, in print order.
     fn roles(&self) -> impl Iterator<Item = (&'static str, &ScTlsAlgorithms)> {
         [("node", &self.node), ("hub", &self.hub)]

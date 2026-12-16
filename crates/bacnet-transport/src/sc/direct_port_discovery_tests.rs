@@ -11,9 +11,9 @@ use super::*;
 async fn initiate_off_sends_through_the_hub_with_no_address_resolution() {
     use crate::sc_tls::direct_accept::direct_accept_tests::TestCa;
     let port = crate::sc_tls::ScPortTls::new(TestCa::generate().node());
-    let both = crate::sc_tls::Functions {
+    let both = crate::sc_tls::BuiltWith {
         initiate: true,
-        accept: false,
+        ..Default::default()
     };
     let initiate = |on| {
         let mut changes = bacnet_types::sc_port::ScPortChanges::default();
@@ -64,7 +64,7 @@ fn a_dialer_of_its_own_forgets_the_port() {
     assert!(!port.binds_direct(&transport.direct_membership));
     let mut off = bacnet_types::sc_port::ScPortChanges::default();
     off.direct_initiate = Some(false);
-    port.prepare(&off, crate::sc_tls::Functions::default())
+    port.prepare(&off, crate::sc_tls::BuiltWith::default())
         .unwrap()
         .swap()
         .unwrap()
@@ -174,7 +174,7 @@ fn dial() -> impl Future<Output = Result<LoopbackWebSocket, Error>> + Send {
 async fn a_listener_through_the_hub_s_port_keeps_its_members_under_it() {
     use crate::sc::direct_membership::{Claim, DirectRole};
     use crate::sc_tls::direct_accept::direct_accept_tests::TestCa;
-    use crate::sc_tls::{DirectAcceptConfig, Functions, ScPortTls};
+    use crate::sc_tls::{BuiltWith, DirectAcceptConfig, ScPortTls};
     type Link = ScTransport<LoopbackWebSocket>;
     type Change = fn(Link, &TestCa) -> Link;
     let ca = TestCa::generate();
@@ -213,9 +213,10 @@ async fn a_listener_through_the_hub_s_port_keeps_its_members_under_it() {
         assert!(member.is_current(), "{how}");
         let mut off = bacnet_types::sc_port::ScPortChanges::default();
         off.direct_accept = Some(false);
-        let both = Functions {
+        let both = BuiltWith {
             initiate: true,
             accept: true,
+            ..Default::default()
         };
         port.prepare(&off, both).unwrap().swap().unwrap().run();
         assert!(
@@ -224,4 +225,53 @@ async fn a_listener_through_the_hub_s_port_keeps_its_members_under_it() {
         );
         listener.stop().await;
     }
+}
+
+/// A link whose direct dials and listener go through one port, its dials
+/// then moved to another port (#2852): the first keeps the members its
+/// listener accepts, and an activation of its retires them; discovery and
+/// the dials follow the second alone.
+#[tokio::test]
+async fn dials_moved_to_another_port_leave_the_listener_s_members_under_the_first() {
+    use crate::sc::direct_membership::{Claim, DirectRole};
+    use crate::sc_tls::direct_accept::direct_accept_tests::TestCa;
+    use crate::sc_tls::{BuiltWith, DirectAcceptConfig, ScPortTls};
+    let ca = TestCa::generate();
+    let (first, second) = (ScPortTls::new(ca.node()), ScPortTls::new(ca.node()));
+    let off = |port: &ScPortTls, role: DirectRole| {
+        let mut changes = bacnet_types::sc_port::ScPortChanges::default();
+        match role {
+            DirectRole::Outbound => changes.direct_initiate = Some(false),
+            DirectRole::Accepted => changes.direct_accept = Some(false),
+        }
+        let both = BuiltWith {
+            initiate: true,
+            accept: true,
+            ..Default::default()
+        };
+        port.prepare(&changes, both).unwrap().swap().unwrap().run();
+    };
+    let link = ScTransport::new(LoopbackWebSocket::pair().0, [1; 6])
+        .with_device_uuid([1; 16])
+        .with_direct_port_tls(&first);
+    let address = "127.0.0.1:0".parse().unwrap();
+    let accept = DirectAcceptConfig::for_port(address, [1; 6], [1; 16], &first);
+    let (link, mut listener) = link.with_direct_listener(accept).await.unwrap();
+    let link = link.with_direct_port_tls(&second);
+    assert!(first.binds_direct(&link.direct_membership), "its listener");
+    assert!(second.binds_direct(&link.direct_membership), "its dials");
+
+    let (_, trust) = first.for_direct(DirectRole::Accepted).unwrap();
+    let claim = Claim::unverified([0x43; 16], [0x02, 0, 0, 0, 0, 0x43]);
+    let reserved =
+        (link.direct_membership).reserve(claim, [1; 16], [1; 6], DirectRole::Accepted, 4);
+    let member = reserved.unwrap().under(Some(trust)).commit();
+    off(&first, DirectRole::Outbound);
+    assert_eq!(link.direct_initiates_for_test(), Some(true));
+    assert!(member.is_current(), "only initiate was turned off");
+    off(&second, DirectRole::Outbound);
+    assert_eq!(link.direct_initiates_for_test(), Some(false));
+    off(&first, DirectRole::Accepted);
+    assert!(!member.is_current(), "the first port's activation left it");
+    listener.stop().await;
 }

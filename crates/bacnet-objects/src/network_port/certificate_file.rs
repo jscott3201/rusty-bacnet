@@ -24,7 +24,8 @@
 //! one way in is `CertificateFile::write`, which only the database's
 //! [`apply_sc_certificate_write_internal`](crate::database::ObjectDatabase::apply_sc_certificate_write_internal)
 //! reaches, with a change token (`sc_change`). The signing request's File
-//! takes no write at all.
+//! takes no write at all: the server puts the request in it, at its start
+//! and after an activation that changes the operational certificate.
 //!
 //! **A write carries a whole certificate.** A stream write must start at
 //! the File's first octet, be one PEM `CERTIFICATE` block and nothing
@@ -37,8 +38,11 @@
 //! reach it.
 //!
 //! **Read_Only** reads FALSE on the operational and issuer Files of a port
-//! that takes changes (`ScPort::takes_changes`) and lends no hub, and
-//! TRUE on any other: where no write can take effect. The database sets
+//! that takes changes (`ScPort::takes_changes`), and TRUE on any other:
+//! where no write can take effect. On a port that lends a hub it reads
+//! FALSE too, as Clauses 12.56.Y24 and Y25 have these Files take writes,
+//! and every write is refused by a local rule the PICS names (Decision
+//! (maintainer, 2026-12-07)). The database sets
 //! it at a publication and when a server takes the ports; a write is
 //! judged against the port as it stands then, whatever Read_Only read.
 //! A File reads what was last written to it; whether that is in effect is
@@ -170,7 +174,8 @@ impl CertificateFile {
     }
 
     /// Hold `pem`, which [`check_in_force`](Self::check_in_force) passed,
-    /// whatever Read_Only reads: the start's, not a peer's write.
+    /// whatever Read_Only reads: the server's at its start or, for the
+    /// signing request, after an activation, not a peer's write.
     pub(crate) fn set_in_force(&mut self, pem: &[u8]) {
         self.file.set_data(pem.to_vec());
     }

@@ -19,7 +19,7 @@ use bacnet_types::sc_port::{ScPortCertificatePems, ScPortChanges, ScPortStatus};
 use bytes::BytesMut;
 use tokio::net::TcpListener;
 
-use super::{Functions, ScPortTls};
+use super::{BuiltWith, ScPortTls};
 use crate::port::TransportPort;
 use crate::sc::direct_membership::{Claim, DirectMembership, DirectRole};
 use crate::sc::direct_socket::DirectDialer;
@@ -34,9 +34,10 @@ const PEER_VMAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x02];
 const PEER_UUID: [u8; 16] = [0x43; 16];
 const NPDU: &[u8] = &[1, 0, 0x30];
 /// Both roles, as a link built with a listener and a direct dialer has.
-const BOTH: Functions = Functions {
+const BOTH: BuiltWith = BuiltWith {
     initiate: true,
     accept: true,
+    device_uuid: [0; 16],
 };
 
 /// Two CAs, and the node's and a peer's leaves from the first, each named
@@ -377,9 +378,9 @@ async fn the_accept_setting_seals_and_reopens_the_listener() {
     let again = reach(addr, site.peer(&site.first)).await.unwrap();
     assert_eq!(connect(&again).await, ScFunction::ConnectAccept);
 
-    let unbuilt = Functions {
+    let unbuilt = BuiltWith {
         initiate: true,
-        accept: false,
+        ..Default::default()
     };
     let Err(refusal) = port.prepare(&accept_set_to(true), unbuilt) else {
         panic!("no listener was built");

@@ -49,6 +49,7 @@
 //! [`NOTIFICATION_RESERVE`]: bacnet_endpoint_core::coordinator::NOTIFICATION_RESERVE
 
 use bacnet_objects::host::DeviceRuntime;
+use bacnet_objects::network_port::ScPortAtStart;
 use std::any::Any;
 use std::future::Future;
 
@@ -65,6 +66,7 @@ use super::reinitialize::ReinitializeAudit;
 use super::*;
 use crate::device_view::DeviceExecution;
 use bacnet_types::error::Refusal;
+use bacnet_types::sc_port::ScPortBeforeDial;
 
 /// Where the dispatch loop takes its APDUs from.
 pub(super) trait Apdus: Send + 'static {
@@ -347,6 +349,14 @@ impl<T: TransportPort + 'static> crate::host::NodeServerBuilder for ServerBuilde
             reinitialize_handler: self.config.on_reinitialize.is_some(),
             device_storage: self.config.device_storage_path.is_some(),
         }
+    }
+
+    fn restore_sc_ports_before_dial(
+        &self,
+        ports: &[ScPortAtStart],
+        link: &dyn ScPortBeforeDial,
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        super::sc_port_start::restore_before_dial(ports, &self.config, link)
     }
 
     fn check_node(

@@ -2,9 +2,6 @@
 //! connection requests: which ports serve them, what they read from a
 //! lent hub and from the link's listener, and the bounds the port applies
 //! to whatever either hands it.
-//!
-//! The rows are reached at claim 24 past the port's refusal
-//! (`claim_for_tests`, design note §4.3).
 
 use super::*;
 use crate::property_metadata::{
@@ -98,7 +95,8 @@ fn port(hub: Option<&Arc<Hub>>, accepts: bool) -> (NetworkPortObject, Arc<Link>)
     let mut port =
         NetworkPortObject::new_sc_with_profile(2, "port-2", 7, VMAC, 1476, profile).unwrap();
     port.lend_sc_status_internal(Some(link.clone()));
-    port.claim_for_tests(ProtocolRevision::R24);
+    port.tell_claim(ProtocolRevision::R24, &crate::traits::ClaimToken::new())
+        .unwrap();
     (port, link)
 }
 
@@ -211,7 +209,8 @@ fn the_rows_follow_the_lent_hub_and_the_listener() {
     }
     // Below claim 24 the identifiers don't exist, hub or no hub.
     let (mut port, _) = port(Some(&hub), true);
-    port.claim_for_tests(ProtocolRevision::R23);
+    port.tell_claim(ProtocolRevision::R23, &crate::traits::ClaimToken::new())
+        .unwrap();
     for property in HUB_ROWS
         .into_iter()
         .chain([P::SC_FAILED_CONNECTION_REQUESTS])

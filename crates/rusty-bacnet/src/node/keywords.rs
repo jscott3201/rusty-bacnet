@@ -241,7 +241,7 @@ impl DeviceKeywords<'_, '_> {
             self.segmentation_supported.value.inner,
             requests.apdu_segment_timeout_ms,
             uuid,
-            (self.protocol_revision.value, link.secure_connect()),
+            self.protocol_revision.value,
         )?
         .resolve(link.capacity(instance))
         .map_err(|error| PyValueError::new_err(error.to_string()))?;

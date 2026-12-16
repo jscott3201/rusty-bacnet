@@ -285,6 +285,10 @@ pub use hub::ScHubLink;
 
 #[cfg(feature = "sc-tls")]
 mod hub {
+    use bacnet_types::sc_port::{
+        ScPortBeforeDial, ScPortCertificatePems, ScPortChanges, ScPortRefusal, ScPortSettings,
+    };
+
     use super::*;
     use crate::sc::ScHubDialer;
     use crate::sc_tls::TlsWebSocket;
@@ -416,9 +420,39 @@ mod hub {
             MacAddr::from_slice(peer)
         }
 
-        /// The dialer's port configuration: every hub dial goes through it.
-        fn sc_port(&self) -> Option<&dyn bacnet_types::sc_port::ScPortBeforeDial> {
-            Some(self.hubs.port_tls())
+        /// This link, whose every hub dial goes through the dialer's port
+        /// configuration.
+        fn sc_port(&self) -> Option<&dyn ScPortBeforeDial> {
+            Some(self)
+        }
+    }
+
+    impl ScPortBeforeDial for ScHubLink {
+        fn settings(&self) -> ScPortSettings {
+            let mut settings = ScPortSettings::default();
+            self.hubs.describe(&mut settings);
+            if let Some(reconnect) = &self.settings.reconnect {
+                reconnect.describe(&mut settings);
+            }
+            settings.disconnect_wait = self.settings.disconnect_wait;
+            settings.heartbeat = self.settings.heartbeat_interval;
+            settings.device_uuid = self.settings.device_uuid;
+            settings
+        }
+
+        fn certificates(&self) -> Result<ScPortCertificatePems, ScPortRefusal> {
+            self.hubs.port_tls().certificates()
+        }
+
+        fn signing_request(&self) -> Result<Vec<u8>, ScPortRefusal> {
+            (self.hubs.port_tls().before_dial(self.settings())).signing_request()
+        }
+
+        fn restore_stored(
+            &self,
+            stored: &ScPortChanges,
+        ) -> Result<Option<ScPortRefusal>, ScPortRefusal> {
+            self.hubs.port_tls().restore_stored(stored)
         }
     }
 }

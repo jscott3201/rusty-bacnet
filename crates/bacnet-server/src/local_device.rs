@@ -46,27 +46,6 @@ pub(crate) fn prepare_database(
     }
 }
 
-/// Refuse a claimed Protocol_Revision a device on these links can't make
-/// yet: past [`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT) on BACnet/SC, whose
-/// Network Port object lacks what revision 24 asks of one (#2852). A link
-/// is known only at start, so the check is here and not on the identity.
-///
-/// `link` is the transport's own, and `attached` each link of the router
-/// ports a router's application port stands on
-/// ([`TransportPort::attached_data_links`](bacnet_transport::port::TransportPort::attached_data_links)),
-/// so a device hosted on a router with a BACnet/SC port is held to that
-/// port's limit too.
-pub(crate) fn check_claim_on_links(
-    identity: &DeviceIdentity,
-    link: Option<DataLink>,
-    attached: &[DataLink],
-) -> Result<(), Error> {
-    for link in link.into_iter().chain(attached.iter().copied()) {
-        identity.protocol_revision().check_data_link(link)?;
-    }
-    Ok(())
-}
-
 /// Refuse an identity, or a database `db`, whose BACnet/SC ports don't fit
 /// the links it starts on (#2852): on a BACnet/SC link of its own (`link`),
 /// each must carry its VMAC, `local_mac`, when that is given; beside one a

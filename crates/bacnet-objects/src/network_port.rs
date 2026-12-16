@@ -64,7 +64,7 @@ pub use sc_change::{
 pub use sc_persistence::FileScPortPersistence;
 pub use sc_persistence::{ScPortPersistence, ScPortSnapshot};
 pub use sc_profile::{ScCertificateFiles, ScHubFunction, ScPortProfile};
-pub use sc_start::ScPortAtStart;
+pub use sc_start::{ScPortAtStart, check_sc_link_has_port};
 
 /// Where a port's Network_Type comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,18 +346,12 @@ impl BACnetObject for NetworkPortObject {
         metadata::for_object(self)
     }
 
-    // Only a BACnet/SC port refuses a claim: from 24 for now (`sc`).
-    fn check_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
-        self.check_sc_claim(claimed)
-    }
-
     // The claim moves only a BACnet/SC port's Network_Type and rows.
     fn tell_claim(
         &mut self,
         claimed: ProtocolRevision,
         _: &crate::traits::ClaimToken,
     ) -> Result<(), RevisionError> {
-        self.check_sc_claim(claimed)?;
         self.claimed = claimed;
         Ok(())
     }
