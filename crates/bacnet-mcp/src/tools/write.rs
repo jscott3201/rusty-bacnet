@@ -150,6 +150,11 @@ fn output() -> Value {
                     "outcome": { "type": "object" },
                     "applied": { "type": ["boolean", "null"] },
                     "ledger_id": { "type": ["integer", "null"] },
+                    "audit": {
+                        "type": "string",
+                        "description": "Why the audit log doesn't hold this outcome; left out \
+                                        when it does",
+                    },
                 },
                 "required": ["target", "outcome", "applied", "ledger_id"],
             },

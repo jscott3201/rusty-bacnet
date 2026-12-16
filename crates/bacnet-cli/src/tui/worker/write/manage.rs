@@ -8,7 +8,7 @@
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::limits::RequestLimits;
 use bacnet_tool::class::Class;
-use bacnet_tool::safety::desk::{Caller, ENDED};
+use bacnet_tool::safety::desk::{Caller, ENDED, Sent};
 use bacnet_tool::safety::{reach, turn};
 use bacnet_transport::port::TransportPort;
 
@@ -57,8 +57,18 @@ impl Runner<'_> {
         let mut fields = request.audit_json();
         drop(request);
         fields["outcome"] = outcome.json();
-        self.desk.record(&self.caller(sink), event, fields).await;
-        let outcomes = vec![(label, outcome)];
+        let recorded = (self.desk)
+            .try_record(&self.caller(sink), event, fields)
+            .await;
+        if let Err(error) = &recorded {
+            tracing::error!("{error}");
+        }
+        let outcomes = vec![Sent {
+            label,
+            outcome,
+            entry: None,
+            audit: recorded.err(),
+        }];
         tell(sink, SafetyEvent::Done { req, outcomes }).await;
     }
 }

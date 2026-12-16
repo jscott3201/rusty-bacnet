@@ -1614,7 +1614,10 @@ parameters, priority, pre-image and outcome (ack, error class and code,
 denied, reject, abort, timeout or not sent). An outcome's `class`, `code` and
 `reason` are strings: the name, or the decimal number for a value without one
 (`"WRITE_ACCESS_DENIED"`, `"300"`). A `sending` record goes in before
-each request. Arming, disarming, refusals, declined confirmations, reverts and
+each write or revert; when it can't be written (a full disk, say), nothing is
+sent, the ledger goes back as it was, and the result says why. A request that
+went but whose outcome can't be recorded can't be called back: its result
+says the record is missing (#2969). Arming, disarming, refusals, declined confirmations, reverts and
 kept entries are recorded too; a session that ran out shows as
 `write-session (expired)`. Fields
 named for a secret (`password`, `token`, `authorization`, `secret`, `key`) are
@@ -2482,7 +2485,10 @@ writes, and sends a number as the datatype the property holds (`72` to a
 REAL property is a REAL), as the TUI does. The output lists each write
 with its ledger entry; with `--json` it is
 `{"status":"ok","message":"OK","device":1234,"tier":"T1","results":[{"target":...,"outcome":...,"applied":true,"ledger_id":7}]}`
-(`ledger_id` is `null` for a write with nothing to revert). A write the
+(`ledger_id` is `null` for a write with nothing to revert). A write that went
+but whose outcome couldn't be recorded in the audit log has a line on stderr
+saying so, or an `audit` field in its JSON result giving the reason; the
+command still succeeds, as the write did (#2969). A write the
 device doesn't acknowledge fails the command (status 1), naming each such
 write and how it ended; the ledger keeps the ones that went.
 

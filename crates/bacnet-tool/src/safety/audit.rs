@@ -107,6 +107,10 @@ impl Audit {
     /// on the blocking pool; the file's lock is held only there, never
     /// across an await.
     pub async fn record(&self, level: Level, event: &str, fields: Value) -> Result<(), String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = testing::injected(event) {
+            return Err(error);
+        }
         let file = Arc::clone(&self.file);
         let context = self.context.clone();
         let mut fields = fields;
@@ -130,6 +134,38 @@ impl Audit {
         })
         .await
         .map_err(|e| format!("the audit writer failed: {e}"))?
+    }
+}
+
+/// A seam for tests, other crates' too (the `test-support` feature): fail
+/// records asked for on this thread, on every platform, as a full disk
+/// would, with nothing written. Not a stable API.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod testing {
+    use std::cell::RefCell;
+
+    type Fails = Box<dyn FnMut(&str) -> bool>;
+
+    thread_local! {
+        static FAILS: RefCell<Option<Fails>> = const { RefCell::new(None) };
+    }
+
+    /// From now on, fail each record on this thread whose event `fails`
+    /// picks; it is asked once a record, in order, so it can count them.
+    pub fn fail_records(fails: impl FnMut(&str) -> bool + 'static) {
+        FAILS.with(|f| *f.borrow_mut() = Some(Box::new(fails)));
+    }
+
+    /// Write every record again.
+    pub fn write_records() {
+        FAILS.with(|f| *f.borrow_mut() = None);
+    }
+
+    pub(super) fn injected(event: &str) -> Option<String> {
+        FAILS
+            .with(|f| f.borrow_mut().as_mut().is_some_and(|fails| fails(event)))
+            .then(|| "cannot write the audit log: injected failure".into())
     }
 }
 

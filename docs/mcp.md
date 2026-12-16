@@ -624,7 +624,8 @@ so it takes back that one change and nothing another commander did.
   in `crates/bacnet-tool/src/safety/tiers.rs`). The
   result names each write's `outcome` (the
   TUI's outcome JSON), `applied` (true, false, or null when unknown) and
-  `ledger_id`, with a `revert` hint; when a write isn't acknowledged it is
+  `ledger_id`, with a `revert` hint, and `audit`, why, when the audit log
+  couldn't record that outcome; when a write isn't acknowledged it is
   an error result (`error`: `timeout` with `applied: "unknown"`, `bacnet`,
   `failed` or `refused`) holding the same rows.
 - **Approval.** The first call reads the targets (the TUI's pre-read) and
@@ -676,7 +677,10 @@ so it takes back that one change and nothing another commander did.
   holder, when another process holds it), reads the targets again, refuses a preview
   that changed (`stale`, audited as a stale decline), records each write as
   `sending` in the ledger and the audit log, sends, and settles; a timeout
-  leaves the entry `unknown`. The lock is released after. A planned write
+  leaves the entry `unknown`. A write that either can't record first isn't
+  sent, nor is any other write of its call: it is an error result
+  (`refused`, each outcome `not-sent`) and the ledger goes back as it was
+  (#2969). The lock is released after. A planned write
   and a revert run on such a task too. Once a write is handed to its task
   the call never answers that nothing was sent: a cancel only stops the
   waiting, and a call past its budget answers `error: "pending"` with the

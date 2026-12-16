@@ -27,6 +27,7 @@ pub(crate) use bacnet_tool::safety::{Stored, plan};
 
 use self::ledger::{Entry, OpenError};
 use super::profile::Safety;
+use bacnet_tool::safety::desk::Sent;
 
 /// Why the session's ledger file can't be used (#2985), kept in parts so
 /// the ledger view shows the reason first and the file on a line of its
@@ -192,13 +193,12 @@ pub(crate) enum SafetyEvent {
         /// The preview.
         preview: Box<Preview>,
     },
-    /// Writes, or a device management request, ended: each target's label
-    /// and outcome.
+    /// Writes, or a device management request, ended: each target's result.
     Done {
         /// The request it answers.
         req: u64,
         /// Per write.
-        outcomes: Vec<(String, Outcome)>,
+        outcomes: Vec<Sent>,
     },
     /// The ledger changed.
     Ledger(Vec<Entry>),
@@ -208,8 +208,9 @@ pub(crate) enum SafetyEvent {
         req: u64,
         /// Entries that could not be reverted.
         failed: usize,
-        /// Each entry confirmed but not reverted, by its label, with the
-        /// outcome that says why (#2988).
-        left: Vec<(String, Outcome)>,
+        /// Each entry confirmed but not reverted, its outcome saying why
+        /// (#2988), and each reverted whose outcome the audit log doesn't
+        /// hold (#2969).
+        left: Vec<Sent>,
     },
 }

@@ -535,7 +535,8 @@ Hardening after review (#964):
 - While a session's write worker runs it holds `ledger.lock` in the workspace
   (`std::fs::File::try_lock`, so `flock` or `LockFileEx`); another session on
   the profile can't arm and names the holder's process id where it can.
-- A `sending` audit record precedes each request; on the next launch an
+- A `sending` audit record precedes each write or revert, which isn't sent
+  without it (#2969); on the next launch an
   earlier run's `sending` entries become `unknown` and are audited so.
   Revert goes by latest write and looks for an undiscovered device first.
 - Raising the write policy (or a profile with no recorded authorized policy,

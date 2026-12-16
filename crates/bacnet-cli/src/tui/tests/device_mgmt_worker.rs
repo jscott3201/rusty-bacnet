@@ -117,7 +117,7 @@ async fn a_request_to_an_address_another_device_holds_sends_nothing() {
     let mut outcome = None;
     site.pump_events_until(|event| match event {
         WorkerEvent::Safety(SafetyEvent::Done { req: 4, outcomes }) => {
-            outcome = outcomes.first().map(|(_, outcome)| outcome.clone());
+            outcome = outcomes.first().map(|sent| sent.outcome.clone());
             true
         }
         _ => false,

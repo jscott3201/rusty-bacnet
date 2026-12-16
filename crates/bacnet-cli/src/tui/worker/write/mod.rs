@@ -280,9 +280,8 @@ struct Runner<'a> {
     armed: Armed,
 }
 
-/// A lent job's run: each target's label and outcome, when it ends.
-pub(crate) type Running<'a> =
-    std::pin::Pin<Box<dyn Future<Output = Vec<(String, Outcome)>> + Send + 'a>>;
+/// A lent job's run: each target's result, when it ends.
+pub(crate) type Running<'a> = std::pin::Pin<Box<dyn Future<Output = Vec<Sent>> + Send + 'a>>;
 
 /// A job another front end runs on this session's desk: an attached
 /// agent's write or revert (#2185). It reports each target's outcome.
@@ -375,11 +374,6 @@ pub(crate) async fn run<T: TransportPort + 'static, J: Lent>(
         }
     }
     // A job still queued is dropped unrun: its agent hears nothing was sent.
-}
-
-/// The outcomes as the app shows them.
-fn outcomes(sent: Vec<Sent>) -> Vec<(String, Outcome)> {
-    sent.into_iter().map(|s| (s.label, s.outcome)).collect()
 }
 
 /// The reason a `declined` record gives for a confirmation its session's
@@ -567,13 +561,12 @@ impl<'a> Runner<'a> {
                     sink,
                     missing: None,
                 };
-                let sent = self
+                let outcomes = self
                     .desk
                     .execute(client, rate, &caller, &preview, dangerous)
                     .await;
                 // The ledger first, so the UI never shows a result without it.
                 tell(sink, SafetyEvent::Ledger(self.desk.entries())).await;
-                let outcomes = outcomes(sent);
                 tell(sink, SafetyEvent::Done { req, outcomes }).await;
             }
             SafetyCommand::Revert { req, entries } => {
@@ -602,14 +595,19 @@ impl<'a> Runner<'a> {
                     let fields = json!({ "why": "stale", "detail": detail, "revert": ids });
                     self.desk.record(&caller, "declined", fields).await;
                 }
-                let mut left: Vec<(String, Outcome)> = stale
+                let mut left: Vec<Sent> = stale
                     .iter()
-                    .map(|e| (e.label(), Outcome::NotSent(STALE.into())))
+                    .map(|e| Sent {
+                        label: e.label(),
+                        outcome: Outcome::NotSent(STALE.into()),
+                        entry: Some(e.id),
+                        audit: None,
+                    })
                     .collect();
                 let confirmed = |e: &Entry| entries.contains(e);
                 let done = self.desk.revert(client, rate, &caller, confirmed).await;
-                let unsent = done.into_iter().filter(|(_, o)| o.applied() != Some(true));
-                left.extend(unsent.map(|(entry, outcome)| (entry.label(), outcome)));
+                let told = |s: &Sent| s.outcome.applied() != Some(true) || s.audit.is_some();
+                left.extend(done.into_iter().map(Sent::from).filter(told));
                 let ledger = self.desk.entries();
                 let failed = ledger.len();
                 tell(sink, SafetyEvent::Ledger(ledger)).await;

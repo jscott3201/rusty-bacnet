@@ -1,0 +1,208 @@
+//! The desk and an audit log it can't write (#2969), against the scripted
+//! device: a write or a revert whose `sending` record fails isn't sent, and
+//! the ledger and its file stay as they were; an outcome record that fails
+//! changes nothing already sent, and the result says it is missing. The
+//! records fail through the log's own test seam, so on every platform.
+
+use serde_json::Value;
+
+use super::*;
+use crate::safety::audit;
+use crate::safety::audit::testing::{fail_records, write_records};
+
+/// The ledger's file in `dir`, byte for byte.
+fn file(dir: &Path) -> Vec<u8> {
+    std::fs::read(dir.join(crate::safety::ledger::FILE)).unwrap()
+}
+
+/// The audit log's records in `dir`: each event and its outcome's result.
+fn events(dir: &Path) -> Vec<(String, Value)> {
+    let text = std::fs::read_to_string(dir.join(audit::FILE)).unwrap();
+    text.lines()
+        .map(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            let event = record["event"].as_str().unwrap().to_string();
+            (event, record["outcome"]["result"].clone())
+        })
+        .collect()
+}
+
+/// The writes that went out, WritePropertyMultiple included.
+fn written(lab: &Lab) -> usize {
+    use ConfirmedServiceChoice as Service;
+    requests(&lab.sent)
+        .iter()
+        .filter(|(service, _)| {
+            [Service::WRITE_PROPERTY, Service::WRITE_PROPERTY_MULTIPLE].contains(service)
+        })
+        .count()
+}
+
+/// `specs` planned as they stand at A now.
+async fn planned(desk: &Desk, lab: &Lab, specs: &[WriteSpec]) -> Preview {
+    let batch = specs.len() > 1;
+    desk.prepare(&lab.client, &lab.rate, &Armed, specs, batch, false)
+        .await
+        .unwrap()
+}
+
+/// A lab with device 7 known at A, and a desk holding one applied write of
+/// 5 at priority 12 there; the send log cleared.
+async fn wrote_one(dir: &Path) -> (Lab, Desk) {
+    let lab = lab().await;
+    lab.client.add_device(DEVICE, &A).await.unwrap();
+    let mut desk = Desk::open(Some(dir), context(), Origin::default());
+    let preview = planned(&desk, &lab, &[spec(at(&A))]).await;
+    let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+    assert_eq!((&done[0].outcome, &done[0].audit), (&Outcome::Ack, &None));
+    lab.sent.clear();
+    (lab, desk)
+}
+
+/// A write that would join an entry already in the ledger, and one that
+/// would make a new entry: with no `sending` record, neither is sent, the
+/// result says why, and the ledger and its file are the ones before. Once
+/// the log takes records again, the same write goes.
+#[tokio::test(start_paused = true)]
+async fn a_write_the_audit_log_cannot_record_first_is_not_sent() {
+    for priority in [12, 13] {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, mut desk) = wrote_one(dir.path()).await;
+        let (entries, bytes) = (desk.entries(), file(dir.path()));
+        let next = WriteSpec {
+            value: Some("6".into()),
+            priority: Some(priority),
+            ..spec(at(&A))
+        };
+        let preview = planned(&desk, &lab, &[next]).await;
+
+        fail_records(|event| event == "sending");
+        let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+        write_records();
+        let Outcome::NotSent(why) = &done[0].outcome else {
+            panic!("{done:?}");
+        };
+        assert!(
+            why.contains("could not be recorded first") && why.contains("audit log"),
+            "{why}"
+        );
+        assert_eq!((done[0].entry, &done[0].audit), (None, &None));
+        assert_eq!(written(&lab), 0, "@{priority}");
+        assert_eq!(desk.entries(), entries, "@{priority}");
+        assert_eq!(file(dir.path()), bytes, "@{priority}");
+        let last = events(dir.path()).pop().unwrap();
+        assert_eq!(last, ("write".into(), "not-sent".into()));
+
+        let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+        assert_eq!(done[0].outcome, Outcome::Ack, "@{priority}");
+        assert_eq!(written(&lab), 1, "@{priority}");
+    }
+}
+
+/// A preview of two writes whose second can't be recorded sends neither,
+/// though the first was: both are reported, and recorded, as not sent.
+#[tokio::test(start_paused = true)]
+async fn a_batch_with_one_write_unrecorded_sends_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lab, mut desk) = wrote_one(dir.path()).await;
+    let (entries, bytes) = (desk.entries(), file(dir.path()));
+    let before = events(dir.path()).len();
+    let out_of_service = WriteSpec {
+        property: PropertyIdentifier::OUT_OF_SERVICE,
+        value: Some("true".into()),
+        priority: None,
+        ..spec(at(&A))
+    };
+    let preview = planned(&desk, &lab, &[spec(at(&A)), out_of_service]).await;
+
+    let mut sending = 0;
+    fail_records(move |event| {
+        sending += usize::from(event == "sending");
+        event == "sending" && sending == 2
+    });
+    let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+    write_records();
+    assert_eq!(done.len(), 2);
+    for sent in &done {
+        assert!(matches!(sent.outcome, Outcome::NotSent(_)), "{done:?}");
+    }
+    assert_eq!(written(&lab), 0);
+    assert_eq!(desk.entries(), entries);
+    assert_eq!(file(dir.path()), bytes);
+    let (write, not_sent) = ("write".to_string(), Value::from("not-sent"));
+    assert_eq!(
+        events(dir.path())[before..],
+        [
+            ("sending".into(), Value::Null),
+            (write.clone(), not_sent.clone()),
+            (write, not_sent)
+        ]
+    );
+}
+
+/// A write already sent whose outcome can't be recorded stands: it is
+/// acknowledged and in the ledger, and its result says the audit log
+/// doesn't hold it, and why.
+#[tokio::test(start_paused = true)]
+async fn a_sent_write_says_its_outcome_is_not_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lab, mut desk) = wrote_one(dir.path()).await;
+    let next = WriteSpec {
+        priority: Some(13),
+        ..spec(at(&A))
+    };
+    let preview = planned(&desk, &lab, &[next]).await;
+    fail_records(|event| event != "sending");
+    let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+    write_records();
+    assert_eq!(done[0].outcome, Outcome::Ack);
+    assert_eq!(written(&lab), 1);
+    assert_eq!(desk.entries().len(), 2, "its entry is kept");
+    assert_eq!(done[0].entry, Some(desk.entries()[1].id));
+    let why = done[0].audit.as_deref().unwrap();
+    assert!(why.contains("cannot write the audit log"), "{why}");
+    let line = done[0].describe();
+    assert!(
+        line.starts_with("acknowledged; not recorded in the audit log: ") && line.ends_with(why),
+        "{line}"
+    );
+    let last = events(dir.path()).pop().unwrap();
+    assert_eq!(last, ("sending".into(), Value::Null));
+}
+
+/// A revert is a write (#2968): it is recorded as `sending` once its target
+/// was read and before it goes. Not recorded, it isn't sent, and the entry,
+/// the slot and the file stay; its outcome unrecorded, it stands and says so.
+#[tokio::test(start_paused = true)]
+async fn a_revert_goes_only_once_it_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lab, mut desk) = wrote_one(dir.path()).await;
+    let (entries, bytes) = (desk.entries(), file(dir.path()));
+    let slots = slots_at(&lab.slots, &A);
+
+    fail_records(|event| event == "sending");
+    let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
+    write_records();
+    assert!(
+        matches!(&done[0].outcome, Outcome::NotSent(why)
+            if why.contains("could not be recorded first") && why.contains("the entry stays")),
+        "{done:?}"
+    );
+    assert_eq!(written(&lab), 0);
+    assert_eq!(slots_at(&lab.slots, &A), slots);
+    assert_eq!(desk.entries(), entries);
+    assert_eq!(file(dir.path()), bytes);
+
+    let before = events(dir.path()).len();
+    fail_records(|event| event == "revert");
+    let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
+    write_records();
+    assert_eq!(done[0].outcome, Outcome::Ack);
+    assert!(done[0].audit.is_some(), "{done:?}");
+    assert_eq!(written(&lab), 1);
+    assert!(desk.entries().is_empty());
+    assert_eq!(
+        events(dir.path())[before..],
+        [("sending".into(), Value::Null)]
+    );
+}
