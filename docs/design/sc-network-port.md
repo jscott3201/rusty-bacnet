@@ -2522,9 +2522,8 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   probe saves, a change as a change, so a dial that then fails loses
   nothing; and that probe still runs on the running link, where a failure
   of the moment is judged. Each start at 24 therefore saves twice. The SC
-  server builder, the
-  endpoint's node and Python's server and node call it (Decision (lead,
-  2026-12-16)), the last three through
+  server builder, the endpoint's node and Python's server and node call
+  it (Decision (lead, 2026-12-16)), the last three through
   `NodeServerBuilder::restore_sc_ports_before_dial`. It takes the ports
   (`ScPortAtStart::of` reads one from an object no database holds yet),
   so a Python node runs it inside its link's open, while its objects are

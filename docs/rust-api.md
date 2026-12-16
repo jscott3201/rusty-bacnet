@@ -13893,11 +13893,11 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   durable refuses the claim instead: `ScPortPersistence::save` returns
   `ScPortSaveError::NeverDurable` with the reason, and any other error as
   `ScPortSaveError::Failed`, which `?` makes of an `Error`.
-  `FileScPortPersistence` is such storage **on Windows**, until #3078, and on a
+  `FileScPortPersistence` can never do so **on Windows**, until #3078, or on a
   file system that can't synchronize a directory: supply an
-  `ScPortPersistence` of your own there, or claim 23. The PICS a running server generates says who decides changes to
-  the port, what a write may name and where an activated change is kept
-  (`Pics::sc_ports`). When changes can't be activated it says that and why, and
+  `ScPortPersistence` of your own there, or claim 23. The PICS a running
+  server generates says who decides changes to the port, what a write may name
+  and where an activated change is kept (`Pics::sc_ports`). When changes can't be activated it says that and why, and
   lists nothing a peer could change. It says the policy is asked only when the
   server asks it: a `ServerPolicy` that keeps the default
   `authorize_sc_port_change`, which refuses every change, returns `false` from
