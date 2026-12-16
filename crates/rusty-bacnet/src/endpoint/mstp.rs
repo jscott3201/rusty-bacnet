@@ -6,10 +6,7 @@
 use std::time::Duration;
 
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::link::MstpLink;
 use bacnet_endpoint::{Node, RequestSettings};
-use bacnet_transport::mstp::{Echo, MstpConfig, SerialPort};
-use bacnet_transport::mstp_serial::{SerialConfig, TokioSerialPort};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -24,61 +21,14 @@ use crate::node::Running;
 use crate::node::identity::{
     build_database, build_identity, not_running, owner_error, parse_device_uuid,
 };
+use crate::node::links::mstp::{MstpLinkKeywords, MstpLinkSettings};
 use crate::types::{PyReadAccessSpec, PySegmentation};
-
-/// The largest `max_apdu` the link carries, which the identity may
-/// advertise: 480 with standard frames, 1476 with extended ones.
-fn mstp_max_apdu(extended_frames: bool) -> u16 {
-    MstpConfig {
-        extended_frames,
-        ..MstpConfig::default()
-    }
-    .max_apdu_length()
-}
-
-/// The link over `serial` whose transport takes `link`.
-fn link_builder<S: SerialPort>(serial: S, link: &MstpConfig) -> MstpLink<S> {
-    MstpLink::from_config(serial, link.clone())
-}
-
-/// The link configuration an endpoint's keywords describe.
-fn link_config(
-    mac: u8,
-    max_master: u8,
-    max_info_frames: u8,
-    baud: u32,
-    extended_frames: bool,
-    timing: MstpTiming,
-) -> MstpConfig {
-    timing.apply(MstpConfig {
-        this_station: mac,
-        max_master,
-        max_info_frames,
-        baud_rate: baud,
-        extended_frames,
-        ..MstpConfig::default()
-    })
-}
 
 /// Owned, validated MS/TP endpoint startup configuration (no I/O here).
 #[derive(Clone)]
 struct MstpEndpointConfig {
-    serial_port: String,
-    #[cfg(test)]
-    serial_opener: Option<lifecycle_tests::SerialOpener>,
-    baud: u32,
-    mac: u8,
-    max_master: u8,
-    max_info_frames: u8,
-    /// Extended frames (Types 32 and 33) on the link, and APDUs of up to
-    /// 1476 (#1663).
-    extended_frames: bool,
-    /// What the port hears while it sends, from `mstp_echo` and
-    /// `mstp_echo_grace_ms`, checked at construction (#1663).
-    echo: Echo,
-    /// The transmit-latency pad and the host timeouts, checked at
-    /// construction.
-    timing: MstpTiming,
+    /// The link keywords, read by the reader `BACnetNode.mstp` has (#2617).
+    link: MstpLinkSettings,
     identity: DeviceIdentity,
     queue_capacity: usize,
     apdu_timeout_ms: u64,
@@ -96,48 +46,10 @@ mod lifecycle_tests;
 #[cfg(test)]
 #[path = "mstp_options_tests.rs"]
 mod options_tests;
-#[cfg(test)]
-type EndpointSerial = lifecycle_tests::TestSerial;
-#[cfg(not(test))]
-type EndpointSerial = TokioSerialPort;
-
 impl MstpEndpointConfig {
-    /// The link configuration the keywords describe, as the builder will
-    /// make it.
-    fn link(&self) -> MstpConfig {
-        link_config(
-            self.mac,
-            self.max_master,
-            self.max_info_frames,
-            self.baud,
-            self.extended_frames,
-            self.timing,
-        )
-    }
-
-    /// Open the serial port, declaring the echo the keywords asked for, so
-    /// the declared echo can't be lost between the two.
-    fn open_serial(&self) -> PyResult<EndpointSerial> {
-        let serial_config = SerialConfig {
-            port_name: self.serial_port.clone(),
-            baud_rate: self.baud,
-        };
-        // A port that doesn't open is BacnetTransportError (#1833).
-        #[cfg(not(test))]
-        let serial = TokioSerialPort::open(&serial_config).map_err(crate::errors::to_py_err)?;
-        #[cfg(test)]
-        let serial = match &self.serial_opener {
-            Some(open) => open(&serial_config)?,
-            None => lifecycle_tests::TestSerial::Real(
-                TokioSerialPort::open(&serial_config).map_err(crate::errors::to_py_err)?,
-            ),
-        };
-        Ok(serial.with_echo(self.echo))
-    }
-
     async fn prepare(self, objects: Vec<PendingObject>) -> PyResult<Running> {
         let config = self;
-        let serial = config.open_serial()?;
+        let link = config.link.open()?;
         let boxes = build_pending_boxes(&objects)?;
         let mut db = build_database(&config.identity, boxes, config.server.device_storage())?;
         if let Some(source) = &config.source_audit {
@@ -147,7 +59,7 @@ impl MstpEndpointConfig {
             .with_apdu_timeout(Duration::from_millis(config.apdu_timeout_ms))
             .with_apdu_retries(config.apdu_retries)
             .with_min_request_interval(Duration::from_millis(config.min_request_interval_ms));
-        let mut builder = Node::builder(link_builder(serial, &config.link()))
+        let mut builder = Node::builder(link)
             .queue_capacity(config.queue_capacity)
             .requests(requests)
             .database(db)
@@ -159,11 +71,7 @@ impl MstpEndpointConfig {
         // has, so the session's full client is a Python `BACnetClient`'s.
         let session = Box::pin(
             builder
-                .map_transport(|transport| {
-                    crate::app_transport::AppTransport::from(
-                        bacnet_transport::any::AnyTransport::from(transport),
-                    )
-                })
+                .map_transport(crate::app_transport::AppTransport::from)
                 .server(config.server.builder())
                 .build(),
         )
@@ -353,38 +261,24 @@ impl PyMstpEndpoint {
             crate::client::parse_min_request_interval_ms(min_request_interval_ms)?;
         let apdu_timeout_ms = crate::client::parse_apdu_timeout_ms(apdu_timeout_ms)?;
         // Early addressing/baud validation without opening (ValueError).
-        crate::mstp_py::validate_mstp_config(
-            Some(serial_port),
-            mstp_baud,
-            mstp_mac,
-            mstp_max_master,
-            mstp_max_info_frames,
-        )?;
-        let echo = crate::mstp_py::port_echo(mstp_echo, mstp_echo_grace_ms)?;
-        let timing = MstpTiming {
-            transmit_latency_pad_ms: mstp_transmit_latency_pad_ms,
-            usage_timeout_ms: mstp_usage_timeout_ms,
-            reply_timeout_ms: mstp_reply_timeout_ms,
-        };
-        crate::mstp_py::check_config(&link_config(
-            mstp_mac,
-            mstp_max_master,
-            mstp_max_info_frames,
-            mstp_baud,
-            mstp_extended_frames,
-            timing,
-        ))?;
-        let bound = mstp_max_apdu(mstp_extended_frames);
-        if max_apdu > bound {
-            let hint = if mstp_extended_frames {
-                ""
-            } else {
-                " (mstp_extended_frames=True carries up to 1476)"
-            };
-            return Err(PyValueError::new_err(format!(
-                "max_apdu {max_apdu} exceeds MS/TP transport bound {bound}{hint}"
-            )));
+        let link = MstpLinkKeywords {
+            prefix: "mstp_",
+            serial_port,
+            mac: mstp_mac,
+            baud: mstp_baud,
+            max_master: mstp_max_master,
+            max_info_frames: mstp_max_info_frames,
+            extended_frames: mstp_extended_frames,
+            echo: mstp_echo,
+            echo_grace_ms: mstp_echo_grace_ms,
+            timing: MstpTiming {
+                transmit_latency_pad_ms: mstp_transmit_latency_pad_ms,
+                usage_timeout_ms: mstp_usage_timeout_ms,
+                reply_timeout_ms: mstp_reply_timeout_ms,
+            },
         }
+        .parse()?;
+        link.check_max_apdu(max_apdu)?;
         let segmentation = parse_segmentation(segmentation);
         let uuid = parse_device_uuid(device_uuid, false, "device_uuid")?;
         let identity = build_identity(
@@ -402,22 +296,13 @@ impl PyMstpEndpoint {
             audit_recipient,
             audit_device_bindings,
             device_instance,
-            crate::node::source_audit::AuditLink::Mstp(mstp_mac),
+            crate::node::source_audit::AuditLink::Mstp(link.station()),
             server.decides_mutations(),
         )?;
         Ok(Self {
             lifecycle: Lifecycle::new(),
             config: MstpEndpointConfig {
-                serial_port: serial_port.to_string(),
-                #[cfg(test)]
-                serial_opener: None,
-                baud: mstp_baud,
-                mac: mstp_mac,
-                max_master: mstp_max_master,
-                max_info_frames: mstp_max_info_frames,
-                extended_frames: mstp_extended_frames,
-                echo,
-                timing,
+                link,
                 identity,
                 queue_capacity,
                 apdu_timeout_ms,
@@ -463,7 +348,7 @@ impl PyMstpEndpoint {
             lifecycle
                 .start(false, |objects| config.prepare(objects))
                 .await
-                .map_err(owner_error)?;
+                .map_err(|error| owner_error("endpoint", error))?;
             crate::py_async::attach(|py| Ok(py.None()))
         })
     }
@@ -472,7 +357,10 @@ impl PyMstpEndpoint {
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let lifecycle = self.lifecycle.clone();
         crate::py_async::future_into_py(py, async move {
-            lifecycle.close().await.map_err(owner_error)?;
+            lifecycle
+                .close()
+                .await
+                .map_err(|error| owner_error("endpoint", error))?;
             crate::py_async::attach(|py| Ok(py.None()))
         })
     }
@@ -490,7 +378,7 @@ impl PyMstpEndpoint {
             lifecycle
                 .start(true, |objects| config.prepare(objects))
                 .await
-                .map_err(owner_error)?;
+                .map_err(|error| owner_error("endpoint", error))?;
             Ok(self_ref)
         })
     }
@@ -531,7 +419,7 @@ impl PyMstpEndpoint {
 
     /// Station MAC as a decimal string (validated startup config).
     fn local_address<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let addr = self.config.mac.to_string();
+        let addr = self.config.link.station().to_string();
         crate::py_async::future_into_py(py, async move { Ok(addr) })
     }
 
@@ -557,7 +445,7 @@ impl PyMstpEndpoint {
                 dict.set_item("vendor_id", config.identity.vendor_id())?;
                 dict.set_item("max_apdu", config.identity.max_apdu_length())?;
                 dict.set_item("transport", "mstp")?;
-                dict.set_item("local_address", config.mac.to_string())?;
+                dict.set_item("local_address", config.link.station().to_string())?;
                 dict.set_item("active_leases", snapshot.1)?;
                 dict.set_item("ingress_policy", snapshot.0.ingress_policy)?;
                 dict.set_item("no_server_role", snapshot.0.no_server_role)?;
@@ -614,7 +502,7 @@ impl PyMstpEndpoint {
         format!(
             "MstpEndpoint(device={}, station={})",
             self.config.identity.instance(),
-            self.config.mac
+            self.config.link.station()
         )
     }
 }

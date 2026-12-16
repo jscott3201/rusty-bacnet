@@ -360,8 +360,9 @@ where
 
 impl ClientState {
     /// Keep the receiver an SC build subscribed, for the first
-    /// `connection_events()` caller. Called before the client is published.
-    pub(super) fn keep_first_sc_events(&self, events: broadcast::Receiver<ScEvent>) {
+    /// `connection_events()` caller. Called before the client is published:
+    /// by a standalone client's start, or a node's.
+    pub(crate) fn keep_first_sc_events(&self, events: broadcast::Receiver<ScEvent>) {
         self.first_sc_events.keep(events);
     }
 

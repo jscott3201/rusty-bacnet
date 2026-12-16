@@ -4,18 +4,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, decode_apdu, encode_apdu};
-use bacnet_encoding::npdu::{Npdu, decode_npdu, encode_npdu};
+use bacnet_encoding::apdu::{Apdu, decode_apdu};
+use bacnet_encoding::npdu::decode_npdu;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
-use bacnet_transport::mstp::codec::{self, FrameType};
-use bacnet_transport::mstp::{LoopbackSerial, SerialPort};
+use bacnet_transport::mstp::codec::FrameType;
+use bacnet_transport::mstp::{Echo, LoopbackSerial, MstpConfig, SerialPort};
 use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use bytes::BytesMut;
 
-use super::lifecycle_tests::TestSerial;
 use super::*;
 use crate::mstp_py::{ECHO_GRACE_WITHOUT_ECHO_ERROR, ZERO_ECHO_GRACE_ERROR};
+use crate::node::links::test_serial::{
+    SESSION_MAC, TestSerial, answer_to_peer, peer_opener, request_frame,
+};
 use crate::point_registration::{Registration, RegistrationKind};
 
 /// Analog Input 1, named `name`, reading 0.0.
@@ -31,9 +33,6 @@ fn analog_input(name: &str) -> PendingObject {
         Default::default(),
     ))
 }
-
-const SESSION_MAC: u8 = 3;
-const PEER_MAC: u8 = 7;
 
 /// An endpoint with the given `max_apdu` and link options, and every other
 /// argument at its default.
@@ -106,7 +105,8 @@ fn timed_endpoint(
 fn timing_keywords_reach_the_link_and_are_checked() {
     Python::initialize();
     let defaults = MstpConfig::default();
-    let link = endpoint(480, false, false, None).unwrap().config.link();
+    let built = endpoint(480, false, false, None).unwrap();
+    let link = built.config.link.config();
     assert_eq!(
         (
             link.transmit_latency_pad,
@@ -124,16 +124,19 @@ fn timing_keywords_reach_the_link_and_are_checked() {
         usage_timeout_ms: Some(30),
         reply_timeout_ms: Some(290),
     };
-    let link = timed_endpoint(timing, 480, false, false, None)
-        .unwrap()
-        .config
-        .link();
+    let built = timed_endpoint(timing, 480, false, false, None).unwrap();
+    let link = built.config.link.config().clone();
     assert_eq!(link.transmit_latency_pad, Duration::from_millis(10));
     assert_eq!(link.usage_timeout, Duration::from_millis(30));
     assert_eq!(link.reply_timeout, Duration::from_millis(290));
     // The session's builder hands the transport exactly that link.
-    let (serial, _peer) = LoopbackSerial::pair();
-    let transport = link_builder(serial, &link)
+    let (opener, _peer) = peer_opener();
+    built.config.link.inject_serial(opener);
+    let transport = built
+        .config
+        .link
+        .open()
+        .unwrap()
         .open_now(bacnet_endpoint::link::LinkNode::silent())
         .unwrap()
         .transport;
@@ -182,18 +185,18 @@ fn value_error(result: PyResult<PyMstpEndpoint>) -> String {
 fn extended_frames_lift_the_apdu_bound_to_1476() {
     Python::initialize();
     let default = endpoint(480, false, false, None).unwrap();
-    assert!(!default.config.extended_frames);
-    assert_eq!(default.config.echo, Echo::None);
+    assert!(!default.config.link.config().extended_frames);
+    assert_eq!(default.config.link.echo(), Echo::None);
 
     let message = value_error(endpoint(1476, false, false, None));
     assert!(message.contains("bound 480"), "{message}");
     assert!(message.contains("mstp_extended_frames=True"), "{message}");
 
     let extended = endpoint(1476, true, false, None).unwrap();
-    assert!(extended.config.extended_frames);
+    assert!(extended.config.link.config().extended_frames);
     assert_eq!(extended.config.identity.max_apdu_length(), 1476);
-    assert_eq!(mstp_max_apdu(false), 480);
-    assert_eq!(mstp_max_apdu(true), 1476);
+    assert_eq!(default.config.link.capacity(), 480);
+    assert_eq!(extended.config.link.capacity(), 1476);
 }
 
 /// The echo keywords follow the client's and server's rules: off by
@@ -214,7 +217,7 @@ fn echo_keywords_follow_the_client_and_server_rules() {
         ),
     ] {
         let built = endpoint(480, false, echo, grace).unwrap();
-        assert_eq!(built.config.echo, expected, "{echo} {grace:?}");
+        assert_eq!(built.config.link.echo(), expected, "{echo} {grace:?}");
     }
     for (echo, grace, expected) in [
         (true, Some(0), ZERO_ECHO_GRACE_ERROR),
@@ -240,12 +243,12 @@ fn the_opened_port_declares_the_echo() {
             },
         ),
     ] {
-        let mut built = endpoint(480, false, echo, grace).unwrap();
-        built.config.serial_opener = Some(Arc::new(|_| {
+        let built = endpoint(480, false, echo, grace).unwrap();
+        built.config.link.inject_serial(Arc::new(|_| {
             let (serial, _peer) = LoopbackSerial::pair();
             Ok(TestSerial::Peer(serial))
         }));
-        let serial = built.config.open_serial().unwrap();
+        let serial = built.config.link.open_serial().unwrap();
         assert_eq!(serial.echo(), expected, "{echo} {grace:?}");
     }
 }
@@ -263,71 +266,6 @@ fn read_name_frame(invoke_id: u8) -> Vec<u8> {
     request_frame(invoke_id, ConfirmedServiceChoice::READ_PROPERTY, service)
 }
 
-/// The confirmed request `service` with `parameters`, from a requester that
-/// accepts 1476-octet APDUs, in a Data Expecting Reply frame from the peer.
-fn request_frame(invoke_id: u8, service: ConfirmedServiceChoice, parameters: BytesMut) -> Vec<u8> {
-    let mut apdu = BytesMut::new();
-    encode_apdu(
-        &mut apdu,
-        &Apdu::ConfirmedRequest(ConfirmedRequest {
-            segmented: false,
-            more_follows: false,
-            segmented_response_accepted: false,
-            max_segments: None,
-            max_apdu_length: 1476,
-            invoke_id,
-            sequence_number: None,
-            proposed_window_size: None,
-            service_choice: service,
-            service_request: parameters.freeze(),
-        }),
-    )
-    .unwrap();
-    let mut npdu = BytesMut::new();
-    encode_npdu(
-        &mut npdu,
-        &Npdu {
-            expecting_reply: true,
-            payload: apdu.freeze(),
-            ..Npdu::default()
-        },
-    )
-    .unwrap();
-    let mut wire = Vec::new();
-    codec::Frame::new(
-        FrameType::BACNET_DATA_EXPECTING_REPLY,
-        SESSION_MAC,
-        PEER_MAC,
-        &npdu,
-    )
-    .encode_to_sink(&mut wire)
-    .unwrap();
-    wire
-}
-
-/// Reads the session's frames until its answer to the peer comes, and
-/// returns that frame's type and NPDU. An extended frame's data is
-/// COBS-decoded in place.
-async fn answer_to_peer(peer: &LoopbackSerial) -> (FrameType, Vec<u8>) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    let mut buf = [0u8; 2048];
-    loop {
-        let read = tokio::time::timeout_at(deadline, peer.read(&mut buf))
-            .await
-            .expect("the session answered")
-            .unwrap();
-        let (frame, _) = codec::decode_frame_in_place(&mut buf[..read]).unwrap();
-        let data_frame = matches!(
-            frame.header.frame_type,
-            FrameType::BACNET_DATA_NOT_EXPECTING_REPLY
-                | FrameType::BACNET_EXTENDED_DATA_NOT_EXPECTING_REPLY
-        );
-        if frame.header.destination == PEER_MAC && data_frame {
-            return (frame.header.frame_type, frame.data.to_vec());
-        }
-    }
-}
-
 /// With `mstp_extended_frames=True` and `max_apdu=1476`, the Python
 /// endpoint answers a read whose ComplexAck is far over 480 octets in an
 /// extended frame, through the same wrapper and session a real port uses.
@@ -337,16 +275,9 @@ fn an_extended_endpoint_answers_a_long_read_in_an_extended_frame() {
     let name: String = (0..1_400)
         .map(|index| char::from(b'a' + (index % 26) as u8))
         .collect();
-    let peer = Arc::new(std::sync::Mutex::new(None));
-    let mut built = endpoint(1476, true, false, None).unwrap();
-    built.config.serial_opener = Some(Arc::new({
-        let peer = peer.clone();
-        move |_| {
-            let (serial, other) = LoopbackSerial::pair();
-            *peer.lock().unwrap() = Some(other);
-            Ok(TestSerial::Peer(serial))
-        }
-    }));
+    let (opener, peer) = peer_opener();
+    let built = endpoint(1476, true, false, None).unwrap();
+    built.config.link.inject_serial(opener);
     built.push_pending(analog_input(&name)).unwrap();
     let built = Python::attach(|py| Py::new(py, built).unwrap());
     let run = |script: &std::ffi::CStr| {
@@ -447,8 +378,8 @@ fn the_wrapper_builds_the_full_server_on_the_mstp_session() {
         reply => panic!("{service:?}: {reply:?}"),
     };
     for deny_all in [false, true] {
-        let peer = Arc::new(std::sync::Mutex::new(None));
-        let mut built = Python::attach(|py| {
+        let (opener, peer) = peer_opener();
+        let built = Python::attach(|py| {
             let policy = pyo3::types::PyString::new(py, "deny_all");
             PyMstpEndpoint::new(
                 8011,
@@ -488,14 +419,7 @@ fn the_wrapper_builds_the_full_server_on_the_mstp_session() {
             )
         })
         .unwrap();
-        built.config.serial_opener = Some(Arc::new({
-            let peer = peer.clone();
-            move |_| {
-                let (serial, other) = LoopbackSerial::pair();
-                *peer.lock().unwrap() = Some(other);
-                Ok(TestSerial::Peer(serial))
-            }
-        }));
+        built.config.link.inject_serial(opener);
         built.push_pending(analog_input("AI 1")).unwrap();
         let globals = Python::attach(|py| {
             let globals = PyDict::new(py);

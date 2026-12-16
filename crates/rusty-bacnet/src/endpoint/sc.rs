@@ -10,11 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_endpoint::identity::DeviceIdentity;
-use bacnet_endpoint::link::ScHubLink;
 use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_transport::any::AnyTransport;
-use bacnet_transport::sc::{ScHubDialer, ScLinkMonitor, ScReconnectConfig};
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use bacnet_transport::sc::ScLinkMonitor;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -26,22 +25,17 @@ use crate::errors::to_py_err;
 use crate::node::Lifecycle;
 use crate::node::Running;
 use crate::node::identity::{
-    build_database, build_identity, not_running, owner_error, parse_device_uuid, with_sc_port,
+    build_database, build_identity, not_running, owner_error, with_sc_port,
 };
+use crate::node::links::sc::{ScLinkKeywords, ScLinkSettings};
 use crate::sc_events::{FirstScEvents, PyScEventIterator, PyScLinkStatus};
 use crate::types::{PyReadAccessSpec, PySegmentation};
 
 /// Owned, validated SC endpoint startup configuration (no I/O here).
 #[derive(Clone)]
 struct ScEndpointConfig {
-    hub_url: String,
-    vmac: [u8; 6],
-    device_uuid: [u8; 16],
-    ca_cert: String,
-    client_cert: String,
-    client_key: String,
-    heartbeat_interval_ms: u64,
-    heartbeat_timeout_ms: u64,
+    /// The link keywords, read by the reader `BACnetNode.sc` has (#2617).
+    link: ScLinkSettings,
     identity: DeviceIdentity,
     queue_capacity: usize,
     min_request_interval_ms: u64,
@@ -49,16 +43,6 @@ struct ScEndpointConfig {
     server: super::server_role::ServerKeywords,
     /// The source Audit Reporter keywords, if any (#2357).
     source_audit: Option<crate::node::source_audit::SourceAuditKeywords>,
-    /// The `reconnect` keyword's policy, if any (#1946).
-    reconnect: Option<ScReconnectConfig>,
-    /// The `sc_failover_hub` URL, if any; needs `reconnect`.
-    failover_hub: Option<String>,
-    /// The `sc_connect_timeout_ms` bound, if given; the dialer's 10 s if not.
-    connect_timeout_ms: Option<u64>,
-    /// The `sc_key_exchange` policy (#2871), `sc_authentication` policy
-    /// (#2872), `sc_peer_chain_limit` (#2891), `sc_hub_name_check` and
-    /// `sc_hub_key_pins` (#2855) of every hub dial.
-    tls: crate::tls::ScNodeTlsSettings,
 }
 
 impl ScEndpointConfig {
@@ -70,31 +54,11 @@ impl ScEndpointConfig {
         first_events: Arc<FirstScEvents>,
     ) -> PyResult<Running> {
         let config = self;
-        let tls_config = crate::tls::build_client_tls_config(
-            Some(config.ca_cert.as_str()),
-            Some(config.client_cert.as_str()),
-            Some(config.client_key.as_str()),
-            &config.tls,
-        )
-        .map_err(|e| PyRuntimeError::new_err(format!("TLS config error: {e}")))?;
+        let link = config.link.link()?;
         let boxes = build_pending_boxes(&objects)?;
         let mut db = build_database(&config.identity, boxes, config.server.device_storage())?;
         if let Some(source) = &config.source_audit {
             source.provision(&config.identity, &mut db)?;
-        }
-        let mut hubs = ScHubDialer::new(&config.hub_url, tls_config);
-        if let Some(url) = &config.failover_hub {
-            hubs = hubs.failover_url(url);
-        }
-        if let Some(ms) = config.connect_timeout_ms {
-            hubs = hubs.connect_timeout_ms(ms);
-        }
-        let mut link = ScHubLink::new(hubs, config.vmac, config.device_uuid).heartbeat(
-            Duration::from_millis(config.heartbeat_interval_ms),
-            Duration::from_millis(config.heartbeat_timeout_ms),
-        );
-        if let Some(reconnect) = config.reconnect.clone() {
-            link = link.reconnect(reconnect);
         }
         let requests = RequestSettings::new()
             .with_min_request_interval(Duration::from_millis(config.min_request_interval_ms));
@@ -161,7 +125,7 @@ impl PyScEndpoint {
     }
 
     fn vmac_hex(&self) -> String {
-        bacnet_ops::format::sc_port::vmac_text(&self.config.vmac)
+        bacnet_ops::format::sc_port::vmac_text(&self.config.link.vmac())
     }
 }
 
@@ -326,19 +290,27 @@ impl PyScEndpoint {
         sc_hub_key_pins: Option<Vec<String>>,
         sc_authentication: &str,
     ) -> PyResult<Self> {
-        let key_exchange = crate::tls::key_exchange_arg("sc_key_exchange", sc_key_exchange)?;
-        let tls = crate::tls::ScNodeTlsSettings {
-            tls: crate::tls::ScTlsSettings {
-                key_exchange,
-                authentication: crate::tls::authentication_arg(
-                    ("sc_authentication", sc_authentication),
-                    ("sc_key_exchange", key_exchange),
-                )?,
-                peer_chain_limit: crate::tls::peer_chain_limit_arg(sc_peer_chain_limit)?,
-            },
-            hub_name_check: crate::tls::hub_name_check_arg(sc_hub_name_check)?,
-            hub_key_pins: crate::tls::hub_key_pins_arg(sc_hub_key_pins.unwrap_or_default())?,
-        };
+        let link = ScLinkKeywords {
+            prefix: "sc_",
+            hub: sc_hub,
+            vmac: &sc_vmac,
+            device_uuid: sc_device_uuid,
+            ca_cert: sc_ca_cert,
+            client_cert: sc_client_cert,
+            client_key: sc_client_key,
+            heartbeat_interval_ms: sc_heartbeat_interval_ms,
+            heartbeat_timeout_ms: sc_heartbeat_timeout_ms,
+            reconnect: reconnect.map(|options| options.config.clone()),
+            failover_hub: sc_failover_hub,
+            connect_timeout_ms: sc_connect_timeout_ms,
+            key_exchange: sc_key_exchange,
+            peer_chain_limit: sc_peer_chain_limit,
+            hub_name_check: sc_hub_name_check,
+            hub_key_pins: sc_hub_key_pins,
+            authentication: sc_authentication,
+            npdu_admission_policy: Default::default(),
+        }
+        .parse()?;
         let server = super::server_role::ServerKeywords::parse(
             mutation_policy,
             read_work_limit,
@@ -356,42 +328,6 @@ impl PyScEndpoint {
         }
         let min_request_interval_ms =
             crate::client::parse_min_request_interval_ms(min_request_interval_ms)?;
-        crate::sc_reconnect::hub_options(
-            "sc",
-            reconnect.is_some(),
-            sc_failover_hub.as_deref(),
-            sc_connect_timeout_ms,
-        )?;
-        // Credential presence first (mirrors hub/client ordering).
-        crate::tls::required_sc_credentials(
-            (!sc_ca_cert.is_empty()).then_some(sc_ca_cert),
-            (!sc_client_cert.is_empty()).then_some(sc_client_cert),
-            (!sc_client_key.is_empty()).then_some(sc_client_key),
-        )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        // VMAC: length is RuntimeError (hub parity), reservation ValueError.
-        if sc_vmac.len() != 6 {
-            return Err(PyRuntimeError::new_err("sc_vmac must be exactly 6 bytes"));
-        }
-        let mut vmac = [0u8; 6];
-        vmac.copy_from_slice(&sc_vmac);
-        if vmac == [0; 6] || vmac == [0xff; 6] {
-            return Err(PyValueError::new_err(
-                "sc_vmac must not be UNKNOWN (all zero) or BROADCAST (all ff)",
-            ));
-        }
-        let uuid = parse_device_uuid(Some(sc_device_uuid), true, "sc_device_uuid")?;
-        // Heartbeat range without hub I/O (mirrors ScTransport validation).
-        if !(3_000..=300_000).contains(&sc_heartbeat_interval_ms) {
-            return Err(PyValueError::new_err(format!(
-                "sc_heartbeat_interval_ms must be 3000..=300000, got {sc_heartbeat_interval_ms}"
-            )));
-        }
-        if sc_heartbeat_timeout_ms <= sc_heartbeat_interval_ms {
-            return Err(PyValueError::new_err(format!(
-                "sc_heartbeat_timeout_ms must exceed interval, got interval={sc_heartbeat_interval_ms} timeout={sc_heartbeat_timeout_ms}"
-            )));
-        }
         let segmentation = parse_segmentation(segmentation);
         let identity = build_identity(
             device_instance,
@@ -400,14 +336,10 @@ impl PyScEndpoint {
             max_apdu,
             segmentation,
             apdu_segment_timeout_ms,
-            uuid,
+            link.device_uuid(),
             (protocol_revision, true),
         )?
-        .resolve(
-            bacnet_transport::sc::ScTransport::<
-                bacnet_transport::sc_tls::TlsWebSocket,
-            >::LOCAL_RECEIVE_APDU_CAPACITY,
-        )
+        .resolve(crate::node::links::sc::CAPACITY)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
         let profile = crate::sc_identity::port_profile(
             operational_certificate_file,
@@ -418,7 +350,7 @@ impl PyScEndpoint {
             identity,
             network_port_instance,
             network_number,
-            vmac,
+            link.vmac(),
             profile,
         )?;
         let source_audit = crate::node::source_audit::SourceAuditKeywords::parse(
@@ -426,29 +358,18 @@ impl PyScEndpoint {
             audit_recipient,
             audit_device_bindings,
             device_instance,
-            crate::node::source_audit::AuditLink::Sc(vmac),
+            crate::node::source_audit::AuditLink::Sc(link.vmac()),
             server.decides_mutations(),
         )?;
         Ok(Self {
             lifecycle: Lifecycle::new(),
             config: ScEndpointConfig {
-                hub_url: sc_hub.to_string(),
-                vmac,
-                device_uuid: uuid,
-                ca_cert: sc_ca_cert.to_string(),
-                client_cert: sc_client_cert.to_string(),
-                client_key: sc_client_key.to_string(),
-                heartbeat_interval_ms: sc_heartbeat_interval_ms,
-                heartbeat_timeout_ms: sc_heartbeat_timeout_ms,
+                link,
                 identity,
                 queue_capacity,
                 min_request_interval_ms,
                 server,
                 source_audit,
-                reconnect: reconnect.map(|options| options.config.clone()),
-                failover_hub: sc_failover_hub,
-                connect_timeout_ms: sc_connect_timeout_ms,
-                tls,
             },
             first_events: Arc::default(),
         })
@@ -489,7 +410,7 @@ impl PyScEndpoint {
             lifecycle
                 .start(false, |objects| config.prepare(objects, first_events))
                 .await
-                .map_err(owner_error)?;
+                .map_err(|error| owner_error("endpoint", error))?;
             crate::py_async::attach(|py| Ok(py.None()))
         })
     }
@@ -498,7 +419,10 @@ impl PyScEndpoint {
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let lifecycle = self.lifecycle.clone();
         crate::py_async::future_into_py(py, async move {
-            lifecycle.close().await.map_err(owner_error)?;
+            lifecycle
+                .close()
+                .await
+                .map_err(|error| owner_error("endpoint", error))?;
             crate::py_async::attach(|py| Ok(py.None()))
         })
     }
@@ -520,7 +444,7 @@ impl PyScEndpoint {
             lifecycle
                 .start(true, |objects| config.prepare(objects, first_events))
                 .await
-                .map_err(owner_error)?;
+                .map_err(|error| owner_error("endpoint", error))?;
             Ok(self_ref)
         })
     }
@@ -591,7 +515,7 @@ impl PyScEndpoint {
                 dict.set_item("transport", "sc")?;
                 dict.set_item(
                     "local_address",
-                    bacnet_ops::format::sc_port::vmac_text(&config.vmac),
+                    bacnet_ops::format::sc_port::vmac_text(&config.link.vmac()),
                 )?;
                 dict.set_item("active_leases", snapshot.1)?;
                 dict.set_item("ingress_policy", snapshot.0.ingress_policy)?;

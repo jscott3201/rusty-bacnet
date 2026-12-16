@@ -34,6 +34,7 @@ use bacnet_server::server::{self, ServerBuilder};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::constructed::BACnetRecipient;
 use bacnet_types::error::Error;
+use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::protocol_revision::ProtocolRevision;
 use bacnet_types::sync::MutexExt;
 use pyo3::exceptions::PyValueError;
@@ -56,6 +57,8 @@ pub(crate) struct StartPlan {
     /// start was asked for and bound once its checks pass.
     event_loop: Option<Py<PyAny>>,
     device_instance: u32,
+    /// The Reporter a node's `source_audit_reporter` names.
+    source_reporter: Option<ObjectIdentifier>,
     /// The B/IP broadcast address a recipient is checked against, `None`
     /// on other links; `Err` when the configured one doesn't parse, which
     /// only a recipient check reports.
@@ -103,6 +106,7 @@ impl BACnetServer {
             settings: self.settings.clone(),
             event_loop,
             device_instance: self.device_instance,
+            source_reporter: self.source_reporter,
             bip_broadcast,
         })
     }
@@ -125,7 +129,9 @@ impl StartPlan {
 
     /// Check what the start is about to take and take it, under the
     /// registrations' lock: the Audit notification sink and Reporters
-    /// against the objects added, the Audit recipient they need, each
+    /// against the objects added, `source` (the Reporter a node's
+    /// `source_audit_reporter` names, `None` on a standalone server) and
+    /// the settings it was added with, the Audit recipient they need, each
     /// forwarding Audit Log's parent, and `more` (a standalone server's
     /// registered port). The Audit Logs and Reporters added get their
     /// configured parents and settings, which they already have unless
@@ -144,6 +150,7 @@ impl StartPlan {
         if let Some(sink) = audit.notification_sink {
             sink.validate(&pending)?;
         }
+        super::reporter_settings::check_source_added(&pending, self.source_reporter)?;
         if let Some(profile) = &audit.reporters {
             for reporter in &profile.reporters {
                 audit_configuration::pending_audit_reporter_index(&pending, *reporter)?;
@@ -198,6 +205,7 @@ impl StartPlan {
 
 impl TakenStart {
     /// The target Audit recipient the server was configured with, if any.
+    #[cfg(test)]
     pub(crate) fn recipient(&self) -> Option<&BACnetRecipient> {
         self.recipient.as_ref()
     }

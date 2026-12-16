@@ -262,6 +262,7 @@ impl BACnetServer {
         let device_storage = crate::object_options::device_storage(device_storage_path)?;
         if transport == "sc" {
             crate::tls::required_sc_credentials(
+                "sc_",
                 sc_ca_cert.as_deref(),
                 sc_client_cert.as_deref(),
                 sc_client_key.as_deref(),
@@ -286,6 +287,7 @@ impl BACnetServer {
             bip6_foreign,
             multicast,
             registered_network_port,
+            source_reporter: None,
             sc_hub,
             sc_vmac,
             sc_device_uuid,

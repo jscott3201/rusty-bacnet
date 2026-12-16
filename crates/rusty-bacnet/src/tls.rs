@@ -87,44 +87,43 @@ pub fn sc_tls_settings_arg(
         sc_only(transport, "sc_peer_chain_limit")?;
     }
     if let Some(name) = args.hub_name_check {
-        settings.hub_name_check = hub_name_check_arg(name)?;
+        settings.hub_name_check = hub_name_check_arg("sc_hub_name_check", name)?;
         sc_only(transport, "sc_hub_name_check")?;
     }
     if let Some(pins) = args.hub_key_pins {
-        settings.hub_key_pins = hub_key_pins_arg(pins)?;
+        settings.hub_key_pins = hub_key_pins_arg("sc_hub_key_pins", pins)?;
         sc_only(transport, "sc_hub_key_pins")?;
     }
     Ok(settings)
 }
 
-/// The `sc_hub_name_check` keyword (#2855): `"required"` or `"off"`.
-/// Anything else is a `ValueError` naming both.
-pub fn hub_name_check_arg(name: &str) -> PyResult<ScHubNameCheck> {
+/// The hub-name-check keyword (#2855), `keyword` as the class spells it:
+/// `"required"` or `"off"`. Anything else is a `ValueError` naming both.
+pub fn hub_name_check_arg(keyword: &str, name: &str) -> PyResult<ScHubNameCheck> {
     name.parse().map_err(|_| {
         pyo3::exceptions::PyValueError::new_err(format!(
-            "sc_hub_name_check must be 'required' or 'off', got {name:?}"
+            "{keyword} must be 'required' or 'off', got {name:?}"
         ))
     })
 }
 
-/// The `sc_hub_key_pins` keyword (#2855): each `spki-sha256:` and 64 hex
-/// digits, up to 8, none twice. A pin that does not parse, a ninth pin or
-/// a repeated one is a `ValueError`.
-pub fn hub_key_pins_arg(pins: Vec<String>) -> PyResult<ScHubKeyPins> {
+/// The hub-key-pins keyword (#2855), `keyword` as the class spells it:
+/// each `spki-sha256:` and 64 hex digits, up to 8, none twice. A pin that
+/// does not parse, a ninth pin or a repeated one is a `ValueError`.
+pub fn hub_key_pins_arg(keyword: &str, pins: Vec<String>) -> PyResult<ScHubKeyPins> {
     let parsed = pins
         .iter()
         .enumerate()
         .map(|(index, pin)| {
             pin.parse::<ScKeyPin>().map_err(|error| {
                 pyo3::exceptions::PyValueError::new_err(format!(
-                    "sc_hub_key_pins[{index}]: {error}, got {pin:?}"
+                    "{keyword}[{index}]: {error}, got {pin:?}"
                 ))
             })
         })
         .collect::<PyResult<Vec<_>>>()?;
-    ScHubKeyPins::new(parsed).map_err(|error| {
-        pyo3::exceptions::PyValueError::new_err(format!("sc_hub_key_pins: {error}"))
-    })
+    ScHubKeyPins::new(parsed)
+        .map_err(|error| pyo3::exceptions::PyValueError::new_err(format!("{keyword}: {error}")))
 }
 
 fn sc_only(transport: &str, keyword: &str) -> PyResult<()> {
@@ -191,7 +190,10 @@ pub fn authentication_arg(
 }
 
 /// Require explicit SC credential paths without performing file I/O.
+/// `prefix` is what the class puts before each keyword's name: `"sc_"`, or
+/// nothing on a constructor of the link's own (`BACnetNode.sc`).
 pub fn required_sc_credentials<'a>(
+    prefix: &str,
     ca_cert_path: Option<&'a str>,
     client_cert_path: Option<&'a str>,
     client_key_path: Option<&'a str>,
@@ -199,14 +201,14 @@ pub fn required_sc_credentials<'a>(
     let required = |path: Option<&'a str>, name: &str| {
         path.filter(|path| !path.is_empty()).ok_or_else(|| {
             Error::InvalidConfig(Refusal::text(format!(
-                "{name} must be a nonempty path for SC mutual TLS"
+                "{prefix}{name} must be a nonempty path for SC mutual TLS"
             )))
         })
     };
     Ok([
-        required(ca_cert_path, "sc_ca_cert")?,
-        required(client_cert_path, "sc_client_cert")?,
-        required(client_key_path, "sc_client_key")?,
+        required(ca_cert_path, "ca_cert")?,
+        required(client_cert_path, "client_cert")?,
+        required(client_key_path, "client_key")?,
     ])
 }
 
@@ -219,7 +221,7 @@ pub fn build_client_tls_config(
     settings: &ScNodeTlsSettings,
 ) -> Result<ScNodeTlsConfig, Error> {
     let [ca_path, cert_path, key_path] =
-        required_sc_credentials(ca_cert_path, client_cert_path, client_key_path)?;
+        required_sc_credentials("sc_", ca_cert_path, client_cert_path, client_key_path)?;
     Ok(
         ScNodeTlsConfig::from_pem_files(ca_path, cert_path, key_path)
             .and_then(|tls| tls.with_key_exchange_policy(settings.tls.key_exchange))

@@ -309,7 +309,10 @@ class AuditContractArtifactTests(unittest.TestCase):
 
         for name, positional, keyword_only in (
             ("add_device_binding", {"device_instance": "int", "address": "str"}, {}),
-            ("add_audit_reporter", {"instance": "int", "name": "str"}, {}),
+            ("add_audit_reporter", {"instance": "int", "name": "str"}, {
+                "audit_level": "Literal['none', 'audit_config', 'audit_all'] | None",
+                "auditable_operations": "int | None", "issue_confirmed_notifications": "bool",
+            }),
             ("configure_audit_recipient", {"recipient": "AuditRecipientInput"}, {
                 "audit_level": "Literal['default', 'none', 'audit_config', 'audit_all'] | None",
                 "auditable_operations": "int | None",
@@ -323,12 +326,13 @@ class AuditContractArtifactTests(unittest.TestCase):
                 parameters = list(inspect.signature(getattr(BACnetServer, name)).parameters.values())
                 self.assertEqual([p.name for p in parameters], ["self", *positional, *keyword_only])
                 optional = {
-                    "monitored_objects", "audit_priority_filter", "audit_level",
-                    "auditable_operations",
+                    "monitored_objects": None, "audit_priority_filter": None,
+                    "audit_level": None, "auditable_operations": None,
+                    "issue_confirmed_notifications": False,
                 }
                 for parameter in parameters[1:]:
-                    self.assertIs(parameter.default, None if parameter.name in optional
-                                  else inspect.Parameter.empty)
+                    self.assertIs(parameter.default,
+                                  optional.get(parameter.name, inspect.Parameter.empty))
                     self.assertEqual(parameter.kind, inspect.Parameter.KEYWORD_ONLY
                                      if parameter.name in keyword_only
                                      else inspect.Parameter.POSITIONAL_OR_KEYWORD)
@@ -347,7 +351,8 @@ class AuditContractArtifactTests(unittest.TestCase):
                 for argument, default in zip(method.args.kwonlyargs, method.args.kw_defaults):
                     if argument.arg in optional:
                         self.assertIsInstance(default, ast.Constant)
-                        self.assertEqual(ast.literal_eval(cast(ast.Constant, default)), None)
+                        self.assertIs(ast.literal_eval(cast(ast.Constant, default)),
+                                      optional[argument.arg])
                     else:
                         self.assertIsNone(default)
 

@@ -150,13 +150,6 @@ impl BACnetServer {
         self.push_pending(Box::new(al))
     }
 
-    /// Add an Audit Reporter object to the server (before starting).
-    #[pyo3(signature = (instance, name))]
-    fn add_audit_reporter(&self, instance: u32, name: &str) -> PyResult<()> {
-        let ar = AuditReporterObject::new(instance, name).map_err(to_py_err)?;
-        self.push_pending(Box::new(ar))
-    }
-
     // -----------------------------------------------------------------------
     // Pattern A: new(instance, name) — simple two-param constructors
     // -----------------------------------------------------------------------

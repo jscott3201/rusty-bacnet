@@ -5876,8 +5876,8 @@ server's own startup keeps them too (#2752; see `BACnetServer`).
 **Migration:** existing constructors and `add_audit_log()` calls need no change and
 continue to deny inbound notifications. To opt in, register the log, call the new
 method with explicit `allow_all`, then start. Reopen with the same application-owned
-storage path to query committed records. `add_audit_reporter()` alone remains inert
-registration. The separately configured direct parent-forwarding and static target
+storage path to query committed records. `add_audit_reporter(instance, name)` alone remains
+inert registration. The separately configured direct parent-forwarding and static target
 Reporter subsets are described below. Full Reporter parity, shared-endpoint Audit
 producers, full Audit/BIBB/BTL support and #345 closure are not claimed.
 
@@ -6028,7 +6028,11 @@ or issue #345 closure.
 `BACnetServer.configure_audit_reporters(reporters: list[AuditReporterConfiguration]) -> None`
 selects one through 64 pending Reporters through the shared Rust target owner. It
 is synchronous, opt-in and pre-start only; `add_audit_reporter(instance, name)`
-registers objects without selecting them. Every dict supplies the required fields
+registers objects without selecting them. `add_audit_reporter`'s
+`audit_level`, `auditable_operations` and `issue_confirmed_notifications` are for a
+[node's source Reporter](#the-nodes-source-audit-reporter), and any other Reporter
+given one of them raises `ValueError`. On a node with a source Reporter this call
+and `configure_audit_recipient` raise `ValueError`. Every dict supplies the required fields
 shown below; `monitored_objects`, `audit_priority_filter`, and `maximum_send_delay`
 are optional. Omitted or `None` delay leaves both delay/control properties absent;
 zero exposes them with immediate delivery. A valid call replaces the complete
@@ -8201,7 +8205,7 @@ except OSError as e:
 - `"stopping"`: a stop under way, or a stop that failed and awaits another `stop()`: a client called while its `stop()` runs or after one that failed (until a `stop()` succeeds), an endpoint asked for a client while its last one stops or failed to, a router a `close()` was asked of;
 - `"closed"`: an endpoint's client or server once the endpoint closed (a restarted endpoint hands out new ones), a `routing_table()` query whose client stopped under it, a router whose cleanup failed, or whose `BACnetRouter` is gone, for a stack still on it.
 
-A cancelled start (`"endpoint startup cancelled by close"`, `"router startup cancelled by close or disposal"`) is not a state and stays a plain `RuntimeError`, as do calls on the wrong event loop or from inside a server callback, a closed event loop and an exiting interpreter. A `BacnetStateError`'s `state` tells a call made too early or too late from a failure on the network, without reading the message:
+A start that a close cancelled (`"node startup cancelled by close"`, `"endpoint startup cancelled by close"`, `"router startup cancelled by close or disposal"`) is not a state and stays a plain `RuntimeError`, as do calls on the wrong event loop or from inside a server callback, a closed event loop and an exiting interpreter. A `BacnetStateError`'s `state` tells a call made too early or too late from a failure on the network, without reading the message:
 
 ```python
 from rusty_bacnet import BacnetStateError, BacnetTimeoutError
@@ -8597,8 +8601,8 @@ Two limits:
 
 `BACnetNode` (#2617) runs a full client and, with a Device, a full server on
 one link and one address. It is made by its link's constructor,
-`BACnetNode.bip(...)` or `BACnetNode.ipv6(...)`; `BACnetNode(...)` itself
-raises `TypeError` naming them. Give `device_instance` for a node with a
+`BACnetNode.bip(...)`, `BACnetNode.ipv6(...)`, `BACnetNode.sc(...)` or
+`BACnetNode.mstp(...)`; `BACnetNode(...)` itself raises `TypeError` naming them. Give `device_instance` for a node with a
 Device, or `silent=True` for a node with none, which answers no Who-Is and
 serves nothing; neither or both raises `ValueError`.
 
@@ -8634,27 +8638,85 @@ Reporter and the sink's Audit Log added again, or the start raises
 `ValueError`; an Audit Log added again keeps its parent and forwards to it.
 See [Audit configuration across runs](#audit-configuration-across-runs).
 
-A start that is cancelled, or that a `close()` meets, gives the objects back
-only while it has not yet put them in the node's database, which it does just
-before it opens the link. After that they are spent: a start cancelled while
-it opens the link drops them, and one cancelled once the link is open
-finishes, then stops the run. The awaiting call sees `CancelledError` either
-way, so add the objects again before the next start.
+A start checks the configuration before it opens the link, so a fault there
+(`reinit_password` without `on_reinitialize`, a source Audit Reporter that was
+not added) dials no hub and opens no serial port. It opens the link before it
+puts the objects in the node's database: on BACnet/SC it reads the TLS files
+and waits for the hub, on MS/TP it opens the serial port. A start that fails
+there, is cancelled there or meets a `close()` there gives the objects back.
+One cancelled after that finishes, then stops the run, and its objects are
+spent: add them again before the next start. A cancelled start raises
+`CancelledError`. A start that meets a `close()` while it checks or opens the
+link raises `RuntimeError("node startup cancelled by close")`; a `close()`
+that comes later lets the start return, then stops the run, whose objects are
+spent. An `add_*` of an object given back raises `ValueError` as a duplicate.
 
-Each constructor takes its link's keywords without a link prefix (`interface`,
-`port`; on B/IP also `broadcast_address`, `bbmd`, `foreign_device`,
-`multicast` and the port-sharing keywords; on B/IPv6 `foreign_device`), and a
-keyword of another link is a `TypeError`. Every constructor also takes:
+What a cancelled start gives back returns a moment after the cancel, so an
+`add_*` or a `start()` straight after it can be refused as still in progress.
+`await node.close()` first: it waits for that start to end.
+
+A start can also be refused once the node runs. It then stops the node and
+gives the objects back as well. When the node doesn't stop, or the objects
+can't be given back because something still holds the stopped node's database,
+the start raises a `RuntimeError` that says which, with the refusal itself as
+its `__cause__`.
+
+Each constructor takes its link's keywords without a link prefix, and a
+keyword of another link, or a prefixed one (`sc_hub=`), is a `TypeError`:
+
+| Constructor | Link keywords |
+|---|---|
+| `.bip(...)` | `interface`, `port`, `broadcast_address`, `share_port_by_address`, `share_wildcard_port`, `bbmd`, `foreign_device`, `multicast` |
+| `.ipv6(...)` | `interface` (required), `port`, `share_wildcard_port`, `foreign_device` |
+| `.sc(...)` | `hub`, `vmac`, `device_uuid`, `ca_cert`, `client_cert` and `client_key` (required), `heartbeat_interval_ms`, `heartbeat_timeout_ms`, `reconnect`, `failover_hub`, `connect_timeout_ms`, `key_exchange`, `peer_chain_limit`, `hub_name_check`, `hub_key_pins`, `authentication`, `npdu_per_origin_limit`, `control_rate_limit`, `operational_certificate_file`, `issuer_certificate_files`, `certificate_signing_request_file` |
+| `.mstp(...)` | `serial_port` (required), `mac`, `baud`, `max_master`, `max_info_frames`, `extended_frames`, `echo`, `echo_grace_ms`, `transmit_latency_pad_ms`, `usage_timeout_ms`, `reply_timeout_ms` |
+
+The `.sc` and `.mstp` ones read as `BACnetClient`'s of the same name with
+`sc_` or `mstp_` before it, but for `reconnect` and `serial_port`, which have
+no prefix there, and the three certificate-File keywords, which are
+`ScEndpoint`'s. Every constructor also takes:
 
 - the Device keywords of the endpoint classes, with `segmentation_supported`
   for their `segmentation`;
 - the request keywords: `apdu_timeout_ms`, `apdu_retries`,
   `apdu_segment_timeout_ms`, `min_request_interval_ms`, `queue_capacity` and
-  `max_apdu`;
+  `max_apdu`. `max_apdu` left out is the most the link carries: 1476, or 480
+  on MS/TP without `extended_frames=True`;
 - every non-link keyword of `BACnetServer()`, with its name and default
   (`rpm_max_result_elements` for the endpoint classes' `read_work_limit`);
 - `BACnetClient()`'s `write_policy`, `resolve_scope`,
   `accept_complex_ack_for_simple_services` and `watch_*` keywords.
+
+On BACnet/SC:
+
+```python
+node = BACnetNode.sc(
+    1001, hub="wss://hub.example:4443", vmac=bytes.fromhex("220102030405"),
+    device_uuid=stored_uuid, ca_cert="site-ca.pem", client_cert="node-cert.pem",
+    client_key="node-key.pem", reconnect=ScReconnect())
+```
+
+- `device_uuid` (16 bytes) is the link's identity and the Device's UUID in
+  one, so a silent node needs it too. On the other links it is an optional
+  Device keyword.
+- `operational_certificate_file`, `issuer_certificate_files` and
+  `certificate_signing_request_file` describe the Device's Network Port, so a
+  silent node refuses them with `ValueError`.
+- `protocol_revision` takes 22 or 23.
+- `node.client.connection_events()` and `connection_status()` follow the hub
+  connection. The first subscriber of each run sees the run's first connect,
+  however late it asks.
+
+On MS/TP, `BACnetNode.mstp(1001, serial_port="/dev/ttyUSB0", mac=3)`:
+
+- the serial port opens at each start, never at construction. One that
+  doesn't open raises `BacnetTransportError`, with the objects still on
+  `node.server`;
+- a `max_apdu` over the link's limit raises `ValueError`;
+- the Device has no Network Port object, so `network_number`,
+  `network_port_instance` and `registered_network_port` raise `ValueError`.
+
+`registered_network_port` works on `.bip` and `.ipv6` alone.
 
 A silent node raises `ValueError` for a Device keyword or a server keyword,
 even one given its default value.
@@ -8670,10 +8732,60 @@ stance. A `reinit_password` without `on_reinitialize` makes `start()` raise
 On the node itself: `start()`, `close()`, `async with`, `status()` (a
 `NodeStatus` dict: `EndpointStatus`'s keys, with `device_instance` and
 `vendor_id` None on a silent node), `local_address()` (`"ip:port"` on B/IP,
-the VMAC as `"bip6:0x..."` on B/IPv6), `broadcast_i_am()`, and the
+the VMAC as `"bip6:0x..."` on B/IPv6, the VMAC the link connected with as
+`"xx:xx:xx:xx:xx:xx"` on BACnet/SC, the station in decimal on MS/TP),
+`broadcast_i_am()`, and the
 `device_instance`, `vendor_id` and `protocol_revision` properties (None on a
 silent node). BBMD table reads, frames, I-Am arrivals and foreign
 registration are `node.client`'s calls.
+
+Moving from an endpoint class, `BipEndpoint`, `ScEndpoint` or `MstpEndpoint`:
+
+| Endpoint class | `BACnetNode` |
+|---|---|
+| `sc_hub=`, `sc_vmac=`, `mstp_mac=`, `mstp_baud=` and the like | `hub=`, `vmac=`, `mac=`, `baud=` on the link's constructor |
+| `ScEndpoint`'s `network_port_instance` defaults to 2 | 1 on every link: pass `network_port_instance=2` to keep the Network Port's instance |
+| `MstpEndpoint`'s `max_apdu` defaults to 480, also with `mstp_extended_frames=True` | left out, it is 1476 with `extended_frames=True`: pass `max_apdu=480` to keep 480 |
+| no `mutation_policy` is read-only, and time synchronization is off | `mutation_policy="read_only"` and `time_sync_policy={"enabled": False}` say so |
+| `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
+| `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server` |
+| `endpoint.add_*(...)` | `node.server.add_*(...)` |
+
+### The node's source Audit Reporter
+
+`source_audit_reporter`, `audit_recipient` and `audit_device_bindings` make the
+node report what it sends itself, its client's writes among them, as
+[the endpoint classes](#endpoint-source-audit-reporter) do. The Reporter is an object on
+`node.server`, added with its settings:
+
+```python
+reporter = ObjectIdentifier(ObjectType.AUDIT_REPORTER, 1)
+logger = ObjectIdentifier(ObjectType.DEVICE, 999)
+node = BACnetNode.bip(
+    1001, interface="192.168.1.10", mutation_policy="read_only",
+    source_audit_reporter=reporter,
+    audit_recipient={"kind": "device", "object_identifier": logger},
+    audit_device_bindings=[(logger, "192.168.1.20:47808")])
+node.server.add_audit_reporter(
+    1, "Source", audit_level="audit_all",
+    auditable_operations=1 << AuditOperation.WRITE.to_raw(),
+    issue_confirmed_notifications=True)
+```
+
+- Neither a peer nor the program can set the Reporter's settings later, so
+  `add_audit_reporter` raises `ValueError` for this Reporter without both
+  `audit_level` and `auditable_operations`, and adds nothing: call it again
+  with them. `audit_level="none"` is taken as the program's choice and records
+  nothing. `start()` raises `ValueError` while the Reporter has not been
+  added; add it and start again.
+- Only the source has settings of its own: `add_audit_reporter` raises
+  `ValueError` for any other Reporter given `audit_level`,
+  `auditable_operations` or `issue_confirmed_notifications=True`.
+- The Device has one Audit recipient, the node's `audit_recipient`, so a node
+  with a source Reporter has no target Audit: `configure_audit_reporters` and
+  `configure_audit_recipient` raise `ValueError` and change nothing.
+- The Reporter goes with the run, as every object does. Add it again after
+  `close()`, with its settings.
 
 ## Endpoint (one transport, both roles)
 
