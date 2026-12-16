@@ -490,11 +490,7 @@ async fn try_servers_claiming(
                 .map(AuditReporterObject::configuration)
                 .find(|configuration| configuration.monitors(target))
                 .map(|configuration| configuration.auditable_operations);
-            let mut device = db
-                .get_mut(&target)
-                .unwrap()
-                .device_authority_internal()
-                .unwrap();
+            let mut device = db.get_mut(&target).unwrap().device_authority().unwrap();
             device.provision_audit_recipient(recipient.clone())?;
             if let DeviceSelection::Mirrored(_) = selection {
                 device.set_audit_policy(bacnet_objects::audit::ObjectAuditPolicy {

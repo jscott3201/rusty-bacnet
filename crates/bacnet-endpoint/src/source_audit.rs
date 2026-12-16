@@ -85,7 +85,7 @@ impl SourceAudit {
             .status();
         let initial = database
             .get_mut(&device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
             .and_then(|authority| authority.provisioned_audit_recipient().cloned())
             .expect("preflight recipient");
         routes.validate_initial(&initial)?;
@@ -143,7 +143,7 @@ impl SourceAudit {
         database
             .get_mut(&device)
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .install_audit_recipient(&sink)?;
         database.protect_audit(&runtime.owner)?;

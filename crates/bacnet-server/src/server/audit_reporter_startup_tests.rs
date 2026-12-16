@@ -30,7 +30,7 @@ async fn start_profiles(
     if let Some(recipient) = recipient {
         db.get_mut(&oid(ObjectType::DEVICE, 10))
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .provision_audit_recipient(BACnetRecipient::Device(recipient))
             .unwrap();

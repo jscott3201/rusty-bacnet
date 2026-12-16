@@ -44,7 +44,7 @@ fn device_authority(
     device: ObjectIdentifier,
 ) -> Result<DeviceAuthority<'_>, Error> {
     db.get_mut(&device)
-        .and_then(|object| object.device_authority_internal())
+        .and_then(|object| object.device_authority())
         .filter(|authority| authority.object_identifier() == device)
         .ok_or_else(|| {
             Error::invalid_config("target Audit requires the identity's built-in Device")
@@ -210,7 +210,7 @@ impl<T: TransportPort + 'static> TargetAudit<T> {
         let sink: Arc<dyn AuditRecipientChangeSink> = self.clone();
         if let Some(mut authority) = db
             .get_mut(&self.device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
         {
             authority.uninstall_audit_recipient(&sink);
         }

@@ -208,7 +208,7 @@ fn set_system_status_through_the_device_authority() {
         PropertyValue::Enumerated(DeviceStatus::OPERATIONAL.to_raw())
     );
 
-    dev.device_authority_internal()
+    dev.device_authority()
         .expect("the Device has an authority")
         .set_system_status(DeviceStatus::BACKUP_IN_PROGRESS);
 

@@ -427,7 +427,7 @@ async fn the_read_only_server_denies_a_peers_write_of_the_recipient() {
     db.set_clock_reader(None);
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(device(999))
         .unwrap();

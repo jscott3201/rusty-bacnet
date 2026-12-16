@@ -62,7 +62,7 @@ async fn source_read_queued_egress_is_owned_before_caller_cancellation() {
         .get_mut()
         .get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();
@@ -132,7 +132,7 @@ async fn source_recipient_full_egress_fails_one_sibling_after_commit_without_ret
     let mut db = database(false);
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();

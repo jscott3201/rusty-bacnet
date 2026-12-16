@@ -353,7 +353,7 @@ async fn source_read_and_target_reporting_remain_independent() {
     db.add(Box::new(reporter)).unwrap();
     db.get_mut(&oid(ObjectType::DEVICE, 456))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(bacnet_types::constructed::BACnetRecipient::Device(oid(
             ObjectType::DEVICE,

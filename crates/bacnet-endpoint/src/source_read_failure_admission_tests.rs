@@ -69,7 +69,7 @@ impl Fixture {
         let owner = bacnet_server::test_support::notification_pool(coordinator.clone());
         db.get_mut(&oid(ObjectType::DEVICE, 123))
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
             .unwrap();

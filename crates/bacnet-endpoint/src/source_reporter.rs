@@ -64,8 +64,8 @@ impl SourceReporter {
 // `trait_tests` runs each method the trait declares and fails on one that does
 // not reach the wrapped object unchanged.
 impl BACnetObject for SourceReporter {
-    fn device_authority_internal(&mut self) -> Option<bacnet_objects::device::DeviceAuthority<'_>> {
-        self.wrapped.device_authority_internal()
+    fn device_authority(&mut self) -> Option<bacnet_objects::device::DeviceAuthority<'_>> {
+        self.wrapped.device_authority()
     }
 
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {

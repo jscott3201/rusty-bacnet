@@ -212,10 +212,16 @@ pub enum ReliabilityEvaluation {
 /// let permit = ObjectStorageAccess(());
 /// ```
 pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
-    /// Typed local Device authority for composition-owned configuration.
-    /// This does not grant network write access to the object database.
-    #[doc(hidden)]
-    fn device_authority_internal(&mut self) -> Option<crate::device::DeviceAuthority<'_>> {
+    /// Lend the authority over the built-in Device this object is or wraps:
+    /// what the application in this device sets on a Device the database
+    /// already holds, such as its System_Status or its Audit recipient. See
+    /// [`DeviceAuthority`](crate::device::DeviceAuthority).
+    ///
+    /// The default is `None`: the object is no built-in Device. An adapter
+    /// around one hands this on to the object inside. The authority is the
+    /// local application's and gives a peer nothing: a peer's write is
+    /// judged as before.
+    fn device_authority(&mut self) -> Option<crate::device::DeviceAuthority<'_>> {
         None
     }
 
@@ -238,23 +244,25 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
         None
     }
 
-    /// Borrow the built-in Audit Reporter this object is or wraps. Not
-    /// public API yet (#2179).
+    /// Borrow the built-in Audit Reporter this object is or wraps, to read.
     ///
-    /// The default has none. An adapter around a Reporter hands this and
-    /// [`audit_reporter_mut`](Self::audit_reporter_mut) on to it.
-    #[doc(hidden)]
+    /// The default is `None`: the object is no built-in Audit Reporter. An
+    /// adapter around one hands this and
+    /// [`audit_reporter_mut`](Self::audit_reporter_mut) on to the object
+    /// inside.
     fn audit_reporter(&self) -> Option<&crate::audit::AuditReporterObject> {
         None
     }
 
-    /// The built-in Audit Reporter's scoped mutation authority, which also
-    /// replaces its trusted local settings in one step
+    /// Lend the authority over the built-in Audit Reporter this object is
+    /// or wraps, through which the application in this device replaces the
+    /// Reporter's settings in one step
     /// ([`AuditReporterAuthority::configure`](crate::audit::AuditReporterAuthority::configure)).
-    /// Not public API yet (#2179).
     ///
-    /// The default has none.
-    #[doc(hidden)]
+    /// The default is `None`, and an adapter hands it on, as for
+    /// [`audit_reporter`](Self::audit_reporter). The authority is the local
+    /// application's and gives a peer nothing: a peer's write is judged as
+    /// before.
     fn audit_reporter_mut(&mut self) -> Option<crate::audit::AuditReporterAuthority<'_>> {
         None
     }

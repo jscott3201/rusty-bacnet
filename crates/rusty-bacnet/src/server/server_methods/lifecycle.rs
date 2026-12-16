@@ -200,7 +200,7 @@ impl BACnetServer {
                 None => DeviceObject::new(config),
             }
             .map_err(to_py_err)?;
-            if let Some(mut authority) = device.device_authority_internal() {
+            if let Some(mut authority) = device.device_authority() {
                 taken.provision(&mut authority).map_err(to_py_err)?;
             }
 

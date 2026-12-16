@@ -20,10 +20,7 @@ use bacnet_types::error::RemoteError;
 fn typed_device_authority_is_forwarded_without_copying() {
     let device = bacnet_objects::device::DeviceObject::new(Default::default()).unwrap();
     let mut object: Box<dyn BACnetObject> = Box::new(device);
-    let original = object
-        .device_authority_internal()
-        .unwrap()
-        .object_identifier();
+    let original = object.device_authority().unwrap().object_identifier();
     let owner =
         bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
@@ -32,7 +29,7 @@ fn typed_device_authority_is_forwarded_without_copying() {
         bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
     )
     .unwrap();
-    let mut forwarded = object.device_authority_internal().unwrap();
+    let mut forwarded = object.device_authority().unwrap();
     assert_eq!(forwarded.object_identifier(), original);
     forwarded.set_system_status(DeviceStatus::BACKUP_IN_PROGRESS);
     assert_eq!(

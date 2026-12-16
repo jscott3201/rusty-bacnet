@@ -216,7 +216,7 @@ pub fn write_property(
     if request.property_identifier == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT
         && let Some(mut device) = db
             .get_mut(&oid)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
         && device.object_identifier() == oid
     {
         device.write_audit_recipient(

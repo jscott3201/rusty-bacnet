@@ -101,7 +101,7 @@ fn configured(clock: bool, segmented: bool, cov: bool, audit: u8) -> (DeviceObje
     if audit >= 2 {
         let erased: Arc<dyn AuditRecipientChangeSink> = sink.clone();
         object
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .install_audit_recipient(&erased)
             .unwrap();

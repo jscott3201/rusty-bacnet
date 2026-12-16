@@ -517,7 +517,7 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// let identity = DeviceIdentity::new(123, 42)?;
     /// let mut db = identity.build_database()?;
     /// let logger = ObjectIdentifier::new(ObjectType::DEVICE, 999)?;
-    /// db.get_mut(&identity.device_oid()).unwrap().device_authority_internal().unwrap()
+    /// db.get_mut(&identity.device_oid()).unwrap().device_authority().unwrap()
     ///     .provision_audit_recipient(BACnetRecipient::Device(logger))?;
     /// let reporter = AuditReporterObject::new(1, "Source configuration")?;
     /// let reporter_oid = reporter.object_identifier();

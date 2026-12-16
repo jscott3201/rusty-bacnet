@@ -428,7 +428,7 @@ fn configuration_files_in_a_backup_or_restore_leave_the_revision() {
     db.add(Box::new(device)).unwrap();
     let set_state = |db: &mut ObjectDatabase, state| {
         db.get_mut(&device_oid)
-            .and_then(|device| device.device_authority_internal())
+            .and_then(|device| device.device_authority())
             .unwrap()
             .set_backup_and_restore_state(state);
     };

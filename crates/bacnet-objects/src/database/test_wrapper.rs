@@ -144,8 +144,8 @@ impl<const NEWER_ROW: bool> BACnetObject for Wrapper<NEWER_ROW> {
         self.inner_mut().timed()
     }
 
-    fn device_authority_internal(&mut self) -> Option<crate::device::DeviceAuthority<'_>> {
-        self.inner_mut().device_authority_internal()
+    fn device_authority(&mut self) -> Option<crate::device::DeviceAuthority<'_>> {
+        self.inner_mut().device_authority()
     }
 
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {

@@ -128,9 +128,9 @@ impl Probe {
 }
 
 impl BACnetObject for Probe {
-    fn device_authority_internal(&mut self) -> Option<DeviceAuthority<'_>> {
-        self.called("device_authority_internal", ());
-        self.device.device_authority_internal()
+    fn device_authority(&mut self) -> Option<DeviceAuthority<'_>> {
+        self.called("device_authority", ());
+        self.device.device_authority()
     }
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
         self.called("audit_policy", ());

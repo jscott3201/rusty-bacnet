@@ -285,7 +285,7 @@ impl SourceRecipient {
             }
         };
         db.get_mut(&self.device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
             .filter(|authority| authority.object_identifier() == self.device)
             .ok_or_else(denied)?
             .write_audit_recipient(None, value, None, None)
@@ -330,7 +330,7 @@ impl SourceRecipient {
         let sink: Arc<dyn AuditRecipientChangeSink> = self.clone();
         if let Some(mut authority) = db
             .get_mut(&self.device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
         {
             authority.uninstall_audit_recipient(&sink);
         }

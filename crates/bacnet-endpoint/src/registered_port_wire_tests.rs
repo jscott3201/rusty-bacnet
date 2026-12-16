@@ -448,7 +448,7 @@ async fn registered_port_successful_audit_uses_concrete_targets_per_property() {
     let mut db = id.build_database().unwrap();
     db.get_mut(&device())
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Address(BACnetAddress {
             network_number: 0,
@@ -466,7 +466,7 @@ async fn registered_port_successful_audit_uses_concrete_targets_per_property() {
     // The Device's own Auditable_Operations select the reads of it (#2960).
     db.get_mut(&device())
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .set_audit_policy(bacnet_objects::audit::ObjectAuditPolicy {
             operations: Some(operations),

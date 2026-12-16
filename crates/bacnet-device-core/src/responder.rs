@@ -319,7 +319,7 @@ impl Responder {
             use bacnet_objects::host::DeviceRuntime;
             if let Some(mut device) = db
                 .get_mut(&device)
-                .and_then(|device| device.device_authority_internal())
+                .and_then(|device| device.device_authority())
             {
                 device.reset_written_zone()?;
             }

@@ -220,7 +220,7 @@ fn provisioned_for(identity: &crate::DeviceIdentity) -> ObjectDatabase {
     let mut db = database_for(identity, false);
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
         .unwrap();

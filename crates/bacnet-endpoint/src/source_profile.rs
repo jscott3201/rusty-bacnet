@@ -169,7 +169,7 @@ impl<T: TransportPort + 'static> Node<T> {
         }
         let recipient = db
             .get_mut(&device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
             .filter(|authority| authority.object_identifier() == device)
             .and_then(|authority| authority.provisioned_audit_recipient().cloned())
             .ok_or(Error::invalid_config(
