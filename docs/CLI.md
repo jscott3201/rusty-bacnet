@@ -1196,9 +1196,9 @@ join (`c` after a disconnect or a failed join) shows the dialog again, and
 declining it then leaves the session disconnected. On a profile session each
 confirmed join is written to the workspace's `audit.jsonl` (event `mstp-join`,
 with the port, station, baud, Max_Master and Max_Info_Frames) before the port
-opens. Unlike a write, whose audit record failing is only logged, a join that
-can't be recorded is not made. `--passive` joins nothing. The
-one-shot commands take `--mstp` itself as the request.
+opens. As with a write, a join that can't be recorded is not made.
+`--passive` joins nothing. The one-shot commands take `--mstp` itself as the
+request.
 
 **MS/TP screen.** `6` shows this station (port, MAC, baud rate, Max_Master,
 Max_Info_Frames), whether it holds the token, the master state (Clause 9.5.6
