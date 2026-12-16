@@ -21,10 +21,10 @@ use crate::tui::safety::audit::Secret;
 use crate::tui::safety::ledger::{Entry, State};
 use crate::tui::safety::manage::Request;
 use crate::tui::safety::{
-    Change, DEFAULT_MINUTES, Level, MAX_MINUTES, Outcome, SafetyCommand, SafetyEvent, Unusable,
-    WriteSpec,
+    Change, DEFAULT_MINUTES, Level, MAX_MINUTES, SafetyCommand, SafetyEvent, Unusable, WriteSpec,
 };
 use bacnet_tool::safety::FrontEnd;
+use bacnet_tool::safety::desk::Sent;
 
 mod confirm;
 mod declined;
@@ -283,7 +283,7 @@ pub(crate) enum Modal {
         opened: Instant,
     },
     /// How the writes went.
-    Result(Vec<(String, Outcome)>),
+    Result(Vec<Sent>),
     /// The ledger; `confirm` once R asks to revert everything.
     Ledger {
         /// A note at the top (entries from an earlier run, a revert).
@@ -676,9 +676,9 @@ impl App {
             SafetyEvent::Done { req, outcomes } => {
                 if waiting(self, req) {
                     self.overlay = modal(Modal::Result(outcomes));
-                } else if let Some((label, outcome)) = outcomes.first() {
+                } else if let Some(sent) = outcomes.first() {
                     // The view was closed: say how it went anyway.
-                    self.flash(format!("{label}: {}", outcome.describe()), FLASH_FOR);
+                    self.flash(format!("{}: {}", sent.label, sent.describe()), FLASH_FOR);
                 }
                 self.reread_object(out);
             }
@@ -691,12 +691,15 @@ impl App {
                     return;
                 }
                 self.reread_object(out);
-                // Each entry left on a line of its own, with why (#2988).
+                // Each entry left on a line of its own, with why (#2988),
+                // and each the audit log doesn't hold (#2969), which the
+                // person hears of before the TUI quits.
                 let why: String = left
                     .iter()
-                    .map(|(label, outcome)| format!("\n{label}: {}", outcome.describe()))
+                    .map(|sent| format!("\n{}: {}", sent.label, sent.describe()))
                     .collect();
-                if std::mem::take(&mut self.safety.quitting) {
+                let recorded = left.iter().all(|sent| sent.audit.is_none());
+                if std::mem::take(&mut self.safety.quitting) && (failed > 0 || recorded) {
                     if failed == 0 {
                         self.quit = true;
                         return;

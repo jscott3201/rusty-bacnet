@@ -9,14 +9,17 @@
 //! disarming, refusals and declined confirmations are recorded too. Every
 //! line is flushed and synced before the next. Front ends append to one
 //! file without the workspace's lock: each record is one `write` of a whole
-//! line in append mode.
+//! line in append mode. A full disk can tear one, leaving a part of a line
+//! with no end; the next record then starts with a newline, so it stands on
+//! a line of its own (#2969). The torn part is left there, since cutting it
+//! off could take another front end's record with it.
 //!
 //! Secrets never reach the file: any field whose name holds `password`,
 //! `token`, `authorization`, `secret` or `key` is redacted on the way out.
 //! This record is separate from BACnet audit reporting (Clause 19.6).
 
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -78,7 +81,8 @@ impl Audit {
     pub fn open(workspace: &Path, context: Context) -> Result<Self, String> {
         let path = workspace.join(FILE);
         let mut options = OpenOptions::new();
-        options.create(true).append(true);
+        // Read too, for how the file ends ([`torn`]).
+        options.create(true).append(true).read(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -107,6 +111,10 @@ impl Audit {
     /// on the blocking pool; the file's lock is held only there, never
     /// across an await.
     pub async fn record(&self, level: Level, event: &str, fields: Value) -> Result<(), String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = testing::injected(event) {
+            return Err(error);
+        }
         let file = Arc::clone(&self.file);
         let context = self.context.clone();
         let mut fields = fields;
@@ -118,11 +126,16 @@ impl Audit {
         }
         let event = event.to_string();
         tokio::task::spawn_blocking(move || {
-            let line = line(&context, level, &event, fields);
+            let mut line = line(&context, level, &event, fields);
             // lock-poison: fail-closed (a panic mid-write may have torn a record)
             let mut file = file
                 .lock()
                 .map_err(|_| "the audit log's lock is poisoned".to_string())?;
+            // Looked at each time: another front end's record may be the
+            // torn one.
+            if torn(&mut file).map_err(|e| format!("cannot read the audit log: {e}"))? {
+                line.insert(0, '\n');
+            }
             file.write_all(line.as_bytes())
                 .and_then(|()| file.flush())
                 .and_then(|()| file.sync_data())
@@ -130,6 +143,51 @@ impl Audit {
         })
         .await
         .map_err(|e| format!("the audit writer failed: {e}"))?
+    }
+}
+
+/// Whether `file` ends partway through a line, as a record cut short by a
+/// full disk leaves it. Appending goes to the end wherever this has read.
+fn torn(file: &mut File) -> std::io::Result<bool> {
+    let end = file.seek(SeekFrom::End(0))?;
+    let Some(last) = end.checked_sub(1) else {
+        return Ok(false);
+    };
+    file.seek(SeekFrom::Start(last))?;
+    let mut byte = [0];
+    file.read_exact(&mut byte)?;
+    Ok(byte != *b"\n")
+}
+
+/// A seam for tests, other crates' too (the `test-support` feature): fail
+/// records asked for on this thread, on every platform, as a full disk
+/// would, with nothing written. Not a stable API.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod testing {
+    use std::cell::RefCell;
+
+    type Fails = Box<dyn FnMut(&str) -> bool>;
+
+    thread_local! {
+        static FAILS: RefCell<Option<Fails>> = const { RefCell::new(None) };
+    }
+
+    /// From now on, fail each record on this thread whose event `fails`
+    /// picks; it is asked once a record, in order, so it can count them.
+    pub fn fail_records(fails: impl FnMut(&str) -> bool + 'static) {
+        FAILS.with(|f| *f.borrow_mut() = Some(Box::new(fails)));
+    }
+
+    /// Write every record again.
+    pub fn write_records() {
+        FAILS.with(|f| *f.borrow_mut() = None);
+    }
+
+    pub(super) fn injected(event: &str) -> Option<String> {
+        FAILS
+            .with(|f| f.borrow_mut().as_mut().is_some_and(|fails| fails(event)))
+            .then(|| "cannot write the audit log: injected failure".into())
     }
 }
 

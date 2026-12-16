@@ -1,14 +1,16 @@
 //! Device management in the write worker (#1799): DeviceCommunicationControl
 //! and ReinitializeDevice, checked here again whatever the app decided,
-//! sent once to the device's address, and recorded with their outcome. The
-//! audit record names the service, the device, the state and duration, and
-//! whether a password went with it, never the password itself; the request,
-//! password and all, is dropped once it has been sent.
+//! recorded as `sending`, sent once to the device's address, and recorded
+//! with their outcome. One that can't be recorded first isn't sent, as a
+//! write isn't (#2969). The audit records name the service, the device, the
+//! state and duration, and whether a password went with it, never the
+//! password itself; the request, password and all, is dropped once it has
+//! been sent.
 
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::limits::RequestLimits;
 use bacnet_tool::class::Class;
-use bacnet_tool::safety::desk::{Caller, ENDED};
+use bacnet_tool::safety::desk::{Caller, ENDED, Sent};
 use bacnet_tool::safety::{reach, turn};
 use bacnet_transport::port::TransportPort;
 
@@ -51,14 +53,34 @@ impl Runner<'_> {
         let outcome = if sink.is_cancelled() {
             Outcome::NotSent(ENDED.into())
         } else {
-            send(client, rate, &request).await
+            let fields = request.audit_json();
+            let first = (self.desk)
+                .try_record(&self.caller(sink), "sending", fields)
+                .await;
+            match first {
+                Ok(()) => send(client, rate, &request).await,
+                Err(error) => {
+                    tracing::error!("{error}");
+                    Outcome::NotSent(format!("it could not be recorded first: {error}"))
+                }
+            }
         };
         let label = request.label();
         let mut fields = request.audit_json();
         drop(request);
         fields["outcome"] = outcome.json();
-        self.desk.record(&self.caller(sink), event, fields).await;
-        let outcomes = vec![(label, outcome)];
+        let recorded = (self.desk)
+            .try_record(&self.caller(sink), event, fields)
+            .await;
+        if let Err(error) = &recorded {
+            tracing::error!("{error}");
+        }
+        let outcomes = vec![Sent {
+            label,
+            outcome,
+            entry: None,
+            audit: recorded.err(),
+        }];
         tell(sink, SafetyEvent::Done { req, outcomes }).await;
     }
 }

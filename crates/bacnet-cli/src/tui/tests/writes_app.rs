@@ -567,14 +567,14 @@ fn a_refused_ledger_shows_its_reason_whatever_the_path() {
 
 /// The person's entry at priority 12, whose revert is T1 (the ledger's
 /// light `y`), and one at 8, whose revert is T2 and needs an armed session.
-fn light_and_heavy() -> (Entry, Entry) {
+pub(super) fn light_and_heavy() -> (Entry, Entry) {
     let mut light = entry("this-run");
     (light.id, light.seq, light.priority) = (2, 2, Some(12));
     (light, entry("this-run"))
 }
 
 /// The dialog shown, if any.
-fn shown_modal(app: &App) -> Option<Modal> {
+pub(super) fn shown_modal(app: &App) -> Option<Modal> {
     match &app.overlay {
         Overlay::Safety(modal) => Some((**modal).clone()),
         _ => None,
@@ -585,7 +585,7 @@ fn shown_modal(app: &App) -> Option<Modal> {
 /// worker asked when each is light (through the light `y`'s dialog, drawn
 /// first), else the first device's dialog. Returns the request sent, if
 /// one was.
-fn revert_on_the_way_out(app: &mut App, entries: Vec<Entry>) -> Option<u64> {
+pub(super) fn revert_on_the_way_out(app: &mut App, entries: Vec<Entry>) -> Option<u64> {
     ready(app, true, entries);
     worker(app, WorkerEvent::Safety(SafetyEvent::Armed { minutes: 10 }));
     press_with(app, KeyCode::Char('c'), KeyModifiers::CONTROL);

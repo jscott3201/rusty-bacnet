@@ -4,6 +4,7 @@
 
 use bacnet_ops::label::object_label;
 use bacnet_ops::target::AddressStyle;
+use bacnet_tool::safety::desk::Sent;
 use bacnet_tool::safety::{Stored, text};
 use bacnet_types::enums::EnableDisable;
 use ratatui::Frame;
@@ -374,16 +375,23 @@ fn keys(
     lines
 }
 
-fn result(outcomes: &[(String, Outcome)], theme: &Theme) -> Vec<Line<'static>> {
+fn result(outcomes: &[Sent], theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    for (label, outcome) in outcomes {
-        let style = match outcome {
+    for sent in outcomes {
+        let style = match &sent.outcome {
             Outcome::Ack => theme.accent(),
             Outcome::Denied => theme.danger(),
             _ => theme.warn(),
         };
-        lines.push(Line::raw(label.clone()));
-        lines.push(Line::styled(format!("  {}", outcome.describe()), style));
+        lines.push(Line::raw(sent.label.clone()));
+        lines.push(Line::styled(
+            format!("  {}", sent.outcome.describe()),
+            style,
+        ));
+        if let Some(why) = &sent.audit {
+            let text = format!("  not recorded in the audit log: {why}");
+            lines.push(Line::styled(text, theme.danger()));
+        }
     }
     lines.push(Line::styled("Enter or Esc closes.", theme.dim()));
     lines

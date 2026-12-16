@@ -257,6 +257,15 @@ pub(crate) async fn open<T: TransportPort + 'static>(
     Ok(desk)
 }
 
+/// `result`, one write's or revert's, saying why the audit log doesn't hold
+/// its outcome when recording it there failed (#2969).
+pub(crate) fn with_audit(mut result: Value, unrecorded: Option<&str>) -> Value {
+    if let Some(why) = unrecorded {
+        result["audit"] = json!(why);
+    }
+    result
+}
+
 /// The result: each write's outcome and ledger entry, or the error body
 /// when not every write was acknowledged; approved `via`, by `principal`
 /// at the TUI.
@@ -276,12 +285,13 @@ pub(crate) fn outcome(
     let results: Vec<Value> = sent
         .iter()
         .map(|s| {
-            json!({
+            let result = json!({
                 "target": s.label,
                 "outcome": s.outcome.json(),
                 "applied": s.outcome.applied(),
                 "ledger_id": s.entry,
-            })
+            });
+            with_audit(result, s.audit.as_deref())
         })
         .collect();
     let ids: Vec<u64> = sent.iter().filter_map(|s| s.entry).collect();

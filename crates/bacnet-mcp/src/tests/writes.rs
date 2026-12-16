@@ -546,3 +546,39 @@ async fn priority_array_and_relinquish_default_are_out_of_the_clients_reach() {
     assert!(reply.get("inputRequests").is_none(), "{reply}");
     lab.stop().await;
 }
+
+/// A reason is at most 200 characters, counted as characters (#2969): a
+/// longer one is refused before anything is read or the client is asked,
+/// not cut, and one that fits reaches the audit log whole as it arms.
+#[tokio::test(start_paused = true)]
+async fn a_reason_past_its_limit_is_refused_unsent() {
+    let (mut lab, dir) = start(ArmMode::Elicit).await;
+    let before = sends(&lab);
+    let with = |reason: &str| {
+        let mut args = one(json!(1), 16);
+        args["reason"] = json!(reason);
+        args
+    };
+    let long = with(&"\u{e9}".repeat(201));
+    let reply = call(&mut lab, "bacnet_write", long, json!({})).await;
+    let body = &reply["structuredContent"];
+    assert_eq!(body["error"], json!("invalid-argument"), "{reply}");
+    assert_eq!(body["field"], json!("reason"), "{reply}");
+    assert!(body["message"].as_str().unwrap().contains("200"), "{reply}");
+    assert!(reply.get("inputRequests").is_none(), "{reply}");
+    assert_eq!(body["cost"]["requests"], json!(0), "{reply}");
+    assert_eq!(sends(&lab), before, "nothing sent, not even a read");
+
+    let reason = "\u{e9}".repeat(200);
+    let args = with(&reason);
+    let first = call(&mut lab, "bacnet_write", args.clone(), json!({})).await;
+    let yes = answered(&first["requestState"], "accept", true);
+    let reply = call(&mut lab, "bacnet_write", args, yes).await;
+    assert_eq!(reply["isError"], json!(false), "{reply}");
+    let armed = audit(dir.path())
+        .into_iter()
+        .find(|record| record["event"] == "arm")
+        .unwrap();
+    assert_eq!(armed["reason"], json!(reason));
+    lab.stop().await;
+}

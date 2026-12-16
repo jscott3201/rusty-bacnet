@@ -15,6 +15,13 @@
 //! the server runs, the count it has seen is a floor: a file restored from
 //! a backup or a sync can't lower it.
 //!
+//! The digest names the authorization; it is no signature, and nothing here
+//! is secret. Whoever can write to the workspace can write a lower count
+//! before the server starts, as they can edit the profile's consent. A key
+//! this user's server can read would not stop this user's other programs,
+//! so the count bounds an agent that has no write access there, and
+//! `docs/mcp.md` says so (#2969).
+//!
 //! Authorizing writes the file without the lock (the TUI may hold it for
 //! its whole session). A server spending at that moment may write the
 //! old authorization's key back with its own count: a server still running

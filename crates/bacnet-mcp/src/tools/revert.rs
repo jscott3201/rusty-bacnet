@@ -31,9 +31,12 @@ use bacnet_ops::DeviceAddress;
 use crate::context::{Call, Ctx};
 use crate::errors::ToolError;
 use crate::writes::McpCaller;
-use bacnet_tool::safety::desk::Caller as _;
+use bacnet_tool::safety::desk::{Caller as _, Undone};
 
 pub(crate) const NAME: &str = "bacnet_revert";
+
+/// The most ledger entries one call may name, as its schema says.
+pub(crate) const MAX_ENTRIES: usize = 100;
 
 pub(super) const SPEC: Spec = Spec {
     name: NAME,
@@ -62,7 +65,7 @@ fn input() -> Value {
             "entries": {
                 "type": "array",
                 "items": { "type": "integer", "minimum": 1 },
-                "maxItems": 100,
+                "maxItems": MAX_ENTRIES,
                 "description": "Ledger ids to revert",
             },
             "all": {
@@ -85,6 +88,11 @@ fn output() -> Value {
                     "target": { "type": "string" },
                     "outcome": { "type": "object" },
                     "applied": { "type": ["boolean", "null"] },
+                    "audit": {
+                        "type": "string",
+                        "description": "Why the audit log doesn't hold this outcome; left out \
+                                        when it does",
+                    },
                 },
                 "required": ["ledger_id", "target", "outcome", "applied"],
             },
@@ -217,6 +225,12 @@ pub(crate) async fn run<T: TransportPort + 'static>(
 ) -> Result<Step, ToolError> {
     let args: Args = serde_json::from_value(Value::Object(raw.clone()))
         .map_err(|e| ToolError::invalid("entries", e.to_string()))?;
+    if let Some(ids) = args.entries.as_ref().filter(|i| i.len() > MAX_ENTRIES) {
+        return Err(ToolError::invalid(
+            "entries",
+            format!("at most {MAX_ENTRIES} entries a call; {} given", ids.len()),
+        ));
+    }
     let wanted: Option<BTreeSet<u64>> = match (&args.entries, args.all) {
         (Some(ids), false) if !ids.is_empty() => Some(ids.iter().copied().collect()),
         (None, true) => None,
@@ -400,14 +414,18 @@ async fn attached<T: TransportPort + 'static>(
         _ => {
             let left = entries.iter().filter(|e| ours(e, &ctx.principal)).count();
             let unknown = Outcome::NotSent(bacnet_tool::safety::desk::UNKNOWN_PRE_IMAGE.into());
-            let done: Vec<(Entry, Outcome)> = entries
+            let done: Vec<Undone> = entries
                 .iter()
                 .filter(|e| {
                     ours(e, &ctx.principal)
                         && wanted.as_ref().is_none_or(|ids| ids.contains(&e.id))
                         && held(e).is_none()
                 })
-                .map(|e| (e.clone(), unknown.clone()))
+                .map(|e| Undone {
+                    entry: e.clone(),
+                    outcome: unknown.clone(),
+                    audit: None,
+                })
                 .collect();
             let work = async move { body(&done, &skipped, left) };
             Ok(Step::Sending(hand_off(
@@ -447,20 +465,17 @@ fn unplaced(entry: &Entry, unsent: Unsent) -> ToolError {
 /// left; an error result when an entry it tried wasn't put back. An entry
 /// left for a person isn't a failure: it stays in the ledger, and a later
 /// revert reports it again.
-pub(super) fn body(
-    done: &[(Entry, Outcome)],
-    skipped: &[Skip],
-    left: usize,
-) -> Result<Value, ToolError> {
+pub(super) fn body(done: &[Undone], skipped: &[Skip], left: usize) -> Result<Value, ToolError> {
     let results: Vec<Value> = done
         .iter()
-        .map(|(entry, outcome)| {
-            json!({
-                "ledger_id": entry.id,
-                "target": entry.label(),
-                "outcome": outcome.json(),
-                "applied": outcome.applied(),
-            })
+        .map(|undone| {
+            let result = json!({
+                "ledger_id": undone.entry.id,
+                "target": undone.entry.label(),
+                "outcome": undone.outcome.json(),
+                "applied": undone.outcome.applied(),
+            });
+            write_task::with_audit(result, undone.audit.as_deref())
         })
         .collect();
     let skipped: Vec<Value> = skipped
@@ -473,7 +488,7 @@ pub(super) fn body(
         .collect();
     let reverted = done
         .iter()
-        .filter(|(_, o)| o.applied() == Some(true))
+        .filter(|undone| undone.outcome.applied() == Some(true))
         .count();
     let mut body = json!({
         "results": results,
@@ -482,12 +497,9 @@ pub(super) fn body(
         "skipped": skipped,
         "left": left,
     });
-    if done.iter().any(|(_, o)| o.applied() != Some(true)) {
-        body["error"] = json!(if done.iter().any(|(_, o)| o.applied().is_none()) {
-            "timeout"
-        } else {
-            "failed"
-        });
+    let ended = |how| done.iter().any(|undone| undone.outcome.applied() == how);
+    if ended(None) || ended(Some(false)) {
+        body["error"] = json!(if ended(None) { "timeout" } else { "failed" });
         return Err(ToolError::Write(body));
     }
     Ok(body)

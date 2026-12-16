@@ -42,7 +42,7 @@ async fn a_slot_another_commander_took_since_is_not_relinquished() {
     lab.sent.clear();
 
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
-    let [(entry, outcome)] = done.as_slice() else {
+    let [Undone { entry, outcome, .. }] = done.as_slice() else {
         panic!("{done:?}");
     };
     assert_eq!(*outcome, Outcome::NotSent(CHANGED.into()));
@@ -65,7 +65,7 @@ async fn a_slot_another_commander_took_since_is_not_relinquished() {
 
     hold(&lab, &entry.written.bytes);
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
-    assert_eq!(done[0].1, Outcome::Ack, "{done:?}");
+    assert_eq!(done[0].outcome, Outcome::Ack, "{done:?}");
     assert_eq!(slots_at(&lab.slots, &A)[11], [0x00], "relinquished");
     assert!(desk.entries().is_empty());
 }
@@ -81,7 +81,7 @@ async fn a_slot_already_at_the_old_value_is_put_back() {
     ours(&mut desk, &lab).await;
     hold(&lab, &[0x00]);
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
-    assert_eq!(done[0].1, Outcome::Ack, "{done:?}");
+    assert_eq!(done[0].outcome, Outcome::Ack, "{done:?}");
     assert!(desk.entries().is_empty());
 }
 
@@ -101,7 +101,7 @@ async fn a_read_first_that_fails_sends_nothing() {
         lab.sent.clear();
         let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
         assert!(
-            matches!(&done[0].1, Outcome::NotSent(why) if why.starts_with("not read first")),
+            matches!(&done[0].outcome, Outcome::NotSent(why) if why.starts_with("not read first")),
             "{done:?}"
         );
         let rp = ConfirmedServiceChoice::READ_PROPERTY;
@@ -123,7 +123,7 @@ async fn a_slot_that_cannot_be_read_first_is_left() {
     lab.slots.lock().unwrap().insert(A.to_vec(), short);
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
     assert!(
-        matches!(&done[0].1, Outcome::NotSent(why) if why.contains("isn't 16 values")),
+        matches!(&done[0].outcome, Outcome::NotSent(why) if why.contains("isn't 16 values")),
         "{done:?}"
     );
     assert_eq!(desk.entries().len(), 1, "kept");

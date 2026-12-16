@@ -205,7 +205,13 @@ async fn the_worker_reverts_only_what_was_confirmed_and_never_unarmed() {
         _ => false,
     })
     .await;
-    assert_eq!(left, [(shown[0].label(), Outcome::NotSent(STALE.into()))]);
+    let [left] = left.as_slice() else {
+        panic!("{left:?}");
+    };
+    assert_eq!(
+        (&left.label, &left.outcome),
+        (&shown[0].label(), &Outcome::NotSent(STALE.into()))
+    );
     let records = audit(dir.path());
     let stale = records.iter().rfind(|r| r["event"] == "declined").unwrap();
     assert_eq!(

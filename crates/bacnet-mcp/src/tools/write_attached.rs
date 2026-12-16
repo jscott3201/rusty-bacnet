@@ -20,9 +20,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bacnet_ops::limits::{Account, charged};
-use bacnet_tool::safety::desk::{Caller, Desk, Sent};
+use bacnet_tool::safety::desk::{Caller, Desk, Sent, Undone};
 use bacnet_tool::safety::ledger::{Entry, Origin};
-use bacnet_tool::safety::{Gate, Outcome, Preview, Tier};
+use bacnet_tool::safety::{Gate, Preview, Tier};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::sync::MutexExt;
 use rmcp::ErrorData;
@@ -113,7 +113,7 @@ fn changed(
 
 /// A revert's entries and outcomes, and how many of the principal's are
 /// left.
-pub(crate) type Reverted = (Vec<(Entry, Outcome)>, usize);
+pub(crate) type Reverted = (Vec<Undone>, usize);
 
 impl<T: TransportPort + 'static> std::fmt::Debug for DeskJob<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -131,9 +131,9 @@ impl<T: TransportPort + 'static> DeskJob<T> {
     /// Run it on `desk`, which the front end `host` holds: as the agent's
     /// principal (its ledger entries are the agent's to revert), at the
     /// host's level and under its refusals, the reads and requests charged
-    /// to the agent's call. Each target's label and outcome come back, for
-    /// the host to show; the agent gets the full result.
-    pub async fn run(self, desk: &mut Desk, host: &dyn Caller) -> Vec<(String, Outcome)> {
+    /// to the agent's call. Each target's result comes back, a revert's as
+    /// the write it is, for the host to show; the agent gets the full one.
+    pub async fn run(self, desk: &mut Desk, host: &dyn Caller) -> Vec<Sent> {
         let Self {
             ctx,
             account,
@@ -173,10 +173,7 @@ impl<T: TransportPort + 'static> DeskJob<T> {
                 };
                 let announced = caller.announced();
                 ctx.writes.signals.ledger_settled(&before, desk, announced);
-                let shown = sent
-                    .iter()
-                    .map(|s| (s.label.clone(), s.outcome.clone()))
-                    .collect();
+                let shown = sent.clone();
                 let _ = done.send(Ok(sent));
                 shown
             }
@@ -228,10 +225,7 @@ impl<T: TransportPort + 'static> DeskJob<T> {
                     .iter()
                     .filter(|e| super::revert::ours(e, principal))
                     .count();
-                let shown = undone
-                    .iter()
-                    .map(|(entry, outcome)| (entry.label(), outcome.clone()))
-                    .collect();
+                let shown = undone.iter().cloned().map(Sent::from).collect();
                 let _ = done.send(Ok((undone, left)));
                 shown
             }

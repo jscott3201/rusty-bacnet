@@ -83,6 +83,13 @@ pub(super) struct Preflight {
     dir: guard::WorkspaceDir,
 }
 
+/// Check that `dir` is a private workspace of this user's, narrowed when
+/// looser: the part of [`preflight`] a server without a socket needs.
+pub(super) fn check_workspace(dir: &Path) -> Result<(), AttachError> {
+    guard::open_workspace(dir, own_uid())?;
+    Ok(())
+}
+
 /// Check that this user may listen in the workspace `dir`: not the
 /// overflow uid, a socket path short enough, and a private workspace of
 /// this user's (narrowed when looser).
