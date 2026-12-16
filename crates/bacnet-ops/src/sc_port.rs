@@ -26,7 +26,7 @@
 //! A device refuses each write and the activation unless its own policy
 //! allows the change for this client (Clause 12.56 as Addendum 135-2020cc
 //! amends it; a device of this stack denies by default). A refusal comes
-//! back as [`OpsError::Refused`](crate::OpsError::Refused), with nothing
+//! back as [`OpsError::Refused`], with nothing
 //! changed. The writes go as every write does: to the place a following
 //! handle holds, never elsewhere, and never twice.
 
