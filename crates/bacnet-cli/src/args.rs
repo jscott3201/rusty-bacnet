@@ -17,10 +17,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 mod export;
 mod mcp;
 pub(crate) mod password;
+mod sc_cert;
 
 pub(crate) use export::ExportFormat;
 pub(crate) use mcp::McpAction;
 use password::PasswordArgs;
+pub(crate) use sc_cert::ScCertStep;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum FileReadAccess {
@@ -700,6 +702,17 @@ pub(crate) enum Command {
         state: String,
         #[command(flatten)]
         password: PasswordArgs,
+    },
+
+    /// Stage, validate and activate a BACnet/SC port's certificates, one
+    /// step a command, through the profile's audit log.
+    ///
+    /// Needs --allow-write and --profile, and a terminal: each step goes
+    /// once the device instance is typed, and --yes and --accept-tier don't
+    /// cover it.
+    ScCert {
+        #[command(subcommand)]
+        step: ScCertStep,
     },
 
     /// List the objects with an active event or an unacknowledged

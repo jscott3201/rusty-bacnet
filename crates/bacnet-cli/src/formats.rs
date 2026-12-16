@@ -117,6 +117,7 @@ pub(crate) fn printer(command: &Command) -> Printer {
         | Command::Subscribe { .. }
         | Command::Control { .. }
         | Command::Reinit { .. }
+        | Command::ScCert { .. }
         | Command::Alarms { .. }
         | Command::AlarmSummary { .. }
         | Command::EnrollmentSummary { .. }

@@ -133,6 +133,10 @@ These options go before or after the command, except `--routed-path-limit`, `--n
 | [`subscribe`](#bacnet-subscribe) | `cov` | Subscribe to COV notifications. |
 | [`control`](#bacnet-control) | `dcc` | Device communication control. |
 | [`reinit`](#bacnet-reinit) | — | Reinitialize device. |
+| [`sc-cert`](#bacnet-sc-cert) | — | Stage, validate and activate a BACnet/SC port's certificates, one step a command, through the profile's audit log. |
+| [`sc-cert stage`](#bacnet-sc-cert-stage) | — | Put a certificate in one of a BACnet/SC port's certificate Files: the File is emptied, then written whole. The device keeps it pending until an activation. |
+| [`sc-cert validate`](#bacnet-sc-cert-validate) | — | Ask the device to check the port's pending changes, and print its verdict. |
+| [`sc-cert activate`](#bacnet-sc-cert-activate) | — | Reinitialize the device with ACTIVATE\_CHANGES: every port's pending changes take effect, and its BACnet/SC connections start again under them. It can't be undone from here. |
 | [`alarms`](#bacnet-alarms) | — | List the objects with an active event or an unacknowledged transition (GetEventInformation), following the device's pages. |
 | [`alarm-summary`](#bacnet-alarm-summary) | — | List the objects in alarm (GetAlarmSummary). |
 | [`enrollment-summary`](#bacnet-enrollment-summary) | — | List the event-initiating objects that match the filters (GetEnrollmentSummary). |
@@ -476,6 +480,70 @@ Arguments:
 
 Options:
 
+- `--password <PASSWORD>`: Password, at most 20 characters. Give the flag with no value (last, after the target) to read BACNET\_PASSWORD or, when it isn't set, to type the password at a prompt that doesn't echo it. A value given here can be read by other local users and stays in shell history: prefer the bare flag or --password-stdin. Without either flag no password is sent.
+- `--password-stdin`: Read the password from the first line of standard input.
+
+### bacnet sc-cert
+
+Stage, validate and activate a BACnet/SC port's certificates, one step a command, through the profile's audit log.
+
+Needs --allow-write and --profile, and a terminal: each step goes once the device instance is typed, and --yes and --accept-tier don't cover it.
+
+```text
+Usage: bacnet sc-cert [OPTIONS] <COMMAND>
+```
+
+### bacnet sc-cert stage
+
+Put a certificate in one of a BACnet/SC port's certificate Files: the File is emptied, then written whole. The device keeps it pending until an activation.
+
+```text
+Usage: bacnet sc-cert stage [OPTIONS] <TARGET> <PORT> <SLOT> <PEM>
+```
+
+Arguments:
+
+- `<TARGET>`: Target device. Required.
+- `<PORT>`: The port's Network Port instance. Required.
+- `<SLOT>`: The File: operational, issuer-1 or issuer-2. Required.
+- `<PEM>`: A PEM file holding one certificate: not a CA for operational, a CA for issuer-1 and issuer-2. Anything else is refused before a request is sent. Required.
+
+Options:
+
+- `--profile <NAME>`: The profile whose transport and workspace (its audit log) the step uses; transport flags are refused with it.
+
+### bacnet sc-cert validate
+
+Ask the device to check the port's pending changes, and print its verdict.
+
+```text
+Usage: bacnet sc-cert validate [OPTIONS] <TARGET> <PORT>
+```
+
+Arguments:
+
+- `<TARGET>`: Target device. Required.
+- `<PORT>`: The port's Network Port instance. Required.
+
+Options:
+
+- `--profile <NAME>`: The profile whose transport and workspace (its audit log) the step uses; transport flags are refused with it.
+
+### bacnet sc-cert activate
+
+Reinitialize the device with ACTIVATE\_CHANGES: every port's pending changes take effect, and its BACnet/SC connections start again under them. It can't be undone from here.
+
+```text
+Usage: bacnet sc-cert activate [OPTIONS] <TARGET>
+```
+
+Arguments:
+
+- `<TARGET>`: Target device. Required.
+
+Options:
+
+- `--profile <NAME>`: The profile whose transport and workspace (its audit log) the step uses; transport flags are refused with it.
 - `--password <PASSWORD>`: Password, at most 20 characters. Give the flag with no value (last, after the target) to read BACNET\_PASSWORD or, when it isn't set, to type the password at a prompt that doesn't echo it. A value given here can be read by other local users and stays in shell history: prefer the bare flag or --password-stdin. Without either flag no password is sent.
 - `--password-stdin`: Read the password from the first line of standard input.
 

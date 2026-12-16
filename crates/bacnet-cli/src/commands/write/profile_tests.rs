@@ -135,6 +135,26 @@ fn each_unusable_profile_is_refused_with_why() {
         loaded(no_profile, good.path()).unwrap_err(),
         (Reason::ProfileRequired, vec!["--profile"])
     );
+    // So is each step of `sc-cert`, from its first release (#2852, #3110).
+    let steps: [&'static [&'static str]; 2] = [
+        &["bacnet", "sc-cert", "activate", "10.0.0.1"],
+        &["bacnet", "sc-cert", "validate", "10.0.0.1", "2"],
+    ];
+    for step in steps {
+        assert_eq!(
+            loaded(step, good.path()).unwrap_err(),
+            (Reason::ProfileRequired, vec!["--profile"])
+        );
+    }
+    let sc_cert = &[
+        "bacnet",
+        "sc-cert",
+        "activate",
+        "10.0.0.1",
+        "--profile",
+        "lab",
+    ];
+    assert!(loaded(sc_cert, good.path()).unwrap().is_some());
     let flags = &[
         "bacnet",
         "--allow-write",

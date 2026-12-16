@@ -324,6 +324,23 @@ Plan for three consequences:
 
 A connection a Rust application dials through `with_custom_direct_dialer` shows the stack no certificate. Such connections replace only each other, as before, and never a connection that has a certificate, nor the reverse.
 
+## Renew a device's certificates
+
+A device that claims protocol revision 24 keeps its BACnet/SC port's certificates in File objects that a peer may write, but only where the device's `sc_port_change` policy allows it: by default it refuses every write ([Restrict who can change a device](/rusty-bacnet/integrate/security/)). `bacnet sc-cert` takes the steps one command at a time, each on a [profile](/rusty-bacnet/tui/profiles/), with `--allow-write`, and at a terminal, where it goes once the device instance is typed:
+
+```sh
+bacnet --allow-write sc-cert stage --profile site 1201 2 operational device.pem
+bacnet --allow-write sc-cert stage --profile site 1201 2 issuer-2 new-ca.pem
+bacnet --allow-write sc-cert validate --profile site 1201 2
+bacnet --allow-write sc-cert activate --profile site 1201 --password
+```
+
+- **stage** refuses a file that isn't one PEM certificate of the slot's kind (a CA for `issuer-1` and `issuer-2`, not a CA for `operational`) before anything is sent. It then empties the File and writes the certificate whole. If the device refuses the second write, the File stays empty, and the command says so.
+- **validate** asks the device to check what is pending and prints its verdict.
+- **activate** reinitializes the device with ACTIVATE_CHANGES, and needs a profile with `dangerous = true`. The device's BACnet/SC connections start again under the new certificates. If those don't work, the device can't be reached that way, and nothing here undoes it. When the profile reaches the device through a hub, or the device is on another network, each step warns of this before it asks.
+
+Each step is recorded in the profile's audit log as `sending` before its first request, and isn't sent when that record can't be written; its outcome follows. No step goes in the ledger, as none can be reverted. An MCP agent can't take these steps. In Rust, `bacnet_ops::Device` has them as `stage_sc_certificate`, `validate_sc_port` and `activate_changes`, after `sc_port` finds the port's Files.
+
 ## Keep transport identity separate from operation authority
 
 A successful TLS connection authenticates a peer; it doesn't authorize a write or a control request. Decide that in the server's policy: [Restrict who can change a device](/rusty-bacnet/integrate/security/) covers which requests carry a verified certificate principal (direct connections only, not hub-relayed or routed ones), the hub admission and rate limits, and what Python exposes. The server's per-peer request limits and its password throttle count a direct peer by that same verified certificate, not by its VMAC, so direct peers that present one certificate share one quota; give each node its own certificate. Outgoing client transactions retain their documented correlation/routing rules, not a universal same-leaf continuity guarantee.

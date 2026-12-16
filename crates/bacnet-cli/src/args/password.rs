@@ -1,4 +1,5 @@
-//! Where `control` and `reinit` take the device's password from (#2915).
+//! Where `control`, `reinit` and `sc-cert activate` take the device's
+//! password from (#2915).
 //!
 //! A `--password` value can be read by other local users (`ps`) and stays
 //! in shell history, so the password can also come from:
@@ -33,7 +34,7 @@ pub(crate) const NO_PROMPT: &str = "--password with no value reads BACNET_PASSWO
      isn't set, or asks at a prompt, which this build of bacnet lacks (it needs the tui \
      feature); set BACNET_PASSWORD or use --password-stdin";
 
-/// The password options of `control` and `reinit`.
+/// The password options of `control`, `reinit` and `sc-cert activate`.
 #[derive(Clone, Default, clap::Args)]
 pub(crate) struct PasswordArgs {
     /// Password, at most 20 characters. Give the flag with no value (last,
@@ -109,15 +110,19 @@ fn ask_unechoed() -> Result<String, PasswordRefusal> {
     Err(PasswordRefusal(NO_PROMPT.to_owned()))
 }
 
-/// Resolve the password of a `control` or `reinit` command line
-/// ([`PasswordArgs::resolve`]); no other command carries one.
+/// Resolve the password of a `control`, `reinit` or `sc-cert activate`
+/// command line ([`PasswordArgs::resolve`]); no other command carries one.
 pub(crate) fn resolve(
     cli: &mut super::Cli,
     sources: &mut dyn PasswordSources,
 ) -> Result<(), PasswordRefusal> {
     match &mut cli.command {
         Some(
-            super::Command::Control { password, .. } | super::Command::Reinit { password, .. },
+            super::Command::Control { password, .. }
+            | super::Command::Reinit { password, .. }
+            | super::Command::ScCert {
+                step: super::ScCertStep::Activate { password, .. },
+            },
         ) => password.resolve(sources),
         _ => Ok(()),
     }

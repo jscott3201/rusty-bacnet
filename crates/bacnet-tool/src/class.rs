@@ -95,6 +95,9 @@ pub const COMMANDS: &[(&str, Class)] = &[
     // Delete-Foreign-Device-Table-Entry: the CLI names its own address,
     // but the BBMD removes whichever entry has it.
     ("unregister", Write),
+    // A BACnet/SC port's certificate steps: each for a person only, at a
+    // terminal (#2852).
+    ("sc-cert", Write),
     // Device management.
     ("control", DeviceManagement),
     ("dcc", DeviceManagement),
@@ -145,6 +148,7 @@ mod tests {
                 ("time-sync", "write"),
                 ("ts", "write"),
                 ("unregister", "write"),
+                ("sc-cert", "write"),
                 ("control", "device-management"),
                 ("dcc", "device-management"),
                 ("reinit", "device-management"),
