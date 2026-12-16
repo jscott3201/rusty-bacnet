@@ -589,7 +589,8 @@ so it takes back that one change and nothing another commander did.
 - **`bacnet_write`**: `device`, `writes` (1 to 20: `object`, `property`
   with an optional `[index]` (`present-value` when left out), `value`,
   `priority`), `batch`
-  (WritePropertyMultiple; several writes need it) and `reason`. Targets are
+  (WritePropertyMultiple; several writes need it) and `reason` (at most 200 characters; a longer
+  one is refused, not cut, #2969). Targets are
   numeric (`ao:1` or `ao,1`, never a name); a value is a number, a boolean,
   `null` (relinquish), a typed `{"value": n}` or the
   [CLI value grammar](CLI.md#writing-properties), checked

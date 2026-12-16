@@ -45,6 +45,10 @@ pub(crate) const NAME: &str = "bacnet_write";
 /// The key of the confirmation form in `inputRequests`.
 pub(crate) const CONFIRM: &str = "confirm";
 
+/// The longest `reason`, in characters: what its schema says, and what is
+/// refused past (#2969).
+const MAX_REASON: usize = 200;
+
 /// What the descriptions say of the strongest group (#2973): a person
 /// sends it from the bacnet TUI, and no other way is named to an agent.
 macro_rules! person_only_note {
@@ -125,7 +129,7 @@ fn input() -> Value {
                 "type": "boolean",
                 "description": "Send as one WritePropertyMultiple (a T2 change)",
             },
-            "reason": { "type": "string", "maxLength": 200 },
+            "reason": { "type": "string", "maxLength": MAX_REASON },
         }),
         &["device", "writes"],
     )
@@ -269,9 +273,9 @@ impl Checked {
 }
 
 /// The writes `args` asks for, checked before anything is looked up, read
-/// or sent: numeric targets, values in the grammar, and neither a
-/// Priority_Array element nor the strongest group (#2973), which the
-/// server never sends.
+/// or sent, or a person asked: a reason that fits, numeric targets, values
+/// in the grammar, and neither a Priority_Array element nor the strongest
+/// group (#2973), which the server never sends.
 fn checked(args: &Args) -> Result<Vec<Checked>, ToolError> {
     if args.writes.is_empty() || args.writes.len() > MAX_WRITES {
         return Err(ToolError::invalid(
@@ -283,6 +287,14 @@ fn checked(args: &Args) -> Result<Vec<Checked>, ToolError> {
         return Err(ToolError::invalid(
             "writes",
             "several writes go as one batch: set batch",
+        ));
+    }
+    // Refused rather than cut, so the log never holds half a reason.
+    let length = args.reason.as_ref().map_or(0, |r| r.chars().count());
+    if length > MAX_REASON {
+        return Err(ToolError::invalid(
+            "reason",
+            format!("at most {MAX_REASON} characters, and this one has {length}"),
         ));
     }
     args.writes
