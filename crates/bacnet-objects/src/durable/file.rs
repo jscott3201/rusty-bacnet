@@ -122,7 +122,8 @@ impl ObjectFile {
     /// directory if need be.
     ///
     /// The file is published through a synchronized temporary file beside
-    /// it and a rename, and then the directory is synchronized
+    /// it and a rename, and then the directory is synchronized, or on
+    /// Windows the rename is written through to the disk
     /// ([`durable::publish`]), so a failed save leaves the previous file in
     /// place and a completed one survives a power loss. Once the rename
     /// succeeds the save has landed: a directory sync that fails is logged,

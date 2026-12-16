@@ -2,10 +2,13 @@
 //! file or the new one, never part of either (#2921).
 //!
 //! [`publish`] writes the new contents to a temporary file beside the
-//! target and synchronizes it, puts it in place in one step (a rename, or a
-//! hard link that never replaces anything), and then synchronizes the
-//! directory, so the new name survives a power loss too. [`sync_parent`] is
-//! that last step alone, for a file put in place some other way.
+//! target and synchronizes it, then puts it in place in one step: a rename,
+//! or, where nothing may be replaced, a step that fails if anything has the
+//! name (a hard link on Unix, a move on Windows). The new name then
+//! survives a power loss too: on Unix the directory is synchronized after
+//! the step, and on Windows the step itself is written through to the disk
+//! before it returns. [`sync_parent`] is the Unix directory step alone, for
+//! a file put in place some other way.
 //!
 //! The files the stack and its tools keep whole (object state, the
 //! persisted BDT and multicast group, the tools' ledger, profiles and
@@ -57,13 +60,33 @@
 //!   writers on such shares directories of their own.
 //! - **A filesystem that can't synchronize a directory** (some network and
 //!   FUSE mounts) answers the sync with `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`,
-//!   `ENOSYS` or `EBADF`. That is [`DirectorySync::Unsupported`], not an
+//!   `ENOSYS` or `EBADF`. That is [`Durability::Unsupported`], not an
 //!   error: the file is in place, but a power loss right after may bring
 //!   back the old one. Any other failure of the sync is an error.
-//! - **Windows.** std can't open a directory to synchronize it there, so
-//!   the directory step does nothing ([`DirectorySync::NotOnThisPlatform`]):
-//!   NTFS journals the rename, but a power loss right after it may still
-//!   bring back the old file.
+//! - **Windows** (#3078). The file goes in place by `MoveFileExW` with
+//!   `MOVEFILE_WRITE_THROUGH`, plus `MOVEFILE_REPLACE_EXISTING` for a
+//!   replace; a creation leaves that flag off, so the move fails if
+//!   anything has the name, and needs no hard links (FAT and exFAT have
+//!   none). Microsoft's page for the call says that with write-through it
+//!   returns only once the move has reached the disk; its page for
+//!   `FlushFileBuffers`, which [`File::sync_all`] calls, says that call
+//!   writes all of a file's buffered data to the device, so the contents
+//!   are there first. A publish that returns is therefore durable
+//!   ([`Durability::WrittenThrough`]) with no directory step, which Windows
+//!   would not offer: Microsoft documents opening a directory (with backup
+//!   semantics) but no flush of one, so [`sync_parent`] does nothing there
+//!   ([`Durability::NotOnThisPlatform`]) and a name put in place any other
+//!   way is not known to survive a power loss. A power loss itself can't
+//!   be tested: this rests on that documentation, and, as everywhere, on a
+//!   disk that honours a flush. A target that is read-only, or that
+//!   another handle holds open, may be refused (access denied, or a
+//!   sharing violation): that publish fails and leaves the old file. std's
+//!   own rename tries harder to replace such a file, but nothing it does is
+//!   written through, so it isn't used. Microsoft doesn't say whether a
+//!   failed call can have moved the file: one that leaves the temporary
+//!   name empty, and didn't fail for want of the file, counts as in place
+//!   ([`PublishError::in_place`]). A path too long for Windows' legacy
+//!   limit gets the `\\?\` prefix, as std's own calls give it.
 //!
 //! Each caller decides what a failed directory sync means for it: the new
 //! file is in place by then ([`PublishError::in_place`]).
@@ -106,7 +129,8 @@ pub struct Options {
 enum Place {
     /// A rename, over whatever file is there.
     Replace,
-    /// A hard link, which fails if anything is there.
+    /// A hard link (Unix) or a move (Windows), which fails if anything is
+    /// there.
     CreateNew,
 }
 
@@ -121,10 +145,11 @@ impl Options {
         }
     }
 
-    /// Link the new file to the target's name, which fails with
-    /// [`io::ErrorKind::AlreadyExists`] if anything has that name: of
-    /// several processes creating one file, one wins and none replaces
-    /// another's.
+    /// Give the new file the target's name only if nothing has it: by a
+    /// hard link on Unix and a move that never replaces on Windows, either
+    /// failing with [`io::ErrorKind::AlreadyExists`] if anything has that
+    /// name. Of several processes creating one file, one wins and none
+    /// replaces another's.
     pub const fn create_new() -> Self {
         Self {
             place: Place::CreateNew,
@@ -177,17 +202,25 @@ impl Options {
     }
 }
 
-/// What synchronizing a directory came to.
+/// Whether a file put in place is known to survive a power loss, and by
+/// what: what [`publish`] and [`sync_parent`] answer.
 #[derive(Debug)]
-pub enum DirectorySync {
-    /// The directory is synchronized: the names in it survive a power loss.
-    Synced,
+pub enum Durability {
+    /// The directory holding it is synchronized (Unix): the names in it
+    /// survive a power loss.
+    DirectorySynced,
+    /// The move that put it in place was written through to the disk before
+    /// it returned ([`publish`] on Windows): its name survives a power loss,
+    /// and needs no directory step.
+    WrittenThrough,
     /// The filesystem can't synchronize a directory (the error it gave): a
     /// file put in place there is atomic, but a power loss right after may
     /// bring back the old one.
     Unsupported(io::Error),
-    /// The platform has no directory sync that std can reach (Windows):
-    /// nothing was done.
+    /// This platform has no step here that makes a name durable: nothing was
+    /// done. [`sync_parent`] answers this on Windows, which documents no
+    /// flush of a directory, and both functions on a platform that is
+    /// neither Unix nor Windows.
     NotOnThisPlatform,
 }
 
@@ -199,10 +232,11 @@ pub struct PublishError {
 }
 
 impl PublishError {
-    /// True when the new file is in place and only the directory sync
-    /// failed: readers find the new contents, but a power loss may bring
-    /// back the old file. False for every earlier failure, which leaves
-    /// the old file as it was.
+    /// True when the new file is in place but the step that makes its name
+    /// durable failed (the directory sync, or on Windows a move that failed
+    /// once it had moved the file): readers find the new contents, but a
+    /// power loss may bring back the old file. False for every earlier
+    /// failure, which leaves the old file as it was.
     pub fn in_place(&self) -> bool {
         self.in_place
     }
@@ -223,8 +257,7 @@ impl fmt::Display for PublishError {
         if self.in_place {
             write!(
                 f,
-                "the new file is in place, but its directory could not be synced, so it may \
-                 not survive a power loss: {}",
+                "the new file is in place, but it may not survive a power loss: {}",
                 self.error
             )
         } else {
@@ -247,49 +280,67 @@ static COUNT: AtomicU64 = AtomicU64::new(0);
 ///
 /// A temporary file beside `path` (see the [module](self) for its name) is
 /// created as `options` say, written, synchronized and closed, then put in
-/// place by a rename ([`Options::replace`]) or a hard link
-/// ([`Options::create_new`]), and the directory is synchronized
-/// ([`sync_parent`]). On success it says what that sync came to.
+/// place by a rename ([`Options::replace`]), or by a step that never
+/// replaces ([`Options::create_new`]: a hard link, or on Windows a move).
+/// On Unix the directory is then synchronized ([`sync_parent`]); on
+/// Windows the move was written through (see the [module](self)). On
+/// success it says which, and what a directory sync came to.
 ///
 /// Every failure before the new file is in place removes the temporary
 /// file and leaves the old file as it was. A link's temporary name goes
-/// once the link is made, or fails. Only the directory sync can fail after
-/// the new file is in place ([`PublishError::in_place`]). The target's
-/// directory must exist: nothing here creates it. Finding no free
-/// temporary name (see the [module](self)) fails with
-/// [`io::ErrorKind::Other`], an error naming the target.
-pub fn publish(path: &Path, bytes: &[u8], options: Options) -> Result<DirectorySync, PublishError> {
+/// once the link is made, or fails. Only the directory sync, or on Windows
+/// a move that failed once it had moved the file, can fail after the new
+/// file is in place ([`PublishError::in_place`]). The target's directory
+/// must exist: nothing here creates it. Finding no free temporary name
+/// (see the [module](self)) fails with [`io::ErrorKind::Other`], an error
+/// naming the target.
+pub fn publish(path: &Path, bytes: &[u8], options: Options) -> Result<Durability, PublishError> {
     let names = temporary_names(path, &COUNT).map_err(before_in_place)?;
-    publish_with(path, bytes, options, names, sync_parent)
+    publish_with(path, bytes, options, names, settle)
 }
 
-/// [`publish`], synchronizing the directory with `sync` in place of
-/// [`sync_parent`]. Not a stable API: public so that the test of a caller
-/// that fails its save on a lost directory sync (the BACnet/SC port's
-/// certificate storage, #2852) can lose one.
+/// [`publish`], with `sync` in place of the step after the new file is in
+/// place: [`sync_parent`] on Unix, and on Windows, where the move was
+/// written through, a step that only answers
+/// [`Durability::WrittenThrough`]. Not a stable API: public so that the
+/// test of a caller that fails its save on a lost directory sync (the
+/// BACnet/SC port's certificate storage, #2852) can lose one, on every
+/// platform.
 #[doc(hidden)]
 pub fn publish_synced_by(
     path: &Path,
     bytes: &[u8],
     options: Options,
-    sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
-) -> Result<DirectorySync, PublishError> {
+    sync: impl FnOnce(&Path) -> io::Result<Durability>,
+) -> Result<Durability, PublishError> {
     let names = temporary_names(path, &COUNT).map_err(before_in_place)?;
     publish_with(path, bytes, options, names, sync)
 }
 
-/// [`publish`], trying the temporary names `names` gives, and synchronizing
-/// the directory with `sync`.
+/// What makes the name [`publish`] put in place durable: on Windows the
+/// move did, so there is nothing more to do; elsewhere the directory sync.
+fn settle(path: &Path) -> io::Result<Durability> {
+    #[cfg(windows)]
+    {
+        let _ = path;
+        Ok(Durability::WrittenThrough)
+    }
+    #[cfg(not(windows))]
+    sync_parent(path)
+}
+
+/// [`publish`], trying the temporary names `names` gives, and making the
+/// name durable with `sync` once the file is in place.
 fn publish_with(
     path: &Path,
     bytes: &[u8],
     options: Options,
     mut names: impl FnMut() -> Candidate,
-    sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
-) -> Result<DirectorySync, PublishError> {
+    sync: impl FnOnce(&Path) -> io::Result<Durability>,
+) -> Result<Durability, PublishError> {
     let (temporary, file) =
         create_temporary(&options, path, &mut names).map_err(before_in_place)?;
-    write_and_place(file, &temporary, path, bytes, options.place).map_err(before_in_place)?;
+    write_and_place(file, &temporary, path, bytes, options.place)?;
     sync(path).map_err(|error| PublishError {
         error,
         in_place: true,
@@ -435,17 +486,16 @@ pub fn lock_unsupported(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported || errno_in(error, UNSUPPORTED_ERRNOS)
 }
 
-/// Whether a hard link ([`Options::create_new`]'s last step) failed only
-/// because the filesystem has none: FAT and exFAT answer `EPERM` on Linux,
-/// an unsupported errno elsewhere on Unix, and `ERROR_INVALID_FUNCTION` or
-/// `ERROR_NOT_SUPPORTED` on Windows. Not a stable API (#2921).
+/// Whether a hard link ([`Options::create_new`]'s last step on Unix)
+/// failed only because the filesystem has none: FAT and exFAT answer
+/// `EPERM` on Linux, and an unsupported errno elsewhere on Unix. On
+/// Windows that step is a move, which needs no links, so only an
+/// unsupported kind counts. Not a stable API (#2921).
 #[doc(hidden)]
 pub fn link_unsupported(error: &io::Error) -> bool {
     #[cfg(unix)]
     const NO_LINKS: &[i32] = &[libc::EPERM];
-    #[cfg(windows)]
-    const NO_LINKS: &[i32] = &[1, 50];
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(unix))]
     const NO_LINKS: &[i32] = &[];
     lock_unsupported(error) || errno_in(error, NO_LINKS)
 }
@@ -524,6 +574,10 @@ thread_local! {
     static PROBE_OPENED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     /// Fail a writer's next lock, as a lock daemon that is down would.
     static WRITER_LOCK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Fail the next move once it has moved the file, as a move whose
+    /// write-through failed might.
+    #[cfg(windows)]
+    static MOVED_THEN_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The file at `path` for a lock probe, opened as itself: for reading and
@@ -583,10 +637,10 @@ pub fn open_as_itself(options: &mut OpenOptions, path: &Path) -> io::Result<File
 }
 
 /// Write and synchronize `bytes` to `file`, at `temporary`, and put it in
-/// place at `path`; the temporary name goes when a rename didn't take it.
-/// The file stays open, and locked, until all that is done, so no probe
-/// takes it for a leftover. On Windows it closes just before the rename or
-/// link: a file opened shared with nobody (as MCP's are) moves only once
+/// place at `path`; the temporary name goes when the place step didn't
+/// take it. The file stays open, and locked, until all that is done, so no
+/// probe takes it for a leftover. On Windows it closes just before the
+/// move: a file opened shared with nobody (as MCP's are) moves only once
 /// closed.
 fn write_and_place(
     file: File,
@@ -594,19 +648,67 @@ fn write_and_place(
     path: &Path,
     bytes: &[u8],
     place: Place,
-) -> io::Result<()> {
+) -> Result<(), PublishError> {
     let mut file = file;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     #[cfg(windows)]
     drop(file);
-    let placed = written.and_then(|()| match place {
+    if let Err(error) = written {
+        let _ = fs::remove_file(temporary);
+        return Err(before_in_place(error));
+    }
+    put_in_place(temporary, path, place)
+}
+
+/// Put the written file at `temporary` in place at `path`: a rename or a
+/// hard link. The temporary name goes unless a rename took it.
+#[cfg(not(windows))]
+fn put_in_place(temporary: &Path, path: &Path, place: Place) -> Result<(), PublishError> {
+    let placed = match place {
         Place::Replace => fs::rename(temporary, path),
         Place::CreateNew => fs::hard_link(temporary, path),
-    });
+    };
     if placed.is_err() || place == Place::CreateNew {
         let _ = fs::remove_file(temporary);
     }
-    placed
+    placed.map_err(before_in_place)
+}
+
+/// Put the written file at `temporary` in place at `path` by a move that
+/// is written through, replacing a file there only for
+/// [`Place::Replace`]. A failed move removes the temporary file, unless it
+/// had moved it (see [`moved_anyway`]).
+#[cfg(windows)]
+fn put_in_place(temporary: &Path, path: &Path, place: Place) -> Result<(), PublishError> {
+    let moved = crate::sys::move_written_through(temporary, path, place == Place::Replace);
+    #[cfg(test)]
+    let moved = if MOVED_THEN_FAILED.take() {
+        moved.and(Err(io::Error::other("injected failure after the move")))
+    } else {
+        moved
+    };
+    let Err(error) = moved else {
+        return Ok(());
+    };
+    if moved_anyway(&error, temporary) {
+        return Err(PublishError {
+            error,
+            in_place: true,
+        });
+    }
+    let _ = fs::remove_file(temporary);
+    Err(before_in_place(error))
+}
+
+/// Whether a move that failed with `error` had moved the file at
+/// `temporary` all the same: its name holds nothing now, though the move
+/// did not fail for want of a file there. Microsoft doesn't say that a
+/// failed `MoveFileExW` never has, so such a file counts as in place,
+/// not known to be durable.
+#[cfg(windows)]
+fn moved_anyway(error: &io::Error, temporary: &Path) -> bool {
+    error.kind() != io::ErrorKind::NotFound
+        && fs::symlink_metadata(temporary).is_err_and(|gone| gone.kind() == io::ErrorKind::NotFound)
 }
 
 /// The most of the target's name a temporary name repeats, in bytes: the
@@ -668,11 +770,13 @@ fn process_id() -> (u32, bool) {
 
 /// Synchronize the directory holding `path` (the working directory for a
 /// bare file name), so a rename, link or new file there survives a power
-/// loss. A filesystem that can't is [`DirectorySync::Unsupported`]; any
-/// other failure, opening the directory included, is an error. Windows has
-/// no directory handle to synchronize this way, so there it does nothing
-/// ([`DirectorySync::NotOnThisPlatform`]).
-pub fn sync_parent(path: &Path) -> io::Result<DirectorySync> {
+/// loss. A filesystem that can't is [`Durability::Unsupported`]; any other
+/// failure, opening the directory included, is an error. Microsoft
+/// documents no flush of a directory on Windows, so there it does nothing
+/// ([`Durability::NotOnThisPlatform`]): a name put in place there other
+/// than by [`publish`], whose move is written through, is not known to
+/// survive a power loss.
+pub fn sync_parent(path: &Path) -> io::Result<Durability> {
     #[cfg(unix)]
     {
         let directory = path
@@ -680,15 +784,15 @@ pub fn sync_parent(path: &Path) -> io::Result<DirectorySync> {
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         match File::open(directory).and_then(|directory| directory.sync_all()) {
-            Ok(()) => Ok(DirectorySync::Synced),
-            Err(error) if sync_unsupported(&error) => Ok(DirectorySync::Unsupported(error)),
+            Ok(()) => Ok(Durability::DirectorySynced),
+            Err(error) if sync_unsupported(&error) => Ok(Durability::Unsupported(error)),
             Err(error) => Err(error),
         }
     }
     #[cfg(not(unix))]
     {
         let _ = path;
-        Ok(DirectorySync::NotOnThisPlatform)
+        Ok(Durability::NotOnThisPlatform)
     }
 }
 
@@ -713,3 +817,7 @@ fn sync_unsupported(error: &io::Error) -> bool {
 #[cfg(test)]
 #[path = "durable_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "durable_windows_tests.rs"]
+mod windows_tests;

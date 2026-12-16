@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
-use bacnet_types::durable::{self, DirectorySync};
+use bacnet_types::durable::{self, Durability};
 use bacnet_types::error::Error;
 
 use super::engine::Engine;
@@ -45,13 +45,16 @@ pub struct FileLogPaths {
 /// [`WriterExclusion::None`], which the log opening it warns of.
 ///
 /// **Names.** All four files exist once the open returns, each
-/// synchronized and their directory too (where the platform can: Windows
-/// has no directory sync), along with every directory the open had to
-/// make. From then on the storage writes inside them: an image goes into
-/// its slot, and the journal is emptied where it is (its first octets
-/// rewritten, then truncated and synchronized), never by putting a new
-/// file under its name. So nothing a log has synchronized depends on a
-/// directory entry written later.
+/// synchronized and their directory too, along with every directory the
+/// open had to make. From then on the storage writes inside them: an image
+/// goes into its slot, and the journal is emptied where it is (its first
+/// octets rewritten, then truncated and synchronized), never by putting a
+/// new file under its name. So nothing a log has synchronized depends on a
+/// directory entry written later. Windows documents no flush of a
+/// directory, so there the names the open makes are not known to survive
+/// a power loss soon after it: each file's own flush may carry its name,
+/// but Microsoft doesn't say so. A damaged copy is published by a move
+/// written through ([`bacnet_types::durable`]), so its name is.
 ///
 /// **Its own files only.** Every file is opened as itself, never through
 /// a link: a symbolic link, a directory or a device under one of the
@@ -170,7 +173,7 @@ pub(super) struct Hooks {
     /// How the operating system's lock is taken.
     pub(super) os_lock: OsLock,
     /// The directory sync, in place of [`durable::sync_parent`].
-    pub(super) sync_directory: Option<fn(&Path) -> io::Result<DirectorySync>>,
+    pub(super) sync_directory: Option<fn(&Path) -> io::Result<Durability>>,
     /// Hard links are reported as unsupported.
     pub(super) no_links: bool,
     /// A copy made without a hard link stops after its octets are written.
@@ -290,8 +293,8 @@ impl FileMedium {
     }
 
     /// Synchronize the directory holding `path`. One that cannot be (the
-    /// file system, or Windows) is logged as the other backends log it; a
-    /// real error is the caller's.
+    /// file system, or on Windows, which has no such step) is logged as the
+    /// other backends log it; a real error is the caller's.
     fn sync_directory(&self, path: &Path) -> Result<(), Error> {
         let sync = self.hooks.sync_directory.unwrap_or(durable::sync_parent);
         match sync(path) {

@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use bacnet_types::durable::{self, DirectorySync, Options};
+use bacnet_types::durable::{self, Durability, Options};
 
 /// Publish `text` as `path`: through a new temporary file beside it, 0600
 /// from its creation on Unix and synced, then a rename, or with `create` a
@@ -16,7 +16,8 @@ use bacnet_types::durable::{self, DirectorySync, Options};
 /// [`durable::publish`] says.
 ///
 /// The directory is synced after the publish too, so the new name survives
-/// a power loss. A filesystem that can't sync a directory (some network and
+/// a power loss; on Windows the rename itself is written through to the
+/// disk instead. A filesystem that can't sync a directory (some network and
 /// FUSE mounts) counts as synced, with one warning a process. Any other
 /// failure of that sync is an error that says the new file is already in
 /// place ([`in_place`] tells it apart): it is there now, but may not
@@ -41,8 +42,7 @@ pub fn publish(path: &Path, text: &str, create: bool) -> std::io::Result<()> {
         std::io::Error::new(
             error.kind(),
             InPlace(format!(
-                "the new file is in place, but its directory could not be synced, so it may \
-                 not survive a power loss: {error}"
+                "the new file is in place, but it may not survive a power loss: {error}"
             )),
         )
     })
@@ -67,11 +67,12 @@ impl std::fmt::Display for InPlace {
 impl std::error::Error for InPlace {}
 
 /// Sync the directory holding `path`, so a rename or link into it is
-/// durable: what [`publish`] does after it publishes, for a caller that
-/// finds the file already in place (a retried save). A filesystem that
-/// can't sync a directory counts as synced, with one warning a process.
-/// Windows has no directory handle to sync this way (NTFS journals the
-/// rename itself), so there it does nothing.
+/// durable: what [`publish`] does after it publishes on Unix, for a caller
+/// that finds the file already in place (a retried save). A filesystem
+/// that can't sync a directory counts as synced, with one warning a
+/// process. Microsoft documents no flush of a directory, so on Windows it
+/// does nothing, and a file a failed publish left in place stays not known
+/// to survive a power loss.
 pub fn sync_parent(path: &Path) -> std::io::Result<()> {
     after_sync(path, durable::sync_parent(path))
 }
@@ -79,14 +80,16 @@ pub fn sync_parent(path: &Path) -> std::io::Result<()> {
 /// What the directory sync for `path` came to, by the tool's rule: a
 /// filesystem that can't sync a directory warns once a process and counts
 /// as synced; a failure is returned. The `test-support` seam fails it.
-fn after_sync(path: &Path, synced: std::io::Result<DirectorySync>) -> std::io::Result<()> {
+fn after_sync(path: &Path, synced: std::io::Result<Durability>) -> std::io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(error) = testing::injected() {
         return Err(error);
     }
     match synced? {
-        DirectorySync::Synced | DirectorySync::NotOnThisPlatform => Ok(()),
-        DirectorySync::Unsupported(error) => {
+        Durability::DirectorySynced
+        | Durability::WrittenThrough
+        | Durability::NotOnThisPlatform => Ok(()),
+        Durability::Unsupported(error) => {
             static WARNED: std::sync::Once = std::sync::Once::new();
             WARNED.call_once(|| {
                 let directory = path
@@ -178,9 +181,10 @@ mod tests {
     #[test]
     fn an_unsupported_directory_sync_counts_as_synced() {
         let path = Path::new("ledger.json");
-        let unsupported = DirectorySync::Unsupported(std::io::Error::other("not here"));
+        let unsupported = Durability::Unsupported(std::io::Error::other("not here"));
         after_sync(path, Ok(unsupported)).unwrap();
-        after_sync(path, Ok(DirectorySync::Synced)).unwrap();
+        after_sync(path, Ok(Durability::DirectorySynced)).unwrap();
+        after_sync(path, Ok(Durability::WrittenThrough)).unwrap();
         let failed = after_sync(path, Err(std::io::Error::other("disk gone")));
         assert_eq!(failed.unwrap_err().to_string(), "disk gone");
 

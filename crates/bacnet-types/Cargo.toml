@@ -18,9 +18,10 @@ categories = ["network-programming", "no-std"]
 default = ["std"]
 # Hosted builds: adds what needs std, the transport I/O error, the lock
 # helpers (`sync`) and the durable file publish (`durable`, which reads
-# libc's errno values on Unix). thiserror needs no std for the error: its
-# derive implements core::error::Error.
-std = ["alloc", "dep:libc"]
+# libc's errno values on Unix and moves a file with a written-through
+# rename on Windows). thiserror needs no std for the error: its derive
+# implements core::error::Error.
+std = ["alloc", "dep:libc", "dep:windows-sys"]
 # no_std with a global allocator: the owned types, smallvec for MacAddr, and,
 # on targets with atomic compare-and-swap, the B/IP port contract (`bip_port`).
 alloc = ["dep:smallvec"]
@@ -38,6 +39,11 @@ serde = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
+
+# `durable`'s written-through rename, `MoveFileExW` (#3078), the crate's one
+# unsafe call (`sys`). The transport and MCP crates take the same version.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 proptest = { workspace = true }

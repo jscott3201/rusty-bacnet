@@ -225,15 +225,17 @@ impl BdtFile {
 
 /// Replace the file at `path` with `octets` whole ([`durable::publish`]):
 /// written to a temporary file beside it, synced, then renamed over it, and
-/// the directory synced, so a reader or a crash sees the old contents or
-/// the new.
+/// the directory synced (on Windows the rename is written through
+/// instead), so a reader or a crash sees the old contents or the new, and
+/// a save that returns survives a power loss.
 ///
-/// These files are best effort past a power loss, as they always were: a
-/// directory sync that fails or can't be done once the new file is in
-/// place is logged at debug level, and the save counts as made.
+/// Past a power loss these files are best effort where that can't be done,
+/// as they always were: a directory sync that fails or can't be done once
+/// the new file is in place is logged at debug level, and the save counts
+/// as made.
 pub(crate) fn write_atomically(path: &Path, octets: &[u8]) -> std::io::Result<()> {
     let unsynced = match durable::publish(path, octets, durable::Options::replace()) {
-        Ok(durable::DirectorySync::Unsupported(error)) => error,
+        Ok(durable::Durability::Unsupported(error)) => error,
         Ok(_) => return Ok(()),
         Err(error) if error.in_place() => error.into_io_error(),
         Err(error) => return Err(error.into_io_error()),
