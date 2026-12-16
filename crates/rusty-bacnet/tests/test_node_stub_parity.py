@@ -28,15 +28,16 @@ LINKS = {
            "connect_timeout_ms", "key_exchange", "peer_chain_limit", "hub_name_check",
            "hub_key_pins", "authentication", "npdu_per_origin_limit", "control_rate_limit",
            "operational_certificate_file", "issuer_certificate_files",
-           "certificate_signing_request_file"],
+           "certificate_signing_request_file", "port_change_policy", "certificate_storage"],
     "mstp": ["serial_port", "mac", "baud", "max_master", "max_info_frames",
              "extended_frames", "echo", "echo_grace_ms", "transmit_latency_pad_ms",
              "usage_timeout_ms", "reply_timeout_ms"],
 }
 # The class whose keyword each link keyword reads as, and its prefix there.
 LINK_CLASSES = {"sc": (ScEndpoint, "sc_"), "mstp": (MstpEndpoint, "mstp_")}
-# BACnetClient's alone.
+# BACnetClient's alone, and BACnetServer's alone.
 CLIENT_LINK = {"npdu_per_origin_limit", "control_rate_limit"}
+SERVER_LINK = {"port_change_policy", "certificate_storage"}
 DEVICE = ["device_name", "vendor_id", "device_uuid", "network_number",
           "network_port_instance", "registered_network_port", "max_apdu",
           "segmentation_supported", "apdu_timeout_ms", "apdu_retries",
@@ -51,7 +52,7 @@ SERVER_NOT_SHARED = {
     "transport", "ipv6_interface", "serial_port", "registered_network_port",
     "device_storage_path", "share_port_by_address", "share_wildcard_port",
     "segmentation_supported", "apdu_segment_timeout_ms", "bbmd", "foreign_device",
-    "multicast", "router", "protocol_revision",
+    "multicast", "router", "protocol_revision", "reconnect",
 }
 
 
@@ -116,7 +117,8 @@ class NodeStubParityTests(unittest.TestCase):
         for name, (source, prefix) in LINK_CLASSES.items():
             node = inspect.signature(getattr(BACnetNode, name)).parameters
             for keyword in LINKS[name]:
-                of = BACnetClient if keyword in CLIENT_LINK else source
+                of = (BACnetClient if keyword in CLIENT_LINK
+                      else BACnetServer if keyword in SERVER_LINK else source)
                 parameters = inspect.signature(of).parameters
                 theirs = parameters.get(prefix + keyword) or parameters[keyword]
                 with self.subTest(constructor=name, keyword=keyword):

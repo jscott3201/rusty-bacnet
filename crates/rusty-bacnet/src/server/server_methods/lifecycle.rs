@@ -1,6 +1,8 @@
 use super::super::*;
 use bacnet_objects::object_profile::TagsPersistence;
+use bacnet_transport::link::{LinkNode, ScHubLink};
 use bacnet_transport::port::TransportPort;
+use bacnet_transport::sc::ScHubDialer;
 
 /// The ValueError for an object the database refuses: a duplicate name, or
 /// another refusal such as the reserved instance 4194303 (#2171).
@@ -36,7 +38,10 @@ impl BACnetServer {
         // server's builder would refuse about the registered port is
         // checked with them, while the registrations are still here.
         let plan = self.start_plan(py)?;
-        let mut taken = plan.take(|pending| self.check_registered_port(pending))?;
+        let mut taken = plan.take(|pending| {
+            self.check_registered_port(pending)?;
+            (self.settings.sc_port).check_port(self.has_sc_port(pending))
+        })?;
         // Only a start that passed its checks points after_reinitialize at
         // this event loop: a refused one leaves a running server's.
         taken.bind_event_loop(py);
@@ -110,8 +115,8 @@ impl BACnetServer {
         let sc_vmac = self.sc_vmac.clone();
         let sc_device_uuid = self.sc_device_uuid;
         let sc_npdu_admission_policy = self.sc_npdu_admission_policy;
-        let sc_heartbeat_interval_ms = self.sc_heartbeat_interval_ms;
-        let sc_heartbeat_timeout_ms = self.sc_heartbeat_timeout_ms;
+        let sc_heartbeat_ms = (self.sc_heartbeat_interval_ms, self.sc_heartbeat_timeout_ms);
+        let sc_reconnect = self.sc_reconnect.clone();
         let ipv6_interface = self.ipv6_interface.clone();
         let router = self.router.clone();
 
@@ -204,6 +209,8 @@ impl BACnetServer {
                 taken.provision(&mut authority).map_err(to_py_err)?;
             }
 
+            let built: Vec<Box<dyn BACnetObject + Send>> = vec![Box::new(device)];
+
             let transport = match (prepared_transport, router) {
                 (Some(transport), _) => transport,
                 // Spend the router's port. A refusal after this one, in the
@@ -226,21 +233,32 @@ impl BACnetServer {
                     let tls_config = sc_tls_config
                         .ok_or_else(|| PyRuntimeError::new_err("SC TLS config was not prepared"))?;
 
-                    let ws = bacnet_transport::sc_tls::TlsWebSocket::connect(&hub_url, tls_config)
-                        .await
-                        .map_err(to_py_err)?;
-
-                    let mut sc = bacnet_transport::sc::ScTransport::new(ws, vmac)
+                    let mut link = ScHubLink::new(
+                        ScHubDialer::new(&hub_url, tls_config),
+                        vmac,
+                        sc_device_uuid,
+                    )
+                    .npdu_admission_policy(sc_npdu_admission_policy);
+                    if sc_heartbeat_ms != (None, None) {
+                        let (interval, timeout) = sc_heartbeat_ms;
+                        let ms = |given: Option<u64>, default| {
+                            std::time::Duration::from_millis(given.unwrap_or(default))
+                        };
+                        // Left out, each is the transport's own default.
+                        link = link.heartbeat(ms(interval, 30_000), ms(timeout, 60_000));
+                    }
+                    if let Some(reconnect) = sc_reconnect {
+                        link = link.reconnect(reconnect);
+                    }
+                    let vmac = [bacnet_types::MacAddr::from_slice(&vmac)];
+                    let node = LinkNode::device(device_instance)
                         .with_device_uuid(sc_device_uuid)
-                        .with_npdu_per_origin_limit(sc_npdu_admission_policy.per_origin_limit)
-                        .with_control_rate_limit(sc_npdu_admission_policy.control_rate);
-                    if let Some(ms) = sc_heartbeat_interval_ms {
-                        sc = sc.with_heartbeat_interval_ms(ms);
-                    }
-                    if let Some(ms) = sc_heartbeat_timeout_ms {
-                        sc = sc.with_heartbeat_timeout_ms(ms);
-                    }
-                    AnyTransport::Sc(Box::new(sc)).into()
+                        .with_sc_port_macs(&vmac);
+                    // Before the dial: what a claim of 24 needs, and the
+                    // certificates the server's storage holds (#2852).
+                    let start = taken.sc_port_start(&builder, &built, claimed);
+                    let open = crate::sc_port::open(link, node, Some(start)).await?;
+                    AnyTransport::Sc(Box::new(open.transport)).into()
                 }
             };
 
@@ -252,7 +270,7 @@ impl BACnetServer {
             // keeps them all; a refusal from the Rust server's start hands
             // the database back, and the registrations go back with it.
             let db = taken
-                .fill_database(vec![Box::new(device)], claimed)
+                .fill_database(built, claimed)
                 .map_err(refused_object)?;
 
             let builder = builder.database(db).transport(transport);

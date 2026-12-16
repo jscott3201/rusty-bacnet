@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex};
 
 use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_endpoint::{Node, read_only_server};
-use bacnet_objects::network_port::{ScPortPersistence, ScPortSnapshot};
+use bacnet_objects::network_port::{
+    ScPortOrigin, ScPortPersistence, ScPortSaveError, ScPortSnapshot,
+};
 use bacnet_server::server::ServerBuilder;
 use bacnet_test_pki::{Ca, Leaf, Spec};
 use bacnet_test_support::{bounded, wait_until};
@@ -26,8 +28,9 @@ use bacnet_transport::sc::{ScHubDialer, ScReconnectConfig};
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
 use bacnet_types::enums::ObjectType;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::protocol_revision::ProtocolRevision;
 use tokio::net::TcpListener;
 
 const VMAC: [u8; 6] = [0x02, 0, 0, 0, 0, 0x01];
@@ -41,9 +44,25 @@ impl ScPortPersistence for Store {
     fn load(&self, port: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error> {
         Ok(self.0.lock().unwrap().get(&port).cloned())
     }
-    fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error> {
+    fn save(
+        &self,
+        port: ObjectIdentifier,
+        snapshot: &ScPortSnapshot,
+    ) -> Result<(), ScPortSaveError> {
         self.0.lock().unwrap().insert(port, snapshot.clone());
         Ok(())
+    }
+}
+
+/// Storage that holds nothing and answers every save with this error.
+struct Refusing(fn() -> ScPortSaveError);
+
+impl ScPortPersistence for Refusing {
+    fn load(&self, _: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error> {
+        Ok(None)
+    }
+    fn save(&self, _: ObjectIdentifier, _: &ScPortSnapshot) -> Result<(), ScPortSaveError> {
+        Err(self.0())
     }
 }
 
@@ -77,8 +96,10 @@ impl Site {
         let operational = self.second.certify(self.node.key(), Spec::names(["node"]));
         let [first, second] = issuers.map(|ca| ca.pem().into_bytes());
         ScPortSnapshot::new(
+            ScPortOrigin::Changed,
             operational.pem().into_bytes(),
             [first, second],
+            ScPortOrigin::Configured,
             false,
             false,
         )
@@ -198,8 +219,10 @@ async fn a_refused_set_refuses_the_build_before_any_connection() {
     let (hub, counts) = counting_hub(&site.first).await;
     let stranger = site.second.leaf(Spec::names(["node"]));
     let refused = ScPortSnapshot::new(
+        ScPortOrigin::Changed,
         stranger.pem().into_bytes(),
         [site.second.pem().into_bytes(), Vec::new()],
+        ScPortOrigin::Configured,
         false,
         false,
     );
@@ -298,4 +321,171 @@ async fn the_failover_hub_is_dialled_under_the_stored_set_too() {
         1,
         "a handshake under the stored trust"
     );
+}
+
+/// A hub link of `site` that reconnects, as a claim of 24 needs.
+fn reconnecting(site: &Site, hub: SocketAddr) -> ScHubLink {
+    let hubs = ScHubDialer::new(&url(hub), site.built()).connect_timeout_ms(5_000);
+    ScHubLink::new(hubs, VMAC, UUID).reconnect(ScReconnectConfig::default())
+}
+
+/// A node claiming revision 24 (#2852): each piece it lacks refuses the
+/// build alone before any connection, a node given no server among them
+/// (the standalone default has no storage); with every piece there it
+/// starts, its port's changes activated. At 23 none is asked for.
+#[tokio::test]
+async fn a_claim_of_24_is_refused_before_any_connection_for_each_missing_piece() {
+    type Server = ServerBuilder<bacnet_transport::sc::ScTransport<TlsWebSocket>>;
+    let site = Site::new();
+    let (hub, counts) = counting_hub(&site.first).await;
+    let claimed = || identity().with_protocol_revision(ProtocolRevision::R24);
+    let build = async |identity: DeviceIdentity, link: ScHubLink, server: Option<Server>| {
+        let mut builder = Node::builder(link).device(identity);
+        if let Some(server) = server {
+            builder = builder.server(server);
+        }
+        bounded(builder.build()).await.map_err(Error::from)
+    };
+    let store = || Arc::new(Store::default());
+    let handles = |server: Server| server.on_reinitialize(|_, _| Ok(()));
+    let no_port = DeviceIdentity::new(2852, 42)
+        .unwrap()
+        .with_device_uuid(UUID)
+        .with_protocol_revision(ProtocolRevision::R24);
+    let once = || {
+        let hubs = ScHubDialer::new(&url(hub), site.built()).connect_timeout_ms(5_000);
+        ScHubLink::new(hubs, VMAC, UUID)
+    };
+    let whole = || Some(handles(with_store(&store())));
+    for (why, identity, link, server) in [
+        ("has no storage", claimed(), reconnecting(&site, hub), None),
+        (
+            "has no ReinitializeDevice handler",
+            claimed(),
+            reconnecting(&site, hub),
+            Some(with_store(&store())),
+        ),
+        ("does not reconnect", claimed(), once(), whole()),
+        (
+            "needs the link's Network Port object",
+            no_port,
+            reconnecting(&site, hub),
+            whole(),
+        ),
+    ] {
+        let Err(error) = build(identity, link, server).await else {
+            panic!("refused: {why}");
+        };
+        assert!(error.to_string().contains(why), "{error}");
+    }
+    assert_eq!(
+        counts[0].load(Ordering::SeqCst),
+        0,
+        "no connection was made"
+    );
+
+    let leaf = site.first.leaf(Spec::names(["127.0.0.1"]));
+    let cas = vec![site.first.der(), site.second.der()];
+    let tls = ScHubTlsConfig::from_der(cas, leaf.chain(), leaf.key().der()).unwrap();
+    let hub = bounded(ScHub::start("127.0.0.1:0", tls, [0x10; 6], [0x10; 16]))
+        .await
+        .unwrap();
+    let addr = hub.local_addr().unwrap();
+    let kept = store();
+    let server = Some(handles(with_store(&kept)));
+    let mut node = build(claimed(), reconnecting(&site, addr), server)
+        .await
+        .unwrap();
+    bounded(node.start()).await.unwrap();
+    assert!(kept.load(port()).unwrap().is_some(), "the start's save");
+    bounded(node.stop()).await.unwrap();
+}
+
+/// A node whose database claims another revision than its identity is
+/// refused before any connection, whichever of the two is at 24, with the
+/// database handed back: the ports it would dial for are judged by the
+/// database's claim.
+#[tokio::test]
+async fn a_database_of_another_claim_is_refused_before_any_connection() {
+    use bacnet_types::protocol_revision::RevisionError;
+    let site = Site::new();
+    let (hub, counts) = counting_hub(&site.first).await;
+    for (device, holds) in [
+        (ProtocolRevision::R24, ProtocolRevision::R23),
+        (ProtocolRevision::R23, ProtocolRevision::R24),
+    ] {
+        let database = identity()
+            .with_protocol_revision(holds)
+            .build_database()
+            .unwrap();
+        let server = with_store(&Arc::new(Store::default())).on_reinitialize(|_, _| Ok(()));
+        let builder = Node::builder(reconnecting(&site, hub))
+            .device(identity().with_protocol_revision(device))
+            .database(database)
+            .server(server);
+        let Err(refused) = bounded(builder.build()).await else {
+            panic!("{device:?} over a database at {holds:?}");
+        };
+        let database = refused.database().expect("handed back");
+        assert_eq!(database.protocol_revision(), holds);
+        let error = Error::from(refused);
+        let Error::Revision(RevisionError::Database { database, claimed }) = error else {
+            panic!("{error}");
+        };
+        assert_eq!((database, claimed), (holds, device));
+    }
+    assert_eq!(counts[0].load(Ordering::SeqCst), 0);
+}
+
+/// Storage that can never make a save durable refuses a node's claim of 24
+/// before any connection, naming the port and the reason, with the
+/// database handed back. A save that fails for now does not: the node
+/// starts. At 23 the node starts on either.
+#[tokio::test]
+async fn storage_that_can_never_keep_a_change_refuses_the_node_at_24() {
+    let site = Site::new();
+    let (counted, counts) = counting_hub(&site.first).await;
+    let never = || ScPortSaveError::NeverDurable(Refusal::new("the medium is a ROM"));
+    let full = || std::io::Error::other("the disk is full").into();
+    let builder = |claimed: ProtocolRevision, hub, answer: fn() -> ScPortSaveError| {
+        let device = identity().with_protocol_revision(claimed);
+        let server = read_only_server()
+            .sc_port_persistence(Arc::new(Refusing(answer)))
+            .on_reinitialize(|_, _| Ok(()));
+        Node::builder(reconnecting(&site, hub))
+            .database(device.build_database().unwrap())
+            .device(device)
+            .server(server)
+    };
+    let Err(refused) = bounded(builder(ProtocolRevision::R24, counted, never).build()).await else {
+        panic!("storage that can never keep a change was taken");
+    };
+    assert!(refused.database().is_some(), "handed back");
+    let said = Error::from(refused).to_string();
+    for part in [
+        "BACnet/SC port 2 can't claim protocol revision 24",
+        "can never make a save durable (the medium is a ROM)",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(counts[0].load(Ordering::SeqCst), 0);
+
+    let leaf = site.first.leaf(Spec::names(["127.0.0.1"]));
+    let tls = ScHubTlsConfig::from_der(vec![site.first.der()], leaf.chain(), leaf.key().der());
+    let hub = ScHub::start("127.0.0.1:0", tls.unwrap(), [0x10; 6], [0x10; 16]);
+    let hub = bounded(hub).await.unwrap();
+    let at = hub.local_addr().unwrap();
+    for (claimed, answer) in [
+        (ProtocolRevision::R24, full as fn() -> ScPortSaveError),
+        (ProtocolRevision::R23, never),
+    ] {
+        let mut node = bounded(builder(claimed, at, answer).build()).await.unwrap();
+        bounded(node.start()).await.unwrap();
+        assert!(!node.server().unwrap().sc_port_activation().activates());
+        bounded(node.stop()).await.unwrap();
+        wait_until("the node left", async || {
+            bounded(hub.sessions()).await.is_empty()
+        })
+        .await;
+    }
 }

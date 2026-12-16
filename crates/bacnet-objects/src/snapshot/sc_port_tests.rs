@@ -6,7 +6,7 @@ use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS;
 
 use super::{MAGIC, MAX_LEN, decode, encode};
-use crate::network_port::ScPortSnapshot;
+use crate::network_port::{ScPortOrigin, ScPortSnapshot};
 use crate::snapshot::PersistenceErrorKind as Kind;
 
 fn port() -> ObjectIdentifier {
@@ -15,8 +15,10 @@ fn port() -> ObjectIdentifier {
 
 fn snapshot() -> ScPortSnapshot {
     ScPortSnapshot {
+        certificates_origin: ScPortOrigin::Changed,
         operational_certificate: b"operational".to_vec(),
         issuer_certificates: [b"issuer one".to_vec(), Vec::new()],
+        settings_origin: ScPortOrigin::Configured,
         direct_initiate: true,
         direct_accept: false,
     }
@@ -42,14 +44,23 @@ fn a_snapshot_round_trips_with_each_setting_and_slot() {
             [Vec::new(), b"two".to_vec()],
             [b"one".to_vec(), b"two".to_vec()],
         ] {
-            let saved = ScPortSnapshot {
-                issuer_certificates: issuers,
-                direct_initiate,
-                direct_accept,
-                ..snapshot()
-            };
-            let octets = encode(port(), &saved).unwrap();
-            assert_eq!(decode(port(), &octets).unwrap(), saved);
+            for (certificates_origin, settings_origin) in [
+                (ScPortOrigin::Configured, ScPortOrigin::Configured),
+                (ScPortOrigin::Configured, ScPortOrigin::Changed),
+                (ScPortOrigin::Changed, ScPortOrigin::Configured),
+                (ScPortOrigin::Changed, ScPortOrigin::Changed),
+            ] {
+                let saved = ScPortSnapshot {
+                    certificates_origin,
+                    issuer_certificates: issuers.clone(),
+                    settings_origin,
+                    direct_initiate,
+                    direct_accept,
+                    ..snapshot()
+                };
+                let octets = encode(port(), &saved).unwrap();
+                assert_eq!(decode(port(), &octets).unwrap(), saved);
+            }
         }
     }
 }
@@ -60,7 +71,9 @@ fn the_octets_are_the_documented_ones() {
     let mut expected = Vec::new();
     expected.extend_from_slice(b"RBNSCP01");
     expected.extend_from_slice(&port().encode());
-    expected.push(0b01);
+    // Direct initiate on and accept off, the configuration's, with the
+    // certificates of an activation.
+    expected.push(0b101);
     expected.extend_from_slice(&11u32.to_be_bytes());
     expected.extend_from_slice(b"operational");
     expected.extend_from_slice(&10u32.to_be_bytes());
@@ -70,6 +83,12 @@ fn the_octets_are_the_documented_ones() {
     expected.extend_from_slice(&checksum.to_be_bytes());
     assert_eq!(octets, expected);
     assert_eq!(MAGIC, *b"RBNSCP01");
+
+    let mut configured = snapshot();
+    configured.certificates_origin = ScPortOrigin::Configured;
+    assert_eq!(encode(port(), &configured).unwrap()[12], 0b0001);
+    configured.settings_origin = ScPortOrigin::Changed;
+    assert_eq!(encode(port(), &configured).unwrap()[12], 0b1001);
 }
 
 #[test]
@@ -164,14 +183,16 @@ fn values_no_save_writes_are_refused_under_a_sound_checksum() {
     let octets = encode(port(), &snapshot()).unwrap();
     let flags = 12;
 
-    let mut unknown_flag = octets.clone();
-    unknown_flag[flags] |= 0b100;
-    let error = decode(port(), &resealed(unknown_flag)).unwrap_err();
-    assert_eq!(error.kind(), Kind::Damaged);
-    assert!(
-        error.to_string().contains("settings no save writes"),
-        "{error}"
-    );
+    for bit in 4..8 {
+        let mut unknown_flag = octets.clone();
+        unknown_flag[flags] |= 1 << bit;
+        let error = decode(port(), &resealed(unknown_flag)).unwrap_err();
+        assert_eq!(error.kind(), Kind::Damaged);
+        assert!(
+            error.to_string().contains("settings no save writes"),
+            "{error}"
+        );
+    }
 
     // The operational certificate's length, set past the cap.
     let mut too_large = octets.clone();

@@ -118,7 +118,9 @@ pub struct ServerConfig {
     /// BACnet/SC port takes changes only on a server with both this and
     /// [`on_reinitialize`](Self::on_reinitialize): an activation saves
     /// what it puts into effect here, durably, before it takes effect, and
-    /// with no storage a written value could not survive a restart. See
+    /// with no storage a written value could not survive a restart. A server
+    /// whose BACnet/SC port claims revision 24 is refused at its start
+    /// without it, and with storage that can never make a save durable. See
     /// [`ScPortPersistence`](bacnet_objects::network_port::ScPortPersistence).
     pub sc_port_persistence: Option<Arc<dyn bacnet_objects::network_port::ScPortPersistence>>,
     /// Local mutation authorization mode (default: permissive). SC mTLS channel/peer
@@ -329,6 +331,15 @@ impl ServerConfig {
             .filter(|policy| policy.decides_mutations())
     }
 
+    /// The policy asked about each change to a BACnet/SC port (#2852), the
+    /// one rule for the gate and the PICS: the installed policy, when it
+    /// decides such changes and [`MutationPolicy`] lets writes reach it.
+    /// `None` refuses every change unasked.
+    pub(crate) fn sc_port_change_decider(&self) -> Option<&Arc<dyn ServerPolicy>> {
+        let reached = self.mutation_policy == crate::mutation::MutationPolicy::Permissive;
+        (self.policy.as_ref()).filter(|policy| reached && policy.decides_sc_port_changes())
+    }
+
     /// How the COV table times confirmed notifications: this config's retry
     /// timeout and the server's retries, which the notification workers use.
     pub(crate) fn cov_flight_timing(&self) -> bacnet_device_core::cov::FlightTiming {
@@ -357,9 +368,8 @@ impl ServerConfig {
     /// saved, and nothing is activated.
     pub(crate) fn sc_port_activation(
         &self,
-        probed: Option<Result<(), super::sc_port_start::ProbeFailure>>,
+        probed: Option<Result<(), (ObjectIdentifier, Error)>>,
     ) -> crate::sc_port_change::ScPortActivation {
-        use super::sc_port_start::ProbeFailure;
         use crate::sc_port_change::ScPortActivation;
         if self.sc_port_storage().is_none() {
             return ScPortActivation::NotConfigured;
@@ -367,10 +377,7 @@ impl ServerConfig {
         match probed {
             None => ScPortActivation::NoPortTakesChanges,
             Some(Ok(())) => ScPortActivation::Activates,
-            Some(Err(ProbeFailure::NoCertificates(port))) => {
-                ScPortActivation::LinkNamesNoCertificates { port }
-            }
-            Some(Err(ProbeFailure::Storage(port, error))) => ScPortActivation::StorageRefused {
+            Some(Err((port, error))) => ScPortActivation::StorageRefused {
                 port,
                 error: error.to_string(),
             },

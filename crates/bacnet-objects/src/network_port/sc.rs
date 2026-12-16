@@ -22,21 +22,16 @@
 //!
 //! Revision 24 also has the port take writes to its direct-connect
 //! settings, its Command and those Files, each of which it takes only
-//! through a change token (`sc_change`), from a link that can put them
-//! into effect. No link can yet, so the port refuses claims from 24 on
-//! itself
-//! ([`check_claim`](crate::traits::BACnetObject::check_claim)), with the
-//! error [`ProtocolRevision::check_data_link`] gives a BACnet/SC link, so
-//! any database that holds one refuses them, on a device whose link is not
-//! BACnet/SC too.
+//! through a change token (`sc_change`), on a server that can put them into
+//! effect and a link that can change. A server refuses to start with a port
+//! at claim 24 that could not (design note §4.3).
 
 use alloc::sync::Arc;
 
 use bacnet_types::MacAddr;
-use bacnet_types::data_link::DataLink;
 use bacnet_types::enums::NetworkType;
 use bacnet_types::error::Error;
-use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
+use bacnet_types::protocol_revision::ProtocolRevision;
 use bacnet_types::sc_port::{ScPortSettings, ScPortStatus, uri_fits_row};
 
 use super::{NetworkPortObject, PortType, ScPortProfile};
@@ -78,8 +73,9 @@ impl NetworkPortObject {
     /// A BACnet/SC port: `vmac` is its MAC_Address until its link reports
     /// the one it uses. It reads [`SC_PROPRIETARY_NETWORK_TYPE`] as its
     /// Network_Type and serves the common application rows while its
-    /// database claims a revision below 24; it refuses a claim of 24 or
-    /// later for now (see the module docs). Its certificate Files are the
+    /// database claims a revision below 24, and SECURE_CONNECT with the
+    /// BACnet/SC rows from 24, where a server starts with it only if it can
+    /// put the port's changes into effect (#2852). Its certificate Files are the
     /// [`ScCertificateFiles::DEFAULT`](super::ScCertificateFiles::DEFAULT)
     /// instances; [`new_sc_with_profile`](Self::new_sc_with_profile) names
     /// others. The checks are [`new_non_bip`](Self::new_non_bip)'s.
@@ -88,7 +84,7 @@ impl NetworkPortObject {
     /// use bacnet_objects::database::ObjectDatabase;
     /// use bacnet_objects::network_port::{NetworkPortObject, SC_PROPRIETARY_NETWORK_TYPE};
     /// use bacnet_objects::traits::BACnetObject;
-    /// use bacnet_types::enums::{ObjectType, PropertyIdentifier};
+    /// use bacnet_types::enums::{NetworkType, ObjectType, PropertyIdentifier};
     /// use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
     /// use bacnet_types::protocol_revision::ProtocolRevision;
     ///
@@ -98,8 +94,9 @@ impl NetworkPortObject {
     /// let port = db.get(&oid).unwrap();
     /// let network_type = port.read_property(PropertyIdentifier::NETWORK_TYPE, None)?;
     /// assert_eq!(network_type, PropertyValue::Enumerated(SC_PROPRIETARY_NETWORK_TYPE.to_raw()));
-    /// // Revision 24 has the port take writes it does not take yet (#2852).
-    /// assert!(db.set_protocol_revision(ProtocolRevision::R24).is_err());
+    /// db.set_protocol_revision(ProtocolRevision::R24)?;
+    /// let network_type = db.get(&oid).unwrap().read_property(PropertyIdentifier::NETWORK_TYPE, None)?;
+    /// assert_eq!(network_type, PropertyValue::Enumerated(NetworkType::SECURE_CONNECT.to_raw()));
     /// # Ok::<(), bacnet_types::error::Error>(())
     /// ```
     pub fn new_sc(
@@ -231,20 +228,5 @@ impl NetworkPortObject {
         // written and not activated is gone (Clause 12.56.13 leaves that
         // to the device).
         sc.changes.published();
-    }
-
-    /// The claim refusal of an SC port: what a BACnet/SC link refuses.
-    pub(super) fn check_sc_claim(&self, claimed: ProtocolRevision) -> Result<(), RevisionError> {
-        if self.sc.is_some() {
-            claimed.check_data_link(DataLink::Sc)?;
-        }
-        Ok(())
-    }
-
-    /// Tell the port `claimed` past its refusal, as only the tests of the
-    /// rows at 24 do until the port takes that claim (design note §4.3).
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn claim_for_tests(&mut self, claimed: ProtocolRevision) {
-        self.claimed = claimed;
     }
 }

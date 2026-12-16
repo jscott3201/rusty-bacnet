@@ -1,7 +1,8 @@
 //! Storage for the BACnet/SC port tests (#2852), and a watch on what guard
 //! a link or a storage call is made under.
 use super::*;
-use bacnet_objects::network_port::{ScPortPersistence, ScPortSnapshot};
+use bacnet_objects::network_port::{ScPortPersistence, ScPortSaveError, ScPortSnapshot};
+use bacnet_types::error::Refusal;
 use std::sync::{Condvar, OnceLock};
 
 /// How long a check that the database is free looks for a moment it is,
@@ -67,13 +68,15 @@ impl Guards {
 }
 
 /// Storage that keeps what each port was given, fails the saves a test
-/// names, can hold a save until the test lets it go, and notes the guard
-/// each save is made under.
+/// names, can be storage that never makes one durable, can hold a save
+/// until the test lets it go, and notes the guard each save is made under.
 #[derive(Default)]
 pub(super) struct Store {
     saved: StdMutex<Vec<(ObjectIdentifier, ScPortSnapshot)>>,
     /// The saves that fail, counted from one.
     failing: StdMutex<Vec<usize>>,
+    /// Set, no save can ever be made durable, for this reason.
+    never: StdMutex<Option<&'static str>>,
     saves: AtomicUsize,
     pub(super) guards: Guards,
     /// Set, a save waits until it is cleared.
@@ -94,6 +97,14 @@ impl Store {
     /// Fail the saves numbered `saves`, counted from one.
     pub(super) fn fail(&self, saves: &[usize]) {
         *self.failing.lock().unwrap() = saves.to_vec();
+    }
+
+    /// Storage that can never make a save durable, for the reason `why`.
+    pub(super) fn never_durable(why: &'static str) -> Self {
+        Self {
+            never: StdMutex::new(Some(why)),
+            ..Self::default()
+        }
     }
 
     pub(super) fn saves(&self) -> usize {
@@ -156,11 +167,18 @@ impl ScPortPersistence for Store {
         }
     }
 
-    fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error> {
+    fn save(
+        &self,
+        port: ObjectIdentifier,
+        snapshot: &ScPortSnapshot,
+    ) -> Result<(), ScPortSaveError> {
         self.guards.note_off_runtime("save");
         let held = self.held.0.lock().unwrap();
         drop(self.held.1.wait_while(held, |held| *held).unwrap());
         let save = self.saves.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(why) = *self.never.lock().unwrap() {
+            return Err(ScPortSaveError::NeverDurable(Refusal::new(why)));
+        }
         if self.failing.lock().unwrap().contains(&save) {
             return Err(std::io::Error::other("the disk is full").into());
         }

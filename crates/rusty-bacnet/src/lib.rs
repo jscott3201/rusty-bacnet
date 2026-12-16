@@ -68,6 +68,7 @@ mod sc_identity;
 mod sc_inspection;
 mod sc_npdu;
 mod sc_peer;
+mod sc_port;
 mod sc_reconnect;
 mod server;
 mod tls;
@@ -126,6 +127,7 @@ fn rusty_bacnet(m: &Bound<'_, PyModule>) -> PyResult<()> {
     reinitialize::register(m)?;
     load_shedder::register(m)?;
     mutation_policy::register(m)?;
+    sc_port::register(m)?;
     m.add_function(wrap_pyfunction!(mstp_py::list_serial_ports, m)?)?;
     m.add_function(wrap_pyfunction!(log_records::decode_log_records, m)?)?;
 

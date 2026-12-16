@@ -1,10 +1,7 @@
 //! The BACnet/SC port's rows by claim and kind (#2852): Addendum
 //! 135-2020cc's Table 12-71.8 rows from claim 24 and the common rows below
-//! it, the claim round trip, the refusal of claim 24, the live view and the
-//! bounds on what a row shows.
-//!
-//! Until the port takes claim 24 the rows at 24 are reached by telling the
-//! port the claim past its refusal (`claim_for_tests`, design note §4.3).
+//! it, the claim round trip, the live view and the bounds on what a row
+//! shows.
 
 use super::*;
 use crate::property_metadata::{PropertyConformance as Code, PropertyPresenceCondition as C};
@@ -78,7 +75,7 @@ fn port(kind: Kind, claimed: ProtocolRevision) -> (NetworkPortObject, Arc<View>)
     let view = View::new(settings(kind));
     let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
     port.lend_sc_status_internal(Some(view.clone()));
-    port.claim_for_tests(claimed);
+    port.tell_claim(claimed, &ClaimToken::new()).unwrap();
     (port, view)
 }
 
@@ -327,7 +324,7 @@ fn the_rows_at_24_read_the_link() {
         state(&port).unwrap(),
         PropertyValue::Enumerated(State::CONNECTED_TO_FAILOVER.to_raw())
     );
-    // Every row is read-only until the writable phase.
+    // No row takes a write that carries no change token.
     let mut port = port;
     for property in [P::SC_PRIMARY_HUB_URI, P::SC_DIRECT_CONNECT_ACCEPT_ENABLE] {
         let error = port
@@ -341,7 +338,8 @@ fn the_rows_at_24_read_the_link() {
 #[test]
 fn a_port_with_no_link_reads_the_defaults() {
     let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
-    port.claim_for_tests(ProtocolRevision::R24);
+    port.tell_claim(ProtocolRevision::R24, &ClaimToken::new())
+        .unwrap();
     assert_eq!(
         port.read_property(P::SC_HUB_CONNECTOR_STATE, None).unwrap(),
         PropertyValue::Enumerated(State::NO_HUB_CONNECTION.to_raw())
@@ -367,7 +365,8 @@ fn the_rows_go_and_come_back_with_the_claim() {
         rows(&port),
         expected(Kind::Both, ProtocolRevision::R23).len()
     );
-    port.claim_for_tests(ProtocolRevision::R24);
+    port.tell_claim(ProtocolRevision::R24, &ClaimToken::new())
+        .unwrap();
     assert_eq!(
         rows(&port),
         expected(Kind::Both, ProtocolRevision::R24).len()
@@ -378,44 +377,30 @@ fn the_rows_go_and_come_back_with_the_claim() {
         expected(Kind::Both, ProtocolRevision::R23).len()
     );
     assert!(port.read_property(P::SC_HUB_CONNECTOR_STATE, None).is_err());
-    port.claim_for_tests(ProtocolRevision::R24);
+    port.tell_claim(ProtocolRevision::R24, &ClaimToken::new())
+        .unwrap();
     assert_eq!(
         port.read_property(P::SC_PRIMARY_HUB_URI, None).unwrap(),
         PropertyValue::CharacterString("wss://hub.example:4443".into())
     );
 }
 
-/// The port refuses claim 24 itself, with the error a BACnet/SC link
-/// gets, both when asked and when told; claims 22 and 23 it takes.
+/// The port takes every claim, asked and told, as any other port does.
 #[test]
-fn the_port_refuses_claim_24() {
+fn the_port_takes_every_claim() {
     let (mut port, _) = port(Kind::NodeOnly, ProtocolRevision::R23);
     let token = ClaimToken::new();
     for &claimed in ProtocolRevision::LADDER {
-        let refused = claimed >= ProtocolRevision::R24;
-        assert_eq!(port.check_claim(claimed).is_err(), refused, "{claimed}");
+        assert!(port.check_claim(claimed).is_ok(), "{claimed}");
+        port.tell_claim(claimed, &token).unwrap();
+        let network_type = port.read_property(P::NETWORK_TYPE, None).unwrap();
+        let expected = super::sc::sc_network_type(claimed).to_raw();
         assert_eq!(
-            port.tell_claim(claimed, &token).is_err(),
-            refused,
+            network_type,
+            PropertyValue::Enumerated(expected),
             "{claimed}"
         );
-        if refused {
-            assert_eq!(
-                port.check_claim(claimed).unwrap_err(),
-                claimed
-                    .check_data_link(bacnet_types::data_link::DataLink::Sc)
-                    .unwrap_err()
-            );
-        }
     }
-    // A refused claim is not taken: the port still reads its type below 24.
-    assert_eq!(
-        port.read_property(P::NETWORK_TYPE, None).unwrap(),
-        PropertyValue::Enumerated(SC_PROPRIETARY_NETWORK_TYPE.to_raw())
-    );
-    // No other port refuses a claim.
-    let bip = NetworkPortObject::new_bip(1, "bip", BipPortConfig::default()).unwrap();
-    assert!(bip.check_claim(ProtocolRevision::R24).is_ok());
 }
 
 /// MAC_Address is the VMAC the link's connection used, at every claim, and
@@ -451,7 +436,8 @@ fn a_uri_a_row_cannot_show_shows_empty() {
         settings.direct_accept_uris = Some(vec![bad.into(), "wss://ok.example".into()]);
         let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
         port.lend_sc_status_internal(Some(View::new(settings)));
-        port.claim_for_tests(ProtocolRevision::R24);
+        port.tell_claim(ProtocolRevision::R24, &ClaimToken::new())
+            .unwrap();
         let empty = PropertyValue::CharacterString(String::new());
         assert_eq!(
             port.read_property(P::SC_PRIMARY_HUB_URI, None).unwrap(),
@@ -477,7 +463,8 @@ fn a_uri_a_row_cannot_show_shows_empty() {
     settings.direct_accept_uris = Some((0..20).map(|n| format!("wss://n{n}.example")).collect());
     let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
     port.lend_sc_status_internal(Some(View::new(settings)));
-    port.claim_for_tests(ProtocolRevision::R24);
+    port.tell_claim(ProtocolRevision::R24, &ClaimToken::new())
+        .unwrap();
     assert_eq!(
         port.read_property(P::SC_DIRECT_CONNECT_ACCEPT_URIS, Some(0))
             .unwrap(),
@@ -492,7 +479,8 @@ fn a_part_of_a_second_reads_as_a_whole_one() {
     settings.connect_wait = Duration::from_millis(2_500);
     let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
     port.lend_sc_status_internal(Some(View::new(settings)));
-    port.claim_for_tests(ProtocolRevision::R24);
+    port.tell_claim(ProtocolRevision::R24, &ClaimToken::new())
+        .unwrap();
     assert_eq!(
         port.read_property(P::SC_CONNECT_WAIT_TIMEOUT, None)
             .unwrap(),

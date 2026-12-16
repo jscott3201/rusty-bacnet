@@ -140,13 +140,27 @@ fn the_certificates_in_effect_read_back_as_the_files_hold_them() {
     assert_eq!(issuer, site.first.der());
     assert!(pems.issuers[1].is_empty());
 
-    let three = site.node(&[&site.first, &site.second, &Ca::new()]);
-    assert_eq!(ScPortTls::new(three).certificates(), None);
+    let refused = |config| ScPortTls::new(config).certificates().unwrap_err();
+    let three = refused(site.node(&[&site.first, &site.second, &Ca::new()]));
+    assert_eq!(
+        three.property,
+        Some(PropertyIdentifier::ISSUER_CERTIFICATE_FILES)
+    );
+    assert!(three.details.contains("trusts 3 CA"), "{}", three.details);
     let middle = site.first.intermediate(Spec::names(["middle"]));
     let leaf = middle.leaf(Spec::names(["node"]));
     let chained =
         ScNodeTlsConfig::from_der(vec![site.first.der()], leaf.chain(), leaf.key().der()).unwrap();
-    assert_eq!(ScPortTls::new(chained).certificates(), None);
+    let chained = refused(chained);
+    assert_eq!(
+        chained.property,
+        Some(PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE)
+    );
+    assert!(
+        chained.details.contains("with 1 intermediate"),
+        "{}",
+        chained.details
+    );
 }
 
 /// Every length mod 3, and lines past 64 characters, round-trip through
@@ -178,7 +192,7 @@ async fn a_hub_dialer_s_clones_change_apart() {
     let second = first.clone();
     let set = stored(site.set_of(&site.second));
     assert_eq!(first.port_tls().restore_stored(&set), Ok(None));
-    assert_eq!(first.port_tls().certificates(), set.certificates);
+    assert_eq!(first.port_tls().certificates().ok(), set.certificates);
     assert_eq!(second.port_tls().certificates(), as_built);
     assert_eq!(first.clone().port_tls().certificates(), as_built);
 
@@ -191,7 +205,7 @@ async fn a_hub_dialer_s_clones_change_apart() {
             .is_err()
     );
     assert_eq!(second.port_tls().restore_stored(&set), Ok(None));
-    assert_eq!(second.port_tls().certificates(), set.certificates);
+    assert_eq!(second.port_tls().certificates().ok(), set.certificates);
 }
 
 /// The stored set goes in force before the first dial, with the start's
@@ -209,7 +223,7 @@ async fn a_stored_set_runs_before_the_first_dial_and_never_after() {
     assert!(port.accepts() && !port.initiates());
     let set = stored(site.set_of(&site.second));
     assert_eq!(port.restore_stored(&set), Ok(None));
-    assert_eq!(port.certificates(), set.certificates);
+    assert_eq!(port.certificates().ok(), set.certificates);
     assert!(!port.initiates() && !port.accepts());
 
     let restore = port.restore_at_start(&set).unwrap();
@@ -228,7 +242,7 @@ async fn a_stored_set_runs_before_the_first_dial_and_never_after() {
     drop(closed);
     assert!(bounded(port.dial_hub(&url(addr))).await.is_err());
     assert_eq!(port.restore_stored(&other), Err(super::connected_first()));
-    assert_eq!(port.certificates(), set.certificates);
+    assert_eq!(port.certificates().ok(), set.certificates);
 }
 
 /// The gate on the hub path: a stored set that drops the issuer of a hub
@@ -456,7 +470,7 @@ async fn the_sweep_makes_the_hub_connection_again() {
     let set = site.set_of(&site.first);
     let swap = monitor.prepare(&written(set.clone())).unwrap();
     let reconnect = swap.swap().unwrap();
-    assert_eq!(monitor.certificates(), Some(set));
+    assert_eq!(monitor.certificates(), Ok(set));
     reconnect.run();
     let ended = bounded(events.recv()).await.unwrap();
     assert!(
@@ -529,7 +543,7 @@ async fn a_link_takes_changes_only_with_every_piece_in_place() {
     let _rx = bounded(once.start()).await.unwrap();
     let monitor = once.link_monitor();
     assert!(!monitor.can_change());
-    assert!(monitor.certificates().is_some());
+    assert!(monitor.certificates().is_ok());
     let refusal = monitor.prepare(&written(site.set_of(&site.first)));
     assert!(refusal.is_err());
     once.stop().await.unwrap();
@@ -553,7 +567,7 @@ async fn a_link_takes_changes_only_with_every_piece_in_place() {
     let _rx = bounded(foreign.start()).await.unwrap();
     let monitor = foreign.link_monitor();
     assert!(!monitor.can_change());
-    assert_eq!(monitor.certificates(), None);
+    assert!(monitor.certificates().is_err());
     foreign.stop().await.unwrap();
 
     // A failover hub, given as a socket or a dial, unbinds it too.
@@ -569,7 +583,7 @@ async fn a_link_takes_changes_only_with_every_piece_in_place() {
         let _rx = bounded(failover.start()).await.unwrap();
         let monitor = failover.link_monitor();
         assert!(!monitor.can_change());
-        assert_eq!(monitor.certificates(), None);
+        assert!(monitor.certificates().is_err());
         failover.stop().await.unwrap();
     }
 

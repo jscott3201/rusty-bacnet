@@ -105,8 +105,8 @@ struct Shared {
 struct State {
     config: ScNodeTlsConfig,
     /// The certificates `config` runs on, as the port's Files hold them;
-    /// `None` when they don't fit there (a chain, or more than two CAs).
-    certificates: Option<ScPortCertificatePems>,
+    /// refused when they don't fit there (a chain, or more than two CAs).
+    certificates: Result<ScPortCertificatePems, ScPortRefusal>,
     /// Moved on by each swap that changes `config`.
     generation: u64,
     /// Moved on by every swap, of the configuration or of the direct
@@ -132,12 +132,14 @@ struct State {
     directs: Vec<Weak<DirectMembership>>,
 }
 
-/// The direct functions a link was built with: what a direct-connect
-/// setting may turn on.
+/// What a link was built with: its direct functions, which a
+/// direct-connect setting may turn on, and the device UUID a signing
+/// request names.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Functions {
+pub(crate) struct BuiltWith {
     pub(crate) initiate: bool,
     pub(crate) accept: bool,
+    pub(crate) device_uuid: [u8; 16],
 }
 
 /// The configuration a direct connection was made through, and its
@@ -202,17 +204,19 @@ impl ScPortTls {
 
     /// The certificates in effect, as a port's certificate Files hold them:
     /// the operational certificate and up to two issuers, one PEM block
-    /// each. `None` when the configuration does not fit there: a chain
-    /// longer than the operational certificate, or more than two CAs.
-    pub fn certificates(&self) -> Option<ScPortCertificatePems> {
+    /// each. Refused, saying which, when the configuration does not fit
+    /// there: a chain longer than the operational certificate, or more than
+    /// two CAs.
+    pub fn certificates(&self) -> Result<ScPortCertificatePems, ScPortRefusal> {
         self.shared.state.locked().certificates.clone()
     }
 
     /// A certificate signing request for the key in effect, with the
     /// names of the operational certificate in effect:
     /// [`ScNodeTlsConfig::signing_request`] of [`config`](Self::config).
-    /// What a BACnet/SC port serves in its signing request File (#2852);
-    /// the server does not build it yet.
+    /// What a BACnet/SC port serves in its signing request File from its
+    /// server's start, and again after each activation that changes the
+    /// operational certificate (#2852).
     pub fn signing_request(
         &self,
         device_uuid: [u8; 16],
@@ -220,9 +224,26 @@ impl ScPortTls {
         self.config().signing_request(device_uuid)
     }
 
-    /// Put `stored`, the set a BACnet/SC port's storage holds, in force
-    /// before the link's first connection: its three certificates and both
-    /// direct-connect settings, all given. The certificates are judged by
+    /// Put `stored`, the set a BACnet/SC port is to run because a change was
+    /// activated on it, in force before the link's first connection: its
+    /// three certificates and both direct-connect settings, all given.
+    ///
+    /// **Not a storage record as it was loaded.** The server's builders and
+    /// nodes work the set out themselves. An application that dials its own
+    /// link has to do it, since a start saves its configuration to storage
+    /// too, and a record handed over whole would keep a CA that was since
+    /// taken out of the configuration:
+    ///
+    /// - take the certificates from the record only when its
+    ///   `certificates_origin` is `Changed`, and otherwise from
+    ///   [`certificates`](Self::certificates);
+    /// - take the two settings from it only when its `settings_origin` is
+    ///   `Changed`, and otherwise as the link was built for them;
+    /// - for a port that lends a hub, always take the certificates from
+    ///   [`certificates`](Self::certificates);
+    /// - with nothing taken from the record, don't call this.
+    ///
+    /// The certificates are judged by
     /// the TLS library's start verdict, by the system clock
     /// ([`ScNodeTlsConfig::restore_port_certificates`]): the refusal the
     /// operational certificate's date alone makes comes back for the
@@ -250,7 +271,9 @@ impl ScPortTls {
             return Err(connected_first());
         }
         state.config = config;
-        state.certificates = stored.certificates.clone();
+        if let Some(certificates) = &stored.certificates {
+            state.certificates = Ok(certificates.clone());
+        }
         state.restored = Some((stored.clone(), expired.clone()));
         self.set_roles(stored);
         Ok(expired)
@@ -431,7 +454,7 @@ impl ScPortTls {
     pub(crate) fn prepare(
         &self,
         changes: &ScPortChanges,
-        built: Functions,
+        built: BuiltWith,
     ) -> Result<Box<dyn ScPortSwap>, ScPortRefusal> {
         refuse_unbuilt(changes, built)?;
         let (running, generation, chains) = {
@@ -465,6 +488,7 @@ impl ScPortTls {
             swaps,
             config,
             changes: changes.clone(),
+            device_uuid: built.device_uuid,
         }))
     }
 }
@@ -516,19 +540,6 @@ fn check_hub(
             );
             Ok(())
         }
-    }
-}
-
-impl bacnet_types::sc_port::ScPortBeforeDial for ScPortTls {
-    fn certificates(&self) -> Option<ScPortCertificatePems> {
-        ScPortTls::certificates(self)
-    }
-
-    fn restore_stored(
-        &self,
-        stored: &ScPortChanges,
-    ) -> Result<Option<ScPortRefusal>, ScPortRefusal> {
-        ScPortTls::restore_stored(self, stored)
     }
 }
 
@@ -609,7 +620,7 @@ fn check_hub_chain(
 
 /// A direct-connect setting turned on for a function the link was not
 /// built with: it would be taken and do nothing (#2886).
-fn refuse_unbuilt(changes: &ScPortChanges, built: Functions) -> Result<(), ScPortRefusal> {
+fn refuse_unbuilt(changes: &ScPortChanges, built: BuiltWith) -> Result<(), ScPortRefusal> {
     let refused = |property, function| {
         Err(ScPortRefusal::new(
             (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA),
@@ -660,6 +671,8 @@ struct Swap {
     swaps: u64,
     config: Option<ScNodeTlsConfig>,
     changes: ScPortChanges,
+    /// The UUID the link's signing request names.
+    device_uuid: [u8; 16],
 }
 
 impl ScPortSwap for Swap {
@@ -676,6 +689,7 @@ impl ScPortSwap for Swap {
             swaps,
             config,
             changes,
+            device_uuid: _,
         } = *self;
         let (next, directs) = {
             let mut state = port.shared.state.locked();
@@ -690,7 +704,9 @@ impl ScPortSwap for Swap {
             if let Some(config) = config {
                 state.generation += 1;
                 state.config = config;
-                state.certificates = changes.certificates.clone();
+                if let Some(certificates) = &changes.certificates {
+                    state.certificates = Ok(certificates.clone());
+                }
             }
             port.set_roles(&changes);
             let next = renewed.then_some(state.generation);
@@ -705,23 +721,43 @@ impl ScPortSwap for Swap {
             }
         }))
     }
+
+    /// Of the configuration prepared: the key the port keeps, with the new
+    /// operational certificate's names.
+    fn signing_request(&self) -> Result<Vec<u8>, ScPortRefusal> {
+        match &self.config {
+            Some(config) => super::port_to_dial::port_request(config, self.device_uuid),
+            None => super::port_to_dial::port_request(&self.port.config(), self.device_uuid),
+        }
+    }
 }
 
-/// The certificates `config` runs on, as a port's Files hold them; `None`
-/// when they don't fit there.
-fn port_certificates(config: &ScNodeTlsConfig) -> Option<ScPortCertificatePems> {
+/// The certificates `config` runs on, as a port's Files hold them: one
+/// operational certificate and at most two issuers. Anything else is
+/// refused, saying what the port can't show (Decision (maintainer,
+/// 2026-12-07)).
+fn port_certificates(config: &ScNodeTlsConfig) -> Result<ScPortCertificatePems, ScPortRefusal> {
     let material = config.material();
     let [leaf] = material.certified.cert.as_slice() else {
-        return None;
+        let intermediates = material.certified.cert.len().saturating_sub(1);
+        return Err(ScPortRefusal::unfit(format!(
+            "the operational certificate comes with {intermediates} intermediate \
+             certificate(s), and the port's File holds the one certificate alone"
+        ))
+        .with_property(PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE));
     };
     let mut issuers = [Vec::new(), Vec::new()];
     if material.anchors.len() > issuers.len() {
-        return None;
+        return Err(ScPortRefusal::unfit(format!(
+            "the link trusts {} CA certificates, and the port has Files for two",
+            material.anchors.len()
+        ))
+        .with_property(PropertyIdentifier::ISSUER_CERTIFICATE_FILES));
     }
     for (slot, anchor) in issuers.iter_mut().zip(material.anchors.iter()) {
         *slot = pem(anchor);
     }
-    Some(ScPortCertificatePems::new(pem(leaf), issuers))
+    Ok(ScPortCertificatePems::new(pem(leaf), issuers))
 }
 
 /// `der` as one PEM certificate block (RFC 7468): standard base64, 64

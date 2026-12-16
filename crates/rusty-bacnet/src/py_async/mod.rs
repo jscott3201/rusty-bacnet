@@ -228,8 +228,8 @@ where
     }
     if UNDER_NATIVE_LOCK.with(std::cell::Cell::get) {
         return Err(PyRuntimeError::new_err(
-            "a server callback (on_reinitialize, mutation_policy, a Load Control's shed or \
-             stop) cannot start a binding operation",
+            "a server callback (on_reinitialize, mutation_policy, sc_port_change_policy, a \
+             Load Control's shed or stop) cannot start a binding operation",
         ));
     }
     let event_loop = py

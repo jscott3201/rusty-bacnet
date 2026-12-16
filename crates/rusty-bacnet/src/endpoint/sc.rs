@@ -13,6 +13,7 @@ use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_transport::any::AnyTransport;
 use bacnet_transport::sc::ScLinkMonitor;
+use bacnet_types::protocol_revision::ProtocolRevision;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -188,9 +189,9 @@ impl PyScEndpoint {
     ///         `audit_recipient` takes another node's VMAC: never the
     ///         broadcast or all-zero VMAC or this endpoint's own.
     ///     protocol_revision: Keyword-only (#2846). The Protocol_Revision the
-    ///         Device claims: 22 (default), 23 or 24, but no higher than 23 on
-    ///         BACnet/SC for now (#2852); any other is a
-    ///         ValueError naming those. The Device's Protocol_Revision and
+    ///         Device claims: 22 (default) or 23; 24 is a ValueError, since it
+    ///         needs certificate storage, which `BACnetNode.sc` takes
+    ///         (#2852), and so is any other. The Device's Protocol_Revision and
     ///         Protocol_Object_Types_Supported follow it.
     ///     reconnect / sc_failover_hub / sc_connect_timeout_ms: Keyword-only
     ///         (default None), named and checked as on `BACnetClient`
@@ -337,10 +338,17 @@ impl PyScEndpoint {
             segmentation,
             apdu_segment_timeout_ms,
             link.device_uuid(),
-            (protocol_revision, true),
+            protocol_revision,
         )?
         .resolve(crate::node::links::sc::CAPACITY)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        if identity.protocol_revision() >= ProtocolRevision::R24 {
+            return Err(PyValueError::new_err(
+                "ScEndpoint claims protocol_revision 23 at most: from 24 a BACnet/SC device \
+                 needs storage for its certificates, which BACnetNode.sc takes as \
+                 certificate_storage",
+            ));
+        }
         let profile = crate::sc_identity::port_profile(
             operational_certificate_file,
             issuer_certificate_files,

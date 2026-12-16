@@ -1,7 +1,9 @@
 # Design: the BACnet/SC rows of the Network Port object (#2852)
 
-Status: **revised after a second security review** (2026-12-07).
-Nothing here is built. #2852 asks for a design note and a security review
+Status: **revised after a second security review** (2026-12-07), and
+built through PR 3c, part 2a (§6.21): a BACnet/SC device can claim
+revision 24. The text below keeps the design as it was reviewed; the "As
+built" notes say where the code differs. #2852 asked for a design note and a security review
 of it before any code (maintainer, 2026-11-27: BACnet/SC stays secure and
 resistant to tampering). Two independent security reviews have read it;
 this revision answers the second, mainly the activation order (§6.4,
@@ -197,9 +199,11 @@ a row's range that the link accepts today is served as it is.
   covers the 5..300 s Y9 asks for, and keeps 1 s as its default; a stop's
   own budget still caps it. `CLOSE_GRACE` stays for the WebSocket close
   frame.
-- **No reconnect.** A link may run with `reconnect: None`. The two
-  reconnect rows still exist; they show the values the reconnect would
-  use (the defaults), and the PICS says the node does not reconnect.
+- **No reconnect.** Below claim 24 a link may run with `reconnect: None`.
+  From 24 the start refuses a link that does not reconnect (§6.21): an
+  activated change runs on the connection made after it, so on such a
+  link it would end the device's connection for good. The rows then
+  always show what the link uses.
 
 The heartbeat interval keeps its 30 s default; 300 s is only the
 standard's suggestion.
@@ -247,7 +251,8 @@ The one exception is a written value that waits for activation:
 cannot happen in practice, because `set_protocol_revision` is refused
 while the database is served and pending values exist only on a served
 port; the refusal is there so that the object never answers for a claim
-whose rows it would have to drop with a write still in them.
+whose rows it would have to drop with a write still in them. It was
+not built, for that reason: no call can reach it (§6.21).
 
 ### 4.3 The refusal of claim 24
 
@@ -282,6 +287,9 @@ own reason:
 - at most two CA certificates, and an identity of one certificate
   (§6.7);
 - whole-second timers (§3.5).
+
+As built (PR 3c, part 2a): all five, with the refusals a link that can't
+carry out an activation needs beside them (§6.21).
 
 ### 4.4 Required-rows tests
 
@@ -1097,18 +1105,29 @@ what is missing, for example: "BACnet/SC port 3: claim 24 needs storage
 for the port's certificates; give the server an `ScPortPersistence`, or
 claim 23 or lower". Claims 22 and 23 are unaffected.
 
+**So does storage that can never make a save durable** (Decision
+(maintainer, 2026-12-16), "Refuse if it never can"): the storage says
+which it is, and the start refuses claim 24 before the link's first
+dial, naming the port and the storage's reason and saying to supply other
+storage or claim 23. A save that fails for now, on a full disk say, still
+starts the device with its port read-only.
+
 - **The trait**, in the shape of the other durable configuration
   (`write_config/persistence.rs:241`): `ScPortPersistence: Send + Sync`
   with `load(port) -> Result<Option<ScPortSnapshot>, Error>` and
-  `save(port, &ScPortSnapshot) -> Result<(), Error>`, and a file backend
-  that replaces one file whole (write, synchronize, rename). Saves are
-  staged off the database guard (`durable.rs`).
+  `save(port, &ScPortSnapshot) -> Result<(), ScPortSaveError>`, and a file
+  backend that replaces one file whole (write, synchronize, rename). Saves
+  are staged off the database guard (`durable.rs`). The error is
+  `NeverDurable`, with the reason, where no save can ever be made durable,
+  and `Failed` for any other failure.
 - **A save is complete only when the rename is durable.** The shared
   `sync_parent_dir` (`durable.rs:470`) only warns when the directory sync
   fails; for this storage that failure fails the save, because losing
   the rename would bring back a removed issuer at the next start.
-- **What is stored**: a format version, the operational certificate PEM,
-  the two issuer PEMs (either may be empty) and the two enable values. It
+- **What is stored**, in two parts: the operational certificate PEM with
+  the two issuer PEMs (either may be empty), and the two enable values.
+  Each part says who put it there (a start, from its configuration, or a
+  change that was activated), and the record has a format version. It
   is public material: no private key, no signing request (it is rebuilt,
   §6.8), and no pending values (a restart discards them, which 135-2020
   Clause 12.56.13 leaves to the device).
@@ -1119,13 +1138,14 @@ claim 23 or lower". Claims 22 and 23 are unaffected.
   object, so the storage never needs it. Key generation on the device
   (#2862) will need a key store; that is its design, and the trait above
   does not take a key.
-- **At start**, when storage holds a state, the server checks it before
-  anything else uses it:
+- **At start**, when storage holds a part that an activation saved, the
+  server checks the set it would run, that part with the configuration's
+  other one, before anything else uses it:
   - the format version is one it reads, and the record fits the 64 KiB
     per certificate the Files allow;
   - each PEM holds exactly one certificate, which decodes;
   - the operational certificate matches the provisioned key and passes
-    the usage checks of §6.9, and verifies under the stored issuers;
+    the usage checks of §6.9, and verifies under the issuers beside it;
   - a stored enable value of TRUE names a function the link is
     configured for (a stored accept enable on a link with no listener
     configured would be accepted and then ignored, #2886).
@@ -1135,13 +1155,40 @@ claim 23 or lower". Claims 22 and 23 are unaffected.
   of expired alone is logged and shown in the rows but does not refuse
   start: a certificate expires on its own, and the builder's path does
   not refuse an expired one today either.
-- **Stored state wins** (decided, §10.1). A stored state that passes is
-  the configuration in force, and the builder's certificates are the
-  factory defaults (AB.7.4.2), used only while storage is empty. Start
-  logs both fingerprints when they differ; clearing the storage returns
-  to the factory defaults. A re-provisioned key therefore needs a
-  matching certificate stored, or the storage cleared, before the next
-  start.
+- **Stored state wins** (decided, §10.1), part by part (Decision (lead,
+  2026-12-16)). Certificates that an activation saved are the ones in
+  force once they pass, and the builder's are the factory defaults
+  (AB.7.4.2), used only until certificates have been activated. The
+  direct-connect settings are decided the same way, on their own. Start
+  warns of each part that wins and differs from the builder's, the
+  certificates with both fingerprints; clearing the storage returns to
+  the factory defaults. After a change of the certificates, a
+  re-provisioned key therefore needs a matching certificate stored, or
+  the storage cleared, before the next start.
+- **What a start saved is no stored state** (Decision (lead,
+  2026-12-16)). The start saves what it runs to prove the storage (the
+  probe, §6.16), so the record marks each part with who put it there
+  (`ScPortOrigin::Configured` or `Changed`). At the next start a
+  configured part follows the configuration, and is saved again as that
+  is then. Otherwise an operator who takes a compromised CA out of the
+  configuration would go on trusting it. An activation, by a peer or the
+  application, marks only the part it changes, before it takes effect, so
+  a setting changed on its own does not pin the certificates; a roll-back
+  puts the earlier record back with both its marks. The three
+  certificates are one part, checked and run as one set, and so are the
+  two settings.
+- **A port that lends its hub** runs its link's certificates whatever is
+  stored (§6.19). Its record keeps certificates a change put there,
+  marked as they were, through both of its start's saves, an activation
+  of a setting and a roll-back, so they win again once the port lends no
+  hub. Saving the link's in their place would bring back an issuer that a
+  peer had removed. With none there it holds the link's, as the
+  configuration's.
+- **Faulty storage.** A record that can't be read refuses the start,
+  whoever put it there. So does one that holds anything but certificates
+  where the link isn't asked about them, since storage that gives back
+  what was never saved is faulty. Configured certificates that no longer
+  match the key are no fault.
 
 ### 6.7 Certificate files
 
@@ -1597,9 +1644,9 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   after a save could bring the earlier file back, and with it a removed
   issuer. One function (`durable` in `sc_persistence.rs`) holds the
   decision; the file backend's save asks it before writing anything, and
-  the error names the cause and points at supplying an own
-  `ScPortPersistence`. #3078, a durable rename on Windows, is what lifts
-  the refusal. A load still reads a file put at the path, and nothing
+  the error names the cause. #3078, a durable rename on Windows, is what
+  lifts the refusal. Until then a device on Windows supplies an
+  `ScPortPersistence` of its own to claim 24 (§6.21). A load still reads a file put at the path, and nothing
   checks the directory's access control list, which the deployment has to
   keep to the device's account.
 - *Not signed.* Decided (maintainer, 2026-12-12, "OS checks now, signing
@@ -1621,7 +1668,8 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   reports, in the log and to the application, when SC port changes
   cannot be activated on it: a filesystem with no directory sync, a
   directory the Unix checks refuse, or the file backend on Windows,
-  where every save is refused until #3078.
+  where every save is refused until #3078. Since part 2a of PR 3c the
+  first and the last of these refuse the start (§6.21).
 - 3b-4 adds the check of the configured hubs' chains against the new
   issuers. No real link implements `activate` before that check is in
   place: until then a change of trust could cut the device off from its
@@ -1683,7 +1731,8 @@ still refused.
   that takes changes and lends no hub, and TRUE on every other
   certificate File: where no write can take effect (decision of the
   3b-2 review, which reversed the first build's FALSE on a lent hub's
-  Files). A File can't see its port, so the value is a snapshot the
+  Files; §6.21 went back to FALSE there, as decision 12 of §10.1 has
+  it). A File can't see its port, so the value is a snapshot the
   database sets at a publication and when a server takes the ports,
   while a write's target is judged live; they differ only if a link's
   `can_change` moves in between, and then the write is refused
@@ -1983,8 +2032,8 @@ refuses the start.
   ports another lease holds refuses. The
   refusal names the port, the class, code and property, and the link's
   words, escaped and cut at 512 bytes, and says the built certificates do
-  not stand in. When the stored certificates differ from those the link
-  names, the start logs both sets' SHA-256 fingerprints (of each
+  not stand in. When the stored certificates win and differ from those the
+  link names, the start logs both sets' SHA-256 fingerprints (of each
   certificate's DER, by the TLS library's digest; without `sc-tls` only
   their lengths).
 - *Expired alone* is logged at warn and becomes the port's
@@ -2015,25 +2064,27 @@ refuses the start.
   what the server holds: a start whose ports another lease holds reports
   `NoPortTakesChanges` even when its probe saved. With no port that
   could take a change, activation stays off, so a link that begins to
-  say it can change takes nothing before the next start. A probe that
-  saves the built set leaves storage holding it, so from then on the
-  stored set wins over a reconfigured one until storage is cleared, as
-  §6.6 already says for a new key. That holds for the enables too: a
-  link rebuilt without direct initiate or accept then refuses the start
-  (the stored enable is on, but the link was not built for it) until the
-  storage is cleared; turning the enable off through the port (a write
-  and an activation, or the port API's `stage` and `activate`, §6.17)
-  before the rebuild avoids it.
-- *The warning that stored values differ* names both certificate sets'
-  fingerprints and both pairs of enables.
+  say it can change takes nothing before the next start. The probe's
+  record marks what the configuration gave as such, so a later
+  configuration replaces it (§6.6). Once a direct-connect setting has been
+  activated the stored two win: a link rebuilt without direct initiate or
+  accept then refuses the start (the stored enable is on, but the link was
+  not built for it) until the storage is cleared; turning the enable off
+  through the port (a write and an activation, or the port API's `stage`
+  and `activate`, §6.17) before the rebuild avoids it.
+- *The warning that stored values differ* is one for each part that wins
+  and differs, the certificates' with both sets' fingerprints and the
+  settings' with both pairs of enables. It says that the configured ones
+  are ignored until the port's storage is cleared. A part the
+  configuration gave is never named.
 - *Saves at stop.* The count of saves is made at start and handed to the
   gate, so the probe's save and the activations' are one count; the
   start awaits its own. `wait_at_stop` returns at once with none counted
   (the part 1 review's note). A start dropped while its probe saves
-  leaves that save running uncounted on the blocking pool; on a restart
-  in the same process it can land after the new start's load. That is
-  harmless unless storage was empty and the built set changed between
-  the two starts.
+  leaves that save running uncounted on the blocking pool. A new start in
+  the same process may load by then, so `ScPortPersistence` asks every
+  implementation to hold a load until a save still running has ended; the
+  file backend does, through the same value or a clone of it.
 - *Not verified.* The probe's stop at its first failure across several
   ports, and swaps across several ports in one start, have no test: two
   SC ports on one link always share it today, and a shared port takes no
@@ -2347,11 +2398,12 @@ and two review items of part 1.
   takes changes. The server's builder has no direct function, so a
   stored enable on refuses its build, as it refused before.
 - *The lent-hub rule* (Decision (lead, 2026-12-14)). A port whose
-  declaration lends a hub asks its link to restore with the
-  certificates the link was built with and the stored enables; the
-  copy in effect, the Files and the probe's save then hold the link's
-  certificates. The start logs at info, with both sets' fingerprints,
-  when storage holds others.
+  declaration lends a hub runs the certificates its link was built with,
+  and takes only the enables a change stored: the copy in effect and the
+  Files hold the link's certificates. The probe's save keeps certificates
+  a change stored, as a change's (§6.6); this replaced its saving the
+  link's there, which lost an earlier removal of an issuer. The start logs
+  at info, with both sets' fingerprints, when storage keeps others.
 - *The reconnect fallback* takes the runtime handle when the activation
   is made and spawns on it at drop, wherever the drop runs; with no
   runtime it runs the reconnects at once. It never runs while that
@@ -2442,14 +2494,118 @@ ValueError there today), which belongs with the Python work.
   `forget_direct_port` keeps a port the listener accepts through as well
   (review of part 1).
 
-**Still to come in 3c.** The server builds the request at start and
-after each activation that changes the operational certificate, and
-serves it read-only in the signing request File; a key the builder
-refuses refuses claim 24 at start. These land with the claim-24
-conditions. A Python node opens its link before it fills the database
-(#2617), so a stored certificate set must be restored inside the SC
-link's open, from the port list: the database is filled only after the
-dial. Until then a stored set is refused at start.
+The server's half, the claim-24 conditions and a Python node's restore
+came with part 2a (§6.21).
+
+### 6.21 As built (PR 3c, part 2a)
+
+A BACnet/SC device can claim 24, in Rust and from Python. The refusal
+went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
+`RevisionError::SecureConnectPort`, the object's own refusal and
+`PicsConfig::check_claim`.
+
+- *The conditions* (`server/sc_port_claim.rs`) apply to each SC port of a
+  device that claims 24 or later, and each has its own text. §4.3's five:
+  storage; a ReinitializeDevice handler; a key a request can be signed
+  with, named by type when it can't; one identity certificate and at most
+  two CAs; whole-second timers, the reconnect waits among them. Beside
+  them, so that no device claims what it can't carry out: the link
+  reconnects (§6.18 found that an activation needs it); its every dial
+  goes through one `ScPortTls`; no other port shares it; the port is the
+  one of the server's own link, so a device that only sits beside a
+  router's SC port stops at 23; and a device on an SC link has its port.
+- *Storage that can never keep a change* refuses the claim too (Decision
+  (maintainer, 2026-12-16), "Refuse if it never can"). It amends the
+  decision of 2026-12-12 that a start probe which can't save is no
+  refusal, for that case alone: the device would claim what it can never
+  do. `ScPortPersistence::save` says which failure it met
+  (`ScPortSaveError`), so an application's own storage decides for
+  itself, and the server reads no error kind and no text. The file backend
+  says `NeverDurable` where the platform has no directory sync (Windows,
+  until #3078), where the file system can't synchronize a directory, and
+  on a Unix-like system with no checked open, whose load is refused before
+  that. Everything else is `Failed`, such as a full disk, a directory the
+  process can't write to, or a directory sync that was tried and lost: the
+  device starts with its port read-only, and
+  `ScPortActivation::StorageRefused` says so. (A directory of the wrong
+  owner or mode is `Failed` too, but its load has refused the start
+  already.)
+- *Before the first dial.* One function, `restore_before_dial`, checks
+  the settings, puts the stored set in force, checks the certificates and
+  the key the link would dial with, in that order, so a stored set is
+  judged by what it holds, and last makes the probe's save, so storage
+  that can never keep a change refuses the claim before anything connects.
+  Only a save to the real directory tells. It saves what the start's own
+  probe saves, a change as a change, so a dial that then fails loses
+  nothing; and that probe still runs on the running link, where a failure
+  of the moment is judged. Each start at 24 therefore saves twice. The SC
+  server builder, the endpoint's node and Python's server and node call
+  it (Decision (lead, 2026-12-16)), the last three through
+  `NodeServerBuilder::restore_sc_ports_before_dial`. It takes the ports
+  (`ScPortAtStart::of` reads one from an object no database holds yet),
+  so a Python node runs it inside its link's open, while its objects are
+  still its own to give back. The start checks everything again on the
+  running link, the only check for a link the application opened itself.
+- *A lent hub's port* whose link has certificates that don't fit the
+  Files is refused, never run on the stored ones. It takes the enables an
+  activation saved, and none that a start saved.
+- *Who put the stored values there* (§6.6): each of the record's two
+  parts, the certificates and the direct-connect settings, is the
+  configuration's when a start saved it, and gives way to a changed
+  configuration at the next one, or a change's, and wins. One type,
+  `ScPortInForce`, puts a record over what the link was built with, for
+  the start and for the step before the first dial, and says what storage
+  is to hold then. What a port that lends its hub keeps in storage and
+  does not run is beside its copy in effect, so the digests an activation
+  logs stay those of what runs. The file format carries both marks in its
+  flags; no release had the format before.
+- *The request* is built with no guard held: at start, and for an
+  activation that changes the operational certificate, from the
+  configuration the link prepared, before the swap. Once the swap is made
+  nothing undoes it: when the request could not be built, the activation
+  stands, the File keeps the request it held (for the same key, with the
+  old certificate's names), and a warning names the port and the reason.
+  `ScPortStatus::certificates` and `signing_request` return the refusal
+  in words, which replaced `ScPortActivation::LinkNamesNoCertificates`.
+- *A lent hub's Files* read Read_Only FALSE again (decision 12 of §10.1),
+  and every write to them is refused before the policy is asked, with the
+  reason logged once.
+- *The PICS* describes the port when the device claims 24: the writable
+  rows, the one Command value, that no change is allowed without a
+  policy, where what was activated is kept, and a lent hub's refusal. A
+  server whose start turned activation off says so and why, without the
+  storage's own words, and lists no writable row, File or Command value.
+  It says the policy is asked only when the gate asks it: both take the
+  policy from `ServerConfig::sc_port_change_decider`, which passes over
+  one whose `ServerPolicy::decides_sc_port_changes` is false and any
+  behind `MutationPolicy::DenyAll`.
+- *Python.* `BACnetServer` takes `sc_port_change_policy`,
+  `sc_certificate_storage` and `reconnect`, which it did not have: its
+  link never redialled, so no activation could have worked. It now dials
+  through `ScHubLink`, as a node does. `BACnetNode.sc` takes
+  `port_change_policy` and `certificate_storage`. The callable gets an
+  `ScPortChangeContext`, runs on the blocking pool with no lock held, and
+  denies on an exception or anything but a bool. A keyword nothing would
+  use is refused: without an SC port, on another link, on a silent node, a
+  policy below 24, and a callable beside a `mutation_policy` that refuses
+  every write. A second SC port at 24 is refused as it is added, since an
+  added object can't be removed. `ScEndpoint` stays at 23, with a message
+  that names `BACnetNode.sc`.
+- *Python reads the start's decision* with
+  `BACnetServer.sc_port_activation()`, a dict; a node's server has it too.
+- *A port added late.* No publication reaches a port added to a database
+  that is served already, so `ObjectDatabase::add` refuses one at claim 24
+  and later, and says to add it before the start.
+- *A node's two claims.* The ports are judged by the claim of the database
+  that holds them. A node given a database of another claim than its
+  identity's is refused as it is built, before its link opens; before this
+  the start found it, after the dial.
+- *Not built.* §4.2's refusal of a claim change while a change waits: no
+  call can reach it.
+
+**For part 2b.** The application's stage, validate and activate calls in
+Python; the typed client flow in `bacnet-ops` and its Python form; the
+CLI's `sc-cert` command.
 
 ## 7. Identity
 
@@ -2528,7 +2684,7 @@ same registration.
 
 | Surface | PR 1 | PR 2 | PR 3 |
 |---|---|---|---|
-| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on the server and endpoint builders; the SC port API (stage, validate, activate); Command and File writes from the client |
+| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on `BACnetServer`, unprefixed on `BACnetNode.sc` (§6.21); the SC port API (stage, validate, activate); Command and File writes from the client |
 | CLI / TUI | `read` shows the new rows | decoded status rows in `read` and in the SC pane, next to `sc-check`'s own view | an `sc-cert` command with stage, validate and activate steps, person-only (T3); it sets File_Size to 0 before each certificate write and warns when the path to the device goes through a hub |
 | MCP | the rows in property reads | decoded status rows | no writes: Command stays outside MCP, and a plan grant never covers a write whose tier comes from the object type |
 | PICS | Network Port rows for SC at the claim; claim 24 on SC still refused | the optional status rows listed | the writable rows, the supported command values, the policy default, the storage requirement, and a lent hub's refusal |
@@ -2599,7 +2755,10 @@ Recorded on #2852 on 2026-12-07.
     certificates are the factory defaults; a stored state that passes its
     checks overrides them, start logs both fingerprints, and clearing the
     storage returns to the defaults. A stored state that fails its checks
-    still refuses start (§6.6).
+    still refuses start (§6.6). What a start saved only to prove its
+    storage is not a stored state, and the certificates and the
+    direct-connect settings are judged apart, each by who put it there
+    (Decision (lead, 2026-12-16), §6.6).
 12. **Lent hub's Files**: "Writable, refused by local rule". The Files
     read Read_Only FALSE, every write is refused with a stated reason
     under a local rule the PICS names, and the device may claim 24
@@ -2614,6 +2773,17 @@ Recorded on #2852 on 2026-12-07.
 14. DISCARD_CHANGES is not offered in the first version (the standard
     leaves it optional); a pending change is undone by writing the active
     value back, or by a restart. A follow-up (§9).
+
+**Maintainer, 2026-12-16:**
+
+15. **Storage that can't make a save durable**: "Refuse if it never can".
+    A start that claims 24 is refused on storage that can never make a
+    save durable, such as the file backend on Windows (until #3078) or on
+    a file system that can't synchronize a directory, with a message to
+    claim 23 or supply other storage. A one-off failure, such as a full
+    disk, still starts the device with its port read-only and a warning.
+    This amends the decision of 2026-12-12, "Refuse everywhere, Windows
+    included", under which a start went on after either (§6.6, §6.21).
 
 ### 10.2 Still open
 

@@ -5,8 +5,9 @@ use super::*;
 
 /// §6.7: a port whose declaration lends a hub refuses every certificate
 /// write, the owner's token included, and says so to whoever recognises
-/// the write. Its Files read Read_Only TRUE, as every File does that no
-/// write can take effect on, and its enable rows still take their writes.
+/// the write. Its Files read Read_Only FALSE all the same, as the standard
+/// has them (Decision (maintainer, 2026-12-07): writable, refused by a
+/// local rule), and its enable rows still take their writes.
 #[test]
 fn a_port_that_lends_a_hub_refuses_certificate_writes() {
     let mut site = site_with(Link::default(), true, true);
@@ -33,9 +34,12 @@ fn a_port_that_lends_a_hub_refuses_certificate_writes() {
         assert_eq!(code(site.write(kind, instance, &new)), FILE_DENIED);
         assert_eq!(code(site.resize(kind, instance, 0)), WRITE_DENIED);
         let read_only = site.property(file(instance), P::READ_ONLY);
-        assert_eq!(read_only, PropertyValue::Boolean(true));
+        assert_eq!(read_only, PropertyValue::Boolean(false));
     }
     assert_eq!(site.state(), before);
+    // The request's File is the server's alone, here as anywhere.
+    let read_only = site.property(file(FILES[3]), P::READ_ONLY);
+    assert_eq!(read_only, PropertyValue::Boolean(true));
 
     let owner = site.owner().clone();
     let token = ScPortChange::new_internal(&owner, port(), Kind::DirectInitiate);

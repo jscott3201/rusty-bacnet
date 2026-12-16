@@ -41,6 +41,7 @@
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -229,6 +230,52 @@ impl Default for ScPortSettings {
     }
 }
 
+impl ScPortSettings {
+    /// Refuse a timer that is not a whole number of seconds, naming its
+    /// row: the rows count whole seconds (Addendum 135-2020cc, Clauses
+    /// 12.56.Y6 to Y10), so one that claims protocol revision 24 or later
+    /// could not show it as it runs (design note §3.5).
+    pub fn check_whole_seconds(&self) -> Result<(), ScPortRefusal> {
+        let timers = [
+            (
+                self.minimum_reconnect,
+                PropertyIdentifier::SC_MINIMUM_RECONNECT_TIME,
+                "the first wait before a reconnect",
+            ),
+            (
+                self.maximum_reconnect,
+                PropertyIdentifier::SC_MAXIMUM_RECONNECT_TIME,
+                "the longest wait before a reconnect",
+            ),
+            (
+                self.connect_wait,
+                PropertyIdentifier::SC_CONNECT_WAIT_TIMEOUT,
+                "the connect timeout",
+            ),
+            (
+                self.disconnect_wait,
+                PropertyIdentifier::SC_DISCONNECT_WAIT_TIMEOUT,
+                "the disconnect wait",
+            ),
+            (
+                self.heartbeat,
+                PropertyIdentifier::SC_HEARTBEAT_TIMEOUT,
+                "the heartbeat interval",
+            ),
+        ];
+        for (time, property, timer) in timers {
+            if time.subsec_nanos() != 0 {
+                let details = format!(
+                    "{timer} is {time:?}, and its row counts whole seconds: set a whole number \
+                     of seconds"
+                );
+                return Err(ScPortRefusal::unfit(details).with_property(property));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A BACnet/SC link's live state, lent to its Network Port object.
 ///
 /// Called under the database guard on every read of a live row, so an
@@ -319,20 +366,39 @@ pub trait ScPortStatus: Send + Sync {
     /// The certificates the link runs on now, as its port's certificate
     /// Files hold them (Clauses 12.56.Y24 and Y25): the operational
     /// certificate and the issuers, each one PEM block, an empty issuer
-    /// slot empty. The device fills the Files with them while its storage
-    /// holds nothing, compares them with what storage holds at a start,
-    /// and keeps them in storage once it can activate changes. Public
-    /// material only, never a key. The default, `None`, is a link that
-    /// does not say: its port's Files start empty, and the start can keep
-    /// nothing of what it runs, so the port takes no changes.
-    fn certificates(&self) -> Option<ScPortCertificatePems> {
-        None
+    /// slot empty. The device fills the Files with them while no activated
+    /// certificates run in their place (its storage holds none, or the port
+    /// lends a hub), compares them with those at a start, and keeps them in
+    /// storage once it can activate changes and holds no others. Public
+    /// material only, never a key. Refused, saying why, when what the link
+    /// runs on does not fit the Files (one operational certificate with no
+    /// intermediates, and at most two issuers). The default is a link
+    /// that does not say. Either way the start can keep nothing of what
+    /// it runs, so the port takes no changes, and a server refuses to
+    /// start with it at protocol revision 24 or later.
+    fn certificates(&self) -> Result<ScPortCertificatePems, ScPortRefusal> {
+        Err(ScPortRefusal::unfit(
+            "the link names no certificates it runs",
+        ))
     }
 
-    /// Get ready to run, from the start, the set the port's storage holds
-    /// (`stored`: every field given, the three certificates and both
-    /// direct-connect settings), which wins over what the link was built
-    /// with (design note §6.6). The checks are an activation's
+    /// A certificate signing request for the key the link runs on now,
+    /// as one PEM block (`CERTIFICATE REQUEST`): what its port's signing
+    /// request File serves from the start (Clause 12.56.Y26). It holds the
+    /// public key, the device UUID and the names of the operational
+    /// certificate, and never the key. Called with no database guard held,
+    /// since it signs. Refused, naming the key's type, for a key no
+    /// request can be signed with; the default is a link that makes none.
+    fn signing_request(&self) -> Result<Vec<u8>, ScPortRefusal> {
+        Err(ScPortRefusal::no_signing_request())
+    }
+
+    /// Get ready to run, from the start, the set the port is to run because
+    /// an activation left some of it in the port's storage (`stored`: every
+    /// field given, the three certificates and both direct-connect
+    /// settings). Each part an activation left there wins over what the link
+    /// was built with, and the other is what the link was built with (design
+    /// note §6.6). The checks are an activation's
     /// ([`prepare`](Self::prepare)), but with the TLS library's start
     /// verdict: an operational certificate whose only fault is its date
     /// (it expired since, say) is run all the same, and the refusal that
@@ -386,15 +452,23 @@ impl core::fmt::Debug for ScPortRestore {
     }
 }
 
-/// A BACnet/SC port configuration a link will dial through, before the
-/// link opens (#2852): what an owner that keeps the port's stored set
-/// puts it in force on, so no connection is made under anything else.
-/// Free of any feature, so the restore compiles wherever a link can name
+/// A BACnet/SC link before it opens, as its port's owner asks about it
+/// (#2852): what an owner that keeps the port's stored set puts it in
+/// force on, so no connection is made under anything else, and what it
+/// checks a claim of protocol revision 24 against before anything is
+/// dialled. Free of any feature, so both compile wherever a link can name
 /// one.
 pub trait ScPortBeforeDial: Send + Sync {
+    /// The settings the link will start with, as
+    /// [`ScPortStatus::settings`] gives them once it has.
+    fn settings(&self) -> ScPortSettings;
+
     /// The certificates in effect, as the port's certificate Files hold
-    /// them; `None` when they don't fit there.
-    fn certificates(&self) -> Option<ScPortCertificatePems>;
+    /// them; refused, saying why, when they don't fit there.
+    fn certificates(&self) -> Result<ScPortCertificatePems, ScPortRefusal>;
+
+    /// [`ScPortStatus::signing_request`], of the key in effect.
+    fn signing_request(&self) -> Result<Vec<u8>, ScPortRefusal>;
 
     /// Put `stored` in force before the first connection, giving the
     /// refusal its date alone made; refused once anything has connected.
@@ -418,6 +492,16 @@ pub trait ScPortSwap: Send + Sync {
     /// caller runs once, after the reply to the request that activated
     /// has gone out.
     fn swap(self: Box<Self>) -> Result<ScPortReconnect, ScPortRefusal>;
+
+    /// A certificate signing request for what was prepared, as
+    /// [`ScPortStatus::signing_request`] gives one for what runs now.
+    /// Asked with the preparation, with no guard held, when the operational
+    /// certificate changes, and served once the swap is made. A refusal
+    /// does not stop the activation: the port keeps the request it had.
+    /// The default makes none.
+    fn signing_request(&self) -> Result<Vec<u8>, ScPortRefusal> {
+        Err(ScPortRefusal::no_signing_request())
+    }
 }
 
 /// Work on a BACnet/SC link's connections after an activation: drop the
@@ -553,6 +637,20 @@ impl ScPortRefusal {
     pub fn with_property(mut self, property: PropertyIdentifier) -> Self {
         self.property = Some(property);
         self
+    }
+
+    /// A refusal of what a link runs on, which its port can't show or
+    /// can't work with: PROPERTY / INVALID_CONFIGURATION_DATA, with a few
+    /// words on it.
+    pub fn unfit(details: impl Into<Cow<'static, str>>) -> Self {
+        let error = (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA);
+        Self::new(error, details)
+    }
+
+    /// The refusal of a link that makes no certificate signing request.
+    fn no_signing_request() -> Self {
+        Self::unfit("the link makes no certificate signing request")
+            .with_property(PropertyIdentifier::CERTIFICATE_SIGNING_REQUEST_FILE)
     }
 
     /// The refusal of a link that takes no changes.

@@ -406,7 +406,7 @@ pub(super) async fn server_at_device_default(reporter: AuditReporterObject) -> F
 /// The Devices a fixture builds, and what each selects with its own
 /// Auditable_Operations once it serves its recipient (#2960).
 #[derive(Clone, Copy)]
-enum DeviceSelection<'a> {
+pub(super) enum DeviceSelection<'a> {
     /// Each Device copies the selection of the Reporter that monitors it,
     /// so the records the suites before #2960 count stand.
     Mirrored(&'a [u32]),
@@ -445,7 +445,7 @@ pub(super) async fn server_claiming(
 
 /// [`try_servers_with`], every Device claiming Protocol_Revision `claimed`.
 #[allow(clippy::too_many_arguments)]
-async fn try_servers_claiming(
+pub(super) async fn try_servers_claiming(
     reporters: Vec<AuditReporterObject>,
     selection: DeviceSelection<'_>,
     recipient: Option<bacnet_types::constructed::BACnetRecipient>,

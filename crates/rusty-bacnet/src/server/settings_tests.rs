@@ -294,7 +294,7 @@ fn read_only_lets_only_cov_subscriptions_through() {
     assert!(setting.read_only);
     assert!(setting.decides_mutations());
     for audit_allow_all in [false, true] {
-        let policy = crate::mutation_policy::server_policy(audit_allow_all, &setting)
+        let policy = crate::mutation_policy::server_policy(audit_allow_all, &setting, None)
             .expect("the read-only stance installs a policy");
         assert!(policy.decides_mutations());
         assert!(policy.decides_inline());
@@ -318,11 +318,11 @@ fn deny_all_and_permissive_are_not_read_only() {
     assert_eq!(deny_all.mode, MutationPolicy::DenyAll);
     assert!(!deny_all.read_only);
     assert!(deny_all.decides_mutations());
-    assert!(crate::mutation_policy::server_policy(false, &deny_all).is_none());
+    assert!(crate::mutation_policy::server_policy(false, &deny_all, None).is_none());
     let permissive = mutation_policy("permissive");
     assert!(!permissive.read_only);
     assert!(!permissive.decides_mutations());
-    assert!(crate::mutation_policy::server_policy(false, &permissive).is_none());
+    assert!(crate::mutation_policy::server_policy(false, &permissive, None).is_none());
 }
 
 /// What the read-only stance answers for `target`, and the example of the
@@ -471,7 +471,8 @@ fn read_only_answers_every_target_as_read_only_server_does() {
     assert_eq!(targets.len(), 11);
     let setting = mutation_policy("read_only");
     for audit_allow_all in [false, true] {
-        let policy = crate::mutation_policy::server_policy(audit_allow_all, &setting).unwrap();
+        let policy =
+            crate::mutation_policy::server_policy(audit_allow_all, &setting, None).unwrap();
         for target in &targets {
             let (expected, _) = read_only_case(target);
             assert_eq!(

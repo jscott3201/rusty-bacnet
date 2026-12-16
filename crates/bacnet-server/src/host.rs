@@ -29,10 +29,12 @@ use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::host::AuditWriteSource;
+use bacnet_objects::network_port::ScPortAtStart;
 use bacnet_types::constructed::{AuditPropertyReference, BACnetAuditNotification, BACnetRecipient};
 use bacnet_types::enums::{AuditOperation, PropertyIdentifier};
 use bacnet_types::error::Error;
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier};
+use bacnet_types::sc_port::ScPortBeforeDial;
 use tokio::sync::{RwLock, oneshot};
 
 use crate::server::StartError;
@@ -124,6 +126,20 @@ pub trait NodeServerBuilder {
         link: &NodeLink<'_>,
         db: Option<&mut ObjectDatabase>,
     ) -> Result<(), Error>;
+
+    /// Before the first dial of `link`, the node's BACnet/SC link: refuse a
+    /// claim of protocol revision 24 the link or this builder can't back,
+    /// and put what this builder's storage holds for the node's port in
+    /// force on the link, so no connection is made under anything else
+    /// (#2852). `ports` are the BACnet/SC ports of the node's database
+    /// ([`ObjectDatabase::sc_ports_at_start_internal`]), which may hold
+    /// nothing else yet. The SC server builder's own rule, with the
+    /// refusals of the server's start.
+    fn restore_sc_ports_before_dial(
+        &self,
+        ports: &[ScPortAtStart],
+        link: &dyn ScPortBeforeDial,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 /// What a node sets on a

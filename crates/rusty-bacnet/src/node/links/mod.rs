@@ -106,17 +106,22 @@ impl NodeLink {
         }
     }
 
-    /// Whether a revision must be one BACnet/SC devices can claim.
-    pub(super) fn secure_connect(&self) -> bool {
-        matches!(self, Self::Sc(_))
-    }
-
     /// The link keywords that describe the node's Device, and whether each
     /// was given: a silent node refuses them.
     pub(super) fn device_keywords(&self) -> &[(&'static str, bool)] {
         match self {
             Self::Sc(link) => &link.certificate_files,
             Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) => &[],
+        }
+    }
+
+    /// The keywords that configure the server's BACnet/SC port (#2852),
+    /// which a silent node refuses and a server takes with its own; `None`
+    /// on a link with no such port, which takes neither.
+    pub(super) fn sc_port_keywords(&self) -> Option<&crate::sc_port::ScPortKeywords> {
+        match self {
+            Self::Sc(link) => Some(&link.port),
+            Self::Bip(_) | Self::Ipv6(_) | Self::Mstp(_) => None,
         }
     }
 
@@ -240,13 +245,19 @@ impl NodeLink {
     /// Open the link for one start of the Device `instance`, or of a silent
     /// node: the one step of a start that can wait, for a BACnet/SC hub's
     /// answer. Nothing of the node's is in it, so a start that fails or is
-    /// cancelled here still has every object.
-    pub(crate) async fn open(&self, instance: Option<u32>) -> PyResult<OpenedLink> {
+    /// cancelled here still has every object. A BACnet/SC link is checked
+    /// against the `server` it will carry, and runs the certificates that
+    /// server's storage holds, before it dials (#2852).
+    pub(crate) async fn open(
+        &self,
+        instance: Option<u32>,
+        server: Option<crate::sc_port::ScPortStart<'_>>,
+    ) -> PyResult<OpenedLink> {
         Ok(match self {
             Self::Bip(link) => OpenedLink::Bip(link.link()),
             Self::Ipv6(link) => OpenedLink::Ipv6(link.link()),
             Self::Sc(link) => {
-                let open = link.open(instance).await?;
+                let open = link.open(instance, server).await?;
                 OpenedLink::Sc(Box::new(
                     Prebuilt::new(open.transport).handles(open.handles),
                 ))

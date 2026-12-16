@@ -206,6 +206,19 @@ pub trait ServerPolicy: Send + Sync + 'static {
         true
     }
 
+    /// Whether [`authorize_sc_port_change`](Self::authorize_sc_port_change)
+    /// decides anything (default: `true`).
+    ///
+    /// When `false`, the server never asks it and refuses each change to a
+    /// BACnet/SC port, exactly as with no policy, and its PICS says that no
+    /// policy allows one (#2852). A policy that keeps that method's default,
+    /// which refuses every change, returns `false` so that the PICS does not
+    /// say it is asked. It must give the same answer for the policy's
+    /// lifetime.
+    fn decides_sc_port_changes(&self) -> bool {
+        true
+    }
+
     /// Whether the server may ask this policy on the request task itself,
     /// instead of on Tokio's blocking pool (default: `false`, the pool).
     ///
@@ -528,6 +541,9 @@ impl<P: ServerPolicy + ?Sized> ServerPolicy for Arc<P> {
     fn decides_mutations(&self) -> bool {
         (**self).decides_mutations()
     }
+    fn decides_sc_port_changes(&self) -> bool {
+        (**self).decides_sc_port_changes()
+    }
     fn decides_inline(&self) -> bool {
         (**self).decides_inline()
     }
@@ -566,6 +582,9 @@ impl<P: ServerPolicy + ?Sized> ServerPolicy for Arc<P> {
 impl<P: ServerPolicy + ?Sized> ServerPolicy for Box<P> {
     fn decides_mutations(&self) -> bool {
         (**self).decides_mutations()
+    }
+    fn decides_sc_port_changes(&self) -> bool {
+        (**self).decides_sc_port_changes()
     }
     fn decides_inline(&self) -> bool {
         (**self).decides_inline()
@@ -629,6 +648,11 @@ impl ServerPolicy for FnPolicy {
     /// Only when it was given a mutation closure.
     fn decides_mutations(&self) -> bool {
         self.mutation.is_some()
+    }
+
+    /// Only when it was given a closure for them.
+    fn decides_sc_port_changes(&self) -> bool {
+        self.sc_port_change.is_some()
     }
 
     /// Only when [`FnPolicy::inline`] said so.

@@ -6,7 +6,10 @@
 //! object:
 //!
 //! - one octet of flags: bit 0 set when the port initiates direct
-//!   connections, bit 1 when it accepts them, the other bits zero;
+//!   connections, bit 1 when it accepts them, bit 2 when an activation put
+//!   the certificates there and clear when the configuration did, bit 3 the
+//!   same for the two direct-connect settings ([`ScPortOrigin`]), the other
+//!   bits zero;
 //! - the operational certificate, then the first and the second issuer
 //!   certificate, each as its length in four big-endian octets and then
 //!   that many octets of PEM, at most
@@ -25,7 +28,7 @@ use bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS;
 
 use super::PersistenceError;
 use super::framing;
-use crate::network_port::ScPortSnapshot;
+use crate::network_port::{ScPortOrigin, ScPortSnapshot};
 
 /// The format's tag, version 1.
 pub const MAGIC: [u8; 8] = *b"RBNSCP01";
@@ -37,6 +40,10 @@ pub const MAX_LEN: usize = framing::HEADER_LEN + 1 + 3 * (4 + MAX_CERTIFICATE_PE
 const DIRECT_INITIATE: u8 = 0b01;
 /// The flag of a port that accepts direct connections.
 const DIRECT_ACCEPT: u8 = 0b10;
+/// The flag of certificates an activation put there.
+const CERTIFICATES_CHANGED: u8 = 0b100;
+/// The flag of direct-connect settings an activation put there.
+const SETTINGS_CHANGED: u8 = 0b1000;
 
 /// The file octets for `snapshot`, saved for the Network Port `port`.
 ///
@@ -78,6 +85,14 @@ fn encode_file(
     let flags = [
         (snapshot.direct_initiate, DIRECT_INITIATE),
         (snapshot.direct_accept, DIRECT_ACCEPT),
+        (
+            snapshot.certificates_origin == ScPortOrigin::Changed,
+            CERTIFICATES_CHANGED,
+        ),
+        (
+            snapshot.settings_origin == ScPortOrigin::Changed,
+            SETTINGS_CHANGED,
+        ),
     ];
     body.push(
         flags
@@ -118,7 +133,7 @@ fn decode_file(port: ObjectIdentifier, octets: &[u8]) -> Result<ScPortSnapshot, 
     let Some((&flags, mut rest)) = body.split_first() else {
         return Err(crate::snapshot::truncated("ends before its settings"));
     };
-    if flags & !(DIRECT_INITIATE | DIRECT_ACCEPT) != 0 {
+    if flags & !(DIRECT_INITIATE | DIRECT_ACCEPT | CERTIFICATES_CHANGED | SETTINGS_CHANGED) != 0 {
         return Err(crate::snapshot::damaged("holds settings no save writes"));
     }
     let mut certificate = || -> Result<Vec<u8>, PersistenceError> {
@@ -144,9 +159,15 @@ fn decode_file(port: ObjectIdentifier, octets: &[u8]) -> Result<ScPortSnapshot, 
             "holds octets after its last certificate",
         ));
     }
+    let origin = |changed: u8| match flags & changed {
+        0 => ScPortOrigin::Configured,
+        _ => ScPortOrigin::Changed,
+    };
     Ok(ScPortSnapshot {
+        certificates_origin: origin(CERTIFICATES_CHANGED),
         operational_certificate,
         issuer_certificates,
+        settings_origin: origin(SETTINGS_CHANGED),
         direct_initiate: flags & DIRECT_INITIATE != 0,
         direct_accept: flags & DIRECT_ACCEPT != 0,
     })

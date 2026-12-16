@@ -51,6 +51,9 @@ pub struct Pics {
     /// What the device's BACnet/SC TLS configurations support, by role,
     /// from [`PicsConfig::sc_tls`]; each role prints its own block (#2871).
     pub sc_tls: PicsScTls,
+    /// What a peer may change of each BACnet/SC port at protocol revision
+    /// 24 or later, read from the database (#2852); each prints a block.
+    pub sc_ports: Vec<PicsScPort>,
 }
 
 /// Vendor and device identification.
@@ -307,31 +310,6 @@ pub struct PicsConfig {
     pub sc_tls: PicsScTls,
 }
 
-impl PicsConfig {
-    /// Whether a device claiming `claimed` can declare these data links: a
-    /// claim past
-    /// [`HIGHEST_WITH_SECURE_CONNECT`](bacnet_types::protocol_revision::ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT)
-    /// beside [`DataLinkSupport::BacnetSc`] is refused, as a server is at
-    /// its start on that link (#2852). A BACnet/SC TLS role declared in
-    /// [`sc_tls`](Self::sc_tls) is such a link too, listed or not: the PICS
-    /// would print its block (#2871).
-    ///
-    /// The generator prints what it is given and does not call this: call
-    /// it with the Device identity's revision before generating a PICS for
-    /// a device that isn't running, where no start has made the check.
-    pub fn check_claim(
-        &self,
-        claimed: bacnet_types::protocol_revision::ProtocolRevision,
-    ) -> Result<(), bacnet_types::protocol_revision::RevisionError> {
-        if self.data_link_layers.contains(&DataLinkSupport::BacnetSc)
-            || self.sc_tls.declares_a_role()
-        {
-            claimed.check_data_link(bacnet_types::data_link::DataLink::Sc)?;
-        }
-        Ok(())
-    }
-}
-
 impl Default for PicsConfig {
     fn default() -> Self {
         Self {
@@ -361,6 +339,8 @@ pub struct PicsGenerator<'a> {
     /// The running server's execution profile, when the PICS is the
     /// server's: then its Device is read through the server's view.
     served: Option<crate::device_view::DeviceExecution>,
+    /// What the running server decided of changes to its BACnet/SC ports.
+    sc_port_activation: Option<crate::sc_port_change::ScPortActivation>,
 }
 
 impl<'a> PicsGenerator<'a> {
@@ -375,6 +355,7 @@ impl<'a> PicsGenerator<'a> {
             server_config,
             pics_config,
             served: None,
+            sc_port_activation: None,
         }
     }
 
@@ -388,6 +369,16 @@ impl<'a> PicsGenerator<'a> {
 
     pub(crate) fn for_server(mut self, execution: crate::device_view::DeviceExecution) -> Self {
         self.served = Some(execution);
+        self
+    }
+
+    /// Give it what the server's start decided of changes to its BACnet/SC
+    /// ports (#2852).
+    pub(crate) fn with_sc_port_activation(
+        mut self,
+        activation: crate::sc_port_change::ScPortActivation,
+    ) -> Self {
+        self.sc_port_activation = Some(activation);
         self
     }
 
@@ -420,6 +411,11 @@ impl<'a> PicsGenerator<'a> {
             character_sets: self.pics_config.character_sets.clone(),
             special_functionality: self.pics_config.special_functionality.clone(),
             sc_tls: self.pics_config.sc_tls.clone(),
+            sc_ports: sc_port::ports(
+                self.db,
+                self.server_config,
+                self.sc_port_activation.as_ref(),
+            ),
         }
     }
 
@@ -650,7 +646,9 @@ pub fn service_display_name(service: ServiceSupported) -> Option<&'static str> {
 mod device_text;
 mod object_types;
 mod render;
+mod sc_port;
 mod sc_tls;
+pub use sc_port::PicsScPort;
 pub use sc_tls::{PicsScTls, PicsScTlsMismatch};
 
 // ─────────────────────────────── Tests ─────────────────────────────────────

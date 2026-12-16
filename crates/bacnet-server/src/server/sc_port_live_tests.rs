@@ -50,8 +50,10 @@ impl Site {
         let operational = self.second.certify(self.node.key(), Spec::names(["node"]));
         let [first, second] = issuers.map(|ca| ca.pem().into_bytes());
         ScPortSnapshot::new(
+            ScPortOrigin::Changed,
             operational.pem().into_bytes(),
             [first, second],
+            ScPortOrigin::Configured,
             false,
             false,
         )
@@ -156,8 +158,10 @@ async fn a_stored_set_the_link_refuses_refuses_the_build_before_any_connection()
     let store = Arc::new(Store::default());
     let stranger = site.second.leaf(Spec::names(["node"]));
     let refused = ScPortSnapshot::new(
+        ScPortOrigin::Changed,
         stranger.pem().into_bytes(),
         [site.second.pem().into_bytes(), Vec::new()],
+        ScPortOrigin::Configured,
         false,
         false,
     );
@@ -221,7 +225,7 @@ async fn a_stored_set_that_passes_runs_from_the_first_dial() {
     let differ = spy
         .warnings()
         .into_iter()
-        .filter(|warning| warning.message.contains("stored values differ"))
+        .filter(|warning| warning.message.contains("an activation stored differ"))
         .count();
     assert_eq!(differ, 1);
     server.stop().await.unwrap();
@@ -242,7 +246,7 @@ async fn unreadable_storage_and_a_shared_link_refuse_the_build_before_any_connec
     shared.put(port(), site.stored([&site.second, &site.first]));
     let accepting = Arc::new(Store::default());
     let mut on = site.stored([&site.second, &site.first]);
-    on.direct_accept = true;
+    (on.settings_origin, on.direct_accept) = (ScPortOrigin::Changed, true);
     accepting.put(port(), on);
     for (builder, why) in [
         (
@@ -252,7 +256,8 @@ async fn unreadable_storage_and_a_shared_link_refuse_the_build_before_any_connec
         (site.builder_of(&[2, 3], hub, &shared), "it shares its link"),
         (
             site.builder(hub, &accepting),
-            "the stored values were refused: stored on, but the link was not built to accept",
+            "the stored values were refused: PROPERTY / INVALID_CONFIGURATION_DATA for \
+             SC_DIRECT_CONNECT_ACCEPT_ENABLE: \"stored on, but the link was not built to accept",
         ),
     ] {
         let Err(error) = bounded(builder.build()).await else {
@@ -263,3 +268,6 @@ async fn unreadable_storage_and_a_shared_link_refuse_the_build_before_any_connec
     }
     assert_eq!(counts[0].load(Ordering::SeqCst), 0);
 }
+
+#[path = "sc_port_claim_live_tests.rs"]
+mod claim;

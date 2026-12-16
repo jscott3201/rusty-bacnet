@@ -103,8 +103,7 @@ impl std::fmt::Debug for ScPortChangeContext {
 /// [`BACnetServer::sc_port_activation`](crate::server::BACnetServer::sc_port_activation).
 /// Anything but [`Activates`](Self::Activates) leaves each port's
 /// direct-connect settings, Command and certificate Files read-only, and
-/// the start logs why: at warn for [`StorageRefused`](Self::StorageRefused)
-/// and [`LinkNamesNoCertificates`](Self::LinkNamesNoCertificates).
+/// the start logs why, at warn for [`StorageRefused`](Self::StorageRefused).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScPortActivation {
@@ -113,24 +112,20 @@ pub enum ScPortActivation {
     /// and its start saved each port that can take a change to that
     /// storage.
     Activates,
-    /// It has no ReinitializeDevice handler or no storage.
+    /// It has no ReinitializeDevice handler or no storage. A server with a
+    /// BACnet/SC port at revision 24 or later does not start without them.
     #[default]
     NotConfigured,
     /// None of its BACnet/SC ports can take a change: it holds none (or
     /// another lease holds them), or each claims a revision below 24,
     /// shares its link with another port, or has a link that can't change.
     NoPortTakesChanges,
-    /// The link of a port that can take a change names no certificates it
-    /// runs (`ScPortStatus::certificates`), so the start had nothing to
-    /// keep: storage was not asked.
-    LinkNamesNoCertificates {
-        /// The port whose link names none.
-        port: bacnet_types::primitives::ObjectIdentifier,
-    },
     /// The start's save to storage failed, so a change could not be kept
-    /// past a restart: the port, and the storage's error. The file backend
-    /// refuses a directory it can't synchronize, a directory or file whose
-    /// owner or mode it does not take, and on Windows every save (#3078).
+    /// past a restart: the port, and the storage's error. Another start may
+    /// find it working: the disk was full, say, or the process could not
+    /// write to the directory. Storage that can never keep a
+    /// change ([`ScPortSaveError::NeverDurable`](bacnet_objects::network_port::ScPortSaveError::NeverDurable))
+    /// is not this: a server that claims revision 24 does not start on it.
     StorageRefused {
         /// The port whose save failed.
         port: bacnet_types::primitives::ObjectIdentifier,

@@ -665,10 +665,15 @@ impl<L: LinkSpec> NodeBuilder<L> {
     /// Audit bindings the link can't take; and what the server builder may
     /// not bring. Only a BACnet/SC hub link then touches the network: it
     /// dials, after the stored set of the node's BACnet/SC port, read from
-    /// the [`server`](Self::server) builder's
-    /// [`sc_port_store`](ServerBuilder::sc_port_store), is in force on it
-    /// (#2852); a set that can't be read or is refused refuses the build
-    /// before any connection.
+    /// the storage the [`server`](Self::server) builder was given
+    /// ([`sc_port_persistence`](ServerBuilder::sc_port_persistence)), is in
+    /// force on it (#2852). A set that can't be read or is refused refuses
+    /// the build before any connection, and so does a claim of protocol
+    /// revision 24 without what it needs there: that storage, the server
+    /// builder's ReinitializeDevice handler, a link that reconnects and
+    /// whose timers are whole seconds, one operational certificate with at
+    /// most two CA certificates, and a key that can sign the port's signing
+    /// request.
     ///
     /// The two-step form is for a caller that needs the unstarted node: to
     /// subscribe to a BACnet/SC link's events ([`Node::link`]) before the

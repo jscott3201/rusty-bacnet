@@ -350,6 +350,8 @@ def sc(
     operational_certificate_file: int | None = None,
     issuer_certificate_files: tuple[int, int] | None = None,
     certificate_signing_request_file: int | None = None,
+    port_change_policy: Literal["deny_all"] | ScPortChangeHandler | None = None,
+    certificate_storage: Optional[str] = None,
     silent: bool = False,
     device_name: str = ...,
     vendor_id: int = ...,
@@ -437,9 +439,17 @@ has the same name there.
 Device's Network Port points at, as on `ScEndpoint`. They describe
 the Device, so a silent node refuses them with ValueError.
 
-`protocol_revision` is 22 or 23 here: 24 raises ValueError
-(#2852). `registered_network_port` raises ValueError: only the
-B/IP and B/IPv6 constructors register one.
+`port_change_policy` and `certificate_storage` (#2852) are
+`BACnetServer`'s `sc_port_change_policy` and
+`sc_certificate_storage`, for the Device's Network Port, which the
+node has without a call; a silent node refuses them too.
+
+`protocol_revision=24` lets peers change the port's certificates,
+so `start()` refuses it with BacnetError, before it dials the hub,
+without `certificate_storage`, `on_reinitialize`, `reconnect` or
+another of the pieces `BACnetServer` lists there.
+`registered_network_port` raises ValueError: only the B/IP and
+B/IPv6 constructors register one.
 
 The connection's events and state are `node.client`'s:
 `connection_events()`, whose first caller in a run starts at that
@@ -1276,8 +1286,9 @@ SC endpoint: one hub connection that both initiates and executes.
 `sc_device_uuid` is the single durable lifetime identity for both the
 hub dial and DEVICE\_UUID. Lifecycle, `segmentation` (default
 `SEGMENTED_BOTH`), `apdu_segment_timeout_ms` and
-`protocol_revision` mirror `BipEndpoint`, but a BACnetSC device
-can claim 22 or 23 only for now: 24 raises ValueError (#2852).
+`protocol_revision` mirror `BipEndpoint`, but 24 raises ValueError:
+on BACnet/SC it needs storage for the device's certificates, which
+`BACnetNode.sc` takes (#2852).
 `device_instance` takes 0 to 4194302, as there: 4194303 or more raises
 ValueError at construction (#2171).
 

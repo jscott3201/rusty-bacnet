@@ -99,8 +99,9 @@ pub(in crate::server) async fn decide_file_write<T: TransportPort + 'static>(
     if let (Some(found), Some(data)) = (found, data) {
         let (written, property, target) = found;
         if target.hub_lent {
-            // The File reads Read_Only TRUE, which refuses the write.
-            gate.refuse_hub_lent(&target);
+            // The File reads Read_Only FALSE, and a local rule refuses
+            // every write to it (Decision (maintainer, 2026-12-07)):
+            // `commit_file` does, and says why, with no policy asked.
         } else if let Some((answer, reason)) = unfit(data) {
             gate.refuse_unasked(&target, reason);
             decided.push(Decided {

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use bacnet_endpoint::link::{LinkNode, LinkSpec, OpenLink, ScHubLink};
+use bacnet_endpoint::link::{LinkNode, OpenLink, ScHubLink};
 use bacnet_objects::network_port::ScPortProfile;
 use bacnet_transport::sc::{ScHubDialer, ScNpduAdmissionPolicy, ScReconnectConfig, ScTransport};
 use bacnet_transport::sc_tls::TlsWebSocket;
@@ -12,7 +12,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 use super::NodeLink;
-use crate::errors::to_py_err;
+use crate::sc_port::{ScPortKeywords, ScPortStart};
 
 /// The largest APDU a BACnet/SC link can receive.
 pub(crate) const CAPACITY: u16 = ScTransport::<TlsWebSocket>::LOCAL_RECEIVE_APDU_CAPACITY;
@@ -199,14 +199,18 @@ pub(crate) struct ScNode {
     /// The certificate-File keywords, and whether each was given: they
     /// describe the Device's Network Port, so a silent node refuses them.
     pub(super) certificate_files: [(&'static str, bool); 3],
+    /// Who may change the port's certificates and settings, and where they
+    /// are kept: the node's server's, so a silent node refuses them.
+    pub(super) port: ScPortKeywords,
 }
 
 impl ScNode {
-    /// Read the TLS files, then dial the hub, for the Device `instance` or
-    /// for none: the unstarted transport and its handles.
+    /// Read the TLS files, then dial the hub, for the Device `instance` and
+    /// its `server` or for none: the unstarted transport and its handles.
     pub(super) async fn open(
         &self,
         instance: Option<u32>,
+        server: Option<ScPortStart<'_>>,
     ) -> PyResult<OpenLink<ScTransport<TlsWebSocket>>> {
         let ports = [MacAddr::from_slice(&self.settings.vmac)];
         let node = match instance {
@@ -215,18 +219,19 @@ impl ScNode {
                 .with_sc_port_macs(&ports),
             None => LinkNode::silent(),
         };
-        let opening = self.settings.link()?.open(node);
-        Box::pin(opening).await.map_err(to_py_err)
+        crate::sc_port::open(self.settings.link()?, node, server).await
     }
 }
 
 /// The BACnet/SC link keywords of `BACnetNode.sc`: the shared ones, read as
-/// `ScEndpoint` reads them, and the Device's certificate Files.
+/// `ScEndpoint` reads them, the Device's certificate Files, and `port`, what
+/// its server lets peers change of them.
 pub(super) fn sc_link(
     keywords: ScLinkKeywords<'_>,
     operational_certificate_file: Option<u32>,
     issuer_certificate_files: Option<(u32, u32)>,
     certificate_signing_request_file: Option<u32>,
+    port: ScPortKeywords,
 ) -> PyResult<NodeLink> {
     let settings = keywords.parse()?;
     let profile = crate::sc_identity::port_profile(
@@ -237,6 +242,7 @@ pub(super) fn sc_link(
     Ok(NodeLink::Sc(Box::new(ScNode {
         settings,
         profile,
+        port,
         certificate_files: [
             (
                 "operational_certificate_file",

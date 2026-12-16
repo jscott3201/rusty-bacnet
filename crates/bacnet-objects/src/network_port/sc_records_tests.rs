@@ -1,9 +1,6 @@
 //! The connection record rows of a BACnet/SC port (#2852): what they read
 //! with no link, what they read from one, and the bounds the port applies
 //! to whatever a link hands it.
-//!
-//! The rows are reached at claim 24 past the port's refusal
-//! (`claim_for_tests`, design note §4.3).
 
 use super::*;
 use bacnet_encoding::constructed::sc_port::{
@@ -91,7 +88,8 @@ impl ScPortStatus for Bare {
 fn port_at_24(view: Option<Arc<dyn ScPortStatus>>) -> NetworkPortObject {
     let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
     port.lend_sc_status_internal(view);
-    port.claim_for_tests(ProtocolRevision::R24);
+    port.tell_claim(ProtocolRevision::R24, &crate::traits::ClaimToken::new())
+        .unwrap();
     port
 }
 
@@ -312,7 +310,8 @@ fn the_record_rows_are_unknown_below_24() {
         ..View::default()
     });
     let mut port = port_at_24(Some(view));
-    port.claim_for_tests(ProtocolRevision::R23);
+    port.tell_claim(ProtocolRevision::R23, &crate::traits::ClaimToken::new())
+        .unwrap();
     for property in [
         P::SC_PRIMARY_HUB_CONNECTION_STATUS,
         P::SC_FAILOVER_HUB_CONNECTION_STATUS,

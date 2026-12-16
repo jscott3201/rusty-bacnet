@@ -153,6 +153,8 @@ pub struct BACnetServer {
     sc_client_key: Option<String>,
     sc_heartbeat_interval_ms: Option<u64>,
     sc_heartbeat_timeout_ms: Option<u64>,
+    /// The `reconnect` keyword's policy, if any (#2852).
+    sc_reconnect: Option<bacnet_transport::sc::ScReconnectConfig>,
     /// The TLS key-exchange policy (#2871) and peer chain limit (#2891)
     /// of every hub dial.
     sc_tls: crate::tls::ScNodeTlsSettings,
@@ -263,9 +265,45 @@ impl BACnetServer {
         let object = admit(identity, taken, check, build)?;
         // The rows too: a property a later revision added (#2846).
         crate::protocol_revision::check_object(self.protocol_revision, object.as_ref())?;
+        self.check_one_sc_port(&pending, object.as_ref())?;
         kept()?;
         pending.push(object);
         Ok(())
+    }
+
+    /// Refuse `object`, a second BACnet/SC port, from Protocol_Revision 24
+    /// (#2852): one link can't take the changes of two, so no start could
+    /// run it, and an object once added can't be taken away. A node has
+    /// its own port already.
+    fn check_one_sc_port(
+        &self,
+        pending: &[Box<dyn BACnetObject + Send>],
+        object: &(dyn BACnetObject + 'static),
+    ) -> PyResult<()> {
+        use bacnet_objects::network_port::ScPortAtStart;
+        let claimed = self.protocol_revision;
+        if claimed < bacnet_types::protocol_revision::ProtocolRevision::R24
+            || ScPortAtStart::of(object, claimed).is_none()
+        {
+            return Ok(());
+        }
+        let nodes_own = self.inner.is_node() && self.transport_type == "sc";
+        if nodes_own || self.has_sc_port(pending) {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "the server has a BACnet/SC Network Port already: from protocol revision 24 a \
+                 BACnet/SC link has one, through which its certificates are changed",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `objects`, kept for the next start, hold a BACnet/SC port.
+    fn has_sc_port(&self, objects: &[Box<dyn BACnetObject + Send>]) -> bool {
+        use bacnet_objects::network_port::ScPortAtStart;
+        let mut ports = objects
+            .iter()
+            .filter_map(|held| ScPortAtStart::of(held.as_ref(), self.protocol_revision));
+        ports.next().is_some()
     }
 
     /// Run the checks a builder with storage makes before it opens or
@@ -396,6 +434,7 @@ mod server_methods {
     mod reliability_methods;
     mod request_admission;
     mod sc_npdu;
+    mod sc_port_activation;
     pub(crate) mod time_sync_policy;
     mod trend_log_methods;
     mod value_registration;

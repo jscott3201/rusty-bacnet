@@ -1,5 +1,6 @@
 //! Resolve Device declarations while the node still owns an unstarted link.
 use crate::node::Node;
+use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::host::HostedDatabase;
 use bacnet_objects::object_profile::FileTagsPersistence;
 use bacnet_transport::port::TransportPort;
@@ -22,19 +23,22 @@ impl<T: TransportPort + 'static> Node<T> {
         };
         let identity = identity.resolve(self.local_receive_capacity)?;
         self.check_identity_links(&identity)?;
+        // The database's Network Port objects against the link, as the
+        // identity's entries are above (#2852).
+        let check_ports = |database: &ObjectDatabase| {
+            database.check_sc_ports_internal(
+                self.data_links.contains(&DataLink::Sc),
+                self.sc_vmac.as_ref().map(MacAddr::as_slice),
+                identity.device_uuid(),
+            )
+        };
         // Validate before replacing configuration or constructing an object.
         if let Some(database) = &self.database {
             let database = database.read().await;
             // The database kept out what is newer than its own claim, so
             // that has to be the identity's (#2846).
             identity.validate_database(&database)?;
-            // Its Network Port objects against the link, as the identity's
-            // entries are above (#2852).
-            database.check_sc_ports_internal(
-                self.data_links.contains(&DataLink::Sc),
-                self.sc_vmac.as_ref().map(MacAddr::as_slice),
-                identity.device_uuid(),
-            )?;
+            check_ports(&database)?;
             if let Some(oid) = database.selected_device() {
                 identity.validate_device(database.get(&oid).expect("selected under guard"))?;
             }
@@ -50,6 +54,7 @@ impl<T: TransportPort + 'static> Node<T> {
                 }
                 None => identity.build_database()?,
             };
+            check_ports(&database)?;
             self.database = Some(Arc::new(RwLock::new(database)));
         }
         self.client_config.max_apdu_length = identity.max_apdu_length();
@@ -67,11 +72,6 @@ impl<T: TransportPort + 'static> Node<T> {
         &self,
         identity: &bacnet_objects::DeviceIdentity,
     ) -> Result<(), Error> {
-        // A BACnet/SC device can't claim revision 24 yet (#2852), whichever
-        // way the node serves.
-        for link in &self.data_links {
-            identity.protocol_revision().check_data_link(*link)?;
-        }
         // Its BACnet/SC ports against the link, here so that an identity
         // given after an SC builder's checks, or to a node built on an SC
         // transport by hand, is held to them too (#2852). Beside a router's

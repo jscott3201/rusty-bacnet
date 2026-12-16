@@ -60,8 +60,8 @@ pub(crate) fn parse_device_uuid(
 /// bind/dial. No post-start mutation exists. The identity keeps its default
 /// service list: the full server lists the services it executes in the
 /// Device's Protocol_Services_Supported whatever the identity says (#2617).
-/// `protocol_revision` is the constructor's keyword: off the ladder, or 24
-/// on a BACnet/SC link (`secure_connect`), it is a ValueError too (#2846).
+/// `protocol_revision` is the constructor's keyword: off the ladder it is a
+/// ValueError too (#2846).
 pub(crate) fn build_identity(
     device_instance: u32,
     device_name: &str,
@@ -70,14 +70,11 @@ pub(crate) fn build_identity(
     segmentation: Segmentation,
     apdu_segment_timeout_ms: u64,
     device_uuid: [u8; 16],
-    (protocol_revision, secure_connect): (i128, bool),
+    protocol_revision: i128,
 ) -> PyResult<DeviceIdentity> {
     let identity = DeviceIdentity::new(device_instance, vendor_id)
         .map_err(|e| PyValueError::new_err(e.to_string()))?
-        .with_protocol_revision(crate::protocol_revision::parse(
-            protocol_revision,
-            secure_connect,
-        )?);
+        .with_protocol_revision(crate::protocol_revision::parse(protocol_revision)?);
     let identity = identity
         .with_max_apdu(max_apdu)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;

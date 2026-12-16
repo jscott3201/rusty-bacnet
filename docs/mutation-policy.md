@@ -359,9 +359,17 @@ storage for what it activates (`sc_port_persistence`), which an activation
 saves before the change takes effect.
 `BACnetServer::sc_port_decision_counters()` counts the decisions by kind.
 
-The rows take writes only at Protocol_Revision 24, which a device with a
-BACnet/SC port cannot claim yet (#2852), so no peer reaches this decision in
-this release.
+A peer reaches this decision only on a device that claims Protocol_Revision 24,
+which a device with a BACnet/SC port can once it has what
+[the claim needs](rust-api.md#the-claimed-protocol_revision-2846) (#2852). Below
+24 the port has no such rows and no certificate Files.
+
+Python's form is `sc_port_change_policy` on `BACnetServer` and
+`port_change_policy` on `BACnetNode.sc`: `"deny_all"`, the default, or a callable
+that gets an `ScPortChangeContext`. A Python server has no direct BACnet/SC
+listener, so its requests carry no principal: a callable that goes by
+`source_mac` trusts the hub, and every node the hub admits, with the device's
+identity. See [Certificates a peer can change](python-api.md#certificates-a-peer-can-change).
 
 ## Decision counters (Rust)
 

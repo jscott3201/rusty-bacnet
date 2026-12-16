@@ -10,7 +10,7 @@ fn callback() -> MutationSetting {
     Python::attach(|py| {
         let callable = py.eval(c"lambda context: True", None, None).unwrap();
         MutationSetting {
-            callback: Some(Arc::new(PyMutationPolicy {
+            callback: Some(Arc::new(PolicyCallable {
                 callable: callable.unbind(),
                 keyword: "mutation_policy",
             })),
@@ -22,15 +22,15 @@ fn callback() -> MutationSetting {
 #[test]
 fn a_python_servers_policy_is_never_asked_inline() {
     for audit_allow_all in [false, true] {
-        let policy = server_policy(audit_allow_all, &callback()).unwrap();
+        let policy = server_policy(audit_allow_all, &callback(), None).unwrap();
         assert!(policy.decides_mutations());
         assert!(
             !policy.decides_inline(),
             "audit_allow_all: {audit_allow_all}"
         );
     }
-    let audit_only = server_policy(true, &MutationSetting::default()).unwrap();
+    let audit_only = server_policy(true, &MutationSetting::default(), None).unwrap();
     assert!(!audit_only.decides_mutations());
     assert!(!audit_only.decides_inline());
-    assert!(server_policy(false, &MutationSetting::default()).is_none());
+    assert!(server_policy(false, &MutationSetting::default(), None).is_none());
 }

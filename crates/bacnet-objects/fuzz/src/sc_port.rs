@@ -128,6 +128,7 @@ mod seeds {
     use std::path::{Path, PathBuf};
 
     use super::*;
+    use bacnet_objects::network_port::ScPortOrigin::{self, Changed, Configured};
 
     fn directory() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -143,15 +144,27 @@ mod seeds {
         input
     }
 
-    fn saved(issuers: [&[u8]; 2], initiate: bool, accept: bool) -> Vec<u8> {
-        let snapshot =
-            ScPortSnapshot::new(PEM.to_vec(), issuers.map(<[u8]>::to_vec), initiate, accept);
+    /// A file of certificates and of settings, each with who gave it.
+    fn saved(
+        (certificates, issuers): (ScPortOrigin, [&[u8]; 2]),
+        (settings, initiate, accept): (ScPortOrigin, bool, bool),
+    ) -> Vec<u8> {
+        let issuers = issuers.map(<[u8]>::to_vec);
+        let operational = PEM.to_vec();
+        let snapshot = ScPortSnapshot::new(
+            certificates,
+            operational,
+            issuers,
+            settings,
+            initiate,
+            accept,
+        );
         encode(object(), &snapshot).unwrap()
     }
 
     /// Each seed, whether it decodes, and its octets.
     fn generated() -> Vec<(&'static str, bool, Vec<u8>)> {
-        let sound = saved([PEM, b""], false, true);
+        let sound = saved((Changed, [PEM, b""]), (Changed, false, true));
         let changed = |at: usize, to: u8| {
             let mut file = sound.clone();
             file[at] = to;
@@ -164,23 +177,41 @@ mod seeds {
             (
                 "both-issuers",
                 true,
-                input(0, &saved([PEM, PEM], true, true)),
+                input(0, &saved((Changed, [PEM, PEM]), (Changed, true, true))),
+            ),
+            (
+                "configured",
+                true,
+                input(
+                    0,
+                    &saved((Configured, [PEM, b""]), (Configured, true, true)),
+                ),
+            ),
+            (
+                "changed-certificates",
+                true,
+                input(0, &saved((Changed, [PEM, b""]), (Configured, true, true))),
+            ),
+            (
+                "changed-settings",
+                true,
+                input(0, &saved((Configured, [PEM, b""]), (Changed, true, false))),
             ),
             (
                 "second-issuer",
                 true,
-                input(0, &saved([b"", PEM], true, false)),
+                input(0, &saved((Changed, [b"", PEM]), (Changed, true, false))),
             ),
             (
                 "no-issuer",
                 true,
-                input(0, &saved([b"", b""], false, false)),
+                input(0, &saved((Changed, [b"", b""]), (Changed, false, false))),
             ),
             ("flipped", false, input(0, &changed(flags + 9, b'X'))),
             // Behind a sound checksum: flags no save writes, a length past
             // the file, a length past the cap, octets after the last
             // certificate, a later version and another object.
-            ("sealed-flags", false, input(SEAL, &changed(flags, 0x04))),
+            ("sealed-flags", false, input(SEAL, &changed(flags, 0x10))),
             ("sealed-long", false, input(SEAL, &changed(flags + 4, 0xFF))),
             ("sealed-huge", false, input(SEAL, &changed(flags + 1, 0x7F))),
             ("sealed-tail", false, {
@@ -194,7 +225,14 @@ mod seeds {
                     SEAL,
                     &encode(
                         another(),
-                        &ScPortSnapshot::new(PEM.to_vec(), [PEM.to_vec(), Vec::new()], false, true),
+                        &ScPortSnapshot::new(
+                            Changed,
+                            PEM.to_vec(),
+                            [PEM.to_vec(), Vec::new()],
+                            Changed,
+                            false,
+                            true,
+                        ),
                     )
                     .unwrap(),
                 )

@@ -6,9 +6,8 @@ use super::*;
 use crate::device_identity::{NetworkPortEntry, check_sc_link_ports, is_sc_type};
 use crate::network_port::{CertificateFile, CertificateKind, NetworkPortObject};
 use bacnet_types::MacAddr;
-use bacnet_types::data_link::DataLink;
 use bacnet_types::enums::PropertyIdentifier as P;
-use bacnet_types::error::Refusal;
+use bacnet_types::error::{Lifecycle, Refusal};
 use bacnet_types::primitives::PropertyValue;
 use bacnet_types::sc_port::ScPortStatus;
 
@@ -41,11 +40,7 @@ impl ScCertificatePems {
 impl ObjectDatabase {
     /// The built-in BACnet/SC port at `oid`, if that is what it holds.
     pub(super) fn builtin_sc_port(&self, oid: &ObjectIdentifier) -> Option<&NetworkPortObject> {
-        self.objects
-            .get(oid)?
-            .as_stored_any(crate::traits::ObjectStorageAccess(()))
-            .downcast_ref::<NetworkPortObject>()
-            .filter(|port| port.is_sc_internal())
+        NetworkPortObject::builtin_sc(self.objects.get(oid)?)
     }
 
     /// [`builtin_sc_port`](Self::builtin_sc_port), to change.
@@ -143,6 +138,12 @@ impl ObjectDatabase {
     /// `vmac` known, a BACnet/SC port built with another VMAC. On any
     /// link, a database holding a BACnet/SC port needs the identity's
     /// `device_uuid` to be set (Table 12-13, footnote 21).
+    ///
+    /// At claim 24 and later a BACnet/SC port is the bundled
+    /// [`NetworkPortObject`], whose settings and certificate Files the
+    /// server can change: an application's own Network Port type that reads
+    /// as one is refused by name, and so is a database that holds none
+    /// beside a BACnet/SC link.
     #[doc(hidden)]
     pub fn check_sc_ports_internal(
         &self,
@@ -164,6 +165,32 @@ impl ObjectDatabase {
                 )
                 .with_value(u64::from(port.instance)),
             ));
+        }
+        self.check_sc_ports_are_bundled(beside_sc_link)
+    }
+
+    /// The last rule of [`check_sc_ports_internal`](Self::check_sc_ports_internal).
+    fn check_sc_ports_are_bundled(&self, beside_sc_link: bool) -> Result<(), Error> {
+        if self.protocol_revision < ProtocolRevision::R24 {
+            return Ok(());
+        }
+        let own_type = self.find_by_type(ObjectType::NETWORK_PORT).into_iter();
+        let own_type = own_type
+            .filter(|oid| self.builtin_sc_port(oid).is_none())
+            .find(|oid| self.objects.get(oid).is_some_and(reads_as_sc_port));
+        if let Some(oid) = own_type {
+            return Err(Error::InvalidConfig(
+                Refusal::new(
+                    "Network Port {} reads as a BACnet/SC port and is the application's own \
+                     type, whose settings and certificate Files the server can't change: at \
+                     protocol revision 24 and later use NetworkPortObject::new_sc, or claim 23",
+                )
+                .with_value(u64::from(oid.instance_number())),
+            ));
+        }
+        if beside_sc_link {
+            let held = !self.sc_port_oids().is_empty();
+            return crate::network_port::check_sc_link_has_port(self.protocol_revision, held);
         }
         Ok(())
     }
@@ -333,6 +360,30 @@ impl ObjectDatabase {
         self.take_out(oid);
     }
 
+    /// Refuse a BACnet/SC port at revision 24 or later that comes in while
+    /// the database is served (#2852). A start gives such a port its link,
+    /// its certificate Files and its place among the ports that take
+    /// changes, and checks that the device can back the claim; one added
+    /// later would have none of it, and say it is a port like the others.
+    pub(super) fn check_sc_port_addition(
+        &self,
+        object: &(dyn BACnetObject + 'static),
+    ) -> Result<(), Error> {
+        if object.object_identifier().object_type() == ObjectType::NETWORK_PORT
+            && self.protocol_revision() >= ProtocolRevision::R24
+            && self.is_served()
+            && reads_as_sc_port(object)
+        {
+            return Err(Error::state(
+                Lifecycle::AlreadyStarted,
+                "a BACnet/SC port at protocol revision 24 or later goes into the database \
+                 before the server that serves it starts: only a start gives it its \
+                 certificates and lets peers change them",
+            ));
+        }
+        Ok(())
+    }
+
     /// OBJECT / OBJECT_DELETION_NOT_PERMITTED for a certificate File while
     /// the database is served: the port names it, and only a publication
     /// changes it.
@@ -353,54 +404,6 @@ impl ObjectDatabase {
             ));
         }
         Ok(())
-    }
-
-    /// Claim `revision` past the BACnet/SC ports' refusal of 24, as only the
-    /// tests of what a port and its Files are at 24 do until the port takes
-    /// that claim (design note §4.3): this crate's, and the server's PICS
-    /// tests through the `test-support` feature. Every other object is told
-    /// the claim as usual. Not an API: a device never claims 24 on SC yet.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn claim_past_sc_refusal_for_tests(&mut self, revision: ProtocolRevision) {
-        let token = crate::traits::ClaimToken::new();
-        self.objects.for_each_mut(|_, object| {
-            match object
-                .as_mut()
-                .as_stored_any_mut(crate::traits::ObjectStorageAccess(()))
-                .downcast_mut::<NetworkPortObject>()
-                .filter(|port| port.is_sc_internal())
-            {
-                Some(port) => port.claim_for_tests(revision),
-                None => object.tell_claim(revision, &token).expect("test claim"),
-            }
-        });
-        self.protocol_revision = revision;
-    }
-}
-
-/// RevisionError::SecureConnectPort for `object`, a Network Port that reads
-/// as a BACnet/SC port, held at `claimed` of 24 or later, whatever its own
-/// [`check_claim`](BACnetObject::check_claim) answers: an application's own
-/// Network Port type, or a wrapper that passes no claim on (#2852). Part of
-/// what [`check_fits`](super::revision::check_fits) judges, so an add, a
-/// claim change and the adapter hook all refuse it; a claim change also
-/// runs it over the ports before any object is told the claim. The claim
-/// is judged first, so below 24 this reads nothing. Network_Type is read
-/// as the check runs: a port whose Network_Type changes afterwards is not
-/// judged again until the next of those.
-pub(super) fn check_sc_port_fits(
-    claimed: ProtocolRevision,
-    object: &(dyn BACnetObject + 'static),
-) -> Result<(), Error> {
-    match claimed.check_data_link(DataLink::Sc) {
-        Err(refused)
-            if object.object_identifier().object_type() == ObjectType::NETWORK_PORT
-                && reads_as_sc_port(object) =>
-        {
-            Err(refused.into())
-        }
-        _ => Ok(()),
     }
 }
 

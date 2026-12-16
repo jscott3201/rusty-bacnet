@@ -29,6 +29,7 @@ use super::server_methods::constructor_budgets::{
 };
 use crate::mutation_policy::MutationSetting;
 use crate::reinitialize::PyReinitialize;
+use crate::sc_port::ScPortKeywords;
 
 #[cfg(test)]
 #[path = "settings_tests.rs"]
@@ -75,6 +76,9 @@ pub(crate) struct ServerSettings {
     /// Whether a peer may write the Device's UTC_Offset and
     /// Daylight_Savings_Status (#2395).
     clock_zone_writable: bool,
+    /// The BACnet/SC port's policy and storage (#2852), which a server on
+    /// such a link sets after [`ServerKeywordArgs::parse`].
+    pub(crate) sc_port: ScPortKeywords,
 }
 
 impl ServerKeywordArgs<'_, '_> {
@@ -120,6 +124,7 @@ impl ServerKeywordArgs<'_, '_> {
             time_sync_policy,
             clock_zone,
             clock_zone_writable: self.clock_zone_writable,
+            sc_port: ScPortKeywords::default(),
         })
     }
 }
@@ -142,6 +147,7 @@ impl Default for ServerSettings {
             time_sync_policy: TimeSyncPolicy::default(),
             clock_zone: ClockConfig::default(),
             clock_zone_writable: false,
+            sc_port: ScPortKeywords::default(),
         }
     }
 }
@@ -168,7 +174,8 @@ impl ServerSettings {
     /// `builder` with every one of these settings. `audit_allow_all` is
     /// whether the server's Audit Log sink takes every Audit notification,
     /// which the one policy a Python server installs decides beside its
-    /// mutations ([`crate::mutation_policy::server_policy`]). `"deny_all"`
+    /// mutations and its BACnet/SC port's changes
+    /// ([`crate::mutation_policy::server_policy`]). `"deny_all"`
     /// keeps the Rust server's fail-closed defaults.
     pub(crate) fn apply<T: TransportPort + 'static>(
         &self,
@@ -199,9 +206,14 @@ impl ServerSettings {
             .time_sync_policy(self.time_sync_policy.clone())
             .clock_zone(self.clock_zone)
             .clock_zone_writable(self.clock_zone_writable);
-        if let Some(policy) = crate::mutation_policy::server_policy(audit_allow_all, &self.mutation)
+        let sc_port = self.sc_port.policy();
+        if let Some(policy) =
+            crate::mutation_policy::server_policy(audit_allow_all, &self.mutation, sc_port)
         {
             builder = builder.policy(policy);
+        }
+        if let Some(storage) = self.sc_port.storage() {
+            builder = builder.sc_port_persistence(storage.clone());
         }
         if let Some(password) = &self.dcc_password {
             builder = builder.dcc_password(password.clone());

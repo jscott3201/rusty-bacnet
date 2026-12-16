@@ -20,12 +20,11 @@
 //! what it states as Protocol_Revision is its own to keep in step, and a
 //! server refuses to start on one that differs from its identity.
 //!
-//! A device with a BACnet/SC port can't claim revision 24 yet (#2852): its
-//! Network Port object refuses that claim itself
-//! ([`BACnetObject::check_claim`]), so a database holding one refuses it
-//! however the device is linked. The server refuses it at start too, for a
-//! BACnet/SC link whose port the database doesn't hold
-//! ([`ProtocolRevision::check_data_link`]).
+//! A BACnet/SC port takes every claim: from 24 it reads SECURE_CONNECT and
+//! serves its BACnet/SC rows. What revision 24 asks of such a port beyond
+//! them (its settings and certificate Files take writes, and an activation
+//! puts them into effect) is its server's, whose start refuses the claim
+//! while it can't (#2852).
 
 use alloc::sync::Arc;
 
@@ -85,15 +84,6 @@ impl ObjectDatabase {
     /// than `revision`, and by a Channel holding a colour value below 24
     /// ([`RevisionError::ChannelValue`], which names it). Either way a
     /// refusal leaves the database, and every object in it, as it was.
-    /// While it holds a Network Port that reads as a BACnet/SC port, the
-    /// database refuses 24 and later itself
-    /// ([`RevisionError::SecureConnectPort`], #2852), whatever that port's
-    /// own [`check_claim`](BACnetObject::check_claim) answers. The ports
-    /// are judged before any object is told the claim, so that refusal, or
-    /// a port's read that panics, leaves every object at the claim it
-    /// held; each port's Network_Type is read as it is judged. A port whose
-    /// read panics only once it is told the new claim still panics after
-    /// the other objects were told it.
     ///
     /// Every object is told `revision` first
     /// ([`BACnetObject::tell_claim`], which a wrapper forwards), then
@@ -121,11 +111,6 @@ impl ObjectDatabase {
                 claimed: self.protocol_revision,
             }
             .into());
-        }
-        for oid in self.find_by_type(ObjectType::NETWORK_PORT) {
-            if let Some(port) = self.objects.get(&oid) {
-                super::sc_port::check_sc_port_fits(revision, port)?;
-            }
         }
         let token = ClaimToken::new();
         let mut refused = None;
@@ -188,7 +173,6 @@ pub(super) fn check_fits(
     let object_type = object.object_identifier().object_type();
     check_revision(claimed, object_type, &object.property_metadata())?;
     object.check_claim(claimed)?;
-    super::sc_port::check_sc_port_fits(claimed, object)?;
     // Read through the trait, so a wrapped Channel is judged by what it
     // serves as one held as such is.
     if object_type == ObjectType::CHANNEL

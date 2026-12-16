@@ -201,6 +201,12 @@ impl Prepare {
     /// all again. Its checks of the database find nothing more: each `add_*`
     /// call held its object to the claimed revision and to the link's VMAC.
     ///
+    /// What a claim of revision 24 needs on a BACnet/SC link is checked
+    /// inside its open, ahead of the dial, and so is the certificate set
+    /// the server's storage holds, which the link then dials under (Decision
+    /// (lead, 2026-12-16)): [`crate::sc_port::open`], on the ports among
+    /// the objects still held here.
+    ///
     /// Opening a BACnet/SC link waits for its hub, so the objects go in the
     /// database only after it: until then a start that fails, or that a
     /// cancelled call or a `close()` drops, still has each object and gives
@@ -241,7 +247,13 @@ impl Prepare {
             .device
             .as_ref()
             .map(|device| device.identity.instance());
-        let link = config.link.open(instance).await?;
+        let start = match (&server, &checked) {
+            (Some(taken), Some((device, own, builder))) => {
+                Some(taken.sc_port_start(builder, own, device.identity.protocol_revision()))
+            }
+            _ => None,
+        };
+        let link = config.link.open(instance, start).await?;
         let served = match (&mut server, checked) {
             (Some(taken), Some((device, own, builder))) => {
                 let database = taken

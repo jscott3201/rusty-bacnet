@@ -36,7 +36,6 @@ CONSTRUCTORS = {
     "BACnetServer on SC": lambda **claim: BACnetServer(
         DEVICE, transport="sc", sc_device_uuid=UUID, **SC, **claim),
 }
-ON_SC = ("ScEndpoint", "BACnetServer on SC")
 
 
 class ClaimKeywordTests(unittest.TestCase):
@@ -45,7 +44,7 @@ class ClaimKeywordTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(build().protocol_revision, 22)
                 self.assertEqual(build(protocol_revision=23).protocol_revision, 23)
-                if name not in ON_SC:
+                if name != "ScEndpoint":
                     self.assertEqual(build(protocol_revision=24).protocol_revision, 24)
 
     def test_a_value_off_the_ladder_is_refused_naming_the_ladder(self):
@@ -88,13 +87,12 @@ class ClaimKeywordTests(unittest.TestCase):
                     cls(*([DEVICE] * len(parameters)))
                 self.assertIn("positional", str(raised.exception))
 
-    def test_a_secure_connect_device_stops_at_23(self):
-        for name in ON_SC:
-            with self.subTest(name), self.assertRaises(ValueError) as raised:
-                CONSTRUCTORS[name](protocol_revision=24)
-            text = str(raised.exception)
-            self.assertIn("BACnet/SC", text)
-            self.assertIn("claim 23", text)
+    def test_a_secure_connect_endpoint_stops_at_23(self):
+        with self.assertRaises(ValueError) as raised:
+            CONSTRUCTORS["ScEndpoint"](protocol_revision=24)
+        text = str(raised.exception)
+        self.assertIn("protocol_revision 23 at most", text)
+        self.assertIn("BACnetNode.sc", text)
 
 
 class NewerThanTheClaimTests(unittest.TestCase):

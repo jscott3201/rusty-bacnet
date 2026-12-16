@@ -1,0 +1,47 @@
+use super::super::*;
+use bacnet_server::sc_port_change::ScPortActivation;
+use pyo3::types::PyDict;
+
+#[pymethods]
+impl BACnetServer {
+    /// Whether the server puts changes to its BACnet/SC Network Port into
+    /// effect, as its start decided, and when it doesn't, why (#2852).
+    /// Raises RuntimeError("server not started") before start and after
+    /// stop.
+    fn sc_port_activation<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let inner = self.inner.clone();
+        crate::py_async::future_into_py(py, async move {
+            let activation = {
+                let guard = inner.read().await;
+                guard.server()?.sc_port_activation()
+            };
+            activation_dict(&activation)
+        })
+    }
+}
+
+/// `activation` as the dict `sc_port_activation()` returns.
+fn activation_dict(activation: &ScPortActivation) -> PyResult<Py<PyAny>> {
+    let refused = match activation {
+        ScPortActivation::StorageRefused { port, error } => {
+            Some((port.instance_number(), error.as_str()))
+        }
+        _ => None,
+    };
+    let state = match activation {
+        ScPortActivation::Activates => "activates",
+        ScPortActivation::NotConfigured => "not_configured",
+        ScPortActivation::NoPortTakesChanges => "no_port_takes_changes",
+        ScPortActivation::StorageRefused { .. } => "storage_refused",
+        // A later reason has no name here yet: it isn't "activates".
+        _ => "other",
+    };
+    crate::py_async::attach(|py| {
+        let dict = PyDict::new(py);
+        dict.set_item("activates", activation.activates())?;
+        dict.set_item("state", state)?;
+        dict.set_item("port", refused.map(|(port, _)| port))?;
+        dict.set_item("error", refused.map(|(_, error)| error))?;
+        Ok(dict.into_any().unbind())
+    })
+}

@@ -4,8 +4,8 @@
 //! decided for the current change generation puts them into effect.
 use super::*;
 use crate::network_port::{
-    NetworkPortObject, ScCertificateFiles, ScPortChange, ScPortChangeKind as Kind, ScPortPrepared,
-    ScPortProfile, ScPortSnapshot,
+    NetworkPortObject, ScCertificateFiles, ScPortChange, ScPortChangeKind as Kind, ScPortOrigin,
+    ScPortPrepared, ScPortProfile, ScPortSnapshot,
 };
 use bacnet_encoding::constructed::sc_port::decode_health;
 use bacnet_types::enums::{
@@ -121,7 +121,7 @@ fn served_ports(ports: &[u32], link: &Arc<Link>) -> (ObjectDatabase, Arc<()>) {
             .unwrap();
         db.add(Box::new(port)).unwrap();
     }
-    db.claim_past_sc_refusal_for_tests(ProtocolRevision::R24);
+    db.set_protocol_revision(ProtocolRevision::R24).unwrap();
     let view: Arc<dyn ScPortStatus> = link.clone();
     db.publish_sc_ports_internal(Some(view), &Default::default(), [0; 16])
         .unwrap();
@@ -821,14 +821,25 @@ fn a_port_that_stopped_taking_changes_activates_nothing() {
 /// certificates in effect and each direct-connect setting as it runs; a
 /// copy of what waits gives the same once the waiting values are in.
 /// Neither holds a value that waits on the copy in effect, and the copy
-/// in effect follows an activation.
+/// in effect follows an activation. A change marks the part it is of, the
+/// certificates or the settings, and leaves the other's mark.
 #[test]
 fn storage_holds_the_values_in_effect() {
     let link = Arc::new(Link::default());
     let (mut db, owner) = served(&link);
     let in_effect = |db: &ObjectDatabase| db.sc_port_snapshot_internal(&port(2)).unwrap();
     let both = |snapshot: &ScPortSnapshot| (snapshot.direct_initiate, snapshot.direct_accept);
+    let origins = |snapshot: &ScPortSnapshot| {
+        let ScPortSnapshot {
+            certificates_origin,
+            settings_origin,
+            ..
+        } = *snapshot;
+        (certificates_origin, settings_origin)
+    };
+    let (configured, changed) = (ScPortOrigin::Configured, ScPortOrigin::Changed);
     assert_eq!(both(&in_effect(&db)), (true, true));
+    assert_eq!(origins(&in_effect(&db)), (configured, configured));
 
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
@@ -836,6 +847,9 @@ fn storage_holds_the_values_in_effect() {
     let pending = db.sc_ports_pending_internal().remove(0);
     assert_eq!(both(pending.stored()), (false, true));
     assert_eq!(pending.stored().operational_certificate, b"");
+    // Given by a change once it is in, and by the configuration till then.
+    assert_eq!(origins(&in_effect(&db)), (configured, configured));
+    assert_eq!(origins(pending.stored()), (configured, changed));
 
     activate(&mut db, &owner, pending.prepare().unwrap()).unwrap();
     assert_eq!(in_effect(&db), *pending.stored());

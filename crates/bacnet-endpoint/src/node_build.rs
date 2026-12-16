@@ -1,7 +1,7 @@
 //! What [`NodeBuilder::build`] does: the checks that need no I/O, then the
 //! node composed over the opened link (#2617).
 
-use bacnet_server::host::NodeBuilderFacts;
+use bacnet_server::host::{NodeBuilderFacts, NodeServerBuilder};
 use bacnet_server::server::{BACnetServer, ServerBuilder};
 use bacnet_transport::link::{LinkHandles, LinkNode, LinkSpec, OpenLink};
 use bacnet_transport::port::GroupDestinations;
@@ -93,6 +93,12 @@ impl NodeSettings {
                 path,
                 "the node was given a database, whose Device brings its own storage",
             ));
+        }
+        if let Some(database) = &self.database {
+            // The start checks it again. Here it comes before the link
+            // opens: what a BACnet/SC port needs at the identity's revision
+            // is judged by the database's claim (#2852).
+            identity.validate_database(database)?;
         }
         device_identity::segment_timeout_agrees(identity, self.requests)?;
         if let Some(facts) = server {
@@ -296,9 +302,6 @@ impl NodeSettings {
             .map(|reference| L::peer_mac(&reference));
         self.check_bindings(kind, reference.as_ref())?;
         link.validate(LinkNode::silent())?;
-        if let (Some(identity), Some(kind)) = (&self.identity, kind) {
-            identity.protocol_revision().check_data_link(kind)?;
-        }
         let sc_ports = self.sc_ports(kind, reference.as_ref())?;
         link.validate(self.link_node(&sc_ports))?;
         Ok(sc_ports)
@@ -348,14 +351,17 @@ impl Prepared {
         self.settings.link_node(&self.sc_ports)
     }
 
-    /// Put the stored set of the node's BACnet/SC port in force on the
-    /// port configuration `link` dials through, before it opens (#2852),
-    /// so no connection is made under anything else. The storage is the
-    /// one given to the server builder, which the server's start reads
-    /// too (Decision (maintainer, 2026-12-14)), and the rule is the SC
-    /// server builder's
-    /// ([`restore_sc_port_before_dial`](bacnet_server::server::restore_sc_port_before_dial)).
-    /// A node without a server has no Network Port object to restore.
+    /// Before `link` opens, for a node with a Device on a BACnet/SC link
+    /// (#2852): check the BACnet/SC ports of its database against the link,
+    /// refuse a claim of protocol revision 24 the node can't back, and put
+    /// the stored set of its port in force on the port configuration the
+    /// link dials through, so no connection is made under anything else.
+    /// The storage and the ReinitializeDevice handler are the server
+    /// builder's, which the server's start reads too (Decision (maintainer,
+    /// 2026-12-14)), and the rule is the SC server builder's
+    /// ([`restore_sc_ports_before_dial`](NodeServerBuilder::restore_sc_ports_before_dial)).
+    /// A node given no server runs the standalone default, which has
+    /// neither. A silent client has no Network Port object.
     ///
     /// Compiled with or without this crate's `sc-tls` feature: a link that
     /// names a port ([`LinkSpec::sc_port`]) exists whenever the transport
@@ -365,21 +371,34 @@ impl Prepared {
         link: &L,
         server: Option<&ServerBuilder<L::Transport>>,
     ) -> Result<(), Error> {
-        let storage = server.and_then(ServerBuilder::sc_port_store);
-        let (Some(port), Some(storage)) = (link.sc_port(), storage) else {
+        let (Some(port), Some(identity)) = (link.sc_port(), &self.settings.identity) else {
             return Ok(());
         };
-        let built;
-        let db = match (&self.settings.database, &self.settings.identity) {
-            (Some(db), _) => db,
-            (None, Some(identity)) => {
-                // The ports the start's database will hold: its identity's.
-                built = identity.build_database()?;
-                &built
-            }
-            (None, None) => return Ok(()),
+        let vmac = link
+            .binding_reference()
+            .map(|reference| L::peer_mac(&reference));
+        let ports = {
+            let built;
+            let db = match &self.settings.database {
+                Some(db) => db,
+                None => {
+                    // The ports the start's database will hold: its
+                    // identity's.
+                    built = identity.build_database()?;
+                    &built
+                }
+            };
+            let vmac = vmac.as_ref().map(MacAddr::as_slice);
+            db.check_sc_ports_internal(true, vmac, identity.device_uuid())?;
+            db.sc_ports_at_start_internal()
         };
-        bacnet_server::server::restore_sc_port_before_dial(db, Some(storage), port).await
+        match server {
+            Some(server) => server.restore_sc_ports_before_dial(&ports, port).await,
+            None => {
+                let server = BACnetServer::<L::Transport>::generic_builder();
+                server.restore_sc_ports_before_dial(&ports, port).await
+            }
+        }
     }
 
     /// A build refused for `error`, handing back the database (#2766).

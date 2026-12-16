@@ -5023,9 +5023,10 @@ assert server.protocol_revision == 24
 `protocol_revision=24`. Any other integer, a negative or very large one
 included, raises `ValueError` naming the three (only one past 128 bits
 raises `OverflowError`); a value that is not an integer raises
-`TypeError`. So does 24 with `transport="sc"` for now: the BACnet/SC Network Port
-lacks properties that revision requires (#2852), so an SC device claims 22
-or 23. The three endpoints take the same keyword and have the same property.
+`TypeError`. On BACnet/SC, 24 needs more than the number: see
+[Certificates a peer can change](#certificates-a-peer-can-change). The three
+endpoints take the same keyword and have the same property, but `ScEndpoint`
+takes 22 or 23 only.
 
 `dcc_disable_rate_limit` is keyword-only and defaults OFF. When configured, one
 global native-server bucket charges only authorized DISABLE_INITIATION requests;
@@ -7300,9 +7301,9 @@ File instances its rows name, `operational_certificate_file`,
 defaulting to the last four addressable File instances, all distinct. Its VMAC
 is `sc_vmac`; at start the port is lent the link's view, so MAC_Address reads the
 VMAC the link connected with, which a hub's duplicate refusal can change.
-Network_Type reads 64, a proprietary value, below protocol revision 24, which a
-BACnet/SC device can't claim yet. Another transport, a missing `sc_vmac`, or a
-repeated or unaddressable File instance raises `ValueError`. `ScEndpoint` takes the same
+Network_Type reads 64, a proprietary value, below protocol revision 24. Another
+transport, a missing `sc_vmac`, a repeated or unaddressable File instance, or a
+second BACnet/SC port at revision 24 raises `ValueError`. `ScEndpoint` takes the same
 three File keywords for its port. An SC server's Device reports `sc_device_uuid`
 as Device_UUID.
 
@@ -7315,9 +7316,108 @@ follow a later start. The records are dated by the server's clock: a hub lent
 to two servers is dated by the clock of the server that lent it last. Lending
 shows every reader of the port the address, VMAC and device UUID of each node
 the hub accepted and of each peer it refused, so a site that must not show them
-doesn't lend the hub. The rows come with protocol
-revision 24, which BACnet/SC still refuses, so for now the port serves none of
-them; a read of another device's rows gives the typed values above.
+doesn't lend the hub. The rows come with protocol revision 24, and a read of
+another device's rows gives the typed values above. At 24 a port that lends a
+hub refuses every write to its certificate Files, since the hub runs on
+certificates of its own.
+
+#### Certificates a peer can change
+
+From protocol revision 24 a peer can replace the certificates a BACnet/SC
+device runs on (#2852). It writes each new certificate to the port's File for
+it, writes `VALIDATE_CHANGES` to the port's Command to have them checked, and
+sends a ReinitializeDevice `ACTIVATE_CHANGES`, after which the device connects
+to its hub again under the new set. No peer may do any of this until the
+application says so:
+
+```python
+CONFIGURATOR = bytes.fromhex("220102030499")
+
+def port_changes(context: ScPortChangeContext) -> bool:
+    return context.source_mac == CONFIGURATOR
+
+server = BACnetServer(
+    1001, transport="sc", protocol_revision=24,
+    sc_hub="wss://hub.example:4443", sc_vmac=bytes.fromhex("220102030405"),
+    sc_device_uuid=stored_uuid, sc_ca_cert="site-ca.pem",
+    sc_client_cert="node-cert.pem", sc_client_key="node-key.pem",
+    reconnect=ScReconnect(),
+    on_reinitialize=lambda request: True, reinit_password="a-password",
+    sc_port_change_policy=port_changes,
+    sc_certificate_storage="/var/lib/my-device/sc-port")
+server.add_sc_network_port(instance=2, name="SC Port")
+```
+
+`start()` refuses the claim with `BacnetError` before it dials the hub, naming
+what is missing, unless the server has all of these:
+
+- its one BACnet/SC port, from `add_sc_network_port`;
+- `sc_certificate_storage`, the file that keeps what a peer activated, where a
+  save survives a power loss. **No path on Windows does yet (#3078), so claim 23
+  there**; elsewhere choose a file system that can synchronize a directory;
+- `on_reinitialize`, which puts a peer's changes into effect;
+- `reconnect`, an `ScReconnect` as `BACnetClient` takes it, with at least one
+  attempt (`max_retries=0` is refused). Without it a `BACnetServer` never dials
+  its hub again, at any revision;
+- whole seconds for the heartbeat and reconnect times;
+- one certificate in `sc_client_cert`, without intermediates, and at most two
+  CA certificates in `sc_ca_cert`;
+- a private key a certificate signing request can be signed with.
+
+`BACnetNode.sc` takes the same two keywords without the prefix,
+`port_change_policy` and `certificate_storage`, and has its port without a
+call.
+
+The policy is `"deny_all"`, the default, or a callable asked about each change
+with a frozen `ScPortChangeContext`: the `port`, the `kind`
+(`"operational_certificate"`, `"issuer_certificate_1"`,
+`"issuer_certificate_2"`, `"direct_initiate"`, `"direct_accept"`, `"command"`
+or `"activate"`), the `command` written, what is `pending` at an activation,
+and who asks, in the fields `MutationContext` has. It runs and fails closed as
+a `mutation_policy` callable does: on a worker thread with no lock held, and an
+exception or anything but a `bool` denies. `mutation_policy` is asked about
+the writes too, and both must allow them. **A `source_mac` relayed by a hub is
+the hub's word, not the peer's certificate's**: a policy that goes by it trusts
+the hub and every node it admits. A policy given below revision 24, or a callable
+beside `mutation_policy="deny_all"` or `"read_only"`, raises `ValueError`,
+since nothing would ask it.
+
+Until a certificate has been activated, the server runs what `sc_ca_cert` and
+`sc_client_cert` name at each start, so a renewed certificate or a CA taken out
+of the file counts from the next one. **Once one has been activated, all the
+certificates the port ran then are kept in the storage
+file and run from the first dial of every start. Certificates changed in the
+configuration are then ignored, a CA taken out of `sc_ca_cert` included, until
+the storage file is deleted.** A start that ignores configured certificates says
+so with a warning in Python's `logging`, under `rusty_bacnet`: "the configured
+ones are ignored until the port's storage is cleared", with the SHA-256
+fingerprints of both sets. An activated direct-connect setting is kept the
+same way and leaves the certificates to the configuration. While the port lends
+a hub (`add_sc_network_port(hub=...)`) the server runs what `sc_ca_cert` and
+`sc_client_cert` name, so it trusts each CA named there, one taken away on the
+device included; activated certificates stay in the file, and run again once the
+port lends none. With another `sc_client_key` the kept certificate no longer
+fits, and `start()` raises `BacnetError` naming the port until the file is
+deleted.
+
+The key is never in the file; `sc_client_key` is always the key. The path is resolved
+against the current directory when the server is made. Keep its directory
+writable by this process's user alone, as a directory or file that others can
+write to is refused. Give each server a storage path of its own: two servers,
+or two processes, must not share one, since each would run what the other
+saved.
+
+`start()` succeeds, with the port read-only to peers, when a save fails in a way
+that another start may not meet, such as a full disk or a directory this user
+can't write to. So read `await server.sc_port_activation()` (a node's is
+`node.server.sc_port_activation()`) after it: `{"activates": True, "state":
+"activates", "port": None, "error": None}` when peers' changes go into effect,
+and otherwise why not.
+
+The port's signing request File holds a certificate signing request for the key
+in use, made at start and again when a new operational certificate goes into
+effect. There is no Python call yet for the application itself to change the
+port's certificates (#2852).
 
 ### Registered B/IP Network Port
 
@@ -8019,6 +8119,17 @@ before start and after stop. The `password_throttle` dict (`per_source` and
 `global` as `(capacity, refill_interval_ms)` pairs, `max_sources`) is described
 in [DCC policy](dcc-policy.md#password-throttle).
 
+#### `sc_port_activation() -> ScPortActivationStatus`
+
+Whether changes to the server's BACnet/SC Network Port go into effect, as its
+start decided (#2852): a dict with `activates`, `state`, `port` and `error`,
+typed as the `ScPortActivationStatus` TypedDict in the stub. `state` is
+`"activates"`, `"not_configured"`, `"no_port_takes_changes"` or
+`"storage_refused"`, whose `port` and `error` name the Network Port and what
+its storage said when a save failed, on a full disk say. Storage that can never
+keep a change refuses the start at revision 24 instead. It raises `RuntimeError` before start and after stop. See
+[Certificates a peer can change](#certificates-a-peer-can-change).
+
 #### `device_binding_conflicts() -> int`
 
 Count the server's Who-Is requests for a device that two or more stations
@@ -8702,7 +8813,10 @@ node = BACnetNode.sc(
 - `operational_certificate_file`, `issuer_certificate_files` and
   `certificate_signing_request_file` describe the Device's Network Port, so a
   silent node refuses them with `ValueError`.
-- `protocol_revision` takes 22 or 23.
+- `port_change_policy` and `certificate_storage` are `BACnetServer`'s
+  `sc_port_change_policy` and `sc_certificate_storage`, and
+  `protocol_revision=24` needs what it needs there: see
+  [Certificates a peer can change](#certificates-a-peer-can-change).
 - `node.client.connection_events()` and `connection_status()` follow the hub
   connection. The first subscriber of each run sees the run's first connect,
   however late it asks.

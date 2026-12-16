@@ -9,10 +9,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bacnet_types::durable::DirectorySync;
 use bacnet_types::enums::ObjectType;
-use bacnet_types::error::{Error, PersistenceErrorKind};
+use bacnet_types::error::{Error, PersistenceErrorKind, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
 
-use super::{FileScPortPersistence, ScPortPersistence, ScPortSnapshot};
+use super::{
+    FileScPortPersistence, ScPortOrigin, ScPortPersistence, ScPortSaveError, ScPortSnapshot,
+};
 use crate::snapshot::sc_port as format;
 
 /// A directory of this test's own, removed when it drops.
@@ -75,7 +77,7 @@ fn refused_with(error: &Error, text: &str) -> bool {
 /// A save as the platform makes it. Where the backend refuses every save
 /// (no directory sync: Windows), the sync is stood in for, so the tests of
 /// what a save writes and a load takes still run there.
-fn save(store: &FileScPortPersistence, snapshot: &ScPortSnapshot) -> Result<(), Error> {
+fn save(store: &FileScPortPersistence, snapshot: &ScPortSnapshot) -> Result<(), ScPortSaveError> {
     #[cfg(unix)]
     return store.save(port(), snapshot);
     #[cfg(not(unix))]
@@ -88,8 +90,10 @@ fn port() -> ObjectIdentifier {
 
 fn snapshot(operational: &[u8]) -> ScPortSnapshot {
     ScPortSnapshot {
+        certificates_origin: ScPortOrigin::Changed,
         operational_certificate: operational.to_vec(),
         issuer_certificates: [b"issuer".to_vec(), Vec::new()],
+        settings_origin: ScPortOrigin::Configured,
         direct_initiate: false,
         direct_accept: true,
     }
@@ -130,8 +134,10 @@ fn an_empty_path_and_one_that_names_no_file_are_refused() {
 #[test]
 fn debug_output_gives_lengths_not_certificates() {
     let saved = ScPortSnapshot::new(
+        ScPortOrigin::Configured,
         b"OPERATIONAL-TEXT".to_vec(),
         [b"ISSUER-TEXT".to_vec(), Vec::new()],
+        ScPortOrigin::Changed,
         true,
         false,
     );
@@ -141,29 +147,60 @@ fn debug_output_gives_lengths_not_certificates() {
     assert!(!text.contains("79"), "{text}");
     assert_eq!(
         format!("{saved:?}"),
-        "ScPortSnapshot { operational_certificate_octets: 16, \
-         issuer_certificate_octets: [11, 0], direct_initiate: true, direct_accept: false }"
+        "ScPortSnapshot { certificates_origin: Configured, operational_certificate_octets: 16, \
+         issuer_certificate_octets: [11, 0], settings_origin: Changed, direct_initiate: true, \
+         direct_accept: false }"
     );
 }
 
+/// The reason of a save that storage said it can never make durable.
+fn never(saved: Result<(), ScPortSaveError>) -> String {
+    match saved {
+        Err(ScPortSaveError::NeverDurable(why)) => why.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The error of a save that failed, and that another may not.
+fn failed(saved: Result<(), ScPortSaveError>) -> Error {
+    match saved {
+        Err(ScPortSaveError::Failed(error)) => error,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The one decision about durability: only a synchronized directory is
-/// durable. A filesystem that can't synchronize one is not, and neither is
-/// a platform with no directory sync (Windows), whose refusal names the
-/// cause and the way out.
+/// durable. A filesystem that can't synchronize one never will be, and
+/// neither will a platform with no directory sync (Windows): each says so,
+/// with the cause.
 #[test]
 fn only_a_synchronized_directory_counts_as_saved() {
     use super::file::durable;
     assert!(durable(DirectorySync::Synced).is_ok());
-    let error = durable(DirectorySync::NotOnThisPlatform).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    let text = error.to_string();
+    let why = never(durable(DirectorySync::NotOnThisPlatform));
+    assert!(why.contains("on this platform"), "{why}");
+    let unsupported = DirectorySync::Unsupported(io::Error::other("no sync"));
+    let why = never(durable(unsupported));
     assert!(
-        text.contains("cannot be made durable on this platform")
-            && text.contains("supply your own ScPortPersistence"),
-        "{text}"
+        why.contains("can't synchronize a directory: no sync"),
+        "{why}"
     );
-    let error = durable(DirectorySync::Unsupported(io::Error::other("no sync"))).unwrap_err();
-    assert_eq!(error.to_string(), "no sync");
+}
+
+/// Both cases say what happened, and a request that the save was made for
+/// is refused with the storage's own error where there is one.
+#[test]
+fn a_failed_save_keeps_its_error_and_storage_that_never_can_its_reason() {
+    let error = ScPortSaveError::from(io::Error::other("the disk is full"));
+    assert_eq!(error.to_string(), "transport error: the disk is full");
+    assert!(matches!(Error::from(error), Error::Transport(_)));
+    let error = ScPortSaveError::NeverDurable(Refusal::new("the medium is a ROM"));
+    assert_eq!(
+        error.to_string(),
+        "no save here can be made durable: the medium is a ROM"
+    );
+    let error = Error::from(error);
+    assert!(refused_with(&error, "the medium is a ROM"), "{error}");
 }
 
 #[test]
@@ -180,7 +217,8 @@ fn a_save_creates_the_directory_it_needs() {
 }
 
 /// A lost directory sync fails the save: the rename may not survive a
-/// power loss, and losing it would bring back what the save replaced.
+/// power loss, and losing it would bring back what the save replaced. The
+/// directory can be synchronized, so the next save may do it.
 #[test]
 fn a_lost_directory_sync_fails_the_save() {
     let scratch = Scratch::new();
@@ -188,9 +226,7 @@ fn a_lost_directory_sync_fails_the_save() {
     save(&store, &snapshot(b"served")).unwrap();
 
     let lost = |_: &Path| Err(io::Error::other("the directory sync was lost"));
-    let error = store
-        .save_synced_by(port(), &snapshot(b"new"), lost)
-        .unwrap_err();
+    let error = failed(store.save_synced_by(port(), &snapshot(b"new"), lost));
     assert!(
         error.to_string().contains("the directory sync was lost"),
         "{error}"
@@ -202,8 +238,8 @@ fn a_lost_directory_sync_fails_the_save() {
     assert_eq!(scratch.names(), ["port"]);
 }
 
-/// A filesystem that cannot synchronize a directory can't make the save
-/// durable either, so it fails the save too.
+/// A filesystem that cannot synchronize a directory can't make any save
+/// durable, so the save says that of the storage.
 #[test]
 fn a_directory_that_cannot_be_synchronized_fails_the_save() {
     let scratch = Scratch::new();
@@ -213,47 +249,30 @@ fn a_directory_that_cannot_be_synchronized_fails_the_save() {
             "no directory sync here",
         )))
     };
-    let error = store
-        .save_synced_by(port(), &snapshot(b"new"), unsupported)
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("no directory sync here"),
-        "{error}"
-    );
+    let why = never(store.save_synced_by(port(), &snapshot(b"new"), unsupported));
+    assert!(why.contains("no directory sync here"), "{why}");
 }
 
 /// A platform with no directory sync std can reach (Windows) can't make
-/// the save durable either, so it fails the save too.
+/// any save durable either, and says so too.
 #[test]
 fn a_platform_without_a_directory_sync_fails_the_save() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
     let none = |_: &Path| Ok(DirectorySync::NotOnThisPlatform);
-    let error = store
-        .save_synced_by(port(), &snapshot(b"new"), none)
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("supply your own ScPortPersistence"),
-        "{error}"
-    );
+    let why = never(store.save_synced_by(port(), &snapshot(b"new"), none));
+    assert!(why.contains("on this platform"), "{why}");
 }
 
-/// Windows: the backend's own save is refused, and since the answer is
-/// known beforehand, nothing is written.
+/// Windows: the backend's own save says it never can, and since the answer
+/// is known beforehand, nothing is written.
 #[cfg(not(unix))]
 #[test]
 fn a_save_is_refused_before_anything_is_written() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("deeper/port")).unwrap();
-    let error = store.save(port(), &snapshot(b"new")).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("supply your own ScPortPersistence"),
-        "{error}"
-    );
+    let why = never(store.save(port(), &snapshot(b"new")));
+    assert!(why.contains("on this platform"), "{why}");
     assert!(scratch.names().is_empty(), "a refused save wrote");
     assert_eq!(store.load(port()).unwrap(), None);
 }
@@ -270,7 +289,7 @@ fn a_save_that_cannot_be_written_leaves_the_old_file() {
         b'A';
         bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS + 1
     ]);
-    let error = save(&store, &too_large).unwrap_err();
+    let error = failed(save(&store, &too_large));
     assert!(
         matches!(&error, Error::Persistence(refused)
             if refused.kind() == PersistenceErrorKind::RefusedOnEncode),
@@ -466,7 +485,8 @@ fn a_directory_others_can_write_is_refused() {
         set_mode(&scratch.0, open);
         let error = store.load(port()).unwrap_err();
         assert!(refused_with(&error, text), "{open:o}, no file: {error}");
-        let error = save(&store, &snapshot(b"new")).unwrap_err();
+        // The mode can be put right, so another save may succeed.
+        let error = failed(save(&store, &snapshot(b"new")));
         assert!(refused_with(&error, text), "{open:o}, save: {error}");
         assert!(scratch.names().is_empty(), "{open:o}: a refused save wrote");
     }
@@ -573,10 +593,9 @@ fn a_second_port_is_given_a_file_of_its_own() {
     save_for(&store, port(), b"third");
     for refused in [
         store.load(second_port()).unwrap_err(),
-        (store.save_synced_by(second_port(), &snapshot(b"x"), |_| {
+        failed(store.save_synced_by(second_port(), &snapshot(b"x"), |_| {
             Ok(DirectorySync::Synced)
-        }))
-        .unwrap_err(),
+        })),
     ] {
         assert!(refused_with(&refused, "with_port"), "{refused}");
     }

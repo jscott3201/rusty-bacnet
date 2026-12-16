@@ -49,5 +49,6 @@ rusty_bacnet.ReinitializeHandler
 rusty_bacnet.ScAuthenticationPolicy
 rusty_bacnet.ScHubNameCheck
 rusty_bacnet.ScKeyExchangePolicy
+rusty_bacnet.ScPortChangeHandler
 rusty_bacnet.ShedStatus
 rusty_bacnet.TimeValue

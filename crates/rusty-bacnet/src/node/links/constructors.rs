@@ -32,17 +32,24 @@ fn construct(
             refuse_on_silent(&device.given(), false)?;
             refuse_on_silent(link.device_keywords(), false)?;
             server.refuse_on_silent()?;
+            if let Some(port) = link.sc_port_keywords() {
+                refuse_on_silent(&port.given(), true)?;
+            }
             requests.check_silent()?;
             (None, None)
         }
         Some(instance) => {
-            let settings = server.parse()?;
+            let mut settings = server.parse()?;
             let device = device.parse(
                 instance,
                 &link,
                 &requests,
                 settings.mutation.decides_mutations(),
             )?;
+            if let Some(port) = link.sc_port_keywords() {
+                port.check_policy(device.identity.protocol_revision(), &settings.mutation)?;
+                settings.sc_port = port.clone();
+            }
             (Some(device), Some(settings))
         }
     };
@@ -370,6 +377,8 @@ node_constructor!(
         operational_certificate_file: Option<u32> = None,
         issuer_certificate_files: Option<(u32, u32)> = None,
         certificate_signing_request_file: Option<u32> = None,
+        port_change_policy: Option<&Bound<'_, PyAny>> = None,
+        certificate_storage: Option<String> = None,
     },
     |_py,
      hub: &str,
@@ -392,7 +401,9 @@ node_constructor!(
      control_rate_limit,
      operational_certificate_file,
      issuer_certificate_files,
-     certificate_signing_request_file| {
+     certificate_signing_request_file,
+     port_change_policy: Option<&Bound<'_, PyAny>>,
+     certificate_storage| {
         sc_link(
             ScLinkKeywords {
                 prefix: "",
@@ -421,6 +432,11 @@ node_constructor!(
             operational_certificate_file,
             issuer_certificate_files,
             certificate_signing_request_file,
+            crate::sc_port::ScPortKeywords::parse(
+                crate::sc_port::NODE_KEYWORDS,
+                port_change_policy,
+                certificate_storage,
+            )?,
         )
     }
 );

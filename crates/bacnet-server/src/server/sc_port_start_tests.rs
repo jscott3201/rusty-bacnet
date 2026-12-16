@@ -5,8 +5,8 @@
 //! whether written changes can be activated.
 //!
 //! The first tests start a server through its whole start, on a link
-//! that lends [`Link`], at a claim a start on BACnet/SC takes today (no
-//! certificate Files). The rest take a running site's ports again as a
+//! that lends [`Link`], at the default claim (no certificate Files); what
+//! a claim of 24 needs there is `claim`'s. The rest take a running site's ports again as a
 //! start takes them (`start_sc_ports_for_test`), at claim 24, where the
 //! Files and the rows that take changes are.
 use super::*;
@@ -36,7 +36,21 @@ fn built_with() -> ScPortCertificatePems {
 /// A set an activation stored earlier: another operational certificate,
 /// the first issuer moved to the second slot, direct initiate off.
 fn stored() -> ScPortSnapshot {
-    ScPortSnapshot::new(pem("U3RvcmVk"), [Vec::new(), pem("SXNzdWVy")], false, true)
+    ScPortSnapshot::new(
+        ScPortOrigin::Changed,
+        pem("U3RvcmVk"),
+        [Vec::new(), pem("SXNzdWVy")],
+        ScPortOrigin::Changed,
+        false,
+        true,
+    )
+}
+
+/// What a start's probe saves of [`built_with`].
+fn configured() -> ScPortSnapshot {
+    let built = built_with();
+    let origin = ScPortOrigin::Configured;
+    ScPortSnapshot::new(origin, built.operational, built.issuers, origin, true, true)
 }
 
 /// Port 2's certificate Files: the operational certificate's, then the
@@ -83,8 +97,9 @@ async fn start_on(
 
 /// §6.6: what storage holds wins at start. The link is asked to build on
 /// the stored set, with each stored setting, and swaps it in before the
-/// port is served; the copy in effect is the stored set; both sets'
-/// fingerprints are logged because they differ. Below claim 24 the port
+/// port is served; the copy in effect is the stored set; the start says
+/// which part differs from the link's, with the fingerprints of both sets
+/// and the settings of both. Below claim 24 the port
 /// takes no change, so nothing is probed and nothing is activated.
 #[tokio::test]
 async fn a_start_runs_what_storage_holds() {
@@ -114,52 +129,74 @@ async fn a_start_runs_what_storage_holds() {
         ScPortActivation::NoPortTakesChanges
     );
     let warned = spy.warnings();
-    let differs = (warned.iter())
-        .find(|warning| {
-            warning
-                .message
-                .contains("differ from those the link was built with")
-        })
-        .unwrap_or_else(|| panic!("{warned:?}"));
-    let field = |name: &str| {
+    let differing = |part: &str| {
+        let said = format!("the {part} an activation stored differ from those the link was built");
+        (warned.iter())
+            .find(|warning| warning.message.contains(&said))
+            .unwrap_or_else(|| panic!("{warned:?}"))
+    };
+    let field = |warning: &crate::server::warn_spy::Warning, name: &str| {
         let prefix = format!("{name}=");
-        (differs.fields.iter())
+        (warning.fields.iter())
             .find_map(|field| field.strip_prefix(&prefix).map(str::to_owned))
             .unwrap()
     };
-    assert_ne!(field("stored"), field("configured"));
-    assert!(!field("configured").contains("none"), "{differs:?}");
-    assert_eq!(field("stored_enables"), "initiate off, accept on");
-    assert_eq!(field("built_enables"), "initiate on, accept on");
+    let certificates = differing("certificates");
+    assert_ne!(
+        field(certificates, "stored"),
+        field(certificates, "configured")
+    );
+    assert!(
+        !field(certificates, "configured").contains("none"),
+        "{certificates:?}"
+    );
+    let settings = differing("direct-connect settings");
+    assert_eq!(field(settings, "stored"), "initiate off, accept on");
+    assert_eq!(field(settings, "configured"), "initiate on, accept on");
     server.stop().await.unwrap();
 }
 
-/// The warning says when only a stored enable differs from the built
-/// one, the certificates alike, and is silent when nothing differs.
+/// The start names the parts that win and differ from what the link was
+/// built with, and no other: each of the two, both, or neither. A part the
+/// configuration gave is never one, however it differs.
 #[tokio::test]
-async fn a_stored_enable_that_differs_is_logged() {
-    let differs = |warned: &[crate::server::warn_spy::Warning]| {
-        (warned.iter()).any(|warning| {
-            warning
-                .message
-                .contains("differ from those the link was built with")
+async fn a_start_names_only_the_parts_that_win_and_differ() {
+    let parts = ["certificates", "direct-connect settings"];
+    let named = |warned: &[crate::server::warn_spy::Warning]| {
+        parts.map(|part| {
+            let said = format!("the {part} an activation stored differ");
+            (warned.iter()).any(|warning| warning.message.contains(&said))
         })
     };
-    let built = built_with();
-    let same = ScPortSnapshot::new(built.operational.clone(), built.issuers.clone(), true, true);
-    let (spy, _guard) = WarnSpy::install();
-    let mut site = site_at_start(Some(built_with()), Some(same.clone())).await;
-    site.f.server.start_sc_ports_for_test().await.unwrap();
-    assert!(!differs(&spy.warnings()), "{:?}", spy.warnings());
-    site.stop().await;
-
-    let mut off = same;
+    let (configured_by, changed_by) = (ScPortOrigin::Configured, ScPortOrigin::Changed);
+    let mut off = configured();
     off.direct_initiate = false;
-    let (spy, _guard) = WarnSpy::install();
-    let mut site = site_at_start(Some(built_with()), Some(off)).await;
-    site.f.server.start_sc_ports_for_test().await.unwrap();
-    assert!(differs(&spy.warnings()), "{:?}", spy.warnings());
-    site.stop().await;
+    let mut certificates = stored();
+    certificates.direct_initiate = true;
+    for (record, marks, names) in [
+        (configured(), (changed_by, changed_by), [false, false]),
+        (off.clone(), (changed_by, changed_by), [false, true]),
+        (off, (changed_by, configured_by), [false, false]),
+        (
+            certificates.clone(),
+            (changed_by, changed_by),
+            [true, false],
+        ),
+        (certificates, (configured_by, changed_by), [false, false]),
+        (stored(), (changed_by, changed_by), [true, true]),
+        (stored(), (changed_by, configured_by), [true, false]),
+        (stored(), (configured_by, changed_by), [false, true]),
+        (stored(), (configured_by, configured_by), [false, false]),
+    ] {
+        let mut record = record;
+        (record.certificates_origin, record.settings_origin) = marks;
+        let (spy, _guard) = WarnSpy::install();
+        let mut site = site_at_start(Some(built_with()), Some(record.clone())).await;
+        site.f.server.start_sc_ports_for_test().await.unwrap();
+        let warned = spy.warnings();
+        assert_eq!(named(&warned), names, "{record:?}: {warned:?}");
+        site.stop().await;
+    }
 }
 
 /// §6.6: a stored set the link refuses refuses the start, naming the
@@ -355,14 +392,13 @@ async fn the_files_and_the_copy_in_effect_hold_the_stored_set() {
 }
 
 /// With nothing stored, what the link was built with goes in the Files
-/// and the copy in effect, and the probe gives it to storage: the next
-/// start loads it.
+/// and the copy in effect, and the probe gives it to storage, marked as
+/// the configuration's.
 #[tokio::test]
 async fn with_nothing_stored_the_probe_keeps_what_the_link_was_built_with() {
     let mut site = site_at_start(Some(built_with()), None).await;
     site.f.server.start_sc_ports_for_test().await.unwrap();
-    let configured =
-        ScPortSnapshot::new(built_with().operational, built_with().issuers, true, true);
+    let configured = configured();
     assert_eq!(site.store.stored(port()), Some(configured.clone()));
     assert_eq!(site.link.restores.load(Ordering::SeqCst), 0);
     assert_eq!(
@@ -375,12 +411,21 @@ async fn with_nothing_stored_the_probe_keeps_what_the_link_was_built_with() {
     assert_eq!(db.sc_port_snapshot_internal(&port()), Some(configured));
     drop(db);
     assert!(site.f.server.sc_port_activation().activates());
+    let pics = (site.f.server)
+        .generate_pics(&crate::pics::PicsConfig::default())
+        .await
+        .unwrap();
+    assert!(
+        pics.sc_ports[0]
+            .writable_rows
+            .contains(&PropertyIdentifier::COMMAND)
+    );
     site.stop().await;
 }
 
 /// The probe's refusal turns activation off, says why, and leaves the
-/// rows read-only: storage that refuses the save, and a link that names
-/// no certificates to keep. With no handler nothing is probed.
+/// rows read-only. The start itself is not refused: the server was given
+/// what the claim needs, and reports that its storage takes no save.
 #[tokio::test]
 async fn a_probe_that_fails_leaves_the_port_read_only() {
     let (spy, _guard) = WarnSpy::install();
@@ -402,6 +447,20 @@ async fn a_probe_that_fails_leaves_the_port_read_only() {
         panic!("{refused:?}");
     };
     assert_eq!(site.store.saves(), 1, "the probe's alone");
+    // Its PICS says so, and lists nothing a peer could change.
+    let pics = (site.f.server)
+        .generate_pics(&crate::pics::PicsConfig::default())
+        .await
+        .unwrap();
+    let [declared] = pics.sc_ports.as_slice() else {
+        panic!("one port: {:?}", pics.sc_ports);
+    };
+    assert_eq!(
+        declared.activation,
+        Some(site.f.server.sc_port_activation())
+    );
+    assert!(declared.writable_rows.is_empty());
+    assert!(!pics.generate_text().contains("VALIDATE_CHANGES"));
     // What the link was built with is in force all the same.
     assert_eq!(site.file_holds(0).await, built_with().operational);
     let warned = spy.warnings();
@@ -412,38 +471,6 @@ async fn a_probe_that_fails_leaves_the_port_read_only() {
             && warning.error.contains("the disk is full")),
         "{warned:?}"
     );
-    site.stop().await;
-
-    // A link that names no certificates: storage is never asked, and
-    // the log says so rather than blame the storage.
-    let (spy, _guard) = WarnSpy::install();
-    let mut site = site_at_start(None, None).await;
-    site.f.server.start_sc_ports_for_test().await.unwrap();
-    assert_eq!(
-        site.f.server.sc_port_activation(),
-        ScPortActivation::LinkNamesNoCertificates { port: port() }
-    );
-    assert_eq!(site.store.saves(), 0);
-    let warned = spy.warnings();
-    assert!(
-        (warned.iter()).any(|warning| warning.message.contains("names no certificates")
-            && warning.message.contains("storage was not asked")),
-        "{warned:?}"
-    );
-    assert!(
-        !(warned.iter()).any(|warning| warning.message.contains("on this storage")),
-        "{warned:?}"
-    );
-    site.stop().await;
-
-    let mut site = site_at_start(Some(built_with()), None).await;
-    site.f.server.config_mut().on_reinitialize = None;
-    site.f.server.start_sc_ports_for_test().await.unwrap();
-    assert_eq!(
-        site.f.server.sc_port_activation(),
-        ScPortActivation::NotConfigured
-    );
-    assert_eq!(site.store.saves(), 0);
     site.stop().await;
 }
 
@@ -552,8 +579,10 @@ fn stop_with_no_save_counted_arms_no_timer() {
 /// A port that lends its hub takes only the direct-connect settings from
 /// storage (decision, lead, 2026-12-14): the link is asked to build on
 /// the certificates it was built with, those stay in the Files and the
-/// copy in effect, and the start says at info that the stored ones
-/// differ. With the stored certificates alike it says nothing.
+/// copy in effect, and the start says at info that it keeps the stored
+/// ones, which differ. Storage holds those again after the start's save,
+/// still as a change's. With the stored certificates alike the start says
+/// nothing.
 #[tokio::test]
 async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
     let lent = |stored, built_with| Built {
@@ -576,15 +605,12 @@ async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
     let asked = site.link.asked.lock().unwrap().clone().unwrap();
     assert_eq!(asked.certificates.as_ref(), Some(&built));
     assert_eq!(asked.direct_initiate, Some(false), "the stored setting");
-    let expected = ScPortSnapshot::new(
-        built.operational.clone(),
-        built.issuers.clone(),
-        false,
-        true,
-    );
     let db = site.f.server.db.read().await;
-    assert_eq!(db.sc_port_snapshot_internal(&port()), Some(expected));
+    assert_eq!(db.sc_port_certificates_internal(&port()), Some(&built));
+    assert_eq!(db.sc_port_snapshot_internal(&port()), Some(stored()));
     drop(db);
+    assert_eq!(site.store.saves(), 1);
+    assert_eq!(site.store.stored(port()), Some(stored()));
     assert_eq!(site.file_holds(0).await, built.operational);
     let said = keeps(&spy).unwrap_or_else(|| panic!("{:?}", spy.warnings()));
     assert!(
@@ -593,15 +619,17 @@ async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
     );
     site.stop().await;
 
-    let same = ScPortSnapshot::new(
-        built.operational.clone(),
-        built.issuers.clone(),
-        false,
-        true,
-    );
+    let mut same = stored();
+    same.operational_certificate = built.operational.clone();
+    same.issuer_certificates = built.issuers.clone();
     let (spy, _guard) = WarnSpy::install_at(tracing::Level::INFO);
     let mut site = site_built(Some(policy(|_| true)), lent(same, built)).await;
     site.f.server.start_sc_ports_for_test().await.unwrap();
     assert!(keeps(&spy).is_none(), "{:?}", spy.warnings());
     site.stop().await;
 }
+
+#[path = "sc_port_claim_tests.rs"]
+mod claim;
+#[path = "sc_port_origin_tests.rs"]
+mod origin;

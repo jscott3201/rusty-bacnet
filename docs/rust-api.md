@@ -2365,8 +2365,7 @@ when its handshake finishes, from the TLS library's own connection state.
   `sc_tls.node` from the caller is refused with `PicsScTlsMismatch`, whose
   message and `differences()` name what differs (policy, versions, suites,
   groups, schemes verified, signing scheme), from
-  `ScTlsAlgorithms::differing_parts`. `PicsConfig::check_claim` counts a
-  declared role as a BACnet/SC link.
+  `ScTlsAlgorithms::differing_parts`.
 - `ScKeyExchangeGroup::Other` holds an `ScOtherKeyExchangeGroup`, made by
   `from_code_point` alone, as for the version, suite and scheme types.
 
@@ -13853,15 +13852,69 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   initial value, the answer is PROPERTY / UNKNOWN_PROPERTY naming the first
   such value in the request (Clause 15.3.1.3); when it names none, OBJECT /
   DYNAMIC_CREATION_NOT_SUPPORTED with element zero.
-- **BACnet/SC.** A device on a BACnet/SC link can claim 22 or 23
-  (`ProtocolRevision::HIGHEST_WITH_SECURE_CONNECT`), not yet 24: the start
-  refuses with `RevisionError::SecureConnectPort` until the SC Network Port
-  has the properties revision 24 asks for (#2852). The same holds for a
-  device on the application port of a `BACnetRouter` with a BACnet/SC port
-  (`TransportPort::attached_data_links`), and
-  `PicsConfig::check_claim(revision)` makes the check for a PICS generated
-  without a running server. A device on another link that only declares a
-  BACnet/SC port in its identity is not caught.
+- **BACnet/SC.** A device on a BACnet/SC link can claim 24 once it can take
+  what 24 lets peers do: change the port's certificates and settings (#2852).
+  The start refuses the claim, before the link's first dial and in words that
+  name the missing piece, unless it has all of these:
+  - the link's Network Port object, declared in the identity
+    (`with_sc_port`) or added to the database, as the bundled
+    `NetworkPortObject`, with no second port on the same link;
+  - storage for the port's certificates (`sc_port_persistence` on the server
+    builder, for example `FileScPortPersistence`) that can make a save
+    durable, which the start tries before it dials;
+  - a ReinitializeDevice handler (`on_reinitialize`), which puts a peer's
+    changes into effect;
+  - a link that reconnects and whose timers are whole seconds
+    (`ScServerBuilder`, `ScHubLink` or another link dialling through one
+    `ScPortTls`);
+  - one operational certificate, at most two CA certificates, no
+    intermediates, and a private key a signing request can be signed with.
+
+  A device whose BACnet/SC port is not its own link's, such as one on the
+  application port of a `BACnetRouter` with a BACnet/SC port, claims 23 at
+  most. Storage keeps the port's three certificates and its two
+  direct-connect settings apart, each with who put it there
+  (`ScPortSnapshot::certificates_origin` and `settings_origin`). Until a
+  certificate has been activated the device runs those its link was
+  built with, and a certificate or CA changed there runs from the next
+  start. Once one has been activated, by a peer or through
+  `BACnetServer::sc_port`, all three that the port ran then are kept and
+  run from the first dial of every start: **certificates changed in the
+  configuration are ignored until the port's storage is cleared**, a CA
+  taken out of it included. A start that ignores them logs a warning with
+  the fingerprints of both sets. The settings go the same way on their own:
+  activating one keeps both settings and leaves the certificates to the
+  configuration. While the port lends a hub it runs its link's
+  certificates; activated ones stay in storage and run again once it lends
+  none. A set the link refuses, such as a stored certificate
+  for another key, refuses the start. No peer changes
+  anything until the server's policy allows it
+  (`ServerPolicy::authorize_sc_port_change`, which denies by default).
+  The port's signing request File holds a request for the key the link runs
+  on, made at start and again when a new operational certificate goes into
+  effect. If that second request can't be made, the activation stands, the
+  File keeps the request it held, and the server logs a warning.
+  `BACnetServer::sc_port_activation` says whether changes can be activated:
+  a start whose storage failed a save, on a full disk say, goes on with the
+  port read-only (`StorageRefused`). Storage that can never make a save
+  durable refuses the claim instead: `ScPortPersistence::save` returns
+  `ScPortSaveError::NeverDurable` with the reason, and any other error as
+  `ScPortSaveError::Failed`, which `?` makes of an `Error`.
+  `FileScPortPersistence` can never do so **on Windows**, until #3078, or on a
+  file system that can't synchronize a directory: supply an
+  `ScPortPersistence` of your own there, or claim 23. The PICS a running
+  server generates says who decides changes to the port, what a write may name
+  and where an activated change is kept (`Pics::sc_ports`). When changes can't be activated it says that and why, and
+  lists nothing a peer could change. It says the policy is asked only when the
+  server asks it: a `ServerPolicy` that keeps the default
+  `authorize_sc_port_change`, which refuses every change, returns `false` from
+  `decides_sc_port_changes`.
+
+  Add the port to the database before the start. `ObjectDatabase::add` refuses
+  a BACnet/SC port at 24 (`Error::State`) while a server or an endpoint serves
+  the database, since only a start gives a port its certificates. Give each
+  device its own storage: two that share a path would each run what the other
+  saved.
 
 ### The Device's storage (#2730)
 

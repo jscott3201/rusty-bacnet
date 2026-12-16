@@ -17,6 +17,22 @@ fn year(year: u64) -> UnixTime {
     UnixTime::since_unix_epoch(Duration::from_secs((year - 1970) * 31_557_600))
 }
 
+/// `fault` without the distance from now that a date fault carries: two
+/// checks read the system clock twice, and a second may pass in between.
+fn undated(fault: Fault) -> Fault {
+    match fault {
+        Fault::Refused {
+            role,
+            refusal: ScChainRefusal::Certificate(Rejection::Expired { .. }),
+        } => refused_as(role, Rejection::Expired { by: None }),
+        Fault::Refused {
+            role,
+            refusal: ScChainRefusal::Certificate(Rejection::NotYetValid { .. }),
+        } => refused_as(role, Rejection::NotYetValid { by: None }),
+        other => other,
+    }
+}
+
 /// A candidate gives up its configuration only through the verdict:
 /// `verified` hands it out exactly when the verdict passes, in the roles
 /// the port needs, and returns the verdict's own fault otherwise. (That a
@@ -91,10 +107,8 @@ fn a_start_takes_a_date_fault_and_no_other() {
             .expect("the date alone does not refuse a start");
         let logged = logged.expect("the date fault is handed back");
         assert!(logged.is_outside_validity(), "{logged:?}");
-        assert_eq!(
-            candidate(&dated, &ca.pem()).verified(true).err(),
-            Some(logged)
-        );
+        let refused = candidate(&dated, &ca.pem()).verified(true).err();
+        assert_eq!(refused.map(undated), Some(undated(logged)));
     }
 
     // Any other fault refuses the start with that fault.
