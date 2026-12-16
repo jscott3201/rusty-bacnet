@@ -464,6 +464,70 @@ fn serve_with_a_profile_refuses_the_share_port_flag() {
         "site",
         "--share-port",
     ]);
-    let refused = from_profile(&flag, "site").err();
+    let (_dir, store) = store_with(None);
+    let refused = from_profile(&flag, &store, "site").err();
     assert_eq!(refused.as_deref(), Some(FLAGS_WITH_PROFILE));
+}
+
+/// A profile that sets `writes = "never"` and offers agents writes with
+/// `mcp_writes = "elicit"` (#2969) is refused before anyone is asked: by
+/// `authorize`, which records nothing, and by `serve`, whether or not an
+/// earlier release authorized it. The message names both keys. Its
+/// workspace isn't made, so nothing was locked or sent.
+#[test]
+fn writes_never_refuses_a_profile_that_offers_agents_writes() {
+    use crate::tui::profile::Safety;
+    let offering = McpSection {
+        mcp_writes: McpChoice::Elicit,
+        mcp_arm: McpChoice::Elicit,
+        ..McpSection::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    let never = |section: McpSection| Profile {
+        safety: Safety::READ_ONLY,
+        mcp: Some(Box::new(section)),
+        ..Profile::default()
+    };
+    let serve = |store: &Store| {
+        let cli = ["bacnet", "mcp", "serve", "--stdio", "--profile", "site"];
+        from_profile(&crate::tui::profile::tests::cli(&cli), store, "site").map(|(_, p, _)| p)
+    };
+    let names_both = |error: &str| {
+        for key in [
+            "writes = \"never\" in [safety]",
+            "mcp_writes = \"elicit\" in [mcp]",
+        ] {
+            assert!(error.contains(key), "{error}");
+        }
+    };
+
+    store.save("site", &never(offering.clone()), true).unwrap();
+    let mut person = typed(true, Some("site"));
+    let refused = authorize(&store, "site", &mut person).unwrap_err();
+    names_both(&refused.to_string());
+    assert!(person.asked.is_empty(), "refused before it asks");
+    assert!(!authorized(&store));
+    names_both(&serve(&store).unwrap_err());
+
+    // Authorized by a release that didn't look at [safety].
+    let mut earlier = never(offering.clone());
+    let link = earlier.link();
+    earlier.mcp.as_mut().unwrap().authorize(1, link);
+    store.save("site", &earlier, false).unwrap();
+    assert!(authorized(&store), "its consent still stands");
+    names_both(&serve(&store).unwrap_err());
+    assert!(!store.workspace_path("site").unwrap().exists());
+
+    // Each of the two changes the message gives lets it serve: without
+    // writes, or with them.
+    let mut reads = earlier.clone();
+    let section = reads.mcp.as_mut().unwrap();
+    (section.mcp_writes, section.mcp_arm) = (McpChoice::Never, McpChoice::Never);
+    let mut writes = earlier;
+    writes.safety = Safety::default();
+    for (profile, mode) in [(reads, WriteMode::Never), (writes, WriteMode::Elicit)] {
+        store.save("site", &profile, false).unwrap();
+        assert_eq!(serve(&store).unwrap().writes.mode, mode);
+    }
 }

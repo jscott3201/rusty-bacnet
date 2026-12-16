@@ -32,7 +32,7 @@ use crate::tui::profile::mcp::McpChoice;
 use crate::tui::profile::mcp::device_range;
 use crate::tui::profile::overrides::has_transport_flags;
 use crate::tui::profile::store::Store;
-use crate::tui::profile::{McpSection, Profile};
+use crate::tui::profile::{McpSection, Profile, Writes};
 
 /// Logs on stderr, never stdout: `-v` raises the level, or `RUST_LOG`
 /// sets it, and the read log (`bacnet_mcp::reads`, a line per call and a
@@ -201,6 +201,24 @@ fn missing(name: &str, store: &Store) -> String {
     )
 }
 
+/// Refuse a profile whose `[safety]` table rules writes out while its `[mcp]`
+/// table offers them to an agent (#2969): `writes = "never"` wins, as in the
+/// TUI, where nothing can be armed and an attached agent's write is refused.
+/// Serving and authorizing both ask here, so neither goes on with a policy
+/// the profile contradicts.
+fn writes_agree(name: &str, profile: &Profile) -> Result<(), String> {
+    let offered = (profile.mcp.as_deref()).is_some_and(|mcp| mcp.mcp_writes == McpChoice::Elicit);
+    if profile.safety.writes != Writes::Never || !offered {
+        return Ok(());
+    }
+    Err(format!(
+        "profile {name} sets writes = \"never\" in [safety], so mcp_writes = \"elicit\" in [mcp] \
+         can't offer an agent writes: take mcp_writes, mcp_arm and [mcp.plan] out to serve it \
+         read-only, or set writes = \"session\" to allow writes, then run `bacnet mcp authorize \
+         --profile {name}` in a terminal"
+    ))
+}
+
 /// Profile `name`, or where it was looked for when it isn't there.
 fn load(store: &Store, name: &str) -> Result<Profile, String> {
     if !store.exists(name)? {
@@ -221,12 +239,17 @@ const FLAGS_WITH_PROFILE: &str = "transport flags can't change an authorized pro
 /// The profile's transport and policy, checked: it must be authorized for
 /// MCP, for this table and these transport settings, and the command line
 /// may not change them. And its workspace, made if missing.
-fn from_profile(cli: &Cli, name: &str) -> Result<(TransportArgs, Policy, PathBuf), String> {
+fn from_profile(
+    cli: &Cli,
+    store: &Store,
+    name: &str,
+) -> Result<(TransportArgs, Policy, PathBuf), String> {
     if has_transport_flags(cli) {
         return Err(FLAGS_WITH_PROFILE.into());
     }
-    let store = Store::discover()?;
-    let profile = load(&store, name)?;
+    let profile = load(store, name)?;
+    // Before the consent: authorizing a profile refused here is refused too.
+    writes_agree(name, &profile)?;
     let section = profile.mcp.as_deref().cloned().unwrap_or_default();
     if !section.authorized() {
         return Err(unauthorized(name));
@@ -273,7 +296,7 @@ async fn serve(cli: &Cli, profile: Option<&str>, passive: bool) -> crate::CliRes
     let Some(name) = profile else {
         return Err(NEEDS_PROFILE.into());
     };
-    let (args, policy, dir) = from_profile(cli, name)?;
+    let (args, policy, dir) = from_profile(cli, &Store::discover()?, name)?;
     // Held from before the transport is built until the server exits,
     // writing or idle: one front end serves a profile at a time, so a TUI
     // session or a one-shot write on it, which would build this same
@@ -480,9 +503,12 @@ fn summary(name: &str, section: &McpSection) -> String {
 
 /// `bacnet mcp authorize`: show what the profile's `[mcp]` table lets an
 /// agent reach, and record consent when the person types the profile's
-/// name. Needs a terminal: an agent host can't answer it.
+/// name. Refused before it asks when the profile rules writes out and that
+/// table offers them ([`writes_agree`]). Needs a terminal: an agent host
+/// can't answer it.
 pub(crate) fn authorize(store: &Store, name: &str, confirm: &mut dyn Confirm) -> crate::CliResult {
     let mut profile: Profile = store.load(name)?;
+    writes_agree(name, &profile)?;
     let section = profile.mcp.as_deref().cloned().unwrap_or_default();
     policy(&section, false)?;
     if !confirm.interactive() {
