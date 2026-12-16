@@ -790,7 +790,7 @@ pub struct AuditReporterObject {
     name: String,
     status: Arc<AuditReporterStatus>,
     change_sink: Option<alloc::sync::Weak<dyn AuditReporterChangeSink>>,
-    change_owner: alloc::sync::Weak<crate::database::AuditOwnership>,
+    change_owner: alloc::sync::Weak<crate::host::AuditOwnership>,
     clock: Option<Arc<dyn ClockReader>>,
 }
 

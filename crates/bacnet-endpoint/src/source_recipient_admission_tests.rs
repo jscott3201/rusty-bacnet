@@ -1,6 +1,7 @@
 use super::*;
 use bacnet_encoding::apdu::RejectPdu;
 use bacnet_endpoint_core::coordinator::CanonicalPeer;
+use bacnet_objects::host::EventNumbers;
 use bacnet_test_support::bounded_for;
 use bacnet_types::enums::RejectReason;
 

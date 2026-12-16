@@ -1,6 +1,7 @@
 //! Active target runtime membership is exact and protected until quiescence.
 use super::*;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::host::EventNumbers;
 
 fn recipient() -> BACnetRecipient {
     BACnetRecipient::Device(oid(ObjectType::DEVICE, 20))

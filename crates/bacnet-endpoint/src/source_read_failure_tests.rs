@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_objects::host::EventNumbers;
 use bacnet_transport::test_transport::TestTransport;
 
 fn failure_flags() -> AuditOperationFlags {

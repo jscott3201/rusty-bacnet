@@ -1,4 +1,5 @@
 //! Startup identity resolution and the frozen announcement target.
+use bacnet_objects::host::HostedDatabase;
 use bacnet_objects::{DeviceIdentity, database::ObjectDatabase};
 use bacnet_types::{data_link::DataLink, error::Error, primitives::ObjectIdentifier};
 
@@ -126,7 +127,7 @@ pub(crate) fn initiating_device(identity: &DeviceIdentity) -> ObjectIdentifier {
 /// de-duplication and live Device list, in this crate and below it, even once
 /// the application adds a lower-instance Device (#2227).
 pub(crate) fn bind_database(db: &mut ObjectDatabase, identity: &DeviceIdentity) {
-    db.bind_local_device_internal(Some(initiating_device(identity)));
+    db.bind_local_device(Some(initiating_device(identity)));
 }
 
 /// Device `instance`, named after it, for a test to add below the identity's

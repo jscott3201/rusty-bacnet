@@ -1,4 +1,5 @@
 //! Node-private source Audit ownership. No discovery cache or persistent outbox.
+use bacnet_objects::host::{AuditProtection, EventNumbers};
 use bacnet_objects::property_metadata::has_property;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Weak};
@@ -23,8 +24,8 @@ use tokio::sync::{RwLock, oneshot};
 pub(crate) mod recipient;
 #[path = "source_routers.rs"]
 pub(crate) mod routers;
-use bacnet_objects::database::AuditOwnership;
 use bacnet_objects::device::AuditRecipientChangeSink;
+use bacnet_objects::host::AuditOwnership;
 use recipient::{SourceRecipient, SourceRoutes};
 use routers::{SourceRoute, SourceRouters};
 
@@ -103,7 +104,7 @@ impl SourceAudit {
             status,
             routes,
             owner: AuditOwnership::for_source(device, selected),
-            sequence: database.event_sequence_internal(),
+            sequence: database.event_sequence(),
             egress: egress.clone(),
             notifications: Arc::downgrade(notifications),
             max_apdu,
@@ -145,7 +146,7 @@ impl SourceAudit {
             .device_authority_internal()
             .unwrap()
             .install_audit_recipient(&sink)?;
-        database.protect_audit_internal(&runtime.owner)?;
+        database.protect_audit(&runtime.owner)?;
         notifications.set_audit_owner(&runtime.owner);
         Ok((source, runtime))
     }

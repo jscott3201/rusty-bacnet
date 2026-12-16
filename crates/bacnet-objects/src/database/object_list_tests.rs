@@ -5,6 +5,7 @@ use crate::analog::AnalogInputObject;
 use crate::binary::BinaryValueObject;
 use crate::device::{DeviceConfig, DeviceObject};
 use crate::device_identity::{DeviceIdentity, build_database_with_extra};
+use crate::host::{DeviceListReads, HostedDatabase};
 use bacnet_types::enums::EngineeringUnits;
 use bacnet_types::error::RemoteError;
 use std::cell::Cell;
@@ -336,7 +337,7 @@ fn only_the_local_devices_two_properties_are_kept() {
         assert!(!keeps(&db, oid(ObjectType::ANALOG_INPUT, 1), property));
     }
     assert!(!keeps(&db, low, PropertyIdentifier::OBJECT_NAME));
-    db.bind_local_device_internal(Some(high));
+    db.bind_local_device(Some(high));
     assert!(keeps(&db, high, PropertyIdentifier::OBJECT_LIST));
     assert!(!keeps(&db, low, PropertyIdentifier::OBJECT_LIST));
 }

@@ -215,7 +215,7 @@ pub(crate) async fn reevaluate_written(
 /// Retry, under `db_w`, the refused references that name objects just added
 /// to the database (#1440): each `(schedule, object)` pair is a Schedule
 /// that held a refusal naming the object when it was added
-/// (`ObjectDatabase::take_membership_work_internal`). The write each
+/// (`ObjectDatabase::take_membership_work`). The write each
 /// Schedule builds now ([`ScheduleRunner::retry_refusals_naming`]) goes to
 /// those references only, as a pass's retry would, and `commit` collects the
 /// objects it changed for COV.
@@ -247,7 +247,7 @@ pub(crate) fn retry_for_created(
 /// removed from the database owe their targets (#2256, #2264): each
 /// `(schedule, write)` pair is a relinquish the database queued as the
 /// object left
-/// (`ObjectDatabase::take_membership_work_internal`). They carry the origin
+/// (`ObjectDatabase::take_membership_work`). They carry the origin
 /// the Schedule's own writes did, the local Device with the Schedule as the
 /// initiating object, built without the Schedule in the database
 /// ([`removed_origin`]). A target that refuses one is logged as a pass's

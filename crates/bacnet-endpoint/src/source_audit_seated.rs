@@ -40,6 +40,7 @@
 //! off by the node's stop is not recorded. One the client's own stop or
 //! drop cut off after it may have gone out is, with COMMUNICATION, OTHER
 //! for its unknown outcome (#1833); one cut off before it went is not.
+use bacnet_objects::host::EventNumbers;
 use std::future::Future;
 use std::pin::Pin;
 

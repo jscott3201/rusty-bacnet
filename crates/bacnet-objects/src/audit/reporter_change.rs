@@ -109,7 +109,7 @@ pub trait AuditReporterChangeSink: Send + Sync {
 pub struct AuditReporterAuthority<'a>(
     pub(super) &'a mut AuditReporterObject,
     /// The source Audit owner [`configure`](Self::configure) answers to.
-    Option<&'a alloc::sync::Weak<crate::database::AuditOwnership>>,
+    Option<&'a alloc::sync::Weak<crate::host::AuditOwnership>>,
 );
 impl<'a> AuditReporterAuthority<'a> {
     pub(super) fn new(reporter: &'a mut AuditReporterObject) -> Self {
@@ -121,7 +121,7 @@ impl<'a> AuditReporterAuthority<'a> {
     /// check changes.
     pub fn with_source_owner(
         self,
-        owner: &'a alloc::sync::Weak<crate::database::AuditOwnership>,
+        owner: &'a alloc::sync::Weak<crate::host::AuditOwnership>,
     ) -> Self {
         Self(self.0, Some(owner))
     }
@@ -185,7 +185,7 @@ impl AuditReporterAuthority<'_> {
     pub fn install(
         &mut self,
         sink: &Arc<dyn AuditReporterChangeSink>,
-        owner: &Arc<crate::database::AuditOwnership>,
+        owner: &Arc<crate::host::AuditOwnership>,
     ) -> Result<(), Error> {
         self.validate_installation()?;
         self.0.change_sink = Some(Arc::downgrade(sink));

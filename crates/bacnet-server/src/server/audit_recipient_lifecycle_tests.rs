@@ -1,5 +1,6 @@
 //! Recipient admission, health generations and shutdown boundaries.
 use super::*;
+use bacnet_objects::host::EventNumbers;
 
 #[tokio::test(start_paused = true)]
 async fn recipient_cancelled_stop_stays_sealed_until_retry_uninstalls() {

@@ -129,7 +129,7 @@ type ReporterFailureQueue = (
 
 #[derive(Default)]
 struct NotificationWorkers {
-    audit_owner: Option<std::sync::Weak<bacnet_objects::database::AuditOwnership>>,
+    audit_owner: Option<std::sync::Weak<bacnet_objects::host::AuditOwnership>>,
     closed: bool,
     tasks: JoinSet<()>,
     waiter: Option<Waker>,
@@ -307,12 +307,10 @@ impl NotificationTransactions {
 
     /// Hold `owner` alive while any worker of this pool runs, so the Audit
     /// ownership a node's source Audit holds outlives its deliveries.
-    pub fn set_audit_owner(&self, owner: &Arc<bacnet_objects::database::AuditOwnership>) {
+    pub fn set_audit_owner(&self, owner: &Arc<bacnet_objects::host::AuditOwnership>) {
         self.workers.locked().audit_owner = Some(Arc::downgrade(owner));
     }
-    pub(super) fn audit_owner_lease(
-        &self,
-    ) -> Option<Arc<bacnet_objects::database::AuditOwnership>> {
+    pub(super) fn audit_owner_lease(&self) -> Option<Arc<bacnet_objects::host::AuditOwnership>> {
         self.workers
             .locked()
             .audit_owner
@@ -321,7 +319,7 @@ impl NotificationTransactions {
     }
     /// Seal `owner` under the workers' lock, so no Audit change commits
     /// beside the seal: [`Self::commit_audit`] takes the same lock.
-    pub fn seal_audit_owner(&self, owner: &bacnet_objects::database::AuditOwnership) {
+    pub fn seal_audit_owner(&self, owner: &bacnet_objects::host::AuditOwnership) {
         let _workers = self.workers.locked();
         owner.seal();
     }

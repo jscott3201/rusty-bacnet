@@ -4,8 +4,9 @@ use super::routers::{Hop, SourceRoute, SourceRouters, routed_unicast};
 use super::*;
 use bacnet_network::network_number::LocalNetworkNumber;
 use bacnet_objects::clock::ClockFrame;
-use bacnet_objects::database::{AuditOwnership, EventSequence};
 use bacnet_objects::device::{AuditRecipientChangeSink, AuditWriteSource};
+use bacnet_objects::host::AuditProtection;
+use bacnet_objects::host::{AuditOwnership, EventSequence};
 use bacnet_transport::port::GroupDestinations;
 use bacnet_types::enums::{ConfirmedServiceChoice, ErrorClass, ErrorCode};
 use bacnet_types::error::RemoteError;
@@ -332,7 +333,7 @@ impl SourceRecipient {
         {
             authority.uninstall_audit_recipient(&sink);
         }
-        db.release_audit_internal(&self.owner);
+        db.release_audit(&self.owner);
     }
     fn commit_recipient(
         &self,

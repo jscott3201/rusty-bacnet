@@ -6,6 +6,7 @@ use crate::clock::{ClockFrame, ClockReader};
 use crate::device::{DeviceConfig, DeviceObject};
 use crate::event_enrollment::EventEnrollmentObject;
 use crate::event_log::EventLogObject;
+use crate::host::HostedDatabase;
 use crate::property_metadata::PropertyMetadata;
 use crate::traits::BACnetObject;
 use bacnet_types::bitstring::LogStatus;
@@ -501,7 +502,7 @@ fn this_devices_own_notification_beside_a_lower_device_goes_in_no_log() {
         .unwrap()
     };
     db.add(Box::new(device(7))).unwrap();
-    db.bind_local_device_internal(Some(ObjectIdentifier::new(ObjectType::DEVICE, 7).unwrap()));
+    db.bind_local_device(Some(ObjectIdentifier::new(ObjectType::DEVICE, 7).unwrap()));
     db.add(Box::new(device(5))).unwrap();
     let from = |instance| EventNotificationRequest {
         initiating_device_identifier: ObjectIdentifier::new(ObjectType::DEVICE, instance).unwrap(),

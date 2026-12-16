@@ -2,6 +2,7 @@
 //! the ladder lets in, and the guard that nothing a device declares or
 //! holds is newer than its claim.
 
+use crate::host::HostedDatabase;
 use std::borrow::Cow;
 
 use super::*;
@@ -307,14 +308,14 @@ fn the_claim_is_fixed_while_the_database_is_served() {
         if with_device {
             db.add(device(7, R22)).unwrap();
         }
-        db.bind_local_device_internal(Some(served));
+        db.bind_local_device(Some(served));
         assert!(!db.is_served());
         if with_device {
             db.remove(&served).unwrap();
         }
         db.set_protocol_revision(R23).unwrap();
-        let first = db.serve_internal();
-        let second = db.serve_internal();
+        let first = db.serve();
+        let second = db.serve();
         assert!(db.is_served());
         for &to in ProtocolRevision::LADDER {
             assert_eq!(

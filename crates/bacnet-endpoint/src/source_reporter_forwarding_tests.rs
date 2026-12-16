@@ -21,10 +21,8 @@ fn typed_device_authority_is_forwarded_without_copying() {
         .device_authority_internal()
         .unwrap()
         .object_identifier();
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,

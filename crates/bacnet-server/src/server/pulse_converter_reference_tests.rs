@@ -7,6 +7,7 @@
 use super::cov_wire_test_support::*;
 use super::*;
 use bacnet_objects::accumulator::PulseConverterObject;
+use bacnet_objects::host::MembershipChanges;
 use bacnet_objects::multistate::MultiStateValueObject;
 use bacnet_services::cov::{CovNotificationRequest, SubscribeCOVRequest};
 use bacnet_services::object_mgmt::{CreateObjectRequest, DeleteObjectRequest, ObjectSpecifier};
@@ -107,11 +108,7 @@ async fn create_object_and_delete_object_report_the_fault_they_move() {
     assert_eq!(flags(&h.cov_notification().await), FAULT);
     // Without the waker the background task never takes the queue, so only
     // each request's own settle, under its guard, can report the change.
-    h.server
-        .database()
-        .write()
-        .await
-        .set_membership_waker_internal(None);
+    h.server.database().write().await.set_membership_waker(None);
 
     let mut body = BytesMut::new();
     CreateObjectRequest {

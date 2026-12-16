@@ -16,7 +16,7 @@ use super::*;
 use bacnet_endpoint_core::segmented_request::SegmentedRequests;
 
 /// The target Audit owner a task holds while it runs, when there is one.
-pub(super) type AuditOwner = Option<Arc<bacnet_objects::database::AuditOwnership>>;
+pub(super) type AuditOwner = Option<Arc<bacnet_objects::host::AuditOwnership>>;
 
 /// The network number's task: with the link's Number controls, the
 /// server's own Number owner, whose router check waits the server's

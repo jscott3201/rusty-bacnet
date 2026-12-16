@@ -7,7 +7,8 @@
 
 use crate::audit::AuditReporterObject;
 use crate::catalogue::representatives;
-use crate::database::{AuditOwnership, ObjectDatabase};
+use crate::database::ObjectDatabase;
+use crate::host::AuditOwnership;
 use crate::traits::BACnetObject;
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
