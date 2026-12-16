@@ -267,7 +267,7 @@ fn log_certificates(
     link: Option<&ScPortCertificatePems>,
 ) {
     let certificates = in_force.certificates();
-    if link != Some(&certificates) {
+    if !same_certificates(&certificates, link) {
         warn!(
             port = %at,
             stored = %fingerprints(Some(&certificates)),
@@ -299,7 +299,7 @@ fn log_settings(at: ObjectIdentifier, in_force: &ScPortInForce, built: [bool; 2]
 /// (lead, 2026-12-14)), when they are not the link's anyway.
 fn log_kept(at: ObjectIdentifier, in_force: &ScPortInForce, link: Option<&ScPortCertificatePems>) {
     if let Some(kept) = &in_force.kept
-        && link != Some(kept)
+        && !same_certificates(kept, link)
     {
         info!(
             port = %at,
@@ -650,6 +650,38 @@ const MAX_WORDS: usize = 512;
 fn enables([initiate, accept]: [bool; 2]) -> String {
     let word = |on: bool| if on { "on" } else { "off" };
     format!("initiate {}, accept {}", word(initiate), word(accept))
+}
+
+/// Whether `certificates` and `link` (none when the link names none) hold
+/// the same certificates, slot by slot, for what a start says of them. Not
+/// whether their PEM text is the same: a peer's tool may end its lines or
+/// break them another way than the link's own.
+fn same_certificates(
+    certificates: &ScPortCertificatePems,
+    link: Option<&ScPortCertificatePems>,
+) -> bool {
+    let Some(link) = link else {
+        return false;
+    };
+    let [first, second] = &certificates.issuers;
+    let [link_first, link_second] = &link.issuers;
+    same_certificate(&certificates.operational, &link.operational)
+        && same_certificate(first, link_first)
+        && same_certificate(second, link_second)
+}
+
+#[cfg(feature = "sc-tls")]
+fn same_certificate(one: &[u8], other: &[u8]) -> bool {
+    use bacnet_transport::sc_tls::certificate_sha256;
+    one == other
+        || certificate_sha256(one).is_some_and(|one| certificate_sha256(other) == Some(one))
+}
+
+/// Without a TLS library nothing here reads a certificate: only the same
+/// text is known to hold the same one.
+#[cfg(not(feature = "sc-tls"))]
+fn same_certificate(one: &[u8], other: &[u8]) -> bool {
+    one == other
 }
 
 /// The SHA-256 fingerprint of each certificate of `pems`, operational

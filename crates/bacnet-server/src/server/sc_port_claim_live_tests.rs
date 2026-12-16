@@ -363,6 +363,50 @@ async fn a_changed_configuration_runs_until_a_change_is_activated() {
     bounded(peer.stop()).await.unwrap();
 }
 
+/// A tool on Windows may write a certificate with `\r\n` line ends. It is
+/// served as written, it runs, and at the next start it is the same
+/// certificate as the one the configuration was brought in line with:
+/// nothing says that they differ.
+#[tokio::test]
+async fn line_ends_make_no_other_certificate() {
+    let (spy, _guard) = WarnSpy::install();
+    let site = Site::new();
+    let store = Arc::new(Store::default());
+    let hub = site.hub(&site.second, &[&site.second]).await;
+    let at = hub.local_addr().unwrap();
+    let key = || site.node.key().der();
+    let given = |leaf| ScNodeTlsConfig::from_der(vec![site.second.der()], vec![leaf], key());
+    let start = async |tls: ScNodeTlsConfig| {
+        let builder = site.claiming(at, &store).tls_config(tls);
+        let builder = builder.policy(FnPolicy::new().sc_port_change(|_| true));
+        bounded(builder.build()).await.unwrap()
+    };
+    let certify = |name| (site.second).certify(site.node.key(), Spec::names([name]));
+    let renewed = certify("renewed");
+    let written = renewed.pem().replace('\n', "\r\n");
+
+    let mut server = start(given(certify("node").der()).unwrap()).await;
+    let peer = site.peer(at).await;
+    replace(&peer, 0, &written).await.unwrap();
+    let before = connected_from(&hub).await.unwrap();
+    activate(&peer).await.unwrap();
+    wait_until("the device connects again", async || {
+        connected_from(&hub).await.is_some_and(|now| now != before)
+    })
+    .await;
+    bounded(server.stop()).await.unwrap();
+
+    let mut server = start(given(renewed.der()).unwrap()).await;
+    assert_eq!(holds(&peer, 0).await, written.as_bytes());
+    let stored = store.stored(port()).unwrap();
+    assert_eq!(stored.certificates_origin, ScPortOrigin::Changed);
+    let said = spy.warnings();
+    let differ = |said: &str| said.contains("the configured ones are ignored");
+    assert!(!said.iter().any(|said| differ(&said.message)), "{said:?}");
+    bounded(server.stop()).await.unwrap();
+    bounded(peer.stop()).await.unwrap();
+}
+
 /// A CA that a peer takes away is refused from the activation on, though
 /// the configuration still names it: the running device dials that CA's
 /// hub and completes no handshake with it, and neither does the next

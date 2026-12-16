@@ -305,7 +305,7 @@ impl Key {
 
     /// The key as a PKCS #8 PEM block (`PRIVATE KEY`).
     pub fn pem(&self) -> String {
-        self.pair.serialize_pem()
+        unix_lines(self.pair.serialize_pem())
     }
 
     /// The key's PKCS #8 DER.
@@ -424,12 +424,19 @@ impl Ca {
 
     /// This CA's certificate as PEM.
     pub fn pem(&self) -> String {
-        self.cert.pem()
+        unix_lines(self.cert.pem())
     }
 
     fn issuer(&self) -> Issuer<'_, &KeyPair> {
         Issuer::from_params(&self.params, &self.key.pair)
     }
+}
+
+/// `pem` with `\n` line ends on every platform. rcgen ends lines with `\r\n`
+/// on Windows, and a test that compares PEM text would see other octets
+/// there; one that wants `\r\n` asks for it.
+fn unix_lines(pem: String) -> String {
+    pem.replace("\r\n", "\n")
 }
 
 /// A leaf certificate issued for a key held elsewhere ([`Ca::certify`]).
@@ -445,7 +452,7 @@ impl Certified {
 
     /// The certificate as PEM.
     pub fn pem(&self) -> String {
-        self.cert.pem()
+        unix_lines(self.cert.pem())
     }
 }
 
@@ -480,7 +487,7 @@ impl Leaf {
 
     /// The certificate as PEM.
     pub fn pem(&self) -> String {
-        self.cert.pem()
+        unix_lines(self.cert.pem())
     }
 
     /// The chain a peer presents: this certificate, then the intermediates
@@ -496,7 +503,7 @@ impl Leaf {
     pub fn chain_pem(&self) -> String {
         std::iter::once(&self.cert)
             .chain(&self.above)
-            .map(Certificate::pem)
+            .map(|cert| unix_lines(cert.pem()))
             .collect()
     }
 
