@@ -1206,8 +1206,7 @@ any entry unused for seven days. On 4 October 2026 the caches had reached
 - **Saves.** Only runs on `dev` save Rust caches: merges, the weekly run and
   manual runs there. PR runs only restore them, and so does the
   [flake hunt](#flake-hunt), which never saves. The
-  [fuzz corpora](#fuzzing) follow the same rule: only scheduled and manual
-  `fuzz.yml` runs on `dev` save one, `fuzz-corpus-<target>-<run id>-<attempt>`.
+  [fuzz corpora](#fuzzing) are artifacts, not cache entries.
 - **Pruning.** After a green run on `dev`, each workflow's **Prune caches**
   job runs [`scripts/ci/prune-caches.sh`](../scripts/ci/prune-caches.sh) with
   `actions: write`. It keeps the two newest rust-cache entries of each family

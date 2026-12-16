@@ -205,8 +205,8 @@ jobs:
                             and .workflow_run.head_branch == "dev"
                             and .workflow_run.head_repository_id == .workflow_run.repository_id)]
                   | max_by(.created_at) | .workflow_run.id // empty') \
-            || { echo "::warning::the corpus of $TARGET could not be looked up"; run=; }
-          [ -n "$run" ] || echo "::warning::no saved corpus for $TARGET: it starts from its seeds"
+            || { echo "the lookup failed"; run=; }
+          [ -n "$run" ] || echo "::warning::found no saved corpus for $TARGET: it starts from its seeds"
           echo "run=$run" >> "$GITHUB_OUTPUT"
       - name: Restore the corpus
         if: ${{ steps.corpus.outputs.run != '' }}
