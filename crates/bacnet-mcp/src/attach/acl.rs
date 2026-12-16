@@ -136,10 +136,12 @@ pub(super) fn private_file(owner: &Sid, list: &[Ace], own: &Sid) -> Result<(), S
     }
 }
 
-/// What no one but the user, SYSTEM and the Administrators group may do
-/// to what is in the workspace, nor to the workspace itself: write or add
-/// to it, delete it or in it, change its attributes, access list or owner.
-const CHANGE: u32 = rights::ADD_FILE
+/// What no one but the user, SYSTEM and the Administrators group may do to
+/// the workspace, nor to what is made in it: list or read it, write or add
+/// to it, delete it or in it, or change its attributes, access list or
+/// owner.
+const FORBIDDEN: u32 = rights::LIST
+    | rights::ADD_FILE
     | rights::ADD_SUBDIRECTORY
     | rights::WRITE_EA
     | rights::DELETE_CHILD
@@ -147,40 +149,38 @@ const CHANGE: u32 = rights::ADD_FILE
     | rights::DELETE
     | rights::WRITE_DAC
     | rights::WRITE_OWNER
+    | rights::GENERIC_READ
     | rights::GENERIC_WRITE
     | rights::GENERIC_ALL;
 
-/// What no one but them may do to the workspace itself: change it, or list
-/// it, which would show the names of what it holds.
-const FORBIDDEN: u32 = CHANGE | rights::LIST | rights::GENERIC_READ;
-
 /// The workspace's owner and access list must keep others out: owned by
 /// `own`, SYSTEM or the Administrators group, and granting nobody else any
-/// of [`FORBIDDEN`]. An entry that only passes to what is made in it may
-/// grant nobody else any of [`CHANGE`] (#2969): the ledger, the audit log
-/// and the plan's count are made there, and take it. What such an entry
-/// grants CREATOR OWNER or OWNER RIGHTS goes to whoever made the file,
-/// which only those trusted here can. A deny entry changes nothing; an
-/// entry of a kind this module can't read is taken as a grant. The message
-/// completes "the workspace …".
+/// of [`FORBIDDEN`], on the directory or, through an entry that only passes
+/// on, on what is made in it (#2969): the ledger, the audit log and the
+/// plan's count are made there, and take it. Reading counts as writing
+/// does, since a handle open to read is enough to lock the ledger's lock
+/// file or the log, which stops every write. What a passed-on entry grants
+/// CREATOR OWNER or OWNER RIGHTS goes to whoever made the file, which only
+/// those trusted here can. A deny entry changes nothing; an entry of a kind
+/// this module can't read is taken as a grant. The message completes "the
+/// workspace …".
 pub(super) fn private_dir(owner: &Sid, list: &[Ace], own: &Sid) -> Result<(), String> {
     if !trusted(owner, own) {
         return Err(format!("is owned by {}", shown(owner)));
     }
     for ace in list {
         let passed_on = ace.flags & INHERIT_ONLY != 0;
-        let kept = if passed_on { CHANGE } else { FORBIDDEN };
         let ours = |sid: &Sid| {
             trusted(sid, own) || (passed_on && (sid.0 == CREATOR_OWNER || sid.0 == OWNER_RIGHTS))
         };
         let harmless = ace.kind == ACCESS_DENIED
             || (ace.kind == ACCESS_ALLOWED
-                && (ace.mask.is_some_and(|mask| mask & kept == 0)
+                && (ace.mask.is_some_and(|mask| mask & FORBIDDEN == 0)
                     || ace.sid.as_ref().is_some_and(ours)));
         if !harmless {
             let lets = match passed_on {
                 false => "list or change it",
-                true => "change what is made in it (an inherit-only entry)",
+                true => "read or change what is made in it (an inherit-only entry)",
             };
             return Err(format!(
                 "is open to other users: its access list lets {} {lets}",

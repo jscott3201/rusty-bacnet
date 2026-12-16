@@ -1,7 +1,7 @@
 //! The salt file's and the workspace's access rules on their own, over
-//! made-up entries: who may own them, which entries count, which rights the
-//! workspace keeps from others (#2219), and which an entry it only passes
-//! on may not give them (#2969).
+//! made-up entries: who may own them, which entries count, and which rights
+//! the workspace keeps from others (#2219), in an entry it only passes on
+//! too (#2969).
 
 use super::rights::*;
 use super::*;
@@ -87,19 +87,22 @@ fn the_workspace_keeps_others_from_reading_and_changing_it() {
 }
 
 /// An entry that only passes to what is made in the workspace is refused
-/// when it would let another user change that (#2969), right by right, the
-/// creator's group included: the ledger, the audit log and the plan's count
-/// take it. `0x1301BF` is what a drive's root passes Authenticated Users
-/// (modify). What it lets others read, what it denies, and what it grants
-/// whoever made the file are not.
+/// when it would let another user read or change that (#2969), right by
+/// right, the creator's group included: the ledger, the audit log and the
+/// plan's count take it, and a handle to read is enough to lock them.
+/// `0x1301BF` is what a drive's root passes Authenticated Users (modify),
+/// and `0x1200A9` what it passes Users (read and execute). What it denies,
+/// what it grants whoever made the file, and rights that open nothing
+/// (traverse, read attributes, read control, synchronize) are not.
 #[test]
-fn a_grant_to_new_files_may_not_let_others_change_them() {
+fn a_grant_to_new_files_may_not_let_others_open_them() {
     const OBJECT_AND_CONTAINER: u8 = 0x3;
     let creator_owner = || Sid(CREATOR_OWNER.to_vec());
     let creator_group = || Sid(vec![1, 1, 0, 0, 0, 0, 0, 3, 1, 0, 0, 0]);
     let passed = |kind, mask, sid| ace(kind, INHERIT_ONLY | OBJECT_AND_CONTAINER, mask, sid);
     let check = |entry: Ace| private_dir(&own(), &[allow(GENERIC_ALL, own()), entry], &own());
     for mask in [
+        LIST,
         ADD_FILE,
         ADD_SUBDIRECTORY,
         WRITE_EA,
@@ -108,13 +111,15 @@ fn a_grant_to_new_files_may_not_let_others_change_them() {
         DELETE,
         WRITE_DAC,
         WRITE_OWNER,
+        GENERIC_READ,
         GENERIC_WRITE,
         GENERIC_ALL,
         0x0013_01BF,
+        0x0012_00A9,
     ] {
         let error = check(passed(ACCESS_ALLOWED, mask, users())).unwrap_err();
         assert!(
-            error.contains("lets Users (S-1-5-32-545) change what is made in it"),
+            error.contains("lets Users (S-1-5-32-545) read or change what is made in it"),
             "{mask:#x}: {error}"
         );
         check(passed(ACCESS_DENIED, mask, users())).unwrap();
@@ -130,9 +135,7 @@ fn a_grant_to_new_files_may_not_let_others_change_them() {
     }
     let error = check(passed(ACCESS_ALLOWED, GENERIC_WRITE, creator_group())).unwrap_err();
     assert!(error.contains("CREATOR GROUP (S-1-3-1)"), "{error}");
-    // Reading, executing and reading attributes: no change.
-    check(passed(ACCESS_ALLOWED, 0x0012_00A9, users())).unwrap();
-    check(passed(ACCESS_ALLOWED, GENERIC_READ, everyone())).unwrap();
+    check(passed(ACCESS_ALLOWED, 0x0012_00A0, everyone())).unwrap();
     // A kind not read, passed on, is taken as a grant; so is CREATOR OWNER
     // on the directory itself, which names nobody there.
     let unread = Ace {

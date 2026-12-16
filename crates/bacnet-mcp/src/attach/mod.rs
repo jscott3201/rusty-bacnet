@@ -119,9 +119,9 @@ use sessions::Sessions;
 /// that keeps its ledger, audit log and plan count in it, as
 /// `bacnet mcp serve` does, asks first (#2969). On Unix it must be a real
 /// directory of this user's, and one looser than 0700 is narrowed to it. On
-/// Windows only this user, SYSTEM and Administrators may list or change it
-/// or what is made in it, and nothing is narrowed. The error says what to
-/// change.
+/// Windows only this user, SYSTEM and Administrators may list or change it,
+/// or read or change what is made in it, and nothing is narrowed. The error
+/// says what to change.
 pub fn check_workspace(dir: &Path) -> Result<(), AttachError> {
     platform::check_workspace(dir)
 }
