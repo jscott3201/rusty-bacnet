@@ -61,15 +61,6 @@ class CertificateFileKeywordTests(unittest.TestCase):
         endpoint(operational_certificate_file=10, issuer_certificate_files=(11, 12),
                  certificate_signing_request_file=13)
 
-    def test_protocol_revision_24_stays_refused_on_sc(self):
-        with self.assertRaisesRegex(ValueError, "23"):
-            BACnetServer(3000, transport="sc", sc_hub="wss://localhost:1", sc_vmac=VMAC,
-                         sc_device_uuid=SERVER_UUID, sc_ca_cert="/no/ca",
-                         sc_client_cert="/no/cert", sc_client_key="/no/key",
-                         protocol_revision=24)
-        with self.assertRaisesRegex(ValueError, "23"):
-            endpoint(protocol_revision=24)
-
 
 def sc_server():
     return BACnetServer(3000, "SC device", transport="sc", sc_hub="wss://localhost:1",
@@ -79,7 +70,8 @@ def sc_server():
 
 class LentHubTests(MtlsFixture):
     """A hub lent to the port: only a running one, and only its read-only
-    view. Claim 24 on SC is refused, so no read reaches the rows it serves."""
+    view. The rows it serves come with protocol revision 24
+    (test_sc_port_claim24.py)."""
 
     async def test_only_a_running_hub_is_lent(self):
         hub = self.hub()

@@ -95,9 +95,11 @@ class ScNodeKeywordTests(unittest.TestCase):
             offline(operational_certificate_file=10, issuer_certificate_files=(10, 11))
 
     def test_what_a_device_on_secure_connect_can_claim(self):
-        self.assertEqual(offline(protocol_revision=23).protocol_revision, 23)
-        with self.assertRaisesRegex(ValueError, "protocol revision 24.*claim 23"):
-            offline(protocol_revision=24)
+        # What 24 needs at the start is test_sc_port_claim24.py's.
+        for claim in (22, 23, 24):
+            self.assertEqual(offline(protocol_revision=claim).protocol_revision, claim)
+        with self.assertRaisesRegex(ValueError, "protocol revision 25"):
+            offline(protocol_revision=25)
         with self.assertRaisesRegex(ValueError, "registered_network_port needs a B/IP"):
             offline(registered_network_port=1)
 

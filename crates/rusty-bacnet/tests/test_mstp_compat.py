@@ -101,6 +101,7 @@ SERVER_KEYWORD_ONLY = ["mutation_policy", "dcc_policy", "dcc_source_restriction"
     "on_reinitialize", "after_reinitialize", "router", "protocol_revision",
     "sc_key_exchange", "sc_peer_chain_limit", "sc_hub_name_check", "sc_hub_key_pins",
     "sc_authentication",
+    "reconnect", "sc_port_change_policy", "sc_certificate_storage",
 ]
 SUPPORTED_BAUD_RATES = (9_600, 19_200, 38_400, 57_600, 76_800, 115_200)
 SUPPORTED_BAUD_ERROR = (

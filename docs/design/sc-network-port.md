@@ -1,7 +1,9 @@
 # Design: the BACnet/SC rows of the Network Port object (#2852)
 
-Status: **revised after a second security review** (2026-12-07).
-Nothing here is built. #2852 asks for a design note and a security review
+Status: **revised after a second security review** (2026-12-07), and
+built through PR 3c, part 2a (§6.21): a BACnet/SC device can claim
+revision 24. The text below keeps the design as it was reviewed; the "As
+built" notes say where the code differs. #2852 asked for a design note and a security review
 of it before any code (maintainer, 2026-11-27: BACnet/SC stays secure and
 resistant to tampering). Two independent security reviews have read it;
 this revision answers the second, mainly the activation order (§6.4,
@@ -197,9 +199,11 @@ a row's range that the link accepts today is served as it is.
   covers the 5..300 s Y9 asks for, and keeps 1 s as its default; a stop's
   own budget still caps it. `CLOSE_GRACE` stays for the WebSocket close
   frame.
-- **No reconnect.** A link may run with `reconnect: None`. The two
-  reconnect rows still exist; they show the values the reconnect would
-  use (the defaults), and the PICS says the node does not reconnect.
+- **No reconnect.** Below claim 24 a link may run with `reconnect: None`.
+  From 24 the start refuses a link that does not reconnect (§6.21): an
+  activated change runs on the connection made after it, so on such a
+  link it would end the device's connection for good. The rows then
+  always show what the link uses.
 
 The heartbeat interval keeps its 30 s default; 300 s is only the
 standard's suggestion.
@@ -247,7 +251,8 @@ The one exception is a written value that waits for activation:
 cannot happen in practice, because `set_protocol_revision` is refused
 while the database is served and pending values exist only on a served
 port; the refusal is there so that the object never answers for a claim
-whose rows it would have to drop with a write still in them.
+whose rows it would have to drop with a write still in them. It was
+not built, for that reason: no call can reach it (§6.21).
 
 ### 4.3 The refusal of claim 24
 
@@ -282,6 +287,9 @@ own reason:
 - at most two CA certificates, and an identity of one certificate
   (§6.7);
 - whole-second timers (§3.5).
+
+As built (PR 3c, part 2a): all five, with the refusals a link that can't
+carry out an activation needs beside them (§6.21).
 
 ### 4.4 Required-rows tests
 
@@ -1683,7 +1691,8 @@ still refused.
   that takes changes and lends no hub, and TRUE on every other
   certificate File: where no write can take effect (decision of the
   3b-2 review, which reversed the first build's FALSE on a lent hub's
-  Files). A File can't see its port, so the value is a snapshot the
+  Files; §6.21 went back to FALSE there, as decision 12 of §10.1 has
+  it). A File can't see its port, so the value is a snapshot the
   database sets at a publication and when a server takes the ports,
   while a write's target is judged live; they differ only if a link's
   `can_change` moves in between, and then the write is refused
@@ -2442,14 +2451,76 @@ ValueError there today), which belongs with the Python work.
   `forget_direct_port` keeps a port the listener accepts through as well
   (review of part 1).
 
-**Still to come in 3c.** The server builds the request at start and
-after each activation that changes the operational certificate, and
-serves it read-only in the signing request File; a key the builder
-refuses refuses claim 24 at start. These land with the claim-24
-conditions. A Python node opens its link before it fills the database
-(#2617), so a stored certificate set must be restored inside the SC
-link's open, from the port list: the database is filled only after the
-dial. Until then a stored set is refused at start.
+The server's half, the claim-24 conditions and a Python node's restore
+came with part 2a (§6.21).
+
+### 6.21 As built (PR 3c, part 2a)
+
+A BACnet/SC device can claim 24, in Rust and from Python. The refusal
+went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
+`RevisionError::SecureConnectPort`, the object's own refusal and
+`PicsConfig::check_claim`.
+
+- *The conditions* (`server/sc_port_claim.rs`) apply to each SC port of a
+  device that claims 24 or later, and each has its own text. §4.3's five:
+  storage; a ReinitializeDevice handler; a key a request can be signed
+  with, named by type when it can't; one identity certificate and at most
+  two CAs; whole-second timers, the reconnect waits among them. Beside
+  them, so that no device claims what it can't carry out: the link
+  reconnects (§6.18 found that an activation needs it); its every dial
+  goes through one `ScPortTls`; no other port shares it; the port is the
+  one of the server's own link, so a device that only sits beside a
+  router's SC port stops at 23; and a device on an SC link has its port.
+  A start probe that can't save is still no refusal (Decision
+  (maintainer, 2026-12-12)): the device starts with its port read-only,
+  and `ScPortActivation::StorageRefused` says so. On Windows that is what
+  the file backend gives until #3078.
+- *Before the first dial.* One function, `restore_before_dial`, checks
+  the settings, puts the stored set in force and then checks the
+  certificates and the key the link would dial with, in that order, so a
+  stored set is judged by what it holds. The SC server builder, the
+  endpoint's node and Python's server and node call it (Decision (lead,
+  2026-12-16)), the last three through
+  `NodeServerBuilder::restore_sc_ports_before_dial`. It takes the ports
+  (`ScPortAtStart::of` reads one from an object no database holds yet),
+  so a Python node runs it inside its link's open, while its objects are
+  still its own to give back. The start checks everything again on the
+  running link, the only check for a link the application opened itself.
+- *A lent hub's port* whose link has certificates that don't fit the
+  Files is refused, never run on the stored ones.
+- *The request* is built with no guard held: at start, and for an
+  activation that changes the operational certificate, from the
+  configuration the link prepared, before the swap. Once the swap is made
+  nothing undoes it: when the request could not be built, the activation
+  stands, the File keeps the request it held (for the same key, with the
+  old certificate's names), and a warning names the port and the reason.
+  `ScPortStatus::certificates` and `signing_request` return the refusal
+  in words, which replaced `ScPortActivation::LinkNamesNoCertificates`.
+- *A lent hub's Files* read Read_Only FALSE again (decision 12 of §10.1),
+  and every write to them is refused before the policy is asked, with the
+  reason logged once.
+- *The PICS* describes the port when the device claims 24: the writable
+  rows, the one Command value, that no change is allowed without a
+  policy, where what was activated is kept, and a lent hub's refusal.
+- *Python.* `BACnetServer` takes `sc_port_change_policy`,
+  `sc_certificate_storage` and `reconnect`, which it did not have: its
+  link never redialled, so no activation could have worked. It now dials
+  through `ScHubLink`, as a node does. `BACnetNode.sc` takes
+  `port_change_policy` and `certificate_storage`. The callable gets an
+  `ScPortChangeContext`, runs on the blocking pool with no lock held, and
+  denies on an exception or anything but a bool. A keyword nothing would
+  use is refused: without an SC port, on another link, on a silent node, a
+  policy below 24, and a callable beside a `mutation_policy` that refuses
+  every write. A second SC port at 24 is refused as it is added, since an
+  added object can't be removed. `ScEndpoint` stays at 23, with a message
+  that names `BACnetNode.sc`.
+- *Not built.* §4.2's refusal of a claim change while a change waits: no
+  call can reach it. A port added to a database that is served already is
+  not published, so it takes no changes before the next start.
+
+**For part 2b.** The application's stage, validate and activate calls in
+Python; the typed client flow in `bacnet-ops` and its Python form; the
+CLI's `sc-cert` command.
 
 ## 7. Identity
 
@@ -2528,7 +2599,7 @@ same registration.
 
 | Surface | PR 1 | PR 2 | PR 3 |
 |---|---|---|---|
-| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on the server and endpoint builders; the SC port API (stage, validate, activate); Command and File writes from the client |
+| Python | `BACnetServer.add_sc_network_port` (opt-in) and `ScEndpoint` register the SC port with its profile (keywords for the three File instances); `protocol_revision=24` still refused | status rows readable as typed values (`ScHubConnection` and friends) | `sc_port_change_policy` keyword (callable or `"deny_all"`, the default) and `sc_certificate_storage` on `BACnetServer`, unprefixed on `BACnetNode.sc` (§6.21); the SC port API (stage, validate, activate); Command and File writes from the client |
 | CLI / TUI | `read` shows the new rows | decoded status rows in `read` and in the SC pane, next to `sc-check`'s own view | an `sc-cert` command with stage, validate and activate steps, person-only (T3); it sets File_Size to 0 before each certificate write and warns when the path to the device goes through a hub |
 | MCP | the rows in property reads | decoded status rows | no writes: Command stays outside MCP, and a plan grant never covers a write whose tier comes from the object type |
 | PICS | Network Port rows for SC at the claim; claim 24 on SC still refused | the optional status rows listed | the writable rows, the supported command values, the policy default, the storage requirement, and a lent hub's refusal |

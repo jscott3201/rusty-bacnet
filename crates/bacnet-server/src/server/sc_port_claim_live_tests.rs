@@ -57,13 +57,13 @@ impl super::Site {
             .on_reinitialize(|_, _| Ok(()))
     }
 
-    /// A hub on `at` whose certificate `by` issued and which takes the
-    /// clients `trusted` issued.
-    async fn hub(&self, at: &str, by: &Ca, trusted: &[&Ca]) -> ScHub {
+    /// A hub whose certificate `by` issued and which takes the clients
+    /// `trusted` issued.
+    async fn hub(&self, by: &Ca, trusted: &[&Ca]) -> ScHub {
         let leaf = by.leaf(Spec::names(["127.0.0.1"]));
         let cas = trusted.iter().map(|ca| ca.der()).collect();
         let tls = ScHubTlsConfig::from_der(cas, leaf.chain(), leaf.key().der()).unwrap();
-        bounded(ScHub::start(at, tls, HUB, [0x10; 16]))
+        bounded(ScHub::start("127.0.0.1:0", tls, HUB, [0x10; 16]))
             .await
             .unwrap()
     }
@@ -146,6 +146,26 @@ async fn requests(peer: &Client, name: &str) -> bool {
     windows.any(|octets| octets == name.as_bytes())
 }
 
+/// An address that stays while the hub behind it changes: each connection
+/// to it goes to the hub at `target` then, octet for octet.
+async fn relay(target: SocketAddr) -> (SocketAddr, Arc<StdMutex<SocketAddr>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let target = Arc::new(StdMutex::new(target));
+    let towards = Arc::clone(&target);
+    tokio::spawn(async move {
+        while let Ok((mut near, _)) = listener.accept().await {
+            let hub = *towards.lock().unwrap();
+            tokio::spawn(async move {
+                if let Ok(mut far) = tokio::net::TcpStream::connect(hub).await {
+                    let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                }
+            });
+        }
+    });
+    (addr, target)
+}
+
 /// Where the device's connection to `hub` comes from, while it has one.
 async fn connected_from(hub: &ScHub) -> Option<SocketAddr> {
     let sessions = bounded(hub.sessions()).await;
@@ -157,20 +177,18 @@ async fn connected_from(hub: &ScHub) -> Option<SocketAddr> {
 /// first CA and trusts that CA alone. A peer on its hub writes it a
 /// certificate of the second CA for the same key, and that CA into the
 /// free issuer File, has the port check them, and activates them: the
-/// device connects again. The hub then gives way to one on the same
-/// address that the device would refuse on what it was given, and that
-/// would refuse the device: its certificate is the second CA's, whose
-/// clients alone it takes. The device joins it, and the request its port
+/// device connects again. The hub then gives way, behind the address the
+/// device dials, to one that the device would refuse on what it was given,
+/// and that would refuse the device: its certificate is the second CA's,
+/// whose clients alone it takes. The device joins it, and the request its port
 /// serves asks for the new certificate's name. Started again from what it
 /// was given first, the device joins that hub on its first dial: the
 /// stored set is what it runs.
 #[tokio::test]
 async fn a_peer_moves_a_device_at_24_to_another_ca() {
     let site = Site::new();
-    let mut hub = site
-        .hub("127.0.0.1:0", &site.first, &[&site.first, &site.second])
-        .await;
-    let at = hub.local_addr().unwrap();
+    let mut hub = site.hub(&site.first, &[&site.first, &site.second]).await;
+    let (at, behind) = relay(hub.local_addr().unwrap()).await;
     let store = Arc::new(Store::default());
     let start = async || {
         let key = site.node.key().der();
@@ -210,11 +228,11 @@ async fn a_peer_moves_a_device_at_24_to_another_ca() {
     let stored = store.stored(port()).unwrap();
     assert_eq!(stored.operational_certificate, renewed.pem().into_bytes());
     bounded(peer.stop()).await.unwrap();
+    let second = site.hub(&site.second, &[&site.second]).await;
+    *behind.lock().unwrap() = second.local_addr().unwrap();
     bounded(hub.stop()).await;
 
-    let hub = site
-        .hub(&at.to_string(), &site.second, &[&site.second])
-        .await;
+    let hub = second;
     wait_until("the device is on the second CA's hub", async || {
         connected_from(&hub).await.is_some()
     })
@@ -245,9 +263,7 @@ async fn a_peer_moves_a_device_at_24_to_another_ca() {
 #[tokio::test]
 async fn without_a_policy_the_same_peer_changes_nothing() {
     let site = Site::new();
-    let hub = site
-        .hub("127.0.0.1:0", &site.first, &[&site.first, &site.second])
-        .await;
+    let hub = site.hub(&site.first, &[&site.first, &site.second]).await;
     let at = hub.local_addr().unwrap();
     let store = Arc::new(Store::default());
     let mut server = bounded(site.claiming(at, &store).build()).await.unwrap();
