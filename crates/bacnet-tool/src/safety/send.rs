@@ -1,4 +1,4 @@
-//! A write's requests and their audit fields: sending a confirmed preview
+//! A write's requests and their audit fields, a revert's too: sending a confirmed preview
 //! to the address it was planned at, in the turn [`super::place`] gives.
 
 use bacnet_client::client::BACnetClient;
@@ -11,6 +11,7 @@ use bacnet_types::error::{Error, ErrorDetail, RemoteError};
 use bacnet_types::primitives::ObjectIdentifier;
 use serde_json::{Value, json};
 
+use super::ledger::Entry;
 use super::{Outcome, Planned, Preview};
 use bacnet_ops::DeviceAddress;
 use bacnet_types::hex;
@@ -137,5 +138,18 @@ pub fn item_json(item: &Planned) -> Value {
             "encoded": item.before.as_ref().map(|b| hex::encode(&b.bytes)),
             "out_of_service": item.out_of_service,
         },
+    })
+}
+
+/// The audit fields of `entry`'s revert, its outcome apart.
+pub(super) fn revert_json(entry: &Entry) -> Value {
+    json!({
+        "ledger_id": entry.id,
+        "target": entry.label(),
+        "address": entry.address.as_ref().map(ToString::to_string),
+        "service": "WriteProperty",
+        "priority": entry.priority,
+        "params": { "value": entry.undo().map(|u| u.text) },
+        "pre_image": { "written": entry.written.text },
     })
 }

@@ -9,9 +9,9 @@
 //! and when it has gone through a [`Caller`]; the desk checks the level
 //! again before it sends anything.
 //!
-//! Nothing goes out that the ledger and the audit log couldn't record
-//! first (#2969): a write or a revert whose `sending` record can't be
-//! written isn't sent, and the ledger is left as it was.
+//! Nothing goes out that the audit log and the ledger couldn't record
+//! first (#2969). The log comes first: a write or a revert whose `sending`
+//! record can't be written isn't sent, and the ledger isn't touched.
 //!
 //! Sending never watches for the caller going away once a request is out:
 //! a write already sent always gets its outcome into the ledger and the
@@ -42,7 +42,7 @@ use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin, Place};
 use super::lock::{Marker, WorkspaceLock, lock, serving};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
 use super::plan::{self, PRE_READ, PreRead};
-use super::send::{item_json, send, write_property};
+use super::send::{item_json, revert_json, send, write_property};
 use super::{Gate, Level, Outcome, Planned, Preview, Stored, WriteSpec, run_id};
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::client::Wanted;
@@ -541,27 +541,30 @@ impl Desk {
         sent
     }
 
-    /// The writes `ids` of `preview`, recorded in the ledger just now, don't
-    /// go after all: put the ledger back as `backup` has it, file and all,
-    /// and record each write as not sent, for `why`.
+    /// The ledger, given the writes `ids` of `preview` just now, couldn't be
+    /// saved (`error`), so none goes: put it back as `backup` has it, and
+    /// record each write as not sent. The save may have failed only at the
+    /// directory sync, with the `sending` rows in the file, so the file is
+    /// put back too, as far as it can be: when that fails as well, the
+    /// result says what the file holds, read back from it.
     async fn withdraw(
         &mut self,
         caller: &dyn Caller,
         preview: &Preview,
         (ids, backup): (&[u64], &[Entry]),
-        why: &str,
+        error: &str,
     ) -> Vec<Sent> {
+        let mut why = format!("the ledger could not be saved: {error}");
         if let Some(ledger) = &mut self.ledger {
             for id in ids {
                 ledger.finish(*id, Some(false), backup);
             }
+            if let Err(error) = ledger.save() {
+                tracing::error!("{error}");
+                why.push_str(ledger.file_after_failure(ids));
+            }
         }
-        // The file holds the `sending` rows, or may (a save can fail only at
-        // the directory sync): put it back too, so it doesn't claim a write
-        // that never went. Should this save fail before its rename, the next
-        // holder of the lock settles those rows as unknown.
-        self.save();
-        self.not_sent(caller, preview, why).await
+        self.not_sent(caller, preview, &why).await
     }
 
     /// Send a confirmed preview and record each outcome: read the targets
@@ -606,11 +609,11 @@ impl Desk {
 
     /// Send `preview`, read just now, through the ledger and the audit
     /// log: check the caller again (the session may have expired during
-    /// the read), record each write as `sending` in both (nothing goes out
-    /// that either couldn't record first, #2969: one that can't be leaves
-    /// the whole preview unsent and the ledger as it was), send, then settle
-    /// and record each outcome. [`execute`](Self::execute) reads the targets again first; a
-    /// front end that has just read them calls this directly.
+    /// the read), record each write as `sending` in the log and then the
+    /// ledger (nothing goes out that either couldn't record first, #2969:
+    /// one that can't be leaves the whole preview unsent), send, then settle
+    /// and record each outcome. [`execute`](Self::execute) reads the targets
+    /// again first; a front end that has just read them calls this directly.
     pub async fn commit<T: TransportPort + 'static>(
         &mut self,
         client: &BACnetClient<T>,
@@ -621,6 +624,20 @@ impl Desk {
         if let Some(why) = caller.refusal() {
             // The session expired or was disarmed during the re-read.
             return self.not_sent(caller, preview, &why).await;
+        }
+        if self.ledger.is_none() {
+            return Vec::new();
+        }
+        // The audit log first, every write of the preview before any goes
+        // (#2969): a record that fails leaves the ledger and its file alone.
+        for item in &preview.items {
+            let recorded = self
+                .audit_write(caller, preview, item, "sending", None)
+                .await;
+            if let Err(error) = recorded {
+                let why = format!("it could not be recorded first: {error}");
+                return self.not_sent(caller, preview, &why).await;
+            }
         }
         let ledger = self.ledger.as_ref();
         let place = place(client, ledger, &preview.address, preview.device).await;
@@ -635,25 +652,12 @@ impl Desk {
             .iter()
             .map(|item| ledger.begin(item, run_id(), &at, place, writer))
             .collect();
-        // Nothing goes out that the ledger couldn't record first, nor
-        // anything it couldn't load again (#2985).
+        // Nor does anything the ledger couldn't record first, or couldn't
+        // load again (#2985).
         if let Err(error) = ledger.save_recorded() {
             tracing::error!("{error}");
-            let why = format!("the ledger could not be saved: {error}");
             let recorded = (ids.as_slice(), backup.as_slice());
-            return self.withdraw(caller, preview, recorded, &why).await;
-        }
-        // Nor that the audit log couldn't: every write of the preview is in
-        // it before any goes (#2969).
-        for item in &preview.items {
-            let recorded = self
-                .audit_write(caller, preview, item, "sending", None)
-                .await;
-            if let Err(error) = recorded {
-                let why = format!("it could not be recorded first: {error}");
-                let recorded = (ids.as_slice(), backup.as_slice());
-                return self.withdraw(caller, preview, recorded, &why).await;
-            }
+            return self.withdraw(caller, preview, recorded, &error).await;
         }
         // By now the write is on disk in both the ledger and the audit log.
         caller.ledger_changed(&self.entries()).await;
@@ -846,19 +850,6 @@ impl Desk {
         drop(held);
         Outcome::of(&result)
     }
-}
-
-/// The audit fields of `entry`'s revert, its outcome apart.
-fn revert_json(entry: &Entry) -> Value {
-    json!({
-        "ledger_id": entry.id,
-        "target": entry.label(),
-        "address": entry.address.as_ref().map(ToString::to_string),
-        "service": "WriteProperty",
-        "priority": entry.priority,
-        "params": { "value": entry.undo().map(|u| u.text) },
-        "pre_image": { "written": entry.written.text },
-    })
 }
 
 /// Read what `specs` need and plan them, the slots the writer `ledger`

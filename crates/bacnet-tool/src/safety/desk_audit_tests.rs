@@ -1,14 +1,18 @@
-//! The desk and an audit log it can't write (#2969), against the scripted
+//! The desk on a disk that can't be written (#2969), against the scripted
 //! device: a write or a revert whose `sending` record fails isn't sent, and
-//! the ledger and its file stay as they were; an outcome record that fails
-//! changes nothing already sent, and the result says it is missing. The
-//! records fail through the log's own test seam, so on every platform.
+//! the ledger and its file aren't touched; nor is a write the ledger can't
+//! record after it, whose result says what the file holds; an outcome
+//! record that fails changes nothing already sent, and the result says it
+//! is missing; and a record torn partway spoils only itself. Records and
+//! saves fail through their own test seams, so on every platform.
 
 use serde_json::Value;
 
 use super::*;
 use crate::safety::audit;
 use crate::safety::audit::testing::{fail_records, write_records};
+use crate::safety::file::testing::{fail_directory_syncs, fail_publishes};
+use crate::safety::ledger::State;
 
 /// The ledger's file in `dir`, byte for byte.
 fn file(dir: &Path) -> Vec<u8> {
@@ -61,8 +65,9 @@ async fn wrote_one(dir: &Path) -> (Lab, Desk) {
 
 /// A write that would join an entry already in the ledger, and one that
 /// would make a new entry: with no `sending` record, neither is sent, the
-/// result says why, and the ledger and its file are the ones before. Once
-/// the log takes records again, the same write goes.
+/// result says why, and the ledger and its file are the ones before, with
+/// no save tried: on a full disk it would fail too. Once the log takes
+/// records again, the same write goes.
 #[tokio::test(start_paused = true)]
 async fn a_write_the_audit_log_cannot_record_first_is_not_sent() {
     for priority in [12, 13] {
@@ -77,8 +82,10 @@ async fn a_write_the_audit_log_cannot_record_first_is_not_sent() {
         let preview = planned(&desk, &lab, &[next]).await;
 
         fail_records(|event| event == "sending");
+        fail_publishes(Some(Box::new(|| panic!("the ledger was saved"))));
         let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
         write_records();
+        fail_publishes(None);
         let Outcome::NotSent(why) = &done[0].outcome else {
             panic!("{done:?}");
         };
@@ -205,6 +212,112 @@ async fn a_revert_goes_only_once_it_is_recorded() {
         events(dir.path())[before..],
         [("sending".into(), Value::Null)]
     );
+}
+
+/// The slot holds 5 from this ledger's entry; a write of 6 over it can't be
+/// recorded as the disk fills up, with room for one save at most, so one
+/// that had to be taken back couldn't be. The entry is still the applied 5,
+/// in the file too, and a later run reverts it: the slot is empty again.
+#[tokio::test(start_paused = true)]
+async fn a_write_refused_on_a_full_disk_leaves_the_entry_it_joins_revertible() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lab, mut desk) = wrote_one(dir.path()).await;
+    let next = WriteSpec {
+        value: Some("6".into()),
+        ..spec(at(&A))
+    };
+    let preview = planned(&desk, &lab, &[next]).await;
+    fail_records(|_| true);
+    let mut saves = 0;
+    fail_publishes(Some(Box::new(move || {
+        saves += 1;
+        saves > 1
+    })));
+    let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+    write_records();
+    fail_publishes(None);
+    assert!(matches!(done[0].outcome, Outcome::NotSent(_)), "{done:?}");
+    drop(desk);
+
+    let mut later = Desk::open(Some(dir.path()), context(), Origin::default());
+    let [entry] = &later.entries()[..] else {
+        panic!("{:?}", later.entries());
+    };
+    assert_eq!((entry.state, &*entry.written.text), (State::Applied, "5"));
+    let done = later.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
+    assert_eq!(done[0].outcome, Outcome::Ack, "{done:?}");
+    assert!(later.entries().is_empty());
+}
+
+/// A ledger that can't be saved once the `sending` record is written: the
+/// write isn't sent, the log has it as `not-sent`, the desk's ledger is the
+/// one before, and the result says what the file holds. Where nothing of
+/// the save was written, or the old ledger went back over it, that is what
+/// it held; where the save failed with the new file in place and putting
+/// the old one back failed, it is the write, as `sending`, which the next
+/// run settles as unknown.
+#[tokio::test(start_paused = true)]
+async fn a_write_the_ledger_cannot_record_is_not_sent_and_says_what_its_file_holds() {
+    let as_it_was = "; its file is as it was";
+    let listed = "; its file could not be put back and still lists this as sending, though it \
+                  never went";
+    // (which publishes, counted from 1, fail with nothing written, whether
+    // the syncs after the others fail, what the result says)
+    let cases = [
+        (1..=9, false, as_it_was),
+        (0..=0, true, as_it_was),
+        (2..=2, true, listed),
+    ];
+    for (unwritten, syncs_fail, says) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, mut desk) = wrote_one(dir.path()).await;
+        let (entries, bytes) = (desk.entries(), file(dir.path()));
+        let before = events(dir.path()).len();
+        let next = WriteSpec {
+            value: Some("6".into()),
+            ..spec(at(&A))
+        };
+        let preview = planned(&desk, &lab, &[next]).await;
+        let mut nth = 0;
+        fail_publishes(Some(Box::new(move || {
+            nth += 1;
+            unwritten.contains(&nth)
+        })));
+        fail_directory_syncs(syncs_fail);
+        let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+        fail_publishes(None);
+        fail_directory_syncs(false);
+
+        let Outcome::NotSent(why) = &done[0].outcome else {
+            panic!("{done:?}");
+        };
+        assert!(
+            why.starts_with("the ledger could not be saved: ") && why.ends_with(says),
+            "{why}"
+        );
+        assert_eq!(written(&lab), 0, "{says}");
+        assert_eq!(desk.entries(), entries, "{says}");
+        assert_eq!(
+            events(dir.path())[before..],
+            [
+                ("sending".into(), Value::Null),
+                ("write".into(), "not-sent".into())
+            ],
+        );
+        drop(desk);
+        if says == as_it_was {
+            assert_eq!(file(dir.path()), bytes);
+        }
+        let mut later = Desk::open(Some(dir.path()), context(), Origin::default());
+        later.settle_abandoned(&Armed).await;
+        let state = later.entries()[0].state;
+        let held = if says == listed {
+            State::Unknown
+        } else {
+            State::Applied
+        };
+        assert_eq!(state, held, "{says}");
+    }
 }
 
 /// A record a full disk cut short leaves part of a line with no end. The
