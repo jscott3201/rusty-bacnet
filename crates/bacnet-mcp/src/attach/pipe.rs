@@ -23,7 +23,6 @@
 //! and administrators can take any object over through their privileges,
 //! so naming them would only widen the door for everyone else they cover.
 
-use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,6 +34,7 @@ use tokio::net::windows::named_pipe::{
 };
 use tokio::runtime::Handle;
 
+use super::acl::Sid;
 use super::sessions::Sessions;
 use super::win32::{self, Descriptor};
 use super::{ACCEPT_BACKOFF, AttachError, not_listening};
@@ -42,37 +42,6 @@ use super::{nonce, salt};
 
 /// How the audit records name the way a connection came in.
 pub(crate) const VIA: &str = "named-pipe";
-
-/// A security identifier, as the system lays it out; shown in its usual
-/// `S-1-…` form.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Sid(pub(crate) Vec<u8>);
-
-impl fmt::Display for Sid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Revision, sub-authority count, a 48-bit big-endian authority,
-        // then 32-bit little-endian sub-authorities.
-        let Some((head, rest)) = self.0.split_at_checked(8) else {
-            return f.write_str("S-?");
-        };
-        let authority = head[2..].iter().fold(0u64, |a, &b| (a << 8) | u64::from(b));
-        if authority >> 32 == 0 {
-            write!(f, "S-{}-{authority}", head[0])?;
-        } else {
-            write!(f, "S-{}-0x{authority:012X}", head[0])?;
-        }
-        for sub in rest.as_chunks::<4>().0 {
-            write!(f, "-{}", u32::from_le_bytes(*sub))?;
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Debug for Sid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
 
 /// The pipe of the TUI listening in the workspace `dir`: a name from a
 /// hash of the workspace's salt, the running listener's nonce and the

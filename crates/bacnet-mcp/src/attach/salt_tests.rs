@@ -208,7 +208,8 @@ fn a_salt_link_is_refused() {
 
 /// The workspace check: a directory only this user, SYSTEM and the
 /// Administrators group may list passes, as does one whose grant to
-/// everyone only passes to what it holds; one everyone may list doesn't.
+/// everyone only lets them read what is made in it; one everyone may list,
+/// or that lets others write what is made in it (#2969), doesn't.
 #[cfg(windows)]
 #[test]
 fn a_workspace_others_may_list_is_refused() {
@@ -231,6 +232,16 @@ fn a_workspace_others_may_list_is_refused() {
         format!("D:P(A;OICI;FA;;;{own})(A;OICIIO;FR;;;WD)"),
     );
     win32::check_private_dir(&passed_on, &own).unwrap();
+    // As a drive's root has it: modify for Authenticated Users, passed on.
+    let writable = made(
+        "writable",
+        format!("D:P(A;OICI;FA;;;{own})(A;OICIIO;0x1301bf;;;AU)"),
+    );
+    let error = win32::check_private_dir(&writable, &own).unwrap_err();
+    assert!(
+        error.contains("S-1-5-11") && error.contains("what is made in it"),
+        "{error}"
+    );
     let open = made("open", format!("D:P(A;OICI;FA;;;{own})(A;;FR;;;WD)"));
     let error = win32::check_private_dir(&open, &own)
         .unwrap_err()

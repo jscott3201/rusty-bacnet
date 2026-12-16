@@ -1201,8 +1201,10 @@ stderr; when the TUI ends the session it exits cleanly.
   and links it into place, and the one that finds a salt there already
   takes it. The TUI refuses a workspace that is a junction or symbolic
   link, that isn't owned by its user, SYSTEM or the Administrators
-  group, or that lets anyone else list or change it (the error shows an
-  `icacls` command to fix it). The TUI and `connect` both refuse a salt
+  group, or that lets anyone else list or change it or, through an
+  inherit-only entry, change what is made in it (#2969; the error shows
+  the `icacls` commands to fix it). An inherit-only entry that only lets
+  others read new files is accepted. The TUI and `connect` both refuse a salt
   file that isn't a plain file, isn't owned by the user, grants anyone
   but the user, SYSTEM and the Administrators group access, or doesn't
   hold exactly 32 bytes, and `connect` refuses a nonce file by the
@@ -1452,10 +1454,10 @@ stderr; when the TUI ends the session it exits cleanly.
   platform): two runs naming the pipe differently, the nonce published
   private, replaced whole and withdrawn, a failing rename retried a few
   times, stale temporary files swept, and a corrupt, linked, non-file or
-  readable-by-others nonce file refused. `attach/win32_tests.rs`
-  (Windows): the owners and entries the salt file and the workspace
-  accept, each forbidden right refused, and a workspace junction
-  refused. `attach/pipe_tests.rs`: every instance's refusal of remote
+  readable-by-others nonce file refused. `attach/acl_tests.rs`
+  (every platform): the owners and entries the salt file and the workspace
+  accept, and each forbidden right refused, in an inherit-only entry too.
+  `attach/win32_tests.rs` (Windows): a workspace junction refused. `attach/pipe_tests.rs`: every instance's refusal of remote
   clients and the first's claim on the name, a name already held under
   a chosen nonce refused with no nonce published, and the kernel's copy of
   the descriptor and label.

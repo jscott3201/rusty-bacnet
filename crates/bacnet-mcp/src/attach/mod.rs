@@ -46,6 +46,8 @@
 //! pipe (`pipe.rs`) each bring their own listener, peer check and bridge
 //! connection.
 
+#[cfg(any(windows, all(unix, test)))]
+mod acl;
 mod bridge;
 #[cfg(unix)]
 mod guard;
@@ -79,6 +81,8 @@ pub use crate::tools::write_attached::DeskJob;
 pub use crate::writes::tui::{
     AgentApproval, Declined, Gone, LIFETIME, MAX_QUEUED, Refusal, WAIT_AT_MOST,
 };
+#[cfg(all(test, windows))]
+pub(crate) use acl::Sid;
 pub use bridge::bridge;
 #[cfg(feature = "stdio")]
 pub use bridge::bridge_stdio;
@@ -88,7 +92,7 @@ pub(crate) use nonce::{NONCE_FILE, Nonce, publish as publish_nonce};
 #[cfg(windows)]
 use pipe as platform;
 #[cfg(all(test, windows))]
-pub(crate) use pipe::{ListenerCredentials, ListenerId, Sid, Unidentified};
+pub(crate) use pipe::{ListenerCredentials, ListenerId, Unidentified};
 #[cfg(windows)]
 pub use pipe::{connect, socket_path};
 #[cfg(test)]
