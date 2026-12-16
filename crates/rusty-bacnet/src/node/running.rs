@@ -22,10 +22,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bacnet_endpoint::Node;
+use bacnet_transport::sc::ScEvent;
 use bacnet_types::error::Lifecycle;
 use bacnet_types::sync::MutexExt;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
+use tokio::sync::broadcast;
 
 use super::not_running;
 use crate::app_transport::AppTransport;
@@ -75,6 +77,9 @@ pub(crate) struct NodeStart {
     pub(crate) client: Arc<Py<BACnetClient>>,
     pub(crate) state: ClientInner,
     pub(crate) settings: crate::client::SeatSettings,
+    /// On a BACnet/SC link, its connection events since the node was built,
+    /// for the client's first `connection_events()` call.
+    pub(crate) first_sc_events: Option<broadcast::Receiver<ScEvent>>,
 }
 
 /// The Python client on the session's link, and its state, which the
@@ -168,7 +173,7 @@ impl Running {
     /// Fill `node.client` with this run's full client. A client whose stop
     /// failed at the node's last close is stopped first: the node starts
     /// and stops it, so its next start finishes that stop.
-    async fn seat_node_client(&self, start: &NodeStart) -> PyResult<()> {
+    async fn seat_node_client(&self, start: &mut NodeStart) -> PyResult<()> {
         if !matches!(start.state.liveness(), Liveness::Stopped) {
             crate::client::close(Arc::clone(&start.state))
                 .await
@@ -184,6 +189,10 @@ impl Running {
         }
         let core = (**self).client().map_err(to_py_err)?;
         let own_instance = self.identity().map(|identity| identity.instance());
+        // After that stop, which drops what an earlier run left untaken.
+        if let Some(events) = start.first_sc_events.take() {
+            start.state.keep_first_sc_events(events);
+        }
         if !start
             .state
             .seat_waiting(core, own_instance, &start.settings)
@@ -199,6 +208,14 @@ impl Running {
             state: Arc::clone(&start.state),
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Running {
+    /// The objects' claim of a node's start not finished yet.
+    pub(super) fn take_start_for_test(&mut self) -> Option<crate::server::TakenStart> {
+        self.node.take().and_then(|start| start.server)
     }
 }
 
@@ -220,6 +237,85 @@ impl DerefMut for Running {
 /// it, and the lifecycle drops that run without another call.
 const TAKEN: &str = "a run's session is taken only by its refused start";
 
+impl Running {
+    /// Stop the node a start can't finish, for `error`, and give `server`
+    /// its objects back: what the start raises.
+    pub(super) async fn undo_start(
+        &mut self,
+        server: Option<crate::server::TakenStart>,
+        error: PyErr,
+    ) -> PyErr {
+        let stopped = (**self).stop().await.err();
+        let kept = match server {
+            Some(server) => give_back(server, None, self.session.take()).await,
+            None => Kept::Back,
+        };
+        refused_start(error, stopped, kept)
+    }
+}
+
+/// Whether a refused start gave `node.server` its objects back.
+enum Kept {
+    /// It did, or the node has no server.
+    Back,
+    /// It couldn't: something else still holds the run's database, and the
+    /// objects go with it.
+    Lost,
+}
+
+/// Hand `server` its objects back from the database a refused start
+/// returned, or from the one the stopped `session` still has.
+async fn give_back(
+    mut server: crate::server::TakenStart,
+    database: Option<bacnet_objects::database::ObjectDatabase>,
+    session: Option<Session>,
+) -> Kept {
+    let database = match (database, session) {
+        (Some(database), _) => Some(database),
+        (None, Some(session)) => Box::pin(session.into_database()).await.ok(),
+        (None, None) => None,
+    };
+    match database {
+        Some(database) => {
+            server.take_back(database);
+            Kept::Back
+        }
+        None => Kept::Lost,
+    }
+}
+
+/// What a refused start raises: `error`, why it was refused, when the
+/// clean-up after it did all it should. Otherwise a RuntimeError that says
+/// what it didn't do, with `error` in its text and as its `__cause__`: the
+/// node's stop failed (`stopped`), or the objects are gone and the program
+/// must add them again.
+fn refused_start(error: PyErr, stopped: Option<bacnet_types::error::Error>, kept: Kept) -> PyErr {
+    let mut also = Vec::new();
+    if let Some(stopped) = stopped {
+        also.push(format!("stopping the node again failed ({stopped})"));
+    }
+    if let Kept::Lost = kept {
+        also.push(
+            "the objects added to node.server were not given back, because something still \
+             holds the stopped node's database: add them again before the next start"
+                .to_string(),
+        );
+    }
+    if also.is_empty() {
+        return error;
+    }
+    // Attached, as reading `error`'s text takes the interpreter.
+    crate::py_async::attach(|py| {
+        let raised = PyRuntimeError::new_err(format!(
+            "the node's start was refused: {error}; and {}",
+            also.join("; and ")
+        ));
+        raised.set_cause(py, Some(error));
+        Ok(raised)
+    })
+    .unwrap_or_else(|exiting| exiting)
+}
+
 /// Session cleanup is awaited by the private lifecycle worker, never its waiter.
 impl super::lifecycle::Session for Running {
     type Error = PyErr;
@@ -229,43 +325,28 @@ impl super::lifecycle::Session for Running {
             let (error, database) = error.into_parts();
             // Start errors before role setup leave no spawned transport workers;
             // role-setup errors already clean up. Settle Running before dropping.
-            if self.is_running() {
-                let _ = (**self).stop().await;
-            }
+            let stopped = if self.is_running() {
+                (**self).stop().await.err()
+            } else {
+                None
+            };
             // An endpoint's database goes: the next start builds the
             // objects again from their registrations (#2766). A node's
             // server takes back the registrations, from the database the
             // start handed back or the one the node kept, so its `add_*`
             // calls need not be made again.
-            if let Some(NodeStart {
-                server: Some(server),
-                ..
-            }) = self.node.as_mut()
-            {
-                let database = match (database, self.session.take()) {
-                    (Some(database), _) => Some(database),
-                    (None, Some(session)) => session.into_database().await.ok(),
-                    (None, None) => None,
-                };
-                if let Some(database) = database {
-                    server.take_back(database);
-                }
-            }
-            return Err(to_py_err(error));
+            let kept = match self.node.take().and_then(|start| start.server) {
+                Some(server) => give_back(server, database, self.session.take()).await,
+                None => Kept::Back,
+            };
+            return Err(refused_start(to_py_err(error), stopped, kept));
         }
         // A node's start is done once its client is filled, and then its
         // server publishes: nothing fails after that. A client that can't
         // be filled stops the run, and the server takes its objects back.
-        if let Some(start) = self.node.take() {
-            if let Err(error) = self.seat_node_client(&start).await {
-                let _ = (**self).stop().await;
-                if let Some(mut server) = start.server
-                    && let Some(session) = self.session.take()
-                    && let Ok(database) = session.into_database().await
-                {
-                    server.take_back(database);
-                }
-                return Err(error);
+        if let Some(mut start) = self.node.take() {
+            if let Err(error) = self.seat_node_client(&mut start).await {
+                return Err(self.undo_start(start.server, error).await);
             }
             if let Some(server) = start.server {
                 self.server_started = Some(server.started_flag());

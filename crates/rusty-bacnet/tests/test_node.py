@@ -48,9 +48,12 @@ class ConstructionTests(unittest.TestCase):
             BACnetNode()
         with self.assertRaisesRegex(TypeError, "BACnetNode.ipv6"):
             BACnetNode(1)
+        with self.assertRaisesRegex(TypeError, r"BACnetNode\.sc.*BACnetNode\.mstp"):
+            BACnetNode()
 
     def test_exactly_one_of_device_instance_and_silent(self):
-        for constructor, link in ((BACnetNode.bip, {}), (BACnetNode.ipv6, {"interface": "::1"})):
+        for constructor, link in ((BACnetNode.bip, {}), (BACnetNode.ipv6, {"interface": "::1"}),
+                                  (BACnetNode.mstp, {"serial_port": "/dev/null"})):
             with self.subTest(constructor=constructor.__name__):
                 with self.assertRaisesRegex(ValueError, "device_instance.*silent=True"):
                     constructor(**link)
@@ -64,9 +67,12 @@ class ConstructionTests(unittest.TestCase):
             BACnetNode.ipv6: ({"broadcast_address": "127.0.0.1"}, {"bbmd": None},
                               {"multicast": None}, {"hub": "wss://hub"},
                               {"ipv6_interface": "::1"}),
+            BACnetNode.mstp: ({"interface": "127.0.0.1"}, {"port": 0}, {"hub": "wss://hub"},
+                              {"vmac": b"\x01" * 6}, {"mstp_mac": 3}, {"mstp_baud": 9600}),
         }
         for constructor, keywords in cases.items():
-            link = {} if constructor is BACnetNode.bip else {"interface": "::1"}
+            link = {BACnetNode.bip: {}, BACnetNode.ipv6: {"interface": "::1"},
+                    BACnetNode.mstp: {"serial_port": "/dev/null"}}[constructor]
             for keyword in keywords:
                 with self.subTest(constructor=constructor.__name__, keyword=keyword):
                     with self.assertRaisesRegex(TypeError, "unexpected keyword"):
@@ -128,6 +134,66 @@ class ConstructionTests(unittest.TestCase):
             owner.server.add_analog_value(1, "port-3")
         with self.assertRaisesRegex(ValueError, "duplicate object name"):
             owner.server.add_analog_value(1, "BACnet Device")
+
+
+def mstp(device_instance=1, **keywords):
+    """A node on a serial port that isn't there; construction opens none."""
+    return BACnetNode.mstp(device_instance, serial_port="/no/such/serial", **keywords)
+
+
+class MstpConstructionTests(unittest.TestCase):
+    """What needs no bus; a peer's side of it is tested in Rust, over an
+    injected serial port (``src/node/links/mstp_tests.rs``)."""
+
+    def test_max_apdu_is_bound_by_the_links_frames(self):
+        for node in ({}, {"device_instance": None, "silent": True}):
+            with self.subTest(node=node):
+                mstp(**node)
+                mstp(**node, max_apdu=480)
+                with self.assertRaisesRegex(
+                        ValueError, r"max_apdu 1476 exceeds MS/TP transport bound 480 "
+                                    r"\(extended_frames=True carries up to 1476\)"):
+                    mstp(**node, max_apdu=1476)
+                mstp(**node, max_apdu=1476, extended_frames=True)
+        # The other links carry 1476.
+        BACnetNode.bip(1, max_apdu=1476)
+
+    def test_an_error_names_the_keyword_as_it_was_written(self):
+        for keywords, text in (({"mac": 128}, "^mac must be"),
+                               ({"mac": 4, "max_master": 3}, "^mac must be <= max_master"),
+                               ({"max_master": 128}, "^max_master"),
+                               ({"max_info_frames": 0}, "^max_info_frames"),
+                               ({"baud": 300}, "^baud must be one of"),
+                               ({"echo_grace_ms": 5}, "^echo_grace_ms needs echo=True"),
+                               ({"echo": True, "echo_grace_ms": 0}, "^echo_grace_ms"),
+                               ({"transmit_latency_pad_ms": 10**6}, "transmit_latency_pad"),
+                               ({"usage_timeout_ms": 1}, "usage_timeout"),
+                               ({"reply_timeout_ms": 1}, "reply_timeout")):
+            for node in ({}, {"device_instance": None, "silent": True}):
+                with self.subTest(keywords=keywords, node=node):
+                    with self.assertRaisesRegex(ValueError, text) as raised:
+                        mstp(**node, **keywords)
+                    self.assertNotIn("mstp_", str(raised.exception))
+
+    def test_a_node_on_mstp_has_no_network_port_to_describe(self):
+        for keyword, value in (("network_number", 0), ("network_port_instance", 1),
+                               ("registered_network_port", 1)):
+            with self.subTest(keyword=keyword):
+                with self.assertRaisesRegex(ValueError, f"{keyword} describes a Network Port"):
+                    mstp(**{keyword: value})
+
+    def test_a_binding_is_a_station_and_never_the_nodes_own(self):
+        sink = ObjectIdentifier(ObjectType.DEVICE, 9)
+        source = {"mac": 3, "mutation_policy": "read_only",
+                  "source_audit_reporter": ObjectIdentifier(ObjectType.AUDIT_REPORTER, 1)}
+        device = {"kind": "device", "object_identifier": sink}
+        mstp(**source, audit_recipient=device, audit_device_bindings=[(sink, "2")])
+        with self.assertRaises(ValueError):
+            mstp(**source, audit_recipient=device,
+                 audit_device_bindings=[(sink, "127.0.0.1:47808")])
+        with self.assertRaises(ValueError):
+            mstp(**source, audit_recipient={"kind": "address", "network_number": 0,
+                                            "mac_address": b"\x03"})
 
 
 class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
@@ -253,6 +319,16 @@ class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async with owner:
             value = await owner.server.read_property(AI1, P.PRESENT_VALUE)
             self.assertEqual(value, rb.PropertyValue.real(3.0))
+
+    async def test_a_serial_port_that_does_not_open_gives_the_objects_back(self):
+        owner = mstp(1234)
+        owner.server.add_analog_input(1, "AI 1", present_value=3.0)
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                with self.assertRaises(rb.BacnetTransportError):
+                    await owner.start()
+                with self.assertRaisesRegex(ValueError, "duplicate"):
+                    owner.server.add_analog_input(1, "AI 1")
 
     async def test_a_start_from_another_loop_leaves_the_runs_loop(self):
         # after_reinitialize runs on the loop of the start that ran the

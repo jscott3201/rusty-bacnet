@@ -195,7 +195,8 @@ impl DeviceKeywords<'_, '_> {
         ]
     }
 
-    /// The node's Device on `link`, `decides_mutations` saying whether its
+    /// The node's Device on `link`, whose own UUID it takes where the link
+    /// has one, `decides_mutations` saying whether its
     /// server's policy decides writes, as a source Audit Reporter needs.
     pub(super) fn parse(
         self,
@@ -204,7 +205,18 @@ impl DeviceKeywords<'_, '_> {
         requests: &RequestKeywords,
         decides_mutations: bool,
     ) -> PyResult<NodeDevice> {
-        let uuid = super::identity::parse_device_uuid(self.device_uuid, false, "device_uuid")?;
+        link.check_port_keywords(&[
+            ("network_number", self.network_number.given),
+            ("network_port_instance", self.network_port_instance.given),
+            (
+                "registered_network_port",
+                self.registered_network_port.is_some(),
+            ),
+        ])?;
+        let uuid = match link.device_uuid() {
+            Some(uuid) => uuid,
+            None => super::identity::parse_device_uuid(self.device_uuid, false, "device_uuid")?,
+        };
         let identity = super::identity::build_identity(
             instance,
             &self.device_name.value,
@@ -213,7 +225,7 @@ impl DeviceKeywords<'_, '_> {
             self.segmentation_supported.value.inner,
             requests.apdu_segment_timeout_ms,
             uuid,
-            (self.protocol_revision.value, false),
+            (self.protocol_revision.value, link.secure_connect()),
         )?
         .resolve(link.capacity(instance))
         .map_err(|error| PyValueError::new_err(error.to_string()))?;

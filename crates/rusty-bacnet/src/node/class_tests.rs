@@ -224,3 +224,91 @@ asyncio.run(restart())
         ),
     );
 }
+
+/// A start undone once its Rust node runs names what the clean-up could
+/// not do, with the refusal as its cause: the run's database is still held,
+/// so the objects can't be given back.
+#[test]
+fn an_undone_start_says_when_the_objects_are_not_given_back() {
+    for held in [false, true] {
+        let globals = node_with_ai1(2704);
+        let prepare = Python::attach(|py| {
+            let node = globals.bind(py).get_item("node").unwrap().unwrap();
+            let node = node.cast::<PyBACnetNode>().unwrap();
+            node.get().start_future(py, false).unwrap()
+        });
+        let raised = block_on(async {
+            let mut running = prepare.run().await.unwrap();
+            let server = running.take_start_for_test();
+            (*running).start().await.unwrap();
+            let database = std::sync::Arc::clone(running.server().unwrap().database());
+            let held = held.then_some(database);
+            let refusal = pyo3::exceptions::PyValueError::new_err("no client");
+            let raised = running.undo_start(server, refusal).await;
+            drop(held);
+            raised
+        });
+        Python::attach(|py| {
+            let cause = raised.cause(py).map(|cause| cause.to_string());
+            if held {
+                let text = raised.to_string();
+                assert!(
+                    text.contains("start was refused: ValueError: no client"),
+                    "{text}"
+                );
+                assert!(text.contains("were not given back"), "{text}");
+                assert!(text.contains("add them again"), "{text}");
+                assert_eq!(cause.as_deref(), Some("ValueError: no client"));
+            } else {
+                assert_eq!(raised.to_string(), "ValueError: no client");
+                assert_eq!(cause, None);
+            }
+        });
+        run(
+            &globals,
+            if held {
+                pyo3::ffi::c_str!("assert not ai1_held()")
+            } else {
+                pyo3::ffi::c_str!("assert ai1_held()")
+            },
+        );
+    }
+}
+
+/// A start undone over a link that won't stop says so, with the refusal as
+/// its cause.
+#[test]
+fn an_undone_start_says_when_the_node_did_not_stop() {
+    use bacnet_transport::test_transport::{StartMode, TestTransport};
+    Python::initialize();
+    let raised = block_on(async {
+        let link = TestTransport::builder()
+            .local_mac(&[0x01])
+            .start(StartMode::Fresh(64))
+            .before_stop(|| async {
+                Err(bacnet_types::error::Error::Transport(
+                    std::io::Error::other(STUCK),
+                ))
+            })
+            .build();
+        let link = crate::app_transport::AppTransport::Test(Box::new(link));
+        let mut session =
+            bacnet_endpoint::Node::builder(bacnet_endpoint::link::Prebuilt::new(link))
+                .silent_client()
+                .build()
+                .await
+                .unwrap();
+        session.start().await.unwrap();
+        crate::node::Running::new(session)
+            .undo_start(None, pyo3::exceptions::PyValueError::new_err("no client"))
+            .await
+    });
+    Python::attach(|py| {
+        let text = raised.to_string();
+        assert!(text.contains("stopping the node again failed"), "{text}");
+        assert!(text.contains(STUCK), "{text}");
+        assert!(!text.contains("given back"), "{text}");
+        let cause = raised.cause(py).map(|cause| cause.to_string());
+        assert_eq!(cause.as_deref(), Some("ValueError: no client"));
+    });
+}

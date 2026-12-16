@@ -286,9 +286,8 @@ impl SourceAuditKeywords {
         if !decides_mutations {
             return Err(PyValueError::new_err(
                 "source_audit_reporter needs a mutation_policy that decides writes, since \
-                 the Device's Audit recipient is writable: leave mutation_policy out (the \
-                 read-only server) or give 'read_only', 'deny_all' or a callable; 'permissive' \
-                 lets any peer redirect the audit trail",
+                 the Device's Audit recipient is writable: give 'read_only', 'deny_all' or a \
+                 callable; 'permissive' lets any peer redirect the audit trail",
             ));
         }
         let recipient = recipient

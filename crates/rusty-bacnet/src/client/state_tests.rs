@@ -350,3 +350,39 @@ async fn lifecycle_refusals_name_their_state() {
     let seated: ClientInner = Arc::new(ClientState::seated(Owner::Endpoint));
     assert_eq!(state_of(started(&seated).await.err().unwrap()), "closed");
 }
+
+/// A node's start seats its client once a call that holds the slot has
+/// let go of it (#2617): it waits for the reader rather than refuse, as
+/// [`ClientState::seat`] would.
+#[tokio::test]
+async fn a_nodes_client_seat_waits_for_a_reader_in_flight() {
+    pyo3::Python::initialize();
+    let core = || async {
+        bacnet_client::client::BACnetClient::bip_builder()
+            .interface(Ipv4Addr::LOCALHOST)
+            .broadcast_address(Ipv4Addr::LOCALHOST)
+            .port(0)
+            .build_into()
+            .await
+            .unwrap()
+    };
+    let settings = SeatSettings::default();
+    let state = Arc::new(ClientState::default());
+    let reader = state.client.read().await;
+    assert!(
+        !state.seat(core().await, None, &settings),
+        "the slot is held"
+    );
+    let mut seating = std::pin::pin!(state.seat_waiting(core().await, Some(7), &settings));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(seating.as_mut().poll(&mut context).is_pending());
+    assert!(reader.is_none());
+    drop(reader);
+    assert!(
+        timeout(Duration::from_secs(3), seating)
+            .await
+            .expect("the seat follows the reader")
+    );
+    assert!(state.client.read().await.is_some());
+    close(Arc::clone(&state)).await.unwrap();
+}

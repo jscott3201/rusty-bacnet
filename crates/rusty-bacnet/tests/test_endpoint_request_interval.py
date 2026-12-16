@@ -58,9 +58,10 @@ def client_refusal(value: int) -> tuple[type, str]:
 class RequestIntervalConstructorTests(unittest.TestCase):
     def test_default_keyword_only_and_stub(self) -> None:
         stub = Path(rusty_bacnet.__file__).with_suffix(".pyi").read_text(encoding="utf-8")
-        # BACnetClient's, each owner's and BACnetNode's two constructors'.
-        self.assertEqual(stub.count("min_request_interval_ms: int = 0"), 1 + len(OWNERS) + 2)
-        for constructor in (rusty_bacnet.BACnetNode.bip, rusty_bacnet.BACnetNode.ipv6):
+        # BACnetClient's, each owner's and BACnetNode's four constructors'.
+        self.assertEqual(stub.count("min_request_interval_ms: int = 0"), 1 + len(OWNERS) + 4)
+        for constructor in (rusty_bacnet.BACnetNode.bip, rusty_bacnet.BACnetNode.ipv6,
+                            rusty_bacnet.BACnetNode.sc, rusty_bacnet.BACnetNode.mstp):
             with self.subTest(constructor=constructor.__name__):
                 parameter = inspect.signature(constructor).parameters["min_request_interval_ms"]
                 self.assertEqual(parameter.default, 0)

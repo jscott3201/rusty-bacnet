@@ -11,44 +11,49 @@ use bacnet_transport::mstp_serial::{self, SerialConfig, TokioSerialPort};
 use bacnet_types::error::Error;
 
 const SUPPORTED_MSTP_BAUD_RATES: [u32; 6] = bacnet_transport::mstp::STANDARD_BAUD_RATES;
-const SUPPORTED_MSTP_BAUD_ERROR: &str =
-    "mstp_baud must be one of 9600, 19200, 38400, 57600, 76800, or 115200";
 
 fn is_supported_mstp_baud(rate: u32) -> bool {
     SUPPORTED_MSTP_BAUD_RATES.contains(&rate)
 }
 
-/// Validate Python-owned MS/TP configuration without opening the serial device.
-pub(crate) fn validate_mstp_config(
-    serial_port: Option<&str>,
+/// Validate Python-owned MS/TP configuration without opening the serial
+/// device. `prefix` is what the class puts before each keyword's name:
+/// `"mstp_"`, or nothing on a constructor of the link's own
+/// (`BACnetNode.mstp`).
+pub(crate) fn validate_mstp_config<'a>(
+    prefix: &str,
+    serial_port: Option<&'a str>,
     mstp_baud: u32,
     mstp_mac: u8,
     mstp_max_master: u8,
     mstp_max_info_frames: u8,
-) -> PyResult<&str> {
+) -> PyResult<&'a str> {
+    let refused = |text: String| Err(PyValueError::new_err(text));
     let path = serial_port
         .ok_or_else(|| PyValueError::new_err("serial_port is required for transport='mstp'"))?;
     if !is_supported_mstp_baud(mstp_baud) {
-        return Err(PyValueError::new_err(SUPPORTED_MSTP_BAUD_ERROR));
+        return refused(format!(
+            "{prefix}baud must be one of 9600, 19200, 38400, 57600, 76800, or 115200"
+        ));
     }
     if mstp_mac > 127 {
-        return Err(PyValueError::new_err("mstp_mac must be in 0..=127"));
+        return refused(format!("{prefix}mac must be in 0..=127"));
     }
     if mstp_max_master > 127 {
-        return Err(PyValueError::new_err("mstp_max_master must be in 0..=127"));
+        return refused(format!("{prefix}max_master must be in 0..=127"));
     }
     if mstp_mac > mstp_max_master {
-        return Err(PyValueError::new_err("mstp_mac must be <= mstp_max_master"));
+        return refused(format!("{prefix}mac must be <= {prefix}max_master"));
     }
     if mstp_max_info_frames == 0 {
-        return Err(PyValueError::new_err(
-            "mstp_max_info_frames must be in 1..=255",
-        ));
+        return refused(format!("{prefix}max_info_frames must be in 1..=255"));
     }
     Ok(path)
 }
 
+#[cfg(test)]
 pub(crate) const ECHO_GRACE_WITHOUT_ECHO_ERROR: &str = "mstp_echo_grace_ms needs mstp_echo=True";
+#[cfg(test)]
 pub(crate) const ZERO_ECHO_GRACE_ERROR: &str = "mstp_echo_grace_ms must be at least 1";
 
 /// The MS/TP keywords of `BACnetClient` and `BACnetServer`, kept as given:
@@ -110,11 +115,14 @@ pub(crate) fn check_config(config: &MstpConfig) -> PyResult<()> {
 /// What the port's receiver hears while it transmits, as the `mstp_echo`
 /// and `mstp_echo_grace_ms` keywords declare it (#1653). A grace needs the
 /// echo on, and must not be zero, which [`Echo::validate`] refuses too.
-pub(crate) fn port_echo(echo: bool, echo_grace_ms: Option<u32>) -> PyResult<Echo> {
+/// `prefix` is [`validate_mstp_config`]'s.
+pub(crate) fn port_echo(prefix: &str, echo: bool, echo_grace_ms: Option<u32>) -> PyResult<Echo> {
     let echo = match (echo, echo_grace_ms) {
         (false, None) => Echo::None,
         (false, Some(_)) => {
-            return Err(PyValueError::new_err(ECHO_GRACE_WITHOUT_ECHO_ERROR));
+            return Err(PyValueError::new_err(format!(
+                "{prefix}echo_grace_ms needs {prefix}echo=True"
+            )));
         }
         (true, None) => Echo::full(),
         (true, Some(grace)) => Echo::Full {
@@ -122,14 +130,14 @@ pub(crate) fn port_echo(echo: bool, echo_grace_ms: Option<u32>) -> PyResult<Echo
         },
     };
     echo.validate()
-        .map_err(|_| PyValueError::new_err(ZERO_ECHO_GRACE_ERROR))?;
+        .map_err(|_| PyValueError::new_err(format!("{prefix}echo_grace_ms must be at least 1")))?;
     Ok(echo)
 }
 
 impl MstpOptions {
     /// The echo the keywords declare; see [`port_echo`].
     fn port_echo(&self) -> PyResult<Echo> {
-        port_echo(self.echo, self.echo_grace_ms)
+        port_echo("mstp_", self.echo, self.echo_grace_ms)
     }
 
     fn config(&self) -> MstpConfig {
@@ -157,6 +165,7 @@ pub(crate) fn build_mstp_transport(options: &MstpOptions) -> PyResult<AnyTranspo
 /// operating system's reason.
 fn open_port(options: &MstpOptions) -> PyResult<TokioSerialPort> {
     let path = validate_mstp_config(
+        "mstp_",
         options.serial_port.as_deref(),
         options.baud,
         options.mac,
@@ -197,6 +206,9 @@ mod tests {
 
     use super::*;
 
+    const SUPPORTED_MSTP_BAUD_ERROR: &str =
+        "mstp_baud must be one of 9600, 19200, 38400, 57600, 76800, or 115200";
+
     fn assert_py_error<T>(result: PyResult<T>, message: &str, is_value_error: bool) {
         let err = match result {
             Ok(_) => panic!("expected Python error"),
@@ -219,6 +231,7 @@ mod tests {
         max_info_frames: u8,
     ) -> Result<&'static str, PyErr> {
         validate_mstp_config(
+            "mstp_",
             Some("intentionally-nonexistent-serial-device"),
             baud,
             mac,
@@ -231,7 +244,7 @@ mod tests {
     fn rejects_invalid_configuration_before_open() {
         Python::initialize();
         assert_py_error(
-            validate_mstp_config(None, 38_400, 1, 127, 1),
+            validate_mstp_config("mstp_", None, 38_400, 1, 127, 1),
             "serial_port is required for transport='mstp'",
             true,
         );

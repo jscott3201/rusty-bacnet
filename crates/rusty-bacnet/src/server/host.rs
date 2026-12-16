@@ -230,6 +230,8 @@ impl super::BACnetServer {
         if let Some(broadcast) = link.bip_broadcast() {
             server.broadcast_address = broadcast.to_string();
         }
+        // What `add_sc_network_port` gives the port it adds.
+        server.sc_vmac = link.sc_vmac().map(|vmac| vmac.to_vec());
         server.settings = settings;
         server.reserved = reserved;
         server

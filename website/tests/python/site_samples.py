@@ -298,6 +298,7 @@ SAMPLES: dict[str, object] = {
     "connect/bacnet-sc.md::bacnet sc-check --sc-cert hub-cert.pem --json": Parse(),
     "connect/bacnet-sc.md::{": Skip("G", "the content of a resource, shown as an example"),
     "connect/bacnet-sc.md::import asyncio": ApiCheck(),
+    "connect/bacnet-sc.md::# One BACnet/SC node: a server and a client on one hub connection.": ApiCheck(),
     "connect/ipv6.mdx::bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-instance 4321 read "
     "'[2001:db8::10]:47808' dev:1234 object-name": Parse(),
     "connect/ipv6.mdx::import asyncio": ApiCheck(),
@@ -310,6 +311,7 @@ SAMPLES: dict[str, object] = {
     "--reply small --steps 38400 --duration 5": Skip("F", "a release build of the benchmarks"),
     "connect/mstp.mdx::python examples/python/mstp_mini_device.py \\":
         ScriptArgs("examples/python/mstp_mini_device.py"),
+    "connect/mstp.mdx::import asyncio": ApiCheck(),
     "connect/multicast.mdx::bacnet --interface 192.0.2.20 --bip-multicast 239.255.66.1 discover": Parse(),
     "connect/multicast.mdx::bacnet --interface 127.0.0.1 --port 0 --bip-multicast 239.255.66.1 "
     "--bip-multicast-port 47809 discover": Parse(),

@@ -7,7 +7,7 @@ mod class;
 pub(crate) mod identity;
 mod keywords;
 pub(crate) mod lifecycle;
-mod links;
+pub(crate) mod links;
 pub(crate) mod running;
 pub(crate) mod source_audit;
 
