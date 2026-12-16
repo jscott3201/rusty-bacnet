@@ -177,6 +177,18 @@ async fn known<T: TransportPort + 'static>(
         })
 }
 
+/// Why nothing is sent to the station `mac` an agent names, by the rule a
+/// survey's addresses pass ([`NotFollowed::check_address`]): no broadcast,
+/// multicast, loopback or own address. `None` when something may be, and on
+/// any link but B/IP, whose MACs are no IP addresses.
+pub(super) fn no_station<T: TransportPort + 'static>(
+    client: &Client<T>,
+    mac: &[u8],
+) -> Option<NotFollowed> {
+    bbmd::bip(client)?;
+    NotFollowed::check_address(address_of(mac)?, &here(client))
+}
+
 /// Where this server is on its B/IP link: its own address, so a table
 /// listing it isn't read back, and its broadcast address. A `bip()` client
 /// always has both.

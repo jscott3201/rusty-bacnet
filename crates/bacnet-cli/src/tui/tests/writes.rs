@@ -108,7 +108,7 @@ pub(super) async fn finished(site: &mut Site) {
 
 pub(super) fn outcomes(app: &App) -> Vec<Outcome> {
     match modal(app) {
-        Some(Modal::Result(outcomes)) => outcomes.iter().map(|(_, o)| o.clone()).collect(),
+        Some(Modal::Result(outcomes)) => outcomes.iter().map(|s| s.outcome.clone()).collect(),
         other => panic!("expected a result, got {other:?}"),
     }
 }

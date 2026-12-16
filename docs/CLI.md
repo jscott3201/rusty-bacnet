@@ -1196,9 +1196,9 @@ join (`c` after a disconnect or a failed join) shows the dialog again, and
 declining it then leaves the session disconnected. On a profile session each
 confirmed join is written to the workspace's `audit.jsonl` (event `mstp-join`,
 with the port, station, baud, Max_Master and Max_Info_Frames) before the port
-opens. Unlike a write, whose audit record failing is only logged, a join that
-can't be recorded is not made. `--passive` joins nothing. The
-one-shot commands take `--mstp` itself as the request.
+opens. As with a write, a join that can't be recorded is not made.
+`--passive` joins nothing. The one-shot commands take `--mstp` itself as the
+request.
 
 **MS/TP screen.** `6` shows this station (port, MAC, baud rate, Max_Master,
 Max_Info_Frames), whether it holds the token, the master state (Clause 9.5.6
@@ -1503,10 +1503,12 @@ confirmation follows: type the device instance, then Enter. The result shows
 the device's acknowledgement or error; a refusal by the device's policy
 (SERVICE_REQUEST_DENIED) shows as `DENIED by the device's policy`, as a
 refused write does. Neither request is kept in the
-ledger, because revert can't undo it. The audit record (event `dcc` or
+ledger, because revert can't undo it. Each gets a `sending` record in the
+audit log before it goes, and isn't sent when that can't be written (#2969).
+The record of its outcome (event `dcc` or
 `reinit`) names the service, the device, the state, the duration, the tier
-and the outcome, with a `password` field written as `[redacted]` when one was
-sent; the password reaches only the request on the wire. The capture masks
+and the outcome. Both have a `password` field written as `[redacted]` when one
+was given; the password reaches only the request on the wire. The capture masks
 it with `*` (same length) in any frame this node sent or heard on the wire
 before the frame enters the ring, marks the frame "password redacted", and
 exports it masked.
@@ -1614,7 +1616,13 @@ parameters, priority, pre-image and outcome (ack, error class and code,
 denied, reject, abort, timeout or not sent). An outcome's `class`, `code` and
 `reason` are strings: the name, or the decimal number for a value without one
 (`"WRITE_ACCESS_DENIED"`, `"300"`). A `sending` record goes in before
-each request. Arming, disarming, refusals, declined confirmations, reverts and
+each write, revert, `:dcc` and `:reinit`, and before the ledger is saved; when
+it can't be written (a full disk, say), nothing is sent, the ledger isn't
+touched, and the result says why. A request that
+went but whose outcome can't be recorded can't be called back: its result
+says the record is missing (#2969). So a `sending` record with no outcome after
+it means the request may or may not have gone. A record a full disk cut short
+leaves part of a line; the next one starts on a line of its own. Arming, disarming, refusals, declined confirmations, reverts and
 kept entries are recorded too; a session that ran out shows as
 `write-session (expired)`. Fields
 named for a secret (`password`, `token`, `authorization`, `secret`, `key`) are
@@ -1732,8 +1740,9 @@ exits cleanly. Details are in [docs/mcp.md](mcp.md#attached-to-the-tui).
 Live traffic needs an authorized profile. `bacnet mcp authorize --profile
 NAME` shows what the profile's `[mcp]` table lets an agent reach (networks,
 devices, broad discovery, and any writes or plan grant), and records consent
-in that table when you type the profile's name. It needs a terminal, so an
-agent can't run it. Widening the table later (more networks or devices, broad
+in that table when you type the profile's name. It needs a terminal, which an
+agent host doesn't give its servers; an agent with a shell can open one, so
+the question is no bar to it. Widening the table later (more networks or devices, broad
 discovery, a higher rate or cap, a network taken off `slow_networks` or
 `fast_networks`), offering writes, letting the client arm, adding or changing
 a plan, or changing the profile's transport clears the authorization; dropping
@@ -1766,6 +1775,12 @@ priority_min = 8              # 8 and 16 by default
 max_writes = 50
 hours = 4                     # 1 to 8, counted from `bacnet mcp authorize`
 ```
+
+A profile with `writes = "never"` in its `[safety]` table can't offer them:
+`bacnet mcp authorize` and `bacnet mcp serve` refuse it with
+`mcp_writes = "elicit"`. These controls bind an agent that has no shell and
+can't write to the profile or its workspace; one that can run commands as you
+can run `bacnet write` itself ([what they bind](mcp.md#writes)).
 
 Writes go through the same planner, tiers, ledger and audit log as the TUI's
 [write sessions](#write-sessions), in the profile's workspace. Without a plan,
@@ -2482,7 +2497,10 @@ writes, and sends a number as the datatype the property holds (`72` to a
 REAL property is a REAL), as the TUI does. The output lists each write
 with its ledger entry; with `--json` it is
 `{"status":"ok","message":"OK","device":1234,"tier":"T1","results":[{"target":...,"outcome":...,"applied":true,"ledger_id":7}]}`
-(`ledger_id` is `null` for a write with nothing to revert). A write the
+(`ledger_id` is `null` for a write with nothing to revert). A write that went
+but whose outcome couldn't be recorded in the audit log has a line on stderr
+saying so, or an `audit` field in its JSON result giving the reason; the
+command still succeeds, as the write did (#2969). A write the
 device doesn't acknowledge fails the command (status 1), naming each such
 write and how it ended; the ledger keeps the ones that went.
 

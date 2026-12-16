@@ -12,6 +12,7 @@ mod attach_pipe;
 mod attach_runtime;
 #[cfg(any(unix, windows))]
 mod attach_shared;
+mod audit_log;
 mod bbmd;
 mod budget;
 mod confirm;

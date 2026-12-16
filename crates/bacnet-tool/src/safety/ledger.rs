@@ -781,6 +781,22 @@ impl Ledger {
         self.publish(&text)
     }
 
+    /// What the file holds of the writes `ids`, which never went, read back
+    /// once saving the ledger without them has failed: the end of a sentence
+    /// for the person. Their `sending` rows are there when an earlier save
+    /// put them in place and failed after (#2969).
+    pub(crate) fn file_after_failure(&self, ids: &[u64]) -> &'static str {
+        let sending = |e: &Entry| e.state == State::Sending && ids.contains(&e.id);
+        match self.path.parent().map(Self::open) {
+            Some(Ok(held)) if !held.entries.iter().any(sending) => "; its file is as it was",
+            Some(Ok(_)) => {
+                "; its file could not be put back and still lists this as sending, though it \
+                 never went"
+            }
+            _ => "; its file could not be put back or read, so it may list this as sending",
+        }
+    }
+
     /// The file's text, when [`open`](Self::open) would load it and it is
     /// no longer than `limit`.
     fn text(&self, limit: u64) -> Result<String, String> {

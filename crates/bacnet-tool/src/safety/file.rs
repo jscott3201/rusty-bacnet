@@ -23,6 +23,10 @@ use bacnet_types::durable::{self, DirectorySync, Options};
 /// survive a power loss. Every earlier failure leaves the previous file as
 /// it was.
 pub fn publish(path: &Path, text: &str, create: bool) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(error) = testing::unwritten() {
+        return Err(error);
+    }
     let options = if create {
         Options::create_new()
     } else {
@@ -101,15 +105,31 @@ fn after_sync(path: &Path, synced: std::io::Result<DirectorySync>) -> std::io::R
 }
 
 /// A seam for other crates' tests (the `test-support` feature): fail this
-/// thread's directory syncs, on every platform, as a disk error would.
-/// Not a stable API.
+/// thread's publishes or directory syncs, on every platform, as a full disk
+/// or a disk error would. Not a stable API.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod testing {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+
+    type Fails = Box<dyn FnMut() -> bool>;
 
     thread_local! {
         static FAIL: Cell<bool> = const { Cell::new(false) };
+        static UNWRITTEN: RefCell<Option<Fails>> = const { RefCell::new(None) };
+    }
+
+    /// Fail each publish on this thread that `fails` picks, before anything
+    /// is written, as a full disk does; it is asked once a publish, in
+    /// order, so it can count them. `None` stops.
+    pub fn fail_publishes(fails: Option<Fails>) {
+        UNWRITTEN.with(|f| *f.borrow_mut() = fails);
+    }
+
+    pub(super) fn unwritten() -> Option<std::io::Error> {
+        UNWRITTEN
+            .with(|f| f.borrow_mut().as_mut().is_some_and(|fails| fails()))
+            .then(|| std::io::Error::other("injected publish failure"))
     }
 
     /// Make the directory syncs that follow on this thread fail, or stop.

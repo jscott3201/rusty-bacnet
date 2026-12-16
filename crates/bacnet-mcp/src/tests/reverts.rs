@@ -376,3 +376,35 @@ async fn a_slot_another_commander_took_is_not_relinquished() {
     assert_eq!(left(dir.path()), [id]);
     lab.stop().await;
 }
+
+/// One call names at most 100 entries, as its schema says (#2969): 101 are
+/// refused before the ledger or the device is read or the client is asked,
+/// though the one that exists is this principal's; 100 get as far as the
+/// ledger, which hasn't the second.
+#[tokio::test(start_paused = true)]
+async fn more_entries_than_the_limit_are_refused_unsent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lab = Lab::start(writes(dir.path(), ArmMode::Elicit)).await;
+    lab.agent.initialize().await;
+    let [id] = ours(&lab, dir.path(), &[(12, 42.5)])
+        .await
+        .try_into()
+        .unwrap();
+    let before = lab.sends().len();
+    for (count, says) in [
+        (101, "at most 100 entries a call; 101 given".to_string()),
+        (100, format!("no ledger entry {}", id + 1)),
+    ] {
+        let ids: Vec<u64> = (id..id + count).collect();
+        let args = json!({ "entries": ids });
+        let reply = call(&mut lab, "bacnet_revert", args, json!({})).await;
+        let body = &reply["structuredContent"];
+        assert_eq!(body["error"], json!("invalid-argument"), "{reply}");
+        assert_eq!(body["field"], json!("entries"), "{reply}");
+        assert!(body["message"].as_str().unwrap().contains(&says), "{reply}");
+        assert!(reply.get("inputRequests").is_none(), "{reply}");
+    }
+    assert_eq!(lab.sends().len(), before, "nothing sent, not even a read");
+    assert_eq!(left(dir.path()), [id]);
+    lab.stop().await;
+}

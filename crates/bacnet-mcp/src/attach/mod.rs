@@ -46,6 +46,8 @@
 //! pipe (`pipe.rs`) each bring their own listener, peer check and bridge
 //! connection.
 
+#[cfg(any(windows, all(unix, test)))]
+mod acl;
 mod bridge;
 #[cfg(unix)]
 mod guard;
@@ -79,6 +81,8 @@ pub use crate::tools::write_attached::DeskJob;
 pub use crate::writes::tui::{
     AgentApproval, Declined, Gone, LIFETIME, MAX_QUEUED, Refusal, WAIT_AT_MOST,
 };
+#[cfg(all(test, windows))]
+pub(crate) use acl::Sid;
 pub use bridge::bridge;
 #[cfg(feature = "stdio")]
 pub use bridge::bridge_stdio;
@@ -88,7 +92,7 @@ pub(crate) use nonce::{NONCE_FILE, Nonce, publish as publish_nonce};
 #[cfg(windows)]
 use pipe as platform;
 #[cfg(all(test, windows))]
-pub(crate) use pipe::{ListenerCredentials, ListenerId, Sid, Unidentified};
+pub(crate) use pipe::{ListenerCredentials, ListenerId, Unidentified};
 #[cfg(windows)]
 pub use pipe::{connect, socket_path};
 #[cfg(test)]
@@ -109,6 +113,18 @@ pub(crate) use win32::{Descriptor, create_dir, own_sid, security_of};
 use crate::policy::{ArmMode, Policy, Workspace, WritePolicy};
 use crate::server::Shared;
 use sessions::Sessions;
+
+/// Check that the profile workspace `dir`, which must exist, is private to
+/// this user, as [`Listener::bind`] does before it listens there: a server
+/// that keeps its ledger, audit log and plan count in it, as
+/// `bacnet mcp serve` does, asks first (#2969). On Unix it must be a real
+/// directory of this user's, and one looser than 0700 is narrowed to it. On
+/// Windows only this user, SYSTEM and Administrators may list or change it,
+/// or read or change what is made in it, and nothing is narrowed. The error
+/// says what to change.
+pub fn check_workspace(dir: &Path) -> Result<(), AttachError> {
+    platform::check_workspace(dir)
+}
 
 /// How many agents may be attached at once; another is refused.
 pub const MAX_AGENTS: usize = 8;

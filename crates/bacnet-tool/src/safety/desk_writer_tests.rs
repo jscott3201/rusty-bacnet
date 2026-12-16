@@ -51,7 +51,13 @@ async fn a_revert_waits_for_another_writers_later_change() {
     let done = desk
         .revert(&lab.client, &lab.rate, &Armed, |e| e.id == mine.id)
         .await;
-    let [(_, Outcome::NotSent(why))] = done.as_slice() else {
+    let [
+        Undone {
+            outcome: Outcome::NotSent(why),
+            ..
+        },
+    ] = done.as_slice()
+    else {
         panic!("{done:?}");
     };
     assert!(why.starts_with(OVERTAKEN), "{why}");
@@ -72,7 +78,7 @@ async fn a_revert_waits_for_another_writers_later_change() {
     assert_eq!(last["outcome"]["result"], "not-sent", "{last}");
 
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
-    let outcomes: Vec<(u64, &Outcome)> = done.iter().map(|(e, o)| (e.id, o)).collect();
+    let outcomes: Vec<(u64, &Outcome)> = done.iter().map(|d| (d.entry.id, &d.outcome)).collect();
     assert_eq!(
         outcomes,
         [(theirs.id, &Outcome::Ack), (mine.id, &Outcome::Ack)]

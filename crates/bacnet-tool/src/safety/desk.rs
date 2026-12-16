@@ -9,9 +9,14 @@
 //! and when it has gone through a [`Caller`]; the desk checks the level
 //! again before it sends anything.
 //!
+//! Nothing goes out that the audit log and the ledger couldn't record
+//! first (#2969). The log comes first: a write or a revert whose `sending`
+//! record can't be written isn't sent, and the ledger isn't touched.
+//!
 //! Sending never watches for the caller going away once a request is out:
 //! a write already sent always gets its outcome into the ledger and the
-//! audit log, even if nobody hears of it.
+//! audit log, even if nobody hears of it. Should that last record fail, the
+//! result says so ([`Sent::audit`]), since nothing can call the write back.
 //!
 //! A write goes by its [`WriteSpec::address`] (#2560): its pre-images are
 //! read there, its turn is taken at that address's gate, its requests go
@@ -37,7 +42,7 @@ use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin, Place};
 use super::lock::{Marker, WorkspaceLock, lock, serving};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
 use super::plan::{self, PRE_READ, PreRead};
-use super::send::{item_json, send, write_property};
+use super::send::{item_json, revert_json, send, write_property};
 use super::{Gate, Level, Outcome, Planned, Preview, Stored, WriteSpec, run_id};
 use bacnet_ops::DeviceAddress;
 use bacnet_ops::client::Wanted;
@@ -225,6 +230,47 @@ pub struct Sent {
     pub outcome: Outcome,
     /// The ledger entry, while it is in effect.
     pub entry: Option<u64>,
+    /// Why the audit log doesn't hold this outcome, when recording it there
+    /// failed (#2969). The outcome stands all the same: a write already
+    /// sent isn't undone for it.
+    pub audit: Option<String>,
+}
+
+impl Sent {
+    /// One line for a person: [`Outcome::describe`], and that the audit log
+    /// doesn't hold it when it doesn't.
+    pub fn describe(&self) -> String {
+        let outcome = self.outcome.describe();
+        match &self.audit {
+            None => outcome,
+            Some(why) => format!("{outcome}; not recorded in the audit log: {why}"),
+        }
+    }
+}
+
+/// One entry's revert ([`Desk::revert`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Undone {
+    /// The entry, as the ledger held it when the revert came to it.
+    pub entry: Entry,
+    /// How putting its old value back ended; [`Outcome::Ack`] took the
+    /// entry out of the ledger.
+    pub outcome: Outcome,
+    /// Why the audit log doesn't hold this outcome, as [`Sent::audit`].
+    pub audit: Option<String>,
+}
+
+impl From<Undone> for Sent {
+    /// The revert as the write it is, for a front end that shows both.
+    fn from(undone: Undone) -> Self {
+        let held = undone.outcome.applied() != Some(true);
+        Self {
+            label: undone.entry.label(),
+            entry: held.then_some(undone.entry.id),
+            outcome: undone.outcome,
+            audit: undone.audit,
+        }
+    }
 }
 
 /// A workspace's ledger, audit log and lock.
@@ -372,10 +418,8 @@ impl Desk {
     /// Append an audit record for `caller`, with its fields; a failure is
     /// logged, never fatal.
     pub async fn record(&self, caller: &dyn Caller, event: &str, fields: Value) {
-        if self.audit.is_some()
-            && let Err(error) = self.try_record(caller, event, fields).await
-        {
-            tracing::error!("{error}");
+        if self.audit.is_some() {
+            let _ = self.recorded(caller, event, fields).await;
         }
     }
 
@@ -482,19 +526,45 @@ impl Desk {
     /// Record every write of `preview` as not sent, and why.
     pub async fn not_sent(&self, caller: &dyn Caller, preview: &Preview, why: &str) -> Vec<Sent> {
         let outcome = Outcome::NotSent(why.into());
+        let mut sent = Vec::with_capacity(preview.items.len());
         for item in &preview.items {
-            self.audit_write(caller, preview, item, "write", &outcome)
+            let recorded = self
+                .audit_write(caller, preview, item, "write", Some(&outcome))
                 .await;
-        }
-        preview
-            .items
-            .iter()
-            .map(|item| Sent {
+            sent.push(Sent {
                 label: item.label(),
                 outcome: outcome.clone(),
                 entry: None,
-            })
-            .collect()
+                audit: recorded.err(),
+            });
+        }
+        sent
+    }
+
+    /// The ledger, given the writes `ids` of `preview` just now, couldn't be
+    /// saved (`error`), so none goes: put it back as `backup` has it, and
+    /// record each write as not sent. The save may have failed only at the
+    /// directory sync, with the `sending` rows in the file, so the file is
+    /// put back too, as far as it can be: when that fails as well, the
+    /// result says what the file holds, read back from it.
+    async fn withdraw(
+        &mut self,
+        caller: &dyn Caller,
+        preview: &Preview,
+        (ids, backup): (&[u64], &[Entry]),
+        error: &str,
+    ) -> Vec<Sent> {
+        let mut why = format!("the ledger could not be saved: {error}");
+        if let Some(ledger) = &mut self.ledger {
+            for id in ids {
+                ledger.finish(*id, Some(false), backup);
+            }
+            if let Err(error) = ledger.save() {
+                tracing::error!("{error}");
+                why.push_str(ledger.file_after_failure(ids));
+            }
+        }
+        self.not_sent(caller, preview, &why).await
     }
 
     /// Send a confirmed preview and record each outcome: read the targets
@@ -530,6 +600,7 @@ impl Desk {
                     label: item.label(),
                     outcome: Outcome::NotSent(STALE.into()),
                     entry: None,
+                    audit: None,
                 })
                 .collect();
         }
@@ -538,10 +609,11 @@ impl Desk {
 
     /// Send `preview`, read just now, through the ledger and the audit
     /// log: check the caller again (the session may have expired during
-    /// the read), record each write as `sending` (nothing goes out that the
-    /// ledger couldn't record first), send, then settle and record each
-    /// outcome. [`execute`](Self::execute) reads the targets again first; a
-    /// front end that has just read them calls this directly.
+    /// the read), record each write as `sending` in the log and then the
+    /// ledger (nothing goes out that either couldn't record first, #2969:
+    /// one that can't be leaves the whole preview unsent), send, then settle
+    /// and record each outcome. [`execute`](Self::execute) reads the targets
+    /// again first; a front end that has just read them calls this directly.
     pub async fn commit<T: TransportPort + 'static>(
         &mut self,
         client: &BACnetClient<T>,
@@ -552,6 +624,20 @@ impl Desk {
         if let Some(why) = caller.refusal() {
             // The session expired or was disarmed during the re-read.
             return self.not_sent(caller, preview, &why).await;
+        }
+        if self.ledger.is_none() {
+            return Vec::new();
+        }
+        // The audit log first, every write of the preview before any goes
+        // (#2969): a record that fails leaves the ledger and its file alone.
+        for item in &preview.items {
+            let recorded = self
+                .audit_write(caller, preview, item, "sending", None)
+                .await;
+            if let Err(error) = recorded {
+                let why = format!("it could not be recorded first: {error}");
+                return self.not_sent(caller, preview, &why).await;
+            }
         }
         let ledger = self.ledger.as_ref();
         let place = place(client, ledger, &preview.address, preview.device).await;
@@ -566,31 +652,12 @@ impl Desk {
             .iter()
             .map(|item| ledger.begin(item, run_id(), &at, place, writer))
             .collect();
-        // Nothing goes out that the ledger couldn't record first, nor
-        // anything it couldn't load again (#2985).
+        // Nor does anything the ledger couldn't record first, or couldn't
+        // load again (#2985).
         if let Err(error) = ledger.save_recorded() {
             tracing::error!("{error}");
-            for id in &ids {
-                ledger.finish(*id, Some(false), &backup);
-            }
-            // The save may have failed only at the directory sync, with
-            // the `sending` rows already in the file: put the file back as
-            // it was, so it doesn't claim a write that never went. Should
-            // this save fail before its rename too, the next holder of the
-            // lock settles those rows as unknown.
-            self.save();
-            let why = format!("the ledger could not be saved: {error}");
-            return self.not_sent(caller, preview, &why).await;
-        }
-        for item in &preview.items {
-            self.audit_write(
-                caller,
-                preview,
-                item,
-                "sending",
-                &Outcome::NotSent(String::new()),
-            )
-            .await;
+            let recorded = (ids.as_slice(), backup.as_slice());
+            return self.withdraw(caller, preview, recorded, &error).await;
         }
         // By now the write is on disk in both the ledger and the audit log.
         caller.ledger_changed(&self.entries()).await;
@@ -605,6 +672,7 @@ impl Desk {
             }
             Err(error) => vec![Outcome::NotSent(error.to_string()); preview.items.len()],
         };
+        let mut unrecorded = Vec::with_capacity(outcomes.len());
         for ((item, id), outcome) in preview.items.iter().zip(&ids).zip(&outcomes) {
             if let Some(ledger) = &mut self.ledger {
                 ledger.finish(*id, outcome.applied(), &backup);
@@ -617,8 +685,10 @@ impl Desk {
             } else {
                 "write"
             };
-            self.audit_write(caller, preview, item, event, outcome)
+            let recorded = self
+                .audit_write(caller, preview, item, event, Some(outcome))
                 .await;
+            unrecorded.push(recorded.err());
         }
         self.save();
         let held = |id: &u64| {
@@ -631,36 +701,55 @@ impl Desk {
             .iter()
             .zip(ids)
             .zip(outcomes)
-            .map(|((item, id), outcome)| Sent {
+            .zip(unrecorded)
+            .map(|(((item, id), outcome), audit)| Sent {
                 label: item.label(),
                 outcome,
                 entry: held(&id).then_some(id),
+                audit,
             })
             .collect()
     }
 
-    /// One write's audit record. `sending` carries no outcome yet.
-    pub(crate) async fn audit_write(
+    /// One write's audit record: `sending`, before it goes, carries no
+    /// `outcome` yet. A failure is logged, and returned.
+    async fn audit_write(
         &self,
         caller: &dyn Caller,
         preview: &Preview,
         item: &Planned,
         event: &str,
-        outcome: &Outcome,
-    ) {
+        outcome: Option<&Outcome>,
+    ) -> Result<(), String> {
         let mut fields = item_json(item);
         if let Value::Object(map) = &mut fields {
             map.insert("service".into(), json!(preview.service()));
             map.insert("tier".into(), json!(preview.gate.name()));
-            if event != "sending" {
+            if let Some(outcome) = outcome {
                 map.insert("outcome".into(), outcome.json());
             }
         }
-        self.record(caller, event, fields).await;
+        self.recorded(caller, event, fields).await
     }
 
-    /// Undo the entries `chosen` picks, latest write first, each recorded;
-    /// each with its outcome. An entry undone leaves the ledger. One that
+    /// [`try_record`](Self::try_record), its failure logged too.
+    async fn recorded(
+        &self,
+        caller: &dyn Caller,
+        event: &str,
+        fields: Value,
+    ) -> Result<(), String> {
+        let recorded = self.try_record(caller, event, fields).await;
+        if let Err(error) = &recorded {
+            tracing::error!("{error}");
+        }
+        recorded
+    }
+
+    /// Undo the entries `chosen` picks, latest write first, each recorded
+    /// before it goes (as `sending`: one that can't be isn't sent, and its
+    /// entry stays, #2969) and again with its outcome. An entry undone
+    /// leaves the ledger. One that
     /// another writer's later entry for its target stands in the way of
     /// ([`Ledger::later`]) is left, with nothing sent ([`OVERTAKEN`]), and
     /// so is one a later entry of its own writer does ([`NEWER_FIRST`]).
@@ -670,7 +759,7 @@ impl Desk {
         rate: &RequestLimits,
         caller: &dyn Caller,
         chosen: impl Fn(&Entry) -> bool,
-    ) -> Vec<(Entry, Outcome)> {
+    ) -> Vec<Undone> {
         let entries: Vec<Entry> = self
             .ledger
             .as_ref()
@@ -696,7 +785,8 @@ impl Desk {
                 (None, _) => Outcome::NotSent(UNKNOWN_PRE_IMAGE.into()),
                 (Some(_), Some(why)) => Outcome::NotSent(why),
                 (Some(undo), None) => {
-                    revert_entry(client, rate, caller, (&entry, undo), &mut asked).await
+                    self.revert_entry(client, rate, caller, (&entry, undo), &mut asked)
+                        .await
                 }
             };
             if outcome.applied() == Some(true) {
@@ -705,57 +795,61 @@ impl Desk {
                 }
                 self.save();
             }
-            let fields = json!({
-                "ledger_id": entry.id,
-                "target": entry.label(),
-                "address": entry.address.as_ref().map(ToString::to_string),
-                "service": "WriteProperty",
-                "priority": entry.priority,
-                "params": { "value": entry.undo().map(|u| u.text) },
-                "pre_image": { "written": entry.written.text },
-                "outcome": outcome.json(),
+            let mut fields = revert_json(&entry);
+            fields["outcome"] = outcome.json();
+            let audit = self.recorded(caller, "revert", fields).await.err();
+            done.push(Undone {
+                entry,
+                outcome,
+                audit,
             });
-            self.record(caller, "revert", fields).await;
-            done.push((entry, outcome));
         }
         done
     }
-}
 
-/// Put `undo` back for `entry`: find where its device is, let the caller
-/// refuse that address, take the turn there (asking a local address with no
-/// row which device it is, once per address in `asked`), read the target in
-/// that turn (#2968: one that holds neither what the entry wrote nor the old
-/// value was changed by someone since, and is left), then write.
-async fn revert_entry<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    rate: &RequestLimits,
-    caller: &dyn Caller,
-    (entry, undo): (&Entry, Stored),
-    asked: &mut Asked,
-) -> Outcome {
-    let Some(object) = entry.object() else {
-        return Outcome::NotSent(UNKNOWN_PRE_IMAGE.into());
-    };
-    let gate = |claim: &DeviceAddress| caller.claim_refusal(entry, claim);
-    let at = match revert_address(client, rate, entry, caller.may_look(), &gate).await {
-        Ok(at) => at,
-        Err(unsent) => return Outcome::NotSent(caller.unsent_text(entry, &unsent)),
-    };
-    if let Some(why) = caller.revert_refusal(entry, &at) {
-        return Outcome::NotSent(why);
+    /// Put `undo` back for `entry`: find where its device is, let the caller
+    /// refuse that address, take the turn there (asking a local address with no
+    /// row which device it is, once per address in `asked`), read the target in
+    /// that turn (#2968: one that holds neither what the entry wrote nor the old
+    /// value was changed by someone since, and is left), record that the write
+    /// goes (one that can't be recorded doesn't, #2969), then write.
+    async fn revert_entry<T: TransportPort + 'static>(
+        &self,
+        client: &BACnetClient<T>,
+        rate: &RequestLimits,
+        caller: &dyn Caller,
+        (entry, undo): (&Entry, Stored),
+        asked: &mut Asked,
+    ) -> Outcome {
+        let Some(object) = entry.object() else {
+            return Outcome::NotSent(UNKNOWN_PRE_IMAGE.into());
+        };
+        let gate = |claim: &DeviceAddress| caller.claim_refusal(entry, claim);
+        let at = match revert_address(client, rate, entry, caller.may_look(), &gate).await {
+            Ok(at) => at,
+            Err(unsent) => return Outcome::NotSent(caller.unsent_text(entry, &unsent)),
+        };
+        if let Some(why) = caller.revert_refusal(entry, &at) {
+            return Outcome::NotSent(why);
+        }
+        let held = match turn_asking(client, rate, &at, entry.device, asked).await {
+            Ok(held) => held,
+            Err(error) => return Outcome::NotSent(error.to_string()),
+        };
+        if let Some(why) = super::undo::changed(client, &at, (entry, object), &undo).await {
+            return Outcome::NotSent(why);
+        }
+        let recorded = self.recorded(caller, "sending", revert_json(entry)).await;
+        if let Err(error) = recorded {
+            return Outcome::NotSent(format!(
+                "it could not be recorded first, so the entry stays: {error}"
+            ));
+        }
+        let target = (object, entry.property(), entry.index);
+        let result = write_property(client, &at, target, undo.bytes, entry.priority).await;
+        drop(held);
+        Outcome::of(&result)
     }
-    let held = match turn_asking(client, rate, &at, entry.device, asked).await {
-        Ok(held) => held,
-        Err(error) => return Outcome::NotSent(error.to_string()),
-    };
-    if let Some(why) = super::undo::changed(client, &at, (entry, object), &undo).await {
-        return Outcome::NotSent(why);
-    }
-    let target = (object, entry.property(), entry.index);
-    let result = write_property(client, &at, target, undo.bytes, entry.priority).await;
-    drop(held);
-    Outcome::of(&result)
 }
 
 /// Read what `specs` need and plan them, the slots the writer `ledger`

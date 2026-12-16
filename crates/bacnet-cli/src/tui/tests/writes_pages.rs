@@ -453,7 +453,12 @@ fn a_long_notice_leaves_the_list_its_room() {
     };
     // Labels of their own, so the notice never reads as a listed entry.
     let left = (1..=12)
-        .map(|n| (format!("change {n}"), crate::tui::safety::Outcome::Timeout))
+        .map(|n| bacnet_tool::safety::desk::Sent {
+            label: format!("change {n}"),
+            outcome: crate::tui::safety::Outcome::Timeout,
+            entry: Some(n),
+            audit: None,
+        })
         .collect();
     let failed = 12;
     worker(

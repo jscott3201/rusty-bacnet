@@ -39,7 +39,21 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-use super::pipe::Sid;
+use super::acl::{
+    self, ACCESS_ALLOWED, ACCESS_DENIED, Ace, Sid, private_dir, private_file, rights,
+};
+
+/// `acl.rs` numbers the rights itself, so that it builds on every platform:
+/// they are the system's.
+const _: () = {
+    assert!(rights::LIST == FILE_LIST_DIRECTORY && rights::ADD_FILE == FILE_ADD_FILE);
+    assert!(rights::ADD_SUBDIRECTORY == FILE_ADD_SUBDIRECTORY);
+    assert!(rights::WRITE_EA == FILE_WRITE_EA && rights::DELETE_CHILD == FILE_DELETE_CHILD);
+    assert!(rights::WRITE_ATTRIBUTES == FILE_WRITE_ATTRIBUTES && rights::DELETE == DELETE);
+    assert!(rights::WRITE_DAC == WRITE_DAC && rights::WRITE_OWNER == WRITE_OWNER);
+    assert!(rights::GENERIC_ALL == GENERIC_ALL && rights::GENERIC_WRITE == GENERIC_WRITE);
+    assert!(rights::GENERIC_READ == GENERIC_READ && acl::INHERIT_ONLY as u32 == INHERIT_ONLY_ACE);
+};
 
 /// The user this process runs as: its token's user SID.
 pub(crate) fn own_sid() -> io::Result<Sid> {
@@ -355,22 +369,7 @@ pub(super) fn owner_of(handle: &impl AsRawHandle) -> io::Result<Sid> {
     owner
 }
 
-/// An entry of an access or label list.
-#[derive(Debug)]
-pub(super) struct Ace {
-    /// Allowed, denied, audit, label, or a kind with another layout.
-    pub(super) kind: u8,
-    /// Its inheritance flags.
-    pub(super) flags: u8,
-    /// Its mask and SID, for the kinds laid out as a header, a mask and a
-    /// SID ([`laid_out_plainly`]); none for other kinds.
-    pub(super) mask: Option<u32>,
-    pub(super) sid: Option<Sid>,
-}
-
-/// The entry kinds this module tells apart.
-pub(super) const ACCESS_ALLOWED: u8 = 0;
-pub(super) const ACCESS_DENIED: u8 = 1;
+/// The other entry kinds laid out as an allow or deny entry is.
 const SYSTEM_AUDIT: u8 = 2;
 const SYSTEM_MANDATORY_LABEL: u8 = 0x11;
 
@@ -492,106 +491,11 @@ fn file_security(handle: &impl AsRawHandle) -> io::Result<(Sid, Vec<Ace>)> {
     Ok(found)
 }
 
-/// The local SYSTEM account (S-1-5-18) and the local Administrators group
-/// (S-1-5-32-544): they may read anything anyway, through their
-/// privileges, so a file or directory open to them is still private.
-const SYSTEM: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
-const ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0];
-
-/// Whether `sid` is `own`, SYSTEM or the Administrators group.
-fn trusted(sid: &Sid, own: &Sid) -> bool {
-    sid == own || sid.0 == SYSTEM || sid.0 == ADMINISTRATORS
-}
-
-/// A SID for a message, with its well-known name where it has one.
-fn shown(sid: &Sid) -> String {
-    let plain = sid.to_string();
-    let name = match plain.as_str() {
-        "S-1-1-0" => "Everyone",
-        "S-1-5-7" => "Anonymous Logon",
-        "S-1-5-11" => "Authenticated Users",
-        "S-1-5-18" => "SYSTEM",
-        "S-1-5-32-544" => "Administrators",
-        "S-1-5-32-545" => "Users",
-        "S-1-3-0" => "CREATOR OWNER",
-        "S-1-3-4" => "OWNER RIGHTS",
-        _ => return plain,
-    };
-    format!("{name} ({plain})")
-}
-
-/// Who an entry names, for a message.
-fn named(ace: &Ace) -> String {
-    ace.sid
-        .as_ref()
-        .map_or_else(|| format!("an entry of kind {}", ace.kind), shown)
-}
-
-/// The salt file's owner and access list must be `own`'s: owned by it,
-/// and allowing nobody but it, SYSTEM and the Administrators group
-/// anything. Deny entries change nothing; an entry of a kind this module
-/// can't read is taken as a grant.
-pub(super) fn private_file(owner: &Sid, list: &[Ace], own: &Sid) -> Result<(), String> {
-    if owner != own {
-        return Err(format!("it is owned by {}", shown(owner)));
-    }
-    let harmless = |ace: &&Ace| {
-        ace.kind == ACCESS_DENIED
-            || (ace.kind == ACCESS_ALLOWED && ace.sid.as_ref().is_some_and(|s| trusted(s, own)))
-    };
-    match list.iter().find(|ace| !harmless(ace)) {
-        Some(ace) => Err(format!("its access list has an entry for {}", named(ace))),
-        None => Ok(()),
-    }
-}
-
 /// Whether the file `file` (the pipe's salt or nonce) passes
 /// [`private_file`].
 pub(super) fn check_private_file(file: &File, own: &Sid) -> io::Result<()> {
     let (owner, list) = file_security(file)?;
     private_file(&owner, &list, own).map_err(io::Error::other)
-}
-
-/// What no one but the user, SYSTEM and the Administrators group may do
-/// to the workspace: list it, add to it, delete in it, change its
-/// attributes, delete it, or change its access list or owner.
-pub(super) const FORBIDDEN: u32 = FILE_LIST_DIRECTORY
-    | FILE_ADD_FILE
-    | FILE_ADD_SUBDIRECTORY
-    | FILE_WRITE_EA
-    | FILE_DELETE_CHILD
-    | FILE_WRITE_ATTRIBUTES
-    | DELETE
-    | WRITE_DAC
-    | WRITE_OWNER
-    | GENERIC_READ
-    | GENERIC_WRITE
-    | GENERIC_ALL;
-
-/// The workspace's owner and access list must keep others out: owned by
-/// `own`, SYSTEM or the Administrators group, and granting nobody else
-/// any of [`FORBIDDEN`]. An entry that only passes to what the directory
-/// holds, or denies, changes nothing; one of a kind this module can't
-/// read is taken as a grant. The message completes "the workspace …".
-pub(super) fn private_dir(owner: &Sid, list: &[Ace], own: &Sid) -> Result<(), String> {
-    if !trusted(owner, own) {
-        return Err(format!("is owned by {}", shown(owner)));
-    }
-    let open = list.iter().find(|ace| {
-        let applies = u32::from(ace.flags) & INHERIT_ONLY_ACE == 0;
-        let harmless = ace.kind == ACCESS_DENIED
-            || (ace.kind == ACCESS_ALLOWED
-                && (ace.mask.is_some_and(|m| m & FORBIDDEN == 0)
-                    || ace.sid.as_ref().is_some_and(|s| trusted(s, own))));
-        applies && !harmless
-    });
-    match open {
-        Some(ace) => Err(format!(
-            "is open to other users: its access list lets {} list or change it",
-            named(ace)
-        )),
-        None => Ok(()),
-    }
 }
 
 /// Whether the workspace `dir` passes [`private_dir`] and is a plain

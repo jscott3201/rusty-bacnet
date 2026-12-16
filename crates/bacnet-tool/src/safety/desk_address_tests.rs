@@ -500,7 +500,7 @@ async fn a_ledger_from_before_addresses_loads_and_reverts_by_instance() {
     // Nobody claims 7 yet: one Who-Is for it, then not sent.
     let lab = lab().await;
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
-    assert!(matches!(done[0].1, Outcome::NotSent(_)), "{done:?}");
+    assert!(matches!(done[0].outcome, Outcome::NotSent(_)), "{done:?}");
     let broadcasts = lab.sent.broadcasts();
     assert_eq!(broadcasts.len(), 1);
     assert!(matches!(
@@ -513,7 +513,7 @@ async fn a_ledger_from_before_addresses_loads_and_reverts_by_instance() {
     lab.sent.clear();
     lab.client.add_device(DEVICE, &A).await.unwrap();
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
-    assert_eq!(done[0].1, Outcome::Ack, "{done:?}");
+    assert_eq!(done[0].outcome, Outcome::Ack, "{done:?}");
     assert!(lab.sent.broadcasts().is_empty());
     let frames = lab.sent.unicasts();
     // The slot read first (#2968), then the write, both at A.
@@ -559,7 +559,7 @@ async fn a_revert_after_a_restart_goes_to_the_entrys_address() {
     let lab = lab().await;
     let mut desk = Desk::open(Some(dir.path()), context(), Origin::default());
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
-    assert_eq!(done[0].1, Outcome::Ack, "{done:?}");
+    assert_eq!(done[0].outcome, Outcome::Ack, "{done:?}");
     assert!(lab.sent.broadcasts().is_empty(), "no Who-Is");
     let (rp, wp) = (
         ConfirmedServiceChoice::READ_PROPERTY,
@@ -579,7 +579,7 @@ async fn a_revert_after_a_restart_goes_to_the_entrys_address() {
     lab.sent.clear();
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
     assert!(
-        matches!(&done[0].1, Outcome::NotSent(why) if why.contains("2:0x05")),
+        matches!(&done[0].outcome, Outcome::NotSent(why) if why.contains("2:0x05")),
         "{done:?}"
     );
     let broadcasts = lab.sent.broadcasts();
@@ -608,6 +608,9 @@ mod ledger_file;
 
 #[path = "desk_writer_tests.rs"]
 mod writers;
+
+#[path = "desk_audit_tests.rs"]
+mod audit_log;
 
 /// A write to a station at an address the one-station mark lifts (#2738)
 /// goes through its router to the network and MAC the address names: the
@@ -728,7 +731,7 @@ async fn an_old_entry_is_not_reverted_where_another_device_claims_it() {
     lab.inbox.send(i_am(&B, DEVICE)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     let done = desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await;
-    let Outcome::NotSent(why) = &done[0].1 else {
+    let Outcome::NotSent(why) = &done[0].outcome else {
         panic!("{done:?}");
     };
     assert!(

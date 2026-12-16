@@ -464,6 +464,169 @@ fn serve_with_a_profile_refuses_the_share_port_flag() {
         "site",
         "--share-port",
     ]);
-    let refused = from_profile(&flag, "site").err();
+    let (_dir, store) = store_with(None);
+    let refused = from_profile(&flag, &store, "site").err();
     assert_eq!(refused.as_deref(), Some(FLAGS_WITH_PROFILE));
+}
+
+/// A profile that sets `writes = "never"` and offers agents writes with
+/// `mcp_writes = "elicit"` (#2969) is refused before anyone is asked: by
+/// `authorize`, which records nothing, and by `serve`, whether or not an
+/// earlier release authorized it. The message names both keys. Its
+/// workspace isn't made, so nothing was locked or sent. Either change the
+/// message gives lets the authorized profile serve as it stands, so the
+/// message asks for no new authorization.
+#[test]
+fn writes_never_refuses_a_profile_that_offers_agents_writes() {
+    use crate::tui::profile::Safety;
+    let offering = McpSection {
+        mcp_writes: McpChoice::Elicit,
+        mcp_arm: McpChoice::Elicit,
+        ..McpSection::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().to_path_buf());
+    let never = |section: McpSection| Profile {
+        safety: Safety::READ_ONLY,
+        mcp: Some(Box::new(section)),
+        ..Profile::default()
+    };
+    let serve = |store: &Store| {
+        let cli = ["bacnet", "mcp", "serve", "--stdio", "--profile", "site"];
+        from_profile(&crate::tui::profile::tests::cli(&cli), store, "site").map(|(_, p, _)| p)
+    };
+    let names_both = |error: &str| {
+        for key in [
+            "writes = \"never\" in [safety]",
+            "mcp_writes = \"elicit\" in [mcp]",
+        ] {
+            assert!(error.contains(key), "{error}");
+        }
+        assert!(!error.contains("bacnet mcp authorize"), "{error}");
+    };
+
+    store.save("site", &never(offering.clone()), true).unwrap();
+    let mut person = typed(true, Some("site"));
+    let refused = authorize(&store, "site", &mut person).unwrap_err();
+    names_both(&refused.to_string());
+    assert!(person.asked.is_empty(), "refused before it asks");
+    assert!(!authorized(&store));
+    names_both(&serve(&store).unwrap_err());
+
+    // Authorized by a release that didn't look at [safety].
+    let mut earlier = never(offering.clone());
+    let link = earlier.link();
+    earlier.mcp.as_mut().unwrap().authorize(1, link);
+    store.save("site", &earlier, false).unwrap();
+    assert!(authorized(&store), "its consent still stands");
+    names_both(&serve(&store).unwrap_err());
+    assert!(!store.workspace_path("site").unwrap().exists());
+
+    // Each of the two changes the message gives lets it serve: without
+    // writes, or with them.
+    let mut reads = earlier.clone();
+    let section = reads.mcp.as_mut().unwrap();
+    (section.mcp_writes, section.mcp_arm) = (McpChoice::Never, McpChoice::Never);
+    let mut writes = earlier;
+    writes.safety = Safety::default();
+    for (profile, mode) in [(reads, WriteMode::Never), (writes, WriteMode::Elicit)] {
+        store.save("site", &profile, false).unwrap();
+        assert_eq!(serve(&store).unwrap().writes.mode, mode);
+    }
+}
+
+/// A link at `link` to the directory `real`: a symbolic link, or on Windows
+/// a junction, which needs no privilege.
+fn link_dir(real: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(real, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, real])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// `mcp serve` of the authorized profile `site` in `store`, up to its
+/// transport: what it would serve, or why it doesn't.
+fn serving_site(store: &Store) -> Result<PathBuf, String> {
+    let cli = ["bacnet", "mcp", "serve", "--stdio", "--profile", "site"];
+    from_profile(&crate::tui::profile::tests::cli(&cli), store, "site").map(|(_, _, dir)| dir)
+}
+
+/// The stdio server checks an existing workspace as the TUI's listener does
+/// (#2969): one that is a link to somewhere else is refused, saying what to
+/// change, with nothing made where it points; the same directory put there
+/// itself is served.
+#[test]
+fn serving_refuses_a_workspace_that_is_a_link() {
+    let (_dir, store) = store_with(Some(McpSection::default()));
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let workspace = store.workspace_path("site").unwrap();
+    std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+    link_dir(elsewhere.path(), &workspace);
+
+    let error = serving_site(&store).unwrap_err();
+    assert!(
+        error.contains("symbolic link") && error.contains(&workspace.display().to_string()),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+
+    #[cfg(unix)]
+    std::fs::remove_file(&workspace).unwrap();
+    #[cfg(windows)]
+    std::fs::remove_dir(&workspace).unwrap();
+    assert_eq!(serving_site(&store).unwrap(), workspace);
+}
+
+/// Authorizing a plan checks the workspace the same way before it starts the
+/// plan's write count there (#2969): one that is a link is refused, with no
+/// count written where it points and no consent recorded.
+#[test]
+fn authorizing_a_plan_refuses_a_workspace_that_is_a_link() {
+    use crate::tui::profile::mcp::McpPlan;
+    let (_dir, store) = store_with(Some(McpSection {
+        mcp_writes: McpChoice::Elicit,
+        plan: Some(McpPlan {
+            devices: vec!["1201".into()],
+            properties: vec!["present-value".into()],
+            priority_min: 8,
+            priority_max: 16,
+            max_writes: 5,
+            hours: 1,
+            reason: None,
+        }),
+        ..McpSection::default()
+    }));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let workspace = store.workspace_path("site").unwrap();
+    std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+    link_dir(elsewhere.path(), &workspace);
+
+    let error = authorize(&store, "site", &mut typed(true, Some("site"))).unwrap_err();
+    assert!(error.to_string().contains("symbolic link"), "{error}");
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    assert!(!authorized(&store));
+}
+
+/// A workspace of this user's that others may open is narrowed to 0700
+/// before the server serves from it, as the TUI's listener narrows it.
+#[cfg(unix)]
+#[test]
+fn serving_narrows_a_loose_workspace() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_dir, store) = store_with(Some(McpSection::default()));
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    let workspace = store.workspace("site").unwrap();
+    let loose = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(&workspace, loose).unwrap();
+    serving_site(&store).unwrap();
+    let mode = std::fs::metadata(&workspace).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
 }

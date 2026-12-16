@@ -115,7 +115,7 @@ async fn learn(lab: &Lab, network: u16) {
 }
 
 /// Revert every entry; true when each was acknowledged.
-async fn revert_all(desk: &mut Desk, lab: &Lab) -> Vec<(Entry, Outcome)> {
+async fn revert_all(desk: &mut Desk, lab: &Lab) -> Vec<Undone> {
     desk.revert(&lab.client, &lab.rate, &Armed, |_| true).await
 }
 
@@ -151,7 +151,7 @@ async fn revert_all_after_an_old_entry_and_a_new_one_restores_the_original() {
 
     lab.sent.clear();
     let done = revert_all(&mut desk, &lab).await;
-    assert!(done.iter().all(|(_, o)| *o == Outcome::Ack), "{done:?}");
+    assert!(done.iter().all(|d| d.outcome == Outcome::Ack), "{done:?}");
     assert_eq!(
         writes(&lab.sent),
         [
@@ -192,7 +192,7 @@ async fn an_entry_in_routed_form_on_this_network_takes_the_write_at_its_station(
 
     lab.sent.clear();
     let done = revert_all(&mut desk, &lab).await;
-    assert!(done.iter().all(|(_, o)| *o == Outcome::Ack), "{done:?}");
+    assert!(done.iter().all(|d| d.outcome == Outcome::Ack), "{done:?}");
     assert_eq!(
         writes(&lab.sent),
         [
@@ -310,13 +310,16 @@ async fn a_revert_asks_each_address_with_no_row_once() {
         let mut desk = Desk::open(Some(dir.path()), context(), Origin::default());
         let done = revert_all(&mut desk, &lab).await;
         if identity.is_some() {
-            assert!(done.iter().all(|(_, o)| *o == Outcome::Ack), "{done:?}");
+            assert!(done.iter().all(|d| d.outcome == Outcome::Ack), "{done:?}");
             // Asked once; each slot read first (#2968), then written.
             let (read, write) = ((rp, A.to_vec()), (wp, A.to_vec()));
             let sent = [read.clone(), read.clone(), write.clone(), read, write];
             assert_eq!(requests(&lab.sent), sent);
         } else {
-            assert!(done.iter().all(|(_, o)| matches!(o, Outcome::NotSent(_))));
+            assert!(
+                done.iter()
+                    .all(|d| matches!(d.outcome, Outcome::NotSent(_)))
+            );
             assert_eq!(requests(&lab.sent), [(rp, A.to_vec())], "asked once");
         }
     }
@@ -352,7 +355,7 @@ async fn a_caller_refuses_a_revert_before_anything_is_sent() {
         .revert(&lab.client, &lab.rate, &Refusing, |_| true)
         .await;
     assert_eq!(
-        done[0].1,
+        done[0].outcome,
         Outcome::NotSent("not device 7 at 10.0.0.2:47808".into())
     );
     assert!(lab.sent.is_empty(), "no identity read, no write");

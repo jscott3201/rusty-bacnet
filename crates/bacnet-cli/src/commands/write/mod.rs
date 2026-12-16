@@ -167,16 +167,18 @@ fn request(cli: &Cli) -> Result<(&str, desk::Request), Box<dyn std::error::Error
 
 /// Print each write's outcome: `OK` and the ledger entries that keep what
 /// was there, or, when a write wasn't acknowledged, an error naming each
-/// such write and how it ended.
+/// such write and how it ended. A write whose outcome isn't in the audit log
+/// went all the same: its line on stderr, or its `audit` in JSON, says why
+/// (#2969).
 #[cfg(feature = "tui")]
 fn print(done: &desk::Done, format: OutputFormat) -> Result<(), Box<dyn std::error::Error>> {
     use bacnet_tool::safety::Outcome;
-    let failed: Vec<String> = (done.sent.iter())
-        .filter(|sent| sent.outcome != Outcome::Ack)
-        .map(|sent| format!("{}: {}", sent.label, sent.outcome.describe()))
-        .collect();
-    if !failed.is_empty() {
-        return Err(failed.join("; ").into());
+    if done.sent.iter().any(|sent| sent.outcome != Outcome::Ack) {
+        let told: Vec<String> = (done.sent.iter())
+            .filter(|sent| sent.outcome != Outcome::Ack || sent.audit.is_some())
+            .map(|sent| format!("{}: {}", sent.label, sent.describe()))
+            .collect();
+        return Err(told.join("; ").into());
     }
     match format {
         OutputFormat::Table => {
@@ -187,17 +189,27 @@ fn print(done: &desk::Done, format: OutputFormat) -> Result<(), Box<dyn std::err
                     |id| format!(" (ledger entry {id})"),
                 );
                 println!("  {}{entry}", sent.label);
+                if let Some(why) = &sent.audit {
+                    crate::output::print_error(&format!(
+                        "{} was written, but not recorded in the audit log: {why}",
+                        sent.label
+                    ));
+                }
             }
         }
         OutputFormat::Json => {
             let results: Vec<serde_json::Value> = (done.sent.iter())
                 .map(|sent| {
-                    serde_json::json!({
+                    let mut result = serde_json::json!({
                         "target": sent.label,
                         "outcome": sent.outcome.json(),
                         "applied": sent.outcome.applied(),
                         "ledger_id": sent.entry,
-                    })
+                    });
+                    if let Some(why) = &sent.audit {
+                        result["audit"] = serde_json::json!(why);
+                    }
+                    result
                 })
                 .collect();
             let body = serde_json::json!({
