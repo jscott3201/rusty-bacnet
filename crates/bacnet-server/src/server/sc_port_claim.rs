@@ -4,8 +4,8 @@
 //! server that could not take such a change, keep it or put it into effect
 //! is refused at its start, each missing piece in its own words.
 //!
-//! Two checks, each made twice by the one caller that has what it asks for:
-//! before the link's first dial
+//! Three checks, each made twice by the one caller that has what it asks
+//! for: before the link's first dial
 //! ([`restore_before_dial`](super::sc_port_start::restore_before_dial)), so
 //! nothing connects for a claim that can't stand, and at every start on the
 //! running link ([`prepare`](super::sc_port_start::prepare)), which a link
@@ -18,8 +18,12 @@
 //! - [`check_material`], on the certificates that will run, a stored set's
 //!   once it is in force: one operational certificate and at most two
 //!   issuers, and a key the signing request can be signed with.
+//! - The save the start probes the storage with
+//!   ([`probe`](super::sc_port_start)), on storage that can never make one
+//!   durable (Decision (maintainer, 2026-12-16)). A save that fails in any
+//!   other way refuses nothing: the port is read-only.
 //!
-//! Below revision 24 neither refuses anything.
+//! Below revision 24 none refuses anything.
 
 use bacnet_objects::network_port::ScPortAtStart;
 use bacnet_types::error::{Error, Refusal};

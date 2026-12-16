@@ -121,9 +121,11 @@ pub enum ScPortActivation {
     /// shares its link with another port, or has a link that can't change.
     NoPortTakesChanges,
     /// The start's save to storage failed, so a change could not be kept
-    /// past a restart: the port, and the storage's error. The file backend
-    /// refuses a directory it can't synchronize, a directory or file whose
-    /// owner or mode it does not take, and on Windows every save (#3078).
+    /// past a restart: the port, and the storage's error. Another start may
+    /// find it working: the disk was full, say, or the process could not
+    /// write to the directory. Storage that can never keep a
+    /// change ([`ScPortSaveError::NeverDurable`](bacnet_objects::network_port::ScPortSaveError::NeverDurable))
+    /// is not this: a server that claims revision 24 does not start on it.
     StorageRefused {
         /// The port whose save failed.
         port: bacnet_types::primitives::ObjectIdentifier,

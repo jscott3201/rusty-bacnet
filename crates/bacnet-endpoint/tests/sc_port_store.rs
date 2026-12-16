@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex};
 
 use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_endpoint::{Node, read_only_server};
-use bacnet_objects::network_port::{ScPortOrigin, ScPortPersistence, ScPortSnapshot};
+use bacnet_objects::network_port::{
+    ScPortOrigin, ScPortPersistence, ScPortSaveError, ScPortSnapshot,
+};
 use bacnet_server::server::ServerBuilder;
 use bacnet_test_pki::{Ca, Leaf, Spec};
 use bacnet_test_support::{bounded, wait_until};
@@ -26,7 +28,7 @@ use bacnet_transport::sc::{ScHubDialer, ScReconnectConfig};
 use bacnet_transport::sc_hub::{ScHub, ScHubTlsConfig};
 use bacnet_transport::sc_tls::{ScNodeTlsConfig, TlsWebSocket};
 use bacnet_types::enums::ObjectType;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::protocol_revision::ProtocolRevision;
 use tokio::net::TcpListener;
@@ -42,9 +44,25 @@ impl ScPortPersistence for Store {
     fn load(&self, port: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error> {
         Ok(self.0.lock().unwrap().get(&port).cloned())
     }
-    fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error> {
+    fn save(
+        &self,
+        port: ObjectIdentifier,
+        snapshot: &ScPortSnapshot,
+    ) -> Result<(), ScPortSaveError> {
         self.0.lock().unwrap().insert(port, snapshot.clone());
         Ok(())
+    }
+}
+
+/// Storage that holds nothing and answers every save with this error.
+struct Refusing(fn() -> ScPortSaveError);
+
+impl ScPortPersistence for Refusing {
+    fn load(&self, _: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error> {
+        Ok(None)
+    }
+    fn save(&self, _: ObjectIdentifier, _: &ScPortSnapshot) -> Result<(), ScPortSaveError> {
+        Err(self.0())
     }
 }
 
@@ -415,4 +433,57 @@ async fn a_database_of_another_claim_is_refused_before_any_connection() {
         assert_eq!((database, claimed), (holds, device));
     }
     assert_eq!(counts[0].load(Ordering::SeqCst), 0);
+}
+
+/// Storage that can never make a save durable refuses a node's claim of 24
+/// before any connection, naming the port and the reason, with the
+/// database handed back. A save that fails for now does not: the node
+/// starts. At 23 the node starts on either.
+#[tokio::test]
+async fn storage_that_can_never_keep_a_change_refuses_the_node_at_24() {
+    let site = Site::new();
+    let (counted, counts) = counting_hub(&site.first).await;
+    let never = || ScPortSaveError::NeverDurable(Refusal::new("the medium is a ROM"));
+    let full = || std::io::Error::other("the disk is full").into();
+    let builder = |claimed: ProtocolRevision, hub, answer: fn() -> ScPortSaveError| {
+        let device = identity().with_protocol_revision(claimed);
+        let server = read_only_server()
+            .sc_port_persistence(Arc::new(Refusing(answer)))
+            .on_reinitialize(|_, _| Ok(()));
+        Node::builder(reconnecting(&site, hub))
+            .database(device.build_database().unwrap())
+            .device(device)
+            .server(server)
+    };
+    let Err(refused) = bounded(builder(ProtocolRevision::R24, counted, never).build()).await else {
+        panic!("storage that can never keep a change was taken");
+    };
+    assert!(refused.database().is_some(), "handed back");
+    let said = Error::from(refused).to_string();
+    for part in [
+        "BACnet/SC port 2 can't claim protocol revision 24",
+        "can never make a save durable (the medium is a ROM)",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(counts[0].load(Ordering::SeqCst), 0);
+
+    let leaf = site.first.leaf(Spec::names(["127.0.0.1"]));
+    let tls = ScHubTlsConfig::from_der(vec![site.first.der()], leaf.chain(), leaf.key().der());
+    let hub = ScHub::start("127.0.0.1:0", tls.unwrap(), [0x10; 6], [0x10; 16]);
+    let hub = bounded(hub).await.unwrap();
+    let at = hub.local_addr().unwrap();
+    for (claimed, answer) in [
+        (ProtocolRevision::R24, full as fn() -> ScPortSaveError),
+        (ProtocolRevision::R23, never),
+    ] {
+        let mut node = bounded(builder(claimed, at, answer).build()).await.unwrap();
+        bounded(node.start()).await.unwrap();
+        assert!(!node.server().unwrap().sc_port_activation().activates());
+        bounded(node.stop()).await.unwrap();
+        wait_until("the node left", async || {
+            bounded(hub.sessions()).await.is_empty()
+        })
+        .await;
+    }
 }

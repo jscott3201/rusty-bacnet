@@ -504,3 +504,82 @@ async fn each_missing_piece_refuses_the_build_at_24_before_any_connection() {
     })
     .await;
 }
+
+/// Storage that can never make a save durable refuses the claim before any
+/// connection, in the storage's words and with the way out, and hands the
+/// database back. A save that fails for now does not: the device joins its
+/// hub with its port read-only, or with its changes on when the fault had
+/// passed by then. At 23 the same storage is never asked.
+#[tokio::test]
+async fn storage_that_can_never_keep_a_change_refuses_the_build_at_24() {
+    let site = Site::new();
+    let (counted, counts) = counting_hub(&site.first).await;
+    let never = Arc::new(Store::never_durable("the medium is a ROM"));
+    let Err(refused) = bounded(site.claiming(counted, &never).build()).await else {
+        panic!("storage that can never keep a change was taken");
+    };
+    let (error, db) = refused.into_parts();
+    let said = error.to_string();
+    for part in [
+        "BACnet/SC port 2 can't claim protocol revision 24",
+        "can never make a save durable (the medium is a ROM)",
+        "give the server other storage",
+        "revision 23",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(db.is_some(), "the database comes back");
+    assert_eq!(counts[0].load(Ordering::SeqCst), 0);
+    assert_eq!(never.saves(), 1);
+
+    let mut hub = site.hub(&site.first, &[&site.first]).await;
+    let at = hub.local_addr().unwrap();
+    for (failing, activates) in [([1, 2], false), ([1, 1], true)] {
+        let store = Arc::new(Store::default());
+        store.fail(&failing);
+        let mut server: Server = bounded(site.claiming(at, &store).build()).await.unwrap();
+        let activation = server.sc_port_activation();
+        assert_eq!(activation.activates(), activates, "{activation:?}");
+        assert_eq!(store.saves(), 2, "before the dial, and at the start");
+        bounded(server.stop()).await.unwrap();
+        wait_until("the device left", async || {
+            connected_from(&hub).await.is_none()
+        })
+        .await;
+    }
+
+    let mut below = site.claiming(at, &never);
+    let device = std::mem::take(&mut below.config.device);
+    let below = below.device(device.with_protocol_revision(ProtocolRevision::R23));
+    let mut server: Server = bounded(below.build()).await.unwrap();
+    assert_eq!(never.saves(), 1, "asked at 23");
+    bounded(server.stop()).await.unwrap();
+    bounded(hub.stop()).await;
+}
+
+/// The save before the first dial keeps what storage held as it was: a
+/// change stays a change, so a dial that fails leaves no configured set in
+/// its place. With nothing stored it keeps what the builder was given,
+/// marked as the configuration's, and the next start decides again.
+#[tokio::test]
+async fn the_save_before_the_dial_keeps_the_mark() {
+    let site = Site::new();
+    let (hub, _counts) = counting_hub(&site.first).await;
+    let changed = site.stored([&site.second, &site.first]);
+    let store = Arc::new(Store::default());
+    store.put(port(), changed.clone());
+    assert!(bounded(site.claiming(hub, &store).build()).await.is_err());
+    assert_eq!(store.saves(), 1);
+    assert_eq!(store.stored(port()).unwrap(), changed);
+
+    let store = Arc::new(Store::default());
+    assert!(bounded(site.claiming(hub, &store).build()).await.is_err());
+    let given = ScPortSnapshot::new(
+        ScPortOrigin::Configured,
+        site.node.pem().into_bytes(),
+        [&site.first, &site.second].map(|ca| ca.pem().into_bytes()),
+        false,
+        false,
+    );
+    assert_eq!(store.stored(port()).unwrap(), given);
+}

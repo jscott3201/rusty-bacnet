@@ -204,9 +204,10 @@ ignored, a CA taken out of them included, until the file is deleted:
 a start that ignores them logs a warning with both sets'
 fingerprints. The file holds certificates,
 never a key. Keep its directory writable by this process's user
-alone: a directory or file others can write to is refused. On
-Windows nothing can be saved to it yet (#3078), so there no change
-can be activated. Both keywords need the port,
+alone: a directory or file others can write to is refused. A start
+at revision 24 is refused, before it dials, where a save can never be
+made durable: anywhere on Windows until #3078, and on a file system
+that can't synchronize a directory. Both keywords need the port,
 `add_sc_network_port`, or `start()` raises ValueError.
 
 `mutation_policy` (keyword-only, default `"permissive"`): who
@@ -3769,9 +3770,10 @@ effect (#2852), as its start decided.
 the port is read-only to peers: `"not_configured"` (no
 `on_reinitialize` or no certificate storage), `"no_port_takes_changes"`
 (no BACnet/SC port, or one below protocol revision 24) or
-`"storage_refused"`, when the start could not save to the storage, as on
-Windows today (#3078): `port` is then the Network Port's instance and
-`error` what the storage said, and both are None in every other state.
+`"storage_refused"`, when the start could not save to the storage, on a
+full disk say: `port` is then the Network Port's instance and `error`
+what the storage said, and both are None in every other state. Storage
+that can never keep a change refuses the start at 24 instead.
 `"other"` is a reason this release has no name for.
 
 Keys:

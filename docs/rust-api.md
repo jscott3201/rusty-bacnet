@@ -13860,7 +13860,8 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
     (`with_sc_port`) or added to the database, as the bundled
     `NetworkPortObject`, with no second port on the same link;
   - storage for the port's certificates (`sc_port_persistence` on the server
-    builder, for example `FileScPortPersistence`);
+    builder, for example `FileScPortPersistence`) that can make a save
+    durable, which the start tries before it dials;
   - a ReinitializeDevice handler (`on_reinitialize`), which puts a peer's
     changes into effect;
   - a link that reconnects and whose timers are whole seconds
@@ -13887,9 +13888,14 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   effect. If that second request can't be made, the activation stands, the
   File keeps the request it held, and the server logs a warning.
   `BACnetServer::sc_port_activation` says whether changes can be activated:
-  a start whose storage refused a save goes on with the port read-only
-  (`StorageRefused`), as `FileScPortPersistence` does on Windows for now
-  (#3078). The PICS a running server generates says who decides changes to
+  a start whose storage failed a save, on a full disk say, goes on with the
+  port read-only (`StorageRefused`). Storage that can never make a save
+  durable refuses the claim instead: `ScPortPersistence::save` returns
+  `ScPortSaveError::NeverDurable` with the reason, and any other error as
+  `ScPortSaveError::Failed`, which `?` makes of an `Error`.
+  `FileScPortPersistence` is such storage **on Windows**, until #3078, and on a
+  file system that can't synchronize a directory: supply an
+  `ScPortPersistence` of your own there, or claim 23. The PICS a running server generates says who decides changes to
   the port, what a write may name and where an activated change is kept
   (`Pics::sc_ports`). When changes can't be activated it says that and why, and
   lists nothing a peer could change. It says the policy is asked only when the

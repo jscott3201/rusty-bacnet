@@ -15,9 +15,15 @@
 //! **A save is complete only once it is durable.** A removed issuer must
 //! stay removed, so the file backend (`FileScPortPersistence`, with std)
 //! refuses a save whose rename it could not make durable, on every
-//! platform, where the other file backends log and carry on. On Windows
-//! that is every save, until the rename can be made durable there (#3078):
-//! a device on Windows supplies its own [`ScPortPersistence`].
+//! platform, where the other file backends log and carry on.
+//!
+//! **Storage that can never make a save durable says so**
+//! ([`ScPortSaveError::NeverDurable`]), and a server that claims revision
+//! 24 does not start on it: a change a peer activates could not outlive a
+//! restart (Decision (maintainer, 2026-12-16)). The file backend is that on
+//! Windows, until the rename can be made durable there (#3078), and on a
+//! file system that can't synchronize a directory. A device there supplies
+//! its own [`ScPortPersistence`], or claims revision 23.
 //!
 //! **Whoever can write the stored state decides whom the device trusts**,
 //! on every platform: the issuer certificates in it are the device's trust
@@ -33,7 +39,7 @@
 use core::fmt;
 
 use crate::prelude::*;
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
 
 /// Who put a stored [`ScPortSnapshot`] there, which decides whether the
@@ -111,6 +117,68 @@ impl fmt::Debug for ScPortSnapshot {
     }
 }
 
+/// Why an [`ScPortPersistence`] did not save a snapshot, which decides
+/// whether a server that claims protocol revision 24 starts on it.
+///
+/// Any [`Error`] is a [`Failed`](Self::Failed), through `?` too, so an
+/// implementation names the other case itself and only where it is sure.
+#[derive(Debug)]
+pub enum ScPortSaveError {
+    /// No save here can ever be made durable, whatever is saved and however
+    /// often, for this reason: the platform or the medium has no way to. A
+    /// server with a BACnet/SC port at revision 24 or later refuses to
+    /// start on such storage. The reason is shown to the operator, never to
+    /// a peer.
+    NeverDurable(Refusal),
+    /// This save failed, and another may succeed: a full disk, a directory
+    /// with the wrong owner, an I/O error. A server whose start meets it
+    /// runs with the port read-only.
+    Failed(Error),
+}
+
+impl fmt::Display for ScPortSaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NeverDurable(why) => write!(f, "no save here can be made durable: {why}"),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for ScPortSaveError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::NeverDurable(_) => None,
+            Self::Failed(error) => Some(error),
+        }
+    }
+}
+
+impl From<Error> for ScPortSaveError {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+#[cfg(feature = "std")]
+impl From<std::io::Error> for ScPortSaveError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+/// What a request the save was made for is refused with: storage the
+/// device was given that can't keep its state is a fault of its
+/// configuration.
+impl From<ScPortSaveError> for Error {
+    fn from(error: ScPortSaveError) -> Self {
+        match error {
+            ScPortSaveError::NeverDurable(why) => Self::InvalidConfig(why),
+            ScPortSaveError::Failed(error) => error,
+        }
+    }
+}
+
 /// Application-owned storage for one BACnet/SC port's activated
 /// certificates and direct-connect settings.
 ///
@@ -128,8 +196,14 @@ pub trait ScPortPersistence: Send + Sync {
     /// What was last saved for `port`, or `None` when nothing was saved.
     fn load(&self, port: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error>;
 
-    /// Durably replace what is saved for `port` with `snapshot`.
-    fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error>;
+    /// Durably replace what is saved for `port` with `snapshot`. A start
+    /// that claims revision 24 calls it before the link first connects, and
+    /// again once it has, with what the port runs.
+    fn save(
+        &self,
+        port: ObjectIdentifier,
+        snapshot: &ScPortSnapshot,
+    ) -> Result<(), ScPortSaveError>;
 }
 
 #[cfg(feature = "std")]
@@ -144,7 +218,6 @@ mod file {
     use std::sync::{Arc, Mutex, MutexGuard};
 
     use bacnet_types::durable::{self, DirectorySync, Options};
-    use bacnet_types::error::Refusal;
     use bacnet_types::sync::MutexExt as _;
 
     use super::*;
@@ -177,7 +250,8 @@ mod file {
     ///   directory: the new file may then be in place, but a power loss
     ///   could bring the old one back, and with it an issuer that was
     ///   removed. The caller saves the state it serves again, or refuses to
-    ///   go on.
+    ///   go on. Of these only a filesystem that cannot synchronize a
+    ///   directory is [`ScPortSaveError::NeverDurable`].
     /// - **Loading.** The file is opened as itself, never through a link,
     ///   and must be a regular file within the format's size; anything else
     ///   is an error, not an empty store. Only a path that holds nothing,
@@ -195,7 +269,8 @@ mod file {
     ///   neither are access control lists: keep both as tight.
     /// - **Any other Unix-like system: every save and every load is
     ///   refused**, before anything is read or written, with an error
-    ///   that says to supply your own [`ScPortPersistence`]. There is no
+    ///   that says to supply your own [`ScPortPersistence`], the save's
+    ///   [`ScPortSaveError::NeverDurable`]. There is no
     ///   checked open there, and the backend does not fall back to one
     ///   that checks nothing.
     /// - **Windows: every save is refused.** std gives no way to
@@ -203,8 +278,9 @@ mod file {
     ///   written through, so after a power loss shortly after a save the
     ///   file could be the one from before it, and a removed issuer
     ///   trusted again. A save is therefore refused before anything is
-    ///   written, with an error that says so (#3078 is the work that lifts
-    ///   this): supply your own [`ScPortPersistence`] there. A load still
+    ///   written, as [`ScPortSaveError::NeverDurable`] (#3078 is the work
+    ///   that lifts this): a device that claims revision 24 supplies its
+    ///   own [`ScPortPersistence`] there. A load still
     ///   reads a file put at the path; nothing reads an access control
     ///   list, so the deployment must keep the file in a directory only
     ///   the device's account can write to.
@@ -239,17 +315,20 @@ mod file {
     /// 2026-12-12: refuse everywhere). A filesystem that cannot
     /// synchronize a directory does not, and neither does a platform with
     /// no directory sync at all (Windows, until #3078): its rename is not
-    /// known to survive a power loss.
-    pub(super) fn durable(sync: DirectorySync) -> io::Result<()> {
-        match sync {
-            DirectorySync::Synced => Ok(()),
-            DirectorySync::NotOnThisPlatform => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "a BACnet/SC port's stored state cannot be made durable on this platform \
-                 (no directory sync): supply your own ScPortPersistence",
+    /// known to survive a power loss. Neither will change for a later save,
+    /// so both are [`ScPortSaveError::NeverDurable`]. A sync that was tried
+    /// and lost never gets here: it fails that save alone.
+    pub(super) fn durable(sync: DirectorySync) -> Result<(), ScPortSaveError> {
+        let why = match sync {
+            DirectorySync::Synced => return Ok(()),
+            DirectorySync::NotOnThisPlatform => Refusal::new(
+                "a file can't be replaced durably on this platform, which has no directory sync",
+            ),
+            DirectorySync::Unsupported(error) => Refusal::text(format!(
+                "the file system can't synchronize a directory: {error}"
             )),
-            DirectorySync::Unsupported(error) => Err(error),
-        }
+        };
+        Err(ScPortSaveError::NeverDurable(why))
     }
 
     impl FileScPortPersistence {
@@ -331,7 +410,7 @@ mod file {
             port: ObjectIdentifier,
             snapshot: &ScPortSnapshot,
             sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
-        ) -> Result<(), Error> {
+        ) -> Result<(), ScPortSaveError> {
             let (file, _held) = self.hold(port)?;
             file.save_synced_by(port, snapshot, sync)
         }
@@ -398,10 +477,12 @@ mod file {
             port: ObjectIdentifier,
             snapshot: &ScPortSnapshot,
             sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
-        ) -> Result<(), Error> {
-            let octets = format::encode(port, snapshot)?;
+        ) -> Result<(), ScPortSaveError> {
+            let octets = format::encode(port, snapshot).map_err(Error::from)?;
+            // Where there is no checked open, no save is ever made.
             #[cfg(unix)]
-            unix::checked::available()?;
+            unix::checked::available()
+                .map_err(|error| ScPortSaveError::NeverDurable(Refusal::text(error.to_string())))?;
             let mut parents = fs::DirBuilder::new();
             parents.recursive(true);
             #[cfg(unix)]
@@ -415,7 +496,7 @@ mod file {
             let sync = durable::publish_synced_by(&self.path, &octets, options, sync)
                 .map_err(durable::PublishError::into_io_error)?;
             // In place; whether it is known to survive a power loss.
-            Ok(durable(sync)?)
+            durable(sync)
         }
 
         /// The file opened as itself, or `None` when nothing is there.
@@ -628,7 +709,11 @@ mod file {
                 .map_err(|error| Error::from(error).with_context(&at.path.display().to_string()))
         }
 
-        fn save(&self, port: ObjectIdentifier, snapshot: &ScPortSnapshot) -> Result<(), Error> {
+        fn save(
+            &self,
+            port: ObjectIdentifier,
+            snapshot: &ScPortSnapshot,
+        ) -> Result<(), ScPortSaveError> {
             // Where no directory can be synchronized, the answer is known
             // before anything is written: a refused save writes nothing.
             #[cfg(not(unix))]
@@ -710,8 +795,9 @@ mod platform_tests {
         assert_eq!(saved.is_ok(), checked);
         assert_eq!(loaded.is_ok(), checked);
         if !checked {
-            for error in [saved.unwrap_err(), loaded.unwrap_err()] {
-                let said = error.to_string();
+            let saved = saved.unwrap_err();
+            assert!(matches!(saved, ScPortSaveError::NeverDurable(_)), "{saved}");
+            for said in [saved.to_string(), loaded.unwrap_err().to_string()] {
                 assert!(said.contains("supply your own ScPortPersistence"), "{said}");
             }
             assert!(!directory.exists(), "a refused save wrote");

@@ -40,6 +40,13 @@ NODE = {"policy": "port_change_policy", "storage": "certificate_storage"}
 SERVER = {"policy": "sc_port_change_policy", "storage": "sc_certificate_storage"}
 
 
+# A device that claims 24 starts only on storage that can make a save
+# durable, which the certificate file can't be on Windows yet (#3078). The
+# Rust tests run the same steps there on a store of their own.
+needs_durable_storage = unittest.skipIf(
+    sys.platform == "win32", "a start at 24 is refused on Windows (#3078)")
+
+
 def accept(_request):
     return True
 
@@ -320,11 +327,11 @@ class Claim24Tests(ClientScFixture):
         with open(self.storage, "rb") as stored:
             self.assertNotIn(b"PRIVATE KEY", stored.read())
 
-    @unittest.skipIf(sys.platform == "win32", "nothing is saved on Windows yet (#3078)")
+    @needs_durable_storage
     async def test_a_peer_moves_a_node_to_another_ca(self):
         await self.moves_to_the_second_ca(self.node, NODE)
 
-    @unittest.skipIf(sys.platform == "win32", "nothing is saved on Windows yet (#3078)")
+    @needs_durable_storage
     async def test_a_peer_moves_a_server_to_another_ca(self):
         await self.moves_to_the_second_ca(self.server, SERVER)
 
@@ -412,15 +419,15 @@ class Claim24Tests(ClientScFixture):
         with self.assertRaisesRegex(rb.BacnetError, "BACnet/SC port 1: .*clear the port's"):
             await asyncio.wait_for(build(**policy, **new_key).start(), 10)
 
-    @unittest.skipIf(sys.platform == "win32", "nothing is saved on Windows yet (#3078)")
+    @needs_durable_storage
     async def test_a_node_runs_its_configuration_until_a_change(self):
         await self.the_configuration_runs_until_a_change(self.node, NODE)
 
-    @unittest.skipIf(sys.platform == "win32", "nothing is saved on Windows yet (#3078)")
+    @needs_durable_storage
     async def test_a_server_runs_its_configuration_until_a_change(self):
         await self.the_configuration_runs_until_a_change(self.server, SERVER, "sc_")
 
-    @unittest.skipIf(sys.platform == "win32", "nothing is saved on Windows yet (#3078)")
+    @needs_durable_storage
     async def test_a_ca_a_peer_took_away_stays_refused(self):
         """The device goes on refusing it while it runs and after a restart,
         though the configuration still names it."""
@@ -492,11 +499,12 @@ class Claim24Tests(ClientScFixture):
             os.path.exists(self.storage) and self.pem(os.path.basename(self.storage)), kept)
         return denied.exception.error_code
 
+    @needs_durable_storage
     async def test_without_a_policy_a_peer_changes_nothing(self):
         code = await self.changes_nothing(self.node())
-        if sys.platform != "win32":
-            self.assertEqual(code, ErrorCode.SERVICE_REQUEST_DENIED.to_raw())
+        self.assertEqual(code, ErrorCode.SERVICE_REQUEST_DENIED.to_raw())
 
+    @needs_durable_storage
     async def test_a_policy_that_fails_denies(self):
         """An exception, or an answer that is no bool, allows nothing."""
         answers = iter([ZeroDivisionError("the policy fails"), 1, "yes", None])
@@ -511,10 +519,10 @@ class Claim24Tests(ClientScFixture):
             return answer
 
         await self.changes_nothing(self.node(port_change_policy=failing))
-        if sys.platform != "win32":
-            self.assertEqual(next(answers, "asked each time"), "asked each time")
-            self.assertTrue(reported)
+        self.assertEqual(next(answers, "asked each time"), "asked each time")
+        self.assertTrue(reported)
 
+    @needs_durable_storage
     async def test_a_port_that_lends_a_hub_serves_it_and_takes_no_certificate(self):
         """Whatever the policy says: the hub runs on certificates of its own."""
         asked = []
@@ -534,19 +542,17 @@ class Claim24Tests(ClientScFixture):
                     ("data", lambda: self.put(peer, file, octets), ErrorCode.FILE_ACCESS_DENIED),
                     ("File_Size", lambda: self.empty(peer, file), ErrorCode.WRITE_ACCESS_DENIED)):
                 with self.subTest(what, file=file):
-                    if sys.platform != "win32":
-                        self.assertEqual(read_only, PropertyValue.boolean(False))
+                    self.assertEqual(read_only, PropertyValue.boolean(False))
                     with self.assertRaises(rb.BacnetProtocolError) as refused:
                         await write()
-                    if sys.platform != "win32":
-                        self.assertEqual(refused.exception.error_code, code.to_raw())
+                    self.assertEqual(refused.exception.error_code, code.to_raw())
         self.assertEqual(asked, [])
         self.assertFalse(await self.pending(peer))
         self.assertEqual(await self.holds(peer, OPERATIONAL), self.pem("server.pem"))
 
-    async def test_a_server_says_whether_changes_go_into_effect(self):
+    @needs_durable_storage
+    async def test_a_server_says_that_changes_go_into_effect(self):
         """`sc_port_activation()`, on a server and through a node."""
-        on = {"activates": True, "state": "activates", "port": None, "error": None}
         for build, idle in ((self.node, "the node is not running"),
                             (self.server, "server not started")):
             with self.subTest(build=build.__name__):
@@ -555,19 +561,42 @@ class Claim24Tests(ClientScFixture):
                 with self.assertRaisesRegex(RuntimeError, idle):
                     await server.sc_port_activation()
                 await asyncio.wait_for(device.start(), 10)
-                said = await server.sc_port_activation()
-                if sys.platform == "win32":
-                    self.assertEqual((said["activates"], said["state"], said["port"]),
-                                     (False, "storage_refused", 1))
-                else:
-                    self.assertEqual(said, on)
+                self.assertEqual(
+                    await server.sc_port_activation(),
+                    {"activates": True, "state": "activates", "port": None, "error": None})
                 await self.leaves(device, self.first)
                 with self.assertRaisesRegex(RuntimeError, idle):
                     await server.sc_port_activation()
-        below = self.server(protocol_revision=23)
-        await asyncio.wait_for(below.start(), 10)
-        said = await below.sc_port_activation()
-        self.assertEqual(said, on | {"activates": False, "state": "no_port_takes_changes"})
+
+    async def test_below_24_nothing_is_saved(self):
+        """So the device starts on storage that could never keep a change."""
+        device = self.server(protocol_revision=23)
+        await asyncio.wait_for(device.start(), 10)
+        self.assertEqual(
+            await device.sc_port_activation(),
+            {"activates": False, "state": "no_port_takes_changes", "port": None, "error": None})
+        self.assertIsNotNone(await self.connected_from(self.first))
+        self.assertFalse(os.path.exists(self.storage))
+
+    @unittest.skipUnless(sys.platform == "win32", "the file can be made durable here")
+    async def test_storage_that_can_never_keep_a_change_is_refused_before_any_connection(self):
+        """On Windows the certificate file is such storage (#3078)."""
+        for build in (self.node, self.server):
+            with self.subTest(build=build.__name__):
+                device = build()
+                server = device.server if isinstance(device, BACnetNode) else device
+                server.add_analog_input(1, "AI 1")
+                with self.assertRaises(rb.BacnetError) as refused:
+                    await asyncio.wait_for(device.start(), 10)
+                said = str(refused.exception)
+                for part in ("BACnet/SC port 1 can't claim protocol revision 24",
+                             "can never make a save durable", "revision 23"):
+                    self.assertIn(part, said)
+                # The objects are still there for another try.
+                with self.assertRaisesRegex(ValueError, "duplicate"):
+                    server.add_analog_input(1, "AI 1")
+        self.assertEqual(self.link.connections, [])
+        self.assertFalse(os.path.exists(self.storage))
 
     @unittest.skipIf(sys.platform == "win32" or os.geteuid() == 0,
                      "a directory's mode doesn't stop the save")

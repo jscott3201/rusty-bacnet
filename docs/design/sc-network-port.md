@@ -1105,12 +1105,21 @@ what is missing, for example: "BACnet/SC port 3: claim 24 needs storage
 for the port's certificates; give the server an `ScPortPersistence`, or
 claim 23 or lower". Claims 22 and 23 are unaffected.
 
+**So does storage that can never make a save durable** (Decision
+(maintainer, 2026-12-16), "Refuse if it never can"): the storage says
+which it is, and the start refuses claim 24 before the link's first
+dial, naming the port and the storage's reason and saying to supply other
+storage or claim 23. A save that fails for now, on a full disk say, still
+starts the device with its port read-only.
+
 - **The trait**, in the shape of the other durable configuration
   (`write_config/persistence.rs:241`): `ScPortPersistence: Send + Sync`
   with `load(port) -> Result<Option<ScPortSnapshot>, Error>` and
-  `save(port, &ScPortSnapshot) -> Result<(), Error>`, and a file backend
-  that replaces one file whole (write, synchronize, rename). Saves are
-  staged off the database guard (`durable.rs`).
+  `save(port, &ScPortSnapshot) -> Result<(), ScPortSaveError>`, and a file
+  backend that replaces one file whole (write, synchronize, rename). Saves
+  are staged off the database guard (`durable.rs`). The error is
+  `NeverDurable`, with the reason, where no save can ever be made durable,
+  and `Failed` for any other failure.
 - **A save is complete only when the rename is durable.** The shared
   `sync_parent_dir` (`durable.rs:470`) only warns when the directory sync
   fails; for this storage that failure fails the save, because losing
@@ -1621,9 +1630,9 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   after a save could bring the earlier file back, and with it a removed
   issuer. One function (`durable` in `sc_persistence.rs`) holds the
   decision; the file backend's save asks it before writing anything, and
-  the error names the cause and points at supplying an own
-  `ScPortPersistence`. #3078, a durable rename on Windows, is what lifts
-  the refusal. A load still reads a file put at the path, and nothing
+  the error names the cause. #3078, a durable rename on Windows, is what
+  lifts the refusal. Until then a device on Windows supplies an
+  `ScPortPersistence` of its own to claim 24 (§6.21). A load still reads a file put at the path, and nothing
   checks the directory's access control list, which the deployment has to
   keep to the device's account.
 - *Not signed.* Decided (maintainer, 2026-12-12, "OS checks now, signing
@@ -1645,7 +1654,8 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   reports, in the log and to the application, when SC port changes
   cannot be activated on it: a filesystem with no directory sync, a
   directory the Unix checks refuse, or the file backend on Windows,
-  where every save is refused until #3078.
+  where every save is refused until #3078. Since part 2a of PR 3c the
+  first and the last of these refuse the start (§6.21).
 - 3b-4 adds the check of the configured hubs' chains against the new
   issuers. No real link implements `activate` before that check is in
   place: until then a change of trust could cut the device off from its
@@ -2487,14 +2497,32 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   goes through one `ScPortTls`; no other port shares it; the port is the
   one of the server's own link, so a device that only sits beside a
   router's SC port stops at 23; and a device on an SC link has its port.
-  A start probe that can't save is still no refusal (Decision
-  (maintainer, 2026-12-12)): the device starts with its port read-only,
-  and `ScPortActivation::StorageRefused` says so. On Windows that is what
-  the file backend gives until #3078.
+- *Storage that can never keep a change* refuses the claim too (Decision
+  (maintainer, 2026-12-16), "Refuse if it never can"). It amends the
+  decision of 2026-12-12 that a start probe which can't save is no
+  refusal, for that case alone: the device would claim what it can never
+  do. `ScPortPersistence::save` says which failure it met
+  (`ScPortSaveError`), so an application's own storage decides for
+  itself, and the server reads no error kind and no text. The file backend
+  says `NeverDurable` where the platform has no directory sync (Windows,
+  until #3078), where the file system can't synchronize a directory, and
+  on a Unix-like system with no checked open, whose load is refused before
+  that. Everything else is `Failed`, such as a full disk, a directory the
+  process can't write to, or a directory sync that was tried and lost: the
+  device starts with its port read-only, and
+  `ScPortActivation::StorageRefused` says so. (A directory of the wrong
+  owner or mode is `Failed` too, but its load has refused the start
+  already.)
 - *Before the first dial.* One function, `restore_before_dial`, checks
-  the settings, puts the stored set in force and then checks the
-  certificates and the key the link would dial with, in that order, so a
-  stored set is judged by what it holds. The SC server builder, the
+  the settings, puts the stored set in force, checks the certificates and
+  the key the link would dial with, in that order, so a stored set is
+  judged by what it holds, and last makes the probe's save, so storage
+  that can never keep a change refuses the claim before anything connects.
+  Only a save to the real directory tells. It saves what the start's own
+  probe saves, a change as a change, so a dial that then fails loses
+  nothing; and that probe still runs on the running link, where a failure
+  of the moment is judged. Each start at 24 therefore saves twice. The SC
+  server builder, the
   endpoint's node and Python's server and node call it (Decision (lead,
   2026-12-16)), the last three through
   `NodeServerBuilder::restore_sc_ports_before_dial`. It takes the ports
@@ -2721,6 +2749,17 @@ Recorded on #2852 on 2026-12-07.
 14. DISCARD_CHANGES is not offered in the first version (the standard
     leaves it optional); a pending change is undone by writing the active
     value back, or by a restart. A follow-up (§9).
+
+**Maintainer, 2026-12-16:**
+
+15. **Storage that can't make a save durable**: "Refuse if it never can".
+    A start that claims 24 is refused on storage that can never make a
+    save durable, such as the file backend on Windows (until #3078) or on
+    a file system that can't synchronize a directory, with a message to
+    claim 23 or supply other storage. A one-off failure, such as a full
+    disk, still starts the device with its port read-only and a warning.
+    This amends the decision of 2026-12-12, "Refuse everywhere, Windows
+    included", under which a start went on after either (§6.6, §6.21).
 
 ### 10.2 Still open
 

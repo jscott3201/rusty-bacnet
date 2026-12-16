@@ -48,7 +48,8 @@ use std::time::Duration;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::{
-    ScPortChangeKind, ScPortPending, ScPortPersistence, ScPortPrepared, ScPortSnapshot,
+    ScPortChangeKind, ScPortPending, ScPortPersistence, ScPortPrepared, ScPortSaveError,
+    ScPortSnapshot,
 };
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
@@ -157,14 +158,15 @@ impl<'a> Staged<'a> {
 
 /// Save `snapshot` for `port` on the blocking pool, as the server's other
 /// storage calls run, with no guard held, counted in `saves` until it
-/// ends: every BACnet/SC port save the server makes, its start's probe
-/// included, comes through here.
+/// ends: every BACnet/SC port save the server makes, its start's probes
+/// included, comes through here. One that panics is a failure of that save
+/// alone.
 pub(in crate::server) async fn save(
     saves: &Arc<Saves>,
     storage: &Arc<dyn ScPortPersistence>,
     port: ObjectIdentifier,
     snapshot: ScPortSnapshot,
-) -> Result<(), Error> {
+) -> Result<(), ScPortSaveError> {
     let storage = Arc::clone(storage);
     let running = saves.start();
     let saved = tokio::task::spawn_blocking(move || {
@@ -175,7 +177,7 @@ pub(in crate::server) async fn save(
     match saved.await {
         Ok(saved) => saved,
         // It panicked: nothing says what it left.
-        Err(_) => Err(Error::protocol(ErrorClass::SERVICES, ErrorCode::OTHER)),
+        Err(_) => Err(Error::protocol(ErrorClass::SERVICES, ErrorCode::OTHER).into()),
     }
 }
 
@@ -335,7 +337,7 @@ impl ScPortGate {
                 staged.prepared.clear();
                 staged.left_ahead(&*db.read().await);
                 staged.settle().await;
-                return Err((Some(port.port), error));
+                return Err((Some(port.port), error.into()));
             }
         }
         #[cfg(test)]

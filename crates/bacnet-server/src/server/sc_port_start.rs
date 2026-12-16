@@ -36,16 +36,19 @@
 //! 4. The probe: for a port that can take changes on a server with storage
 //!    and a ReinitializeDevice handler, save what is now in force (what a
 //!    change stored, or else what the link was built with, each marked as
-//!    such) through the server's one counted save. The first that fails turns
-//!    activation off for every port, at warn, with the storage's words.
+//!    such) through the server's one counted save. Storage that says it can
+//!    never make a save durable refuses a claim of revision 24 (Decision
+//!    (maintainer, 2026-12-16)); the first save that fails in any other way
+//!    turns activation off for every port, at warn, with the storage's
+//!    words.
 //!
 //! **Before the first connection.** The SC server builder, and a node, the
 //! endpoint's or Python's, whose hub link dials through the port's TLS
 //! configuration (`ScPortTls`, feature `sc-tls`), make the checks of steps
-//! 1 and 3 and put the stored set in force on it before that dial
-//! ([`restore_before_dial`]), with the same refusals; the start then finds
-//! it running. A link that did not do so refuses a stored set at step 2:
-//! it has connected under what it was built with.
+//! 1 and 3, put the stored set in force on it and probe the storage before
+//! that dial ([`restore_before_dial`]), with the same refusals; the start
+//! then finds the set running. A link that did not do so refuses a stored
+//! set at step 2: it has connected under what it was built with.
 //!
 //! Then, holding the database ([`Prepared::install`]), the server takes
 //! its ports ([`own_sc_ports_internal`](bacnet_objects::database::ObjectDatabase::own_sc_ports_internal),
@@ -58,14 +61,15 @@ use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::{
-    ScPortAtStart, ScPortChange, ScPortChangeKind, ScPortOrigin, ScPortPersistence, ScPortSnapshot,
+    ScPortAtStart, ScPortChange, ScPortChangeKind, ScPortOrigin, ScPortPersistence,
+    ScPortSaveError, ScPortSnapshot,
 };
 use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sc_port::{
     ScPortBeforeDial, ScPortCertificatePems, ScPortReconnect, ScPortRefusal, ScPortRestore,
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::sc_port_activation::{Saves, save};
 use super::{ServerConfig, sc_port_claim};
@@ -131,18 +135,17 @@ pub(in crate::server) async fn prepare(
     let mut probed = None;
     if let Some(storage) = config.sc_port_storage() {
         for (port, ready) in ports.iter().zip(&ready) {
-            // A port that takes changes claims revision 24, so the checks
-            // above found the certificates it runs.
-            let (true, Some(snapshot)) = (port.takes_changes, ready.in_force.clone()) else {
+            // The checks above found that such a port takes changes, and
+            // the certificates it runs.
+            let (true, Some(running)) = (sc_port_claim::applies(port), ready.in_force.clone())
+            else {
                 continue;
             };
-            let saved = save(&saves, storage, port.port, snapshot).await;
-            let saved = saved.map_err(|error| (port.port, error));
-            let failed = saved.is_err();
-            probed = Some(saved);
-            if failed {
+            if let Some(error) = probe(&saves, storage, port, running).await? {
+                probed = Some(Err((port.port, error)));
                 break;
             }
+            probed = Some(Ok(()));
         }
     }
     let activation = config.sc_port_activation(probed);
@@ -151,6 +154,31 @@ pub(in crate::server) async fn prepare(
         activation,
         saves,
     })
+}
+
+/// The start's save of `running`, what `port`, whose claim asks for
+/// storage, runs on, with no guard held. Storage that can never make a save
+/// durable refuses the claim (Decision (maintainer, 2026-12-16): "Refuse if
+/// it never can"). Any other failure comes back, for the caller to run the
+/// port read-only: a full disk may be emptied, and the device keeps its
+/// place on the network meanwhile.
+async fn probe(
+    saves: &Arc<Saves>,
+    storage: &Arc<dyn ScPortPersistence>,
+    port: &ScPortAtStart,
+    running: ScPortSnapshot,
+) -> Result<Option<Error>, Error> {
+    match save(saves, storage, port.port, running).await {
+        Ok(()) => Ok(None),
+        Err(ScPortSaveError::Failed(error)) => Ok(Some(error)),
+        Err(ScPortSaveError::NeverDurable(why)) => Err(sc_port_claim::refused(
+            port,
+            &format!(
+                "its storage can never make a save durable ({why}), and a certificate a peer \
+                 activates has to outlive a restart: give the server other storage"
+            ),
+        )),
+    }
 }
 
 /// `port` loaded, checked against its link and, with a set stored, built
@@ -382,6 +410,12 @@ fn log_activation(activation: &ScPortActivation) {
 /// settings. A set that differs from what the link was built with is
 /// logged at warn, as the start logs it. With no storage, or no change
 /// stored, the link keeps what it was built with. Holds no guard.
+///
+/// Last, the storage is asked for the save the start probes it with
+/// ([`probe`]), so that storage which can never keep a change refuses the
+/// claim before anything connects. A dial that then fails leaves that
+/// record behind, which changes nothing: it says what the storage said
+/// already, or what the configuration gives, for the next start to replace.
 pub(in crate::server) async fn restore_before_dial(
     ports: &[ScPortAtStart],
     config: &ServerConfig,
@@ -396,28 +430,62 @@ pub(in crate::server) async fn restore_before_dial(
     for port in ports {
         sc_port_claim::check_settings(port, shared, config, &settings)?;
     }
-    if let Some(storage) = &config.sc_port_persistence {
-        restore_stored(ports, storage, link).await?;
-    }
+    let restored = match &config.sc_port_persistence {
+        Some(storage) => restore_stored(ports, storage, link).await?,
+        None => None,
+    };
     for port in ports {
         sc_port_claim::check_material(port, link.certificates(), || link.signing_request())?;
+    }
+    let Some(storage) = config.sc_port_storage() else {
+        return Ok(());
+    };
+    for port in ports.iter().filter(|port| sc_port_claim::applies(port)) {
+        // One port at most: the checks above refuse a claim for two.
+        let running = match &restored {
+            Some(restored) => restored.clone(),
+            None => {
+                let built = link
+                    .certificates()
+                    .map_err(|refusal| sc_port_claim::refused(port, &described(&refusal)))?;
+                ScPortSnapshot::new(
+                    ScPortOrigin::Configured,
+                    built.operational,
+                    built.issuers,
+                    settings.direct_initiate,
+                    settings.direct_accept_uris.is_some(),
+                )
+            }
+        };
+        // No server counts this save yet, so nothing waits for it at a
+        // stop: the start awaits it here.
+        if let Some(error) = probe(&Arc::default(), storage, port, running).await? {
+            debug!(
+                port = %port.port,
+                %error,
+                "BACnet/SC port: the storage refused a save before the link's first dial; the \
+                 start asks it again and decides"
+            );
+        }
     }
     Ok(())
 }
 
-/// The stored set's half of [`restore_before_dial`].
+/// The stored set's half of [`restore_before_dial`]: what is in force on
+/// the link from storage, as a save would keep it; `None` with no change
+/// stored.
 async fn restore_stored(
     ports: &[ScPortAtStart],
     storage: &Arc<dyn ScPortPersistence>,
     link: &dyn ScPortBeforeDial,
-) -> Result<(), Error> {
+) -> Result<Option<ScPortSnapshot>, Error> {
     let mut stored = None;
     for port in ports {
         let loaded = stored_change(storage, port.port).await?;
         stored = stored.or(loaded.map(|set| (port.port, set)));
     }
-    let Some((at, stored)) = stored else {
-        return Ok(());
+    let Some((at, mut stored)) = stored else {
+        return Ok(None);
     };
     if ports.len() > 1 {
         return Err(refused(
@@ -472,7 +540,11 @@ async fn restore_stored(
             "{STORED_WINS}"
         );
     }
-    Ok(())
+    if let Some(running) = changes.certificates {
+        stored.operational_certificate = running.operational;
+        stored.issuer_certificates = running.issuers;
+    }
+    Ok(Some(stored))
 }
 
 /// The set an activation left in `storage` for the port `at`, which wins

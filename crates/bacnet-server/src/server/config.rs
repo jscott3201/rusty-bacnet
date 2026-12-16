@@ -118,7 +118,9 @@ pub struct ServerConfig {
     /// BACnet/SC port takes changes only on a server with both this and
     /// [`on_reinitialize`](Self::on_reinitialize): an activation saves
     /// what it puts into effect here, durably, before it takes effect, and
-    /// with no storage a written value could not survive a restart. See
+    /// with no storage a written value could not survive a restart. A server
+    /// whose BACnet/SC port claims revision 24 is refused at its start
+    /// without it, and with storage that can never make a save durable. See
     /// [`ScPortPersistence`](bacnet_objects::network_port::ScPortPersistence).
     pub sc_port_persistence: Option<Arc<dyn bacnet_objects::network_port::ScPortPersistence>>,
     /// Local mutation authorization mode (default: permissive). SC mTLS channel/peer

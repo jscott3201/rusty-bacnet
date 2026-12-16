@@ -7352,7 +7352,9 @@ server.add_sc_network_port(instance=2, name="SC Port")
 what is missing, unless the server has all of these:
 
 - its one BACnet/SC port, from `add_sc_network_port`;
-- `sc_certificate_storage`, the file that keeps what a peer activated;
+- `sc_certificate_storage`, the file that keeps what a peer activated, where a
+  save survives a power loss. **No path on Windows does yet (#3078), so claim 23
+  there**; elsewhere choose a file system that can synchronize a directory;
 - `on_reinitialize`, which puts a peer's changes into effect;
 - `reconnect`, an `ScReconnect` as `BACnetClient` takes it, with at least one
   attempt (`max_retries=0` is refused). Without it a `BACnetServer` never dials
@@ -7397,11 +7399,11 @@ against the current directory when the server is made. Keep its directory
 writable by this process's user alone, as a directory or file that others can
 write to is refused. Give each server a storage path of its own: two servers,
 or two processes, must not share one, since each would run what the other
-saved. On Windows the file can't be saved yet (#3078): the server starts, with
-its port read-only.
+saved.
 
-`start()` succeeds when the storage refuses a save, so read
-`await server.sc_port_activation()` (a node's is
+`start()` succeeds, with the port read-only to peers, when a save fails in a way
+that another start may not meet, such as a full disk or a directory this user
+can't write to. So read `await server.sc_port_activation()` (a node's is
 `node.server.sc_port_activation()`) after it: `{"activates": True, "state":
 "activates", "port": None, "error": None}` when peers' changes go into effect,
 and otherwise why not.
@@ -8118,7 +8120,8 @@ start decided (#2852): a dict with `activates`, `state`, `port` and `error`,
 typed as the `ScPortActivationStatus` TypedDict in the stub. `state` is
 `"activates"`, `"not_configured"`, `"no_port_takes_changes"` or
 `"storage_refused"`, whose `port` and `error` name the Network Port and what
-its storage said. It raises `RuntimeError` before start and after stop. See
+its storage said when a save failed, on a full disk say. Storage that can never
+keep a change refuses the start at revision 24 instead. It raises `RuntimeError` before start and after stop. See
 [Certificates a peer can change](#certificates-a-peer-can-change).
 
 #### `device_binding_conflicts() -> int`

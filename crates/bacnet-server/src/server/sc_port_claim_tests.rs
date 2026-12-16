@@ -151,6 +151,57 @@ async fn each_missing_piece_refuses_the_start_at_24_alone() {
     }
 }
 
+/// Storage that can never make a save durable refuses the claim on a link
+/// that was running before the server's start, which no check before a
+/// dial saw, and hands the database back. A save that fails for now does
+/// not: the server starts, its port read-only. At 23 neither is asked.
+#[tokio::test]
+async fn storage_that_can_never_keep_a_change_refuses_the_start_at_24() {
+    let never: fn() -> Store = || Store::never_durable("the medium is a ROM");
+    let full: fn() -> Store = || {
+        let store = Store::default();
+        store.fail(&[1]);
+        store
+    };
+    let start = async |claimed, store: Store| {
+        let store = Arc::new(store);
+        let given = store.clone();
+        let started = start_at(claimed, ONE, true, |config, link| {
+            config.sc_port_persistence = Some(given);
+            names_certificates(config, link);
+        });
+        (started.await, store)
+    };
+
+    let ((started, _link, _inbound), store) = start(Claim::R24, never()).await;
+    let (error, db) = started.err().expect("refused").into_parts();
+    let said = error.to_string();
+    for part in [
+        "BACnet/SC port 2 can't claim protocol revision 24",
+        "can never make a save durable (the medium is a ROM)",
+        "give the server other storage",
+        "revision 23",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(db.is_some(), "the database comes back");
+    assert_eq!(store.saves(), 1);
+
+    let ((started, _link, _inbound), _store) = start(Claim::R24, full()).await;
+    let mut server = started.unwrap();
+    let ScPortActivation::StorageRefused { error, .. } = server.sc_port_activation() else {
+        panic!("{:?}", server.sc_port_activation());
+    };
+    assert!(error.contains("the disk is full"), "{error}");
+    server.stop().await.unwrap();
+
+    for store in [never(), full()] {
+        let ((started, _link, _inbound), store) = start(Claim::R23, store).await;
+        started.unwrap().stop().await.unwrap();
+        assert_eq!(store.saves(), 0);
+    }
+}
+
 /// A port on no link of the server's own (a B/IP device that declares one)
 /// and two ports of one link can't have their changes put into effect.
 #[tokio::test]
