@@ -4,8 +4,8 @@
 //! decided for the current change generation puts them into effect.
 use super::*;
 use crate::network_port::{
-    NetworkPortObject, ScCertificateFiles, ScPortChange, ScPortChangeKind as Kind, ScPortPrepared,
-    ScPortProfile, ScPortSnapshot,
+    NetworkPortObject, ScCertificateFiles, ScPortChange, ScPortChangeKind as Kind, ScPortOrigin,
+    ScPortPrepared, ScPortProfile, ScPortSnapshot,
 };
 use bacnet_encoding::constructed::sc_port::decode_health;
 use bacnet_types::enums::{
@@ -829,6 +829,7 @@ fn storage_holds_the_values_in_effect() {
     let in_effect = |db: &ObjectDatabase| db.sc_port_snapshot_internal(&port(2)).unwrap();
     let both = |snapshot: &ScPortSnapshot| (snapshot.direct_initiate, snapshot.direct_accept);
     assert_eq!(both(&in_effect(&db)), (true, true));
+    assert_eq!(in_effect(&db).origin, ScPortOrigin::Configured);
 
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
@@ -836,6 +837,9 @@ fn storage_holds_the_values_in_effect() {
     let pending = db.sc_ports_pending_internal().remove(0);
     assert_eq!(both(pending.stored()), (false, true));
     assert_eq!(pending.stored().operational_certificate, b"");
+    // Given by a change once it is in, and by the configuration till then.
+    assert_eq!(in_effect(&db).origin, ScPortOrigin::Configured);
+    assert_eq!(pending.stored().origin, ScPortOrigin::Changed);
 
     activate(&mut db, &owner, pending.prepare().unwrap()).unwrap();
     assert_eq!(in_effect(&db), *pending.stored());

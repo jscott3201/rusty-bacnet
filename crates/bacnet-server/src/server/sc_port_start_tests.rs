@@ -36,7 +36,20 @@ fn built_with() -> ScPortCertificatePems {
 /// A set an activation stored earlier: another operational certificate,
 /// the first issuer moved to the second slot, direct initiate off.
 fn stored() -> ScPortSnapshot {
-    ScPortSnapshot::new(pem("U3RvcmVk"), [Vec::new(), pem("SXNzdWVy")], false, true)
+    ScPortSnapshot::new(
+        ScPortOrigin::Changed,
+        pem("U3RvcmVk"),
+        [Vec::new(), pem("SXNzdWVy")],
+        false,
+        true,
+    )
+}
+
+/// What a start's probe saves of [`built_with`].
+fn configured() -> ScPortSnapshot {
+    let built = built_with();
+    let origin = ScPortOrigin::Configured;
+    ScPortSnapshot::new(origin, built.operational, built.issuers, true, true)
 }
 
 /// Port 2's certificate Files: the operational certificate's, then the
@@ -146,7 +159,13 @@ async fn a_stored_enable_that_differs_is_logged() {
         })
     };
     let built = built_with();
-    let same = ScPortSnapshot::new(built.operational.clone(), built.issuers.clone(), true, true);
+    let same = ScPortSnapshot::new(
+        ScPortOrigin::Changed,
+        built.operational.clone(),
+        built.issuers.clone(),
+        true,
+        true,
+    );
     let (spy, _guard) = WarnSpy::install();
     let mut site = site_at_start(Some(built_with()), Some(same.clone())).await;
     site.f.server.start_sc_ports_for_test().await.unwrap();
@@ -355,14 +374,13 @@ async fn the_files_and_the_copy_in_effect_hold_the_stored_set() {
 }
 
 /// With nothing stored, what the link was built with goes in the Files
-/// and the copy in effect, and the probe gives it to storage: the next
-/// start loads it.
+/// and the copy in effect, and the probe gives it to storage, marked as
+/// the configuration's.
 #[tokio::test]
 async fn with_nothing_stored_the_probe_keeps_what_the_link_was_built_with() {
     let mut site = site_at_start(Some(built_with()), None).await;
     site.f.server.start_sc_ports_for_test().await.unwrap();
-    let configured =
-        ScPortSnapshot::new(built_with().operational, built_with().issuers, true, true);
+    let configured = configured();
     assert_eq!(site.store.stored(port()), Some(configured.clone()));
     assert_eq!(site.link.restores.load(Ordering::SeqCst), 0);
     assert_eq!(
@@ -545,6 +563,7 @@ async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
     assert_eq!(asked.certificates.as_ref(), Some(&built));
     assert_eq!(asked.direct_initiate, Some(false), "the stored setting");
     let expected = ScPortSnapshot::new(
+        ScPortOrigin::Changed,
         built.operational.clone(),
         built.issuers.clone(),
         false,
@@ -562,6 +581,7 @@ async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
     site.stop().await;
 
     let same = ScPortSnapshot::new(
+        ScPortOrigin::Changed,
         built.operational.clone(),
         built.issuers.clone(),
         false,
@@ -576,3 +596,5 @@ async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
 
 #[path = "sc_port_claim_tests.rs"]
 mod claim;
+#[path = "sc_port_origin_tests.rs"]
+mod origin;

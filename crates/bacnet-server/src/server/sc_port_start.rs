@@ -17,21 +17,26 @@
 //! 1. From protocol revision 24, check what the server and the link were
 //!    given ([`sc_port_claim`]); then load what storage holds, on the
 //!    blocking pool. A load that fails refuses the start.
-//! 2. With a set stored, have the link check it and build what would run
-//!    it ([`ScPortAtStart::restore`]): the TLS library's start verdict, by
-//!    the system clock. Any refusal refuses the start, naming the port and
-//!    the reason, and nothing falls back to the certificates the link was
-//!    built with. A certificate whose only fault is its date runs all the
-//!    same; the start logs it at warn and Command_Validation_Result shows
-//!    it. Stored state wins: when it differs from what the link was built
-//!    with, both sets' fingerprints are logged at warn.
+//! 2. A record the last start saved of its configuration
+//!    ([`ScPortOrigin::Configured`], step 4) counts as nothing stored:
+//!    the configuration decides again, so a CA taken out of it is no
+//!    longer trusted ([`stored_change`]). With a set an activation stored
+//!    ([`ScPortOrigin::Changed`]), have the link check it and build what
+//!    would run it ([`ScPortAtStart::restore`]): the TLS library's start
+//!    verdict, by the system clock. Any refusal refuses the start, naming
+//!    the port and the reason, and nothing falls back to the certificates
+//!    the link was built with. A certificate whose only fault is its date
+//!    runs all the same; the start logs it at warn and
+//!    Command_Validation_Result shows it. Such a set wins: when it differs
+//!    from what the link was built with, both sets' fingerprints are
+//!    logged at warn.
 //! 3. From protocol revision 24, check the certificates and the key the
 //!    link now runs on, and build the signing request the port's File
 //!    serves (§6.8). A key it can't be signed with refuses the start.
 //! 4. The probe: for a port that can take changes on a server with storage
-//!    and a ReinitializeDevice handler, save what is now in force (what
-//!    was stored, or with nothing stored, what the link was built with)
-//!    through the server's one counted save. The first that fails turns
+//!    and a ReinitializeDevice handler, save what is now in force (what a
+//!    change stored, or else what the link was built with, each marked as
+//!    such) through the server's one counted save. The first that fails turns
 //!    activation off for every port, at warn, with the storage's words.
 //!
 //! **Before the first connection.** The SC server builder, and a node, the
@@ -53,7 +58,7 @@ use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::{
-    ScPortAtStart, ScPortChange, ScPortChangeKind, ScPortPersistence, ScPortSnapshot,
+    ScPortAtStart, ScPortChange, ScPortChangeKind, ScPortOrigin, ScPortPersistence, ScPortSnapshot,
 };
 use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
@@ -79,11 +84,10 @@ pub(in crate::server) struct StartedScPorts {
 /// One port, checked and probed with no guard held.
 struct Ready {
     port: ObjectIdentifier,
-    /// What goes in force: what storage holds or, with nothing stored,
-    /// what the link was built with; none when the link names nothing.
+    /// What goes in force: what a change stored or, without one, what the
+    /// link was built with; none when the link names nothing.
     in_force: Option<ScPortSnapshot>,
-    /// What the link built from what storage holds; none when nothing was
-    /// stored.
+    /// What the link built from what a change stored; none without one.
     restored: Option<ScPortRestore>,
     /// The signing request the port's File serves; empty below protocol
     /// revision 24, where there is no File.
@@ -162,9 +166,7 @@ async fn ready_port(port: &ScPortAtStart, config: &ServerConfig) -> Result<Ready
     }
     sc_port_claim::check_settings(port, port.shares_link, config, port.settings())?;
     let stored = match &config.sc_port_persistence {
-        Some(storage) => load(storage, at)
-            .await
-            .map_err(|error| refused(at, format!("its storage could not be read: {error}")))?,
+        Some(storage) => stored_change(storage, at).await?,
         None => None,
     };
     let material = || {
@@ -231,8 +233,7 @@ async fn ready_port(port: &ScPortAtStart, config: &ServerConfig) -> Result<Ready
             configured = %fingerprints(configured.as_ref()),
             stored_enables = %enables(stored_enables),
             built_enables = %enables(built_enables),
-            "BACnet/SC port: the stored values differ from those the link was built with; \
-             the stored ones run until the port's storage is cleared"
+            "{STORED_WINS}"
         );
     }
     Ok(Ready {
@@ -242,6 +243,13 @@ async fn ready_port(port: &ScPortAtStart, config: &ServerConfig) -> Result<Ready
         signing_request,
     })
 }
+
+/// What a start says, at warn and with both sets' fingerprints, when the
+/// set an activation stored is not the one the link was built with: how an
+/// operator who changed the configuration sees that it isn't running.
+const STORED_WINS: &str = "BACnet/SC port: the values an activation stored differ from those the \
+     link was built with; the stored ones run, and the configured ones are ignored until the \
+     port's storage is cleared";
 
 /// A port that lends its hub takes only the direct-connect settings from
 /// storage and keeps the certificates its link was built with (Decision
@@ -372,7 +380,7 @@ fn log_activation(activation: &ScPortActivation) {
 /// refuses (the TLS library's start verdict, by the system clock); each
 /// names the port. A port that lends its hub takes only the stored
 /// settings. A set that differs from what the link was built with is
-/// logged at warn, as the start logs it. With no storage, or nothing
+/// logged at warn, as the start logs it. With no storage, or no change
 /// stored, the link keeps what it was built with. Holds no guard.
 pub(in crate::server) async fn restore_before_dial(
     ports: &[ScPortAtStart],
@@ -405,10 +413,7 @@ async fn restore_stored(
 ) -> Result<(), Error> {
     let mut stored = None;
     for port in ports {
-        let loaded = load(storage, port.port).await;
-        let loaded = loaded.map_err(|error| {
-            refused(port.port, format!("its storage could not be read: {error}"))
-        })?;
+        let loaded = stored_change(storage, port.port).await?;
         stored = stored.or(loaded.map(|set| (port.port, set)));
     }
     let Some((at, stored)) = stored else {
@@ -464,11 +469,60 @@ async fn restore_stored(
             port = %at,
             stored = %fingerprints(changes.certificates.as_ref()),
             configured = %fingerprints(built.as_ref()),
-            "BACnet/SC port: the stored values differ from those the link was built with; \
-             the stored ones run until the port's storage is cleared"
+            "{STORED_WINS}"
         );
     }
     Ok(())
+}
+
+/// The set an activation left in `storage` for the port `at`, which wins
+/// over the configuration. `None` with nothing stored, and for a record a
+/// start saved of its configuration: the configuration may have been
+/// changed since, so its own set runs, and the probe saves that in the
+/// record's place (Decision (lead, 2026-12-16)).
+///
+/// Storage that can't be read is refused, whatever it holds. So is a
+/// configuration's record with something other than certificates in it,
+/// which no start saved: nothing from it would run, but storage that gives
+/// back what it was not given can't be trusted with the next change.
+/// Certificates that no longer fit the link's key are no fault there: the
+/// configuration replaced them.
+async fn stored_change(
+    storage: &Arc<dyn ScPortPersistence>,
+    at: ObjectIdentifier,
+) -> Result<Option<ScPortSnapshot>, Error> {
+    let stored = load(storage, at)
+        .await
+        .map_err(|error| refused(at, format!("its storage could not be read: {error}")))?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    match stored.origin {
+        ScPortOrigin::Changed => Ok(Some(stored)),
+        ScPortOrigin::Configured if holds_certificates(&stored) => Ok(None),
+        ScPortOrigin::Configured => Err(refused(
+            at,
+            "its storage holds something other than the certificates a start saved".into(),
+        )),
+    }
+}
+
+/// Whether `snapshot` holds an operational certificate, and each issuer
+/// slot that isn't empty one certificate, as the TLS library's PEM reader
+/// takes them. Not its certificate parser, which refuses a version 1 root
+/// that a link may well run on.
+#[cfg(feature = "sc-tls")]
+fn holds_certificates(snapshot: &ScPortSnapshot) -> bool {
+    let one = |pem: &[u8]| bacnet_transport::sc_tls::certificate_sha256(pem).is_some();
+    let issuers = &snapshot.issuer_certificates;
+    one(&snapshot.operational_certificate) && issuers.iter().all(|pem| pem.is_empty() || one(pem))
+}
+
+/// Without a TLS library nothing here reads a certificate: only a missing
+/// operational certificate shows.
+#[cfg(not(feature = "sc-tls"))]
+fn holds_certificates(snapshot: &ScPortSnapshot) -> bool {
+    !snapshot.operational_certificate.is_empty()
 }
 
 /// What `storage` holds for `port`, read on the blocking pool.

@@ -13871,8 +13871,15 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
 
   A device whose BACnet/SC port is not its own link's, such as one on the
   application port of a `BACnetRouter` with a BACnet/SC port, claims 23 at
-  most. The certificates then run from storage: what a peer activated wins
-  over what the link was built with, from the first dial on. No peer changes
+  most. Until a change has been activated the device runs what its link was
+  built with, and a certificate or CA changed there runs from the next
+  start. Once one has been activated, by a peer or through
+  `BACnetServer::sc_port`, all that the port ran then is kept in storage and
+  runs from the first dial of every start: **certificates changed in the
+  configuration are ignored until the port's storage is cleared**, a CA
+  taken out of it included. A start that ignores them logs a warning with
+  the fingerprints of both sets. A stored set the link refuses, such as one
+  for another key, refuses the start. No peer changes
   anything until the server's policy allows it
   (`ServerPolicy::authorize_sc_port_change`, which denies by default).
   The port's signing request File holds a request for the key the link runs

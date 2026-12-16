@@ -50,6 +50,7 @@ impl Site {
         let operational = self.second.certify(self.node.key(), Spec::names(["node"]));
         let [first, second] = issuers.map(|ca| ca.pem().into_bytes());
         ScPortSnapshot::new(
+            ScPortOrigin::Changed,
             operational.pem().into_bytes(),
             [first, second],
             false,
@@ -156,6 +157,7 @@ async fn a_stored_set_the_link_refuses_refuses_the_build_before_any_connection()
     let store = Arc::new(Store::default());
     let stranger = site.second.leaf(Spec::names(["node"]));
     let refused = ScPortSnapshot::new(
+        ScPortOrigin::Changed,
         stranger.pem().into_bytes(),
         [site.second.pem().into_bytes(), Vec::new()],
         false,
@@ -221,7 +223,7 @@ async fn a_stored_set_that_passes_runs_from_the_first_dial() {
     let differ = spy
         .warnings()
         .into_iter()
-        .filter(|warning| warning.message.contains("stored values differ"))
+        .filter(|warning| warning.message.contains("an activation stored differ"))
         .count();
     assert_eq!(differ, 1);
     server.stop().await.unwrap();

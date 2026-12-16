@@ -256,6 +256,163 @@ async fn a_peer_moves_a_device_at_24_to_another_ca() {
     bounded(peer.stop()).await.unwrap();
 }
 
+/// What the first start saved to prove the storage is no set anyone
+/// activated: the configuration decides again at the next one. A CA taken
+/// out of it is refused from then on, a certificate renewed for the same
+/// key runs, and so does one for a new key. Once a peer has activated a
+/// change, that set runs in place of whatever the configuration names, and
+/// the start says so; a configuration with another key is then refused.
+#[tokio::test]
+async fn a_changed_configuration_runs_until_a_change_is_activated() {
+    let (spy, _guard) = WarnSpy::install();
+    let site = Site::new();
+    let store = Arc::new(Store::default());
+    let start = async |at: SocketAddr, tls: ScNodeTlsConfig| {
+        let builder = site
+            .claiming(at, &store)
+            .tls_config(tls)
+            .policy(FnPolicy::new().sc_port_change(|_| true));
+        bounded(builder.build()).await.map_err(Error::from)
+    };
+    let given = |ca: &Ca, pem: &str, of: &Leaf| {
+        let leaf = rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+        ScNodeTlsConfig::from_der(vec![ca.der()], vec![leaf], of.key().der()).unwrap()
+    };
+    let first = site.hub(&site.first, &[&site.first]).await;
+    let mut server = start(
+        first.local_addr().unwrap(),
+        given(&site.first, &site.node.pem(), &site.node),
+    )
+    .await
+    .unwrap();
+    bounded(server.stop()).await.unwrap();
+    assert_eq!(
+        store.stored(port()).unwrap().origin,
+        ScPortOrigin::Configured
+    );
+
+    // The first CA is taken out of the configuration: its hub is refused.
+    let renewed = (site
+        .second
+        .certify(site.node.key(), Spec::names(["renewed"])))
+    .pem();
+    let (old, counts) = counting_hub(&site.first).await;
+    let moved = || given(&site.second, &renewed, &site.node);
+    assert!(start(old, moved()).await.is_err());
+    wait_until("the dial to the first CA's hub", async || {
+        counts[0].load(Ordering::SeqCst) == 1
+    })
+    .await;
+    assert_eq!(counts[1].load(Ordering::SeqCst), 0, "still trusted");
+
+    let hub = site.hub(&site.second, &[&site.second]).await;
+    let at = hub.local_addr().unwrap();
+    let peer = site.peer(at).await;
+    let other = site.second.leaf(Spec::names(["another-key"]));
+    let new_key = || given(&site.second, &other.pem(), &other);
+    for (tls, runs) in [
+        (moved(), &renewed),
+        (new_key(), &other.pem()),
+        (moved(), &renewed),
+    ] {
+        let mut server = start(at, tls).await.unwrap();
+        assert_eq!(holds(&peer, 0).await, runs.as_bytes());
+        assert_eq!(holds(&peer, 1).await, site.second.pem().into_bytes());
+        assert_eq!(
+            store.stored(port()).unwrap().origin,
+            ScPortOrigin::Configured
+        );
+        bounded(server.stop()).await.unwrap();
+    }
+    let ignored = |spy: &WarnSpy| {
+        let said = spy.warnings().into_iter();
+        said.filter(|said| said.message.contains("the configured ones are ignored"))
+            .count()
+    };
+    assert_eq!(ignored(&spy), 0, "{:?}", spy.warnings());
+
+    let mut server = start(at, moved()).await.unwrap();
+    let activated = site
+        .second
+        .certify(site.node.key(), Spec::names(["activated"]));
+    replace(&peer, 0, &activated.pem()).await.unwrap();
+    let before = connected_from(&hub).await.unwrap();
+    activate(&peer).await.unwrap();
+    wait_until("the device connects again", async || {
+        connected_from(&hub).await.is_some_and(|now| now != before)
+    })
+    .await;
+    bounded(server.stop()).await.unwrap();
+    assert_eq!(store.stored(port()).unwrap().origin, ScPortOrigin::Changed);
+    let mut server = start(at, moved()).await.unwrap();
+    assert_eq!(holds(&peer, 0).await, activated.pem().into_bytes());
+    assert_eq!(ignored(&spy), 1, "{:?}", spy.warnings());
+    bounded(server.stop()).await.unwrap();
+    let Err(refused) = start(at, new_key()).await else {
+        panic!("the activated certificate is not for this key");
+    };
+    let said = refused.to_string();
+    assert!(
+        said.contains("correct or clear the port's storage"),
+        "{said}"
+    );
+    bounded(peer.stop()).await.unwrap();
+}
+
+/// A CA that a peer takes away is refused from the activation on, though
+/// the configuration still names it: the running device dials that CA's
+/// hub and completes no handshake with it, and neither does the next
+/// start. The same configuration without the change does.
+#[tokio::test]
+async fn a_ca_a_peer_took_away_stays_refused() {
+    let site = Site::new();
+    let (old, counts) = counting_hub(&site.first).await;
+    let mut hub = site.hub(&site.second, &[&site.second]).await;
+    let (at, behind) = relay(hub.local_addr().unwrap()).await;
+    let node = site.second.certify(site.node.key(), Spec::names(["node"]));
+    let start = async |at: SocketAddr, store: &Arc<Store>| {
+        let cas = vec![site.first.der(), site.second.der()];
+        let tls = ScNodeTlsConfig::from_der(cas, vec![node.der()], site.node.key().der());
+        let builder = site
+            .claiming(at, store)
+            .tls_config(tls.unwrap())
+            .policy(FnPolicy::new().sc_port_change(|_| true));
+        bounded(builder.build()).await
+    };
+    assert!(start(old, &Arc::default()).await.is_err(), "it is no hub");
+    wait_until("the configured trust's handshake", async || {
+        counts[1].load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    let store = Arc::new(Store::default());
+    let mut server = start(at, &store).await.unwrap();
+    let peer = site.peer(at).await;
+    assert_eq!(holds(&peer, 1).await, site.first.pem().into_bytes());
+    let size = PropertyIdentifier::FILE_SIZE;
+    let cut = peer.write_property(&VMAC, file(1), size, None, vec![0x21, 0], None);
+    bounded(cut).await.unwrap();
+    activate(&peer).await.unwrap();
+    assert_eq!(store.stored(port()).unwrap().issuer_certificates[0], b"");
+    bounded(peer.stop()).await.unwrap();
+
+    let dials = || counts[0].load(Ordering::SeqCst);
+    let begun = dials();
+    *behind.lock().unwrap() = old;
+    bounded(hub.stop()).await;
+    wait_until("two dials to the first CA's hub", async || {
+        dials() >= begun + 2
+    })
+    .await;
+    assert_eq!(counts[1].load(Ordering::SeqCst), 1, "it was trusted again");
+    bounded(server.stop()).await.unwrap();
+
+    let begun = dials();
+    assert!(start(at, &store).await.is_err());
+    wait_until("the next start's dial", async || dials() > begun).await;
+    assert_eq!(counts[1].load(Ordering::SeqCst), 1, "a restart trusted it");
+}
+
 /// With no policy for SC port changes, the same peer, who has the
 /// password, is refused each write and each Command, and an activation
 /// finds nothing waiting: the device stays on its connection, its Files

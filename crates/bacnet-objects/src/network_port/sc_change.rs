@@ -84,7 +84,7 @@ use bacnet_types::sc_port::{
 use bytes::BytesMut;
 
 use super::sc::ScPort;
-use super::{CertificateKind, NetworkPortObject, ScPortSnapshot};
+use super::{CertificateKind, NetworkPortObject, ScPortOrigin, ScPortSnapshot};
 use crate::common;
 use crate::prelude::*;
 
@@ -398,6 +398,10 @@ pub(super) struct ScChangeState {
     /// The certificates in effect, as the Files held them when the port
     /// was published or last activated.
     activated: ScPortCertificatePems,
+    /// Whether an activation gave the values in effect, in this run or in
+    /// one before it, and not the link's configuration: what the port's
+    /// storage says of them (`ScPortOrigin`).
+    changed: bool,
     /// Which certificate Files differ from the copy in effect: the
     /// operational certificate's, then the two issuers'.
     differs: [bool; 3],
@@ -425,6 +429,7 @@ impl ScChangeState {
         self.accept_off = false;
         self.validation = None;
         self.activated = ScPortCertificatePems::default();
+        self.changed = false;
         self.differs = [false; 3];
         // At the top of the counter nothing more is accepted (`moved_on`),
         // and what waited is gone, so a decision made earlier finds
@@ -457,6 +462,7 @@ impl ScChangeState {
             stored.operational_certificate.clone(),
             stored.issuer_certificates.clone(),
         );
+        self.changed = stored.origin == ScPortOrigin::Changed;
         self.differs = [false; 3];
         self.generation = self.generation.saturating_add(1);
     }
@@ -565,7 +571,12 @@ impl ScPort {
             (waiting.and_then(|waiting| waiting.direct_accept)).unwrap_or(!state.accept_off);
         let certificates =
             (waiting.and_then(|waiting| waiting.certificates.as_ref())).unwrap_or(&state.activated);
+        let origin = match waiting.is_some() || state.changed {
+            true => ScPortOrigin::Changed,
+            false => ScPortOrigin::Configured,
+        };
         ScPortSnapshot::new(
+            origin,
             certificates.operational.clone(),
             certificates.issuers.clone(),
             self.settings.direct_initiate && initiate,
@@ -918,6 +929,7 @@ impl NetworkPortObject {
             state.activated = certificates;
             state.differs = [false; 3];
         }
+        state.changed = true;
         state.pending = ScPortChanges::default();
         state.generation = moved_on;
         Ok(reconnect)

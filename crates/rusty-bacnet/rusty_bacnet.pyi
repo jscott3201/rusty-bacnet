@@ -9212,10 +9212,13 @@ class BACnetServer:
         it would never be asked.
 
         ``sc_certificate_storage`` (#2852, SC only, else ValueError): the
-        file that keeps the port's certificates once a peer has activated
-        them. What it holds is what the server runs, in place of
-        ``sc_ca_cert`` and ``sc_client_cert``, from the first dial of each
-        start; delete the file to go back to those. It holds certificates,
+        file that keeps the port's certificates. Until a change has been
+        activated, each start runs ``sc_ca_cert`` and ``sc_client_cert`` as
+        they are then. Once one has, the certificates the port ran at that
+        moment run from the first dial of each start, and those two are
+        ignored, a CA taken out of them included, until the file is deleted:
+        a start that ignores them logs a warning with both sets'
+        fingerprints. The file holds certificates,
         never a key. Keep its directory writable by this process's user
         alone: a directory or file others can write to is refused. On
         Windows nothing can be saved to it yet (#3078), so there no change

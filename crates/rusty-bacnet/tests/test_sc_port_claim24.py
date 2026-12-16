@@ -8,6 +8,7 @@ certificate and the first hub's; the foreign CA is the one a peer moves the
 device to.
 """
 import asyncio
+import logging
 import os
 import sys
 import unittest
@@ -45,6 +46,21 @@ def accept(_request):
 
 def allow(_context):
     return True
+
+
+class Said(logging.Handler):
+    """The messages of every record it gets."""
+
+    def __init__(self):
+        super().__init__()
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+    def ignoring(self):
+        """The warnings of starts that passed over the configuration."""
+        return [said for said in self.messages if "the configured ones are ignored" in said]
 
 
 def offline_node(device_instance=1, **overrides):
@@ -204,17 +220,17 @@ class Claim24Tests(ClientScFixture):
     async def pending(self, peer):
         return (await peer.read_property(VMAC_TEXT, PORT, P.CHANGES_PENDING)).value
 
-    def renewed(self, name):
+    def renewed(self, name, key="server.key", out="renewed.pem"):
         """The foreign CA's certificate, naming `name` too, for the device's
-        own key."""
+        own key or the one in `key`."""
         (self.root / "renewed.cnf").write_text(
             LEAF_EXTENSIONS.replace("DNS:localhost", f"DNS:localhost,DNS:{name}"))
-        run(self.root, "req", "-new", "-key", "server.key", "-subj", "/CN=renewed",
+        run(self.root, "req", "-new", "-key", key, "-subj", "/CN=renewed",
             "-out", "renewed.csr")
         run(self.root, "x509", "-req", "-in", "renewed.csr", "-CA", "foreign.pem",
             "-CAkey", "foreign.key", "-CAcreateserial", "-days", "1",
-            "-extfile", "renewed.cnf", "-extensions", "leaf", "-out", "renewed.pem")
-        return self.pem("renewed.pem")
+            "-extfile", "renewed.cnf", "-extensions", "leaf", "-out", out)
+        return self.pem(out)
 
     def asks_for(self, request, name):
         """Whether `request`, a PEM signing request, asks for `name`, as
@@ -277,8 +293,7 @@ class Claim24Tests(ClientScFixture):
         # A hub the device refuses on what it was given, and that refuses
         # the device: a certificate of the foreign CA, whose clients alone
         # it takes.
-        second = await self.started_hub(cert=self.path("wrong.pem"), key=self.path("wrong.key"),
-                                        ca_cert=self.path("foreign.pem"))
+        second = await self.second_hub()
         self.link.resume(await second.url())
         await self.link.disconnect()
 
@@ -312,6 +327,144 @@ class Claim24Tests(ClientScFixture):
     @unittest.skipIf(sys.platform == "win32", "nothing is saved on Windows yet (#3078)")
     async def test_a_peer_moves_a_server_to_another_ca(self):
         await self.moves_to_the_second_ca(self.server, SERVER)
+
+    async def second_hub(self):
+        """A hub with a certificate of the foreign CA, whose clients alone it
+        takes."""
+        return await self.started_hub(cert=self.path("wrong.pem"), key=self.path("wrong.key"),
+                                      ca_cert=self.path("foreign.pem"))
+
+    async def leaves(self, device, hub):
+        await self.close(device)
+
+        async def left():
+            return await self.connected_from(hub) is None
+        await self.eventually("the device left", left)
+
+    async def the_configuration_runs_until_a_change(self, build, names, prefix=""):
+        """A certificate, a CA and a key changed in the configuration run from
+        the next start, though every start saves to the storage. Once a change
+        is activated the set it made runs instead, and the start says so."""
+        said = Said()
+        log = logging.getLogger("rusty_bacnet")
+        log.addHandler(said)
+        self.addCleanup(log.removeHandler, said)
+
+        def given(ca, cert, key="server.key"):
+            files = {"ca_cert": ca, "client_cert": cert, "client_key": key}
+            return {prefix + name: self.path(file) for name, file in files.items()}
+
+        policy = {names["policy"]: allow}
+        device = build(**policy)
+        await asyncio.wait_for(device.start(), 10)
+        self.assertTrue(os.path.exists(self.storage))
+        await self.leaves(device, self.first)
+
+        # The site CA is out of the configuration: its hub is refused.
+        renewed = self.renewed("renewed.example")
+        moved = given("foreign.pem", "renewed.pem")
+        dials = len(self.link.connections)
+        with self.assertRaises(rb.BacnetError):
+            await asyncio.wait_for(build(**policy, **moved).start(), 15)
+        self.assertGreater(len(self.link.connections), dials)
+        self.assertIsNone(await self.connected_from(self.first))
+
+        second = await self.second_hub()
+        self.link.resume(await second.url())
+        peer = await self.peer(second)
+        run(self.root, "genpkey", "-algorithm", "EC", "-pkeyopt",
+            "ec_paramgen_curve:P-256", "-out", "another.key")
+        another = self.renewed("another.example", "another.key", "another.pem")
+        new_key = given("foreign.pem", "another.pem", "another.key")
+        for what, files, runs in (("the same key", moved, renewed),
+                                  ("a new key", new_key, another),
+                                  ("the first key again", moved, renewed)):
+            with self.subTest(what):
+                device = build(**policy, **files)
+                await asyncio.wait_for(device.start(), 10)
+                self.assertEqual(await self.holds(peer, OPERATIONAL), runs)
+                self.assertEqual(await self.holds(peer, ISSUER_1), self.pem("foreign.pem"))
+                self.assertEqual(await self.holds(peer, ISSUER_2), b"")
+                await self.leaves(device, second)
+
+        device = build(**policy, **moved)
+        await asyncio.wait_for(device.start(), 10)
+        activated = self.renewed("activated.example", out="activated.pem")
+        await self.empty(peer, OPERATIONAL)
+        await self.put(peer, OPERATIONAL, activated)
+        before = await self.connected_from(second)
+        await self.activate(peer)
+
+        async def again():
+            return await self.connected_from(second) not in (None, before)
+        await self.eventually("the device connects again", again)
+        await self.leaves(device, second)
+
+        device = build(**policy, **moved)
+        await asyncio.wait_for(device.start(), 10)
+        self.assertEqual(await self.holds(peer, OPERATIONAL), activated)
+
+        async def warned():
+            return bool(said.ignoring())
+        await self.eventually("the start says what it ignores", warned)
+        self.assertEqual(len(said.ignoring()), 1, said.messages)
+        await self.leaves(device, second)
+        with self.assertRaisesRegex(rb.BacnetError, "BACnet/SC port 1: .*clear the port's"):
+            await asyncio.wait_for(build(**policy, **new_key).start(), 10)
+
+    @unittest.skipIf(sys.platform == "win32", "nothing is saved on Windows yet (#3078)")
+    async def test_a_node_runs_its_configuration_until_a_change(self):
+        await self.the_configuration_runs_until_a_change(self.node, NODE)
+
+    @unittest.skipIf(sys.platform == "win32", "nothing is saved on Windows yet (#3078)")
+    async def test_a_server_runs_its_configuration_until_a_change(self):
+        await self.the_configuration_runs_until_a_change(self.server, SERVER, "sc_")
+
+    @unittest.skipIf(sys.platform == "win32", "nothing is saved on Windows yet (#3078)")
+    async def test_a_ca_a_peer_took_away_stays_refused(self):
+        """The device goes on refusing it while it runs and after a restart,
+        though the configuration still names it."""
+        self.renewed("localhost")
+        policy = {"port_change_policy": allow, "ca_cert": self.path("both.pem"),
+                  "client_cert": self.path("renewed.pem")}
+        # On what it is given, the device joins the site CA's hub.
+        device = self.node(**policy)
+        await asyncio.wait_for(device.start(), 10)
+        self.assertIsNotNone(await self.connected_from(self.first))
+        await self.leaves(device, self.first)
+
+        second = await self.second_hub()
+        self.link.resume(await second.url())
+        device = self.node(**policy)
+        await asyncio.wait_for(device.start(), 10)
+        peer = await self.peer(second)
+        self.assertEqual(await self.holds(peer, ISSUER_1), self.pem("site.pem"))
+        await self.empty(peer, ISSUER_1)
+        before = await self.connected_from(second)
+        await self.activate(peer)
+
+        async def again():
+            return await self.connected_from(second) not in (None, before)
+        await self.eventually("the device connects again", again)
+
+        async def joined_the_first():
+            return await self.connected_from(self.first) is not None
+        dials = len(self.link.connections)
+        self.link.resume(await self.first.url())
+        await self.link.disconnect()
+
+        async def dialled_twice():
+            self.assertFalse(await joined_the_first())
+            return len(self.link.connections) >= dials + 2
+        await self.eventually("two dials to the site CA's hub", dialled_twice)
+        await self.close(device)
+        self.assertFalse(await joined_the_first())
+
+        dials = len(self.link.connections)
+        with self.assertRaises(rb.BacnetError):
+            await asyncio.wait_for(self.node(**policy).start(), 15)
+        self.assertGreater(len(self.link.connections), dials)
+        self.assertFalse(await joined_the_first())
 
     async def changes_nothing(self, device):
         """The same peer, who has the password, is refused every step."""

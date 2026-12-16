@@ -6,7 +6,9 @@
 //! object:
 //!
 //! - one octet of flags: bit 0 set when the port initiates direct
-//!   connections, bit 1 when it accepts them, the other bits zero;
+//!   connections, bit 1 when it accepts them, bit 2 when an activation put
+//!   the values there and clear when the configuration did
+//!   ([`ScPortOrigin`]), the other bits zero;
 //! - the operational certificate, then the first and the second issuer
 //!   certificate, each as its length in four big-endian octets and then
 //!   that many octets of PEM, at most
@@ -25,7 +27,7 @@ use bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS;
 
 use super::PersistenceError;
 use super::framing;
-use crate::network_port::ScPortSnapshot;
+use crate::network_port::{ScPortOrigin, ScPortSnapshot};
 
 /// The format's tag, version 1.
 pub const MAGIC: [u8; 8] = *b"RBNSCP01";
@@ -37,6 +39,8 @@ pub const MAX_LEN: usize = framing::HEADER_LEN + 1 + 3 * (4 + MAX_CERTIFICATE_PE
 const DIRECT_INITIATE: u8 = 0b01;
 /// The flag of a port that accepts direct connections.
 const DIRECT_ACCEPT: u8 = 0b10;
+/// The flag of values an activation put there.
+const CHANGED: u8 = 0b100;
 
 /// The file octets for `snapshot`, saved for the Network Port `port`.
 ///
@@ -78,6 +82,7 @@ fn encode_file(
     let flags = [
         (snapshot.direct_initiate, DIRECT_INITIATE),
         (snapshot.direct_accept, DIRECT_ACCEPT),
+        (snapshot.origin == ScPortOrigin::Changed, CHANGED),
     ];
     body.push(
         flags
@@ -118,7 +123,7 @@ fn decode_file(port: ObjectIdentifier, octets: &[u8]) -> Result<ScPortSnapshot, 
     let Some((&flags, mut rest)) = body.split_first() else {
         return Err(crate::snapshot::truncated("ends before its settings"));
     };
-    if flags & !(DIRECT_INITIATE | DIRECT_ACCEPT) != 0 {
+    if flags & !(DIRECT_INITIATE | DIRECT_ACCEPT | CHANGED) != 0 {
         return Err(crate::snapshot::damaged("holds settings no save writes"));
     }
     let mut certificate = || -> Result<Vec<u8>, PersistenceError> {
@@ -145,6 +150,10 @@ fn decode_file(port: ObjectIdentifier, octets: &[u8]) -> Result<ScPortSnapshot, 
         ));
     }
     Ok(ScPortSnapshot {
+        origin: match flags & CHANGED {
+            0 => ScPortOrigin::Configured,
+            _ => ScPortOrigin::Changed,
+        },
         operational_certificate,
         issuer_certificates,
         direct_initiate: flags & DIRECT_INITIATE != 0,

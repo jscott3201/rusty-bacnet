@@ -12,7 +12,7 @@ use bacnet_types::enums::ObjectType;
 use bacnet_types::error::{Error, PersistenceErrorKind};
 use bacnet_types::primitives::ObjectIdentifier;
 
-use super::{FileScPortPersistence, ScPortPersistence, ScPortSnapshot};
+use super::{FileScPortPersistence, ScPortOrigin, ScPortPersistence, ScPortSnapshot};
 use crate::snapshot::sc_port as format;
 
 /// A directory of this test's own, removed when it drops.
@@ -88,6 +88,7 @@ fn port() -> ObjectIdentifier {
 
 fn snapshot(operational: &[u8]) -> ScPortSnapshot {
     ScPortSnapshot {
+        origin: ScPortOrigin::Changed,
         operational_certificate: operational.to_vec(),
         issuer_certificates: [b"issuer".to_vec(), Vec::new()],
         direct_initiate: false,
@@ -130,6 +131,7 @@ fn an_empty_path_and_one_that_names_no_file_are_refused() {
 #[test]
 fn debug_output_gives_lengths_not_certificates() {
     let saved = ScPortSnapshot::new(
+        ScPortOrigin::Configured,
         b"OPERATIONAL-TEXT".to_vec(),
         [b"ISSUER-TEXT".to_vec(), Vec::new()],
         true,
@@ -141,7 +143,7 @@ fn debug_output_gives_lengths_not_certificates() {
     assert!(!text.contains("79"), "{text}");
     assert_eq!(
         format!("{saved:?}"),
-        "ScPortSnapshot { operational_certificate_octets: 16, \
+        "ScPortSnapshot { origin: Configured, operational_certificate_octets: 16, \
          issuer_certificate_octets: [11, 0], direct_initiate: true, direct_accept: false }"
     );
 }

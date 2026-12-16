@@ -7380,10 +7380,19 @@ the hub and every node it admits. A policy given below revision 24, or a callabl
 beside `mutation_policy="deny_all"` or `"read_only"`, raises `ValueError`,
 since nothing would ask it.
 
-The storage file wins: from the first dial of each start the server runs the
-certificates it holds, not those of `sc_ca_cert` and `sc_client_cert`, and logs
-a warning while they differ. Delete the file to go back to the configured ones.
-The key is never in it; `sc_client_key` is always the key. The path is resolved
+Until a change has been activated, the server runs what `sc_ca_cert` and
+`sc_client_cert` name at each start, so a renewed certificate or a CA taken out
+of the file counts from the next one. **Once a change has been activated, of one
+setting or of all, the certificates the port ran then are kept in the storage
+file and run from the first dial of every start. Certificates changed in the
+configuration are then ignored, a CA taken out of `sc_ca_cert` included, until
+the storage file is deleted.** A start that ignores them says so with a warning
+in Python's `logging`, under `rusty_bacnet`: "the configured ones are ignored
+until the port's storage is cleared", with the SHA-256 fingerprints of both
+sets. With another `sc_client_key` the kept certificate no longer fits, and
+`start()` raises `BacnetError` naming the port until the file is deleted.
+
+The key is never in the file; `sc_client_key` is always the key. The path is resolved
 against the current directory when the server is made. Keep its directory
 writable by this process's user alone, as a directory or file that others can
 write to is refused. On Windows the file can't be saved yet (#3078): the server starts, with

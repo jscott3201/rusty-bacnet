@@ -62,7 +62,7 @@ pub use sc_change::{
 };
 #[cfg(feature = "std")]
 pub use sc_persistence::FileScPortPersistence;
-pub use sc_persistence::{ScPortPersistence, ScPortSnapshot};
+pub use sc_persistence::{ScPortOrigin, ScPortPersistence, ScPortSnapshot};
 pub use sc_profile::{ScCertificateFiles, ScHubFunction, ScPortProfile};
 pub use sc_start::{ScPortAtStart, check_sc_link_has_port};
 

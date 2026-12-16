@@ -3,7 +3,7 @@
 //! operational certificate does, and what it holds when no request could
 //! be made.
 use super::*;
-use crate::network_port::ScPortSnapshot;
+use crate::network_port::{ScPortOrigin, ScPortSnapshot};
 
 fn request(body: &str) -> Vec<u8> {
     block("CERTIFICATE REQUEST", body)
@@ -16,6 +16,7 @@ impl Site {
         let change = ScPortChange::new_internal(&owner, port(), Kind::Start);
         let pems = published();
         let set = ScPortSnapshot::new(
+            ScPortOrigin::Changed,
             pems.operational.unwrap(),
             pems.issuers.map(Option::unwrap_or_default),
             true,

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_endpoint::{Node, read_only_server};
-use bacnet_objects::network_port::{ScPortPersistence, ScPortSnapshot};
+use bacnet_objects::network_port::{ScPortOrigin, ScPortPersistence, ScPortSnapshot};
 use bacnet_server::server::ServerBuilder;
 use bacnet_test_pki::{Ca, Leaf, Spec};
 use bacnet_test_support::{bounded, wait_until};
@@ -78,6 +78,7 @@ impl Site {
         let operational = self.second.certify(self.node.key(), Spec::names(["node"]));
         let [first, second] = issuers.map(|ca| ca.pem().into_bytes());
         ScPortSnapshot::new(
+            ScPortOrigin::Changed,
             operational.pem().into_bytes(),
             [first, second],
             false,
@@ -199,6 +200,7 @@ async fn a_refused_set_refuses_the_build_before_any_connection() {
     let (hub, counts) = counting_hub(&site.first).await;
     let stranger = site.second.leaf(Spec::names(["node"]));
     let refused = ScPortSnapshot::new(
+        ScPortOrigin::Changed,
         stranger.pem().into_bytes(),
         [site.second.pem().into_bytes(), Vec::new()],
         false,

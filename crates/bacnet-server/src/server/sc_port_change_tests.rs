@@ -12,7 +12,7 @@ use super::*;
 use crate::policy::FnPolicy;
 use crate::sc_port_change::{ScPortChangeContext, ScPortChangeKind as Kind, ScPortKindCounters};
 use bacnet_objects::command::CommandObject;
-use bacnet_objects::network_port::{NetworkPortObject, ScPortSnapshot};
+use bacnet_objects::network_port::{NetworkPortObject, ScPortOrigin, ScPortSnapshot};
 use bacnet_services::device_mgmt::ReinitializeDeviceRequest;
 use bacnet_types::constructed::{BACnetActionCommand, BACnetActionList};
 use bacnet_types::enums::{NetworkPortCommand as Command, ReinitializedState as State};

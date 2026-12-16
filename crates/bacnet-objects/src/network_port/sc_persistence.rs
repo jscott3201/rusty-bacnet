@@ -36,13 +36,34 @@ use crate::prelude::*;
 use bacnet_types::error::Error;
 use bacnet_types::primitives::ObjectIdentifier;
 
+/// Who put a stored [`ScPortSnapshot`] there, which decides whether the
+/// next start runs it (Decision (lead, 2026-12-16)).
+///
+/// An [`ScPortPersistence`] keeps it with the rest of the record. One that
+/// lost it would either keep running certificates the configuration no
+/// longer names, or drop those a change activated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScPortOrigin {
+    /// The server's start saved what its configuration gave the link, to
+    /// prove the storage works. The next start runs its own configuration
+    /// and saves that in its place, as if nothing had been stored.
+    Configured,
+    /// An activation put it there, a peer's or the application's. It wins
+    /// over the configuration at every later start, until the storage is
+    /// cleared.
+    Changed,
+}
+
 /// What a BACnet/SC port keeps across a restart: the certificates and the
-/// direct-connect settings last activated. Public material only.
+/// direct-connect settings it last ran, and whether a change put them
+/// there. Public material only.
 ///
 /// Its `Debug` output gives each certificate's length, not its text.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ScPortSnapshot {
+    /// Whether an activation or the configuration gave these values.
+    pub origin: ScPortOrigin,
     /// The operational certificate, one certificate in PEM.
     pub operational_certificate: Vec<u8>,
     /// The two issuer certificates, each one certificate in PEM; an empty
@@ -55,16 +76,17 @@ pub struct ScPortSnapshot {
 }
 
 impl ScPortSnapshot {
-    /// A snapshot of the operational certificate, the two issuer
-    /// certificates (an empty slot empty) and the two direct-connect
-    /// settings.
+    /// A snapshot of `origin`'s operational certificate, two issuer
+    /// certificates (an empty slot empty) and two direct-connect settings.
     pub fn new(
+        origin: ScPortOrigin,
         operational_certificate: Vec<u8>,
         issuer_certificates: [Vec<u8>; 2],
         direct_initiate: bool,
         direct_accept: bool,
     ) -> Self {
         Self {
+            origin,
             operational_certificate,
             issuer_certificates,
             direct_initiate,
@@ -77,6 +99,7 @@ impl fmt::Debug for ScPortSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [first, second] = &self.issuer_certificates;
         f.debug_struct("ScPortSnapshot")
+            .field("origin", &self.origin)
             .field(
                 "operational_certificate_octets",
                 &self.operational_certificate.len(),
@@ -97,8 +120,10 @@ impl fmt::Debug for ScPortSnapshot {
 /// is then refused. An implementation never stores a private key; the
 /// snapshot has none to give it.
 ///
-/// What an implementation hands back from a load becomes the port's trust,
-/// so it must be out of reach of anyone the private key is out of reach of.
+/// What an implementation hands back from a load becomes the port's trust
+/// when its [`origin`](ScPortSnapshot::origin) is a change, so it must be
+/// out of reach of anyone the private key is out of reach of. It keeps the
+/// origin as it was saved.
 pub trait ScPortPersistence: Send + Sync {
     /// What was last saved for `port`, or `None` when nothing was saved.
     fn load(&self, port: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error>;
@@ -673,7 +698,14 @@ mod platform_tests {
         let _ = std::fs::remove_dir_all(directory);
         let store = FileScPortPersistence::new(directory.join("deeper/port")).unwrap();
         let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap();
-        let snapshot = ScPortSnapshot::new(b"certificate".to_vec(), Default::default(), true, true);
+        let origin = ScPortOrigin::Changed;
+        let snapshot = ScPortSnapshot::new(
+            origin,
+            b"certificate".to_vec(),
+            Default::default(),
+            true,
+            true,
+        );
         let (saved, loaded) = (store.save(port, &snapshot), store.load(port));
         assert_eq!(saved.is_ok(), checked);
         assert_eq!(loaded.is_ok(), checked);

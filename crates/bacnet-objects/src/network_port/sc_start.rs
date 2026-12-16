@@ -1,13 +1,15 @@
 //! A BACnet/SC port at its server's start (#2852, design note §6.6): what
-//! the port's storage holds is put in force before the port is served, and
-//! with nothing stored, what its link was built with.
+//! a change left in the port's storage is put in force before the port is
+//! served, and without one, what its link was built with.
 //!
 //! The start copies each port ([`ScPortAtStart`], under the database's
 //! guard or while the database is the start's own). With no guard held,
-//! it loads the port's storage and has the link check and build on what is
-//! stored ([`ScPortAtStart::restore`]): the TLS library's start verdict, by
-//! the system clock, so a certificate that has only expired since still
-//! runs, and anything else refuses the start. It never falls back to the
+//! it loads the port's storage. A record a start saved of the
+//! configuration counts as nothing stored ([`ScPortOrigin`]). One an
+//! activation saved is checked and built on by the link
+//! ([`ScPortAtStart::restore`]): the TLS library's start verdict, by the
+//! system clock, so a certificate that has only expired since still runs,
+//! and anything else refuses the start. It never falls back to the
 //! certificates the link was built with. Then, holding the database again,
 //! it puts the set in force with a token of its own
 //! ([`ScPortChangeKind::Start`]): the link's swap first, then the copy in
@@ -28,7 +30,7 @@ use bacnet_types::sc_port::{
     ScPortSettings, ScPortStatus, ScPortSwap,
 };
 
-use super::{NetworkPortObject, ScPortChange, ScPortChangeKind, ScPortSnapshot};
+use super::{NetworkPortObject, ScPortChange, ScPortChangeKind, ScPortOrigin, ScPortSnapshot};
 use crate::common;
 use crate::prelude::*;
 use crate::traits::BACnetObject;
@@ -83,14 +85,16 @@ impl ScPortAtStart {
         NetworkPortObject::builtin_sc(object)?.sc_at_start(claimed)
     }
 
-    /// What the port runs on while its storage holds nothing: the
+    /// What the port runs on while its storage holds no change: the
     /// certificates its link names ([`ScPortStatus::certificates`]), and
-    /// each direct-connect setting on where the link was built for it.
-    /// `None` when the link names no certificates.
+    /// each direct-connect setting on where the link was built for it,
+    /// marked as the configuration's. `None` when the link names no
+    /// certificates.
     pub fn configured(&self) -> Option<ScPortSnapshot> {
         let certificates = self.link_certificates().ok()?;
         let [initiate, accept] = self.built_enables();
         Some(ScPortSnapshot::new(
+            ScPortOrigin::Configured,
             certificates.operational,
             certificates.issuers,
             initiate,

@@ -12,7 +12,13 @@ fn pem(body: &str) -> Vec<u8> {
 /// A set an earlier activation stored: direct initiate off, the issuer in
 /// the second slot.
 fn stored() -> ScPortSnapshot {
-    ScPortSnapshot::new(pem("U3RvcmVk"), [Vec::new(), pem("SXNzdWVy")], false, true)
+    ScPortSnapshot::new(
+        ScPortOrigin::Changed,
+        pem("U3RvcmVk"),
+        [Vec::new(), pem("SXNzdWVy")],
+        false,
+        true,
+    )
 }
 
 /// Port 2's Files, as `served` names them: the operational certificate's,
