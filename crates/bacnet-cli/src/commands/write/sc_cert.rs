@@ -187,20 +187,30 @@ pub(super) async fn recorded_first<F: Future>(
 
 /// The certificate at `path` for `slot`, and its SHA-256: one certificate
 /// of the slot's kind, which its TLS library parses, refused otherwise
-/// before anything is read from or sent to a device.
+/// before anything is read from or sent to a device. Only a regular file is
+/// read, and no more of it than a certificate File takes, so a pipe or a
+/// device file is refused rather than read without end.
 #[cfg(feature = "sc-tls")]
 fn certificate(slot: CertificateSlot, path: &Path) -> Result<(Vec<u8>, [u8; 32]), String> {
+    use std::io::Read;
+
     use bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS as MAX;
     let shown = || crate::output::screen(&path.display().to_string());
-    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", shown()))?;
-    if size.len() > MAX as u64 {
-        let size = size.len();
+    let failed = |e: std::io::Error| format!("{}: {e}", shown());
+    if !std::fs::metadata(path).map_err(failed)?.is_file() {
+        return Err(format!("{} is not a regular file", shown()));
+    }
+    let mut pem = Vec::new();
+    let file = std::fs::File::open(path).map_err(failed)?;
+    file.take(MAX as u64 + 1)
+        .read_to_end(&mut pem)
+        .map_err(failed)?;
+    if pem.len() > MAX {
         return Err(format!(
-            "{} holds {size} octets; a certificate File takes at most {MAX}",
+            "{} holds more than {MAX} octets, the most a certificate File takes",
             shown()
         ));
     }
-    let pem = std::fs::read(path).map_err(|e| format!("{}: {e}", shown()))?;
     let sha256 = bacnet_ops::sc_port::check_certificate(slot, &pem)
         .map_err(|fault| format!("{}: {fault}", shown()))?;
     Ok((pem, sha256))

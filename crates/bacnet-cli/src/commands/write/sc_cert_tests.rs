@@ -126,8 +126,8 @@ fn a_way_through_a_hub_is_warned_of() {
 }
 
 /// A file that isn't one certificate of the slot's kind is refused, and so
-/// is one larger than a certificate File takes; a fitting one comes back
-/// with its SHA-256.
+/// are one larger than a certificate File takes and anything but a regular
+/// file; a fitting one comes back with its SHA-256.
 #[cfg(feature = "sc-tls")]
 #[test]
 fn only_a_certificate_of_the_slot_s_kind_is_staged() {
@@ -156,12 +156,11 @@ fn only_a_certificate_of_the_slot_s_kind_is_staged() {
         let why = certificate(slot, path).unwrap_err();
         assert!(why.starts_with(&path.display().to_string()), "{why}");
     }
-    assert!(
-        certificate(ops, &large)
-            .unwrap_err()
-            .contains("at most 65536")
-    );
+    let why = certificate(ops, &large).unwrap_err();
+    assert!(why.contains("more than 65536 octets"), "{why}");
     assert!(certificate(ops, &dir.path().join("none.pem")).is_err());
+    let why = certificate(ops, dir.path()).unwrap_err();
+    assert!(why.ends_with("is not a regular file"), "{why}");
 }
 
 /// A high-level error as the audit log's outcome: the device's policy, and
