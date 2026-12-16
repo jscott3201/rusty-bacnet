@@ -263,3 +263,6 @@ async fn unreadable_storage_and_a_shared_link_refuse_the_build_before_any_connec
     }
     assert_eq!(counts[0].load(Ordering::SeqCst), 0);
 }
+
+#[path = "sc_port_claim_live_tests.rs"]
+mod claim;

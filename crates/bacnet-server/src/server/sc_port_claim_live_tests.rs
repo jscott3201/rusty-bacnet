@@ -1,0 +1,333 @@
+//! A BACnet/SC device at protocol revision 24 over real TLS on loopback
+//! (#2852, design note §4.3 and §6.5 to §6.8), through the SC server
+//! builder: a peer moves the device to another CA with the services any
+//! client has, and the device dials under it, then and after a restart;
+//! without a policy the same peer changes nothing; and each piece the
+//! claim needs refuses the build alone, before any connection.
+use super::*;
+use crate::policy::FnPolicy;
+use bacnet_client::client::BACnetClient;
+use bacnet_encoding::constructed::sc_port::decode_health;
+use bacnet_services::file::{FileAccessMethod, FileReadAckMethod, FileWriteAccessMethod};
+use bacnet_transport::sc::{ScReconnectConfig, ScTransport};
+use bacnet_transport::sc_tls::{ScPortTls, TlsWebSocket};
+use bacnet_types::enums::{NetworkPortCommand, ReinitializedState};
+use bacnet_types::error::RemoteError;
+use bacnet_types::protocol_revision::ProtocolRevision;
+use rustls::pki_types::CertificateSigningRequestDer;
+use rustls::pki_types::pem::PemObject;
+
+type Server = BACnetServer<ScTransport<TlsWebSocket>>;
+type Client = BACnetClient<ScTransport<TlsWebSocket>>;
+
+const PASSWORD: &str = "open sesame";
+const HUB: [u8; 6] = [0x10; 6];
+const PEER: [u8; 6] = [0x02, 0, 0, 0, 0, 0x99];
+/// The certificate Files of port 2, in the order of their slots: the
+/// operational certificate, two issuers, the signing request.
+const FILES: [u32; 4] = {
+    let files = bacnet_objects::network_port::ScCertificateFiles::DEFAULT;
+    let [first, second] = files.issuers;
+    [files.operational, first, second, files.signing_request]
+};
+
+fn file(slot: usize) -> ObjectIdentifier {
+    ObjectIdentifier::new(ObjectType::FILE, FILES[slot]).unwrap()
+}
+
+/// What the device redials on once a connection is lost: after a second,
+/// the shortest wait revision 24 has a value for.
+fn reconnect() -> ScReconnectConfig {
+    ScReconnectConfig {
+        initial_delay_ms: 1_000,
+        max_delay_ms: 1_000,
+        max_retries: Some(60),
+    }
+}
+
+impl super::Site {
+    /// Port 2's builder at revision 24 with every piece the claim needs.
+    fn claiming(&self, hub: SocketAddr, store: &Arc<Store>) -> sc_builder::ScServerBuilder {
+        let mut builder = self.builder(hub, store);
+        let claimed = std::mem::take(&mut builder.config.device);
+        builder
+            .device(claimed.with_protocol_revision(ProtocolRevision::R24))
+            .reconnect(reconnect())
+            .reinit_password(PASSWORD)
+            .on_reinitialize(|_, _| Ok(()))
+    }
+
+    /// A hub on `at` whose certificate `by` issued and which takes the
+    /// clients `trusted` issued.
+    async fn hub(&self, at: &str, by: &Ca, trusted: &[&Ca]) -> ScHub {
+        let leaf = by.leaf(Spec::names(["127.0.0.1"]));
+        let cas = trusted.iter().map(|ca| ca.der()).collect();
+        let tls = ScHubTlsConfig::from_der(cas, leaf.chain(), leaf.key().der()).unwrap();
+        bounded(ScHub::start(at, tls, HUB, [0x10; 16]))
+            .await
+            .unwrap()
+    }
+
+    /// A peer of the second CA on `hub`, which trusts both.
+    async fn peer(&self, hub: SocketAddr) -> Client {
+        let leaf = self.second.leaf(Spec::names(["peer"]));
+        let cas = vec![self.first.der(), self.second.der()];
+        let tls = ScNodeTlsConfig::from_der(cas, leaf.chain(), leaf.key().der()).unwrap();
+        let url = format!("wss://127.0.0.1:{}", hub.port());
+        let transport = bounded(ScPortTls::new(tls).connect(&url, PEER))
+            .await
+            .unwrap()
+            .with_device_uuid([0x99; 16]);
+        let builder = BACnetClient::generic_builder().transport(transport);
+        bounded(builder.build()).await.unwrap()
+    }
+}
+
+/// Replace the File in `slot` with `pem`, as a peer does: its File_Size
+/// to zero, then the octets from the start.
+async fn replace(peer: &Client, slot: usize, pem: &str) -> Result<(), Error> {
+    let size = PropertyIdentifier::FILE_SIZE;
+    let zero = vec![0x21, 0];
+    let cut = peer.write_property(&VMAC, file(slot), size, None, zero, None);
+    bounded(cut).await?;
+    put(peer, slot, pem).await
+}
+
+/// Write `pem` from the start of the File in `slot`.
+async fn put(peer: &Client, slot: usize, pem: &str) -> Result<(), Error> {
+    let access = FileWriteAccessMethod::Stream {
+        file_start_position: 0,
+        file_data: pem.as_bytes().to_vec(),
+    };
+    bounded(peer.atomic_write_file(&VMAC, file(slot), access))
+        .await
+        .map(drop)
+}
+
+/// What the File in `slot` holds, read by the peer.
+async fn holds(peer: &Client, slot: usize) -> Vec<u8> {
+    let access = FileAccessMethod::Stream {
+        file_start_position: 0,
+        requested_octet_count: 4096,
+    };
+    let ack = bounded(peer.atomic_read_file_decoded(&VMAC, file(slot), access))
+        .await
+        .unwrap();
+    assert!(ack.end_of_file);
+    let FileReadAckMethod::Stream { file_data, .. } = ack.access else {
+        panic!("a stream was asked for");
+    };
+    file_data
+}
+
+/// Ask port 2 to check what waits.
+async fn validate(peer: &Client) -> Result<(), Error> {
+    let command = NetworkPortCommand::VALIDATE_CHANGES.to_raw() as u8;
+    let property = PropertyIdentifier::COMMAND;
+    let octets = vec![0x91, command];
+    bounded(peer.write_property(&VMAC, port(), property, None, octets, None)).await
+}
+
+async fn activate(peer: &Client) -> Result<(), Error> {
+    let state = ReinitializedState::ACTIVATE_CHANGES;
+    bounded(peer.reinitialize_device(&VMAC, state, Some(PASSWORD.into()))).await
+}
+
+/// One property of port 2, read by the peer, as encoded.
+async fn read(peer: &Client, property: PropertyIdentifier) -> Vec<u8> {
+    let ack = bounded(peer.read_property(&VMAC, port(), property, None)).await;
+    ack.unwrap().property_value.to_vec()
+}
+
+/// Whether the request the File of slot 3 holds asks for `name`.
+async fn requests(peer: &Client, name: &str) -> bool {
+    let request = CertificateSigningRequestDer::from_pem_slice(&holds(peer, 3).await).unwrap();
+    let mut windows = request.as_ref().windows(name.len());
+    windows.any(|octets| octets == name.as_bytes())
+}
+
+/// Where the device's connection to `hub` comes from, while it has one.
+async fn connected_from(hub: &ScHub) -> Option<SocketAddr> {
+    let sessions = bounded(hub.sessions()).await;
+    let device = sessions.into_iter().find(|session| session.vmac == VMAC);
+    device.map(|session| session.peer_address)
+}
+
+/// The whole path of a change. The device is given a certificate of the
+/// first CA and trusts that CA alone. A peer on its hub writes it a
+/// certificate of the second CA for the same key, and that CA into the
+/// free issuer File, has the port check them, and activates them: the
+/// device connects again. The hub then gives way to one on the same
+/// address that the device would refuse on what it was given, and that
+/// would refuse the device: its certificate is the second CA's, whose
+/// clients alone it takes. The device joins it, and the request its port
+/// serves asks for the new certificate's name. Started again from what it
+/// was given first, the device joins that hub on its first dial: the
+/// stored set is what it runs.
+#[tokio::test]
+async fn a_peer_moves_a_device_at_24_to_another_ca() {
+    let site = Site::new();
+    let mut hub = site
+        .hub("127.0.0.1:0", &site.first, &[&site.first, &site.second])
+        .await;
+    let at = hub.local_addr().unwrap();
+    let store = Arc::new(Store::default());
+    let start = async || {
+        let key = site.node.key().der();
+        let given = ScNodeTlsConfig::from_der(vec![site.first.der()], vec![site.node.der()], key);
+        let builder = site
+            .claiming(at, &store)
+            .tls_config(given.unwrap())
+            .policy(FnPolicy::new().sc_port_change(|context| context.port == 2));
+        let server: Server = bounded(builder.build()).await.unwrap();
+        server
+    };
+    let mut server = start().await;
+    assert!(server.sc_port_activation().activates());
+    let peer = site.peer(at).await;
+    let pending = PropertyIdentifier::CHANGES_PENDING;
+    let name = "node-of-the-second-ca";
+    assert_eq!(holds(&peer, 0).await, site.node.pem().into_bytes());
+    assert_eq!(holds(&peer, 2).await, b"");
+    assert!(requests(&peer, "node").await);
+
+    let renewed = site.second.certify(site.node.key(), Spec::names([name]));
+    replace(&peer, 0, &renewed.pem()).await.unwrap();
+    put(&peer, 2, &site.second.pem()).await.unwrap();
+    assert_eq!(read(&peer, pending).await, [0x11]);
+    validate(&peer).await.unwrap();
+    let verdict = PropertyIdentifier::COMMAND_VALIDATION_RESULT;
+    let verdict = decode_health(&read(&peer, verdict).await, 0).unwrap().0;
+    let success = (ErrorClass::OBJECT, ErrorCode::SUCCESS);
+    assert_eq!(verdict.result, success, "{verdict:?}");
+    assert!(!requests(&peer, name).await, "nothing is in force yet");
+    let before = connected_from(&hub).await.unwrap();
+    activate(&peer).await.unwrap();
+    wait_until("the device connects again", async || {
+        connected_from(&hub).await.is_some_and(|now| now != before)
+    })
+    .await;
+    let stored = store.stored(port()).unwrap();
+    assert_eq!(stored.operational_certificate, renewed.pem().into_bytes());
+    bounded(peer.stop()).await.unwrap();
+    bounded(hub.stop()).await;
+
+    let hub = site
+        .hub(&at.to_string(), &site.second, &[&site.second])
+        .await;
+    wait_until("the device is on the second CA's hub", async || {
+        connected_from(&hub).await.is_some()
+    })
+    .await;
+    let peer = site.peer(at).await;
+    assert_eq!(holds(&peer, 0).await, renewed.pem().into_bytes());
+    assert_eq!(holds(&peer, 2).await, site.second.pem().into_bytes());
+    assert!(requests(&peer, name).await);
+    assert_eq!(read(&peer, pending).await, [0x10]);
+
+    bounded(server.stop()).await.unwrap();
+    wait_until("the device left", async || {
+        connected_from(&hub).await.is_none()
+    })
+    .await;
+    let mut server = start().await;
+    assert!(connected_from(&hub).await.is_some());
+    assert_eq!(holds(&peer, 0).await, renewed.pem().into_bytes());
+    assert!(requests(&peer, name).await);
+    bounded(server.stop()).await.unwrap();
+    bounded(peer.stop()).await.unwrap();
+}
+
+/// With no policy for SC port changes, the same peer, who has the
+/// password, is refused each write and each Command, and an activation
+/// finds nothing waiting: the device stays on its connection, its Files
+/// and storage as its start left them.
+#[tokio::test]
+async fn without_a_policy_the_same_peer_changes_nothing() {
+    let site = Site::new();
+    let hub = site
+        .hub("127.0.0.1:0", &site.first, &[&site.first, &site.second])
+        .await;
+    let at = hub.local_addr().unwrap();
+    let store = Arc::new(Store::default());
+    let mut server = bounded(site.claiming(at, &store).build()).await.unwrap();
+    let peer = site.peer(at).await;
+    let kept = store.stored(port()).unwrap();
+
+    let renewed = site.second.certify(site.node.key(), Spec::names(["node"]));
+    let denied = |refused: Result<(), Error>| match refused {
+        Err(Error::Remote(RemoteError::Error { class, code })) => {
+            let request_denied = ErrorCode::SERVICE_REQUEST_DENIED;
+            assert_eq!((class, code), (ErrorClass::SERVICES, request_denied));
+        }
+        other => panic!("a service request denied, not {other:?}"),
+    };
+    denied(replace(&peer, 0, &renewed.pem()).await);
+    denied(put(&peer, 0, &renewed.pem()).await);
+    denied(replace(&peer, 1, &site.second.pem()).await);
+    denied(validate(&peer).await);
+    activate(&peer).await.unwrap();
+
+    assert_eq!(
+        read(&peer, PropertyIdentifier::CHANGES_PENDING).await,
+        [0x10]
+    );
+    assert_eq!(holds(&peer, 0).await, site.node.pem().into_bytes());
+    assert_eq!(holds(&peer, 1).await, site.first.pem().into_bytes());
+    assert_eq!(store.stored(port()).unwrap(), kept);
+    assert_eq!(bounded(hub.status()).await.client_count, 2);
+    bounded(server.stop()).await.unwrap();
+    bounded(peer.stop()).await.unwrap();
+}
+
+/// Each piece of the claim missing alone refuses the build, in its own
+/// words, before any connection; with every piece, the build gets as far
+/// as the hub.
+#[tokio::test]
+async fn each_missing_piece_refuses_the_build_at_24_before_any_connection() {
+    let site = Site::new();
+    let (hub, counts) = counting_hub(&site.first).await;
+    let store = Arc::new(Store::default());
+    let full = || site.claiming(hub, &store);
+
+    let key = || site.node.key().der();
+    let middle = site.first.intermediate(Spec::new());
+    let issued = middle.certify(site.node.key(), Spec::names(["node"]));
+    let chained = vec![issued.der(), middle.der()];
+    let chained = ScNodeTlsConfig::from_der(vec![site.first.der()], chained, key()).unwrap();
+    let cas = vec![site.first.der(), site.second.der(), Ca::new().der()];
+    let three = ScNodeTlsConfig::from_der(cas, vec![site.node.der()], key()).unwrap();
+    let mut unstored = full();
+    unstored.config.sc_port_persistence = None;
+    let mut unanswered = full();
+    unanswered.config.on_reinitialize = None;
+    unanswered.config.reinit_password = None;
+    let never = ScReconnectConfig {
+        max_retries: Some(0),
+        ..reconnect()
+    };
+    for (builder, why) in [
+        (unstored, "has no storage for the port"),
+        (unanswered, "has no ReinitializeDevice handler"),
+        (full().reconnect(never), "does not reconnect"),
+        (full().heartbeat_interval_ms(30_500), "30.5s"),
+        (full().tls_config(chained), "intermediate"),
+        (full().tls_config(three), "CA"),
+    ] {
+        let Err(error) = bounded(builder.build()).await else {
+            panic!("refused: {why}");
+        };
+        let said = Error::from(error).to_string();
+        let claim = "BACnet/SC port 2 can't claim protocol revision 24";
+        assert!(said.contains(claim), "{said}");
+        assert!(said.contains(why), "{why}: {said}");
+    }
+    assert_eq!(counts[0].load(Ordering::SeqCst), 0);
+    assert_eq!(store.saves(), 0);
+
+    assert!(bounded(full().build()).await.is_err());
+    wait_until("the handshake with every piece there", async || {
+        counts[1].load(Ordering::SeqCst) == 1
+    })
+    .await;
+}
