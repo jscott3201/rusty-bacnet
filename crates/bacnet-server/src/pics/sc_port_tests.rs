@@ -205,7 +205,7 @@ fn with_activation_off_nothing_is_declared_changeable() {
         (Some(ScPortActivation::NotConfigured), "has no storage"),
         (
             Some(ScPortActivation::NoPortTakesChanges),
-            "link takes no changes",
+            "another server holds the BACnet/SC ports",
         ),
         (None, "the start of the device's server decides"),
     ] {

@@ -110,8 +110,11 @@ impl PicsScPort {
                  does not carry out ReinitializeDevice",
                 required,
             ),
+            // At this revision a start refuses a link that takes no changes,
+            // so what leaves a running server here is the ports' lease.
             Some(ScPortActivation::NoPortTakesChanges) => (
-                "none take effect: the port's link takes no changes while it runs",
+                "none take effect: another server holds the BACnet/SC ports of the device's \
+                 database",
                 required,
             ),
             None => (
