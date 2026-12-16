@@ -5,19 +5,25 @@ Rusty BACnet is a BACnet protocol stack (ASHRAE 135-2020) in Rust, with Python (
 ## Start here
 
 1. **Read the local handoff.** It lives at `_spec/roadmap-0.15/README.md` (gitignored, local-only). It holds:
-   - project state and the current roadmap (0.16.0 shipped 2026-12-05; the pre-1.0 queue is in `_spec/roadmap-1.0/README.md`);
-   - the open-issue map;
+   - project state and release history (0.16.0 shipped 2026-12-05); the merge log, audit records and hand-offs since then are in `_spec/roadmap-1.0/README.md`;
    - pending and taken decisions;
    - gates, gotchas, working patterns and the release process.
 2. **Refresh live state before acting on any snapshot:** `git fetch`, `gh run list --branch dev`, `gh issue list --state open`.
 3. **Confirm this session's permissions with the maintainer** (jscott3201). Merge permission is per session. It never authorizes tagging or publishing a release.
+
+**Planning and tracking** moved to Linear on 2026-12-16 (team `rusty-bacnet`, identifier `RB`); the GitHub Project board is closed.
+
+- GitHub Issues stay the public tracker and sync both ways with Linear. The issues open on that day kept their numbers (`RB-2852` is `#2852`); later ones differ, so write `RB-123` for Linear and `#123` for GitHub.
+- Status, project, milestone and estimate live in Linear only, and the Linear milestones are the release bar. GitHub milestones are no longer kept current.
+- Only the lead session writes to Linear. An implementer or reviewer works from the issue text in its brief.
+- "Fixes RB-123" or "Fixes #123" in a PR body closes the issue on merge; "Part of" only links. Check a body for stray closing words before opening the PR.
 
 The older `_spec/rusty-bacnet-compliance-execution-plan/` documents are historical evidence, not current instructions.
 
 
 ## Repository hosting and CI
 
-- **Hosting:** `origin` is [GitHub](https://github.com/jscott3201/rusty-bacnet), the home for branches, issues, PRs, CI and the project board (users/jscott3201/projects/4).
+- **Hosting:** `origin` is [GitHub](https://github.com/jscott3201/rusty-bacnet), the home for branches, issues and PRs, and for CI.
   - Branch from `dev` and target PRs at `dev`; `main` takes only release merges.
   - The old Forgejo is retired, and its remote is fetch-only.
   - Historical `GitLab #NNN` references refer to a retired tracker.

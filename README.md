@@ -454,9 +454,9 @@ lists what it implements. From 0.16.0, BACnet/SC key
 exchange is hybrid post-quantum first by default; authentication stays
 classical by default, with ML-DSA certificates as an opt-in policy
 ([#2872](https://github.com/jscott3201/rusty-bacnet/issues/2872); see
-[cryptography on BACnet/SC](#cryptography-on-bacnetsc)). Planned work is on the
-**[roadmap board](https://github.com/users/jscott3201/projects/4)**; releases
-have no dates and ship when their milestone is done.
+[cryptography on BACnet/SC](#cryptography-on-bacnetsc)). Planned work is in the
+**[open issues](https://github.com/jscott3201/rusty-bacnet/issues)**; releases
+have no dates and ship when their planned work is done.
 
 ## Contributing
 
