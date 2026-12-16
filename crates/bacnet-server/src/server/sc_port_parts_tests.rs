@@ -51,9 +51,13 @@ impl Run {
 }
 
 impl Site {
-    /// What the port's storage holds, in its two parts.
-    fn holds(&self) -> [(ScPortOrigin, Held); 2] {
+    /// What the port's storage holds, in its two parts: what the port
+    /// itself says it is to hold by then, so the next save keeps it.
+    async fn holds(&self) -> [(ScPortOrigin, Held); 2] {
         let held = self.store.stored(port()).unwrap();
+        let db = self.f.server.db.read().await;
+        assert_eq!(db.sc_port_snapshot_internal(&port()).as_ref(), Some(&held));
+        drop(db);
         let pems = ScPortCertificatePems::new(
             held.operational_certificate.clone(),
             held.issuer_certificates.clone(),
@@ -126,7 +130,7 @@ async fn a_setting_activated_alone_leaves_the_certificates_to_the_configuration(
         (Configured, Certificates(built_with())),
         (Changed, Settings([false, true])),
     ];
-    assert_eq!(site.holds(), expected);
+    assert_eq!(site.holds().await, expected);
     let left = site.leaves().await;
 
     let (spy, _guard) = WarnSpy::install();
@@ -140,7 +144,7 @@ async fn a_setting_activated_alone_leaves_the_certificates_to_the_configuration(
         (Configured, Certificates(reconfigured())),
         (Changed, Settings([false, true])),
     ];
-    assert_eq!(site.holds(), expected);
+    assert_eq!(site.holds().await, expected);
     let warned = spy.warnings();
     let says = |what: &str| (warned.iter()).any(|said| said.message.contains(what));
     assert!(
@@ -203,7 +207,7 @@ async fn a_certificate_activated_alone_leaves_the_settings_to_the_configuration(
         (Changed, Certificates(with_ca.clone())),
         (Configured, Settings([true, true])),
     ];
-    assert_eq!(site.holds(), expected);
+    assert_eq!(site.holds().await, expected);
     let left = site.leaves().await;
 
     let narrowed = Run {
@@ -218,7 +222,7 @@ async fn a_certificate_activated_alone_leaves_the_settings_to_the_configuration(
         (Changed, Certificates(with_ca)),
         (Configured, Settings([false, true])),
     ];
-    assert_eq!(site.holds(), expected);
+    assert_eq!(site.holds().await, expected);
     site.stop().await;
 }
 
@@ -237,13 +241,13 @@ async fn a_lent_hub_s_storage_keeps_the_certificates_a_change_stored() {
     assert_eq!(site.store.saves(), 1);
     let kept = (Changed, Certificates(activated()));
     let expected = [kept, (Configured, Settings([true, true]))];
-    assert_eq!(site.holds(), expected);
+    assert_eq!(site.holds().await, expected);
     assert_eq!(site.runs().await, built_with());
 
     site.activate_initiate_off().await;
     let kept = (Changed, Certificates(activated()));
     let settings = || (Changed, Settings([false, true]));
-    assert_eq!(site.holds(), [kept, settings()]);
+    assert_eq!(site.holds().await, [kept, settings()]);
     assert_eq!(site.runs().await, built_with());
     let in_effect = crate::server::sc_port_start::in_effect;
     let said = format!("{:?}", spy.warnings());
@@ -254,14 +258,14 @@ async fn a_lent_hub_s_storage_keeps_the_certificates_a_change_stored() {
     // Another start that lends the hub, on a configuration changed since.
     let site = Run::lending(reconfigured()).start(left).await;
     let kept = (Changed, Certificates(activated()));
-    assert_eq!(site.holds(), [kept, settings()]);
+    assert_eq!(site.holds().await, [kept, settings()]);
     assert_eq!(site.runs().await, reconfigured());
     let left = site.leaves().await;
 
     let site = Run::on(reconfigured()).start(left).await;
     assert_eq!(site.runs().await, activated());
     let runs = (Changed, Certificates(activated()));
-    assert_eq!(site.holds(), [runs, settings()]);
+    assert_eq!(site.holds().await, [runs, settings()]);
     site.stop().await;
 }
 
@@ -273,17 +277,20 @@ async fn a_lent_hub_s_storage_keeps_the_certificates_a_change_stored() {
 async fn a_lent_hub_s_storage_marks_the_link_s_certificates_as_the_configuration_s() {
     let site = Run::lending(built_with()).start(None).await;
     let own = || (Configured, Certificates(built_with()));
-    assert_eq!(site.holds(), [own(), (Configured, Settings([true, true]))]);
+    assert_eq!(
+        site.holds().await,
+        [own(), (Configured, Settings([true, true]))]
+    );
     site.activate_initiate_off().await;
     let settings = || (Changed, Settings([false, true]));
-    assert_eq!(site.holds(), [own(), settings()]);
+    assert_eq!(site.holds().await, [own(), settings()]);
     let left = site.leaves().await;
 
     for run in [Run::lending(reconfigured()), Run::on(reconfigured())] {
         let site = run.start(left.clone()).await;
         assert_eq!(site.runs().await, reconfigured());
         let now = (Configured, Certificates(reconfigured()));
-        assert_eq!(site.holds(), [now, settings()]);
+        assert_eq!(site.holds().await, [now, settings()]);
         site.stop().await;
     }
 }

@@ -163,11 +163,10 @@ pub(in crate::server) async fn prepare(
 
 /// The start's save of what the storage of `port`, whose claim asks for
 /// some, is to hold with `in_force` in force, with no guard held. Storage
-/// that can never make a save
-/// durable refuses the claim (Decision (maintainer, 2026-12-16): "Refuse if
-/// it never can"). Any other failure comes back, for the caller to run the
-/// port read-only: a full disk may be emptied, and the device keeps its
-/// place on the network meanwhile.
+/// that can never make a save durable refuses the claim (Decision
+/// (maintainer, 2026-12-16): "Refuse if it never can"). Any other failure
+/// comes back, for the caller to run the port read-only: a full disk may be
+/// emptied, and the device keeps its place on the network meanwhile.
 async fn probe(
     saves: &Arc<Saves>,
     storage: &Arc<dyn ScPortPersistence>,
@@ -259,17 +258,16 @@ async fn ready_port(port: &ScPortAtStart, config: &ServerConfig) -> Result<Ready
 /// Say at warn, with both sets' fingerprints, that the certificates an
 /// activation stored for the port `at` run in place of other ones its link
 /// was built with, `link` (none when it names none): how an operator who
-/// changed the configuration sees that it isn't running. Silent for
-/// certificates the configuration gave, and on a link that has taken the
-/// stored ones already, as before a first connection.
+/// changed the configuration sees that it isn't running. Silent where the
+/// link's own run, as they do wherever no change's win, and on a link that
+/// has taken the stored ones already, as before a first connection.
 fn log_certificates(
     at: ObjectIdentifier,
     in_force: &ScPortInForce,
     link: Option<&ScPortCertificatePems>,
 ) {
     let certificates = in_force.certificates();
-    if in_force.running.certificates_origin == ScPortOrigin::Changed && link != Some(&certificates)
-    {
+    if link != Some(&certificates) {
         warn!(
             port = %at,
             stored = %fingerprints(Some(&certificates)),
@@ -282,9 +280,9 @@ fn log_certificates(
 }
 
 /// The same for the direct-connect settings, against the functions the
-/// link was `built` for.
+/// link was `built` for, which are the settings wherever no change's win.
 fn log_settings(at: ObjectIdentifier, in_force: &ScPortInForce, built: [bool; 2]) {
-    if in_force.running.settings_origin == ScPortOrigin::Changed && in_force.enables() != built {
+    if in_force.enables() != built {
         warn!(
             port = %at,
             stored = %enables(in_force.enables()),

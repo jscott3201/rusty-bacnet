@@ -59,7 +59,8 @@ async fn the_configuration_replaces_what_a_start_saved_and_not_what_a_change_did
 
 /// Storage that gives back what no start gave it is refused, whoever the
 /// record names: a record of the configuration's with something other than
-/// certificates in it, and one that can't be read.
+/// certificates in it, and so the certificates a port that lends its hub
+/// keeps for a change and doesn't run, which its link never sees.
 #[tokio::test]
 async fn a_record_no_start_saved_refuses_the_start() {
     let mut garbled = stored_at_start();
@@ -68,8 +69,20 @@ async fn a_record_no_start_saved_refuses_the_start() {
     empty.operational_certificate.clear();
     // With no TLS library only a missing certificate shows.
     let garbled = cfg!(feature = "sc-tls").then_some(garbled);
-    for wrong in garbled.into_iter().chain([empty]) {
-        let mut site = site_at_start(Some(built_with()), Some(wrong)).await;
+    let wrong = garbled.into_iter().chain([empty]);
+    let kept = |record: &ScPortSnapshot| {
+        let mut kept = record.clone();
+        kept.certificates_origin = Changed;
+        (true, kept)
+    };
+    let cases: Vec<_> = (wrong.flat_map(|record| [kept(&record), (false, record)])).collect();
+    for (hub, record) in cases {
+        let built = Built {
+            hub,
+            start: Some((Some(built_with()), Some(record))),
+            ..Built::default()
+        };
+        let mut site = site_built(Some(policy(|_| true)), built).await;
         let said = site.f.server.start_sc_ports_for_test().await.unwrap_err();
         let said = said.to_string();
         assert!(

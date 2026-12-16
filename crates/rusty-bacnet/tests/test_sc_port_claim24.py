@@ -430,7 +430,8 @@ class Claim24Tests(ClientScFixture):
     @needs_durable_storage
     async def test_a_ca_a_peer_took_away_stays_refused(self):
         """The device goes on refusing it while it runs and after a restart,
-        though the configuration still names it."""
+        though the configuration still names it, and after a start whose
+        port lends a hub, which runs what it is given."""
         self.renewed("localhost")
         policy = {"port_change_policy": allow, "ca_cert": self.path("both.pem"),
                   "client_cert": self.path("renewed.pem")}
@@ -467,11 +468,27 @@ class Claim24Tests(ClientScFixture):
         await self.close(device)
         self.assertFalse(await joined_the_first())
 
-        dials = len(self.link.connections)
-        with self.assertRaises(rb.BacnetError):
-            await asyncio.wait_for(self.node(**policy).start(), 15)
-        self.assertGreater(len(self.link.connections), dials)
-        self.assertFalse(await joined_the_first())
+        async def refuses_the_first():
+            self.link.resume(await self.first.url())
+            dials = len(self.link.connections)
+            with self.assertRaises(rb.BacnetError):
+                await asyncio.wait_for(self.node(**policy).start(), 15)
+            self.assertGreater(len(self.link.connections), dials)
+            self.assertFalse(await joined_the_first())
+        await refuses_the_first()
+
+        with open(self.storage, "rb") as stored:
+            changed = stored.read()
+        self.link.resume(await second.url())
+        lending = self.server(port=False, sc_port_change_policy=allow,
+                              sc_ca_cert=policy["ca_cert"], sc_client_cert=policy["client_cert"])
+        lending.add_sc_network_port(1, "SC port", hub=second)
+        await asyncio.wait_for(lending.start(), 10)
+        self.assertEqual(await self.holds(peer, ISSUER_1), self.pem("site.pem"))
+        await self.leaves(lending, second)
+        with open(self.storage, "rb") as stored:
+            self.assertEqual(stored.read(), changed)
+        await refuses_the_first()
 
     async def changes_nothing(self, device):
         """The same peer, who has the password, is refused every step."""
