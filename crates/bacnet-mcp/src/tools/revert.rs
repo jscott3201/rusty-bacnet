@@ -35,6 +35,9 @@ use bacnet_tool::safety::desk::{Caller as _, Undone};
 
 pub(crate) const NAME: &str = "bacnet_revert";
 
+/// The most ledger entries one call may name, as its schema says.
+pub(crate) const MAX_ENTRIES: usize = 100;
+
 pub(super) const SPEC: Spec = Spec {
     name: NAME,
     title: "Revert BACnet writes",
@@ -62,7 +65,7 @@ fn input() -> Value {
             "entries": {
                 "type": "array",
                 "items": { "type": "integer", "minimum": 1 },
-                "maxItems": 100,
+                "maxItems": MAX_ENTRIES,
                 "description": "Ledger ids to revert",
             },
             "all": {
@@ -222,6 +225,12 @@ pub(crate) async fn run<T: TransportPort + 'static>(
 ) -> Result<Step, ToolError> {
     let args: Args = serde_json::from_value(Value::Object(raw.clone()))
         .map_err(|e| ToolError::invalid("entries", e.to_string()))?;
+    if let Some(ids) = args.entries.as_ref().filter(|i| i.len() > MAX_ENTRIES) {
+        return Err(ToolError::invalid(
+            "entries",
+            format!("at most {MAX_ENTRIES} entries a call; {} given", ids.len()),
+        ));
+    }
     let wanted: Option<BTreeSet<u64>> = match (&args.entries, args.all) {
         (Some(ids), false) if !ids.is_empty() => Some(ids.iter().copied().collect()),
         (None, true) => None,
