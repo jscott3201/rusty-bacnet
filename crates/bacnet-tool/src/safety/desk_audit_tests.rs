@@ -206,3 +206,36 @@ async fn a_revert_goes_only_once_it_is_recorded() {
         [("sending".into(), Value::Null)]
     );
 }
+
+/// A record a full disk cut short leaves part of a line with no end. The
+/// next write's `sending` record starts on a line of its own, so it can be
+/// read, as every record after it; only the torn one can't. The part is
+/// left, and a log that ends as it should gets no blank line.
+#[tokio::test(start_paused = true)]
+async fn a_torn_record_does_not_swallow_the_next() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (lab, mut desk) = wrote_one(dir.path()).await;
+    let log = dir.path().join(audit::FILE);
+    let before = std::fs::read_to_string(&log).unwrap();
+    let torn = r#"{"time":"2026-12-16T00:00:00.000Z","user":"op","ev"#;
+    let mut other = std::fs::File::options().append(true).open(&log).unwrap();
+    // Torn twice, the second time by another front end while this desk has
+    // the log open: how the file ends is looked at for each record.
+    for part in 0..2 {
+        other.write_all(torn.as_bytes()).unwrap();
+        let preview = planned(&desk, &lab, &[spec(at(&A))]).await;
+        let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+        assert_eq!((&done[0].outcome, &done[0].audit), (&Outcome::Ack, &None));
+        let text = std::fs::read_to_string(&log).unwrap();
+        let added: Vec<_> = text.strip_prefix(&before).unwrap().lines().collect();
+        let [fragment, sending, outcome] = added[part * 3..] else {
+            panic!("{added:?}");
+        };
+        assert_eq!(fragment, torn);
+        let [sending, outcome] =
+            [sending, outcome].map(|line| serde_json::from_str::<Value>(line).unwrap());
+        assert_eq!(sending["event"], "sending");
+        assert_eq!(outcome["outcome"]["result"], "ack");
+    }
+}
