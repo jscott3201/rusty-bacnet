@@ -2,15 +2,17 @@
 //! the one-shot CLI, whose `sending` record fails isn't sent and leaves no
 //! ledger entry; one sent whose outcome can't be recorded says so, in the
 //! result view, the flash and the CLI's error, and a quit waits for the
-//! person to have read it. The records fail through the log's own seam, on
-//! paused time.
+//! person to have read it. `:dcc` and `:reinit` need that first record too.
+//! The records fail through the log's own seam, on paused time.
 
 use bacnet_tool::safety::audit::testing::{fail_records, write_records};
 use bacnet_tool::safety::desk::Sent;
+use bacnet_types::enums::ConfirmedServiceChoice;
 use bacnet_types::primitives::PropertyValue;
 use ratatui::crossterm::event::KeyCode;
 
 use super::cli_writes::{one_shot, pv, request, site, wrote};
+use super::device_mgmt;
 use super::site::Server;
 use super::writes::*;
 use super::writes_app::{light_and_heavy, revert_on_the_way_out, shown_modal};
@@ -66,6 +68,55 @@ async fn a_result_says_its_audit_record_is_missing() {
     assert!(shown.contains("acknowledged"), "{shown}");
     assert!(shown.contains("not recorded in the audit log: "), "{shown}");
     site.stop().await;
+}
+
+/// `:dcc` and `:reinit` change a device that can't be put back, so each is
+/// held to the same record: with no `sending` one it isn't sent and says
+/// why. Once the log takes it, that record is there before the outcome, its
+/// password redacted.
+#[tokio::test(start_paused = true)]
+async fn dcc_and_reinit_not_recorded_first_are_not_sent() {
+    use ConfirmedServiceChoice as Service;
+    for (line, event, service) in [
+        (
+            "dcc disable-initiation 30",
+            "dcc",
+            Service::DEVICE_COMMUNICATION_CONTROL,
+        ),
+        ("reinit warmstart", "reinit", Service::REINITIALIZE_DEVICE),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut site = device_mgmt::site(dir.path(), device_mgmt::DANGEROUS).await;
+        arm(&mut site).await;
+        fail_records(|event| event == "sending");
+        device_mgmt::start(&mut site, line, device_mgmt::PASSWORD).await;
+        device_mgmt::confirm(&mut site).await;
+        write_records();
+        let [Outcome::NotSent(why)] = &outcomes(&site.app)[..] else {
+            panic!("{line}: {:?}", outcomes(&site.app));
+        };
+        assert!(why.contains("could not be recorded first"), "{why}");
+        assert!(device_mgmt::bodies(&site, service).is_empty(), "{line}");
+        let last = audit(dir.path()).pop().unwrap();
+        assert_eq!(last["event"], event);
+        assert_eq!(last["outcome"]["result"], "not-sent");
+
+        site.press(KeyCode::Esc).await;
+        device_mgmt::start(&mut site, line, device_mgmt::PASSWORD).await;
+        device_mgmt::confirm(&mut site).await;
+        assert_eq!(outcomes(&site.app), [Outcome::Ack], "{line}");
+        assert_eq!(device_mgmt::bodies(&site, service).len(), 1, "{line}");
+        let records = audit(dir.path());
+        let [.., sending, outcome] = &records[..] else {
+            panic!("{records:?}");
+        };
+        assert_eq!(sending["event"], "sending");
+        assert_eq!(sending["service"], outcome["service"]);
+        assert_eq!(sending["params"]["password"], "[redacted]");
+        assert_eq!(outcome["event"], event);
+        assert_eq!(outcome["outcome"]["result"], "ack");
+        site.stop().await;
+    }
 }
 
 /// The one-shot CLI writes on the same desk: not recorded first, its write

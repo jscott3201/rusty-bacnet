@@ -1503,10 +1503,12 @@ confirmation follows: type the device instance, then Enter. The result shows
 the device's acknowledgement or error; a refusal by the device's policy
 (SERVICE_REQUEST_DENIED) shows as `DENIED by the device's policy`, as a
 refused write does. Neither request is kept in the
-ledger, because revert can't undo it. The audit record (event `dcc` or
+ledger, because revert can't undo it. Each gets a `sending` record in the
+audit log before it goes, and isn't sent when that can't be written (#2969).
+The record of its outcome (event `dcc` or
 `reinit`) names the service, the device, the state, the duration, the tier
-and the outcome, with a `password` field written as `[redacted]` when one was
-sent; the password reaches only the request on the wire. The capture masks
+and the outcome. Both have a `password` field written as `[redacted]` when one
+was given; the password reaches only the request on the wire. The capture masks
 it with `*` (same length) in any frame this node sent or heard on the wire
 before the frame enters the ring, marks the frame "password redacted", and
 exports it masked.
@@ -1614,10 +1616,13 @@ parameters, priority, pre-image and outcome (ack, error class and code,
 denied, reject, abort, timeout or not sent). An outcome's `class`, `code` and
 `reason` are strings: the name, or the decimal number for a value without one
 (`"WRITE_ACCESS_DENIED"`, `"300"`). A `sending` record goes in before
-each write or revert; when it can't be written (a full disk, say), nothing is
-sent, the ledger goes back as it was, and the result says why. A request that
+each write, revert, `:dcc` and `:reinit`, and before the ledger is saved; when
+it can't be written (a full disk, say), nothing is sent, the ledger isn't
+touched, and the result says why. A request that
 went but whose outcome can't be recorded can't be called back: its result
-says the record is missing (#2969). Arming, disarming, refusals, declined confirmations, reverts and
+says the record is missing (#2969). So a `sending` record with no outcome after
+it means the request may or may not have gone. A record a full disk cut short
+leaves part of a line; the next one starts on a line of its own. Arming, disarming, refusals, declined confirmations, reverts and
 kept entries are recorded too; a session that ran out shows as
 `write-session (expired)`. Fields
 named for a secret (`password`, `token`, `authorization`, `secret`, `key`) are
