@@ -37,7 +37,6 @@ use crate::tsm::{CoordinatedRegistrationError, TransactionRegistration};
 
 /// A node's source Audit, as its seated client hands it the requests its
 /// Reporter may cover (#2617). The endpoint node implements it.
-#[doc(hidden)]
 pub trait SourceAuditor: Send + Sync + 'static {
     /// Carry out `request` and return what the request itself returns:
     /// audited, in a task the node owns, when the Reporter's settings
@@ -92,7 +91,6 @@ pub(super) type Diverted = Pin<Box<dyn Future<Output = Result<Bytes, Error>> + S
 /// (#2617): what it asks for, where it goes, and the request itself, which
 /// nothing has sent yet. Its turn at the destination, once taken, goes
 /// with it and ends when it does.
-#[doc(hidden)]
 pub struct AuditedRequest {
     operation: AuditOperation,
     targets: Vec<AuditTarget>,
@@ -209,13 +207,12 @@ impl AuditedRequest {
     }
 }
 
-impl<T: TransportPort + 'static> BACnetClient<T> {
-    /// [`Self::start_on_seat`] on a node whose source Audit Reporter covers
-    /// the client's requests (#2617): each confirmed request of a service
-    /// Table 19-5 maps to READ or WRITE goes to `auditor`. See the module
-    /// documentation for how.
-    #[doc(hidden)]
-    pub fn start_on_audited_seat(
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for BACnetClient<T> {}
+
+/// See the module documentation for how the client's requests reach
+/// `auditor`.
+impl<T: TransportPort + 'static> crate::host::NodeClient<T> for BACnetClient<T> {
+    fn start_on_audited_seat(
         config: ClientConfig,
         seat: ClientSeat<T>,
         options: ClientOptions,
@@ -226,7 +223,9 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
         let _ = client.pacer.audit.set(Role::Audited(auditor));
         Ok(client)
     }
+}
 
+impl<T: TransportPort + 'static> BACnetClient<T> {
     /// The TSM refused to register a request to `target`: its seat has
     /// closed, the node's DeviceCommunicationControl restricts initiation,
     /// or the client's requests are its node's to audit (#2617). Only the

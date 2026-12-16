@@ -974,12 +974,8 @@ mod segmented_request;
 mod send_checks;
 pub use send_checks::RemoteBroadcast;
 mod service;
-mod source_audit;
-mod source_audit_targets;
-#[doc(hidden)]
-pub use source_audit::{AuditedRequest, SourceAuditor};
-#[doc(hidden)]
-pub use source_audit_targets::{AuditTarget, AuditedOutcome};
+pub(crate) mod source_audit;
+pub(crate) mod source_audit_targets;
 mod station;
 mod summaries;
 mod transaction_cleanup;
