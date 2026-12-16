@@ -1714,14 +1714,16 @@ can't work.
   up the fuzzing.
 
 **Corpora.** Each job restores the newest corpus its target has, saved as
-`fuzz-corpus-<target>-<run id>-<attempt>` by a scheduled or manual run on
-`dev` (failed runs included: the failing input isn't in the corpus), and
-minimized before it is saved, so it doesn't grow from run to run. A PR run
-replays it before fuzzing, so an input that once found new code paths runs
-again on every change. GitHub evicts an entry that goes unused for seven
-days; two scheduled runs a week keep the newest one in use even when one
-starts late. The [prune](#caches) keeps such entries on `dev`, but nothing
-restores an older one, so that eviction removes them. No corpus is checked
+the artifact `fuzz-corpus-<target>` by a scheduled or manual run on this
+repository's `dev` (failed runs included: the failing input isn't in the
+corpus), and minimized before it is saved, so it doesn't grow from run to
+run. A PR run replays it before fuzzing, so an input that once found new code
+paths runs again on every change. An artifact lasts 90 days and doesn't count
+toward GitHub's 10 GB cache limit. The corpora were cache entries until the
+Rust caches filled that limit and evicted them between two scheduled runs,
+in December 2026. A target with no corpus to restore starts from its seeds,
+and its job says so in a warning: expected of a new target, and otherwise a
+sign that the corpora are being lost again. No corpus is checked
 in, only seeds: `crates/<crate>/fuzz/seeds/<target>/`, where a fuzz crate
 has them, holds short raw-octet inputs (for `service_decode` and
 `constructed_decode`, a codec's selector octet, then its input). A seed
