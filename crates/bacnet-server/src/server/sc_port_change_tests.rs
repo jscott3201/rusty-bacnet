@@ -354,14 +354,15 @@ async fn a_policy_that_allows_every_mutation_still_refuses_sc_port_changes() {
     assert_every_write_refused(&decides_nothing).await;
     decides_nothing.stop().await;
 
-    // One that says it decides none is not asked, whatever it would say.
+    // One that says it decides none is not asked, though it would allow
+    // every one. (A panic here would not show: the gate takes it as a no.)
     struct NotAsked;
     impl crate::ServerPolicy for NotAsked {
         fn decides_sc_port_changes(&self) -> bool {
             false
         }
         fn authorize_sc_port_change(&self, _: &ScPortChangeContext) -> bool {
-            panic!("asked");
+            true
         }
     }
     let mut unasked = site(None).await;

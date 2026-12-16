@@ -59,6 +59,18 @@ fn pics(
     config: &ServerConfig,
     activation: Option<ScPortActivation>,
 ) -> Pics {
+    pics_held(claimed, hub, config, activation.clone(), activation)
+}
+
+/// As [`pics`], for a port held by a server that decided `held`, with the
+/// generator told `activation`.
+fn pics_held(
+    claimed: ProtocolRevision,
+    hub: bool,
+    config: &ServerConfig,
+    held: Option<ScPortActivation>,
+    activation: Option<ScPortActivation>,
+) -> Pics {
     let mut profile = ScPortProfile::default();
     if hub {
         profile = profile.with_hub_function(ScHubFunction::new(Arc::new(Hub)));
@@ -69,7 +81,7 @@ fn pics(
     let pems = bacnet_objects::database::ScCertificatePems::default();
     db.publish_sc_ports_internal(Some(Arc::new(Link)), &pems, [0; 16])
         .unwrap();
-    let _owner = activation
+    let _owner = held
         .as_ref()
         .and_then(|activation| db.own_sc_ports_internal(activation.activates()));
     let oid = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap();
@@ -216,6 +228,19 @@ fn with_activation_off_nothing_is_declared_changeable() {
             }
         }
     }
+}
+
+/// A PICS of a running server's database, made without asking the server,
+/// can't say whether changes take effect. So it lists no row either,
+/// although the rows are writable then.
+#[test]
+fn a_pics_not_told_the_activation_lists_no_row() {
+    let config = ServerConfig::default();
+    let told = pics(ProtocolRevision::R24, false, &config, Some(Activates));
+    assert!(!told.sc_ports[0].writable_rows.is_empty());
+    let untold = pics_held(ProtocolRevision::R24, false, &config, Some(Activates), None);
+    assert!(untold.sc_ports[0].writable_rows.is_empty());
+    assert_eq!(declared(&untold, "Rows that change the port"), "none");
 }
 
 /// Below 24 no peer changes the port: there is nothing to declare.
