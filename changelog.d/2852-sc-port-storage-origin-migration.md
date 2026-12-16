@@ -2,7 +2,8 @@
 section: Migration notes
 ---
 - **SC port storage (Rust API, #2852):** `ScPortSnapshot::new` takes an
-  `ScPortOrigin` first, and an `ScPortPersistence` of your own keeps
-  `origin` with the rest. Once a change is activated, certificates changed in
-  the configuration are ignored, with a warning at start, until the port's
-  storage is cleared.
+  `ScPortOrigin` before the certificates and one before the two settings, and
+  an `ScPortPersistence` of your own keeps both. Once a certificate is
+  activated, those changed in the configuration are ignored, with a warning at
+  start, until the port's storage is cleared; the settings go the same way on
+  their own.

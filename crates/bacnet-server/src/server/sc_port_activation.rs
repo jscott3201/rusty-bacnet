@@ -436,8 +436,8 @@ pub(in crate::server) type Activated = (ObjectIdentifier, Box<str>);
 /// The digests of each certificate in effect on `port`, read from its
 /// copy in effect, for an activation's log line and Audit record (§6.10).
 pub(in crate::server) fn in_effect_on(db: &ObjectDatabase, port: ObjectIdentifier) -> Box<str> {
-    (db.sc_port_snapshot_internal(&port))
-        .map(|in_force| super::sc_port_start::in_effect(&in_force).into_boxed_str())
+    (db.sc_port_certificates_internal(&port))
+        .map(|certificates| super::sc_port_start::in_effect(certificates).into_boxed_str())
         .unwrap_or_default()
 }
 

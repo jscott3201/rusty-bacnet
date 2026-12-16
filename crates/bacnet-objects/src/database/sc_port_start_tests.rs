@@ -3,6 +3,7 @@
 //! start, all or none: the link's swap, the copy in effect, both enables
 //! and the certificate Files.
 use super::*;
+use crate::network_port::ScPortInForce;
 use bacnet_encoding::constructed::sc_port::decode_health;
 
 fn pem(body: &str) -> Vec<u8> {
@@ -16,9 +17,18 @@ fn stored() -> ScPortSnapshot {
         ScPortOrigin::Changed,
         pem("U3RvcmVk"),
         [Vec::new(), pem("SXNzdWVy")],
+        ScPortOrigin::Changed,
         false,
         true,
     )
+}
+
+/// [`stored`], run whole, with nothing kept beside it.
+fn in_force(running: ScPortSnapshot) -> ScPortInForce {
+    ScPortInForce {
+        running,
+        kept: None,
+    }
 }
 
 /// Port 2's Files, as `served` names them: the operational certificate's,
@@ -47,7 +57,7 @@ fn start(
     link: &Link,
     expired: Option<&ScPortRefusal>,
 ) -> Result<(), Error> {
-    db.start_sc_port_internal(change, &stored(), &[], swap(link), expired)
+    db.start_sc_port_internal(change, &in_force(stored()), &[], swap(link), expired)
         .map(ScPortReconnect::run)
 }
 
@@ -125,6 +135,7 @@ fn a_start_that_fails_part_way_changes_nothing() {
     let mut unframed = stored();
     unframed.issuer_certificates[1] = b"not a certificate".to_vec();
     let change = ScPortChange::new_internal(&owner, port(2), Kind::Start);
+    let unframed = in_force(unframed);
     let refused = db.start_sc_port_internal(change, &unframed, &[], swap(&link), None);
     assert!(
         matches!(refused, Err(Error::InvalidConfig(_))),
@@ -171,4 +182,130 @@ fn a_date_the_start_ran_past_is_shown_until_the_next_validation() {
     validate(&mut db, &owner).unwrap();
     let success = (ErrorClass::OBJECT, ErrorCode::SUCCESS);
     assert_eq!(health(&db).result, success);
+}
+
+/// The certificates the link was built with.
+fn link_names() -> ScPortCertificatePems {
+    ScPortCertificatePems::new(pem("QnVpbHQ"), [pem("T3RoZXI"), Vec::new()])
+}
+
+/// §6.6: each part of a record runs or gives way by its own mark. The
+/// certificates a change stored run, and the configuration's give way to
+/// the link's; the same for the two settings, whatever the other part's
+/// mark. A port that lends its hub runs the link's certificates and keeps
+/// the ones a change stored, so what its storage is to hold has them
+/// still, and takes the settings as any port does.
+#[test]
+fn each_part_of_a_record_wins_by_its_own_mark() {
+    let built = [true, false];
+    let (configured, changed) = (ScPortOrigin::Configured, ScPortOrigin::Changed);
+    for (certificates, settings, lends_hub) in [
+        (configured, configured, false),
+        (configured, changed, false),
+        (changed, configured, false),
+        (changed, changed, false),
+        (configured, configured, true),
+        (configured, changed, true),
+        (changed, configured, true),
+        (changed, changed, true),
+    ] {
+        let mut record = stored();
+        (record.certificates_origin, record.settings_origin) = (certificates, settings);
+        let set = ScPortInForce::over(record, Ok(link_names()), built, lends_hub).unwrap();
+        let case = (certificates, settings, lends_hub);
+
+        let stored_pems = stored().certificates();
+        let runs_stored = certificates == changed && !lends_hub;
+        let runs = if runs_stored {
+            stored_pems.clone()
+        } else {
+            link_names()
+        };
+        assert_eq!(set.certificates(), runs, "{case:?}");
+        let mark = if runs_stored { changed } else { configured };
+        assert_eq!(set.running.certificates_origin, mark, "{case:?}");
+        let kept = (certificates == changed && lends_hub).then(|| stored_pems.clone());
+        assert_eq!(set.kept, kept, "{case:?}");
+        let enables = if settings == changed {
+            [false, true]
+        } else {
+            built
+        };
+        assert_eq!(set.enables(), enables, "{case:?}");
+        assert_eq!(set.runs_a_change(), runs_stored || settings == changed);
+
+        // What storage holds next: the marks as they were, with a change's
+        // values as it stored them and the configuration's as they are now.
+        let next = set.record();
+        assert_eq!(next.certificates_origin, certificates, "{case:?}");
+        assert_eq!(next.settings_origin, settings, "{case:?}");
+        let holds = if certificates == changed {
+            stored_pems
+        } else {
+            link_names()
+        };
+        assert_eq!(next.certificates(), holds, "{case:?}");
+        assert_eq!([next.direct_initiate, next.direct_accept], enables);
+    }
+}
+
+/// The link's own refusal is the start's wherever the link's certificates
+/// are to run, and never where a change's are. An enable on for a function
+/// the link was not built for is refused whoever stored it.
+#[test]
+fn a_set_the_link_could_not_run_is_refused_before_it_is_asked() {
+    let none = || Err(ScPortRefusal::unfit("no certificates named"));
+    let changed = stored();
+    assert!(ScPortInForce::over(changed.clone(), none(), [false, true], false).is_ok());
+    let refused = ScPortInForce::over(changed.clone(), none(), [false, true], true);
+    assert!(refused.is_err(), "a lent hub's port runs the link's");
+    let mut settings_alone = changed.clone();
+    settings_alone.certificates_origin = ScPortOrigin::Configured;
+    assert!(ScPortInForce::over(settings_alone, none(), [false, true], false).is_err());
+
+    // Accept is stored on.
+    let set = ScPortInForce::over(changed, none(), [false, true], false).unwrap();
+    let changes = set.to_restore([false, true]).unwrap();
+    assert_eq!(changes.certificates, Some(stored().certificates()));
+    assert_eq!(changes.direct_initiate, Some(false));
+    assert_eq!(changes.direct_accept, Some(true));
+    let refused = set.to_restore([true, false]).unwrap_err();
+    assert_eq!(refused.property, Some(P::SC_DIRECT_CONNECT_ACCEPT_ENABLE));
+}
+
+/// The certificates a port keeps and doesn't run, since it lends its hub,
+/// stay in what its storage is to hold, and nowhere else: the copy in
+/// effect and the Files are what it runs. A setting activated beside them
+/// marks the settings alone and leaves them there.
+#[test]
+fn kept_certificates_stay_in_what_storage_holds() {
+    let link = Arc::new(Link::default());
+    let (mut db, owner) = served(&link);
+    let mut record = stored();
+    record.settings_origin = ScPortOrigin::Configured;
+    let set = ScPortInForce::over(record, Ok(link_names()), [true, true], true).unwrap();
+    let change = ScPortChange::new_internal(&owner, port(2), Kind::Start);
+    (db.start_sc_port_internal(change, &set, &[], swap(&link), None))
+        .map(ScPortReconnect::run)
+        .unwrap();
+    let running = |db: &ObjectDatabase| db.sc_port_certificates_internal(&port(2)).cloned();
+    assert_eq!(running(&db), Some(link_names()));
+    assert_eq!(holds(&db, 0), link_names().operational);
+    let mut expected = stored();
+    (expected.settings_origin, expected.direct_initiate) = (ScPortOrigin::Configured, true);
+    assert_eq!(
+        db.sc_port_snapshot_internal(&port(2)),
+        Some(expected.clone())
+    );
+
+    let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
+    apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
+    let pending = prepared(&db);
+    (expected.settings_origin, expected.direct_initiate) = (ScPortOrigin::Changed, false);
+    let waits = db.sc_ports_pending_internal().remove(0);
+    assert_eq!(*waits.stored(), expected, "before it takes effect");
+    activate(&mut db, &owner, pending).unwrap();
+    assert_eq!(db.sc_port_snapshot_internal(&port(2)), Some(expected));
+    assert_eq!(running(&db), Some(link_names()));
+    assert!(db.sc_port_certificates_internal(&port(9)).is_none());
 }

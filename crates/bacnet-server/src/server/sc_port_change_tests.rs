@@ -89,6 +89,9 @@ struct Built {
     second: bool,
     /// Port 2's declaration lends a hub.
     hub: bool,
+    /// The link was built to accept direct connections and not to initiate
+    /// them.
+    only_accepts: bool,
     /// What the certificate Files hold when published.
     pems: bacnet_objects::database::ScCertificatePems,
     /// Set, the ports are left for the test to take as a start takes
@@ -101,6 +104,7 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
     let Built {
         second,
         hub,
+        only_accepts,
         pems,
         start,
     } = built;
@@ -144,6 +148,7 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
     .await
     .unwrap();
     let link = Arc::new(Link::default());
+    link.only_accepts.store(only_accepts, Ordering::SeqCst);
     {
         // The port joins once the server runs: the fixture's device has
         // no Device_UUID, which a start with a BACnet/SC port asks for. So

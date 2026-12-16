@@ -53,6 +53,7 @@ impl Site {
             ScPortOrigin::Changed,
             operational.pem().into_bytes(),
             [first, second],
+            ScPortOrigin::Configured,
             false,
             false,
         )
@@ -160,6 +161,7 @@ async fn a_stored_set_the_link_refuses_refuses_the_build_before_any_connection()
         ScPortOrigin::Changed,
         stranger.pem().into_bytes(),
         [site.second.pem().into_bytes(), Vec::new()],
+        ScPortOrigin::Configured,
         false,
         false,
     );
@@ -244,7 +246,7 @@ async fn unreadable_storage_and_a_shared_link_refuse_the_build_before_any_connec
     shared.put(port(), site.stored([&site.second, &site.first]));
     let accepting = Arc::new(Store::default());
     let mut on = site.stored([&site.second, &site.first]);
-    on.direct_accept = true;
+    (on.settings_origin, on.direct_accept) = (ScPortOrigin::Changed, true);
     accepting.put(port(), on);
     for (builder, why) in [
         (
@@ -254,7 +256,8 @@ async fn unreadable_storage_and_a_shared_link_refuse_the_build_before_any_connec
         (site.builder_of(&[2, 3], hub, &shared), "it shares its link"),
         (
             site.builder(hub, &accepting),
-            "the stored values were refused: stored on, but the link was not built to accept",
+            "the stored values were refused: PROPERTY / INVALID_CONFIGURATION_DATA for \
+             SC_DIRECT_CONNECT_ACCEPT_ENABLE: \"stored on, but the link was not built to accept",
         ),
     ] {
         let Err(error) = bounded(builder.build()).await else {

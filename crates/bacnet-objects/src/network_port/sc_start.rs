@@ -4,14 +4,16 @@
 //!
 //! The start copies each port ([`ScPortAtStart`], under the database's
 //! guard or while the database is the start's own). With no guard held,
-//! it loads the port's storage. A record a start saved of the
-//! configuration counts as nothing stored ([`ScPortOrigin`]). One an
-//! activation saved is checked and built on by the link
+//! it loads the port's storage and puts it over the configuration, part by
+//! part ([`ScPortInForce::over`]): the certificates and the direct-connect
+//! settings each win only where a change put them there ([`ScPortOrigin`]).
+//! A record with no such part counts as nothing stored. With one to run,
+//! the whole set is checked and built on by the link
 //! ([`ScPortAtStart::restore`]): the TLS library's start verdict, by the
 //! system clock, so a certificate that has only expired since still runs,
-//! and anything else refuses the start. It never falls back to the
-//! certificates the link was built with. Then, holding the database again,
-//! it puts the set in force with a token of its own
+//! and anything else refuses the start. Stored certificates it refuses are
+//! never replaced by those the link was built with. Then, holding the
+//! database again, it puts the set in force with a token of its own
 //! ([`ScPortChangeKind::Start`]): the link's swap first, then the copy in
 //! effect, each direct-connect setting, the certificate Files and the
 //! signing request's, all or none
@@ -53,12 +55,131 @@ pub struct ScPortAtStart {
     /// one link runs one set, so a set stored for such a port can't be
     /// put in force.
     pub shares_link: bool,
-    /// Whether the port's declaration lends a hub. Such a port takes only
-    /// the direct-connect settings from storage, and runs the
-    /// certificates its link was built with (design note §6.6).
+    /// Whether the port's declaration lends a hub. Such a port runs the
+    /// certificates its link was built with, and only its direct-connect
+    /// settings can come from storage (design note §6.6).
     pub lends_hub: bool,
     status: Option<Arc<dyn ScPortStatus>>,
     settings: ScPortSettings,
+}
+
+/// What a BACnet/SC port runs from its server's start, and what its storage
+/// keeps beside that: the port's stored record put over what its link was
+/// built with (design note §6.6; Decision (lead, 2026-12-16)).
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScPortInForce {
+    /// What the port runs, each part with who gave it.
+    pub running: ScPortSnapshot,
+    /// The certificates a change put in storage that the port doesn't run,
+    /// since it lends its hub: its storage goes on keeping them.
+    pub kept: Option<ScPortCertificatePems>,
+}
+
+impl ScPortInForce {
+    /// What the link was built with, nothing a change stored: its
+    /// `certificates`, and direct initiate and direct accept each on where
+    /// it was `built` for them.
+    pub fn configured(certificates: ScPortCertificatePems, built: [bool; 2]) -> Self {
+        let [initiate, accept] = built;
+        Self {
+            running: ScPortSnapshot::new(
+                ScPortOrigin::Configured,
+                certificates.operational,
+                certificates.issuers,
+                ScPortOrigin::Configured,
+                initiate,
+                accept,
+            ),
+            kept: None,
+        }
+    }
+
+    /// `stored` over what the link was built with: a part a change put
+    /// there runs as stored, and one the configuration gave follows the
+    /// configuration, so the `link`'s certificates and the functions it was
+    /// `built` for. A port that `lends_hub` runs the link's certificates
+    /// whatever is stored, and keeps stored ones a change put there. Refused
+    /// as the link refuses when its certificates are to run and it names
+    /// none.
+    pub fn over(
+        stored: ScPortSnapshot,
+        link: Result<ScPortCertificatePems, ScPortRefusal>,
+        built: [bool; 2],
+        lends_hub: bool,
+    ) -> Result<Self, ScPortRefusal> {
+        let changed = stored.certificates_origin == ScPortOrigin::Changed;
+        let mut in_force = match changed && !lends_hub {
+            true => Self::configured(stored.certificates(), built),
+            false => Self::configured(link?, built),
+        };
+        if changed {
+            match lends_hub {
+                true => in_force.kept = Some(stored.certificates()),
+                false => in_force.running.certificates_origin = ScPortOrigin::Changed,
+            }
+        }
+        if stored.settings_origin == ScPortOrigin::Changed {
+            in_force.running.settings_origin = ScPortOrigin::Changed;
+            in_force.running.direct_initiate = stored.direct_initiate;
+            in_force.running.direct_accept = stored.direct_accept;
+        }
+        Ok(in_force)
+    }
+
+    /// Whether the port runs anything a change stored: without, it runs
+    /// what its link was built with, and there is nothing to ask the link.
+    pub fn runs_a_change(&self) -> bool {
+        [
+            self.running.certificates_origin,
+            self.running.settings_origin,
+        ]
+        .contains(&ScPortOrigin::Changed)
+    }
+
+    /// What the port's storage is to hold: what it runs, with the
+    /// certificates it keeps in place of those it runs.
+    pub fn record(&self) -> ScPortSnapshot {
+        self.running.clone().keeping(self.kept.as_ref())
+    }
+
+    /// The certificates the port runs.
+    pub fn certificates(&self) -> ScPortCertificatePems {
+        self.running.certificates()
+    }
+
+    /// Direct initiate and direct accept as the port runs them.
+    pub fn enables(&self) -> [bool; 2] {
+        [self.running.direct_initiate, self.running.direct_accept]
+    }
+
+    /// What the port runs, every value given, as its link is asked to
+    /// restore it. Refused first when a direct-connect setting is on for a
+    /// function the link was not `built` for: it would be taken and then do
+    /// nothing (§6.6).
+    pub fn to_restore(&self, built: [bool; 2]) -> Result<ScPortChanges, ScPortRefusal> {
+        let unbuilt = [
+            (
+                P::SC_DIRECT_CONNECT_INITIATE_ENABLE,
+                "stored on, but the link was not built to initiate direct connections",
+            ),
+            (
+                P::SC_DIRECT_CONNECT_ACCEPT_ENABLE,
+                "stored on, but the link was not built to accept direct connections",
+            ),
+        ];
+        for ((on, built), (property, why)) in self.enables().into_iter().zip(built).zip(unbuilt) {
+            if on && !built {
+                let error = (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA);
+                return Err(ScPortRefusal::new(error, why).with_property(property));
+            }
+        }
+        let mut changes = ScPortChanges::default();
+        changes.direct_initiate = Some(self.running.direct_initiate);
+        changes.direct_accept = Some(self.running.direct_accept);
+        changes.certificates = Some(self.certificates());
+        Ok(changes)
+    }
 }
 
 /// Refuse a device claiming `claimed` on a BACnet/SC link with no BACnet/SC
@@ -90,56 +211,30 @@ impl ScPortAtStart {
     /// each direct-connect setting on where the link was built for it,
     /// marked as the configuration's. `None` when the link names no
     /// certificates.
-    pub fn configured(&self) -> Option<ScPortSnapshot> {
+    pub fn configured(&self) -> Option<ScPortInForce> {
         let certificates = self.link_certificates().ok()?;
-        let [initiate, accept] = self.built_enables();
-        Some(ScPortSnapshot::new(
-            ScPortOrigin::Configured,
-            certificates.operational,
-            certificates.issuers,
-            initiate,
-            accept,
+        Some(ScPortInForce::configured(
+            certificates,
+            self.built_enables(),
         ))
     }
 
-    /// Check `stored`, what the port's storage holds, and have the link
-    /// build what would run it ([`ScPortStatus::restore`]), with no guard
-    /// held. An enable stored on for a function the link was not built
-    /// for is refused first: it would be taken and then do nothing (§6.6).
-    /// So is a port lent no link. A port that lends a hub asks with the
-    /// certificates its link names in place of the stored ones
-    /// ([`Self::lends_hub`]), and is refused when the link names none.
-    pub fn restore(&self, stored: &ScPortSnapshot) -> Result<ScPortRestore, ScPortRefusal> {
-        let unbuilt = |property, function: &'static str| {
-            let error = (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA);
-            Err(ScPortRefusal::new(error, function).with_property(property))
-        };
-        if stored.direct_initiate && !self.settings.direct_initiate {
-            return unbuilt(
-                P::SC_DIRECT_CONNECT_INITIATE_ENABLE,
-                "stored on, but the link was not built to initiate direct connections",
-            );
-        }
-        if stored.direct_accept && self.settings.direct_accept_uris.is_none() {
-            return unbuilt(
-                P::SC_DIRECT_CONNECT_ACCEPT_ENABLE,
-                "stored on, but the link was not built to accept direct connections",
-            );
-        }
-        let Some(status) = &self.status else {
-            return Err(ScPortRefusal::not_changeable());
-        };
-        let mut changes = ScPortChanges::default();
-        changes.direct_initiate = Some(stored.direct_initiate);
-        changes.direct_accept = Some(stored.direct_accept);
-        changes.certificates = match self.lends_hub {
-            true => Some(status.certificates()?),
-            false => Some(ScPortCertificatePems::new(
-                stored.operational_certificate.clone(),
-                stored.issuer_certificates.clone(),
-            )),
-        };
-        status.restore(&changes)
+    /// What the port runs with `stored` in its storage, and what that
+    /// storage goes on keeping ([`ScPortInForce::over`]); refused when the
+    /// link's certificates are to run and it names none, as by a port lent
+    /// no link.
+    pub fn over(&self, stored: ScPortSnapshot) -> Result<ScPortInForce, ScPortRefusal> {
+        let link = self.link_certificates();
+        ScPortInForce::over(stored, link, self.built_enables(), self.lends_hub)
+    }
+
+    /// Check `in_force` and have the link build what would run it
+    /// ([`ScPortStatus::restore`]), with no guard held. An enable stored on
+    /// for a function the link was not built for is refused first
+    /// ([`ScPortInForce::to_restore`]), and then a port lent no link.
+    pub fn restore(&self, in_force: &ScPortInForce) -> Result<ScPortRestore, ScPortRefusal> {
+        let changes = in_force.to_restore(self.built_enables())?;
+        self.lent_link()?.restore(&changes)
     }
 
     /// Direct initiate and direct accept as the link was built for them,
@@ -216,9 +311,9 @@ impl NetworkPortObject {
         })
     }
 
-    /// Put `stored` in force for `change`, a token of this port's owner
+    /// Put `in_force` in force for `change`, a token of this port's owner
     /// that names this port's start: make `swap`, what the link built to
-    /// run it, then take `stored` as the values in effect (`expired` is
+    /// run it, then take what it runs as the values in effect (`expired` is
     /// the start's refusal of a date alone, shown at `now`). Anything else
     /// is refused with PROPERTY / WRITE_ACCESS_DENIED, and a link that
     /// refuses the swap with PROPERTY / INVALID_CONFIGURATION_DATA; either
@@ -226,7 +321,7 @@ impl NetworkPortObject {
     pub(crate) fn start_sc(
         &mut self,
         change: ScPortChange<'_>,
-        stored: &ScPortSnapshot,
+        in_force: &ScPortInForce,
         swap: Option<Box<dyn ScPortSwap>>,
         expired: Option<&ScPortRefusal>,
         now: Option<(Date, Time)>,
@@ -250,7 +345,7 @@ impl NetworkPortObject {
                 ));
             }
         };
-        sc.changes.started(stored, expired, now);
+        sc.changes.started(in_force, expired, now);
         Ok(reconnect)
     }
 }

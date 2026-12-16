@@ -90,9 +90,10 @@ fn port() -> ObjectIdentifier {
 
 fn snapshot(operational: &[u8]) -> ScPortSnapshot {
     ScPortSnapshot {
-        origin: ScPortOrigin::Changed,
+        certificates_origin: ScPortOrigin::Changed,
         operational_certificate: operational.to_vec(),
         issuer_certificates: [b"issuer".to_vec(), Vec::new()],
+        settings_origin: ScPortOrigin::Configured,
         direct_initiate: false,
         direct_accept: true,
     }
@@ -136,6 +137,7 @@ fn debug_output_gives_lengths_not_certificates() {
         ScPortOrigin::Configured,
         b"OPERATIONAL-TEXT".to_vec(),
         [b"ISSUER-TEXT".to_vec(), Vec::new()],
+        ScPortOrigin::Changed,
         true,
         false,
     );
@@ -145,8 +147,9 @@ fn debug_output_gives_lengths_not_certificates() {
     assert!(!text.contains("79"), "{text}");
     assert_eq!(
         format!("{saved:?}"),
-        "ScPortSnapshot { origin: Configured, operational_certificate_octets: 16, \
-         issuer_certificate_octets: [11, 0], direct_initiate: true, direct_accept: false }"
+        "ScPortSnapshot { certificates_origin: Configured, operational_certificate_octets: 16, \
+         issuer_certificate_octets: [11, 0], settings_origin: Changed, direct_initiate: true, \
+         direct_accept: false }"
     );
 }
 

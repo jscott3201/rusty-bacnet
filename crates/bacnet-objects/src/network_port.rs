@@ -64,7 +64,7 @@ pub use sc_change::{
 pub use sc_persistence::FileScPortPersistence;
 pub use sc_persistence::{ScPortOrigin, ScPortPersistence, ScPortSaveError, ScPortSnapshot};
 pub use sc_profile::{ScCertificateFiles, ScHubFunction, ScPortProfile};
-pub use sc_start::{ScPortAtStart, check_sc_link_has_port};
+pub use sc_start::{ScPortAtStart, ScPortInForce, check_sc_link_has_port};
 
 /// Where a port's Network_Type comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

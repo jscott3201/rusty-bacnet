@@ -48,6 +48,9 @@ pub(super) struct Link {
     pub(super) stays_down: AtomicBool,
     /// Set, its heartbeat interval is no whole number of seconds.
     pub(super) split_second: AtomicBool,
+    /// Set, it was built to accept direct connections and not to initiate
+    /// them.
+    pub(super) only_accepts: AtomicBool,
 }
 
 /// The signing request of [`Link`], around `body`, or its refusal.
@@ -70,7 +73,7 @@ impl ScPortStatus for Link {
     }
     fn settings(&self) -> Option<ScPortSettings> {
         let mut settings = ScPortSettings::default();
-        settings.direct_initiate = true;
+        settings.direct_initiate = !self.only_accepts.load(Ordering::SeqCst);
         settings.direct_accept_uris = Some(vec!["wss://node.example:4443".into()]);
         settings.reconnects = !self.stays_down.load(Ordering::SeqCst);
         if self.split_second.load(Ordering::SeqCst) {

@@ -41,13 +41,15 @@ use core::fmt;
 use crate::prelude::*;
 use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::sc_port::ScPortCertificatePems;
 
-/// Who put a stored [`ScPortSnapshot`] there, which decides whether the
-/// next start runs it (Decision (lead, 2026-12-16)).
+/// Who put one part of a stored [`ScPortSnapshot`] there, its certificates
+/// or its direct-connect settings, which decides whether the next start
+/// runs that part (Decision (lead, 2026-12-16)).
 ///
-/// An [`ScPortPersistence`] keeps it with the rest of the record. One that
-/// lost it would either keep running certificates the configuration no
-/// longer names, or drop those a change activated.
+/// An [`ScPortPersistence`] keeps both marks with the rest of the record.
+/// One that lost them would either keep running certificates the
+/// configuration no longer names, or drop those a change activated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScPortOrigin {
     /// The server's start saved what its configuration gave the link, to
@@ -60,21 +62,30 @@ pub enum ScPortOrigin {
     Changed,
 }
 
-/// What a BACnet/SC port keeps across a restart: the certificates and the
-/// direct-connect settings it last ran, and whether a change put them
-/// there. Public material only.
+/// What a BACnet/SC port keeps across a restart, in two parts: the three
+/// certificates and the two direct-connect settings, each with whether a
+/// change put it there. Public material only.
+///
+/// It is what the port last ran, but for the certificates of a port that
+/// lends its hub: such a port runs those its link was built with, and the
+/// record keeps the ones a change put there before the port lent a hub.
 ///
 /// Its `Debug` output gives each certificate's length, not its text.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ScPortSnapshot {
-    /// Whether an activation or the configuration gave these values.
-    pub origin: ScPortOrigin,
+    /// Whether an activation or the configuration gave the three
+    /// certificates. A change of one of them marks all three: they are
+    /// checked and run as one set.
+    pub certificates_origin: ScPortOrigin,
     /// The operational certificate, one certificate in PEM.
     pub operational_certificate: Vec<u8>,
     /// The two issuer certificates, each one certificate in PEM; an empty
     /// slot is empty.
     pub issuer_certificates: [Vec<u8>; 2],
+    /// Whether an activation or the configuration gave the two
+    /// direct-connect settings. A change of one marks both.
+    pub settings_origin: ScPortOrigin,
     /// Whether the port initiates direct connections.
     pub direct_initiate: bool,
     /// Whether the port accepts direct connections.
@@ -82,22 +93,45 @@ pub struct ScPortSnapshot {
 }
 
 impl ScPortSnapshot {
-    /// A snapshot of `origin`'s operational certificate, two issuer
-    /// certificates (an empty slot empty) and two direct-connect settings.
+    /// A snapshot of the operational certificate and two issuer
+    /// certificates (an empty slot empty) `certificates_origin` gave, and
+    /// the two direct-connect settings `settings_origin` gave.
     pub fn new(
-        origin: ScPortOrigin,
+        certificates_origin: ScPortOrigin,
         operational_certificate: Vec<u8>,
         issuer_certificates: [Vec<u8>; 2],
+        settings_origin: ScPortOrigin,
         direct_initiate: bool,
         direct_accept: bool,
     ) -> Self {
         Self {
-            origin,
+            certificates_origin,
             operational_certificate,
             issuer_certificates,
+            settings_origin,
             direct_initiate,
             direct_accept,
         }
+    }
+
+    /// The three certificates, as a link is asked about them.
+    pub(crate) fn certificates(&self) -> ScPortCertificatePems {
+        ScPortCertificatePems::new(
+            self.operational_certificate.clone(),
+            self.issuer_certificates.clone(),
+        )
+    }
+
+    /// The record of a port that runs this and keeps `kept`, certificates
+    /// a change stored that it does not run: those take the place of the
+    /// ones it runs, marked as a change's. Without any, this as it is.
+    pub(super) fn keeping(mut self, kept: Option<&ScPortCertificatePems>) -> Self {
+        if let Some(kept) = kept {
+            self.certificates_origin = ScPortOrigin::Changed;
+            self.operational_certificate = kept.operational.clone();
+            self.issuer_certificates = kept.issuers.clone();
+        }
+        self
     }
 }
 
@@ -105,12 +139,13 @@ impl fmt::Debug for ScPortSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [first, second] = &self.issuer_certificates;
         f.debug_struct("ScPortSnapshot")
-            .field("origin", &self.origin)
+            .field("certificates_origin", &self.certificates_origin)
             .field(
                 "operational_certificate_octets",
                 &self.operational_certificate.len(),
             )
             .field("issuer_certificate_octets", &[first.len(), second.len()])
+            .field("settings_origin", &self.settings_origin)
             .field("direct_initiate", &self.direct_initiate)
             .field("direct_accept", &self.direct_accept)
             .finish()
@@ -188,17 +223,29 @@ impl From<ScPortSaveError> for Error {
 /// is then refused. An implementation never stores a private key; the
 /// snapshot has none to give it.
 ///
+/// A save runs off the request or the start that asked for it, and can
+/// outlive it: a start that is dropped while its save runs, or a server
+/// that stopped waiting for one, leaves the save going. The next start of
+/// the same device may load by then. An implementation never lets a load
+/// overtake a save still running: the load waits for it. Otherwise that
+/// start would run certificates the save is about to replace.
+///
 /// What an implementation hands back from a load becomes the port's trust
-/// when its [`origin`](ScPortSnapshot::origin) is a change, so it must be
-/// out of reach of anyone the private key is out of reach of. It keeps the
-/// origin as it was saved.
+/// where a change put it there
+/// ([`certificates_origin`](ScPortSnapshot::certificates_origin)), so it
+/// must be out of reach of anyone the private key is out of reach of. It
+/// keeps that mark and the settings' own
+/// ([`settings_origin`](ScPortSnapshot::settings_origin)) as they were
+/// saved.
 pub trait ScPortPersistence: Send + Sync {
     /// What was last saved for `port`, or `None` when nothing was saved.
     fn load(&self, port: ObjectIdentifier) -> Result<Option<ScPortSnapshot>, Error>;
 
     /// Durably replace what is saved for `port` with `snapshot`. A start
     /// that claims revision 24 calls it before the link first connects, and
-    /// again once it has, with what the port runs.
+    /// again once it has, with what the port runs, or, for a port that
+    /// lends its hub, with the certificates a change stored before in place
+    /// of those it runs.
     fn save(
         &self,
         port: ObjectIdentifier,
@@ -232,8 +279,12 @@ mod file {
     ///
     /// **One writer per file.** Each file has a lock of its own, held
     /// across each load and save through this value or a clone of it, so
-    /// two saves for one port never overlap and a load never reads one
-    /// half made; another port's file is not held up by it.
+    /// two saves for one port never overlap, and a load waits for a save
+    /// still running, one that outlived its start included; another port's
+    /// file is not held up by it. Only this value and its clones share the
+    /// lock: a process that starts a device again gives the new start the
+    /// same one, since a second value made from the same path would not
+    /// wait.
     ///
     /// **Protect the file and its directory as you protect the private
     /// key.** Whoever can write either one chooses the device's trust
@@ -788,6 +839,7 @@ mod platform_tests {
             origin,
             b"certificate".to_vec(),
             Default::default(),
+            origin,
             true,
             true,
         );

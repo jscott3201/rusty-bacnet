@@ -7,8 +7,8 @@
 use super::*;
 use crate::network_port::{
     CertificateFile, NetworkPortObject, ScCertificateWrite, ScPortAtStart, ScPortChange,
-    ScPortChangeKind, ScPortPending, ScPortPrepared, ScPortSnapshot, ScPortTarget, ScPortVerdict,
-    as_certificate_file,
+    ScPortChangeKind, ScPortInForce, ScPortPending, ScPortPrepared, ScPortSnapshot, ScPortTarget,
+    ScPortVerdict, as_certificate_file,
 };
 use bacnet_types::enums::PropertyIdentifier as P;
 use bacnet_types::primitives::PropertyValue;
@@ -344,11 +344,24 @@ impl ObjectDatabase {
 
     /// What the storage of the BACnet/SC port `oid` is to hold for the
     /// values in effect now: the certificates in effect, and each
-    /// direct-connect setting as the link runs it. `None` for anything
-    /// else.
+    /// direct-connect setting as the link runs it, each part with who gave
+    /// it. For a port that lends its hub, certificates a change stored
+    /// before stand in place of those in effect
+    /// ([`sc_port_certificates_internal`](Self::sc_port_certificates_internal)).
+    /// `None` for anything else.
     #[doc(hidden)]
     pub fn sc_port_snapshot_internal(&self, oid: &ObjectIdentifier) -> Option<ScPortSnapshot> {
         self.builtin_sc_port(oid)?.sc_snapshot()
+    }
+
+    /// The certificates in effect on the BACnet/SC port `oid`, whatever its
+    /// storage is to hold; `None` for anything else.
+    #[doc(hidden)]
+    pub fn sc_port_certificates_internal(
+        &self,
+        oid: &ObjectIdentifier,
+    ) -> Option<&ScPortCertificatePems> {
+        self.builtin_sc_port(oid)?.sc_certificates()
     }
 
     /// Each BACnet/SC port held, as a server's start finds it, to load its
@@ -361,10 +374,10 @@ impl ObjectDatabase {
             .collect()
     }
 
-    /// Put `stored` in force on the BACnet/SC port `change` names, as its
+    /// Put `in_force` in force on the BACnet/SC port `change` names, as its
     /// server starts and before it is served: `swap`, what the link built
-    /// from `stored` ([`ScPortAtStart::restore`]), is made first; then
-    /// `stored` becomes the copy in effect and the two direct-connect
+    /// from it ([`ScPortAtStart::restore`]), is made first; then what it
+    /// runs becomes the copy in effect and the two direct-connect
     /// settings, and each of the port's certificate Files the database
     /// holds (claim 24 and later) holds its certificate, and the signing
     /// request's `signing_request`. All or none: a
@@ -379,7 +392,7 @@ impl ObjectDatabase {
     pub fn start_sc_port_internal(
         &mut self,
         change: ScPortChange<'_>,
-        stored: &ScPortSnapshot,
+        in_force: &ScPortInForce,
         signing_request: &[u8],
         swap: Option<Box<dyn ScPortSwap>>,
         expired: Option<&ScPortRefusal>,
@@ -388,9 +401,9 @@ impl ObjectDatabase {
         let instances = (self.builtin_sc_port(&port))
             .and_then(NetworkPortObject::sc_profile_internal)
             .map(|profile| profile.certificate_files.instances());
-        let [first, second] = &stored.issuer_certificates;
+        let [first, second] = &in_force.running.issuer_certificates;
         let pems: [&[u8]; 4] = [
-            &stored.operational_certificate,
+            &in_force.running.operational_certificate,
             first,
             second,
             signing_request,
@@ -408,7 +421,7 @@ impl ObjectDatabase {
         }
         let now = crate::clock::current_datetime(self.clocks.clock.as_deref());
         let reconnect = match self.builtin_sc_port_mut(&port) {
-            Some(held) => held.start_sc(change, stored, swap, expired, now)?,
+            Some(held) => held.start_sc(change, in_force, swap, expired, now)?,
             None => return Err(crate::common::write_access_denied_error()),
         };
         for (oid, pem) in files {

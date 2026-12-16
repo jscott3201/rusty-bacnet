@@ -99,6 +99,7 @@ impl Site {
             ScPortOrigin::Changed,
             operational.pem().into_bytes(),
             [first, second],
+            ScPortOrigin::Configured,
             false,
             false,
         )
@@ -221,6 +222,7 @@ async fn a_refused_set_refuses_the_build_before_any_connection() {
         ScPortOrigin::Changed,
         stranger.pem().into_bytes(),
         [site.second.pem().into_bytes(), Vec::new()],
+        ScPortOrigin::Configured,
         false,
         false,
     );

@@ -8,6 +8,7 @@ use super::*;
 use crate::policy::FnPolicy;
 use bacnet_client::client::BACnetClient;
 use bacnet_encoding::constructed::sc_port::decode_health;
+use bacnet_objects::network_port::ScPortProfile;
 use bacnet_services::file::{FileAccessMethod, FileReadAckMethod, FileWriteAccessMethod};
 use bacnet_transport::sc::{ScReconnectConfig, ScTransport};
 use bacnet_transport::sc_tls::{ScPortTls, TlsWebSocket};
@@ -287,7 +288,7 @@ async fn a_changed_configuration_runs_until_a_change_is_activated() {
     .unwrap();
     bounded(server.stop()).await.unwrap();
     assert_eq!(
-        store.stored(port()).unwrap().origin,
+        store.stored(port()).unwrap().certificates_origin,
         ScPortOrigin::Configured
     );
 
@@ -319,7 +320,7 @@ async fn a_changed_configuration_runs_until_a_change_is_activated() {
         assert_eq!(holds(&peer, 0).await, runs.as_bytes());
         assert_eq!(holds(&peer, 1).await, site.second.pem().into_bytes());
         assert_eq!(
-            store.stored(port()).unwrap().origin,
+            store.stored(port()).unwrap().certificates_origin,
             ScPortOrigin::Configured
         );
         bounded(server.stop()).await.unwrap();
@@ -343,7 +344,10 @@ async fn a_changed_configuration_runs_until_a_change_is_activated() {
     })
     .await;
     bounded(server.stop()).await.unwrap();
-    assert_eq!(store.stored(port()).unwrap().origin, ScPortOrigin::Changed);
+    assert_eq!(
+        store.stored(port()).unwrap().certificates_origin,
+        ScPortOrigin::Changed
+    );
     let mut server = start(at, moved()).await.unwrap();
     assert_eq!(holds(&peer, 0).await, activated.pem().into_bytes());
     assert_eq!(ignored(&spy), 1, "{:?}", spy.warnings());
@@ -411,6 +415,99 @@ async fn a_ca_a_peer_took_away_stays_refused() {
     assert!(start(at, &store).await.is_err());
     wait_until("the next start's dial", async || dials() > begun).await;
     assert_eq!(counts[1].load(Ordering::SeqCst), 1, "a restart trusted it");
+}
+
+/// Three starts, the second with the port lending a hub, which runs the
+/// certificates its link is given: the change a peer made before it is in
+/// storage through that start, so the CA the peer took away is refused at
+/// the third though the configuration names it still. With no change made,
+/// the same start saves what it runs as the configuration's, so a CA taken
+/// out of the configuration is refused at the third. Either way the third
+/// start's dial reaches that CA's hub and completes no handshake.
+#[tokio::test]
+async fn a_start_that_lends_a_hub_brings_no_ca_back() {
+    let site = Site::new();
+    let hub = site.hub(&site.second, &[&site.second]).await;
+    let at = hub.local_addr().unwrap();
+    let node = site.second.certify(site.node.key(), Spec::names(["node"]));
+    let given = |cas: &[&Ca]| {
+        let cas = cas.iter().map(|ca| ca.der()).collect();
+        ScNodeTlsConfig::from_der(cas, vec![node.der()], site.node.key().der()).unwrap()
+    };
+    let both = || given(&[&site.first, &site.second]);
+    let start = async |at: SocketAddr, store: &Arc<Store>, tls, lends_hub: bool| {
+        let mut builder = site.claiming(at, store);
+        if lends_hub {
+            let mut entry = NetworkPortEntry::sc(2, 20, VMAC);
+            let lent = bacnet_objects::network_port::ScHubFunction::new(Arc::new(Hub));
+            entry = entry.with_sc_profile(ScPortProfile::default().with_hub_function(lent));
+            let identity = DeviceIdentity::new(2852, 0)
+                .unwrap()
+                .with_device_uuid(sc_builder::TEST_DEVICE_UUID)
+                .with_protocol_revision(ProtocolRevision::R24)
+                .with_network_port(entry)
+                .unwrap();
+            builder = builder.device(identity);
+        }
+        let builder = (builder.tls_config(tls)).policy(FnPolicy::new().sc_port_change(|_| true));
+        bounded(builder.build()).await
+    };
+    let first = site.first.pem().into_bytes();
+    let second = site.second.pem().into_bytes();
+    let configured = [first.clone(), second.clone()];
+
+    for changes in [true, false] {
+        let store = Arc::new(Store::default());
+        let mut server = start(at, &store, both(), false).await.unwrap();
+        let peer = site.peer(at).await;
+        if changes {
+            let size = PropertyIdentifier::FILE_SIZE;
+            let cut = peer.write_property(&VMAC, file(1), size, None, vec![0x21, 0], None);
+            bounded(cut).await.unwrap();
+            let before = connected_from(&hub).await.unwrap();
+            activate(&peer).await.unwrap();
+            wait_until("the device connects again", async || {
+                connected_from(&hub).await.is_some_and(|now| now != before)
+            })
+            .await;
+        }
+        let left = store.stored(port()).unwrap();
+        let (origin, issuers) = match changes {
+            true => (ScPortOrigin::Changed, [Vec::new(), second.clone()]),
+            false => (ScPortOrigin::Configured, configured.clone()),
+        };
+        assert_eq!(left.certificates_origin, origin);
+        assert_eq!(left.issuer_certificates, issuers);
+        assert_eq!(left.settings_origin, ScPortOrigin::Configured);
+        bounded(server.stop()).await.unwrap();
+
+        let saves = store.saves();
+        let mut server = start(at, &store, both(), true).await.unwrap();
+        assert_eq!(
+            store.saves(),
+            saves + 2,
+            "before the dial, and at the start"
+        );
+        assert_eq!(holds(&peer, 1).await, first, "it runs its link's");
+        assert_eq!(store.stored(port()).unwrap(), left, "storage keeps its own");
+        bounded(server.stop()).await.unwrap();
+        bounded(peer.stop()).await.unwrap();
+
+        let (old, counts) = counting_hub(&site.first).await;
+        let tls = match changes {
+            true => both(),
+            false => given(&[&site.second]),
+        };
+        assert!(start(old, &store, tls, false).await.is_err());
+        wait_until("the dial to the first CA's hub", async || {
+            counts[0].load(Ordering::SeqCst) == 1
+        })
+        .await;
+        assert_eq!(counts[1].load(Ordering::SeqCst), 0, "it was trusted again");
+        let held = store.stored(port()).unwrap();
+        assert_eq!(held.certificates_origin, origin);
+        assert!(!held.issuer_certificates.contains(&first));
+    }
 }
 
 /// With no policy for SC port changes, the same peer, who has the
@@ -578,6 +675,7 @@ async fn the_save_before_the_dial_keeps_the_mark() {
         ScPortOrigin::Configured,
         site.node.pem().into_bytes(),
         [&site.first, &site.second].map(|ca| ca.pem().into_bytes()),
+        ScPortOrigin::Configured,
         false,
         false,
     );

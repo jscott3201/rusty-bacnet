@@ -196,13 +196,16 @@ callable beside `mutation_policy="deny_all"` or `"read_only"`:
 it would never be asked.
 
 `sc_certificate_storage` (#2852, SC only, else ValueError): the
-file that keeps the port's certificates. Until a change has been
-activated, each start runs `sc_ca_cert` and `sc_client_cert` as
-they are then. Once one has, the certificates the port ran at that
-moment run from the first dial of each start, and those two are
-ignored, a CA taken out of them included, until the file is deleted:
-a start that ignores them logs a warning with both sets'
-fingerprints. The file holds certificates,
+file that keeps the port's certificates. Until a certificate has
+been activated, each start runs `sc_ca_cert` and
+`sc_client_cert` as they are then. Once one has, all those the port
+ran at that moment run from the first dial of each start, and those
+two are ignored, a CA taken out of them included, until the file is
+deleted: a start that ignores them logs a warning with both sets'
+fingerprints. An activated direct-connect setting is kept on its own
+and leaves the certificates to `sc_ca_cert` and
+`sc_client_cert`. While the port lends a `hub` those two run, and
+activated certificates stay in the file. The file holds certificates,
 never a key. Keep its directory writable by this process's user
 alone: a directory or file others can write to is refused. A start
 at revision 24 is refused, before it dials, where a save can never be

@@ -1124,10 +1124,10 @@ starts the device with its port read-only.
   `sync_parent_dir` (`durable.rs:470`) only warns when the directory sync
   fails; for this storage that failure fails the save, because losing
   the rename would bring back a removed issuer at the next start.
-- **What is stored**: a format version, who put the values there (a start,
-  from its configuration, or a change that was activated), the operational
-  certificate PEM,
-  the two issuer PEMs (either may be empty) and the two enable values. It
+- **What is stored**, in two parts: the operational certificate PEM with
+  the two issuer PEMs (either may be empty), and the two enable values.
+  Each part says who put it there (a start, from its configuration, or a
+  change that was activated), and the record has a format version. It
   is public material: no private key, no signing request (it is rebuilt,
   §6.8), and no pending values (a restart discards them, which 135-2020
   Clause 12.56.13 leaves to the device).
@@ -1138,13 +1138,14 @@ starts the device with its port read-only.
   object, so the storage never needs it. Key generation on the device
   (#2862) will need a key store; that is its design, and the trait above
   does not take a key.
-- **At start**, when storage holds a state that an activation saved, the
-  server checks it before anything else uses it:
+- **At start**, when storage holds a part that an activation saved, the
+  server checks the set it would run, that part with the configuration's
+  other one, before anything else uses it:
   - the format version is one it reads, and the record fits the 64 KiB
     per certificate the Files allow;
   - each PEM holds exactly one certificate, which decodes;
   - the operational certificate matches the provisioned key and passes
-    the usage checks of §6.9, and verifies under the stored issuers;
+    the usage checks of §6.9, and verifies under the issuers beside it;
   - a stored enable value of TRUE names a function the link is
     configured for (a stored accept enable on a link with no listener
     configured would be accepted and then ignored, #2886).
@@ -1154,27 +1155,40 @@ starts the device with its port read-only.
   of expired alone is logged and shown in the rows but does not refuse
   start: a certificate expires on its own, and the builder's path does
   not refuse an expired one today either.
-- **Stored state wins** (decided, §10.1). A stored state that an
-  activation saved, and that passes, is the configuration in force, and
-  the builder's certificates are the factory defaults (AB.7.4.2), used
-  only until a change has been activated. Start logs both fingerprints
-  when they differ; clearing the storage returns to the factory defaults.
-  After a change, a re-provisioned key therefore needs a matching
-  certificate stored, or the storage cleared, before the next start.
+- **Stored state wins** (decided, §10.1), part by part (Decision (lead,
+  2026-12-16)). Certificates that an activation saved are the ones in
+  force once they pass, and the builder's are the factory defaults
+  (AB.7.4.2), used only until certificates have been activated. The
+  direct-connect settings are decided the same way, on their own. Start
+  warns of each part that wins and differs from the builder's, the
+  certificates with both fingerprints; clearing the storage returns to
+  the factory defaults. After a change of the certificates, a
+  re-provisioned key therefore needs a matching certificate stored, or
+  the storage cleared, before the next start.
 - **What a start saved is no stored state** (Decision (lead,
   2026-12-16)). The start saves what it runs to prove the storage (the
-  probe, §6.16), so the record says who put it there
+  probe, §6.16), so the record marks each part with who put it there
   (`ScPortOrigin::Configured` or `Changed`). At the next start a
-  configured record is treated as nothing stored: the link's own set runs
-  and is saved again. Otherwise an operator who takes a compromised CA
-  out of the configuration would go on trusting it. Every activation, by
-  a peer or the application, saves its record as changed, before it takes
-  effect; a roll-back puts the earlier record back with its earlier mark.
-  A change of one setting marks the whole record: the certificates that
-  ran beside it are then kept too. A configured record that can't be
-  read, or that holds anything but certificates, still refuses the start,
-  since storage that gives back what was never saved is faulty; one whose
-  certificates no longer match the key is no fault.
+  configured part follows the configuration, and is saved again as that
+  is then. Otherwise an operator who takes a compromised CA out of the
+  configuration would go on trusting it. An activation, by a peer or the
+  application, marks only the part it changes, before it takes effect, so
+  a setting changed on its own does not pin the certificates; a roll-back
+  puts the earlier record back with both its marks. The three
+  certificates are one part, checked and run as one set, and so are the
+  two settings.
+- **A port that lends its hub** runs its link's certificates whatever is
+  stored (§6.19). Its record keeps certificates a change put there,
+  marked as they were, through both of its start's saves, an activation
+  of a setting and a roll-back, so they win again once the port lends no
+  hub. Saving the link's in their place would bring back an issuer that a
+  peer had removed. With none there it holds the link's, as the
+  configuration's.
+- **Faulty storage.** A record that can't be read refuses the start,
+  whoever put it there. So does one that holds anything but certificates
+  where the link isn't asked about them, since storage that gives back
+  what was never saved is faulty. Configured certificates that no longer
+  match the key are no fault.
 
 ### 6.7 Certificate files
 
@@ -2018,8 +2032,8 @@ refuses the start.
   ports another lease holds refuses. The
   refusal names the port, the class, code and property, and the link's
   words, escaped and cut at 512 bytes, and says the built certificates do
-  not stand in. When the stored certificates differ from those the link
-  names, the start logs both sets' SHA-256 fingerprints (of each
+  not stand in. When the stored certificates win and differ from those the
+  link names, the start logs both sets' SHA-256 fingerprints (of each
   certificate's DER, by the TLS library's digest; without `sc-tls` only
   their lengths).
 - *Expired alone* is logged at warn and becomes the port's
@@ -2051,24 +2065,26 @@ refuses the start.
   `NoPortTakesChanges` even when its probe saved. With no port that
   could take a change, activation stays off, so a link that begins to
   say it can change takes nothing before the next start. The probe's
-  record is marked as the configuration's, so a later configuration
-  replaces it (§6.6). Once a change has been activated the stored record
-  wins, its enables too: a link rebuilt without direct initiate or accept
-  then refuses the start (the stored enable is on, but the link was not
-  built for it) until the storage is cleared; turning the enable off
+  record marks what the configuration gave as such, so a later
+  configuration replaces it (§6.6). Once a direct-connect setting has been
+  activated the stored two win: a link rebuilt without direct initiate or
+  accept then refuses the start (the stored enable is on, but the link was
+  not built for it) until the storage is cleared; turning the enable off
   through the port (a write and an activation, or the port API's `stage`
   and `activate`, §6.17) before the rebuild avoids it.
-- *The warning that stored values differ* names both certificate sets'
-  fingerprints and both pairs of enables, and says that the configured
-  ones are ignored until the port's storage is cleared.
+- *The warning that stored values differ* is one for each part that wins
+  and differs, the certificates' with both sets' fingerprints and the
+  settings' with both pairs of enables. It says that the configured ones
+  are ignored until the port's storage is cleared. A part the
+  configuration gave is never named.
 - *Saves at stop.* The count of saves is made at start and handed to the
   gate, so the probe's save and the activations' are one count; the
   start awaits its own. `wait_at_stop` returns at once with none counted
   (the part 1 review's note). A start dropped while its probe saves
-  leaves that save running uncounted on the blocking pool; on a restart
-  in the same process it can land after the new start's load. That is
-  harmless unless storage was empty and the built set changed between
-  the two starts.
+  leaves that save running uncounted on the blocking pool. A new start in
+  the same process may load by then, so `ScPortPersistence` asks every
+  implementation to hold a load until a save still running has ended; the
+  file backend does, through the same value or a clone of it.
 - *Not verified.* The probe's stop at its first failure across several
   ports, and swaps across several ports in one start, have no test: two
   SC ports on one link always share it today, and a shared port takes no
@@ -2382,11 +2398,12 @@ and two review items of part 1.
   takes changes. The server's builder has no direct function, so a
   stored enable on refuses its build, as it refused before.
 - *The lent-hub rule* (Decision (lead, 2026-12-14)). A port whose
-  declaration lends a hub asks its link to restore with the
-  certificates the link was built with and the stored enables; the
-  copy in effect, the Files and the probe's save then hold the link's
-  certificates. The start logs at info, with both sets' fingerprints,
-  when storage holds others.
+  declaration lends a hub runs the certificates its link was built with,
+  and takes only the enables a change stored: the copy in effect and the
+  Files hold the link's certificates. The probe's save keeps certificates
+  a change stored, as a change's (§6.6); this replaced its saving the
+  link's there, which lost an earlier removal of an issuer. The start logs
+  at info, with both sets' fingerprints, when storage keeps others.
 - *The reconnect fallback* takes the runtime handle when the activation
   is made and spawns on it at drop, wherever the drop runs; with no
   runtime it runs the reconnects at once. It never runs while that
@@ -2530,12 +2547,18 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   still its own to give back. The start checks everything again on the
   running link, the only check for a link the application opened itself.
 - *A lent hub's port* whose link has certificates that don't fit the
-  Files is refused, never run on the stored ones. It takes the enables of
-  a record that an activation saved, and none from one a start saved.
-- *Who put the stored values there* (§6.6): the record a start saves is
-  the configuration's, and gives way to a changed configuration at the
-  next start. The file format carries the mark in its flags; no release
-  had the format before.
+  Files is refused, never run on the stored ones. It takes the enables an
+  activation saved, and none that a start saved.
+- *Who put the stored values there* (§6.6): each of the record's two
+  parts, the certificates and the direct-connect settings, is the
+  configuration's when a start saved it, and gives way to a changed
+  configuration at the next one, or a change's, and wins. One type,
+  `ScPortInForce`, puts a record over what the link was built with, for
+  the start and for the step before the first dial, and says what storage
+  is to hold then. What a port that lends its hub keeps in storage and
+  does not run is beside its copy in effect, so the digests an activation
+  logs stay those of what runs. The file format carries both marks in its
+  flags; no release had the format before.
 - *The request* is built with no guard held: at start, and for an
   activation that changes the operational certificate, from the
   configuration the link prepared, before the swap. Once the swap is made
@@ -2733,7 +2756,9 @@ Recorded on #2852 on 2026-12-07.
     checks overrides them, start logs both fingerprints, and clearing the
     storage returns to the defaults. A stored state that fails its checks
     still refuses start (§6.6). What a start saved only to prove its
-    storage is not a stored state (Decision (lead, 2026-12-16), §6.6).
+    storage is not a stored state, and the certificates and the
+    direct-connect settings are judged apart, each by who put it there
+    (Decision (lead, 2026-12-16), §6.6).
 12. **Lent hub's Files**: "Writable, refused by local rule". The Files
     read Read_Only FALSE, every write is refused with a stated reason
     under a local rule the PICS names, and the device may claim 24

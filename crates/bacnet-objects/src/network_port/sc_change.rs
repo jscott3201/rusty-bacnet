@@ -84,7 +84,7 @@ use bacnet_types::sc_port::{
 use bytes::BytesMut;
 
 use super::sc::ScPort;
-use super::{CertificateKind, NetworkPortObject, ScPortOrigin, ScPortSnapshot};
+use super::{CertificateKind, NetworkPortObject, ScPortInForce, ScPortOrigin, ScPortSnapshot};
 use crate::common;
 use crate::prelude::*;
 
@@ -398,10 +398,17 @@ pub(super) struct ScChangeState {
     /// The certificates in effect, as the Files held them when the port
     /// was published or last activated.
     activated: ScPortCertificatePems,
-    /// Whether an activation gave the values in effect, in this run or in
-    /// one before it, and not the link's configuration: what the port's
-    /// storage says of them (`ScPortOrigin`).
-    changed: bool,
+    /// Whether an activation gave the certificates in effect, in this run
+    /// or in one before it, and not the link's configuration: what the
+    /// port's storage says of them (`ScPortOrigin`).
+    certificates_changed: bool,
+    /// The same for the two direct-connect settings.
+    settings_changed: bool,
+    /// The certificates a change put in the port's storage that the port
+    /// doesn't run, since its declaration lends a hub: its storage keeps
+    /// them, as a change's, through everything the port saves. Such a port
+    /// takes no certificate change, so nothing replaces them while it runs.
+    kept: Option<ScPortCertificatePems>,
     /// Which certificate Files differ from the copy in effect: the
     /// operational certificate's, then the two issuers'.
     differs: [bool; 3],
@@ -429,7 +436,9 @@ impl ScChangeState {
         self.accept_off = false;
         self.validation = None;
         self.activated = ScPortCertificatePems::default();
-        self.changed = false;
+        self.certificates_changed = false;
+        self.settings_changed = false;
+        self.kept = None;
         self.differs = [false; 3];
         // At the top of the counter nothing more is accepted (`moved_on`),
         // and what waited is gone, so a decision made earlier finds
@@ -437,32 +446,33 @@ impl ScChangeState {
         self.generation = self.generation.saturating_add(1);
     }
 
-    /// The server's start put `stored` in force (`sc_start`): its
-    /// certificates are the copy in effect, each enable reads as stored,
-    /// nothing waits, and the generation moves on, as at a publication.
+    /// The server's start put `in_force` in force (`sc_start`): what it
+    /// runs is the copy in effect and how each enable reads, with who gave
+    /// each part, nothing waits, and the generation moves on, as at a
+    /// publication. What it keeps beside that stays in what the port saves.
     /// `expired` is the start's refusal of the operational certificate's
     /// date alone, which did not stop the start: Command_Validation_Result
     /// reads it, dated `now`, until the next VALIDATE_CHANGES.
     pub(super) fn started(
         &mut self,
-        stored: &ScPortSnapshot,
+        in_force: &ScPortInForce,
         expired: Option<&ScPortRefusal>,
         now: Option<(Date, Time)>,
     ) {
+        let running = &in_force.running;
         self.pending = ScPortChanges::default();
-        self.initiate_off = !stored.direct_initiate;
-        self.accept_off = !stored.direct_accept;
+        self.initiate_off = !running.direct_initiate;
+        self.accept_off = !running.direct_accept;
         self.validation = expired.map(|refusal| BACnetHealth {
             timestamp: now.unwrap_or(UNSPECIFIED_DATE_TIME),
             result: refusal.error,
             property: refusal.property,
             details: Some(String::from(Details::of(&refusal.details).as_str())),
         });
-        self.activated = ScPortCertificatePems::new(
-            stored.operational_certificate.clone(),
-            stored.issuer_certificates.clone(),
-        );
-        self.changed = stored.origin == ScPortOrigin::Changed;
+        self.activated = running.certificates();
+        self.certificates_changed = running.certificates_origin == ScPortOrigin::Changed;
+        self.settings_changed = running.settings_origin == ScPortOrigin::Changed;
+        self.kept = in_force.kept.clone();
         self.differs = [false; 3];
         self.generation = self.generation.saturating_add(1);
     }
@@ -526,6 +536,16 @@ impl ScChangeState {
     }
 }
 
+/// Whether `changes` gives the port certificates.
+fn changes_certificates(changes: &ScPortChanges) -> bool {
+    changes.certificates.is_some()
+}
+
+/// Whether `changes` gives the port a direct-connect setting.
+fn changes_settings(changes: &ScPortChanges) -> bool {
+    changes.direct_initiate.is_some() || changes.direct_accept.is_some()
+}
+
 /// The refusal of a change that carries no token for it.
 fn refused() -> Error {
     common::write_access_denied_error()
@@ -562,7 +582,9 @@ impl ScPort {
     /// What the port's storage holds for the values in effect or, with
     /// `waiting`, for those values once they are: the certificates, and
     /// each direct-connect setting as it runs, never on for a function the
-    /// link was not started with.
+    /// link was not started with. Each part is a change's once one gave it,
+    /// the waiting one included. Certificates the port keeps and doesn't
+    /// run stand in place of those in effect.
     fn snapshot(&self, waiting: Option<&ScPortChanges>) -> ScPortSnapshot {
         let state = &self.changes;
         let initiate =
@@ -571,17 +593,19 @@ impl ScPort {
             (waiting.and_then(|waiting| waiting.direct_accept)).unwrap_or(!state.accept_off);
         let certificates =
             (waiting.and_then(|waiting| waiting.certificates.as_ref())).unwrap_or(&state.activated);
-        let origin = match waiting.is_some() || state.changed {
+        let origin = |changed: bool| match changed {
             true => ScPortOrigin::Changed,
             false => ScPortOrigin::Configured,
         };
         ScPortSnapshot::new(
-            origin,
+            origin(state.certificates_changed || waiting.is_some_and(changes_certificates)),
             certificates.operational.clone(),
             certificates.issuers.clone(),
+            origin(state.settings_changed || waiting.is_some_and(changes_settings)),
             self.settings.direct_initiate && initiate,
             self.settings.direct_accept_uris.is_some() && accept,
         )
+        .keeping(state.kept.as_ref())
     }
 }
 
@@ -861,6 +885,12 @@ impl NetworkPortObject {
         self.sc_copy(files)
     }
 
+    /// The certificates in effect on this port; `None` for a port that is
+    /// not a BACnet/SC port.
+    pub(crate) fn sc_certificates(&self) -> Option<&ScPortCertificatePems> {
+        Some(&self.sc_port()?.changes.activated)
+    }
+
     /// What the port's storage is to hold for the values in effect now;
     /// `None` for a port that is not a BACnet/SC port.
     pub(crate) fn sc_snapshot(&self) -> Option<ScPortSnapshot> {
@@ -919,6 +949,10 @@ impl NetworkPortObject {
                 ));
             }
         };
+        // Only a part that changed is a change's from here on: the other
+        // still follows the configuration at the next start.
+        state.certificates_changed |= changes_certificates(&changes);
+        state.settings_changed |= changes_settings(&changes);
         if let Some(enable) = changes.direct_initiate {
             state.initiate_off = !enable;
         }
@@ -929,7 +963,6 @@ impl NetworkPortObject {
             state.activated = certificates;
             state.differs = [false; 3];
         }
-        state.changed = true;
         state.pending = ScPortChanges::default();
         state.generation = moved_on;
         Ok(reconnect)

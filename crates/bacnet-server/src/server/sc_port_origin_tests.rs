@@ -1,7 +1,8 @@
 //! Who put a BACnet/SC port's stored values there (#2852, design note
 //! §6.6): what a start saved of its configuration gives way to the
 //! configuration at the next one, and what an activation saved wins over
-//! it, from before it takes effect until it is taken back.
+//! it, from before it takes effect until it is taken back. What only one of
+//! the record's two parts does is `parts`'s.
 use super::*;
 use crate::policy::FnPolicy;
 use bacnet_objects::network_port::ScPortOrigin::{Changed, Configured};
@@ -17,7 +18,7 @@ async fn started(stored: Option<ScPortSnapshot>) -> Site {
 /// [`stored`], as a start saved it of an earlier configuration.
 fn stored_at_start() -> ScPortSnapshot {
     let mut earlier = stored();
-    earlier.origin = Configured;
+    (earlier.certificates_origin, earlier.settings_origin) = (Configured, Configured);
     earlier
 }
 
@@ -65,7 +66,9 @@ async fn a_record_no_start_saved_refuses_the_start() {
     garbled.issuer_certificates[0] = b"not a certificate".to_vec();
     let mut empty = stored_at_start();
     empty.operational_certificate.clear();
-    for wrong in [garbled, empty] {
+    // With no TLS library only a missing certificate shows.
+    let garbled = cfg!(feature = "sc-tls").then_some(garbled);
+    for wrong in garbled.into_iter().chain([empty]) {
         let mut site = site_at_start(Some(built_with()), Some(wrong)).await;
         let said = site.f.server.start_sc_ports_for_test().await.unwrap_err();
         let said = said.to_string();
@@ -78,9 +81,9 @@ async fn a_record_no_start_saved_refuses_the_start() {
     }
 }
 
-/// An activation marks what it saves as a change, from the save on: a
-/// crash before the swap leaves it for the next start to run. Once it is
-/// in effect a later start saves it again as a change.
+/// An activation marks the part it changes as a change's, from the save
+/// on: a crash before the swap leaves it for the next start to run. Once it
+/// is in effect a later start saves it again as a change.
 #[tokio::test]
 async fn an_activation_marks_what_it_saves_before_it_takes_effect() {
     let site = started(None).await;
@@ -93,7 +96,7 @@ async fn an_activation_marks_what_it_saves_before_it_takes_effect() {
         () = pause.reached() => {}
     }
     let mut changed = configured();
-    (changed.origin, changed.direct_initiate) = (Changed, false);
+    (changed.settings_origin, changed.direct_initiate) = (Changed, false);
     assert_eq!(site.store.stored(port()), Some(changed.clone()));
     let db = site.f.server.db.read().await;
     assert_eq!(db.sc_port_snapshot_internal(&port()), Some(configured()));
@@ -108,26 +111,47 @@ async fn an_activation_marks_what_it_saves_before_it_takes_effect() {
     site.stop().await;
 }
 
-/// A refused activation puts the earlier record back with its earlier
-/// mark: the configuration's stays the configuration's, and a change's
-/// stays a change's.
+/// A refused activation puts the earlier record back with both its marks,
+/// whichever parts a change had put there: a peer's refused setting leaves
+/// the settings the configuration's again, and the certificates whoever's
+/// they were. So it does on a port that lends its hub, with the
+/// certificates that port keeps and doesn't run.
 #[tokio::test]
-async fn a_roll_back_keeps_the_earlier_mark() {
-    let mut on = stored();
-    on.direct_initiate = true;
-    for (before, origin) in [(None, Configured), (Some(on), Changed)] {
-        let mut site = started(before).await;
-        let held = site.store.stored(port()).unwrap();
-        assert_eq!(held.origin, origin);
-        assert_eq!(site.write(INITIATE, off()).await, None);
-        site.f.server.config_mut().on_reinitialize = Some(Arc::new(|_, _| {
-            Err(Error::protocol(ErrorClass::DEVICE, ErrorCode::OTHER))
-        }));
-        let saves = site.store.saves();
-        assert!(site.reinitialize(State::ACTIVATE_CHANGES).await.is_some());
-        assert_eq!(site.store.saves(), saves + 2, "saved, then put back");
-        assert_eq!(site.store.stored(port()), Some(held));
-        site.stop().await;
+async fn a_roll_back_keeps_both_marks() {
+    for hub in [false, true] {
+        for marks in [
+            (Configured, Configured),
+            (Configured, Changed),
+            (Changed, Configured),
+            (Changed, Changed),
+        ] {
+            let mut record = stored();
+            (record.certificates_origin, record.settings_origin) = marks;
+            record.direct_initiate = true;
+            let built = Built {
+                hub,
+                start: Some((Some(built_with()), Some(record))),
+                ..Built::default()
+            };
+            let mut site = site_built(Some(policy(|_| true)), built).await;
+            site.f.server.start_sc_ports_for_test().await.unwrap();
+            let held = site.store.stored(port()).unwrap();
+            assert_eq!((held.certificates_origin, held.settings_origin), marks);
+            let certificates = match marks.0 {
+                Changed => stored().operational_certificate,
+                Configured => built_with().operational,
+            };
+            assert_eq!(held.operational_certificate, certificates);
+            assert_eq!(site.write(INITIATE, off()).await, None);
+            site.f.server.config_mut().on_reinitialize = Some(Arc::new(|_, _| {
+                Err(Error::protocol(ErrorClass::DEVICE, ErrorCode::OTHER))
+            }));
+            let saves = site.store.saves();
+            assert!(site.reinitialize(State::ACTIVATE_CHANGES).await.is_some());
+            assert_eq!(site.store.saves(), saves + 2, "saved, then put back");
+            assert_eq!(site.store.stored(port()), Some(held), "{marks:?} {hub}");
+            site.stop().await;
+        }
     }
 }
 
@@ -137,7 +161,9 @@ async fn the_application_s_activation_is_a_change() {
     let site = started(None).await;
     (site.api().stage(ScPortStage::DirectInitiate(false)).await).unwrap();
     site.api().activate().await.unwrap();
-    assert_eq!(site.store.stored(port()).unwrap().origin, Changed);
+    let held = site.store.stored(port()).unwrap();
+    assert_eq!(held.settings_origin, Changed);
+    assert_eq!(held.certificates_origin, Configured);
     site.stop().await;
 }
 
@@ -155,10 +181,13 @@ async fn a_lent_hub_takes_no_setting_a_start_saved() {
         let mut site = site_built(Some(allow), built).await;
         site.f.server.start_sc_ports_for_test().await.unwrap();
         let db = site.f.server.db.read().await;
-        let in_effect = db.sc_port_snapshot_internal(&port()).unwrap();
+        let running = db.sc_port_certificates_internal(&port()).cloned();
         drop(db);
-        assert_eq!(in_effect.direct_initiate, initiates);
-        assert_eq!(in_effect.operational_certificate, built_with().operational);
+        assert_eq!(site.read(INITIATE).await, PropertyValue::Boolean(initiates));
+        assert_eq!(running, Some(built_with()));
         site.stop().await;
     }
 }
+
+#[path = "sc_port_parts_tests.rs"]
+mod parts;

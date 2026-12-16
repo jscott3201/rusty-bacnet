@@ -17,30 +17,34 @@
 //! 1. From protocol revision 24, check what the server and the link were
 //!    given ([`sc_port_claim`]); then load what storage holds, on the
 //!    blocking pool. A load that fails refuses the start.
-//! 2. A record the last start saved of its configuration
-//!    ([`ScPortOrigin::Configured`], step 4) counts as nothing stored:
-//!    the configuration decides again, so a CA taken out of it is no
-//!    longer trusted ([`stored_change`]). With a set an activation stored
-//!    ([`ScPortOrigin::Changed`]), have the link check it and build what
-//!    would run it ([`ScPortAtStart::restore`]): the TLS library's start
-//!    verdict, by the system clock. Any refusal refuses the start, naming
-//!    the port and the reason, and nothing falls back to the certificates
-//!    the link was built with. A certificate whose only fault is its date
-//!    runs all the same; the start logs it at warn and
-//!    Command_Validation_Result shows it. Such a set wins: when it differs
-//!    from what the link was built with, both sets' fingerprints are
-//!    logged at warn.
+//! 2. The record says who put each of its two parts there, the
+//!    certificates and the direct-connect settings. A part a start saved
+//!    of its configuration ([`ScPortOrigin::Configured`], step 4) follows
+//!    the configuration again, so a CA taken out of it is no longer
+//!    trusted; a part an activation stored ([`ScPortOrigin::Changed`])
+//!    wins ([`ScPortAtStart::over`]), and when it differs from what the
+//!    link was built with, that is logged at warn, the certificates' with
+//!    both sets' fingerprints. A record with no changed part counts as
+//!    nothing stored ([`stored_change`]). With one to run, have the link
+//!    check the whole set and build what would run it
+//!    ([`ScPortAtStart::restore`]): the TLS library's start verdict, by
+//!    the system clock. Any refusal refuses the start, naming the port and
+//!    the reason, and the link's certificates never stand in for refused
+//!    stored ones. A certificate whose only fault is its date runs all the
+//!    same; the start logs it at warn and Command_Validation_Result shows
+//!    it. A port that lends its hub runs its link's certificates, and its
+//!    storage keeps the ones a change put there, unrun.
 //! 3. From protocol revision 24, check the certificates and the key the
 //!    link now runs on, and build the signing request the port's File
 //!    serves (§6.8). A key it can't be signed with refuses the start.
 //! 4. The probe: for a port that can take changes on a server with storage
-//!    and a ReinitializeDevice handler, save what is now in force (what a
-//!    change stored, or else what the link was built with, each marked as
-//!    such) through the server's one counted save. Storage that says it can
-//!    never make a save durable refuses a claim of revision 24 (Decision
-//!    (maintainer, 2026-12-16)); the first save that fails in any other way
-//!    turns activation off for every port, at warn, with the storage's
-//!    words.
+//!    and a ReinitializeDevice handler, save what storage is to hold now
+//!    (each part as a change stored it, or else as the link was built,
+//!    marked as such) through the server's one counted save. Storage that
+//!    says it can never make a save durable refuses a claim of revision 24
+//!    (Decision (maintainer, 2026-12-16)); the first save that fails in any
+//!    other way turns activation off for every port, at warn, with the
+//!    storage's words.
 //!
 //! **Before the first connection.** The SC server builder, and a node, the
 //! endpoint's or Python's, whose hub link dials through the port's TLS
@@ -61,13 +65,14 @@ use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::network_port::{
-    ScPortAtStart, ScPortChange, ScPortChangeKind, ScPortOrigin, ScPortPersistence,
+    ScPortAtStart, ScPortChange, ScPortChangeKind, ScPortInForce, ScPortOrigin, ScPortPersistence,
     ScPortSaveError, ScPortSnapshot,
 };
 use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sc_port::{
     ScPortBeforeDial, ScPortCertificatePems, ScPortReconnect, ScPortRefusal, ScPortRestore,
+    ScPortSettings,
 };
 use tracing::{debug, info, warn};
 
@@ -88,10 +93,11 @@ pub(in crate::server) struct StartedScPorts {
 /// One port, checked and probed with no guard held.
 struct Ready {
     port: ObjectIdentifier,
-    /// What goes in force: what a change stored or, without one, what the
-    /// link was built with; none when the link names nothing.
-    in_force: Option<ScPortSnapshot>,
-    /// What the link built from what a change stored; none without one.
+    /// What goes in force: each part as a change stored it or, without
+    /// one, as the link was built; none when the link names nothing.
+    in_force: Option<ScPortInForce>,
+    /// What the link built to run a set with a changed part; none without
+    /// one.
     restored: Option<ScPortRestore>,
     /// The signing request the port's File serves; empty below protocol
     /// revision 24, where there is no File.
@@ -137,11 +143,10 @@ pub(in crate::server) async fn prepare(
         for (port, ready) in ports.iter().zip(&ready) {
             // The checks above found that such a port takes changes, and
             // the certificates it runs.
-            let (true, Some(running)) = (sc_port_claim::applies(port), ready.in_force.clone())
-            else {
+            let (true, Some(in_force)) = (sc_port_claim::applies(port), &ready.in_force) else {
                 continue;
             };
-            if let Some(error) = probe(&saves, storage, port, running).await? {
+            if let Some(error) = probe(&saves, storage, port, in_force).await? {
                 probed = Some(Err((port.port, error)));
                 break;
             }
@@ -156,8 +161,9 @@ pub(in crate::server) async fn prepare(
     })
 }
 
-/// The start's save of `running`, what `port`, whose claim asks for
-/// storage, runs on, with no guard held. Storage that can never make a save
+/// The start's save of what the storage of `port`, whose claim asks for
+/// some, is to hold with `in_force` in force, with no guard held. Storage
+/// that can never make a save
 /// durable refuses the claim (Decision (maintainer, 2026-12-16): "Refuse if
 /// it never can"). Any other failure comes back, for the caller to run the
 /// port read-only: a full disk may be emptied, and the device keeps its
@@ -166,9 +172,9 @@ async fn probe(
     saves: &Arc<Saves>,
     storage: &Arc<dyn ScPortPersistence>,
     port: &ScPortAtStart,
-    running: ScPortSnapshot,
+    in_force: &ScPortInForce,
 ) -> Result<Option<Error>, Error> {
-    match save(saves, storage, port.port, running).await {
+    match save(saves, storage, port.port, in_force.record()).await {
         Ok(()) => Ok(None),
         Err(ScPortSaveError::Failed(error)) => Ok(Some(error)),
         Err(ScPortSaveError::NeverDurable(why)) => Err(sc_port_claim::refused(
@@ -194,7 +200,7 @@ async fn ready_port(port: &ScPortAtStart, config: &ServerConfig) -> Result<Ready
     }
     sc_port_claim::check_settings(port, port.shares_link, config, port.settings())?;
     let stored = match &config.sc_port_persistence {
-        Some(storage) => stored_change(storage, at).await?,
+        Some(storage) => stored_change(storage, port).await?,
         None => None,
     };
     let material = || {
@@ -223,79 +229,87 @@ async fn ready_port(port: &ScPortAtStart, config: &ServerConfig) -> Result<Ready
             "it shares its link with another port, which runs one set of values".into(),
         ));
     }
-    let restored = port.restore(&stored).map_err(|refusal| {
-        refused(
-            at,
-            format!("the stored values were refused: {}", described(&refusal)),
-        )
-    })?;
-    if let Some(expired) = &restored.outside_validity {
+    let set_refused = set_refused(port, &stored);
+    let in_force = port.over(stored).map_err(&set_refused)?;
+    let restored = match in_force.runs_a_change() {
+        true => Some(port.restore(&in_force).map_err(&set_refused)?),
+        false => None,
+    };
+    if let Some(expired) = (restored.as_ref()).and_then(|run| run.outside_validity.as_ref()) {
         warn!(
             port = %at,
             refusal = %described(expired),
-            "BACnet/SC port: the stored operational certificate is outside its validity \
-             period; it runs all the same"
+            "BACnet/SC port: the operational certificate is outside its validity period; it \
+             runs all the same"
         );
     }
     let signing_request = material()?;
-    let configured = port.link_certificates().ok();
-    let mut stored_pems = ScPortCertificatePems::new(
-        stored.operational_certificate.clone(),
-        stored.issuer_certificates.clone(),
-    );
-    let mut stored = stored;
-    if port.lends_hub
-        && let Some(link) = configured.clone()
-    {
-        lent_hub_keeps(at, &stored_pems, &link);
-        stored.operational_certificate = link.operational.clone();
-        stored.issuer_certificates = link.issuers.clone();
-        stored_pems = link;
-    }
-    let stored_enables = [stored.direct_initiate, stored.direct_accept];
-    let built_enables = port.built_enables();
-    if configured.as_ref() != Some(&stored_pems) || stored_enables != built_enables {
-        warn!(
-            port = %at,
-            stored = %fingerprints(Some(&stored_pems)),
-            configured = %fingerprints(configured.as_ref()),
-            stored_enables = %enables(stored_enables),
-            built_enables = %enables(built_enables),
-            "{STORED_WINS}"
-        );
-    }
+    let link = port.link_certificates().ok();
+    log_certificates(at, &in_force, link.as_ref());
+    log_settings(at, &in_force, port.built_enables());
+    log_kept(at, &in_force, link.as_ref());
     Ok(Ready {
         port: at,
-        in_force: Some(stored),
-        restored: Some(restored),
+        in_force: Some(in_force),
+        restored,
         signing_request,
     })
 }
 
-/// What a start says, at warn and with both sets' fingerprints, when the
-/// set an activation stored is not the one the link was built with: how an
-/// operator who changed the configuration sees that it isn't running.
-const STORED_WINS: &str = "BACnet/SC port: the values an activation stored differ from those the \
-     link was built with; the stored ones run, and the configured ones are ignored until the \
-     port's storage is cleared";
-
-/// A port that lends its hub takes only the direct-connect settings from
-/// storage and keeps the certificates its link was built with (Decision
-/// (lead, 2026-12-14)); said at info, with both sets' fingerprints, when
-/// storage holds others.
-fn lent_hub_keeps(
+/// Say at warn, with both sets' fingerprints, that the certificates an
+/// activation stored for the port `at` run in place of other ones its link
+/// was built with, `link` (none when it names none): how an operator who
+/// changed the configuration sees that it isn't running. Silent for
+/// certificates the configuration gave, and on a link that has taken the
+/// stored ones already, as before a first connection.
+fn log_certificates(
     at: ObjectIdentifier,
-    stored: &ScPortCertificatePems,
-    link: &ScPortCertificatePems,
+    in_force: &ScPortInForce,
+    link: Option<&ScPortCertificatePems>,
 ) {
-    if stored != link {
+    let certificates = in_force.certificates();
+    if in_force.running.certificates_origin == ScPortOrigin::Changed && link != Some(&certificates)
+    {
+        warn!(
+            port = %at,
+            stored = %fingerprints(Some(&certificates)),
+            configured = %fingerprints(link),
+            "BACnet/SC port: the certificates an activation stored differ from those the link \
+             was built with; the stored ones run, and the configured ones are ignored until \
+             the port's storage is cleared"
+        );
+    }
+}
+
+/// The same for the direct-connect settings, against the functions the
+/// link was `built` for.
+fn log_settings(at: ObjectIdentifier, in_force: &ScPortInForce, built: [bool; 2]) {
+    if in_force.running.settings_origin == ScPortOrigin::Changed && in_force.enables() != built {
+        warn!(
+            port = %at,
+            stored = %enables(in_force.enables()),
+            configured = %enables(built),
+            "BACnet/SC port: the direct-connect settings an activation stored differ from \
+             those the link was built with; the stored ones run, and the configured ones are \
+             ignored until the port's storage is cleared"
+        );
+    }
+}
+
+/// Say at info, with both sets' fingerprints, that the storage of a port
+/// that lends its hub keeps certificates the port doesn't run (Decision
+/// (lead, 2026-12-14)), when they are not the link's anyway.
+fn log_kept(at: ObjectIdentifier, in_force: &ScPortInForce, link: Option<&ScPortCertificatePems>) {
+    if let Some(kept) = &in_force.kept
+        && link != Some(kept)
+    {
         info!(
             port = %at,
-            stored = %fingerprints(Some(stored)),
-            configured = %fingerprints(Some(link)),
+            stored = %fingerprints(Some(kept)),
+            configured = %fingerprints(link),
             "BACnet/SC port: the port lends its hub, so it runs the certificates its link \
-             was built with, not the stored ones; it takes only the stored direct-connect \
-             settings"
+             was built with; the ones an activation stored stay in its storage, and run once \
+             the port lends no hub"
         );
     }
 }
@@ -407,9 +421,10 @@ fn log_activation(activation: &ScPortActivation) {
 /// shares the link, a direct-connect setting stored on, and a set the link
 /// refuses (the TLS library's start verdict, by the system clock); each
 /// names the port. A port that lends its hub takes only the stored
-/// settings. A set that differs from what the link was built with is
-/// logged at warn, as the start logs it. With no storage, or no change
-/// stored, the link keeps what it was built with. Holds no guard.
+/// settings. Stored certificates that differ from those the link was built
+/// with are logged at warn here, where those still show. With no storage,
+/// or no change stored, the link keeps what it was built with. Holds no
+/// guard.
 ///
 /// Last, the storage is asked for the save the start probes it with
 /// ([`probe`]), so that storage which can never keep a change refuses the
@@ -442,24 +457,20 @@ pub(in crate::server) async fn restore_before_dial(
     };
     for port in ports.iter().filter(|port| sc_port_claim::applies(port)) {
         // One port at most: the checks above refuse a claim for two.
-        let running = match &restored {
-            Some(restored) => restored.clone(),
+        let configured;
+        let in_force = match &restored {
+            Some(restored) => restored,
             None => {
                 let built = link
                     .certificates()
                     .map_err(|refusal| sc_port_claim::refused(port, &described(&refusal)))?;
-                ScPortSnapshot::new(
-                    ScPortOrigin::Configured,
-                    built.operational,
-                    built.issuers,
-                    settings.direct_initiate,
-                    settings.direct_accept_uris.is_some(),
-                )
+                configured = ScPortInForce::configured(built, built_enables(&settings));
+                &configured
             }
         };
         // No server counts this save yet, so nothing waits for it at a
         // stop: the start awaits it here.
-        if let Some(error) = probe(&Arc::default(), storage, port, running).await? {
+        if let Some(error) = probe(&Arc::default(), storage, port, in_force).await? {
             debug!(
                 port = %port.port,
                 %error,
@@ -471,112 +482,86 @@ pub(in crate::server) async fn restore_before_dial(
     Ok(())
 }
 
+/// Direct initiate and direct accept as a link with `settings` was built
+/// for them.
+fn built_enables(settings: &ScPortSettings) -> [bool; 2] {
+    [
+        settings.direct_initiate,
+        settings.direct_accept_uris.is_some(),
+    ]
+}
+
 /// The stored set's half of [`restore_before_dial`]: what is in force on
-/// the link from storage, as a save would keep it; `None` with no change
-/// stored.
+/// the link from storage, and what storage goes on keeping; `None` with no
+/// change stored.
 async fn restore_stored(
     ports: &[ScPortAtStart],
     storage: &Arc<dyn ScPortPersistence>,
     link: &dyn ScPortBeforeDial,
-) -> Result<Option<ScPortSnapshot>, Error> {
-    let mut stored = None;
+) -> Result<Option<ScPortInForce>, Error> {
+    let mut found = None;
     for port in ports {
-        let loaded = stored_change(storage, port.port).await?;
-        stored = stored.or(loaded.map(|set| (port.port, set)));
+        let loaded = stored_change(storage, port).await?;
+        found = found.or(loaded.map(|set| (port, set)));
     }
-    let Some((at, mut stored)) = stored else {
+    let Some((port, stored)) = found else {
         return Ok(None);
     };
+    let at = port.port;
     if ports.len() > 1 {
         return Err(refused(
             at,
             "it shares its link with another port, which runs one set of values".into(),
         ));
     }
-    for (on, function) in [
-        (stored.direct_initiate, "initiate"),
-        (stored.direct_accept, "accept"),
-    ] {
-        if on {
-            return Err(refused(
-                at,
-                format!(
-                    "the stored values were refused: stored on, but the link was not built to \
-                     {function} direct connections"
-                ),
-            ));
-        }
+    let set_refused = set_refused(port, &stored);
+    let (given, built) = (link.certificates(), built_enables(&link.settings()));
+    let in_force =
+        ScPortInForce::over(stored, given.clone(), built, port.lends_hub).map_err(&set_refused)?;
+    if in_force.runs_a_change() {
+        let changes = in_force.to_restore(built).map_err(&set_refused)?;
+        link.restore_stored(&changes).map_err(&set_refused)?;
     }
-    let mut changes = bacnet_types::sc_port::ScPortChanges::default();
-    changes.direct_initiate = Some(stored.direct_initiate);
-    changes.direct_accept = Some(stored.direct_accept);
-    let stored_pems = ScPortCertificatePems::new(
-        stored.operational_certificate.clone(),
-        stored.issuer_certificates.clone(),
-    );
-    let set_refused = |refusal: ScPortRefusal| {
-        let why = format!("the stored values were refused: {}", described(&refusal));
-        refused(at, why)
-    };
-    let built = link.certificates();
-    let lends_hub = ports.iter().any(|port| port.port == at && port.lends_hub);
-    changes.certificates = Some(match lends_hub {
-        true => {
-            // A hub's port runs its link's own, so one that names none that
-            // fit the port has nothing to run: never the stored ones.
-            let built = built.clone().map_err(set_refused)?;
-            lent_hub_keeps(at, &stored_pems, &built);
-            built
-        }
-        false => stored_pems,
-    });
-    link.restore_stored(&changes).map_err(set_refused)?;
-    let built = built.ok();
-    if built != changes.certificates {
-        warn!(
-            port = %at,
-            stored = %fingerprints(changes.certificates.as_ref()),
-            configured = %fingerprints(built.as_ref()),
-            "{STORED_WINS}"
-        );
-    }
-    if let Some(running) = changes.certificates {
-        stored.operational_certificate = running.operational;
-        stored.issuer_certificates = running.issuers;
-    }
-    Ok(Some(stored))
+    // The rest is the server's start's to say, on the same link.
+    log_certificates(at, &in_force, given.ok().as_ref());
+    Ok(Some(in_force))
 }
 
-/// The set an activation left in `storage` for the port `at`, which wins
-/// over the configuration. `None` with nothing stored, and for a record a
-/// start saved of its configuration: the configuration may have been
-/// changed since, so its own set runs, and the probe saves that in the
-/// record's place (Decision (lead, 2026-12-16)).
+/// What `storage` holds for `port`, when a change put any part of it there.
+/// `None` with nothing stored, and for a record a start saved of its
+/// configuration alone: the configuration may have been changed since, so
+/// its own set runs, and the probe saves that in the record's place
+/// (Decision (lead, 2026-12-16)).
 ///
-/// Storage that can't be read is refused, whatever it holds. So is a
-/// configuration's record with something other than certificates in it,
-/// which no start saved: nothing from it would run, but storage that gives
-/// back what it was not given can't be trusted with the next change.
-/// Certificates that no longer fit the link's key are no fault there: the
-/// configuration replaced them.
+/// Storage that can't be read is refused, whatever it holds. So is a record
+/// with something other than certificates in it, which no start and no
+/// change saved, when the link is not asked about them: those the
+/// configuration gave, and those a port that lends its hub keeps. Nothing
+/// from them would run now, but storage that gives back what it was not
+/// given can't be trusted with the next change. Configured certificates
+/// that no longer fit the link's key are no fault: the configuration
+/// replaced them.
 async fn stored_change(
     storage: &Arc<dyn ScPortPersistence>,
-    at: ObjectIdentifier,
+    port: &ScPortAtStart,
 ) -> Result<Option<ScPortSnapshot>, Error> {
+    let at = port.port;
     let stored = load(storage, at)
         .await
         .map_err(|error| refused(at, format!("its storage could not be read: {error}")))?;
     let Some(stored) = stored else {
         return Ok(None);
     };
-    match stored.origin {
-        ScPortOrigin::Changed => Ok(Some(stored)),
-        ScPortOrigin::Configured if holds_certificates(&stored) => Ok(None),
-        ScPortOrigin::Configured => Err(refused(
+    let changed = |origin| origin == ScPortOrigin::Changed;
+    let link_judges = changed(stored.certificates_origin) && !port.lends_hub;
+    if !link_judges && !holds_certificates(&stored) {
+        return Err(refused(
             at,
-            "its storage holds something other than the certificates a start saved".into(),
-        )),
+            "its storage holds something other than the certificates saved there".into(),
+        ));
     }
+    let any = changed(stored.certificates_origin) || changed(stored.settings_origin);
+    Ok(any.then_some(stored))
 }
 
 /// Whether `snapshot` holds an operational certificate, and each issuer
@@ -606,6 +591,29 @@ async fn load(
     match tokio::task::spawn_blocking(move || storage.load(port)).await {
         Ok(loaded) => loaded,
         Err(_) => Err(Error::invalid_config("the load panicked")),
+    }
+}
+
+/// The start's refusal of the set `port` would run with `stored` in its
+/// storage, from the link's refusal. Where the certificates would be the
+/// link's own, what to correct may be in its configuration.
+fn set_refused(
+    port: &ScPortAtStart,
+    stored: &ScPortSnapshot,
+) -> impl Fn(ScPortRefusal) -> Error + use<> {
+    let at = port.port;
+    let from_storage = stored.certificates_origin == ScPortOrigin::Changed && !port.lends_hub;
+    move |refusal| {
+        let why = described(&refusal);
+        if from_storage {
+            return refused(at, format!("the stored values were refused: {why}"));
+        }
+        Error::InvalidConfig(Refusal::text(format!(
+            "BACnet/SC port {}: the certificates its link was built with were refused with the \
+             direct-connect settings stored for it: {why}; the start is refused: correct the \
+             link's configuration, or clear the port's storage",
+            at.instance_number()
+        )))
     }
 }
 
@@ -659,19 +667,19 @@ fn fingerprints(pems: Option<&ScPortCertificatePems>) -> String {
         .join(" ")
 }
 
-/// The SHA-256 fingerprint of each certificate `snapshot` holds, named,
-/// for an activation's Audit record and log line: what is in effect on a
-/// port, read from its copy in effect (`sc_port_snapshot_internal`).
-/// Without a TLS library it gives each one's length.
-pub(in crate::server) fn in_effect(snapshot: &ScPortSnapshot) -> String {
+/// The SHA-256 fingerprint of each of `certificates`, named, for an
+/// activation's Audit record and log line: what is in effect on a port, read
+/// from its copy in effect (`sc_port_certificates_internal`), not what its
+/// storage holds. Without a TLS library it gives each one's length.
+pub(in crate::server) fn in_effect(certificates: &ScPortCertificatePems) -> String {
     #[cfg(feature = "sc-tls")]
     const SAYS: &str = "SHA-256 in effect";
     #[cfg(not(feature = "sc-tls"))]
     const SAYS: &str = "certificates in effect (no TLS library to take a digest)";
-    let [first, second] = &snapshot.issuer_certificates;
+    let [first, second] = &certificates.issuers;
     format!(
         "{SAYS}: operational {}, issuer 1 {}, issuer 2 {}",
-        fingerprint(&snapshot.operational_certificate),
+        fingerprint(&certificates.operational),
         fingerprint(first),
         fingerprint(second)
     )

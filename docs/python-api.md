@@ -7382,13 +7382,17 @@ the hub and every node it admits. A policy given below revision 24, or a callabl
 beside `mutation_policy="deny_all"` or `"read_only"`, raises `ValueError`,
 since nothing would ask it.
 
-Until a change has been activated, the server runs what `sc_ca_cert` and
+Until a certificate has been activated, the server runs what `sc_ca_cert` and
 `sc_client_cert` name at each start, so a renewed certificate or a CA taken out
-of the file counts from the next one. **Once a change has been activated, of one
-setting or of all, the certificates the port ran then are kept in the storage
+of the file counts from the next one. **Once one has been activated, all the
+certificates the port ran then are kept in the storage
 file and run from the first dial of every start. Certificates changed in the
 configuration are then ignored, a CA taken out of `sc_ca_cert` included, until
-the storage file is deleted.** A start that ignores them says so with a warning
+the storage file is deleted.** An activated direct-connect setting is kept the
+same way and leaves the certificates to the configuration. While the port lends
+a hub (`add_sc_network_port(hub=...)`) the server runs what `sc_ca_cert` and
+`sc_client_cert` name; activated certificates stay in the file, and run again
+once the port lends none. A start that ignores them says so with a warning
 in Python's `logging`, under `rusty_bacnet`: "the configured ones are ignored
 until the port's storage is cleared", with the SHA-256 fingerprints of both
 sets. With another `sc_client_key` the kept certificate no longer fits, and
