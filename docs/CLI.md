@@ -1735,8 +1735,9 @@ exits cleanly. Details are in [docs/mcp.md](mcp.md#attached-to-the-tui).
 Live traffic needs an authorized profile. `bacnet mcp authorize --profile
 NAME` shows what the profile's `[mcp]` table lets an agent reach (networks,
 devices, broad discovery, and any writes or plan grant), and records consent
-in that table when you type the profile's name. It needs a terminal, so an
-agent can't run it. Widening the table later (more networks or devices, broad
+in that table when you type the profile's name. It needs a terminal, which an
+agent host doesn't give its servers; an agent with a shell can open one, so
+the question is no bar to it. Widening the table later (more networks or devices, broad
 discovery, a higher rate or cap, a network taken off `slow_networks` or
 `fast_networks`), offering writes, letting the client arm, adding or changing
 a plan, or changing the profile's transport clears the authorization; dropping
@@ -1769,6 +1770,12 @@ priority_min = 8              # 8 and 16 by default
 max_writes = 50
 hours = 4                     # 1 to 8, counted from `bacnet mcp authorize`
 ```
+
+A profile with `writes = "never"` in its `[safety]` table can't offer them:
+`bacnet mcp authorize` and `bacnet mcp serve` refuse it with
+`mcp_writes = "elicit"`. These controls bind an agent that has no shell and
+can't write to the profile or its workspace; one that can run commands as you
+can run `bacnet write` itself ([what they bind](mcp.md#writes)).
 
 Writes go through the same planner, tiers, ledger and audit log as the TUI's
 [write sessions](#write-sessions), in the profile's workspace. Without a plan,

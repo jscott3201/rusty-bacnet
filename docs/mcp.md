@@ -561,6 +561,26 @@ Phase 3 (#2068). Off by default: with the `[mcp]` table's `mcp_writes =
 profile allows. `mcp_writes = "elicit"` lists `bacnet_write` and
 `bacnet_revert` (`readOnlyHint: false`, `destructiveHint: true`) and needs
 the profile's workspace, which holds the ledger and audit log the TUI uses.
+A profile whose `[safety]` table says `writes = "never"` offers none: with
+`mcp_writes = "elicit"` beside it, `bacnet mcp authorize` and `bacnet mcp
+serve` refuse the profile, naming both keys (#2969).
+
+**What these controls bind** (#2969): an agent that reaches the site only
+through this server, with no shell and no write access to the profile or
+its workspace. For such an agent the approvals, the tiers, the plan's terms
+and count, and the records all hold. They don't hold an agent that can run
+commands or edit files as the same OS user. It can run `bacnet write`, or
+any other BACnet program, itself; it can edit the profile, its
+authorization included, which is plain text in the profile with no
+signature; it can run `bacnet mcp authorize` in a terminal of its own,
+since the command checks only that its input is a terminal and that the
+profile's name is typed; and it can change the ledger, the audit log or the
+plan's count (`plan-budget.json`), which no key protects. A key would not
+help: what this user's server can read, this user's other programs can read
+too. So where an agent must be held to these controls, give it no shell and
+no file tool that can write there, or run `bacnet mcp serve` as an OS user
+the agent isn't, with the profile and workspace that user's alone.
+
 Writes go through `bacnet_tool::safety`: the TUI's planner, tiers, ledger
 (entries marked `front_end: mcp` with the principal) and audit log. Each
 writer keeps its own ledger entries (#2988): a principal's writes to a
@@ -800,7 +820,9 @@ so it takes back that one change and nothing another commander did.
   through without a prompt and warns when its range includes priorities
   1, 2 or 5. The budget is counted in the profile workspace beside the
   ledger (`plan-budget.json`, #2159), for that authorization, so a
-  restart doesn't reset it and authorizing again starts it at zero. Each
+  restart doesn't reset it and authorizing again starts it at zero. The
+  count and the authorization carry no key: whoever can edit the workspace
+  or the profile can change them (above, #2969). Each
   write the plan covers is counted, under the workspace's lock, before it
   is sent; a count that is missing, unreadable, corrupt, left by another
   authorization, or can't be saved refuses the plan's writes
@@ -918,7 +940,7 @@ second.
 | `page_objects` | Objects on an object-list page | 200 | 1 to 2000 |
 | `max_text` | Characters kept of a device-supplied string | 256 | 16 to 4096 |
 | `call_budget_s` | Seconds a call may wait on the limits and the network | 30 | 1 to 600 |
-| `mcp_writes` | `"elicit"` offers `bacnet_write` and `bacnet_revert` ([Writes](#writes)), on stdio and through the TUI ([Attached to the TUI](#attached-to-the-tui)) | `"never"` | `"never"` or `"elicit"`; `"elicit"` needs the profile's workspace |
+| `mcp_writes` | `"elicit"` offers `bacnet_write` and `bacnet_revert` ([Writes](#writes)), on stdio and through the TUI ([Attached to the TUI](#attached-to-the-tui)) | `"never"` | `"never"` or `"elicit"`; `"elicit"` needs the profile's workspace, and is refused beside `writes = "never"` in `[safety]` |
 | `mcp_arm` | `"elicit"` lets the client's confirmation arm a write session | `"never"` | `"elicit"` needs `mcp_writes = "elicit"` |
 | `tui_listener` | Whether `bacnet tui` listens for agents on its local socket while the profile is open ([Attached to the TUI](#attached-to-the-tui)) | `true` once MCP is authorized | `true` or `false`; never listens without the authorization |
 | `[mcp.plan]` | Writes approved in advance ([Writes](#writes)): `devices` and `max_writes` (1 to 10,000) and `hours` (1 to 8) are required; `properties` defaults to `["present-value"]`, `priority_min` to 8 and `priority_max` to 16 (both 1 to 16); `reason` is optional | none | needs `mcp_writes = "elicit"` |
@@ -973,7 +995,8 @@ it sent nothing, else `timeout`.
   the profile's name in a terminal) records, in the `[mcp]` table,
   `authorized_at_unix`, the table it covered as `[mcp.authorized]`, and the
   profile's transport settings as `authorized_transport`. A time without
-  both authorizes nothing. Loading a profile whose table now does more
+  both authorizes nothing. These are a record of a person's consent, not a
+  signature: see what the controls bind, under [Writes](#writes). Loading a profile whose table now does more
   (more networks or devices, broad discovery, a higher rate or cap, a
   network no longer slow or fast) or whose transport changed clears it.
 - Reads are logged on stderr as summaries, always: one `read call` line
