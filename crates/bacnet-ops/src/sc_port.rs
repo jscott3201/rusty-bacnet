@@ -7,9 +7,9 @@
 //! 1. [`Device::sc_port`](crate::Device::sc_port) reads the port: that it
 //!    is a BACnet/SC port, and which File holds each of its certificates
 //!    ([`ScPortFiles`]), as the device names them;
-//! 2. [`Device::stage_sc_certificate`](crate::Device::stage_sc_certificate)
-//!    (`sc-tls`) checks a certificate before anything is sent
-//!    ([`check_certificate`]), then writes File_Size 0 to the slot's File
+//! 2. `Device::stage_sc_certificate`, with the `sc-tls` feature, checks a
+//!    certificate before anything is sent (`check_certificate`, with that
+//!    feature too), then writes File_Size 0 to the slot's File
 //!    and the certificate from its start, as the device takes a certificate
 //!    only whole into an empty File; the change waits;
 //! 3. [`Device::validate_sc_port`](crate::Device::validate_sc_port) writes
@@ -135,7 +135,7 @@ impl ScPortFiles {
 }
 
 /// A certificate a device took into one of its port's Files
-/// ([`Device::stage_sc_certificate`](crate::Device::stage_sc_certificate)).
+/// (`Device::stage_sc_certificate`, with the `sc-tls` feature).
 /// It waits on the port until an activation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
