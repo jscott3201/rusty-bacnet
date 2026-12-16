@@ -36,7 +36,7 @@ impl BACnetServer {
         // server's builder would refuse about the registered port is
         // checked with them, while the registrations are still here.
         let plan = self.start_plan(py)?;
-        let mut taken = plan.take(|pending| self.check_registered_port(pending))?;
+        let mut taken = plan.take(None, |pending| self.check_registered_port(pending))?;
         // Only a start that passed its checks points after_reinitialize at
         // this event loop: a refused one leaves a running server's.
         taken.bind_event_loop(py);

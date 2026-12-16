@@ -58,6 +58,7 @@ use crate::types::{PyEventType, PyObjectIdentifier, PyPropertyIdentifier, PyProp
 mod audit_configuration;
 mod host;
 mod registered_port;
+mod reporter_settings;
 mod settings;
 mod start_claim;
 mod start_plan;
@@ -65,6 +66,7 @@ pub(crate) use audit_configuration::{
     reporter_audit_level, reporter_auditable_operations, validate_audit_recipient,
 };
 pub(crate) use host::{SeatedHost, ServerHost};
+pub(crate) use reporter_settings::ReporterSettings;
 pub(crate) use server_methods::constructor_budgets::BudgetKeywords;
 pub(crate) use server_methods::refused_object;
 pub(crate) use settings::{ServerKeywordArgs, ServerSettings};

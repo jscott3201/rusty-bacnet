@@ -9816,7 +9816,30 @@ class BACnetServer:
         Target_Device remain peer-reported, not verified origin. No Python callbacks.
         """
         ...
-    def add_audit_reporter(self, instance: int, name: str) -> None: ...
+    def add_audit_reporter(self, instance: int, name: str, *, audit_level: Literal["none", "audit_config", "audit_all"] | None = None, auditable_operations: int | None = None, issue_confirmed_notifications: bool = False) -> None:
+        """Add an Audit Reporter before start().
+
+        A target Reporter is added by ``instance`` and ``name`` alone:
+        ``configure_audit_reporters`` selects it and gives it its settings.
+
+        The Reporter a ``BACnetNode``'s ``source_audit_reporter`` names,
+        which reports what the node itself sends, gets its settings here,
+        as on the endpoint classes: ``audit_level`` and
+        ``auditable_operations`` (bit n for AuditOperation n), which it
+        needs, and ``issue_confirmed_notifications``. Nothing changes them
+        later, so a node's start raises ValueError for a source Reporter
+        added without them; ``audit_level="none"`` is a choice, and records
+        nothing. After ``close()`` give them again with the Reporter.
+
+        ValueError for ``audit_level`` without ``auditable_operations`` or
+        the other way round, for ``issue_confirmed_notifications=True``
+        without both, and for a Reporter with these settings that
+        ``configure_audit_reporters`` names, whichever call comes second.
+        ``start()`` raises ValueError for any other Reporter that has them
+        and is not a node's source, since nothing would audit by them: on a
+        standalone ``BACnetServer`` that is every one.
+        """
+        ...
     def configure_audit_recipient(self, recipient: AuditRecipientInput, *, audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None, auditable_operations: int | None = None) -> None:
         """Provision the copied Device-owned recipient before startup.
 
@@ -12152,7 +12175,10 @@ class BACnetNode:
       the others differ there.
       ``audit_recipient`` is the Device's one Audit recipient: a start
       beside ``node.server.configure_audit_recipient(...)`` raises
-      ValueError.
+      ValueError. So does one whose ``source_audit_reporter`` names a
+      Reporter that was not added, or was added without ``audit_level``:
+      ``node.server.add_audit_reporter(1, "Source", audit_level=...,
+      auditable_operations=...)``.
     - The requests, on either kind of node: ``apdu_timeout_ms``,
       ``apdu_retries``, ``apdu_segment_timeout_ms``,
       ``min_request_interval_ms``, ``queue_capacity`` and, on a silent

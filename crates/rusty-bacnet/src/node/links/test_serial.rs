@@ -103,6 +103,26 @@ pub(crate) fn peer_opener() -> (SerialOpener, PeerEnd) {
     (opener, peer)
 }
 
+/// An opener that counts the ports it opened, and those still open.
+pub(crate) fn counting_opener() -> (SerialOpener, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let (opens, live) = (Arc::<AtomicUsize>::default(), Arc::<AtomicUsize>::default());
+    let opener: SerialOpener = Arc::new({
+        let (opens, live) = (Arc::clone(&opens), Arc::clone(&live));
+        move |_| {
+            opens.fetch_add(1, Ordering::SeqCst);
+            live.fetch_add(1, Ordering::SeqCst);
+            let (serial, peer) = LoopbackSerial::pair();
+            Ok(TestSerial::Injected(Box::new(TrackedSerial {
+                serial,
+                _peer: peer,
+                live: Arc::clone(&live),
+                echo: Echo::None,
+            })))
+        }
+    });
+    (opener, opens, live)
+}
+
 /// The confirmed request `service` with `parameters`, from a requester that
 /// accepts 1476-octet APDUs, in a Data Expecting Reply frame from the peer.
 pub(crate) fn request_frame(

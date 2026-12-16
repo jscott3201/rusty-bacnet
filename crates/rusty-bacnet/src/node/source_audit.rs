@@ -381,6 +381,12 @@ impl SourceAuditKeywords {
         }))
     }
 
+    /// The source Audit Reporter, which each start checks was added with
+    /// settings of its own.
+    pub(crate) fn reporter(&self) -> ObjectIdentifier {
+        self.reporter
+    }
+
     /// Provision the Device's Audit recipient in the database built for this
     /// start.
     pub(crate) fn provision(
@@ -401,9 +407,8 @@ impl SourceAuditKeywords {
     /// one as the link's peer, which `bip` reads from an IPv4 B/IP address
     /// and `mac` from an SC or MS/TP MAC, and the routed ones of any link.
     /// The parse gives each link only its own format, so neither ever
-    /// meets another link's address. The node's start refuses a Reporter
-    /// that isn't an Audit Reporter in the database, with a BacnetError
-    /// naming it.
+    /// meets another link's address. A start has checked the Reporter
+    /// before it opens the link ([`crate::server::StartPlan::take`]).
     pub(crate) fn select<L: LinkSpec>(
         &self,
         builder: NodeBuilder<L>,

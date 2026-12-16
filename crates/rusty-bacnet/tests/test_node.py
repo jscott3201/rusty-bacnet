@@ -278,9 +278,10 @@ class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         sink = ObjectIdentifier(ObjectType.DEVICE, 9)
         owner = node(mutation_policy="read_only", source_audit_reporter=reporter,
                      audit_recipient={"kind": "device", "object_identifier": sink})
-        with self.assertRaisesRegex(rb.BacnetError, "Audit Reporter|AUDIT_REPORTER|audit"):
+        with self.assertRaisesRegex(ValueError, "Audit Reporter 1, which was not added"):
             await owner.start()
-        owner.server.add_audit_reporter(1, "Source")
+        owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
+                                        auditable_operations=1)
         async with owner:
             value = await owner.server.read_property(AI1, P.PRESENT_VALUE)
             self.assertEqual(value, rb.PropertyValue.real(3.0))
@@ -290,7 +291,8 @@ class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         sink = ObjectIdentifier(ObjectType.DEVICE, 9)
         owner = node(mutation_policy="read_only", source_audit_reporter=reporter,
                      audit_recipient={"kind": "device", "object_identifier": sink})
-        owner.server.add_audit_reporter(1, "Source")
+        owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
+                                        auditable_operations=1)
         owner.server.configure_audit_recipient({"kind": "device", "object_identifier": sink})
         with self.assertRaisesRegex(ValueError, "one Audit recipient"):
             await owner.start()

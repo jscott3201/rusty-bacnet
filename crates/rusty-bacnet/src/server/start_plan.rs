@@ -125,13 +125,16 @@ impl StartPlan {
 
     /// Check what the start is about to take and take it, under the
     /// registrations' lock: the Audit notification sink and Reporters
-    /// against the objects added, the Audit recipient they need, each
+    /// against the objects added, `source` (the Reporter a node's
+    /// `source_audit_reporter` names, `None` on a standalone server) and
+    /// the settings it was added with, the Audit recipient they need, each
     /// forwarding Audit Log's parent, and `more` (a standalone server's
     /// registered port). The Audit Logs and Reporters added get their
     /// configured parents and settings, which they already have unless
     /// they were added again after a stop. A refusal here takes nothing.
     pub(crate) fn take(
         self,
+        source: Option<bacnet_types::primitives::ObjectIdentifier>,
         more: impl FnOnce(&[Box<dyn BACnetObject + Send>]) -> PyResult<()>,
     ) -> PyResult<TakenStart> {
         let pending_objects = Arc::clone(&self.cells.pending_objects);
@@ -144,6 +147,7 @@ impl StartPlan {
         if let Some(sink) = audit.notification_sink {
             sink.validate(&pending)?;
         }
+        super::reporter_settings::check_source(&pending, &audit.own_settings, source)?;
         if let Some(profile) = &audit.reporters {
             for reporter in &profile.reporters {
                 audit_configuration::pending_audit_reporter_index(&pending, *reporter)?;

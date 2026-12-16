@@ -60,26 +60,51 @@ def ai1_held():
     globals
 }
 
-/// A build the Rust node refuses, after the start has put the objects in
-/// its database, hands the database back, and the server takes the
-/// objects back from it (`Prepare::run`).
+/// A build the Rust node refuses, after the start has opened the link and
+/// put the objects in its database, hands the database back, and the server
+/// takes the objects back from it (`Prepare::run`). The link closes.
 #[test]
 fn a_build_the_rust_node_refuses_gives_the_objects_back() {
+    use super::super::links::{NodeLink, test_serial::counting_opener};
+    use std::sync::atomic::Ordering;
+    let (opener, opens, live) = counting_opener();
     let globals = node_with_ai1(2701);
-    let prepare = Python::attach(|py| {
-        let node = globals.bind(py).get_item("node").unwrap().unwrap();
-        let node = node.cast::<PyBACnetNode>().unwrap();
-        let mut prepare = node.get().start_future(py, false).unwrap();
-        // The constructor refuses a zero queue; the Rust node's build
-        // refuses it too, with the database in hand.
-        prepare.config.requests.queue_capacity = 0;
-        prepare
-    });
-    let Err(refused) = block_on(prepare.run()) else {
-        panic!("the build took a zero queue capacity");
-    };
-    assert!(refused.to_string().contains("queue capacity"), "{refused}");
-    run(&globals, pyo3::ffi::c_str!("assert ai1_held()"));
+    run(
+        &globals,
+        pyo3::ffi::c_str!(
+            r#"
+bip, node = node, BACnetNode.mstp(instance, serial_port="injected", mac=3)
+node.server.add_analog_input(1, "AI 1")
+"#
+        ),
+    );
+    for name in ["bip", "node"] {
+        let prepare = Python::attach(|py| {
+            let node = globals.bind(py).get_item(name).unwrap().unwrap();
+            let node = node.cast::<PyBACnetNode>().unwrap();
+            let mut prepare = node.get().start_future(py, false).unwrap();
+            if let NodeLink::Mstp(link) = &prepare.config.link {
+                link.inject_serial(opener.clone());
+            }
+            // The constructor refuses a zero queue; the Rust node's build
+            // refuses it too, with the database in hand.
+            prepare.config.requests.queue_capacity = 0;
+            prepare
+        });
+        let Err(refused) = block_on(prepare.run()) else {
+            panic!("the build took a zero queue capacity");
+        };
+        assert!(refused.to_string().contains("queue capacity"), "{refused}");
+        run(
+            &globals,
+            &std::ffi::CString::new(format!(
+                "held, node = node, {name}\nassert ai1_held()\nnode = held"
+            ))
+            .unwrap(),
+        );
+    }
+    let count = |count: &std::sync::atomic::AtomicUsize| count.load(Ordering::SeqCst);
+    assert_eq!((count(&opens), count(&live)), (1, 0));
 }
 
 /// A start reads `node.server`'s Audit configuration when it takes the
@@ -116,7 +141,7 @@ configure()
 "#
         ),
     );
-    let taken = plan.take(|_| Ok(())).unwrap();
+    let taken = plan.take(None, |_| Ok(())).unwrap();
     let Some(bacnet_types::constructed::BACnetRecipient::Device(device)) = taken.recipient() else {
         panic!("the start left out the recipient configured before its take");
     };

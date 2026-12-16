@@ -8,14 +8,13 @@
 
 use bacnet_endpoint::identity::DeviceIdentity;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
+use bacnet_types::bitstring::AuditOperationFlags;
 use bacnet_types::constructed::ReadAccessSpecification;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::enums::{AuditLevel, Segmentation};
 use pyo3::PyResult;
 use pyo3::exceptions::PyValueError;
 
-use crate::errors::to_py_err;
 use crate::group_members;
 use crate::point_registration::{Registration, Storage, admit};
 use crate::types::{PyReadAccessSpec, PySegmentation};

@@ -5876,8 +5876,8 @@ server's own startup keeps them too (#2752; see `BACnetServer`).
 **Migration:** existing constructors and `add_audit_log()` calls need no change and
 continue to deny inbound notifications. To opt in, register the log, call the new
 method with explicit `allow_all`, then start. Reopen with the same application-owned
-storage path to query committed records. `add_audit_reporter()` alone remains inert
-registration. The separately configured direct parent-forwarding and static target
+storage path to query committed records. `add_audit_reporter(instance, name)` alone remains
+inert registration. The separately configured direct parent-forwarding and static target
 Reporter subsets are described below. Full Reporter parity, shared-endpoint Audit
 producers, full Audit/BIBB/BTL support and #345 closure are not claimed.
 
@@ -6028,7 +6028,11 @@ or issue #345 closure.
 `BACnetServer.configure_audit_reporters(reporters: list[AuditReporterConfiguration]) -> None`
 selects one through 64 pending Reporters through the shared Rust target owner. It
 is synchronous, opt-in and pre-start only; `add_audit_reporter(instance, name)`
-registers objects without selecting them. Every dict supplies the required fields
+registers objects without selecting them. `add_audit_reporter`'s
+`audit_level`, `auditable_operations` and `issue_confirmed_notifications` are for a
+[node's source Reporter](#the-nodes-source-audit-reporter): a Reporter added with
+them is refused here, and by the `start()` of a standalone server, with
+`ValueError`. Every dict supplies the required fields
 shown below; `monitored_objects`, `audit_priority_filter`, and `maximum_send_delay`
 are optional. Omitted or `None` delay leaves both delay/control properties absent;
 zero exposes them with immediate delivery. A valid call replaces the complete
@@ -8737,6 +8741,43 @@ Moving from an endpoint class, `BipEndpoint`, `ScEndpoint` or `MstpEndpoint`:
 | `segmentation=`, `read_work_limit=` | `segmentation_supported=`, `rpm_max_result_elements=` |
 | `await endpoint.client()`, `await endpoint.server()` | `node.client`, `node.server` |
 | `endpoint.add_*(...)` | `node.server.add_*(...)` |
+
+### The node's source Audit Reporter
+
+`source_audit_reporter`, `audit_recipient` and `audit_device_bindings` make the
+node report what it sends itself, its client's writes among them, as
+[the endpoint classes](#endpoint-source-audit-reporter) do. The Reporter is an object on
+`node.server`, added with its settings:
+
+```python
+reporter = ObjectIdentifier(ObjectType.AUDIT_REPORTER, 1)
+logger = ObjectIdentifier(ObjectType.DEVICE, 999)
+node = BACnetNode.bip(
+    1001, interface="192.168.1.10", mutation_policy="read_only",
+    source_audit_reporter=reporter,
+    audit_recipient={"kind": "device", "object_identifier": logger},
+    audit_device_bindings=[(logger, "192.168.1.20:47808")])
+node.server.add_audit_reporter(
+    1, "Source", audit_level="audit_all",
+    auditable_operations=1 << AuditOperation.WRITE.to_raw(),
+    issue_confirmed_notifications=True)
+```
+
+- Neither a peer nor the program can set the Reporter's Audit_Level later, so
+  `start()` raises `ValueError` when the Reporter was not added, or was added
+  without `audit_level`. The objects stay on `node.server`. An added object
+  can't be taken back, so a Reporter added without its settings needs a new
+  node. `audit_level="none"` is taken as the program's choice and records
+  nothing.
+- `audit_level` and `auditable_operations` go together, and
+  `issue_confirmed_notifications=True` needs both: one without the others
+  raises `ValueError` naming what is missing.
+- Only the source has settings of its own. A Reporter that
+  `configure_audit_reporters` names may not (`ValueError` from whichever of
+  the two calls comes second), and `start()` raises `ValueError` for any other
+  Reporter that does.
+- The Reporter goes with the run, as every object does. Add it again after
+  `close()`, with its settings.
 
 ## Endpoint (one transport, both roles)
 

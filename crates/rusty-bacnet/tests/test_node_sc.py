@@ -264,7 +264,7 @@ class ScNodeTests(ClientScFixture):
         owner = self.node("wss://localhost:1", ca_cert=self.path("absent.pem"),
                           mutation_policy="read_only", source_audit_reporter=REPORTER,
                           audit_recipient=recipient)
-        owner.server.add_audit_reporter(1, "Source")
+        owner.server.add_audit_reporter(1, "Source", audit_level="none", auditable_operations=0)
         owner.server.configure_audit_recipient(recipient)
         with self.assertRaisesRegex(ValueError, "one Audit recipient"):
             await owner.start()
@@ -278,10 +278,11 @@ class ScNodeTests(ClientScFixture):
                           audit_recipient={"kind": "device", "object_identifier": sink},
                           audit_device_bindings=[(sink, "02:00:00:00:00:08")])
         owner.server.add_analog_input(1, "AI 1")
-        with self.assertRaisesRegex(rb.BacnetError, "absent from the database"):
+        with self.assertRaisesRegex(ValueError, "Audit Reporter 1, which was not added"):
             await asyncio.wait_for(owner.start(), 10)
         self.assert_holds_ai1(owner)
-        owner.server.add_audit_reporter(1, "Source")
+        owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
+                                        auditable_operations=1)
         await asyncio.wait_for(owner.start(), 10)
         self.assertIsNone(await owner.server.report_device_reset_local())
 

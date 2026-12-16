@@ -78,7 +78,9 @@ MS/TP without `extended_frames`. `sc` and `mstp` say which of
 the others differ there.
 `audit_recipient` is the Device's one Audit recipient: a start
 beside `node.server.configure_audit_recipient(...)` raises
-ValueError.
+ValueError. So does one whose `source_audit_reporter` names a
+Reporter that was not added, or was added without `audit_level`:
+`node.server.add_audit_reporter(1, "Source", audit_level=..., auditable_operations=...)`.
 - The requests, on either kind of node: `apdu_timeout_ms`,
 `apdu_retries`, `apdu_segment_timeout_ms`,
 `min_request_interval_ms`, `queue_capacity` and, on a silent

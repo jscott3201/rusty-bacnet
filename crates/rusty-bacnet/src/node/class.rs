@@ -202,7 +202,8 @@ impl Prepare {
         config.link.probe()?;
         let (mut server, checked) = match (&config.device, plan) {
             (Some(device), Some(plan)) => {
-                let mut taken = plan.take(|_| Ok(()))?;
+                let source = device.source_audit.as_ref().map(|source| source.reporter());
+                let mut taken = plan.take(source, |_| Ok(()))?;
                 // Only a start that passed its checks points
                 // after_reinitialize at its event loop: an `async with` on a
                 // running node, or a refused start, leaves the run's.

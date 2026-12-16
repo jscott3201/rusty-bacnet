@@ -131,6 +131,10 @@ pub(crate) struct AuditSettings {
     /// each start gives them again: the Reporters added after a stop are
     /// new objects.
     pub(super) reporter_configs: Vec<ReporterConfiguration>,
+    /// The Reporters `add_audit_reporter` last added with settings of their
+    /// own, for a node's source Audit. Changed with the registrations, under
+    /// their lock; one that a run took stays here until it is added again.
+    pub(super) own_settings: std::collections::BTreeSet<ObjectIdentifier>,
     /// The parents `configure_audit_log_parent` gave Audit Logs, by log,
     /// which each start gives them again, as for the Reporters.
     pub(super) log_parents:
@@ -140,6 +144,15 @@ pub(crate) struct AuditSettings {
     /// recipient (`configure_audit_recipient`, #2960).
     pub(super) recipient_policy: bacnet_objects::audit::ObjectAuditPolicy,
     pub(super) device_bindings: std::collections::BTreeMap<u32, server::DeviceBinding>,
+}
+
+impl AuditSettings {
+    /// Whether `configure_audit_reporters` named `reporter`.
+    pub(super) fn configures(&self, reporter: ObjectIdentifier) -> bool {
+        self.reporter_configs
+            .iter()
+            .any(|config| config.identifier == reporter)
+    }
 }
 
 /// Owned pre-start configuration; request authorization never enters Python.
@@ -237,8 +250,20 @@ impl BACnetServer {
         let identities = configs.iter().map(|value| value.identifier).collect();
         let mut pending = self.lock_pending();
         self.check_forwarding_configuration()?;
-        apply_reporters(&mut pending, &configs)?;
         let mut audit = self.audit.locked();
+        // A Reporter with settings of its own is a node's source, not a
+        // target; one only an earlier run had is refused as not added.
+        let twice = configs
+            .iter()
+            .map(|config| config.identifier)
+            .find(|reporter| {
+                audit.own_settings.contains(reporter)
+                    && pending_audit_reporter_index(&pending, *reporter).is_ok()
+            });
+        if let Some(reporter) = twice {
+            return Err(super::reporter_settings::configured_twice(reporter));
+        }
+        apply_reporters(&mut pending, &configs)?;
         audit.reporters = Some(server::AuditReportersConfig {
             reporters: identities,
         });
