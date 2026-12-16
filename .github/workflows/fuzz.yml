@@ -101,9 +101,7 @@ on:
       - scripts/ci/fuzz.sh
       - scripts/ci/install-tools.sh
   schedule:
-    # Early Sunday and Wednesday, off the hour. GitHub evicts a cache entry
-    # after 7 days without use, and only these runs save the corpora, so two
-    # runs a week keep a late one from finding them gone.
+    # Early Sunday and Wednesday, off the hour.
     - cron: "41 3 * * 0,3"
   workflow_dispatch:
 
@@ -178,6 +176,10 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.build.outputs.matrix) }}
+    permissions:
+      contents: read
+      # To list and download the corpus an earlier run uploaded.
+      actions: read
     env:
       TARGET: ${{ matrix.target }}
     steps:
@@ -186,12 +188,34 @@ jobs:
       - name: Work directory
         run: echo "FUZZ_WORK=$RUNNER_TEMP/fuzz" >> "$GITHUB_ENV"
       # The newest corpus a scheduled or manual run on dev saved. PR runs
-      # start from it too, so they replay what earlier runs found first.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # start from it too, so they replay what earlier runs found first. It is
+      # an artifact, not a cache entry: the Rust caches keep the repository at
+      # GitHub's 10 GB cache limit, which evicted the corpora between runs.
+      # Only a run of this repository's own dev counts; a fork's branch can be
+      # called dev too. Without a corpus the target starts from its checked-in
+      # seeds, with a warning, so that losing the corpora can't go unnoticed.
+      - name: Find the newest corpus
+        id: corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=fuzz-corpus-$TARGET&per_page=100" \
+            --jq '[.artifacts[]
+                   | select((.expired | not)
+                            and .workflow_run.head_branch == "dev"
+                            and .workflow_run.head_repository_id == .workflow_run.repository_id)]
+                  | max_by(.created_at) | .workflow_run.id // empty') \
+            || { echo "the lookup failed"; run=; }
+          [ -n "$run" ] || echo "::warning::found no saved corpus for $TARGET: it starts from its seeds"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Restore the corpus
+        if: ${{ steps.corpus.outputs.run != '' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
+          name: fuzz-corpus-${{ matrix.target }}
           path: ${{ runner.temp }}/fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: fuzz-corpus-${{ matrix.target }}-
+          run-id: ${{ steps.corpus.outputs.run }}
+          github-token: ${{ github.token }}
       - name: Build
         run: bash scripts/ci/fuzz.sh build "$TARGET"
       - name: Fuzz
@@ -214,19 +238,22 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
           overwrite: true
-      # Only runs on dev save, as with the Rust caches, and a failed run's
-      # corpus is still good: the failing input isn't in it. The corpus is
-      # minimized first, so it doesn't grow from run to run.
+      # Only runs on dev save, and a failed run's corpus is still good: the
+      # failing input isn't in it. The corpus is minimized first, so it
+      # doesn't grow from run to run.
       - name: Minimize the corpus
         id: cmin
         if: ${{ always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' && (steps.fuzz.outcome == 'success' || steps.fuzz.outcome == 'failure') }}
         run: bash scripts/ci/fuzz.sh cmin "$TARGET"
       - name: Save the corpus
         if: ${{ always() && steps.cmin.outcome == 'success' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
+          name: fuzz-corpus-${{ matrix.target }}
           path: ${{ runner.temp }}/fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 90
+          if-no-files-found: warn
+          overwrite: true
 
   # The fuzz crates' lockfiles against the RustSec advisories, on scheduled
   # and manual runs: ci.yml's Cargo Deny reads only the workspace's lockfile.
