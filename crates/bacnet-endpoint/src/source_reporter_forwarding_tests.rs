@@ -1,7 +1,10 @@
 use super::*;
-use bacnet_objects::audit::{AuditLogQueryPage, AuditLogStorage, AuditReporterAuthority};
+use bacnet_objects::audit::{
+    AuditLogQueryPage, AuditLogStorage, AuditReporterAuthority, ObjectAuditPolicy,
+};
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::event_enrollment::{EventEnrollmentEvalState, EventEnrollmentMonitoredSource};
+use bacnet_objects::host::{AuditPolicyResolution, AuditReporterState};
 use bacnet_objects::property_metadata::{
     Datatype, PropertyConformance, PropertyMetadata, PropertyWriteCapability, ValueType,
     has_property, is_array_property, is_list_property, is_writable_property, property_list,
@@ -10,28 +13,23 @@ use bacnet_objects::property_metadata::{
 use bacnet_objects::traits::{AuditLog, Clocks, EnrollmentEval, Timed};
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::constructed::{BACnetAuditLogQueryParameters, BACnetObjectSelector};
-use bacnet_types::enums::{DeviceStatus, ErrorClass, ErrorCode};
+use bacnet_types::enums::{AuditOperation, DeviceStatus, ErrorClass, ErrorCode};
 use bacnet_types::error::RemoteError;
 
 #[test]
 fn typed_device_authority_is_forwarded_without_copying() {
     let device = bacnet_objects::device::DeviceObject::new(Default::default()).unwrap();
     let mut object: Box<dyn BACnetObject> = Box::new(device);
-    let original = object
-        .device_authority_internal()
-        .unwrap()
-        .object_identifier();
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let original = object.device_authority().unwrap().object_identifier();
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,
         bacnet_types::protocol_revision::ProtocolRevision::HIGHEST,
     )
     .unwrap();
-    let mut forwarded = object.device_authority_internal().unwrap();
+    let mut forwarded = object.device_authority().unwrap();
     assert_eq!(forwarded.object_identifier(), original);
     forwarded.set_system_status(DeviceStatus::BACKUP_IN_PROGRESS);
     assert_eq!(
@@ -80,7 +78,7 @@ async fn built_in_configuration_identity_metadata_and_writes_survive_wrapping() 
         .map(|&p| (p, read(original, p)))
         .collect();
     let reporter_ptr = std::ptr::from_ref(original.audit_reporter().unwrap());
-    let status = original.audit_reporter().unwrap().status_internal();
+    let status = original.audit_reporter().unwrap().status();
     let mut node = built(builder, db, selected()).await;
     node.start().await.unwrap();
     {
@@ -97,7 +95,7 @@ async fn built_in_configuration_identity_metadata_and_writes_survive_wrapping() 
         assert!(std::ptr::eq(reporter_ptr, object.audit_reporter().unwrap()));
         assert!(Arc::ptr_eq(
             &status,
-            &object.audit_reporter().unwrap().status_internal()
+            &object.audit_reporter().unwrap().status()
         ));
         // Role projection belongs to the adapter; the borrowed configuration
         // object remains an ordinary Reporter, not a leaked promotion capability.
@@ -504,9 +502,17 @@ async fn custom_capabilities_clocks_indexes_and_private_state_are_retained() {
             PropertyValue::Boolean(true)
         );
         let reporter = object.audit_reporter().unwrap();
-        assert!(reporter.monitors_object_internal(target()));
-        assert!(reporter.reports_write_internal(PropertyIdentifier::PRESENT_VALUE, Some(8)));
-        assert!(!reporter.reports_write_internal(PropertyIdentifier::PRESENT_VALUE, Some(16)));
+        assert!(reporter.configuration().monitors(target()));
+        assert!(reports_write(
+            reporter,
+            PropertyIdentifier::PRESENT_VALUE,
+            Some(8)
+        ));
+        assert!(!reports_write(
+            reporter,
+            PropertyIdentifier::PRESENT_VALUE,
+            Some(16)
+        ));
         let before = object
             .property_metadata()
             .iter()
@@ -571,3 +577,15 @@ mod object_policy;
 
 #[path = "source_reporter_schedule_tests.rs"]
 mod schedule;
+
+/// Whether `reporter` reports a WRITE of `property`, on an object with no
+/// Audit policy of its own.
+fn reports_write(
+    reporter: &AuditReporterObject,
+    property: PropertyIdentifier,
+    priority: Option<u8>,
+) -> bool {
+    ObjectAuditPolicy::default()
+        .effective(&reporter.configuration())
+        .reports(AuditOperation::WRITE, Some(property), priority)
+}

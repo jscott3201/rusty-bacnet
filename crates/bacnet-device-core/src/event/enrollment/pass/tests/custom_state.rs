@@ -2,6 +2,7 @@ use super::super::*;
 use super::integration::{ReferenceValueObject, indexed_reference_value, reference_value};
 use bacnet_objects::analog::{AnalogInputObject, AnalogValueObject};
 use bacnet_objects::binary::BinaryValueObject;
+use bacnet_objects::host::EventNumbers;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::constructed::{
     BACnetEventParameter, BACnetPropertyStates, ChangeOfValueCriteria,

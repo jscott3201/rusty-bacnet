@@ -2,6 +2,7 @@ use super::integration::{ReferenceValueObject, indexed_reference_value};
 use super::*;
 use bacnet_encoding::primitives::decode_timestamp_choice;
 use bacnet_objects::analog::AnalogValueObject;
+use bacnet_objects::host::EventNumbers;
 use bacnet_objects::notification_class::NotificationClass;
 use bacnet_types::bitstring::EventTransitionBits;
 use bacnet_types::constructed::FaultParameters;

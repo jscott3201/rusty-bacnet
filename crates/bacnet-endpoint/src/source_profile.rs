@@ -1,5 +1,6 @@
 //! Complete source profile preflight, before mutation or ingress ownership.
 use super::*;
+use bacnet_objects::host::AuditReporterState;
 use bacnet_objects::property_metadata::has_property;
 /// Routed source Audit bindings: each Device, its network, its MAC there
 /// and whether that address is marked one station (#2738).
@@ -168,7 +169,7 @@ impl<T: TransportPort + 'static> Node<T> {
         }
         let recipient = db
             .get_mut(&device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
             .filter(|authority| authority.object_identifier() == device)
             .and_then(|authority| authority.provisioned_audit_recipient().cloned())
             .ok_or(Error::invalid_config(
@@ -195,10 +196,7 @@ impl<T: TransportPort + 'static> Node<T> {
             has_property(
                 &reporter.property_metadata(),
                 PropertyIdentifier::MONITORED_OBJECTS,
-            ) || reporter
-                .configuration_internal()
-                .maximum_send_delay
-                .is_some()
+            ) || reporter.configuration().maximum_send_delay.is_some()
         }) {
             return Err(Error::unsupported(
                 "source Audit does not support Monitored_Objects or delayed notifications",

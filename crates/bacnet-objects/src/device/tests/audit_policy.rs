@@ -3,6 +3,7 @@
 //! lends them to the audit paths as its own policy (#2960).
 use super::*;
 use crate::audit::{AuditPriorityPolicy, ObjectAuditPolicy};
+use crate::host::{AuditRecipientChangeSink, AuditWriteSource, DeviceRuntime};
 use crate::property_metadata::{PropertyMetadata, PropertyWriteCapability};
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::constructed::BACnetRecipient;
@@ -44,7 +45,7 @@ fn provision(device: &mut DeviceObject) {
 fn install(device: &mut DeviceObject) -> Arc<dyn AuditRecipientChangeSink> {
     let sink: Arc<dyn AuditRecipientChangeSink> = Arc::new(Sink);
     device
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .install_audit_recipient(&sink)
         .unwrap();
@@ -219,7 +220,7 @@ fn set_audit_policy_fills_unset_fields_and_drops_the_priority_filter() {
         }
     );
     device
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .set_audit_policy(ObjectAuditPolicy {
             operations: Some(AuditOperationFlags::empty()),

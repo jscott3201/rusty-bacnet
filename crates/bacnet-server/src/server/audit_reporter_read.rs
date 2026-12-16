@@ -1,5 +1,6 @@
 //! Value-free read intents. No delivery admission occurs under a read guard.
 use super::*;
+use bacnet_objects::host::AuditPolicyResolution;
 use bacnet_types::error::RemoteError;
 
 pub(in crate::server) struct ReadAuditIntent(PendingWrite);
@@ -64,7 +65,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
             .and_then(|object| object.audit_policy())
             .map(|policy| policy.object_policy())
             .unwrap_or_default()
-            .effective_internal(reporter);
+            .effective(reporter);
         if !policy.reports(AuditOperation::READ, property.map(|(id, _)| id), None)
             || !reporter.monitors(target)
         {

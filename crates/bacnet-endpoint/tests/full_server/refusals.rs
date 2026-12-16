@@ -213,7 +213,7 @@ fn audited(recipient: &[u8]) -> bacnet_objects::database::ObjectDatabase {
     let device = ObjectIdentifier::new(ObjectType::DEVICE, NODE_DEVICE).unwrap();
     db.get_mut(&device)
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Address(BACnetAddress {
             network_number: 0,

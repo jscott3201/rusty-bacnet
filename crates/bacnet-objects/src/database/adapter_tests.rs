@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::analog::AnalogValueObject;
+use crate::host::{HostedDatabase, MembershipChanges};
 use crate::property_metadata::{
     PropertyConformance, PropertyMetadata, PropertyWriteCapability, check_revision,
 };
@@ -162,7 +163,7 @@ fn a_refused_schedule_wrapper_leaves_quietly_and_keeps_its_slots() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R22);
     let wakes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&wakes);
-    db.set_membership_waker_internal(Some(Arc::new(move || {
+    db.set_membership_waker(Some(Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     })));
     db.add(Box::new(
@@ -170,7 +171,7 @@ fn a_refused_schedule_wrapper_leaves_quietly_and_keeps_its_slots() {
     ))
     .unwrap();
     db.add(commanding_schedule()).unwrap();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     let listed_before = db.database_revision();
 
     let returned: Returned = Arc::default();
@@ -186,7 +187,7 @@ fn a_refused_schedule_wrapper_leaves_quietly_and_keeps_its_slots() {
     assert!(db.object_list().all(|listed| listed != sch1()));
     assert_ne!(db.database_revision(), listed_before);
     assert!(
-        db.take_membership_work_internal().is_empty(),
+        db.take_membership_work().is_empty(),
         "nothing is owed to the Schedule's targets"
     );
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
@@ -203,13 +204,13 @@ fn a_refused_schedule_wrapper_leaves_quietly_and_keeps_its_slots() {
     )
     .unwrap();
     db.add(original).unwrap();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     assert_eq!(db.find_by_type(ObjectType::SCHEDULE), [sch1()]);
     assert!(db.object_list().any(|listed| listed == sch1()));
 
     // It still holds the slot on AV-1: only a removal gives it up.
     db.remove(&sch1()).unwrap().expect("SCH-1 is in");
-    assert_eq!(db.take_membership_work_internal().relinquishes, [owed()]);
+    assert_eq!(db.take_membership_work().relinquishes, [owed()]);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
 }
 
@@ -244,7 +245,7 @@ fn retiring_a_refused_schedule_queues_the_slots_it_holds() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R22);
     let wakes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&wakes);
-    db.set_membership_waker_internal(Some(Arc::new(move || {
+    db.set_membership_waker(Some(Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     })));
     db.add(commanding_schedule()).unwrap();
@@ -252,17 +253,17 @@ fn retiring_a_refused_schedule_queues_the_slots_it_holds() {
     let refused = db
         .with_object_adapter(&sch1(), |slot| wrap(slot, &returned))
         .unwrap_err();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     let (error, retired) = db.retire_refused(refused);
     assert!(matches!(error, Error::Revision(_)), "{error:?}");
     assert_eq!(retired.expect("the wrapper").object_identifier(), sch1());
-    assert_eq!(db.take_membership_work_internal().relinquishes, [owed()]);
+    assert_eq!(db.take_membership_work().relinquishes, [owed()]);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
     // It owes nothing more: added again and removed, nothing is queued.
     let original = returned.lock().unwrap().take().expect("the Schedule");
     db.add(original).unwrap();
     db.remove(&sch1()).unwrap();
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
     // A refusal that took nothing out retires nothing.
     let nothing = AdapterRefused::from(Error::invalid_config("before the callback"));
     assert!(db.retire_refused(nothing).1.is_none());
@@ -350,7 +351,7 @@ fn the_device_of_a_served_database_takes_no_adapter() {
     db.add(Box::new(device)).unwrap();
     db.add(commanding_schedule()).unwrap();
     assert_eq!(db.with_object_adapter(&oid, |_| ()).unwrap(), Some(()));
-    let serving = db.serve_internal();
+    let serving = db.serve();
     let refused = db
         .with_object_adapter(&oid, |_| panic!("the callback ran"))
         .unwrap_err();

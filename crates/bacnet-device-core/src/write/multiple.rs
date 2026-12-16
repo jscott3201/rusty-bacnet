@@ -6,6 +6,7 @@ use super::{
 };
 use alloc::vec::Vec;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::DeviceRuntime;
 use bacnet_services::wpm::{WritePropertyMultipleCursor, WritePropertyMultipleEvent};
 use bacnet_types::constructed::BACnetObjectPropertyReference;
 use bacnet_types::enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier, RejectReason};
@@ -51,7 +52,7 @@ pub fn write_property_multiple(
     service_data: &[u8],
     authorize: Option<WritePropertyMultipleGate<'_>>,
     mut observer: Option<&mut dyn WriteCommitObserver>,
-    source: Option<&bacnet_objects::device::AuditWriteSource>,
+    source: Option<&bacnet_objects::host::AuditWriteSource>,
     command_origin: Option<&bacnet_objects::command_source::CommandOrigin>,
 ) -> WpmOutcome {
     let mut cursor = WritePropertyMultipleCursor::new(service_data);
@@ -125,7 +126,7 @@ pub fn write_property_multiple(
         if property == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT
             && let Some(mut device) = db
                 .get_mut(&oid)
-                .and_then(|object| object.device_authority_internal())
+                .and_then(|object| object.device_authority())
             && device.object_identifier() == oid
         {
             if let Err(error) = device.write_audit_recipient(

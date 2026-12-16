@@ -5586,8 +5586,11 @@ trait of its own in `bacnet_objects::traits`, and an accessor for it on
   `LocalInput`, `LifeSafety`, `EventReporting`, `ReliabilityEval`,
   `ScheduleRunner` and `CovReporting` are public. The `#[doc(hidden)]` ones
   (staging, command runs, access events, enrollment evaluation, the
-  Calendar's state, audit, logs and File configuration) serve the built-in
-  types and aren't public API yet.
+  Calendar's state, Audit policies, logs and File configuration) serve the
+  built-in types and aren't public API yet. `device_authority()`,
+  `audit_reporter()` and `audit_reporter_mut()` are public, and lend the
+  built-in Device's and Audit Reporter's own types rather than a trait
+  (#2929).
 
 The capabilities, with what each accessor's `None` means:
 
@@ -6456,7 +6459,7 @@ lend `#[doc(hidden)]` capabilities that aren't public API yet.
 | `start_output_internal` | `Timed::start_output` |
 | `cov_snapshot_internal` | `Timed::cov_snapshot` |
 | `advance_time_internal` | removed: it was test-only |
-| `lighting_blink_count_internal` | removed: a test reads it through `ObjectDatabase::lighting_blink_count_internal`, which only test builds and the `test-support` feature have (#2924) |
+| `lighting_blink_count_internal` | removed: a test reads it through `ObjectDatabase::lighting_blink_count`, which only test builds and the `test-support` feature have (#2924) |
 | `durable_writes_internal` | `durable_writes()`; staged-write expiry moved to `DurableWrites::expire_staged` |
 
 **Property lists, writability and shapes (#2181, #2197, #2177)**
@@ -6567,7 +6570,7 @@ and a whole write of the list reaches `write_property` as a
 |---|---|
 | `audit_log_storage_internal`, `audit_log_forwarding_internal`, `set_audit_log_parent_internal`, `audit_log_notification_sink_internal` | hidden `AuditLog`: `storage`, `forwarding`, `set_parent`, `notification_sink`, lent by `audit_log()` and `audit_log_mut()` |
 | `audit_object_policy_internal`, `audit_policy_authority_internal` | hidden `AuditPolicy`: `object_policy` and `policy_authority`, lent by `audit_policy()` and `audit_policy_mut()` |
-| `audit_reporter_internal`, `audit_reporter_authority_internal` | hidden `audit_reporter()` and `audit_reporter_mut()` |
+| `audit_reporter_internal`, `audit_reporter_authority_internal` | `audit_reporter()` and `audit_reporter_mut()` |
 | `configure_audit_reporter_internal` | `AuditReporterAuthority::configure`, through `audit_reporter_mut()` |
 | `take_due_averaging_sample_internal` | hidden `Timed::take_due_sample` |
 | `input_reference_internal`, `set_input_usable_internal`, `take_input_reading_internal` | removed: the database judges and counts the built-in Pulse Converter only |
@@ -16879,7 +16882,7 @@ let identity = DeviceIdentity::new(123, 42)?;
 let mut db = identity.build_database()?;
 let local_device = ObjectIdentifier::new(ObjectType::DEVICE, 123)?;
 let logger = ObjectIdentifier::new(ObjectType::DEVICE, 999)?;
-db.get_mut(&local_device).unwrap().device_authority_internal().unwrap()
+db.get_mut(&local_device).unwrap().device_authority().unwrap()
     .provision_audit_recipient(bacnet_types::constructed::BACnetRecipient::Device(logger))?;
 let mut reporter = AuditReporterObject::new(1, "Source READ")?;
 reporter.set_audit_level(AuditLevel::AUDIT_ALL)?;

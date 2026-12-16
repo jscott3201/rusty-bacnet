@@ -17,7 +17,7 @@
 //! none larger than its input.
 //!
 //! The main targets run the file backends in their in-memory mode
-//! (`bacnet-objects`' hidden `test-support` feature, #2233): the same load,
+//! (`bacnet-objects`' `test-support` feature, #2233): the same load,
 //! slot selection, decode, encode and save code, with the octets in memory,
 //! so a run makes no file system call. Each has a `*_file` twin that writes
 //! the input into real files and restores from them, much slower, for the

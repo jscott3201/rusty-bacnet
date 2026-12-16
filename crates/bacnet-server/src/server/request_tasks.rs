@@ -66,7 +66,7 @@ impl Default for RequestTasks {
 
 #[derive(Default)]
 struct State {
-    audit_owner: Option<Weak<bacnet_objects::database::AuditOwnership>>,
+    audit_owner: Option<Weak<bacnet_objects::host::AuditOwnership>>,
     closed: bool,
     tasks: JoinSet<()>,
 }
@@ -204,7 +204,7 @@ impl RequestTasks {
         RequestTaskSpawner(Arc::downgrade(self))
     }
 
-    pub(super) fn set_audit_owner(&self, owner: &Arc<bacnet_objects::database::AuditOwnership>) {
+    pub(super) fn set_audit_owner(&self, owner: &Arc<bacnet_objects::host::AuditOwnership>) {
         self.0.locked().audit_owner = Some(Arc::downgrade(owner));
     }
 
@@ -345,7 +345,7 @@ mod audit_lifetime_tests {
 
     #[tokio::test]
     async fn admitted_request_retains_audit_membership_until_its_frame_is_destroyed() {
-        use bacnet_objects::database::AuditOwnership;
+        use bacnet_objects::host::AuditOwnership;
         use bacnet_types::{enums::ObjectType, primitives::ObjectIdentifier};
         let owner = AuditOwnership::for_source(
             ObjectIdentifier::new(ObjectType::DEVICE, 10).unwrap(),

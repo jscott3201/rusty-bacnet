@@ -14,13 +14,13 @@ pub(super) const DEADLINE: Duration = Duration::from_secs(3);
 
 pub(super) struct Completion {
     status: Arc<AuditReporterStatus>,
-    epoch: bacnet_objects::audit::AuditDeliveryToken,
+    epoch: bacnet_objects::host::AuditDeliveryToken,
     finished: bool,
 }
 impl Completion {
     pub(super) fn new(
         status: Arc<AuditReporterStatus>,
-        epoch: bacnet_objects::audit::AuditDeliveryToken,
+        epoch: bacnet_objects::host::AuditDeliveryToken,
     ) -> Self {
         Self {
             status,

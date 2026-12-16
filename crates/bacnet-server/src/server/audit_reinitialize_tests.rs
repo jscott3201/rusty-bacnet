@@ -151,7 +151,7 @@ async fn records_follow_the_devices_auditable_operations() {
         .await
         .get_mut(&oid(ObjectType::DEVICE, 10))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .set_audit_policy(bacnet_objects::audit::ObjectAuditPolicy {
             operations: Some(operations),

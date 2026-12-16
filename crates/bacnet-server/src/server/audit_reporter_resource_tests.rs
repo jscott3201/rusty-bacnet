@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_objects::host::AuditReporterState;
 use bacnet_services::audit::AuditNotificationRequest;
 
 fn enabled(confirmed: bool) -> bacnet_objects::audit::AuditReporterObject {
@@ -410,7 +411,7 @@ async fn audit_reporter_auditing_failure_late_completion_does_not_update_replace
         .unwrap()
         .audit_reporter()
         .unwrap()
-        .status_internal();
+        .status();
     let token = old.begin_delivery();
     assert!(
         fixture
@@ -423,7 +424,7 @@ async fn audit_reporter_auditing_failure_late_completion_does_not_update_replace
     );
     fixture.server.stop().await.unwrap();
     let replacement = enabled(true);
-    let status = replacement.status_internal();
+    let status = replacement.status();
     status.set_configured(true);
     status.complete_delivery(status.begin_delivery(), false);
     fixture

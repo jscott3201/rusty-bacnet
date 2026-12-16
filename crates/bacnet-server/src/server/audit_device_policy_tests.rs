@@ -37,7 +37,7 @@ async fn select(f: &Fixture, device: ObjectIdentifier, policy: ObjectAuditPolicy
         .await
         .get_mut(&device)
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .set_audit_policy(policy);
 }

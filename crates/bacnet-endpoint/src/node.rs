@@ -59,6 +59,7 @@
 //! synchronous locks.
 
 use bacnet_endpoint_core::host::{LeaseHolds as _, NodeIngress as _, NodeReceivers as _};
+use bacnet_objects::host::HostedDatabase;
 use bacnet_server::host::NodeServer as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -305,7 +306,7 @@ pub struct Node<T: TransportPort + 'static = bacnet_transport::any::AnyTransport
     database: Option<Arc<RwLock<ObjectDatabase>>>,
     /// Marks the database as served while the node runs, which fixes
     /// its claimed Protocol_Revision (#2846); a server role holds its own.
-    serving: Option<bacnet_objects::database::ServingInternal>,
+    serving: Option<bacnet_objects::host::Serving>,
     /// Where the Device the node builds keeps what peers write to it
     /// ([`NodeBuilder::device_storage_path`], #2730).
     device_storage_path: Option<std::path::PathBuf>,
@@ -559,7 +560,7 @@ impl<T: TransportPort + 'static> Node<T> {
         match Arc::try_unwrap(db) {
             Ok(db) => {
                 let mut db = db.into_inner();
-                db.undo_refused_start_internal();
+                db.undo_refused_start();
                 Some(db)
             }
             Err(shared) => {

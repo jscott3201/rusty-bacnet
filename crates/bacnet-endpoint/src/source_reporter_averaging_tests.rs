@@ -11,10 +11,8 @@ use std::sync::Arc;
 #[test]
 fn averaging_sample_route_and_property_cov_admission_survive_wrapping() {
     let mut object: Box<dyn BACnetObject> = Box::new(AveragingObject::new(1, "AVG-1").unwrap());
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,
@@ -67,10 +65,8 @@ fn averaging_sample_route_and_property_cov_admission_survive_wrapping() {
 }
 
 fn wrap(db: &mut ObjectDatabase, object: ObjectIdentifier) {
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     db.with_object_adapter(&object, |slot| {
         source_reporter::install(
             slot,

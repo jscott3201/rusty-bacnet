@@ -1,5 +1,6 @@
 //! Resolve Device declarations while the node still owns an unstarted link.
 use crate::node::Node;
+use bacnet_objects::host::HostedDatabase;
 use bacnet_objects::object_profile::FileTagsPersistence;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
@@ -127,7 +128,7 @@ impl<T: TransportPort + 'static> Drop for IdentityPreparation<'_, T> {
             {
                 // Release the binding a failed or cancelled preflight made.
                 // Nothing in the preflight still holds the guard by now.
-                database.bind_local_device_internal(None);
+                database.bind_local_device(None);
             }
         }
     }
@@ -201,8 +202,8 @@ impl<T: TransportPort + 'static> Node<T> {
                 .try_write()
                 // Another holder has the database's lock.
                 .map_err(|_| Error::limit_reached("endpoint database is locked at start"))?;
-            database.bind_local_device_internal(device);
-            self.serving = Some(database.serve_internal());
+            database.bind_local_device(device);
+            self.serving = Some(database.serve());
         }
         Ok(())
     }

@@ -144,7 +144,7 @@ fn the_procedure_state_is_set_through_the_device_authority() {
     let restored_at = BACnetTimeStamp::SequenceNumber(7);
 
     let mut authority = device
-        .device_authority_internal()
+        .device_authority()
         .expect("the Device has an authority");
     authority.set_backup_and_restore_state(BackupAndRestoreState::PERFORMING_A_BACKUP);
     authority.set_last_restore_time(restored_at);

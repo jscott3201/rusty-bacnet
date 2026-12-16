@@ -1,5 +1,6 @@
 //! Mandatory built-in policy changes share the existing immediate admission owner.
 use super::*;
+use bacnet_objects::host::EventNumbers;
 use bacnet_types::primitives::BACnetTimeStamp;
 
 fn denied() -> Error {
@@ -19,7 +20,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         let clock = db
             .clock_frame()
             .filter(|frame| frame.is_valid_actual_datetime());
-        let sequence = db.event_sequence_internal();
+        let sequence = db.event_sequence();
         let candidate = db
             .get_mut(&write.oid)?
             .audit_policy_mut()

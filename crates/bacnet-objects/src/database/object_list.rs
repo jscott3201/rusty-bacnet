@@ -10,7 +10,7 @@
 //! application made it. The read services (`bacnet-device-core`'s read
 //! plan) serve the two properties of the [local
 //! Device](ObjectDatabase::local_device) from here
-//! ([`keeps_device_property`](ObjectDatabase::keeps_device_property)), so a
+//! ([`keeps_device_property`](DeviceListReads::keeps_device_property)), so a
 //! running server, an endpoint and a firmware responder all answer from it.
 //! A Device object read on its own, outside those services, knows only
 //! itself: its Object_List names just the Device, and its
@@ -23,6 +23,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 use super::ObjectDatabase;
+use crate::host::DeviceListReads;
 use crate::traits::BACnetObject;
 
 impl ObjectDatabase {
@@ -91,32 +92,9 @@ impl ObjectDatabase {
         self.revision = revision;
     }
 
-    /// Whether the read services serve `property` of `object` from the
-    /// database rather than the object: Object_List and Database_Revision
-    /// of the [local Device](Self::local_device). Read the value with
-    /// [`read_device_property`](Self::read_device_property). Any other
-    /// property is answered without asking `object` anything. For the read
-    /// plan; an application reads with
-    /// [`read_object_property`](Self::read_object_property).
-    #[doc(hidden)]
-    pub fn keeps_device_property(
-        &self,
-        object: &dyn BACnetObject,
-        property: PropertyIdentifier,
-    ) -> bool {
-        if !matches!(
-            property,
-            PropertyIdentifier::OBJECT_LIST | PropertyIdentifier::DATABASE_REVISION
-        ) {
-            return false;
-        }
-        let oid = object.object_identifier();
-        oid.object_type() == ObjectType::DEVICE && self.local_device().identifier() == Some(oid)
-    }
-
     /// Read `property` (at `array_index`) of `object`, an object this
     /// database holds, as a peer reads it: from the database for a property
-    /// it keeps ([`keeps_device_property`](Self::keeps_device_property)),
+    /// it keeps ([`keeps_device_property`](DeviceListReads::keeps_device_property)),
     /// from the object for any other. Whatever follows a reference to a
     /// local property reads through this: the Trend Log poller, the
     /// Averaging sampler, a Pulse Converter's Input_Reference, an
@@ -136,57 +114,6 @@ impl ObjectDatabase {
             self.read_device_property(property, array_index)
         } else {
             object.read_property(property, array_index)
-        }
-    }
-
-    /// The local Device's Object_List or Database_Revision as a read of it
-    /// answers. Object_List whole lists [`object_list`](Self::object_list);
-    /// index 0 is its length and index `n` its `n`th entry, neither of
-    /// which builds the list; past the end is PROPERTY /
-    /// INVALID_ARRAY_INDEX. Database_Revision takes no index. Any other
-    /// property is PROPERTY / UNKNOWN_PROPERTY.
-    // Out of line and cold: the read services call it only for the two
-    // properties, and keeping it out of their per-row code keeps a row that
-    // reads anything else as cheap as before (#2669).
-    #[doc(hidden)]
-    #[cold]
-    #[inline(never)]
-    pub fn read_device_property(
-        &self,
-        property: PropertyIdentifier,
-        array_index: Option<u32>,
-    ) -> Result<PropertyValue, Error> {
-        match (property, array_index) {
-            (PropertyIdentifier::OBJECT_LIST, None) => {
-                #[cfg(test)]
-                tests::count_whole_read();
-                Ok(PropertyValue::List(
-                    self.object_list()
-                        .map(PropertyValue::ObjectIdentifier)
-                        .collect(),
-                ))
-            }
-            (PropertyIdentifier::OBJECT_LIST, Some(0)) => {
-                Ok(PropertyValue::Unsigned(self.len() as u64))
-            }
-            (PropertyIdentifier::OBJECT_LIST, Some(index)) => {
-                let devices = self.devices();
-                (index as usize)
-                    .checked_sub(1)
-                    .and_then(|at| match at.checked_sub(devices.len()) {
-                        None => devices.get(at),
-                        Some(rest) => self.order.get(rest),
-                    })
-                    .map(|oid| PropertyValue::ObjectIdentifier(*oid))
-                    .ok_or_else(|| property_error(ErrorCode::INVALID_ARRAY_INDEX))
-            }
-            (PropertyIdentifier::DATABASE_REVISION, None) => {
-                Ok(PropertyValue::Unsigned(u64::from(self.revision)))
-            }
-            (PropertyIdentifier::DATABASE_REVISION, Some(_)) => {
-                Err(property_error(ErrorCode::PROPERTY_IS_NOT_AN_ARRAY))
-            }
-            _ => Err(property_error(ErrorCode::UNKNOWN_PROPERTY)),
         }
     }
 
@@ -237,6 +164,67 @@ impl ObjectDatabase {
                     .ok()
             })
             .is_some_and(|state| !matches!(state, PropertyValue::Enumerated(raw) if raw == idle))
+    }
+}
+
+impl DeviceListReads for ObjectDatabase {
+    fn keeps_device_property(
+        &self,
+        object: &dyn BACnetObject,
+        property: PropertyIdentifier,
+    ) -> bool {
+        if !matches!(
+            property,
+            PropertyIdentifier::OBJECT_LIST | PropertyIdentifier::DATABASE_REVISION
+        ) {
+            return false;
+        }
+        let oid = object.object_identifier();
+        oid.object_type() == ObjectType::DEVICE && self.local_device().identifier() == Some(oid)
+    }
+
+    // Out of line and cold: the read services call it only for the two
+    // properties, and keeping it out of their per-row code keeps a row that
+    // reads anything else as cheap as before (#2669).
+    #[cold]
+    #[inline(never)]
+    fn read_device_property(
+        &self,
+        property: PropertyIdentifier,
+        array_index: Option<u32>,
+    ) -> Result<PropertyValue, Error> {
+        match (property, array_index) {
+            (PropertyIdentifier::OBJECT_LIST, None) => {
+                #[cfg(test)]
+                tests::count_whole_read();
+                Ok(PropertyValue::List(
+                    self.object_list()
+                        .map(PropertyValue::ObjectIdentifier)
+                        .collect(),
+                ))
+            }
+            (PropertyIdentifier::OBJECT_LIST, Some(0)) => {
+                Ok(PropertyValue::Unsigned(self.len() as u64))
+            }
+            (PropertyIdentifier::OBJECT_LIST, Some(index)) => {
+                let devices = self.devices();
+                (index as usize)
+                    .checked_sub(1)
+                    .and_then(|at| match at.checked_sub(devices.len()) {
+                        None => devices.get(at),
+                        Some(rest) => self.order.get(rest),
+                    })
+                    .map(|oid| PropertyValue::ObjectIdentifier(*oid))
+                    .ok_or_else(|| property_error(ErrorCode::INVALID_ARRAY_INDEX))
+            }
+            (PropertyIdentifier::DATABASE_REVISION, None) => {
+                Ok(PropertyValue::Unsigned(u64::from(self.revision)))
+            }
+            (PropertyIdentifier::DATABASE_REVISION, Some(_)) => {
+                Err(property_error(ErrorCode::PROPERTY_IS_NOT_AN_ARRAY))
+            }
+            _ => Err(property_error(ErrorCode::UNKNOWN_PROPERTY)),
+        }
     }
 }
 

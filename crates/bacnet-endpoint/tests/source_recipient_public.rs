@@ -62,7 +62,7 @@ async fn client_only_public_recipient_write_delivers_old_and_new_and_preserves_n
         .unwrap();
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(device(999))
         .unwrap();

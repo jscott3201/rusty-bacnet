@@ -21,7 +21,6 @@ use super::*;
 
 /// One target of an audited operation: each is reported on its own
 /// (Clause 19.6.5).
-#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditTarget {
     /// The object operated on.
@@ -84,7 +83,6 @@ impl AuditTarget {
 
 /// What an audited request came back with (#2617): its caller's result,
 /// and one entry per target to report.
-#[doc(hidden)]
 pub struct AuditedOutcome {
     /// The request's own result, for its caller: the answer's service data,
     /// or the error.

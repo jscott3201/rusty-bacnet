@@ -102,7 +102,7 @@ pub type ReinitializeHandler =
 /// full server on its seat when its source Audit Reporter is configured
 /// (#2617).
 pub type ReinitializeAudit = Arc<
-    dyn Fn(&mut ObjectDatabase, AuditOperation, &bacnet_objects::device::AuditWriteSource)
+    dyn Fn(&mut ObjectDatabase, AuditOperation, &bacnet_objects::host::AuditWriteSource)
         + Send
         + Sync,
 >;
@@ -290,13 +290,13 @@ impl ReinitializeContext {
     /// The requester as an endpoint's source Audit record names it: its
     /// address, the originating one when routed, with the request's invoke
     /// ID.
-    pub(in crate::server) fn audit_source(&self) -> bacnet_objects::device::AuditWriteSource {
+    pub(in crate::server) fn audit_source(&self) -> bacnet_objects::host::AuditWriteSource {
         use bacnet_types::constructed::{BACnetAddress, BACnetRecipient};
         let (network_number, mac_address) = match &self.source_network {
             Some(source) => (source.network, source.mac_address.clone()),
             None => (0, self.source_mac.clone()),
         };
-        bacnet_objects::device::AuditWriteSource {
+        bacnet_objects::host::AuditWriteSource {
             device: BACnetRecipient::Address(BACnetAddress {
                 network_number,
                 mac_address,

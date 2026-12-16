@@ -68,7 +68,6 @@ impl MemoryLogFiles {
     /// Put a damaged journal copy under `number`, or take it away, as an
     /// operator would. Test support, not a stable API.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub fn set_damaged(&self, number: u32, octets: Option<Vec<u8>>) {
         let mut disk = self.0.lock();
         match octets {

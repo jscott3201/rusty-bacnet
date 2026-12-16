@@ -326,7 +326,7 @@ fn device_objects(
     }
     if let Some(mut authority) = base
         .get_mut(&device.identity.device_oid())
-        .and_then(|object| object.device_authority_internal())
+        .and_then(|object| object.device_authority())
     {
         taken.provision(&mut authority).map_err(to_py_err)?;
     }

@@ -3,31 +3,38 @@ use super::*;
 use crate::collections::HashSet;
 use crate::sync::Mutex;
 
-#[doc(hidden)]
+/// A Reporter chosen for an operation, as it was configured then.
 #[derive(Clone)]
 pub struct SelectedAuditReporter {
+    /// The Reporter.
     pub identifier: ObjectIdentifier,
+    /// Its shared configuration and delivery health.
     pub status: Arc<AuditReporterStatus>,
+    /// Its configuration when it was chosen.
     pub configuration: AuditReporterConfiguration,
 }
 
 /// Canonical configured target set and a database-owned subject membership index.
 /// Configuration remains in each object's shared status authority, never mirrored.
-#[doc(hidden)]
 pub struct TargetAuditAssociation {
     reporters: Vec<(ObjectIdentifier, Arc<AuditReporterStatus>)>,
     subjects: Mutex<HashSet<ObjectIdentifier>>,
 }
 impl TargetAuditAssociation {
+    /// The association of `reporters`, in the order the elections try them,
+    /// with no objects yet.
     pub fn new(reporters: Vec<(ObjectIdentifier, Arc<AuditReporterStatus>)>) -> Arc<Self> {
         Arc::new(Self {
             reporters,
             subjects: Mutex::new(HashSet::new()),
         })
     }
+    /// The configured Reporters, in order.
     pub fn reporters(&self) -> &[(ObjectIdentifier, Arc<AuditReporterStatus>)] {
         &self.reporters
     }
+    /// Every Reporter as it is configured now, with `replacement` in place
+    /// of the named one's configuration.
     pub fn snapshots(
         &self,
         replacement: Option<(ObjectIdentifier, &AuditReporterConfiguration)>,
@@ -43,6 +50,9 @@ impl TargetAuditAssociation {
             })
             .collect()
     }
+    /// The first enabled Reporter that monitors `target`, or with no target
+    /// an object of type `kind` yet to be named. `replacement` is as for
+    /// [`snapshots`](Self::snapshots).
     pub fn select(
         &self,
         target: Option<ObjectIdentifier>,
@@ -94,6 +104,8 @@ impl TargetAuditAssociation {
         drop(subjects);
         self.refresh_overlap();
     }
+    /// Judge again whether two enabled Reporters monitor one object, and
+    /// tell each Reporter's status.
     pub fn refresh_overlap(&self) {
         let snapshots = self.snapshots(None);
         let subjects = self.subjects.lock();

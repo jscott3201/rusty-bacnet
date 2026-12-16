@@ -271,7 +271,7 @@ fn provision(db: &mut ObjectDatabase, mac: &[u8]) {
 fn provision_device(db: &mut ObjectDatabase, device: ObjectIdentifier, mac: &[u8]) {
     db.get_mut(&device)
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(BACnetRecipient::Address(BACnetAddress {
             network_number: 0,

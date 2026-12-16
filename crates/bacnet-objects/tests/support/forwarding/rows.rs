@@ -159,10 +159,10 @@ pub const QUERIES: &[(&str, Query)] = &[
 ];
 
 pub const COMMANDS: &[(&str, Command)] = &[
-    ("device_authority_internal", |o| {
+    ("device_authority", |o| {
         format!(
             "{:?}",
-            o.device_authority_internal()
+            o.device_authority()
                 .map(|device| device.object_identifier())
         )
     }),

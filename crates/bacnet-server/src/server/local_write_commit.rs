@@ -115,7 +115,7 @@ impl<T: TransportPort + 'static> LocalWriter<'_, T> {
                 let recipient_sink = property == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT
                     && db
                         .get_mut(oid)
-                        .and_then(|object| object.device_authority_internal())
+                        .and_then(|object| object.device_authority())
                         .is_some();
                 (!recipient_sink).then(|| {
                     audit_reporter::WriteAudit::local(

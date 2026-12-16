@@ -3,6 +3,7 @@
 use super::super::*;
 use crate::server::test_transport::{SendMode, SentFrame, StartMode, TestTransport};
 use bacnet_encoding::{apdu::decode_apdu, npdu::decode_npdu};
+use bacnet_objects::host::AuditReporterState;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::{
     analog::AnalogInputObject,
@@ -486,14 +487,10 @@ async fn try_servers_claiming(
             let target = oid(ObjectType::DEVICE, instance);
             let operations = reporters
                 .iter()
-                .map(AuditReporterObject::configuration_internal)
+                .map(AuditReporterObject::configuration)
                 .find(|configuration| configuration.monitors(target))
                 .map(|configuration| configuration.auditable_operations);
-            let mut device = db
-                .get_mut(&target)
-                .unwrap()
-                .device_authority_internal()
-                .unwrap();
+            let mut device = db.get_mut(&target).unwrap().device_authority().unwrap();
             device.provision_audit_recipient(recipient.clone())?;
             if let DeviceSelection::Mirrored(_) = selection {
                 device.set_audit_policy(bacnet_objects::audit::ObjectAuditPolicy {

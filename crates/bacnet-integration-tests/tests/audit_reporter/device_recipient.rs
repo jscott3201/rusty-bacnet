@@ -16,7 +16,7 @@ async fn device_recipient_bip_address_change_delivers_to_both_real_loggers() {
         let mut db = database(10);
         db.get_mut(&oid(ObjectType::DEVICE, 10))
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 20)))
             .unwrap();

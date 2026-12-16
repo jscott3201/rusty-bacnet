@@ -4,8 +4,10 @@ use super::routers::{Hop, SourceRoute, SourceRouters, routed_unicast};
 use super::*;
 use bacnet_network::network_number::LocalNetworkNumber;
 use bacnet_objects::clock::ClockFrame;
-use bacnet_objects::database::{AuditOwnership, EventSequence};
-use bacnet_objects::device::{AuditRecipientChangeSink, AuditWriteSource};
+use bacnet_objects::host::{
+    AuditOwnership, AuditProtection, AuditRecipientChangeSink, AuditWriteSource, DeviceRuntime,
+    EventSequence,
+};
 use bacnet_transport::port::GroupDestinations;
 use bacnet_types::enums::{ConfirmedServiceChoice, ErrorClass, ErrorCode};
 use bacnet_types::error::RemoteError;
@@ -283,7 +285,7 @@ impl SourceRecipient {
             }
         };
         db.get_mut(&self.device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
             .filter(|authority| authority.object_identifier() == self.device)
             .ok_or_else(denied)?
             .write_audit_recipient(None, value, None, None)
@@ -328,11 +330,11 @@ impl SourceRecipient {
         let sink: Arc<dyn AuditRecipientChangeSink> = self.clone();
         if let Some(mut authority) = db
             .get_mut(&self.device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
         {
             authority.uninstall_audit_recipient(&sink);
         }
-        db.release_audit_internal(&self.owner);
+        db.release_audit(&self.owner);
     }
     fn commit_recipient(
         &self,

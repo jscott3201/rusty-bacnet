@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_objects::host::AuditReporterState;
 use bacnet_objects::{
     audit::AuditReporterObject,
     binary::BinaryValueObject,
@@ -284,7 +285,7 @@ async fn target_reporter_aggregate_late_admission_failure_is_atomic_and_releases
         .unwrap()
         .audit_reporter()
         .unwrap()
-        .configuration_internal();
+        .configuration();
     let permits: Vec<_> = (0..63)
         .map(|_| {
             fixture
@@ -332,7 +333,7 @@ async fn target_reporter_aggregate_late_admission_failure_is_atomic_and_releases
             .unwrap()
             .audit_reporter()
             .unwrap()
-            .configuration_internal(),
+            .configuration(),
         before
     );
     assert!(records(&fixture).is_empty());
@@ -475,13 +476,7 @@ async fn target_reporter_recipient_pair_has_one_elected_owner_and_fences_every_c
             let db = fixture.server.db.read().await;
             db.find_by_type(ObjectType::AUDIT_REPORTER)
                 .iter()
-                .map(|id| {
-                    db.get(id)
-                        .unwrap()
-                        .audit_reporter()
-                        .unwrap()
-                        .status_internal()
-                })
+                .map(|id| db.get(id).unwrap().audit_reporter().unwrap().status())
                 .collect()
         };
         let before: Vec<_> = statuses

@@ -286,7 +286,6 @@ mod file {
         /// reaches disk: the state is gone when the process ends, so never
         /// use this outside tests.
         #[cfg(feature = "test-support")]
-        #[doc(hidden)]
         pub fn in_memory(memory: crate::durable::MemoryFiles) -> Self {
             let mut store = Self::new("in-memory").expect("a path that isn't empty");
             store.file.keep_in(memory);

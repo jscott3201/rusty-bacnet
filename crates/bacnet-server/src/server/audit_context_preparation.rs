@@ -1,7 +1,7 @@
 //! Fallible context suitability checks before canonical configuration publication.
 use super::event_recipient_route::ConfirmedRecipientRoute;
 use super::*;
-use bacnet_objects::audit::{AuditReporterConfiguration, AuditReporterStatus};
+use bacnet_objects::host::{AuditReporterConfiguration, AuditReporterStatus};
 
 pub(super) fn validate_summary(
     status: &Arc<AuditReporterStatus>,

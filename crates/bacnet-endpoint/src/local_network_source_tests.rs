@@ -58,7 +58,7 @@ async fn unstarted_source(recipient: BACnetRecipient, port_number: Option<u16>) 
     let mut db = identity.build_database().unwrap();
     db.get_mut(&device)
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(recipient)
         .unwrap();

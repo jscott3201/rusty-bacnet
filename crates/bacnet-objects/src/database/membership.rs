@@ -41,10 +41,9 @@ use crate::schedule::ScheduleWrite;
 use crate::traits::BACnetObject;
 
 /// Called when a change of membership queues work, so a server can take it
-/// (`ObjectDatabase::take_membership_work_internal`). It runs under the
-/// caller's exclusive access to the database, so it must not wait for that
-/// access itself.
-#[doc(hidden)]
+/// ([`take_membership_work`](crate::host::MembershipChanges::take_membership_work)).
+/// It runs under the caller's exclusive access to the database, so it must
+/// not wait for that access itself.
 pub type MembershipWaker = dyn Fn() + Send + Sync;
 
 /// The queue behind [`MembershipWork`], and the waker to call when it grows.
@@ -57,7 +56,6 @@ pub(super) struct MembershipQueue {
 }
 
 /// What changes of membership left for the server since it last took them.
-#[doc(hidden)]
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct MembershipWork {
     /// Objects whose readable state the changes altered, each owing COV:
@@ -83,24 +81,21 @@ impl MembershipWork {
     }
 }
 
-impl ObjectDatabase {
-    /// Install the callback a change of membership that queues work calls,
-    /// or remove it with `None`. The bundled server installs one at start.
-    #[doc(hidden)]
-    pub fn set_membership_waker_internal(&mut self, waker: Option<Arc<MembershipWaker>>) {
+impl crate::host::MembershipChanges for ObjectDatabase {
+    fn set_membership_waker(&mut self, waker: Option<Arc<MembershipWaker>>) {
         self.membership.waker = waker;
     }
 
-    /// Take the work changes of membership queued since the last call.
-    #[doc(hidden)]
-    pub fn take_membership_work_internal(&mut self) -> MembershipWork {
+    fn take_membership_work(&mut self) -> MembershipWork {
         MembershipWork {
             changed: core::mem::take(&mut self.membership.changed),
             schedule_retries: core::mem::take(&mut self.membership.schedule_retries),
             relinquishes: core::mem::take(&mut self.membership.relinquishes),
         }
     }
+}
 
+impl ObjectDatabase {
     /// Queue the NULLs `removed`, the object just taken out under `oid`,
     /// owes the slots it holds, when it lends a
     /// [`ScheduleRunner`](crate::traits::ScheduleRunner) or a

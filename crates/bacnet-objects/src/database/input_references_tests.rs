@@ -6,6 +6,7 @@
 use super::*;
 use crate::accumulator::{AccumulatorObject, PulseConverterObject};
 use crate::analog::AnalogInputObject;
+use crate::host::MembershipChanges;
 use crate::value_types::IntegerValueObject;
 use bacnet_types::enums::{EngineeringUnits, Reliability};
 use bacnet_types::primitives::StatusFlags;
@@ -79,7 +80,7 @@ fn a_missing_object_faults_the_converter_until_it_is_added() {
     assert_eq!(reliability(&db, pc1()), Reliability::CONFIGURATION_ERROR);
     assert!(fault(&db, pc1()));
     // Judged at its own add, so nothing is owed for COV yet.
-    assert!(db.take_membership_work_internal().is_empty());
+    assert!(db.take_membership_work().is_empty());
 
     // An Accumulator's Present_Value is an Unsigned: the fault clears when
     // it arrives, and the converter is owed a COV pass.
@@ -89,13 +90,13 @@ fn a_missing_object_faults_the_converter_until_it_is_added() {
     .unwrap();
     assert_eq!(reliability(&db, pc1()), Reliability::NO_FAULT_DETECTED);
     assert!(!fault(&db, pc1()));
-    assert_eq!(db.take_membership_work_internal().changed, [pc1()]);
-    assert!(db.take_membership_work_internal().is_empty());
+    assert_eq!(db.take_membership_work().changed, [pc1()]);
+    assert!(db.take_membership_work().is_empty());
 
     // Deleting it brings the fault back.
     db.remove(&acc1()).unwrap();
     assert_eq!(reliability(&db, pc1()), Reliability::CONFIGURATION_ERROR);
-    assert_eq!(db.take_membership_work_internal().changed, [pc1()]);
+    assert_eq!(db.take_membership_work().changed, [pc1()]);
 }
 
 #[test]
@@ -411,7 +412,7 @@ fn a_changed_converter_wakes_the_server_once_per_queued_change() {
     let mut db = ObjectDatabase::new();
     let wakes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&wakes);
-    db.set_membership_waker_internal(Some(Arc::new(move || {
+    db.set_membership_waker(Some(Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     })));
     db.add(converter(Some(present_value(acc1())))).unwrap();
@@ -433,5 +434,5 @@ fn a_changed_converter_wakes_the_server_once_per_queued_change() {
     ))
     .unwrap();
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
-    assert_eq!(db.take_membership_work_internal().changed, [pc1()]);
+    assert_eq!(db.take_membership_work().changed, [pc1()]);
 }

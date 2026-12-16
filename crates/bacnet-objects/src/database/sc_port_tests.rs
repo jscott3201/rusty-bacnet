@@ -4,6 +4,7 @@
 use super::*;
 use crate::DeviceIdentity;
 use crate::file::FileObject;
+use crate::host::HostedDatabase;
 use crate::network_port::{NetworkPortObject, ScCertificateFiles, ScPortProfile};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{NetworkType, PropertyIdentifier as P, ScHubConnectorState};
@@ -285,7 +286,7 @@ fn a_served_database_keeps_its_certificate_files() {
     let mut db = at_24();
     db.publish_sc_ports_internal(None, &pems(), [0; 16])
         .unwrap();
-    let serving = db.serve_internal();
+    let serving = db.serve();
     let oid = file_oid(DEFAULT_FILES[0]);
     let Err(error) = db.remove(&oid) else {
         panic!("a served certificate File was removed");

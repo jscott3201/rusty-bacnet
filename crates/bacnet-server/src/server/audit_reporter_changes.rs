@@ -2,9 +2,11 @@
 use super::audit_reporter::{DeliveryCompletion, deliver, encode_notification, small_value};
 use super::*;
 use bacnet_objects::{
-    audit::{AuditReporterChangeSink, AuditReporterConfiguration, AuditReporterStatus},
     clock::ClockFrame,
-    device::AuditWriteSource,
+    host::{
+        AuditPolicyResolution, AuditReporterChangeSink, AuditReporterConfiguration,
+        AuditReporterStatus, AuditWriteSource,
+    },
 };
 use bacnet_types::{
     constructed::{AuditPropertyReference, BACnetAuditNotification, BACnetRecipient},
@@ -62,7 +64,7 @@ impl<T: TransportPort + 'static> AuditReporterChangeSink
                     || next.enabled()
                     || elected.as_ref().is_some_and(|owner| {
                         bacnet_objects::audit::ObjectAuditPolicy::default()
-                            .effective_internal(&owner.configuration)
+                            .effective(&owner.configuration)
                             .reports(AuditOperation::WRITE, Some(property), None)
                     });
                 if old != new && eligible {

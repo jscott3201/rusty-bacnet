@@ -1,7 +1,7 @@
 //! Source Audit of the client on the node's seat (#2617).
 //!
 //! The client hands the node every confirmed request of a service Table
-//! 19-5 maps to READ or WRITE (see `bacnet_client::client::SourceAuditor`).
+//! 19-5 maps to READ or WRITE (see `bacnet_client::host::SourceAuditor`).
 //! Here the request is admitted: once its turn at the destination is due,
 //! a slot from its lane's share of the 64 ([`super::slots`], #2652) and
 //! the turn with it. Then, under the database guard, the Reporter's
@@ -43,8 +43,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use bacnet_client::client::{AuditTarget, AuditedRequest, SourceAuditor};
-use bacnet_objects::audit::AuditDeliveryToken;
+use bacnet_client::host::{AuditTarget, AuditedRequest, SourceAuditor};
+use bacnet_objects::host::{AuditDeliveryToken, AuditReporterState, EventNumbers};
 use bacnet_types::bitstring::BACnetPriorityFilter;
 use bytes::Bytes;
 
@@ -295,7 +295,7 @@ impl SourceAudit {
             &reporter.property_metadata(),
             PropertyIdentifier::MONITORED_OBJECTS,
         ) {
-            reporter.status_internal().set_configured(false);
+            reporter.status().set_configured(false);
             return Err(Error::unsupported(
                 "source Audit does not support Monitored_Objects",
             ));
@@ -337,8 +337,8 @@ impl SourceAudit {
         {
             return Ok(None);
         }
-        let status = reporter.status_internal();
-        let confirmed = reporter.confirmed_internal();
+        let status = reporter.status();
+        let confirmed = reporter.confirmed();
         let route = runtime
             .recipient_route(db)
             .filter(|route| route.serves(confirmed));

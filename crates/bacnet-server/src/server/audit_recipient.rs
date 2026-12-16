@@ -5,10 +5,13 @@ use super::audit_reporter::{
 use super::*;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_objects::{
-    audit::{AuditReporterChangeSink, AuditReporterStatus, TargetAuditAssociation},
     clock::ClockFrame,
-    database::{AuditOwnership, EventSequence},
-    device::{AuditRecipientChangeSink, AuditWriteSource, DeviceAuthority},
+    device::DeviceAuthority,
+    host::{
+        AuditOwnership, AuditProtection, AuditRecipientChangeSink, AuditReporterChangeSink,
+        AuditReporterRuntime, AuditReporterState, AuditReporterStatus, AuditWriteSource,
+        DeviceRuntime, EventNumbers, EventSequence, TargetAuditAssociation,
+    },
 };
 use bacnet_types::constructed::BACnetRecipient;
 use bacnet_types::primitives::BACnetTimeStamp;
@@ -41,7 +44,7 @@ fn device_authority(
     device: ObjectIdentifier,
 ) -> Result<DeviceAuthority<'_>, Error> {
     db.get_mut(&device)
-        .and_then(|object| object.device_authority_internal())
+        .and_then(|object| object.device_authority())
         .filter(|authority| authority.object_identifier() == device)
         .ok_or_else(|| {
             Error::invalid_config("target Audit requires the identity's built-in Device")
@@ -67,7 +70,7 @@ fn reporter_status(
     db.get(selected)
         .and_then(|object| object.audit_reporter())
         .filter(|object| object.object_identifier() == *selected)
-        .map(|reporter| reporter.status_internal())
+        .map(|reporter| reporter.status())
         .ok_or_else(|| Error::invalid_config("invalid audit reporter: missing read capability"))
 }
 
@@ -80,7 +83,7 @@ pub(super) fn validate(
     let Some(profile) = &config.audit_reporters else {
         return Ok(());
     };
-    db.validate_audit_installation_internal()?;
+    db.validate_audit_installation()?;
     // The identity's Device is the audit identity, as it is every
     // notification's initiator (#2217). The installed runtime refuses new
     // Devices and protects this one while it lives.
@@ -153,7 +156,7 @@ impl<T: TransportPort + 'static> TargetAudit<T> {
             association: Arc::clone(&association),
             recipient: std::sync::Mutex::new(recipient),
             routes: Arc::clone(&routes),
-            sequence: db.event_sequence_internal(),
+            sequence: db.event_sequence(),
             network: Arc::clone(network),
             transactions: Arc::clone(transactions),
             max_apdu: u32::from(config.device.max_apdu_length()),
@@ -168,7 +171,7 @@ impl<T: TransportPort + 'static> TargetAudit<T> {
                 .install(&reporter_sink, &runtime.owner)?;
         }
         transactions.install_target_audit(association);
-        db.protect_audit_internal(&runtime.owner)?;
+        db.protect_audit(&runtime.owner)?;
         assert!(transactions.audit_routes.set(routes).is_ok());
         transactions.set_audit_owner(&runtime.owner);
         assert!(
@@ -207,7 +210,7 @@ impl<T: TransportPort + 'static> TargetAudit<T> {
         let sink: Arc<dyn AuditRecipientChangeSink> = self.clone();
         if let Some(mut authority) = db
             .get_mut(&self.device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
         {
             authority.uninstall_audit_recipient(&sink);
         }
@@ -220,7 +223,7 @@ impl<T: TransportPort + 'static> TargetAudit<T> {
                 authority.uninstall(&reporter_sink);
             }
         }
-        db.release_audit_internal(&self.owner);
+        db.release_audit(&self.owner);
     }
 
     fn commit(
@@ -409,7 +412,7 @@ impl<T: TransportPort> TargetAudit<T> {
 /// The task's future is created and boxed here rather than in the caller's
 /// poll frame (#953).
 pub(super) fn spawn_owned<F>(
-    owner: Option<Arc<bacnet_objects::database::AuditOwnership>>,
+    owner: Option<Arc<bacnet_objects::host::AuditOwnership>>,
     make: impl FnOnce() -> F,
 ) -> JoinHandle<()>
 where

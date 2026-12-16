@@ -78,11 +78,11 @@ alloc = [
     "dep:spinning_top",
 ]
 # Not a stable API: the file backends' in-memory mode
-# (`durable::MemoryFiles`, hidden), for the restore fuzz targets in
+# (`durable::MemoryFiles`), for the restore fuzz targets in
 # `fuzz/`, which then decode from memory without the file system (#2233),
 # and the lighting outputs' blink-warn count
-# (`ObjectDatabase::lighting_blink_count_internal`, hidden) for the server's
-# tests (#2924), and a claim token (`traits::ClaimToken::for_tests`, hidden)
+# (`ObjectDatabase::lighting_blink_count`) for the server's
+# tests (#2924), and a claim token (`traits::ClaimToken::for_tests`)
 # for the wrapper forwarding tests, which lets any caller tell an object a
 # claim its database doesn't hold (#2882), and a claim past the BACnet/SC
 # ports' refusal of revision 24

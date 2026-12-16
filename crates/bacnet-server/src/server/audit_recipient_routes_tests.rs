@@ -1,5 +1,6 @@
 //! Target route resolution must never reenter caller transport code after startup.
 use super::*;
+use bacnet_objects::host::EventNumbers;
 
 #[tokio::test]
 async fn audit_target_routes_are_callback_free_after_startup() {

@@ -1,6 +1,7 @@
 //! Timestamp and late-preparation failures at the same immediate owner.
 use super::*;
 use bacnet_objects::clock::{ClockFrame, ClockReader};
+use bacnet_objects::host::EventNumbers;
 use bacnet_types::primitives::{Date, Time};
 
 struct FixedClock;
