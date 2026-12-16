@@ -331,8 +331,8 @@ impl ServerConfig {
 
     /// The policy asked about each change to a BACnet/SC port (#2852), the
     /// one rule for the gate and the PICS: the installed policy, when it
-    /// decides such changes and [`MutationPolicy`](crate::mutation::MutationPolicy)
-    /// lets writes reach it. `None` refuses every change unasked.
+    /// decides such changes and [`MutationPolicy`] lets writes reach it.
+    /// `None` refuses every change unasked.
     pub(crate) fn sc_port_change_decider(&self) -> Option<&Arc<dyn ServerPolicy>> {
         let reached = self.mutation_policy == crate::mutation::MutationPolicy::Permissive;
         (self.policy.as_ref()).filter(|policy| reached && policy.decides_sc_port_changes())
