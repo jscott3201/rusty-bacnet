@@ -997,6 +997,14 @@ it sent nothing, else `timeout`.
   reaches its own socket (see Port sharing in [CLI.md](CLI.md#port-sharing)).
   To watch an agent's work, give the TUI a profile of its own, or attach
   the agent to the TUI ([below](#attached-to-the-tui)).
+- A live server checks the profile's workspace before it reads or writes
+  anything there, as the TUI's listener does (#2969), and doesn't start on
+  one others could reach. On Unix the workspace must be a directory of
+  yours, not a symbolic link, and one of yours with a looser mode than 0700
+  is narrowed to 0700, with a line on stderr saying so. On Windows it must
+  pass the listener's rules for who may list or change it
+  ([below](#attached-to-the-tui)); nothing is narrowed there. The error
+  says what to change.
 - `--passive` builds no client; only `bacnet_discover` (which refuses to
   send) and `bacnet_decode` are listed, and only the session and ledger
   resources.

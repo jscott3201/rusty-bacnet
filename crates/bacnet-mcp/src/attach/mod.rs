@@ -110,6 +110,18 @@ use crate::policy::{ArmMode, Policy, Workspace, WritePolicy};
 use crate::server::Shared;
 use sessions::Sessions;
 
+/// Check that the profile workspace `dir`, which must exist, is private to
+/// this user, as [`Listener::bind`] does before it listens there: a server
+/// that keeps its ledger, audit log and plan count in it, as
+/// `bacnet mcp serve` does, asks first (#2969). On Unix it must be a real
+/// directory of this user's, and one looser than 0700 is narrowed to it. On
+/// Windows only this user, SYSTEM and Administrators may list or change it
+/// or what is made in it, and nothing is narrowed. The error says what to
+/// change.
+pub fn check_workspace(dir: &Path) -> Result<(), AttachError> {
+    platform::check_workspace(dir)
+}
+
 /// How many agents may be attached at once; another is refused.
 pub const MAX_AGENTS: usize = 8;
 

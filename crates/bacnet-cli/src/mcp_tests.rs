@@ -531,3 +531,69 @@ fn writes_never_refuses_a_profile_that_offers_agents_writes() {
         assert_eq!(serve(&store).unwrap().writes.mode, mode);
     }
 }
+
+/// A link at `link` to the directory `real`: a symbolic link, or on Windows
+/// a junction, which needs no privilege.
+fn link_dir(real: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(real, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, real])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// `mcp serve` of the authorized profile `site` in `store`, up to its
+/// transport: what it would serve, or why it doesn't.
+fn serving_site(store: &Store) -> Result<PathBuf, String> {
+    let cli = ["bacnet", "mcp", "serve", "--stdio", "--profile", "site"];
+    from_profile(&crate::tui::profile::tests::cli(&cli), store, "site").map(|(_, _, dir)| dir)
+}
+
+/// The stdio server checks an existing workspace as the TUI's listener does
+/// (#2969): one that is a link to somewhere else is refused, saying what to
+/// change, with nothing made where it points; the same directory put there
+/// itself is served.
+#[test]
+fn serving_refuses_a_workspace_that_is_a_link() {
+    let (_dir, store) = store_with(Some(McpSection::default()));
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let workspace = store.workspace_path("site").unwrap();
+    std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+    link_dir(elsewhere.path(), &workspace);
+
+    let error = serving_site(&store).unwrap_err();
+    assert!(
+        error.contains("symbolic link") && error.contains(&workspace.display().to_string()),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+
+    #[cfg(unix)]
+    std::fs::remove_file(&workspace).unwrap();
+    #[cfg(windows)]
+    std::fs::remove_dir(&workspace).unwrap();
+    assert_eq!(serving_site(&store).unwrap(), workspace);
+}
+
+/// A workspace of this user's that others may open, is narrowed to 0700 before the server serves from it, as
+/// the TUI's listener narrows it.
+#[cfg(unix)]
+#[test]
+fn serving_narrows_a_loose_workspace() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_dir, store) = store_with(Some(McpSection::default()));
+    authorize(&store, "site", &mut typed(true, Some("site"))).unwrap();
+    let workspace = store.workspace("site").unwrap();
+    let loose = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(&workspace, loose).unwrap();
+    serving_site(&store).unwrap();
+    let mode = std::fs::metadata(&workspace).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+}

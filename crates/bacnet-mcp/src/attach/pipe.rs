@@ -185,23 +185,38 @@ pub(super) struct Preflight {
     descriptor: Descriptor,
 }
 
+/// Check that `dir` is a private workspace: the part of [`preflight`] a
+/// server without a pipe needs.
+pub(super) fn check_workspace(dir: &Path) -> Result<(), AttachError> {
+    private_to_us(dir)?;
+    Ok(())
+}
+
+/// This user's SID, once nobody else (SYSTEM and Administrators aside)
+/// may list or change the workspace `dir`, or what is made in it.
+fn private_to_us(dir: &Path) -> Result<Sid, AttachError> {
+    let owner = win32::own_sid()
+        .map_err(|e| format!("cannot tell which user this process runs as: {e}"))?;
+    win32::check_private_dir(dir, &owner).map_err(|e| {
+        format!(
+            "the workspace {shown} {e}; MCP is not served from it. Only your account, SYSTEM \
+             and Administrators may have access to it: `icacls \"{shown}\"` shows who does, \
+             and `icacls \"{shown}\" /inheritance:r /grant:r \"%USERNAME%:(OI)(CI)F\"` \
+             takes away what it inherited; `icacls \"{shown}\" /remove:g NAME` takes out an \
+             entry set on it for NAME",
+            shown = dir.display()
+        )
+    })?;
+    Ok(owner)
+}
+
 /// This user's SID, the workspace's salt and the pipe's owner-only
 /// descriptor.
 /// Refused when other users may list the workspace, or when its salt
 /// file is not this user's alone or is corrupt; the salt is made when
 /// the workspace has none.
 pub(super) fn preflight(dir: &Path) -> Result<Preflight, AttachError> {
-    let owner =
-        win32::own_sid().map_err(|e| format!("cannot tell which user this TUI runs as: {e}"))?;
-    win32::check_private_dir(dir, &owner).map_err(|e| {
-        format!(
-            "the workspace {shown} {e}; not listening for MCP. Only your account, SYSTEM \
-             and Administrators may have access to it: `icacls \"{shown}\"` shows who does, \
-             and `icacls \"{shown}\" /inheritance:r /grant:r \"%USERNAME%:(OI)(CI)F\"` \
-             leaves only you",
-            shown = dir.display()
-        )
-    })?;
+    let owner = private_to_us(dir)?;
     let descriptor = Descriptor::owner_only(&owner)
         .map_err(|e| format!("cannot make the MCP pipe's security descriptor: {e}"))?;
     let salt = salt::load_or_create(dir)?;

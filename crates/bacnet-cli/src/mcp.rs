@@ -238,7 +238,9 @@ const FLAGS_WITH_PROFILE: &str = "transport flags can't change an authorized pro
 
 /// The profile's transport and policy, checked: it must be authorized for
 /// MCP, for this table and these transport settings, and the command line
-/// may not change them. And its workspace, made if missing.
+/// may not change them. And its workspace, made if missing, and else
+/// checked as the TUI's listener checks it, before anything in it is read
+/// or written (#2969).
 fn from_profile(
     cli: &Cli,
     store: &Store,
@@ -257,6 +259,7 @@ fn from_profile(
     let args = profile.transport_args()?;
     let mut policy = policy(&section, false)?;
     let dir = store.workspace(name)?;
+    bacnet_mcp::attach::check_workspace(&dir).map_err(|e| e.to_string())?;
     if section.mcp_writes == McpChoice::Elicit {
         let (transport, local) = local(&args);
         let workspace = Workspace {
