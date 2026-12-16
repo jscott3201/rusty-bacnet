@@ -9,6 +9,9 @@
 //! [`BACnetClient`](crate::client::BACnetClient)'s builders, or a node with
 //! `bacnet-endpoint`, and use their public API instead.
 //!
+//! [`NodeClient`] is sealed: only this crate's client implements it.
+//! [`SourceAuditor`] is a callback, which the node implements.
+//!
 //! - [`NodeClient`]: starting a client whose requests its node audits.
 //! - [`SourceAuditor`]: the node's side, which such a client hands each
 //!   request its Reporter may cover.

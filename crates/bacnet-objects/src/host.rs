@@ -10,8 +10,53 @@
 //! the object types' own methods, and serve a database with
 //! `bacnet-server`, `bacnet-endpoint` or `bacnet-device-core`.
 //!
-//! The traits are implemented for this crate's own types only, and their
-//! methods run where those types keep their state.
+//! The traits with methods to call are sealed: they are implemented for this
+//! crate's own types only, and run where those types keep their state. Two
+//! traits are callbacks instead, which the server and the endpoint
+//! implement: [`AuditReporterChangeSink`] and [`AuditRecipientChangeSink`].
+//!
+//! A type of another crate can hold a database and call a sealed trait's
+//! methods on it:
+//!
+//! ```
+//! use bacnet_objects::database::ObjectDatabase;
+//! use bacnet_objects::host::{HostedDatabase, Serving};
+//!
+//! struct Mine(ObjectDatabase);
+//!
+//! let mine = Mine(ObjectDatabase::new());
+//! let serving: Serving = mine.0.serve();
+//! assert!(mine.0.is_served());
+//! ```
+//!
+//! but it can't implement one. This is the same example with that `impl`
+//! added:
+//!
+//! ```compile_fail,E0277
+//! use bacnet_objects::database::ObjectDatabase;
+//! use bacnet_objects::host::{HostedDatabase, Serving};
+//!
+//! struct Mine(ObjectDatabase);
+//!
+//! impl HostedDatabase for Mine {
+//!     fn bind_local_device(
+//!         &mut self,
+//!         device: Option<bacnet_types::primitives::ObjectIdentifier>,
+//!     ) {
+//!         self.0.bind_local_device(device);
+//!     }
+//!     fn serve(&self) -> Serving {
+//!         self.0.serve()
+//!     }
+//!     fn undo_refused_start(&mut self) {
+//!         self.0.undo_refused_start();
+//!     }
+//! }
+//!
+//! let mine = Mine(ObjectDatabase::new());
+//! let serving: Serving = mine.0.serve();
+//! assert!(mine.0.is_served());
+//! ```
 //!
 //! - [`HostedDatabase`] and [`Serving`]: the Device a database speaks for
 //!   while it is served, and the mark that it is.

@@ -57,7 +57,9 @@ pub trait AuditReporterRuntime<'a>: Sealed + Sized {
     fn with_source_owner(self, owner: &'a Weak<AuditOwnership>) -> Self;
 
     /// Have `sink` take the Reporter's changes for as long as `owner`
-    /// lives. Both are held weakly.
+    /// lives. Both are held weakly. Refuses, with WRITE_ACCESS_DENIED, a
+    /// Reporter another runtime still holds
+    /// ([`validate_installation`](AuditReporterAuthority::validate_installation)).
     fn install(
         &mut self,
         sink: &Arc<dyn AuditReporterChangeSink>,
@@ -95,7 +97,9 @@ pub trait DeviceRuntime: Sealed {
 
     /// Have `sink`, held weakly, take the changes of the Device's Audit
     /// recipient. The Device serves Audit_Notification_Recipient while it
-    /// is there.
+    /// is there. Refuses what
+    /// [`validate_audit_recipient_installation`](Self::validate_audit_recipient_installation)
+    /// does.
     fn install_audit_recipient(
         &mut self,
         sink: &Arc<dyn AuditRecipientChangeSink>,
