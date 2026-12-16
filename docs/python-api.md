@@ -8205,7 +8205,7 @@ except OSError as e:
 - `"stopping"`: a stop under way, or a stop that failed and awaits another `stop()`: a client called while its `stop()` runs or after one that failed (until a `stop()` succeeds), an endpoint asked for a client while its last one stops or failed to, a router a `close()` was asked of;
 - `"closed"`: an endpoint's client or server once the endpoint closed (a restarted endpoint hands out new ones), a `routing_table()` query whose client stopped under it, a router whose cleanup failed, or whose `BACnetRouter` is gone, for a stack still on it.
 
-A cancelled start (`"endpoint startup cancelled by close"`, `"router startup cancelled by close or disposal"`) is not a state and stays a plain `RuntimeError`, as do calls on the wrong event loop or from inside a server callback, a closed event loop and an exiting interpreter. A `BacnetStateError`'s `state` tells a call made too early or too late from a failure on the network, without reading the message:
+A start that a close cancelled (`"node startup cancelled by close"`, `"endpoint startup cancelled by close"`, `"router startup cancelled by close or disposal"`) is not a state and stays a plain `RuntimeError`, as do calls on the wrong event loop or from inside a server callback, a closed event loop and an exiting interpreter. A `BacnetStateError`'s `state` tells a call made too early or too late from a failure on the network, without reading the message:
 
 ```python
 from rusty_bacnet import BacnetStateError, BacnetTimeoutError
@@ -8638,13 +8638,21 @@ Reporter and the sink's Audit Log added again, or the start raises
 `ValueError`; an Audit Log added again keeps its parent and forwards to it.
 See [Audit configuration across runs](#audit-configuration-across-runs).
 
-A start opens the link before it puts the objects in the node's database: on
-BACnet/SC it reads the TLS files and waits for the hub, on MS/TP it opens the
-serial port. A start that fails there, is cancelled there or meets a `close()`
-there gives the objects back. One cancelled after that finishes, then stops
-the run, and its objects are spent: add them again before the next start. The
-awaiting call sees `CancelledError` either way; an `add_*` of an object given
-back raises `ValueError` as a duplicate.
+A start checks the configuration before it opens the link, so a fault there
+(`reinit_password` without `on_reinitialize`, a source Audit Reporter that was
+not added) dials no hub and opens no serial port. It opens the link before it
+puts the objects in the node's database: on BACnet/SC it reads the TLS files
+and waits for the hub, on MS/TP it opens the serial port. A start that fails
+there, is cancelled there or meets a `close()` there gives the objects back.
+One cancelled after that finishes, then stops the run, and its objects are
+spent: add them again before the next start. A cancelled start raises
+`CancelledError`; one that meets a `close()` raises
+`RuntimeError("node startup cancelled by close")`. An `add_*` of an object
+given back raises `ValueError` as a duplicate.
+
+What a cancelled start gives back returns a moment after the cancel, so an
+`add_*` or a `start()` straight after it can be refused as still in progress.
+`await node.close()` first: it waits for that start to end.
 
 A start can also be refused once the node runs. It then stops the node and
 gives the objects back as well. When the node doesn't stop, or the objects

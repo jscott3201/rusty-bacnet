@@ -180,17 +180,27 @@ fn the_serial_port_opens_at_each_start_and_a_close_releases_it() {
 /// serial port and gives the objects back.
 #[test]
 fn a_start_refused_for_its_configuration_opens_no_serial_port() {
-    for (script, refusal) in [
+    let source = "mutation_policy='read_only', source_audit_reporter=reporter, \
+                  audit_recipient=to_device_9";
+    for (keywords, script, refusal) in [
+        // The Rust server builder's own check.
+        (
+            "reinit_password='secret'",
+            "",
+            "reinit_password needs on_reinitialize",
+        ),
         // Two recipients for one Device.
         (
+            source,
             "node.server.add_audit_reporter(1, 'Source', audit_level='none', \
              auditable_operations=0)\n\
              node.server.configure_audit_recipient(to_device_9)\n",
             "one Audit recipient",
         ),
         // The source Audit Reporter was never added, or without its level.
-        ("", "Audit Reporter 1, which was not added"),
+        (source, "", "Audit Reporter 1, which was not added"),
         (
+            source,
             "node.server.add_audit_reporter(1, 'Source')\n",
             "added without audit_level",
         ),
@@ -209,11 +219,11 @@ fn a_start_refused_for_its_configuration_opens_no_serial_port() {
         });
         run(
             &globals,
-            "to_device_9 = {'kind': 'device', 'object_identifier': device_9}\n\
-             node = BACnetNode.mstp(2719, serial_port='injected', mac=3, \
-             mutation_policy='read_only', source_audit_reporter=reporter, \
-             audit_recipient=to_device_9)\n\
-             node.server.add_analog_input(1, 'AI 1')\n",
+            &format!(
+                "to_device_9 = {{'kind': 'device', 'object_identifier': device_9}}\n\
+                 node = BACnetNode.mstp(2719, serial_port='injected', mac=3, {keywords})\n\
+                 node.server.add_analog_input(1, 'AI 1')\n"
+            ),
         );
         with_node(&globals, |node| {
             let NodeLink::Mstp(link) = &node.config.link else {

@@ -330,7 +330,7 @@ fn an_undone_start_says_when_the_node_did_not_stop() {
     });
     Python::attach(|py| {
         let text = raised.to_string();
-        assert!(text.contains("stopping the node again failed"), "{text}");
+        assert!(text.contains("stopping the node failed"), "{text}");
         assert!(text.contains(STUCK), "{text}");
         assert!(!text.contains("given back"), "{text}");
         let cause = raised.cause(py).map(|cause| cause.to_string());

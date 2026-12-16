@@ -32,6 +32,7 @@ fn construct(
             refuse_on_silent(&device.given(), false)?;
             refuse_on_silent(link.device_keywords(), false)?;
             server.refuse_on_silent()?;
+            requests.check_silent()?;
             (None, None)
         }
         Some(instance) => {

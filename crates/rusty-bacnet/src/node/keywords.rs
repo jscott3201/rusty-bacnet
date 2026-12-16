@@ -135,6 +135,22 @@ impl RequestKeywords {
         })
     }
 
+    /// What only a silent node's settings must hold: an APDU the client can
+    /// receive of at least 50 octets, the least a request can state, and a
+    /// segment timeout. On a node with a Device the identity is held to both.
+    pub(crate) fn check_silent(&self) -> PyResult<()> {
+        let least = bacnet_encoding::apdu::MINIMUM_MESSAGE_SIZE;
+        if self.max_apdu < least {
+            return Err(PyValueError::new_err(format!(
+                "max_apdu must be at least {least}, got {}",
+                self.max_apdu
+            )));
+        }
+        self.settings(true)
+            .validate()
+            .map_err(|error| PyValueError::new_err(error.to_string()))
+    }
+
     /// The node's request settings: on a silent node with the segment
     /// timeout, which a node with a Device takes from its identity.
     pub(crate) fn settings(&self, silent: bool) -> bacnet_endpoint::RequestSettings {

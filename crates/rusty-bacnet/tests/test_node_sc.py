@@ -129,8 +129,8 @@ class ScNodeTests(ClientScFixture):
     async def close_node(self, owner):
         await asyncio.wait_for(owner.close(), 10)
 
-    async def started_hub(self):
-        hub = self.hub()
+    async def started_hub(self, **overrides):
+        hub = self.hub(**overrides)
         self.addAsyncCleanup(self.stop_hub, hub)
         await asyncio.wait_for(hub.start(), 5)
         return await hub.url()
@@ -223,6 +223,20 @@ class ScNodeTests(ClientScFixture):
                     while True:
                         await asyncio.wait_for(events.__anext__(), 10)
 
+    async def test_events_nobody_took_stay_with_their_run(self):
+        # Each run reaches another hub, so a connect says whose it is.
+        relay = await self.relay(await self.started_hub())
+        owner = self.node(relay.url)
+        await asyncio.wait_for(owner.start(), 10)
+        await asyncio.wait_for(owner.close(), 10)
+        second = b"\x02\0\0\0\0\x0b"
+        relay.resume(await self.started_hub(vmac=second))
+        await asyncio.wait_for(owner.start(), 10)
+        events = await owner.client.connection_events()
+        await asyncio.wait_for(owner.close(), 10)
+        connects = [event.hub_vmac async for event in events if event.kind == "connected"]
+        self.assertEqual(connects, [second])
+
     async def test_a_start_stopped_during_the_dial_gives_the_objects_back(self):
         relay = await self.relay(await self.started_hub())
         owner = self.node(relay.url)
@@ -239,7 +253,8 @@ class ScNodeTests(ClientScFixture):
                         await start
                 await asyncio.wait_for(owner.close(), 10)
                 if how == "closed":
-                    with self.assertRaises((rb.BacnetError, RuntimeError, asyncio.CancelledError)):
+                    with self.assertRaisesRegex(RuntimeError,
+                                                "^node startup cancelled by close$"):
                         await start
                 self.assert_holds_ai1(owner)
                 relay.resume()
@@ -269,22 +284,60 @@ class ScNodeTests(ClientScFixture):
         with self.assertRaisesRegex(ValueError, "one Audit recipient"):
             await owner.start()
 
-    async def test_the_source_reporter_is_selected_over_the_open_link(self):
-        # The Rust node checks the Reporter and its VMAC binding once the
-        # link is open; a refusal there gives the objects back too.
+    async def test_a_start_refused_for_its_configuration_dials_no_hub(self):
         sink = ObjectIdentifier(ObjectType.DEVICE, 2619)
-        owner = self.node(await self.started_hub(), mutation_policy="read_only",
-                          source_audit_reporter=REPORTER,
-                          audit_recipient={"kind": "device", "object_identifier": sink},
-                          audit_device_bindings=[(sink, "02:00:00:00:00:08")])
-        owner.server.add_analog_input(1, "AI 1")
-        with self.assertRaisesRegex(ValueError, "Audit Reporter 1, which was not added"):
-            await asyncio.wait_for(owner.start(), 10)
-        self.assert_holds_ai1(owner)
+        source = {"mutation_policy": "read_only", "source_audit_reporter": REPORTER,
+                  "audit_recipient": {"kind": "device", "object_identifier": sink},
+                  "audit_device_bindings": [(sink, "02:00:00:00:00:08")]}
+        relay = await self.relay(await self.started_hub())
+
+        async def refused(owner, error, text):
+            owner.server.add_analog_input(1, "AI 1")
+            with self.assertRaisesRegex(error, text):
+                await asyncio.wait_for(owner.start(), 10)
+            self.assertEqual(relay.connections, [])
+            self.assert_holds_ai1(owner)
+
+        await refused(self.node(relay.url, reinit_password="secret"),
+                      rb.BacnetError, "reinit_password needs on_reinitialize")
+        levelless = self.node(relay.url, **source)
+        levelless.server.add_audit_reporter(1, "Source")
+        await refused(levelless, ValueError, "Audit Reporter 1, which was added without")
+        owner = self.node(relay.url, **source)
+        await refused(owner, ValueError, "Audit Reporter 1, which was not added")
+        # The same node, its Reporter added, dials and starts.
         owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
                                         auditable_operations=1)
         await asyncio.wait_for(owner.start(), 10)
+        self.assertEqual(len(relay.connections), 1)
         self.assertIsNone(await owner.server.report_device_reset_local())
+
+    async def test_the_receive_limits_reach_the_link(self):
+        # One origin's twelve What-Is-Network-Number messages, through the
+        # hub, then a heartbeat whose answer shows the link has taken them.
+        done = asyncio.Event()
+
+        async def hub(reader, writer, connect):
+            await self.accept_sc(writer, connect)
+            for index in range(12):
+                await self.send_frame(writer, b"\x01\x08" + (index + 10).to_bytes(2, "big") +
+                                      b"\x02\0\0\0\0\x04" + b"\x01\x80\x12")
+            await self.send_frame(writer, b"\x0a\0\x44\x55")
+            while (await self.frame(reader, True))[1] != b"\x0b\0\x44\x55":
+                pass
+            done.set()
+            await asyncio.Event().wait()
+
+        url = await self.raw_peer(hub)
+        for limits, dropped in (({}, (0, 0)), ({"control_rate_limit": (1, 1)}, (9, 11))):
+            with self.subTest(limits=limits):
+                done.clear()
+                owner = self.node(url, **limits)
+                await asyncio.wait_for(owner.start(), 10)
+                await asyncio.wait_for(done.wait(), 10)
+                drops = (await owner.client.sc_npdu_drop_counts())["control_rate_drops"]
+                self.assertTrue(dropped[0] <= drops <= dropped[1], drops)
+                await self.close_node(owner)
 
 
 if __name__ == "__main__":

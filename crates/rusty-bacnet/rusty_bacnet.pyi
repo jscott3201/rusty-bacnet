@@ -12146,17 +12146,25 @@ class BACnetNode:
     N"). An Audit Log added again under its instance keeps its parent and
     forwards to it.
 
-    A start opens the link before it puts the objects in the node's
-    database: on BACnet/SC it reads the TLS files and waits for the hub, on
-    MS/TP it opens the serial port. So a start that fails there, is
-    cancelled there or meets a ``close()`` there gives the objects back. One
-    cancelled after that finishes, then stops the run, and its objects are
-    spent: add them again before the next start. The awaiting call sees
-    CancelledError either way; an ``add_*`` of an object given back raises
-    ValueError as a duplicate. When a start is refused once the node runs
-    and its objects can't be given back, or the node doesn't stop, the
-    error is a RuntimeError that says so, with the refusal as its
-    ``__cause__``.
+    A start checks the configuration before it opens the link, so a fault
+    there dials no hub and opens no serial port. It opens the link before it
+    puts the objects in the node's database: on BACnet/SC it reads the TLS
+    files and waits for the hub, on MS/TP it opens the serial port. So a
+    start that fails there, is cancelled there or meets a ``close()`` there
+    gives the objects back. One cancelled after that finishes, then stops
+    the run, and its objects are spent: add them again before the next
+    start. A cancelled start raises CancelledError; one that meets a
+    ``close()`` raises RuntimeError ("node startup cancelled by close"). An
+    ``add_*`` of an object given back raises ValueError as a duplicate.
+
+    What a cancelled start gives back returns a moment after the cancel, so
+    an ``add_*`` or a ``start()`` straight after it can be refused as still
+    in progress: ``await node.close()`` first, which waits for that start
+    to end.
+
+    When a start is refused once the node runs and its objects can't be
+    given back, or the node doesn't stop, the error is a RuntimeError that
+    says so, with the refusal as its ``__cause__``.
 
     Each constructor takes its link's keywords without a link prefix
     (``hub``, not ``sc_hub``), and a keyword of another link is a

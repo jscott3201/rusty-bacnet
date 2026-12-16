@@ -292,7 +292,7 @@ async fn give_back(
 fn refused_start(error: PyErr, stopped: Option<bacnet_types::error::Error>, kept: Kept) -> PyErr {
     let mut also = Vec::new();
     if let Some(stopped) = stopped {
-        also.push(format!("stopping the node again failed ({stopped})"));
+        also.push(format!("stopping the node failed ({stopped})"));
     }
     if let Kept::Lost = kept {
         also.push(

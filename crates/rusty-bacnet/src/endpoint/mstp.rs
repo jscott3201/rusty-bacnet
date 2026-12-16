@@ -348,7 +348,7 @@ impl PyMstpEndpoint {
             lifecycle
                 .start(false, |objects| config.prepare(objects))
                 .await
-                .map_err(owner_error)?;
+                .map_err(|error| owner_error("endpoint", error))?;
             crate::py_async::attach(|py| Ok(py.None()))
         })
     }
@@ -357,7 +357,10 @@ impl PyMstpEndpoint {
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let lifecycle = self.lifecycle.clone();
         crate::py_async::future_into_py(py, async move {
-            lifecycle.close().await.map_err(owner_error)?;
+            lifecycle
+                .close()
+                .await
+                .map_err(|error| owner_error("endpoint", error))?;
             crate::py_async::attach(|py| Ok(py.None()))
         })
     }
@@ -375,7 +378,7 @@ impl PyMstpEndpoint {
             lifecycle
                 .start(true, |objects| config.prepare(objects))
                 .await
-                .map_err(owner_error)?;
+                .map_err(|error| owner_error("endpoint", error))?;
             Ok(self_ref)
         })
     }

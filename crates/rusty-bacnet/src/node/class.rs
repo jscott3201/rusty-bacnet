@@ -21,6 +21,8 @@ use bacnet_endpoint::link::LinkSpec;
 use bacnet_endpoint::{NodeBuilder, StartError};
 use bacnet_objects::object_profile::FileTagsPersistence;
 use bacnet_objects::traits::BACnetObject;
+use bacnet_server::host::NodeServerBuilder;
+use bacnet_server::server::ServerBuilder;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -29,7 +31,7 @@ use super::keywords::RequestKeywords;
 use super::links::NodeLink;
 use super::running::{NodeStart, Session};
 use super::source_audit::SourceAuditKeywords;
-use super::{Lifecycle, Running, not_running, owner_error};
+use super::{Lifecycle, Running, not_running};
 use crate::app_transport::AppTransport;
 use crate::client::{BACnetClient, ClientInner, Owner, SeatSettings};
 use crate::errors::to_py_err;
@@ -169,7 +171,7 @@ fn built_objects(
 /// server builder with the server's settings.
 pub(crate) type Served = (
     bacnet_objects::database::ObjectDatabase,
-    bacnet_server::server::ServerBuilder<AppTransport>,
+    ServerBuilder<AppTransport>,
 );
 
 /// One start's preparation: what it builds the Rust node from.
@@ -183,8 +185,19 @@ struct Prepare {
 
 impl Prepare {
     /// Build the Rust node: take the server's objects and settings, check
-    /// the Device they will stand beside, open the link, then put the
-    /// objects in the database and build the node over both.
+    /// them and the Device they will stand beside, open the link, then put
+    /// the objects in the database and build the node over both.
+    ///
+    /// A configuration fault is refused before the link opens, so it dials
+    /// no hub and opens no serial port. What the Rust node's build and start
+    /// check without I/O is checked by then: at construction (the queue, the
+    /// request settings, `max_apdu`, the revision and the registered port
+    /// against the link, the source Audit bindings), in
+    /// [`StartPlan::take`] (the Audit configuration against the objects),
+    /// in [`device_objects`] (one Audit recipient), and in
+    /// [`check_server`] (the server's settings). The Rust node checks them
+    /// all again. Its checks of the database find nothing more: each `add_*`
+    /// call held its object to the claimed revision and to the link's VMAC.
     ///
     /// Opening a BACnet/SC link waits for its hub, so the objects go in the
     /// database only after it: until then a start that fails, or that a
@@ -216,6 +229,7 @@ impl Prepare {
                 let builder =
                     taken.builder(bacnet_server::server::BACnetServer::generic_builder())?;
                 let own = device_objects(device, &taken)?;
+                check_server(&config, device, &builder).map_err(to_py_err)?;
                 (Some(taken), Some((device, own, builder)))
             }
             _ => (None, None),
@@ -264,6 +278,33 @@ impl Prepare {
             },
         ))
     }
+}
+
+/// Make the Rust node's own check of a server `builder` beside `device`,
+/// which its start makes once the link is open, before it opens: the
+/// password and handler rules, the policies and the budgets, with the
+/// node's timing. No database is given: [`Prepare::run`] says why that
+/// leaves nothing out.
+fn check_server(
+    config: &NodeConfig,
+    device: &NodeDevice,
+    builder: &ServerBuilder<AppTransport>,
+) -> Result<(), bacnet_types::error::Error> {
+    let requests = config.requests.settings(false);
+    let node = bacnet_endpoint_core::host::NodeDevice {
+        client: true,
+        client_max_apdu_length: device.identity.max_apdu_length(),
+        apdu_timeout: requests.apdu_timeout(),
+        apdu_retries: requests.apdu_retries(),
+    };
+    let link = bacnet_server::host::NodeLink {
+        capacity: config.link.capacity(device.identity.instance()),
+        // Asked of device bindings' addresses, which only a B/IP server
+        // has: that node's start asks its link before it binds.
+        is_group: &|_| false,
+        bip_broadcast: None,
+    };
+    builder.check_node(&device.identity, node, &link, None)
 }
 
 /// The objects a start of a node with `device` builds itself, which the
@@ -350,6 +391,12 @@ where
     Box::pin(builder.build()).await
 }
 
+/// What a node's start or close failed with, as
+/// [`owner_error`](super::owner_error) words it.
+fn node_error(error: super::lifecycle::LifecycleError<PyErr>) -> PyErr {
+    super::owner_error("node", error)
+}
+
 #[pymethods]
 impl PyBACnetNode {
     /// Refused: a node is made by its link's constructor,
@@ -392,7 +439,7 @@ impl PyBACnetNode {
             lifecycle
                 .start(false, move |_| prepare.run())
                 .await
-                .map_err(owner_error)?;
+                .map_err(node_error)?;
             crate::py_async::attach(|py| Ok(py.None()))
         })
     }
@@ -401,7 +448,7 @@ impl PyBACnetNode {
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let lifecycle = self.lifecycle.clone();
         crate::py_async::future_into_py(py, async move {
-            lifecycle.close().await.map_err(owner_error)?;
+            lifecycle.close().await.map_err(node_error)?;
             crate::py_async::attach(|py| Ok(py.None()))
         })
     }
@@ -415,7 +462,7 @@ impl PyBACnetNode {
             lifecycle
                 .start(true, move |_| prepare.run())
                 .await
-                .map_err(owner_error)?;
+                .map_err(node_error)?;
             Ok(node)
         })
     }

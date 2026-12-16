@@ -102,6 +102,16 @@ class ConstructionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "describes the node's Device"):
                     silent(**keyword)
 
+    def test_a_silent_node_refuses_settings_no_request_can_use(self):
+        for keyword, text in (({"max_apdu": 10}, "^max_apdu must be at least 50, got 10"),
+                              ({"max_apdu": 49}, "^max_apdu must be at least 50, got 49"),
+                              ({"apdu_segment_timeout_ms": 0}, "(?i)segment.*timeout"),
+                              ({"apdu_segment_timeout_ms": 2**64 - 1}, "(?i)segment.*timeout")):
+            with self.subTest(keyword=keyword):
+                with self.assertRaisesRegex(ValueError, text):
+                    silent(**keyword)
+        silent(max_apdu=50)
+
     def test_a_silent_node_takes_the_request_and_client_keywords(self):
         owner = silent(apdu_timeout_ms=2000, apdu_retries=0, apdu_segment_timeout_ms=1000,
                        min_request_interval_ms=5, queue_capacity=8, max_apdu=480,
@@ -301,7 +311,7 @@ class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
         owner = node(reinit_password="secret")
         with self.assertRaisesRegex(rb.BacnetError, "reinit_password needs on_reinitialize"):
             await owner.start()
-        # The Rust node refused it once it held the objects: they are back.
+        # Refused before the link opened, with the objects kept.
         with self.assertRaisesRegex(ValueError, "duplicate"):
             owner.server.add_analog_input(1, "AI 1")
         await owner.close()

@@ -2446,7 +2446,10 @@ ValueError there today), which belongs with the Python work.
 after each activation that changes the operational certificate, and
 serves it read-only in the signing request File; a key the builder
 refuses refuses claim 24 at start. These land with the claim-24
-conditions.
+conditions. A Python node opens its link before it fills the database
+(#2617), so a stored certificate set must be restored inside the SC
+link's open, from the port list: the database is filled only after the
+dial. Until then a stored set is refused at start.
 
 ## 7. Identity
 
