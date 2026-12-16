@@ -33,6 +33,7 @@ pub(super) const SPEC: Spec = Spec {
                   broad discovery in the server's policy, at most one a minute: give a range \
                   (1000-1999) otherwise. A directed Who-Is counts too, unless its address is \
                   a device already discovered (an unknown address may be a subnet broadcast). \
+                  On B/IP its address may be no broadcast, multicast, loopback or own address. \
                   When the policy names the devices it may reach, the range must lie inside \
                   them. names: true also reads each listed device's \
                   name. send: false only lists what is known. A later page (next_cursor) sends \
@@ -342,6 +343,14 @@ async fn who_is<T: TransportPort + 'static>(
                 .station_mac(address)
                 .await
                 .map_err(|e| invalid(e.to_string()))?;
+            // Known device or not, as a survey checks its BBMDs (#2969).
+            if let Some(why) = super::bbmd::no_station(client, &mac) {
+                return Err(invalid(format!(
+                    "{address} is no one device's address ({}): a directed Who-Is goes to one \
+                     device; scope local asks this network",
+                    why.as_str()
+                )));
+            }
             Discover::directed(DeviceAddress::local(&mac).map_err(invalid)?.into())
         }
         (Scope::Global, ..) => {

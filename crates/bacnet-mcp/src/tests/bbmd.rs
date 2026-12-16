@@ -100,7 +100,10 @@ async fn hostile_bbmd(peer: SocketAddrV4, extra: &[SocketAddrV4]) -> SocketAddrV
 }
 
 /// A server over `low`, under `policy`, and an agent connected to it.
-fn serve(low: &Arc<BACnetClient<BipTransport>>, policy: Policy) -> Agent {
+pub(super) fn serve<T: TransportPort + 'static>(
+    low: &Arc<BACnetClient<T>>,
+    policy: Policy,
+) -> Agent {
     let client = Client::new(Arc::clone(low), Arc::new(policy.request_limits()));
     let mcp = McpServer::new(Some(client), policy, "tester").unwrap();
     Agent::connect(mcp).0
