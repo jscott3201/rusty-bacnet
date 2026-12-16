@@ -473,7 +473,9 @@ fn serve_with_a_profile_refuses_the_share_port_flag() {
 /// `mcp_writes = "elicit"` (#2969) is refused before anyone is asked: by
 /// `authorize`, which records nothing, and by `serve`, whether or not an
 /// earlier release authorized it. The message names both keys. Its
-/// workspace isn't made, so nothing was locked or sent.
+/// workspace isn't made, so nothing was locked or sent. Either change the
+/// message gives lets the authorized profile serve as it stands, so the
+/// message asks for no new authorization.
 #[test]
 fn writes_never_refuses_a_profile_that_offers_agents_writes() {
     use crate::tui::profile::Safety;
@@ -500,6 +502,7 @@ fn writes_never_refuses_a_profile_that_offers_agents_writes() {
         ] {
             assert!(error.contains(key), "{error}");
         }
+        assert!(!error.contains("bacnet mcp authorize"), "{error}");
     };
 
     store.save("site", &never(offering.clone()), true).unwrap();
@@ -582,8 +585,38 @@ fn serving_refuses_a_workspace_that_is_a_link() {
     assert_eq!(serving_site(&store).unwrap(), workspace);
 }
 
-/// A workspace of this user's that others may open, is narrowed to 0700 before the server serves from it, as
-/// the TUI's listener narrows it.
+/// Authorizing a plan checks the workspace the same way before it starts the
+/// plan's write count there (#2969): one that is a link is refused, with no
+/// count written where it points and no consent recorded.
+#[test]
+fn authorizing_a_plan_refuses_a_workspace_that_is_a_link() {
+    use crate::tui::profile::mcp::McpPlan;
+    let (_dir, store) = store_with(Some(McpSection {
+        mcp_writes: McpChoice::Elicit,
+        plan: Some(McpPlan {
+            devices: vec!["1201".into()],
+            properties: vec!["present-value".into()],
+            priority_min: 8,
+            priority_max: 16,
+            max_writes: 5,
+            hours: 1,
+            reason: None,
+        }),
+        ..McpSection::default()
+    }));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let workspace = store.workspace_path("site").unwrap();
+    std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+    link_dir(elsewhere.path(), &workspace);
+
+    let error = authorize(&store, "site", &mut typed(true, Some("site"))).unwrap_err();
+    assert!(error.to_string().contains("symbolic link"), "{error}");
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    assert!(!authorized(&store));
+}
+
+/// A workspace of this user's that others may open is narrowed to 0700
+/// before the server serves from it, as the TUI's listener narrows it.
 #[cfg(unix)]
 #[test]
 fn serving_narrows_a_loose_workspace() {

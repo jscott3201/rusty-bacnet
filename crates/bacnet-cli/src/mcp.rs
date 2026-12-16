@@ -214,8 +214,7 @@ fn writes_agree(name: &str, profile: &Profile) -> Result<(), String> {
     Err(format!(
         "profile {name} sets writes = \"never\" in [safety], so mcp_writes = \"elicit\" in [mcp] \
          can't offer an agent writes: take mcp_writes, mcp_arm and [mcp.plan] out to serve it \
-         read-only, or set writes = \"session\" to allow writes, then run `bacnet mcp authorize \
-         --profile {name}` in a terminal"
+         read-only, or set writes = \"session\" to allow writes"
     ))
 }
 
@@ -536,7 +535,10 @@ pub(crate) fn authorize(store: &Store, name: &str, confirm: &mut dyn Confirm) ->
     if section.mcp_writes == McpChoice::Elicit
         && let Some(plan) = plan_grant(section)?
     {
-        plan.start_budget(&store.workspace(name)?)?;
+        // Where the count goes is checked first, as serving checks it.
+        let dir = store.workspace(name)?;
+        bacnet_mcp::attach::check_workspace(&dir)?;
+        plan.start_budget(&dir)?;
     }
     store.save(name, &profile, false)?;
     // stderr, as the question was: an explicit write, not a print.
