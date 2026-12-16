@@ -501,6 +501,68 @@ pub(super) fn data(
     Some((items, ends.len()))
 }
 
+/// What a BACnet/SC port's Command_Validation_Result says of the last
+/// VALIDATE_CHANGES written to its Command (#2852): whether the changes
+/// waiting on the port passed, and why not. [`Verdict::of`] reads it from
+/// the value's octets; a value that isn't one BACnetHealth keeps them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The changes passed: the result is OBJECT and SUCCESS.
+    Passed(BACnetHealth),
+    /// They didn't: the result's class and code say why, and its property
+    /// and details, when the device gives them, where.
+    Failed(BACnetHealth),
+    /// The value isn't one BACnetHealth: its octets, as read.
+    Undecoded(Vec<u8>),
+}
+
+impl Verdict {
+    /// The verdict `octets`, a Command_Validation_Result as read, hold.
+    pub fn of(octets: &[u8]) -> Self {
+        match decode_health(octets, 0) {
+            Ok((health, end)) if end == octets.len() => {
+                match health.result == (ErrorClass::OBJECT, ErrorCode::SUCCESS) {
+                    true => Self::Passed(health),
+                    false => Self::Failed(health),
+                }
+            }
+            _ => Self::Undecoded(octets.to_vec()),
+        }
+    }
+
+    /// Whether the changes passed.
+    pub fn passed(&self) -> bool {
+        matches!(self, Self::Passed(_))
+    }
+
+    /// The value, when it decoded.
+    pub fn health(&self) -> Option<&BACnetHealth> {
+        match self {
+            Self::Passed(health) | Self::Failed(health) => Some(health),
+            Self::Undecoded(_) => None,
+        }
+    }
+}
+
+impl core::fmt::Display for Verdict {
+    /// `passed`, or `failed`, then the value as a read shows it; or
+    /// `undecoded` and the octets in hex. A device's details are cut and
+    /// quoted as in a read.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let texts = super::StateTexts::default();
+        let format = ValueFormat::new(
+            bacnet_types::enums::ObjectType::NETWORK_PORT,
+            &texts,
+            super::Floats::Display,
+        );
+        match self {
+            Self::Passed(value) => write!(f, "passed: {}", health(&format, value).0),
+            Self::Failed(value) => write!(f, "failed: {}", health(&format, value).0),
+            Self::Undecoded(octets) => write!(f, "undecoded: {}", Hex::lower(octets)),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "sc_port_tests.rs"]
 mod tests;

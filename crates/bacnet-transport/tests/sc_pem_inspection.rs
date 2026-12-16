@@ -462,3 +462,33 @@ fn file_reads_preserve_errno_bound_size_and_retain_only_owned_observations() {
         })
     ));
 }
+
+/// Basic constraints are read as the certificate states them: a CA's
+/// marked one, absence as no CA, and a repeated or broken extension as
+/// unknown rather than either.
+#[test]
+fn basic_constraints_say_whether_a_certificate_is_a_ca_s() {
+    let ca = |is_ca| {
+        let mut p = params();
+        p.is_ca = is_ca;
+        inspect(&certificate(p).0).ca
+    };
+    let unconstrained = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    assert_eq!(ca(unconstrained), Some(true));
+    assert_eq!(ca(rcgen::IsCa::ExplicitNoCa), Some(false));
+    assert_eq!(ca(rcgen::IsCa::NoCa), Some(false));
+    let constraints = [2, 5, 29, 19];
+    // SEQUENCE { BOOLEAN TRUE }, as a CA's states it.
+    let marked = vec![0x30, 0x03, 0x01, 0x01, 0xff];
+    for extensions in [
+        vec![marked.clone(), marked.clone()],
+        vec![vec![0xff]],
+        vec![[marked.as_slice(), &[0]].concat()],
+    ] {
+        let mut p = params();
+        p.custom_extensions = (extensions.into_iter())
+            .map(|value| extension(&constraints, value))
+            .collect();
+        assert_eq!(inspect(&certificate(p).0).ca, None);
+    }
+}

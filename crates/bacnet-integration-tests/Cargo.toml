@@ -9,8 +9,10 @@ publish = false
 [features]
 ipv6 = ["bacnet-transport/ipv6"]
 ethernet = ["bacnet-transport/ethernet"]
-# Builds the website's BACnet/SC policy program (guide-sc-operator-policy).
-sc-tls = ["bacnet-server/sc-tls", "bacnet-transport/sc-tls"]
+# Builds the website's BACnet/SC policy program (guide-sc-operator-policy),
+# and runs the high-level client's BACnet/SC certificate steps
+# (sc_port_certificates).
+sc-tls = ["bacnet-server/sc-tls", "bacnet-transport/sc-tls", "bacnet-ops/sc-tls"]
 
 [dependencies]
 bacnet-endpoint.workspace = true
@@ -31,6 +33,8 @@ bacnet-bip-codec.workspace = true
 bacnet-test-support.workspace = true
 # The high-level client over an endpoint node's client (endpoint_full_client).
 bacnet-ops.workspace = true
+# The certificates of the BACnet/SC tests (sc_port_certificates).
+bacnet-test-pki.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
 # Fixed waits before a Network-Number-Is answer (network_number_answers).
 bacnet-network = { workspace = true, features = ["test-support"] }

@@ -1,0 +1,347 @@
+//! A BACnet/SC port's certificates on another device (#2852, design note
+//! §6.6 and §8): put a certificate in one of the port's Files, have the
+//! device judge what waits, then put it in force. Each step is its own
+//! [`Device`](crate::Device) call, so a front end shows what each one did
+//! before the next:
+//!
+//! 1. [`Device::sc_port`](crate::Device::sc_port) reads the port: that it
+//!    is a BACnet/SC port, and which File holds each of its certificates
+//!    ([`ScPortFiles`]), as the device names them;
+//! 2. [`Device::stage_sc_certificate`](crate::Device::stage_sc_certificate)
+//!    (`sc-tls`) checks a certificate before anything is sent
+//!    ([`check_certificate`]), then writes File_Size 0 to the slot's File
+//!    and the certificate from its start, as the device takes a certificate
+//!    only whole into an empty File; the change waits;
+//! 3. [`Device::validate_sc_port`](crate::Device::validate_sc_port) writes
+//!    VALIDATE_CHANGES to the port's Command and reads the verdict
+//!    ([`Verdict`]), which changes nothing;
+//! 4. [`Device::activate_changes`](crate::Device::activate_changes) sends
+//!    ReinitializeDevice ACTIVATE_CHANGES: the device puts every change
+//!    waiting on its ports in force, and a BACnet/SC port then drops its
+//!    connections and connects again under what it now runs. A client that
+//!    reaches the device through that port's hub, or through the device's
+//!    own hub, loses it until it does. Nothing on the client's side can
+//!    undo an activation, so no call runs to it on its own.
+//!
+//! A device refuses each write and the activation unless its own policy
+//! allows the change for this client (Clause 12.56 as Addendum 135-2020cc
+//! amends it; a device of this stack denies by default). A refusal comes
+//! back as [`OpsError::Refused`](crate::OpsError::Refused), with nothing
+//! changed. The writes go as every write does: to the place a following
+//! handle holds, never elsewhere, and never twice.
+
+use std::fmt;
+
+use bacnet_types::enums::{NetworkType, ObjectType, PropertyIdentifier};
+use bacnet_types::primitives::ObjectIdentifier;
+
+use crate::device::DeviceAddress;
+use crate::error::OpsError;
+use crate::label::{kebab, object_label};
+
+pub use bacnet_ops_core::format::sc_port::Verdict;
+
+/// One of a BACnet/SC port's certificate Files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CertificateSlot {
+    /// Operational_Certificate_File: the port's own certificate, for the
+    /// key the device holds.
+    Operational,
+    /// Issuer_Certificate_Files element 1: a CA certificate the port
+    /// trusts.
+    FirstIssuer,
+    /// Issuer_Certificate_Files element 2: the other CA certificate.
+    SecondIssuer,
+}
+
+impl CertificateSlot {
+    /// Every slot, in the order the port names them.
+    pub const ALL: [Self; 3] = [Self::Operational, Self::FirstIssuer, Self::SecondIssuer];
+
+    /// Whether it holds a CA certificate.
+    pub const fn is_issuer(self) -> bool {
+        !matches!(self, Self::Operational)
+    }
+
+    /// The port's property naming its File, and the array element.
+    pub const fn property(self) -> (PropertyIdentifier, Option<u32>) {
+        match self {
+            Self::Operational => (PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE, None),
+            Self::FirstIssuer => (PropertyIdentifier::ISSUER_CERTIFICATE_FILES, Some(1)),
+            Self::SecondIssuer => (PropertyIdentifier::ISSUER_CERTIFICATE_FILES, Some(2)),
+        }
+    }
+
+    /// How a front end names it: `operational`, `issuer-1` or `issuer-2`,
+    /// which [`FromStr`](std::str::FromStr) reads back.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Operational => "operational",
+            Self::FirstIssuer => "issuer-1",
+            Self::SecondIssuer => "issuer-2",
+        }
+    }
+}
+
+impl fmt::Display for CertificateSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::str::FromStr for CertificateSlot {
+    type Err = OpsError;
+
+    fn from_str(text: &str) -> Result<Self, OpsError> {
+        let wanted = text.trim().to_ascii_lowercase();
+        (Self::ALL.into_iter().find(|slot| slot.name() == wanted)).ok_or_else(|| {
+            OpsError::parse(
+                "certificate slot",
+                text,
+                "a slot is operational, issuer-1 or issuer-2".into(),
+            )
+        })
+    }
+}
+
+/// A BACnet/SC port as [`Device::sc_port`](crate::Device::sc_port) read it:
+/// the Files its certificates are in, as the device names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScPortFiles {
+    /// Where the device answered.
+    pub device: DeviceAddress,
+    /// The Network Port.
+    pub port: ObjectIdentifier,
+    /// The File each [`CertificateSlot`] is in, in [`CertificateSlot::ALL`]
+    /// order.
+    pub certificates: [ObjectIdentifier; 3],
+    /// The File the port's signing request is in, when it names one.
+    pub signing_request: Option<ObjectIdentifier>,
+    /// Whether changes wait on the port, when it says.
+    pub changes_pending: Option<bool>,
+}
+
+impl ScPortFiles {
+    /// The File `slot` is in.
+    pub fn file(&self, slot: CertificateSlot) -> ObjectIdentifier {
+        let [operational, first, second] = self.certificates;
+        match slot {
+            CertificateSlot::Operational => operational,
+            CertificateSlot::FirstIssuer => first,
+            CertificateSlot::SecondIssuer => second,
+        }
+    }
+}
+
+/// A certificate a device took into one of its port's Files
+/// ([`Device::stage_sc_certificate`](crate::Device::stage_sc_certificate)).
+/// It waits on the port until an activation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Staged {
+    /// Where it went.
+    pub device: DeviceAddress,
+    /// The Network Port.
+    pub port: ObjectIdentifier,
+    /// The slot.
+    pub slot: CertificateSlot,
+    /// The File it went into.
+    pub file: ObjectIdentifier,
+    /// The certificate's SHA-256 fingerprint: the digest of its DER, as
+    /// `openssl x509 -fingerprint -sha256` prints it. A log or an audit
+    /// record names the certificate by it.
+    pub sha256: [u8; 32],
+    /// How many octets of PEM text went.
+    pub octets: usize,
+}
+
+/// What a device said of the changes waiting on a BACnet/SC port
+/// ([`Device::validate_sc_port`](crate::Device::validate_sc_port)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Validation {
+    /// Where it answered.
+    pub device: DeviceAddress,
+    /// The Network Port.
+    pub port: ObjectIdentifier,
+    /// Its Command_Validation_Result after the VALIDATE_CHANGES.
+    pub verdict: Verdict,
+}
+
+/// Why a step on a BACnet/SC port's certificates failed, other than a
+/// device's refusal or silence ([`OpsError::ScPort`]).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ScPortFault {
+    /// The object is not a BACnet/SC Network Port with certificate Files:
+    /// another object type (nothing sent), or a Network_Type other than
+    /// SECURE_CONNECT (the value read), as a device claiming a revision
+    /// before 24 reports a vendor's for its BACnet/SC port. Only the read
+    /// was sent.
+    NotScPort {
+        /// The object.
+        port: ObjectIdentifier,
+        /// Its Network_Type, for a Network Port.
+        network_type: Option<NetworkType>,
+    },
+    /// The port names no File for a certificate: a device that claims a
+    /// protocol revision before 24, or doesn't serve the property. Only the
+    /// read was sent.
+    NoCertificateFiles {
+        /// The Network Port.
+        port: ObjectIdentifier,
+        /// The property that named none.
+        property: PropertyIdentifier,
+    },
+    /// The input isn't a certificate `slot` takes; nothing was sent.
+    NotACertificate {
+        /// The slot it was for.
+        slot: CertificateSlot,
+        /// Why.
+        reason: &'static str,
+    },
+    /// The device took File_Size 0, and then the certificate's write
+    /// failed: the File is empty now, and the port's validation fails
+    /// until it holds a certificate again. Nothing is in force until an
+    /// activation.
+    Emptied {
+        /// The slot.
+        slot: CertificateSlot,
+        /// Its File.
+        file: ObjectIdentifier,
+        /// The write's failure.
+        source: Box<OpsError>,
+    },
+    /// The device took VALIDATE_CHANGES, and then reading
+    /// Command_Validation_Result failed.
+    VerdictUnread {
+        /// The Network Port.
+        port: ObjectIdentifier,
+        /// The read's failure.
+        source: Box<OpsError>,
+    },
+}
+
+impl ScPortFault {
+    /// The failure after an acknowledged step, when there was one.
+    pub fn source(&self) -> Option<&OpsError> {
+        match self {
+            Self::Emptied { source, .. } | Self::VerdictUnread { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ScPortFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotScPort {
+                port,
+                network_type: Some(kind),
+            } => write!(
+                f,
+                "{} is not a BACnet/SC port of protocol revision 24 or later: its network-type \
+                 is {}",
+                object_label(*port),
+                kebab(*kind)
+            ),
+            Self::NotScPort { port, .. } => {
+                write!(f, "{} is not a network port", object_label(*port))
+            }
+            Self::NoCertificateFiles { port, property } => write!(
+                f,
+                "{} names no certificate file in {} (a device at protocol revision 24 or later \
+                 does)",
+                object_label(*port),
+                kebab(*property)
+            ),
+            Self::NotACertificate { slot, reason } => {
+                write!(
+                    f,
+                    "not sent: not a certificate for the {slot} slot: {reason}"
+                )
+            }
+            Self::Emptied { slot, file, source } => write!(
+                f,
+                "{} ({slot}) was emptied, then the certificate's write failed: {source}; \
+                 it stays empty until a certificate is staged again",
+                object_label(*file)
+            ),
+            Self::VerdictUnread { port, source } => write!(
+                f,
+                "{} took validate-changes, but reading command-validation-result failed: {source}",
+                object_label(*port)
+            ),
+        }
+    }
+}
+
+/// Check `pem` as a certificate for `slot` before anything is sent: one
+/// PEM block labelled CERTIFICATE and nothing else, of at most 64 KiB
+/// ([`is_one_pem_block`](bacnet_types::sc_port::is_one_pem_block)), that
+/// the TLS library reads as an X.509 certificate
+/// ([`is_port_certificate`](bacnet_transport::sc_tls::is_port_certificate)).
+/// A private key, a signing request, a chain of several certificates and
+/// DER all fail. Then the kind its basic constraints state
+/// ([`ScInspectedCertificate::ca`](bacnet_transport::sc_tls::inspection::ScInspectedCertificate::ca)):
+/// an issuer slot takes a certificate marked as a CA's, and the
+/// operational slot one that isn't, as TLS refuses a CA's certificate as a
+/// peer's own. Its SHA-256 fingerprint comes back.
+///
+/// It guards against slips, and is not the device's judgement: whether the
+/// key is the device's, the chain verifies and the dates hold is the
+/// verdict [`Device::validate_sc_port`](crate::Device::validate_sc_port)
+/// reads.
+///
+/// # Errors
+///
+/// [`ScPortFault::NotACertificate`] saying why.
+#[cfg(feature = "sc-tls")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
+pub fn check_certificate(slot: CertificateSlot, pem: &[u8]) -> Result<[u8; 32], ScPortFault> {
+    use bacnet_transport::sc_tls::{certificate_sha256, inspection, is_port_certificate};
+    let refused = |reason| ScPortFault::NotACertificate { slot, reason };
+    if !bacnet_types::sc_port::is_one_pem_block(pem, "CERTIFICATE") {
+        return Err(refused(
+            "a certificate file holds one PEM block labelled CERTIFICATE and nothing else, \
+             of at most 64 KiB",
+        ));
+    }
+    let unread = "the TLS library does not read it as an X.509 certificate";
+    let (true, Some(sha256)) = (is_port_certificate(pem), certificate_sha256(pem)) else {
+        return Err(refused(unread));
+    };
+    // Its dates are not looked at, so any time will do.
+    let report =
+        inspection::inspect_sc_pem(pem, None, None, Some(0)).map_err(|_| refused(unread))?;
+    let ca = (report.certificates.first()).and_then(|certificate| certificate.ca);
+    match (slot.is_issuer(), ca) {
+        (true, Some(true)) | (false, Some(false)) => Ok(sha256),
+        (true, Some(false)) => Err(refused(
+            "its basic constraints do not mark it a CA's certificate, which an issuer slot holds",
+        )),
+        (false, Some(true)) => Err(refused(
+            "its basic constraints mark it a CA's certificate; the operational slot holds the \
+             port's own",
+        )),
+        (_, None) => Err(refused(
+            "its basic constraints are repeated or do not parse",
+        )),
+    }
+}
+
+/// `object` as a Network Port's identifier, or why it is not one.
+pub(crate) fn network_port(object: ObjectIdentifier) -> Result<ObjectIdentifier, OpsError> {
+    match object.object_type() == ObjectType::NETWORK_PORT {
+        true => Ok(object),
+        false => Err(OpsError::ScPort(ScPortFault::NotScPort {
+            port: object,
+            network_type: None,
+        })),
+    }
+}
+
+#[cfg(test)]
+#[path = "sc_port_tests.rs"]
+mod tests;

@@ -453,6 +453,7 @@ dependencies = [
  "bacnet-ops",
  "bacnet-server",
  "bacnet-services",
+ "bacnet-test-pki",
  "bacnet-test-support",
  "bacnet-transport",
  "bacnet-types",

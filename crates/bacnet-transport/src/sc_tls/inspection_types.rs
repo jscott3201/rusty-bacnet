@@ -175,6 +175,11 @@ pub struct ScInspectedCertificate {
     pub extended_key_usage: ScExtensionInspection,
     /// Deduplicated component findings, with no trust/acceptance verdict.
     pub findings: Vec<ScInspectionFinding>,
+    /// Whether its basic constraints say it is a CA's certificate:
+    /// `Some(false)` when the extension is absent or says not, `None` when
+    /// the certificate does not parse or the extension is repeated or does
+    /// not parse whole. What it says, not whether any verifier takes it.
+    pub ca: Option<bool>,
 }
 impl fmt::Debug for ScInspectedCertificate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -184,6 +189,7 @@ impl fmt::Debug for ScInspectedCertificate {
             .field("validity", &self.validity)
             .field("expiry", &self.expiry)
             .field("findings", &self.findings)
+            .field("ca", &self.ca)
             .finish_non_exhaustive()
     }
 }

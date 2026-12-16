@@ -527,3 +527,44 @@ fn identifiers_print_as_operators_write_them() {
         "none"
     );
 }
+
+/// A Command_Validation_Result reads as a verdict: OBJECT and SUCCESS
+/// passed, any other result failed with its property and details, and a
+/// value that isn't one whole BACnetHealth keeps its octets.
+#[test]
+fn a_validation_result_is_a_verdict() {
+    let passed = BACnetHealth {
+        timestamp: at(11, 0),
+        result: (ErrorClass::OBJECT, ErrorCode::SUCCESS),
+        property: None,
+        details: None,
+    };
+    let verdict = Verdict::of(&octets(std::slice::from_ref(&passed), encode_health));
+    assert!(verdict.passed());
+    assert_eq!(verdict.health(), Some(&passed));
+    assert_eq!(
+        verdict.to_string(),
+        "passed: at 2026-12-11 Fri 11:00, result object:success"
+    );
+
+    let expired = BACnetHealth {
+        timestamp: UNSPECIFIED_DATE_TIME,
+        result: (ErrorClass::SECURITY, ErrorCode::CERTIFICATE_EXPIRED),
+        property: Some(P::OPERATIONAL_CERTIFICATE_FILE),
+        details: Some("not after\u{1b}[2J".into()),
+    };
+    let verdict = Verdict::of(&octets(std::slice::from_ref(&expired), encode_health));
+    assert!(!verdict.passed());
+    assert_eq!(verdict, Verdict::Failed(expired));
+    let shown = verdict.to_string();
+    assert!(shown.starts_with("failed: at unspecified, result security:certificate-expired, property operational-certificate-file"), "{shown}");
+    assert!(!shown.chars().any(is_unsafe_on_screen), "{shown}");
+
+    let mut trailing = octets(&[passed], encode_health);
+    trailing.push(0x00);
+    let verdict = Verdict::of(&trailing);
+    assert!(!verdict.passed());
+    assert_eq!(verdict.health(), None);
+    assert!(verdict.to_string().starts_with("undecoded: "), "{verdict}");
+    assert_eq!(Verdict::of(&[]), Verdict::Undecoded(Vec::new()));
+}

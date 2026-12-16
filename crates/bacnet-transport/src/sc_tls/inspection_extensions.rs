@@ -5,7 +5,9 @@ use std::{
     net::{Ipv4Addr, Ipv6Addr},
 };
 use x509_parser::{
-    extensions::{ExtendedKeyUsage, GeneralName, KeyUsage, SubjectAlternativeName},
+    extensions::{
+        BasicConstraints, ExtendedKeyUsage, GeneralName, KeyUsage, SubjectAlternativeName,
+    },
     prelude::*,
 };
 
@@ -23,6 +25,7 @@ pub(super) fn inspect(cert: &X509Certificate<'_>, entry: &mut ScInspectedCertifi
         finding(&mut entry.findings, Area::Certificate, Kind::Truncated);
         return;
     }
+    entry.ca = ca(cert);
     let mut remaining = MAX_EXTENSION_BYTES;
     for (oid, area, output) in [
         (&[0x55, 0x1d, 0x11][..], Area::San, &mut entry.san),
@@ -62,6 +65,23 @@ pub(super) fn inspect(cert: &X509Certificate<'_>, entry: &mut ScInspectedCertifi
             Area::ExtendedKeyUsage => eku(extension.value, output, &mut entry.findings),
             Area::Certificate => unreachable!(),
         }
+    }
+}
+/// What `cert`'s basic constraints say of it being a CA's: `false` with
+/// the extension absent, nothing when it is repeated or does not parse
+/// whole.
+fn ca(cert: &X509Certificate<'_>) -> Option<bool> {
+    let mut matching = (cert.extensions().iter())
+        .filter(|extension| extension.oid.as_bytes() == [0x55, 0x1d, 0x13]);
+    let Some(extension) = matching.next() else {
+        return Some(false);
+    };
+    if matching.next().is_some() {
+        return None;
+    }
+    match BasicConstraints::from_der(extension.value) {
+        Ok(([], constraints)) => Some(constraints.ca),
+        _ => None,
     }
 }
 fn finding(findings: &mut Vec<ScInspectionFinding>, area: Area, kind: Kind) {
