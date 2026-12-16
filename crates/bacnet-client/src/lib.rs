@@ -5,6 +5,7 @@
 mod acks;
 pub mod client;
 pub mod discovery;
+pub mod host;
 pub mod log_reader;
 mod poll_gate;
 pub mod segmentation;

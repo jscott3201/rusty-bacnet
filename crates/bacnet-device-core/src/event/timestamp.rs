@@ -3,7 +3,8 @@
 //! reserved by a commit and confirmed once the commit succeeds.
 
 use bacnet_objects::clock::ClockFrame;
-use bacnet_objects::database::{EventSequenceReservation, ObjectDatabase};
+use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::{EventNumbers, EventSequenceReservation};
 use bacnet_types::primitives::BACnetTimeStamp;
 
 /// What the Device clock gave when an event timestamp was taken.

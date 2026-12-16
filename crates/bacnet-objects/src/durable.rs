@@ -180,7 +180,6 @@ pub(crate) use inline::SaveWriter;
 pub(crate) use thread::SaveWriter;
 
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
 pub use file::MemoryFiles;
 
 /// How long a staged write may wait for its request once its save has run.

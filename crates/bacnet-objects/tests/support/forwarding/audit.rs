@@ -3,10 +3,8 @@
 //! answers are objects the probe owns.
 
 use super::{Error, Probe};
-use bacnet_objects::audit::{
-    AuditLogForwarding, AuditLogNotificationSink, AuditLogStorage, AuditPolicyAuthority,
-    ObjectAuditPolicy,
-};
+use bacnet_objects::audit::{AuditLogNotificationSink, AuditLogStorage, ObjectAuditPolicy};
+use bacnet_objects::host::{AuditLogForwarding, AuditPolicyAuthority};
 use bacnet_objects::traits::{AuditLog, AuditPolicy, BACnetObject};
 use bacnet_types::constructed::BACnetDeviceObjectReference;
 use bacnet_types::enums::AuditLevel;

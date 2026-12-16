@@ -9,6 +9,7 @@ use super::cov_wire_test_support::*;
 use super::*;
 use crate::cov::CovSubscriptionTable;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
+use bacnet_objects::host::MembershipChanges;
 use bacnet_objects::multistate::MultiStateValueObject;
 use bacnet_objects::schedule::ScheduleObject;
 use bacnet_services::object_mgmt::{CreateObjectRequest, ObjectSpecifier};
@@ -100,7 +101,7 @@ async fn the_retry_writes_the_created_object_and_owes_cov_for_it() {
     );
     assert_eq!(committed.coarse, [msv(9), sch1()]);
     // The queue is empty once taken.
-    assert!(db.write().await.take_membership_work_internal().is_empty());
+    assert!(db.write().await.take_membership_work().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
@@ -114,7 +115,7 @@ async fn create_object_retries_the_refusal_before_its_answer() {
     );
     // Without the waker the background task never takes the queue, so only
     // the request's own settle, under its guard, can make the retry.
-    db.write().await.set_membership_waker_internal(None);
+    db.write().await.set_membership_waker(None);
     let mut body = BytesMut::new();
     CreateObjectRequest {
         object_specifier: ObjectSpecifier::Identifier(msv(9)),

@@ -8,6 +8,7 @@ use bacnet_objects::command_source::CommandOrigin;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device::{DeviceConfig, DeviceObject};
 use bacnet_objects::event::{EventStateChange, EventTransition, EventTransitionCommit};
+use bacnet_objects::host::HostedDatabase;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::enums::{EventState, ObjectType, PropertyIdentifier as P};
 use bacnet_types::primitives::{BACnetTimeStamp, ObjectIdentifier, PropertyValue};
@@ -68,7 +69,7 @@ pub(crate) fn commit_event_state(
 /// The server's `local_device::bind_database`: bind `db` to `identity`'s
 /// Device for good.
 pub(crate) fn bind_database(db: &mut ObjectDatabase, identity: &DeviceIdentity) {
-    db.bind_local_device_internal(Some(identity.device_oid()));
+    db.bind_local_device(Some(identity.device_oid()));
 }
 
 /// The server's `local_device::lower_device`: Device `instance`, named

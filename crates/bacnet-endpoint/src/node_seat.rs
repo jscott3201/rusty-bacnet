@@ -1,6 +1,7 @@
 //! The node's client: a `BACnetClient` on the node's link (#2617).
 use super::*;
 use bacnet_client::client::{BACnetClient, ClientOptions};
+use bacnet_client::host::NodeClient;
 use bacnet_endpoint_core::seat::{CLIENT_SEAT_QUEUE, ClientSeat, ClientSeatCounters, SeatRoles};
 
 impl<T: TransportPort + 'static> Node<T> {

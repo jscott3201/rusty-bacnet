@@ -4,12 +4,10 @@ use crate::sync::Mutex;
 use bacnet_types::enums::Reliability;
 
 /// Internal, object-instance-owned delivery health, independent of BACnet writes.
-#[doc(hidden)]
 #[derive(Default)]
 pub struct AuditReporterStatus(pub(super) Mutex<State>);
 
 /// Internal completion authority for one Reporter configuration and health epoch.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditDeliveryToken {
     configuration: u64,
@@ -31,6 +29,7 @@ pub(super) struct State {
 }
 
 impl AuditReporterStatus {
+    /// A copy of the Reporter's configuration.
     pub fn configuration(&self) -> AuditReporterConfiguration {
         self.0.lock().configuration.clone()
     }
@@ -38,7 +37,6 @@ impl AuditReporterStatus {
         self.0.lock().configuration.confirmed
     }
     /// Prepare all consequences before committing the complete configuration once.
-    #[doc(hidden)]
     pub fn commit_configuration<R>(
         &self,
         next: AuditReporterConfiguration,
@@ -70,14 +68,14 @@ impl AuditReporterStatus {
         state.configuration_epoch = configuration;
         Ok(result)
     }
-    #[doc(hidden)]
+    /// Note whether another enabled Reporter monitors an object this one
+    /// does, which is a CONFIGURATION_ERROR.
     pub fn set_overlap(&self, overlap: bool) {
         self.0.lock().overlap = overlap;
     }
     /// Reserve the next configuration and both delivery tokens atomically with
     /// a synchronous recipient commit. A failed preparation leaves health and
     /// configuration untouched. The closure must not reenter status or a queue.
-    #[doc(hidden)]
     pub fn commit_recipient_change<R>(
         &self,
         commit: impl FnOnce(bool, AuditDeliveryToken) -> Result<R, bacnet_types::error::Error>,
@@ -102,7 +100,6 @@ impl AuditReporterStatus {
     }
 
     /// Invalidate snapshots on actual configuration or database membership changes.
-    #[doc(hidden)]
     pub(crate) fn configuration_changed(&self) {
         let mut state = self.0.lock();
         state.configuration_epoch = state.configuration_epoch.saturating_add(1);
@@ -110,7 +107,6 @@ impl AuditReporterStatus {
 
     /// Instance-owned filter identity for memory-only resource-drop summaries.
     /// Any configuration change invalidates pending counts, including A-to-B-to-A.
-    #[doc(hidden)]
     pub fn auditing_failure_epoch(&self) -> Option<u64> {
         let state = self.0.lock();
         ((state.configuration.enabled()
@@ -123,7 +119,6 @@ impl AuditReporterStatus {
     }
 
     /// Validate a whole-owner recipient rotation before any Reporter is changed.
-    #[doc(hidden)]
     pub fn next_configuration_epoch(&self) -> Result<u64, bacnet_types::error::Error> {
         self.0
             .lock()
@@ -133,7 +128,6 @@ impl AuditReporterStatus {
             .ok_or_else(|| bacnet_types::error::Error::limit_reached("audit generation exhausted"))
     }
     /// Publish a previously checked rotation under the owning commit lock.
-    #[doc(hidden)]
     pub fn commit_recipient_epoch(&self, next: u64) {
         let mut state = self.0.lock();
         assert_eq!(state.configuration_epoch.checked_add(1), Some(next));
@@ -159,7 +153,6 @@ impl AuditReporterStatus {
     /// Admit summary health only for the expected enabled configuration.
     /// Validation and failure-epoch capture share one lock, so an old summary
     /// cannot acquire authority for a configuration that replaced its context.
-    #[doc(hidden)]
     pub fn begin_auditing_failure_delivery(
         &self,
         expected_configuration: u64,
@@ -208,6 +201,7 @@ impl AuditReporterStatus {
 mod tests {
     use super::*;
     use crate::audit::AuditReporterObject;
+    use crate::host::AuditReporterState;
     use bacnet_types::{
         bitstring::AuditOperationFlags,
         enums::{AuditLevel, AuditOperation},
@@ -219,14 +213,14 @@ mod tests {
         let mut operations = AuditOperationFlags::empty();
         operations.insert(AuditOperation::AUDITING_FAILURE);
         reporter.set_auditable_operations(operations).unwrap();
-        reporter.status_internal().set_configured(true);
+        reporter.status().set_configured(true);
         reporter
     }
 
     #[test]
     fn auditing_failure_health_admission_rejects_mismatch_disabled_and_aba() {
         let mut reporter = reporter();
-        let status = reporter.status_internal();
+        let status = reporter.status();
         let expected = status.auditing_failure_epoch().unwrap();
         assert!(
             status
@@ -260,7 +254,7 @@ mod tests {
     #[test]
     fn auditing_failure_health_admission_captures_current_failure_epoch_for_recovery() {
         let reporter = reporter();
-        let status = reporter.status_internal();
+        let status = reporter.status();
         let expected = status.auditing_failure_epoch().unwrap();
         let early = status.begin_auditing_failure_delivery(expected).unwrap();
         status.complete_delivery(status.begin_delivery(), false);

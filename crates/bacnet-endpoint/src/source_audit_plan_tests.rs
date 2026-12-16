@@ -4,6 +4,7 @@
 //! the task's spawn is refused, or a stop comes just as the task gets the
 //! guard.
 use super::*;
+use bacnet_objects::host::EventNumbers;
 
 /// The sequence number the next record without a clock time takes.
 fn next_number(db: &ObjectDatabase) -> u16 {

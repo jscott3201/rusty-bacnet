@@ -4,7 +4,6 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Weak};
 
 use bacnet_endpoint_core::host::{EndpointApduDestination, EndpointEgress};
-use bacnet_objects::audit::AuditReporterStatus;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::host::{
@@ -23,8 +22,10 @@ use tokio::sync::{RwLock, oneshot};
 pub(crate) mod recipient;
 #[path = "source_routers.rs"]
 pub(crate) mod routers;
-use bacnet_objects::database::AuditOwnership;
-use bacnet_objects::device::AuditRecipientChangeSink;
+use bacnet_objects::host::{
+    AuditOwnership, AuditProtection, AuditRecipientChangeSink, AuditReporterState,
+    AuditReporterStatus, DeviceRuntime, EventNumbers,
+};
 use recipient::{SourceRecipient, SourceRoutes};
 use routers::{SourceRoute, SourceRouters};
 
@@ -81,10 +82,10 @@ impl SourceAudit {
             .get(&selected)
             .and_then(|object| object.audit_reporter())
             .expect("preflight Reporter")
-            .status_internal();
+            .status();
         let initial = database
             .get_mut(&device)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
             .and_then(|authority| authority.provisioned_audit_recipient().cloned())
             .expect("preflight recipient");
         routes.validate_initial(&initial)?;
@@ -103,7 +104,7 @@ impl SourceAudit {
             status,
             routes,
             owner: AuditOwnership::for_source(device, selected),
-            sequence: database.event_sequence_internal(),
+            sequence: database.event_sequence(),
             egress: egress.clone(),
             notifications: Arc::downgrade(notifications),
             max_apdu,
@@ -142,10 +143,10 @@ impl SourceAudit {
         database
             .get_mut(&device)
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .install_audit_recipient(&sink)?;
-        database.protect_audit_internal(&runtime.owner)?;
+        database.protect_audit(&runtime.owner)?;
         notifications.set_audit_owner(&runtime.owner);
         Ok((source, runtime))
     }
@@ -219,7 +220,7 @@ impl SourceAudit {
         self: &Arc<Self>,
         db: &mut ObjectDatabase,
         operation: AuditOperation,
-        source: Option<&bacnet_objects::device::AuditWriteSource>,
+        source: Option<&bacnet_objects::host::AuditWriteSource>,
     ) {
         if self.slots.is_closed() {
             return;
@@ -254,8 +255,8 @@ impl SourceAudit {
         if level == AuditLevel::NONE || !operations.contains(operation) {
             return;
         }
-        let status = reporter.status_internal();
-        let confirmed = reporter.confirmed_internal();
+        let status = reporter.status();
+        let confirmed = reporter.confirmed();
         let route = runtime
             .recipient_route(db)
             .filter(|route| route.serves(confirmed));

@@ -37,10 +37,8 @@ fn source_reporter_forwards_complete_schedule_targets() {
         )
         .unwrap();
     let mut object: Box<dyn BACnetObject> = Box::new(schedule);
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,
@@ -136,10 +134,8 @@ fn source_reporter_forwards_calendar_state() {
         ))
         .unwrap();
     let mut object: Box<dyn BACnetObject> = Box::new(calendar);
-    let owner = bacnet_objects::database::AuditOwnership::for_source(
-        oid(ObjectType::DEVICE, 123),
-        selected(),
-    );
+    let owner =
+        bacnet_objects::host::AuditOwnership::for_source(oid(ObjectType::DEVICE, 123), selected());
     source_reporter::install(
         &mut object,
         &owner,

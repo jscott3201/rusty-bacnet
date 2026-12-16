@@ -13,7 +13,6 @@ use crate::sync::Mutex;
 /// It does not change the durable snapshot. The one thing it carries for
 /// the server is a short, bounded hand-off, not a retry queue: forwards
 /// owed to the parent that have not been sent yet ([`owed`](Self::owed)).
-#[doc(hidden)]
 pub struct AuditLogForwarding {
     parent: BACnetDeviceObjectReference,
     status: AuditReporterStatus,
@@ -21,7 +20,6 @@ pub struct AuditLogForwarding {
 }
 
 /// One forward owed to the parent log (#3088).
-#[doc(hidden)]
 #[derive(Debug)]
 pub enum OwedForward {
     /// Held notifications the log stored, oldest first, not yet encoded
@@ -35,7 +33,6 @@ pub enum OwedForward {
 
 /// The forwards owed to the parent log, oldest first, bounded at
 /// [`MAX_HELD_NOTIFICATION_OCTETS`] of encoded notifications.
-#[doc(hidden)]
 #[derive(Default)]
 pub struct OwedForwards {
     /// Each forward and the octets it counts against the bound.

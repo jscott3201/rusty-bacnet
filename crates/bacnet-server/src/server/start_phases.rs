@@ -81,6 +81,7 @@ use super::super::server_seat::{Apdus, Seated};
 use super::start_outputs::StartedOutputs;
 use super::*;
 use bacnet_endpoint_core::host::{ClientCopies, SeatNumber, ServerDcc};
+use bacnet_objects::host::HostedDatabase;
 
 /// What [`BACnetServer::prepare`] hands the link's start: the link, the
 /// checked settings, the Audit routes, the shared config and clocks, and the
@@ -235,7 +236,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let (discovery_limiter, time_sync_limiter) = request_limiters(&config, device_instance);
         // Served from here: no refusal is left that hands the database
         // back (#2846).
-        let serving = Some(outputs.db().serve_internal());
+        let serving = Some(outputs.db().serve());
         // This server alone may change the BACnet/SC ports it serves: its
         // start took them, and decided whether it puts a written value
         // into effect (#2852).

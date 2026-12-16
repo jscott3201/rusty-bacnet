@@ -11,10 +11,14 @@
 //! local reference rewrites) ask that question of the same objects, so the
 //! answer lives with the database rather than in each caller.
 
+use alloc::sync::Arc;
+
 use bacnet_types::enums::ObjectType;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::ObjectDatabase;
+use super::revision::Serving;
+use crate::host::HostedDatabase;
 
 /// This database's own Device, as a device-qualified reference names it.
 ///
@@ -72,14 +76,21 @@ impl ObjectDatabase {
     pub fn local_device(&self) -> LocalDevice {
         LocalDevice(self.bound_device.or_else(|| self.selected_device()))
     }
+}
 
-    /// Bind [`local_device`](Self::local_device) to `device`, or with `None`
-    /// release it to the lowest Device. The server and the endpoint call this
-    /// at start with their frozen identity's Device; nothing else should.
-    #[doc(hidden)]
-    pub fn bind_local_device_internal(&mut self, device: Option<ObjectIdentifier>) {
+impl HostedDatabase for ObjectDatabase {
+    fn bind_local_device(&mut self, device: Option<ObjectIdentifier>) {
         debug_assert!(device.is_none_or(|device| device.object_type() == ObjectType::DEVICE));
         self.bound_device = device;
+    }
+
+    fn serve(&self) -> Serving {
+        Serving(Arc::clone(&self.serving))
+    }
+
+    fn undo_refused_start(&mut self) {
+        self.release_outputs();
+        self.withdraw_network_port_internal();
     }
 }
 

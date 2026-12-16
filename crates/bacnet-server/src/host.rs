@@ -28,7 +28,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_objects::device::AuditWriteSource;
+use bacnet_objects::host::AuditWriteSource;
 use bacnet_types::constructed::{AuditPropertyReference, BACnetAuditNotification, BACnetRecipient};
 use bacnet_types::enums::{AuditOperation, PropertyIdentifier};
 use bacnet_types::error::Error;

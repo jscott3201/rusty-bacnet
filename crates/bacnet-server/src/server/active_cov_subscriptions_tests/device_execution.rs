@@ -247,7 +247,7 @@ async fn device_execution_view_survives_public_profile_mutation_and_same_oid_rep
             .await
             .get_mut(&device())
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .set_services_supported(&[ServiceSupported::VT_OPEN]);
         assert_profile(&mut wire, device(), clock).await;

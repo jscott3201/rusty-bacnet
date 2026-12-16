@@ -4,7 +4,7 @@ use super::notification_transactions::{
 };
 use super::*;
 use bacnet_device_core::write::{WriteCommitObserver, WriteTarget};
-use bacnet_objects::audit::AuditReporterStatus;
+use bacnet_objects::host::{AuditPolicyResolution, AuditReporterState, AuditReporterStatus};
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_types::constructed::{
     AuditPropertyReference, BACnetAddress, BACnetAuditNotification, BACnetRecipient,
@@ -245,15 +245,15 @@ struct PendingWrite {
     selection: Option<WriteSelection>,
     route: Option<Arc<ConfirmedRecipientRoute>>,
     failure: Option<AuditFailureTicket<Arc<ConfirmedRecipientRoute>>>,
-    completion: bacnet_objects::audit::AuditDeliveryToken,
+    completion: bacnet_objects::host::AuditDeliveryToken,
     status: Arc<AuditReporterStatus>,
     confirmed: bool,
     notification: BACnetAuditNotification,
 }
 
 impl<'a, T: TransportPort + 'static> WriteAudit<'a, T> {
-    pub(super) fn write_source(&self) -> bacnet_objects::device::AuditWriteSource {
-        bacnet_objects::device::AuditWriteSource {
+    pub(super) fn write_source(&self) -> bacnet_objects::host::AuditWriteSource {
+        bacnet_objects::host::AuditWriteSource {
             device: self.source.clone(),
             invoke_id: self.invoke_id.expect("network write source"),
         }
@@ -372,7 +372,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         &self,
         target: Option<ObjectIdentifier>,
         kind: ObjectType,
-    ) -> Option<bacnet_objects::audit::SelectedAuditReporter> {
+    ) -> Option<bacnet_objects::host::SelectedAuditReporter> {
         self.transactions
             .audit_association
             .get()?
@@ -385,11 +385,11 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
         &self,
         db: &ObjectDatabase,
         target: ObjectIdentifier,
-    ) -> Option<(bacnet_objects::audit::SelectedAuditReporter, bool)> {
+    ) -> Option<(bacnet_objects::host::SelectedAuditReporter, bool)> {
         let mandatory = db
             .get(&target)
             .and_then(|object| object.audit_reporter())
-            .is_some_and(|reporter| reporter.configuration_internal().enabled());
+            .is_some_and(|reporter| reporter.configuration().enabled());
         let association = self.transactions.audit_association.get()?;
         let selected = if mandatory {
             association.select_change(target, None)
@@ -425,7 +425,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
             .and_then(|object| object.audit_policy())
             .map(|policy| policy.object_policy())
             .unwrap_or_default()
-            .effective_internal(reporter);
+            .effective(reporter);
         let selected = if mandatory {
             true
         } else {
@@ -499,7 +499,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
             .and_then(|object| object.audit_policy())
             .map(|policy| policy.object_policy())
             .unwrap_or_default()
-            .effective_internal(reporter);
+            .effective(reporter);
         let selected = if mandatory {
             true
         } else {
@@ -590,7 +590,7 @@ impl<T: TransportPort + 'static> WriteAudit<'_, T> {
             .and_then(|object| object.audit_policy())
             .map(|policy| policy.object_policy())
             .unwrap_or_default()
-            .effective_internal(reporter);
+            .effective(reporter);
         if !selected || !policy.reports(operation, None, None) {
             return;
         }

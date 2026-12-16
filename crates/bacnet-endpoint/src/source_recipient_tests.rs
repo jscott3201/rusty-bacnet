@@ -1,6 +1,7 @@
 //! Real source node changes: one Device value, paired delivery, and read snapshots.
 use super::*;
 use bacnet_encoding::apdu::ConfirmedRequest;
+use bacnet_objects::host::{AuditReporterState, EventNumbers};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_transport::test_transport::TestTransport;
 use bacnet_types::constructed::{AuditPropertyReference, BACnetAddress};
@@ -224,7 +225,7 @@ async fn source_recipient_null_equal_invalid_and_second_permit_preserve_commit_s
         .unwrap()
         .audit_reporter()
         .unwrap()
-        .status_internal();
+        .status();
     let initial_epoch = status.auditing_failure_epoch();
     local(&node, PropertyValue::Null).await.unwrap();
     local(&node, PropertyValue::ApplicationData(value(&device(999))))
@@ -426,7 +427,7 @@ async fn the_read_only_server_denies_a_peers_write_of_the_recipient() {
     db.set_clock_reader(None);
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(device(999))
         .unwrap();

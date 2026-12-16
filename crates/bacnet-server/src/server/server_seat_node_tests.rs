@@ -6,6 +6,7 @@ use crate::host::NodeSeatedServerBuilder as _;
 use crate::server::test_transport::TestTransport;
 use bacnet_endpoint_core::host::{NodeIngress as _, NodeReceivers as _};
 use bacnet_objects::DeviceIdentity;
+use bacnet_objects::host::DeviceRuntime;
 use bacnet_services::device_mgmt::DeviceCommunicationControlRequest;
 use bacnet_services::read_property::{ReadPropertyACK, ReadPropertyRequest};
 use bacnet_transport::port::{ReceivedNpdu, TransportProvenance};
@@ -244,7 +245,7 @@ async fn a_seated_build_refuses_settings_that_contradict_the_node() {
         .build_database()
         .unwrap();
     db.get_mut(&device())
-        .and_then(|object| object.device_authority_internal())
+        .and_then(|object| object.device_authority())
         .unwrap()
         .set_apdu_timing(5_000, 2);
     builder.db = Some(db);
@@ -274,7 +275,7 @@ async fn a_seated_build_refuses_settings_that_contradict_the_node() {
         .build_database()
         .unwrap();
     db.get_mut(&device())
-        .and_then(|object| object.device_authority_internal())
+        .and_then(|object| object.device_authority())
         .unwrap()
         .set_apdu_timing(2_000, 1);
     let (_node, mut seat) = node().await;
@@ -388,7 +389,7 @@ async fn a_seated_server_audits_and_follows_the_nodes_number() {
     let value = ObjectIdentifier::new(ObjectType::BINARY_VALUE, 1).unwrap();
     let mut db = target.build_database().unwrap();
     db.get_mut(&target.device_oid())
-        .and_then(|device| device.device_authority_internal())
+        .and_then(|device| device.device_authority())
         .unwrap()
         .provision_audit_recipient(bacnet_types::constructed::BACnetRecipient::Device(logger))
         .unwrap();

@@ -133,7 +133,7 @@ pub(in crate::server) async fn deliver_observed<T: TransportPort + 'static>(
 /// Cancellation, rejected worker admission and panic also leave visible failure.
 pub(in crate::server) struct DeliveryCompletion {
     pub(in crate::server) status: Arc<AuditReporterStatus>,
-    pub(in crate::server) epoch: bacnet_objects::audit::AuditDeliveryToken,
+    pub(in crate::server) epoch: bacnet_objects::host::AuditDeliveryToken,
     pub(in crate::server) finished: bool,
 }
 

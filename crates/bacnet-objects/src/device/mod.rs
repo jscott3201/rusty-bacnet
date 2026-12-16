@@ -27,10 +27,10 @@ use crate::object_profile::{ObjectProfile, ProfileState, TagsPersistence};
 use crate::property_metadata::read_property_list;
 use crate::traits::BACnetObject;
 
-mod audit_recipient;
+pub(crate) mod audit_recipient;
 mod metadata;
 mod zone;
-pub use audit_recipient::{AuditRecipientChangeSink, AuditWriteSource, DeviceAuthority};
+pub use audit_recipient::DeviceAuthority;
 
 /// Every service the bundled `bacnet-server` dispatch executes, as
 /// `BACnetServicesSupported` bit positions (Clause 21).
@@ -622,7 +622,7 @@ impl DeviceObject {
 impl BACnetObject for DeviceObject {
     crate::traits::no_event_standing!();
 
-    fn device_authority_internal(&mut self) -> Option<DeviceAuthority<'_>> {
+    fn device_authority(&mut self) -> Option<DeviceAuthority<'_>> {
         Some(DeviceAuthority(self))
     }
 

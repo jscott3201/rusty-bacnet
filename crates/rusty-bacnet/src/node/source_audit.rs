@@ -390,7 +390,7 @@ impl SourceAuditKeywords {
         db: &mut ObjectDatabase,
     ) -> PyResult<()> {
         db.get_mut(&identity.device_oid())
-            .and_then(|device| device.device_authority_internal())
+            .and_then(|device| device.device_authority())
             .ok_or_else(|| {
                 PyRuntimeError::new_err("the endpoint Device lacks its Audit authority")
             })?

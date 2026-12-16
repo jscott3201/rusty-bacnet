@@ -1,6 +1,7 @@
 //! Unavailable local evidence is distinct from mismatch, absence and expiry.
 use super::accompaniment_test_support::*;
 use super::*;
+use crate::host::HostedDatabase;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::RemoteError;
 use std::time::Duration;
@@ -366,7 +367,7 @@ fn accompaniment_original_rights_errors_are_preserved() {
 fn accompaniment_requirement_naming_the_bound_device_stays_local_beside_a_lower_one() {
     let mut db = database(Some(qualified(credential(2), device(100))));
     add_device(&mut db);
-    db.bind_local_device_internal(Some(device(100)));
+    db.bind_local_device(Some(device(100)));
     db.add(Box::new(
         crate::device::DeviceObject::new(crate::device::DeviceConfig {
             identity: crate::DeviceIdentity::new(5, 0).unwrap().with_name("lower"),

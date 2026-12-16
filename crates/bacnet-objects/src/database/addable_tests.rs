@@ -1,6 +1,7 @@
 //! `check_addable` gives every refusal `add` gives, without taking the
 //! object (#2752): a caller that can't rebuild an object checks it first.
 
+use crate::host::AuditProtection;
 use std::borrow::Cow;
 
 use super::*;
@@ -71,7 +72,7 @@ fn guarded() -> (ObjectDatabase, Arc<()>, Arc<AuditOwnership>) {
         oid(ObjectType::DEVICE, 10),
         oid(ObjectType::AUDIT_REPORTER, 1),
     );
-    db.protect_audit_internal(&owner).unwrap();
+    db.protect_audit(&owner).unwrap();
     (db, lease, owner)
 }
 

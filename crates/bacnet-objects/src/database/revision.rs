@@ -79,16 +79,6 @@ impl ObjectDatabase {
         Arc::strong_count(&self.serving) > 1
     }
 
-    /// Mark the database as served for as long as the returned value
-    /// lives. The server takes one once its start can no longer be
-    /// refused, the endpoint at its preflight's bind (a preflight that
-    /// fails or is cancelled lets go of it), and both let go as they stop;
-    /// nothing else should.
-    #[doc(hidden)]
-    pub fn serve_internal(&self) -> ServingInternal {
-        ServingInternal(Arc::clone(&self.serving))
-    }
-
     /// Change the claim to `revision`, when every object held fits it and
     /// nothing is serving the database. Raising it fits everything but a
     /// [`DeviceObject`]; lowering it is refused by the first object newer
@@ -182,12 +172,11 @@ impl ObjectDatabase {
 }
 
 /// What a server or an endpoint holds while it serves a database
-/// ([`ObjectDatabase::serve_internal`]): the database counts as served
-/// until the last of them is dropped, wherever that happens, a drop of the
-/// server without a stop included.
-#[doc(hidden)]
+/// ([`HostedDatabase::serve`](crate::host::HostedDatabase::serve)): the
+/// database counts as served until the last of them is dropped, wherever
+/// that happens, a drop of the server without a stop included.
 #[derive(Debug)]
-pub struct ServingInternal(#[allow(dead_code, reason = "held, never read")] Arc<()>);
+pub struct Serving(#[allow(dead_code, reason = "held, never read")] pub(super) Arc<()>);
 
 /// Refuse `object` for a database claiming `claimed`, judged as it stands,
 /// at the claim it was told last, or because it would refuse `claimed`

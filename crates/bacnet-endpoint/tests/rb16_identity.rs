@@ -15,6 +15,7 @@ use bacnet_endpoint::read_only_server;
 use bacnet_endpoint::{Node, RequestSettings};
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::DeviceListReads;
 use bacnet_objects::network_port::SC_PROPRIETARY_NETWORK_TYPE;
 use bacnet_test_support::bounded_for;
 use bacnet_transport::link::Prebuilt;

@@ -9,6 +9,7 @@
 //! either when it is read.
 use super::group::GroupMembers;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::DeviceListReads;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::enums::PropertyIdentifier;
 

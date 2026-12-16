@@ -9,6 +9,7 @@ use bacnet_endpoint_core::endpoint_ingress::EndpointIngress;
 use bacnet_endpoint_core::host::NodeReceivers as _;
 use bacnet_network::layer::NetworkLayer;
 use bacnet_objects::audit::AuditReporterObject;
+use bacnet_objects::host::AuditReporterState;
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_test_support::bounded_for;
 use bacnet_transport::loopback::LoopbackTransport;
@@ -62,13 +63,13 @@ impl Fixture {
                 None,
             )
             .unwrap();
-        let status = reporter.status_internal();
+        let status = reporter.status();
         db.add(Box::new(reporter)).unwrap();
         let coordinator = Arc::new(OutboundTransactionCoordinator::new());
         let owner = bacnet_server::test_support::notification_pool(coordinator.clone());
         db.get_mut(&oid(ObjectType::DEVICE, 123))
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .provision_audit_recipient(BACnetRecipient::Device(oid(ObjectType::DEVICE, 999)))
             .unwrap();

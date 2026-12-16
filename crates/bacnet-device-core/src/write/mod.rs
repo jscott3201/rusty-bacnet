@@ -9,7 +9,7 @@
 //! locks an implementation may take.
 use bacnet_objects::command_source::CommandOrigin;
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_objects::device::AuditWriteSource;
+use bacnet_objects::host::{AuditReporterRuntime, AuditWriteSource, DeviceRuntime};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier};
@@ -216,7 +216,7 @@ pub fn write_property(
     if request.property_identifier == PropertyIdentifier::AUDIT_NOTIFICATION_RECIPIENT
         && let Some(mut device) = db
             .get_mut(&oid)
-            .and_then(|object| object.device_authority_internal())
+            .and_then(|object| object.device_authority())
         && device.object_identifier() == oid
     {
         device.write_audit_recipient(

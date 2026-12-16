@@ -3,6 +3,7 @@
 //! list; the defaults an absent field leaves; names; and purity. The
 //! refusals are in `refusal_tests`, the new setters in `setter_tests`.
 use super::*;
+use crate::host::DeviceListReads;
 use crate::property_metadata::PropertyWriteCapability;
 use bacnet_types::enums::{BinaryPV, EngineeringUnits, Polarity};
 use core::net::Ipv4Addr;

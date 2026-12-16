@@ -1,23 +1,26 @@
 //! Device-owned recipient state and the synchronous runtime mutation capability.
 use super::*;
-use crate::audit::{AuditPolicyAuthority, ObjectAuditPolicy};
+use crate::audit::ObjectAuditPolicy;
+use crate::host::{AuditPolicyAuthority, DeviceRuntime};
 use alloc::sync::Weak;
 use bacnet_types::bitstring::AuditOperationFlags;
 use bacnet_types::constructed::{BACnetAddress, BACnetRecipient};
 use bacnet_types::enums::{AuditLevel, AuditOperation};
 
 /// Actual remote requester context, supplied only after service authorization.
-#[doc(hidden)]
 #[derive(Clone)]
 pub struct AuditWriteSource {
+    /// The requester: a Device, or its address.
     pub device: BACnetRecipient,
+    /// The request's invoke ID.
     pub invoke_id: u8,
 }
 
 /// Installed target runtime. Implementations must prepare both deliveries before
 /// changing `current`, then commit and register their owned worker atomically.
-#[doc(hidden)]
 pub trait AuditRecipientChangeSink: Send + Sync {
+    /// Change `current` to `new`, at `clock`'s time, for `source`'s request
+    /// or, with none, the application.
     fn change(
         &self,
         current: &mut BACnetRecipient,
@@ -25,6 +28,8 @@ pub trait AuditRecipientChangeSink: Send + Sync {
         source: Option<&AuditWriteSource>,
         clock: Option<ClockFrame>,
     ) -> Result<(), Error>;
+    /// Whether the runtime still takes changes: the Device refuses a write
+    /// of the recipient when it doesn't.
     fn is_active(&self) -> bool;
 }
 
@@ -82,10 +87,10 @@ fn property_error(code: ErrorCode) -> Error {
 
 /// A scoped operation capability for the built-in Device. It deliberately does
 /// not expose a mutable Device reference or permit replacing its installed state.
-#[doc(hidden)]
 pub struct DeviceAuthority<'a>(pub(super) &'a mut DeviceObject);
 
 impl DeviceAuthority<'_> {
+    /// The Device this authority changes.
     pub fn object_identifier(&self) -> ObjectIdentifier {
         self.0.oid
     }
@@ -95,27 +100,48 @@ impl DeviceAuthority<'_> {
     pub(crate) fn set_sc_port_held_internal(&mut self, held: bool) {
         self.0.sc_port_held = held;
     }
+    /// Set Protocol_Services_Supported, as
+    /// [`DeviceObject::set_services_supported`] does.
     pub fn set_services_supported(&mut self, services: &[ServiceSupported]) {
         self.0.set_services_supported(services);
     }
+    /// Set System_Status, as [`DeviceObject::set_system_status`] does.
     pub fn set_system_status(&mut self, status: DeviceStatus) {
         self.0.set_system_status(status);
     }
+    /// Set Backup_And_Restore_State, as
+    /// [`DeviceObject::set_backup_and_restore_state`] does.
     pub fn set_backup_and_restore_state(&mut self, state: BackupAndRestoreState) {
         self.0.set_backup_and_restore_state(state);
     }
+    /// Set Last_Restore_Time, as [`DeviceObject::set_last_restore_time`]
+    /// does.
     pub fn set_last_restore_time(&mut self, time: BACnetTimeStamp) {
         self.0.set_last_restore_time(time);
     }
+    /// Set Configuration_Files, as
+    /// [`DeviceObject::set_configuration_files`] does.
     pub fn set_configuration_files(&mut self, files: Vec<ObjectIdentifier>) {
         self.0.set_configuration_files(files);
     }
-    /// Declare the APDU_Timeout and Number_Of_APDU_Retries the device runs
-    /// with, which are read-only to the network: a node whose client and
-    /// server share one pair states that pair (#2617). Internal API, as
-    /// [`DeviceAuthority`] is.
-    #[doc(hidden)]
-    pub fn set_apdu_timing(&mut self, apdu_timeout_ms: u32, apdu_retries: u32) {
+    /// Provision the initial target Audit recipient, as
+    /// [`DeviceObject::provision_audit_recipient`] does.
+    pub fn provision_audit_recipient(&mut self, recipient: BACnetRecipient) -> Result<(), Error> {
+        self.0.provision_audit_recipient(recipient)
+    }
+    /// Set the Device's Audit_Level and Auditable_Operations, as
+    /// [`DeviceObject::set_audit_policy`] does.
+    pub fn set_audit_policy(&mut self, policy: ObjectAuditPolicy) {
+        self.0.set_audit_policy(policy);
+    }
+    /// The Audit recipient provisioned, or written since.
+    pub fn provisioned_audit_recipient(&self) -> Option<&BACnetRecipient> {
+        self.0.recipient.value.as_ref()
+    }
+}
+
+impl DeviceRuntime for DeviceAuthority<'_> {
+    fn set_apdu_timing(&mut self, apdu_timeout_ms: u32, apdu_retries: u32) {
         self.0.properties.insert(
             PropertyIdentifier::APDU_TIMEOUT,
             PropertyValue::Unsigned(u64::from(apdu_timeout_ms)),
@@ -125,46 +151,8 @@ impl DeviceAuthority<'_> {
             PropertyValue::Unsigned(u64::from(apdu_retries)),
         );
     }
-    pub fn provision_audit_recipient(&mut self, recipient: BACnetRecipient) -> Result<(), Error> {
-        self.0.provision_audit_recipient(recipient)
-    }
-    /// Set the Device's Audit_Level and Auditable_Operations, as
-    /// [`DeviceObject::set_audit_policy`] does.
-    pub fn set_audit_policy(&mut self, policy: ObjectAuditPolicy) {
-        self.0.set_audit_policy(policy);
-    }
-    /// The zone halves a peer wrote that the Device's storage keeps
-    /// (#2395), for the server to put over the zone it gives its clock.
-    pub fn written_zone(&self) -> crate::object_profile::WrittenZone {
-        self.0.written_zone()
-    }
-    /// Whether the Device was built with storage
-    /// ([`with_tags_persistence`](DeviceObject::with_tags_persistence)),
-    /// which keeps what a peer writes to it across a restart (#2730).
-    pub fn has_storage(&self) -> bool {
-        self.0.profile.has_storage()
-    }
-    /// Stage the drop of the kept zone halves for the host's own zone
-    /// change (#2395), to save off the database guard.
-    #[cfg(all(feature = "zone-writes", feature = "durable-writes"))]
-    pub fn stage_zone_reset(&mut self) -> crate::durable::StageStep {
-        self.0.profile.stage_zone_reset()
-    }
-    /// Drop the kept zone halves: take the staged save, or save in place.
-    /// A failed save keeps them and returns storage's error.
-    #[cfg(feature = "zone-writes")]
-    pub fn reset_written_zone(&mut self) -> Result<(), Error> {
-        self.0.profile.reset_written_zone()
-    }
-    /// Let go of a staged zone reset its caller no longer takes.
-    #[cfg(feature = "durable-writes")]
-    pub fn release_staged(&mut self, staged: &crate::durable::SaveWait) {
-        crate::durable::DurableWrites::release_staged_write(&mut self.0.profile, staged);
-    }
-    pub fn provisioned_audit_recipient(&self) -> Option<&BACnetRecipient> {
-        self.0.recipient.value.as_ref()
-    }
-    pub fn validate_audit_recipient_installation(&self) -> Result<(), Error> {
+
+    fn validate_audit_recipient_installation(&self) -> Result<(), Error> {
         if self.0.recipient.value.is_none()
             || self
                 .0
@@ -178,7 +166,8 @@ impl DeviceAuthority<'_> {
         }
         Ok(())
     }
-    pub fn install_audit_recipient(
+
+    fn install_audit_recipient(
         &mut self,
         sink: &Arc<dyn AuditRecipientChangeSink>,
     ) -> Result<(), Error> {
@@ -186,7 +175,8 @@ impl DeviceAuthority<'_> {
         self.0.recipient.sink = Some(Arc::downgrade(sink));
         Ok(())
     }
-    pub fn uninstall_audit_recipient(&mut self, sink: &Arc<dyn AuditRecipientChangeSink>) {
+
+    fn uninstall_audit_recipient(&mut self, sink: &Arc<dyn AuditRecipientChangeSink>) {
         if !sink.is_active()
             && self
                 .0
@@ -199,7 +189,8 @@ impl DeviceAuthority<'_> {
             self.0.recipient.sink = None;
         }
     }
-    pub fn write_audit_recipient(
+
+    fn write_audit_recipient(
         &mut self,
         index: Option<u32>,
         value: PropertyValue,
@@ -207,6 +198,29 @@ impl DeviceAuthority<'_> {
         source: Option<&AuditWriteSource>,
     ) -> Result<(), Error> {
         self.0.write_audit_recipient(index, value, priority, source)
+    }
+
+    fn written_zone(&self) -> crate::object_profile::WrittenZone {
+        self.0.written_zone()
+    }
+
+    fn has_storage(&self) -> bool {
+        self.0.profile.has_storage()
+    }
+
+    #[cfg(all(feature = "zone-writes", feature = "durable-writes"))]
+    fn stage_zone_reset(&mut self) -> crate::durable::StageStep {
+        self.0.profile.stage_zone_reset()
+    }
+
+    #[cfg(feature = "zone-writes")]
+    fn reset_written_zone(&mut self) -> Result<(), Error> {
+        self.0.profile.reset_written_zone()
+    }
+
+    #[cfg(feature = "durable-writes")]
+    fn release_staged(&mut self, staged: &crate::durable::SaveWait) {
+        crate::durable::DurableWrites::release_staged_write(&mut self.0.profile, staged);
     }
 }
 

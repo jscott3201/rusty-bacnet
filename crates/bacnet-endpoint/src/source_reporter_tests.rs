@@ -77,7 +77,7 @@ fn database() -> ObjectDatabase {
         .unwrap();
     db.get_mut(&oid(ObjectType::DEVICE, 123))
         .unwrap()
-        .device_authority_internal()
+        .device_authority()
         .unwrap()
         .provision_audit_recipient(bacnet_types::constructed::BACnetRecipient::Device(oid(
             ObjectType::DEVICE,

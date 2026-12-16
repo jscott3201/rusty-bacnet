@@ -53,7 +53,7 @@ async fn canceled_failed_start_retains_cleanup_until_stop_or_drop() {
         let mut db = database();
         db.get_mut(&oid(ObjectType::DEVICE, 123))
             .unwrap()
-            .device_authority_internal()
+            .device_authority()
             .unwrap()
             .provision_audit_recipient(bacnet_types::constructed::BACnetRecipient::Address(
                 bacnet_types::constructed::BACnetAddress {

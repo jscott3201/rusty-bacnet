@@ -86,7 +86,7 @@ fn read(
 }
 
 fn blink_count(db: &mut ObjectDatabase, oid: ObjectIdentifier) -> u64 {
-    db.lighting_blink_count_internal(&oid).unwrap()
+    db.lighting_blink_count(&oid).unwrap()
 }
 
 /// Move the database's monotonic clock on by `elapsed` and run the object's

@@ -104,7 +104,7 @@ impl ObjectDatabase {
     /// port, once `oid` came or went (an add, a removal, an adaptation or
     /// its refusal): it makes Device_UUID required (Table 12-13, footnote
     /// 21) beside the ports its identity declares (#2852). A Device is told
-    /// through [`device_authority_internal`](BACnetObject::device_authority_internal),
+    /// through [`device_authority`](BACnetObject::device_authority),
     /// which a wrapper passes on. With a Device held, every Network Port's
     /// Network_Type is read here, at any claim; a port whose Network_Type
     /// changes later is not noticed until the next such change.
@@ -128,7 +128,7 @@ impl ObjectDatabase {
         let held = self.holds_sc_port();
         for oid in devices {
             if let Some(mut device) =
-                (self.objects.get_mut(&oid)).and_then(|object| object.device_authority_internal())
+                (self.objects.get_mut(&oid)).and_then(|object| object.device_authority())
             {
                 device.set_sc_port_held_internal(held);
             }

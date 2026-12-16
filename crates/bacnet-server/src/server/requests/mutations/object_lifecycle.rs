@@ -2,6 +2,7 @@
 //! the database holds.
 
 use super::*;
+use bacnet_objects::host::AuditReporterState;
 use bacnet_services::object_mgmt::{CreateObjectRequest, DeleteObjectRequest};
 
 impl Request<'_> {
@@ -127,7 +128,7 @@ impl Request<'_> {
             let removed_status = deleted_oid.and_then(|oid| {
                 db.get(&oid)
                     .and_then(|object| object.audit_reporter())
-                    .map(|reporter| reporter.status_internal())
+                    .map(|reporter| reporter.status())
             });
             if let Some(oid) = deleted_oid {
                 audit.before_lifecycle(

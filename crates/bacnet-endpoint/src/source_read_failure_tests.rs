@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_objects::host::{AuditReporterState, EventNumbers};
 use bacnet_transport::test_transport::TestTransport;
 
 fn failure_flags() -> AuditOperationFlags {
@@ -148,7 +149,7 @@ async fn source_failure_pending_context_invalidates_without_another_read() {
                 .unwrap()
                 .audit_reporter()
                 .unwrap()
-                .status_internal();
+                .status();
             let object = db.get_mut(&selected()).unwrap();
             let (level, flags, confirmed) = match change {
                 "mode-aba" => (AuditLevel::AUDIT_ALL, failure_flags(), false),

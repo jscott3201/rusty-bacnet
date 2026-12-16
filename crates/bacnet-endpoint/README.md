@@ -366,7 +366,8 @@ See `docs/rust-api.md` for the same table with service-scope notes.
   [`build_database_with_extra`].
 - [`link`] — the link specs a node is built over (`bacnet_transport::link`).
 
-The node runs its client and server through `bacnet_server::host` and
-`bacnet_endpoint_core::host`: the interface the workspace's own crates
-share, documented but outside their semver promise. Applications don't need
-either; this crate's API covers what a node does.
+The node runs its client and server through the `host` modules of
+`bacnet-server`, `bacnet-client`, `bacnet-endpoint-core` and
+`bacnet-objects`: the interface the workspace's own crates share, documented
+but outside their semver promise. Applications don't need them; this
+crate's API covers what a node does.

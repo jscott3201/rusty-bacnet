@@ -1,7 +1,8 @@
 //! External command capture and the queue's locally-unsent prefix fence.
 use super::audit_reporter::{DeliveryCompletion, deliver, encode_notification, small_value};
 use super::*;
-use bacnet_objects::{audit::AuditReporterStatus, clock::ClockFrame, device::AuditWriteSource};
+use bacnet_objects::clock::ClockFrame;
+use bacnet_objects::host::{AuditPolicyResolution, AuditReporterStatus, AuditWriteSource};
 use bacnet_types::{
     constructed::{AuditPropertyReference, BACnetAuditNotification, BACnetRecipient},
     enums::AuditOperation,
@@ -24,7 +25,7 @@ impl<T: TransportPort + 'static> super::audit_recipient::TargetAudit<T> {
             .filter(|selected| {
                 status.configuration().enabled()
                     || bacnet_objects::audit::ObjectAuditPolicy::default()
-                        .effective_internal(&selected.configuration)
+                        .effective(&selected.configuration)
                         .reports(
                             AuditOperation::WRITE,
                             Some(PropertyIdentifier::SEND_NOW),

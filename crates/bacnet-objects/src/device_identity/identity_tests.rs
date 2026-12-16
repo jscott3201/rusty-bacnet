@@ -3,6 +3,7 @@
 //! hooks the endpoint drives (#2183).
 use super::*;
 use crate::analog::AnalogInputObject;
+use crate::host::DeviceListReads;
 use bacnet_types::enums::EngineeringUnits;
 use core::net::{SocketAddrV4, SocketAddrV6};
 

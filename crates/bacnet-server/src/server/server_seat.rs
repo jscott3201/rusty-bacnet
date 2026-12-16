@@ -48,6 +48,7 @@
 //!
 //! [`NOTIFICATION_RESERVE`]: bacnet_endpoint_core::coordinator::NOTIFICATION_RESERVE
 
+use bacnet_objects::host::DeviceRuntime;
 use std::any::Any;
 use std::future::Future;
 
@@ -539,7 +540,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         if let (Some(node), true) = (node, state_timing)
             && let Some(mut device) = db
                 .get_mut(&self.config.device.device_oid())
-                .and_then(|device| device.device_authority_internal())
+                .and_then(|device| device.device_authority())
         {
             device.set_apdu_timing(
                 u32::try_from(node.apdu_timeout_ms()).unwrap_or(u32::MAX),

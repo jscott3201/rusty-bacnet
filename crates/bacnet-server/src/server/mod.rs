@@ -286,7 +286,7 @@ pub struct BACnetServer<T: TransportPort = AnyTransport> {
     /// Marks the database as served, which fixes its claimed
     /// Protocol_Revision (#2846): from the start's success to the stop, or
     /// to the drop.
-    serving: Option<bacnet_objects::database::ServingInternal>,
+    serving: Option<bacnet_objects::host::Serving>,
     /// The node that stopped this server took its handle on the database
     /// back ([`NodeServer::into_database`](crate::host::NodeServer::into_database),
     /// #2766): its drop lets go of none.

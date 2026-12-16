@@ -177,7 +177,6 @@ pub fn newest(
 /// log with a journal writes, for a test or a fuzz target to put beside
 /// one.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub fn encode_journaled(snapshot: &AuditLogSnapshot) -> Result<Vec<u8>, PersistenceError> {
     codec::encode_for_version(snapshot, codec::SCHEMA_VERSION_JOURNALED)
 }

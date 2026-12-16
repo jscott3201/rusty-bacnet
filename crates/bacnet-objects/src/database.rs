@@ -1,6 +1,7 @@
 //! ObjectDatabase — stores and retrieves BACnet objects by identifier.
 
 use crate::collections::{HashMap, HashSet};
+use crate::host::AuditReporterState;
 use crate::prelude::*;
 use alloc::sync::Arc;
 
@@ -14,27 +15,27 @@ use crate::event_enrollment::EventEnrollmentMonitoredSource;
 use crate::traits::{BACnetObject, Clocks, DeadlineWaker, MonotonicClock, Retirement};
 
 mod adapter;
+pub(crate) mod audit_ownership;
 mod averaging_sampling;
 mod event_algorithm_inhibit;
 mod event_log;
+pub(crate) mod event_sequence;
 mod input_references;
 mod local_device;
-mod membership;
+pub(crate) mod membership;
 mod network_port;
 mod object_list;
-mod revision;
+pub(crate) mod revision;
 mod sc_port;
 mod sc_port_changes;
 mod store;
 #[doc(hidden)]
-pub use revision::ServingInternal;
-#[doc(hidden)]
 pub use sc_port::ScCertificatePems;
 mod trend_poll;
 pub use adapter::{AdapterRefused, check_claim};
+use audit_ownership::AuditOwnership;
+use event_sequence::EventSequence;
 pub use local_device::LocalDevice;
-#[doc(hidden)]
-pub use membership::{MembershipWaker, MembershipWork};
 pub use store::EventWalk;
 use store::ObjectStore;
 use trend_poll::TrendPollSchedule;
@@ -48,7 +49,7 @@ pub struct ObjectDatabase {
     /// The Device a running server or endpoint speaks for, set from its
     /// frozen identity (#2227). `None` falls back to the lowest Device.
     bound_device: Option<ObjectIdentifier>,
-    /// Shared with each [`ServingInternal`] a server or endpoint holds
+    /// Shared with each [`Serving`](revision::Serving) a server or endpoint holds
     /// while it serves this database (#2846).
     serving: Arc<()>,
     network_port: Option<network_port::NetworkPortRegistration>,
@@ -83,26 +84,6 @@ pub struct ObjectDatabase {
     /// than it gets in.
     protocol_revision: ProtocolRevision,
 }
-
-/// A non-consuming reservation of the database-local event sequence source.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EventSequenceReservation {
-    number: u16,
-}
-
-impl EventSequenceReservation {
-    /// The sequence number selected by this reservation.
-    #[doc(hidden)]
-    pub fn number(self) -> u16 {
-        self.number
-    }
-}
-
-mod audit_ownership;
-mod event_sequence;
-pub use audit_ownership::AuditOwnership;
-pub use event_sequence::EventSequence;
 
 impl Default for ObjectDatabase {
     fn default() -> Self {
@@ -205,7 +186,7 @@ impl ObjectDatabase {
         let mut renamed = false;
         if let Some(old) = self.objects.get(&oid) {
             if let Some(reporter) = old.audit_reporter() {
-                reporter.status_internal().configuration_changed();
+                reporter.status().configuration_changed();
             }
             let old_name = old.object_name().to_string();
             renamed = old_name != name;
@@ -501,7 +482,7 @@ impl ObjectDatabase {
     /// back under `oid` is reset before it evaluates.
     fn end_removed(&mut self, oid: ObjectIdentifier, object: &mut dyn BACnetObject) {
         if let Some(reporter) = object.audit_reporter() {
-            reporter.status_internal().configuration_changed();
+            reporter.status().configuration_changed();
         }
         let reset = object.enrollment_eval_mut().map(|eval| {
             let reset = eval.set_eval_state(Default::default()).is_ok();
@@ -618,19 +599,6 @@ impl ObjectDatabase {
         });
     }
 
-    /// Undo what a refused start began, before the database goes back to
-    /// its caller: the outputs it drove
-    /// ([`release_outputs`](Self::release_outputs)), and a registered
-    /// Network Port it published, once the port's owner has gone
-    /// ([`withdraw_network_port_internal`](Self::withdraw_network_port_internal)).
-    /// The server's refused start and the endpoint's both take this one
-    /// step (#2752, #2766).
-    #[doc(hidden)]
-    pub fn undo_refused_start_internal(&mut self) {
-        self.release_outputs();
-        self.withdraw_network_port_internal();
-    }
-
     /// Hand the database's clocks to every timed object again, after one of
     /// them changed.
     fn rebind_clocks(&mut self) {
@@ -647,8 +615,7 @@ impl ObjectDatabase {
     /// not a BACnet property or host callback, so built only for tests and
     /// with the `test-support` feature; `None` for any other object.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn lighting_blink_count_internal(&mut self, oid: &ObjectIdentifier) -> Option<u64> {
+    pub fn lighting_blink_count(&mut self, oid: &ObjectIdentifier) -> Option<u64> {
         use crate::lighting::{BinaryLightingOutputObject, LightingOutputObject};
         let object = self
             .objects
@@ -680,40 +647,6 @@ impl ObjectDatabase {
     /// Read one coherent sample from the database's shared clock.
     pub fn clock_frame(&self) -> Option<ClockFrame> {
         self.clocks.clock.as_ref()?.read_clock()
-    }
-
-    #[doc(hidden)]
-    pub fn event_sequence_internal(&self) -> Arc<EventSequence> {
-        Arc::clone(&self.event_sequence)
-    }
-
-    /// Consume the next Device-local EventNotification sequence number.
-    ///
-    /// The counter wraps modulo 65536 as required by the timestamp production.
-    #[doc(hidden)]
-    pub fn next_event_sequence_number(&mut self) -> u16 {
-        let reservation = self.reserve_event_sequence_number();
-        let number = reservation.number();
-        let confirmed = self.confirm_event_sequence_number(reservation);
-        debug_assert!(
-            confirmed,
-            "a reservation cannot become stale without mutation"
-        );
-        number
-    }
-
-    /// Reserve the current sequence number without consuming it.
-    #[doc(hidden)]
-    pub fn reserve_event_sequence_number(&self) -> EventSequenceReservation {
-        EventSequenceReservation {
-            number: self.event_sequence.current(),
-        }
-    }
-
-    /// Consume an exact reservation if it is still current.
-    #[doc(hidden)]
-    pub fn confirm_event_sequence_number(&mut self, reservation: EventSequenceReservation) -> bool {
-        self.event_sequence.confirm(reservation.number)
     }
 
     /// Visit every `(ObjectIdentifier, &mut dyn BACnetObject)` pair.

@@ -1,3 +1,4 @@
+use bacnet_objects::host::DeviceRuntime;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -178,7 +179,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         )| {
             let mut authority = requests
                 .get_mut(&device)
-                .and_then(|device| device.device_authority_internal());
+                .and_then(|device| device.device_authority());
             let result = clock.check(zone).and_then(|()| match authority.as_mut() {
                 Some(authority) => authority.reset_written_zone(),
                 None => Ok(()),
@@ -211,7 +212,7 @@ async fn stage_zone_reset(
             .write()
             .await
             .get_mut(&device)
-            .and_then(|device| device.device_authority_internal())
+            .and_then(|device| device.device_authority())
             .map(|mut device| device.stage_zone_reset())?;
         match step {
             StageStep::Staged(wait) => {
@@ -291,7 +292,7 @@ pub(super) fn start_zone(
         .local_device()
         .identifier()
         .and_then(|device| db.get_mut(&device))
-        .and_then(|device| device.device_authority_internal())
+        .and_then(|device| device.device_authority())
         .map(|device| (device.written_zone(), device.has_storage()));
     let written = device.map(|(written, _)| written).unwrap_or_default();
     if writable && device.is_some_and(|(_, stored)| !stored) {
