@@ -209,9 +209,9 @@ activated certificates stay in the file. The file holds certificates,
 never a key. Keep its directory writable by this process's user
 alone: a directory or file others can write to is refused. A start
 at revision 24 is refused, before it dials, where a save can never be
-made durable: anywhere on Windows until #3078, and on a file system
-that can't synchronize a directory. Both keywords need the port,
-`add_sc_network_port`, or `start()` raises ValueError.
+made durable: on a file system that can't synchronize a directory
+(on Windows a save is written through, #3078). Both keywords need
+the port, `add_sc_network_port`, or `start()` raises ValueError.
 
 `mutation_policy` (keyword-only, default `"permissive"`): who
 may change the server's objects. `"permissive"` lets every peer,
