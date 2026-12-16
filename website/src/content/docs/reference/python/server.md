@@ -196,10 +196,13 @@ callable beside `mutation_policy="deny_all"` or `"read_only"`:
 it would never be asked.
 
 `sc_certificate_storage` (#2852, SC only, else ValueError): the
-file that keeps the port's certificates once a peer has activated
-them. What it holds is what the server runs, in place of
-`sc_ca_cert` and `sc_client_cert`, from the first dial of each
-start; delete the file to go back to those. It holds certificates,
+file that keeps the port's certificates. Until a change has been
+activated, each start runs `sc_ca_cert` and `sc_client_cert` as
+they are then. Once one has, the certificates the port ran at that
+moment run from the first dial of each start, and those two are
+ignored, a CA taken out of them included, until the file is deleted:
+a start that ignores them logs a warning with both sets'
+fingerprints. The file holds certificates,
 never a key. Keep its directory writable by this process's user
 alone: a directory or file others can write to is refused. On
 Windows nothing can be saved to it yet (#3078), so there no change
@@ -2497,7 +2500,9 @@ reader of the port learns the address, VMAC and device UUID of
 each node the hub accepted and of each peer it refused; a site that
 must not show them does not lend the hub. The rows are served at
 protocol revision 24; there, a port that lends a hub refuses every
-write to its certificate Files, since the hub runs on them too.
+write to its certificate Files, whatever the policy says, since the
+hub runs on certificates of its own, the ones the `ScHub` was made
+with.
 Raises
 BacnetStateError (a RuntimeError) for a hub not running, and
 ValueError for `hub_accept_uris` without a hub or one the row
@@ -3255,6 +3260,18 @@ than the one claiming the device answered it. The device is asked
 again later; a configured `add_device_binding` settles it. Zero at
 each start. Raises RuntimeError before start and after stop.
 
+### BACnetServer.sc_port_activation
+
+```python
+def sc_port_activation(self) -> Awaitable[ScPortActivationStatus]
+```
+
+Whether changes to the server's BACnet/SC Network Port go into
+effect, and when they don't, why (#2852). Read it after `start()`:
+a server whose certificate storage refuses a save starts all the
+same, with the port read-only. RuntimeError before start and after
+stop.
+
 ### BACnetServer.sc_npdu_drop_counts
 
 ```python
@@ -3740,6 +3757,29 @@ Keys:
 
 - `password_failure_total: int`
 - `throttled_total: int`
+
+## ScPortActivationStatus
+
+`class ScPortActivationStatus(TypedDict)`
+
+Whether a server puts changes to its BACnet/SC Network Port into
+effect (#2852), as its start decided.
+
+`activates` is true only for the `state` `"activates"`. Otherwise
+the port is read-only to peers: `"not_configured"` (no
+`on_reinitialize` or no certificate storage), `"no_port_takes_changes"`
+(no BACnet/SC port, or one below protocol revision 24) or
+`"storage_refused"`, when the start could not save to the storage, as on
+Windows today (#3078): `port` is then the Network Port's instance and
+`error` what the storage said, and both are None in every other state.
+`"other"` is a reason this release has no name for.
+
+Keys:
+
+- `activates: bool`
+- `state: Literal["activates", "not_configured", "no_port_takes_changes", "storage_refused", "other"]`
+- `port: int | None`
+- `error: str | None`
 
 ## ScNpduDropCounts
 

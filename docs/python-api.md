@@ -7395,8 +7395,16 @@ sets. With another `sc_client_key` the kept certificate no longer fits, and
 The key is never in the file; `sc_client_key` is always the key. The path is resolved
 against the current directory when the server is made. Keep its directory
 writable by this process's user alone, as a directory or file that others can
-write to is refused. On Windows the file can't be saved yet (#3078): the server starts, with
+write to is refused. Give each server a storage path of its own: two servers,
+or two processes, must not share one, since each would run what the other
+saved. On Windows the file can't be saved yet (#3078): the server starts, with
 its port read-only.
+
+`start()` succeeds when the storage refuses a save, so read
+`await server.sc_port_activation()` (a node's is
+`node.server.sc_port_activation()`) after it: `{"activates": True, "state":
+"activates", "port": None, "error": None}` when peers' changes go into effect,
+and otherwise why not.
 
 The port's signing request File holds a certificate signing request for the key
 in use, made at start and again when a new operational certificate goes into
@@ -8102,6 +8110,16 @@ its own; zero at each start. Like `cov_counters()`, it raises `RuntimeError`
 before start and after stop. The `password_throttle` dict (`per_source` and
 `global` as `(capacity, refill_interval_ms)` pairs, `max_sources`) is described
 in [DCC policy](dcc-policy.md#password-throttle).
+
+#### `sc_port_activation() -> ScPortActivationStatus`
+
+Whether changes to the server's BACnet/SC Network Port go into effect, as its
+start decided (#2852): a dict with `activates`, `state`, `port` and `error`,
+typed as the `ScPortActivationStatus` TypedDict in the stub. `state` is
+`"activates"`, `"not_configured"`, `"no_port_takes_changes"` or
+`"storage_refused"`, whose `port` and `error` name the Network Port and what
+its storage said. It raises `RuntimeError` before start and after stop. See
+[Certificates a peer can change](#certificates-a-peer-can-change).
 
 #### `device_binding_conflicts() -> int`
 

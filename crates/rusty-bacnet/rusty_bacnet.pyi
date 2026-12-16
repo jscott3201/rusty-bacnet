@@ -8695,6 +8695,25 @@ class ReinitOutcomeCounters(TypedDict):
     throttled_total: int
 
 @type_check_only
+class ScPortActivationStatus(TypedDict):
+    """Whether a server puts changes to its BACnet/SC Network Port into
+    effect (#2852), as its start decided.
+
+    ``activates`` is true only for the ``state`` ``"activates"``. Otherwise
+    the port is read-only to peers: ``"not_configured"`` (no
+    ``on_reinitialize`` or no certificate storage), ``"no_port_takes_changes"``
+    (no BACnet/SC port, or one below protocol revision 24) or
+    ``"storage_refused"``, when the start could not save to the storage, as on
+    Windows today (#3078): ``port`` is then the Network Port's instance and
+    ``error`` what the storage said, and both are None in every other state.
+    ``"other"`` is a reason this release has no name for."""
+
+    activates: bool
+    state: Literal["activates", "not_configured", "no_port_takes_changes", "storage_refused", "other"]
+    port: int | None
+    error: str | None
+
+@type_check_only
 class ScNpduDropCounts(TypedDict):
     """Owned, queue-wide lifetime counters for one started SC transport."""
 
@@ -11032,7 +11051,9 @@ class BACnetServer:
         each node the hub accepted and of each peer it refused; a site that
         must not show them does not lend the hub. The rows are served at
         protocol revision 24; there, a port that lends a hub refuses every
-        write to its certificate Files, since the hub runs on them too.
+        write to its certificate Files, whatever the policy says, since the
+        hub runs on certificates of its own, the ones the ``ScHub`` was made
+        with.
         Raises
         BacnetStateError (a RuntimeError) for a hub not running, and
         ValueError for ``hub_accept_uris`` without a hub or one the row
@@ -11699,6 +11720,14 @@ class BACnetServer:
         again later; a configured ``add_device_binding`` settles it. Zero at
         each start. Raises RuntimeError before start and after stop.
         """
+        ...
+
+    def sc_port_activation(self) -> Awaitable[ScPortActivationStatus]:
+        """Whether changes to the server's BACnet/SC Network Port go into
+        effect, and when they don't, why (#2852). Read it after ``start()``:
+        a server whose certificate storage refuses a save starts all the
+        same, with the port read-only. RuntimeError before start and after
+        stop."""
         ...
 
     def sc_npdu_drop_counts(self) -> Awaitable[ScNpduDropCounts]:

@@ -527,12 +527,66 @@ class Claim24Tests(ClientScFixture):
         self.assertEqual(enabled, PropertyValue.boolean(True))
         for file, octets in ((OPERATIONAL, self.pem("wrong.pem")),
                              (ISSUER_2, self.pem("foreign.pem"))):
-            with self.subTest(file=file):
-                with self.assertRaises(rb.BacnetProtocolError):
-                    await self.put(peer, file, octets)
-                with self.assertRaises(rb.BacnetProtocolError):
-                    await self.empty(peer, file)
+            # The File doesn't say read-only: a rule of the device's refuses
+            # the write, and the PICS names it.
+            read_only = await peer.read_property(VMAC_TEXT, file, P.READ_ONLY)
+            for what, write, code in (
+                    ("data", lambda: self.put(peer, file, octets), ErrorCode.FILE_ACCESS_DENIED),
+                    ("File_Size", lambda: self.empty(peer, file), ErrorCode.WRITE_ACCESS_DENIED)):
+                with self.subTest(what, file=file):
+                    if sys.platform != "win32":
+                        self.assertEqual(read_only, PropertyValue.boolean(False))
+                    with self.assertRaises(rb.BacnetProtocolError) as refused:
+                        await write()
+                    if sys.platform != "win32":
+                        self.assertEqual(refused.exception.error_code, code.to_raw())
+        self.assertEqual(asked, [])
         self.assertFalse(await self.pending(peer))
+        self.assertEqual(await self.holds(peer, OPERATIONAL), self.pem("server.pem"))
+
+    async def test_a_server_says_whether_changes_go_into_effect(self):
+        """`sc_port_activation()`, on a server and through a node."""
+        on = {"activates": True, "state": "activates", "port": None, "error": None}
+        for build, idle in ((self.node, "the node is not running"),
+                            (self.server, "server not started")):
+            with self.subTest(build=build.__name__):
+                device = build()
+                server = device.server if isinstance(device, BACnetNode) else device
+                with self.assertRaisesRegex(RuntimeError, idle):
+                    await server.sc_port_activation()
+                await asyncio.wait_for(device.start(), 10)
+                said = await server.sc_port_activation()
+                if sys.platform == "win32":
+                    self.assertEqual((said["activates"], said["state"], said["port"]),
+                                     (False, "storage_refused", 1))
+                else:
+                    self.assertEqual(said, on)
+                await self.leaves(device, self.first)
+                with self.assertRaisesRegex(RuntimeError, idle):
+                    await server.sc_port_activation()
+        below = self.server(protocol_revision=23)
+        await asyncio.wait_for(below.start(), 10)
+        said = await below.sc_port_activation()
+        self.assertEqual(said, on | {"activates": False, "state": "no_port_takes_changes"})
+
+    @unittest.skipIf(sys.platform == "win32" or os.geteuid() == 0,
+                     "a directory's mode doesn't stop the save")
+    async def test_storage_that_refuses_a_save_leaves_the_port_read_only(self):
+        """The server starts, says why, and the port takes no change."""
+        directory = self.root / "unwritable"
+        directory.mkdir()
+        directory.chmod(0o500)
+        self.addCleanup(directory.chmod, 0o700)
+        server = self.server(sc_certificate_storage=str(directory / "port"),
+                             sc_port_change_policy=allow)
+        await asyncio.wait_for(server.start(), 10)
+        said = await server.sc_port_activation()
+        self.assertEqual((said["activates"], said["state"], said["port"]),
+                         (False, "storage_refused", 1))
+        self.assertIn("Permission denied", said["error"])
+        peer = await self.peer(self.first)
+        with self.assertRaises(rb.BacnetProtocolError):
+            await self.put(peer, OPERATIONAL, self.renewed("localhost"))
         self.assertEqual(await self.holds(peer, OPERATIONAL), self.pem("server.pem"))
 
     async def test_each_missing_piece_is_refused_before_any_connection(self):
