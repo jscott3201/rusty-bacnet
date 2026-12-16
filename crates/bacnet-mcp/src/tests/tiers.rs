@@ -420,3 +420,54 @@ async fn a_plan_never_covers_priority_for_writing() {
     assert_eq!(after.unwrap(), before.unwrap(), "nothing written");
     lab.stop().await;
 }
+
+/// A BACnet/SC port's certificate steps stay outside MCP (#2852, design
+/// note §8; §10.1 keeps Command there): VALIDATE_CHANGES to a Network
+/// Port's Command is refused as for a person only, with a plan grant that
+/// names Command and nothing sent. And no tool sends a File's data or
+/// reinitializes a device, so neither a certificate nor an activation can
+/// go: the tools are these, and a new one is checked against this first.
+#[tokio::test(start_paused = true)]
+async fn a_bacnet_sc_port_s_certificate_steps_stay_outside_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = writes(dir.path(), ArmMode::Elicit);
+    let mut grant = plan(10);
+    grant.properties = vec![PropertyIdentifier::COMMAND];
+    policy.writes.plan = authorized(dir.path(), grant);
+    let mut lab = Lab::start(policy).await;
+    let before = lab.sends().len();
+    let validate = unprioritized("network-port:2", "command", json!(9));
+    let reply = call(&mut lab, "bacnet_write", validate, json!({})).await;
+    assert_eq!(refusal(&reply).0, "person-only", "{reply}");
+    assert_eq!(lab.sends().len(), before, "nothing sent, not even a read");
+
+    let tools = lab
+        .agent
+        .request("tools/list", json!({ "_meta": meta() }))
+        .await;
+    let mut names: Vec<&str> = (tools["result"]["tools"].as_array().unwrap().iter())
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "bacnet_alarms",
+            "bacnet_decode",
+            "bacnet_describe_device",
+            "bacnet_discover",
+            "bacnet_export_223",
+            "bacnet_find_object",
+            "bacnet_inventory",
+            "bacnet_list_objects",
+            "bacnet_network_map",
+            "bacnet_read",
+            "bacnet_read_log_records",
+            "bacnet_read_trend",
+            "bacnet_revert",
+            "bacnet_watch",
+            "bacnet_write",
+        ]
+    );
+    lab.stop().await;
+}
