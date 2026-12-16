@@ -33,7 +33,9 @@ pub(super) const SPEC: Spec = Spec {
                   broad discovery in the server's policy, at most one a minute: give a range \
                   (1000-1999) otherwise. A directed Who-Is counts too, unless its address is \
                   a device already discovered (an unknown address may be a subnet broadcast). \
-                  On B/IP its address may be no broadcast, multicast, loopback or own address. \
+                  On B/IP its address may not be 255.255.255.255, the profile's own broadcast \
+                  address, a multicast or loopback address or this server's own; another \
+                  subnet's broadcast address can't be told from a device's. \
                   When the policy names the devices it may reach, the range must lie inside \
                   them. names: true also reads each listed device's \
                   name. send: false only lists what is known. A later page (next_cursor) sends \

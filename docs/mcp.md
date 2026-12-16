@@ -71,7 +71,7 @@ detached, asking the operator, naming no address.
 
 | Tool | Notes |
 |---|---|
-| `bacnet_discover` | Who-Is (local, network, directed, global), then the discovery table, paged by row as `bacnet://devices` is: rows by instance, then address, and the cursor (signed, as every tool's) names the last row listed, so a later page sends nothing and starts after that row, and devices heard or lost between pages make no other repeat or go missing (#2606). A walk misses a device first heard behind its cursor (such as a late answer to the first page's Who-Is), and lists one that changes address on the cursor's instance once per address or not at all; a `total` that differs between pages says the table changed, and listing again from the first page with `send: false` picks up the rest. Broad (global, no range, or more than 1000 instances; directed without a range to an address that isn't a known device) needs `broad_discovery`, one a minute, whatever the reach; a directed one's address passes the BBMD survey's check on B/IP, known device or not: a broadcast, multicast, loopback (unless the server is on loopback) or own address is an `invalid-argument`, before anything is charged or sent (#2969); with `[mcp] devices` the range must also lie inside them. A send the transport refuses isn't charged. A network-scope Who-Is takes that network's slot. The one tool in passive mode, where it only lists (by default) and refuses to send. |
+| `bacnet_discover` | Who-Is (local, network, directed, global), then the discovery table, paged by row as `bacnet://devices` is: rows by instance, then address, and the cursor (signed, as every tool's) names the last row listed, so a later page sends nothing and starts after that row, and devices heard or lost between pages make no other repeat or go missing (#2606). A walk misses a device first heard behind its cursor (such as a late answer to the first page's Who-Is), and lists one that changes address on the cursor's instance once per address or not at all; a `total` that differs between pages says the table changed, and listing again from the first page with `send: false` picks up the rest. Broad (global, no range, or more than 1000 instances; directed without a range to an address that isn't a known device) needs `broad_discovery`, one a minute, whatever the reach; a directed one's address passes the BBMD survey's check on B/IP, known device or not: 255.255.255.255, the profile's own broadcast address, a multicast or loopback address (the last unless the server is on loopback) and the server's own address are an `invalid-argument`, before anything is charged or sent (#2969). It can't tell another subnet's broadcast address from a device's, so one with a `range` is sent, and reaches no more than a local Who-Is for that range does there; with `[mcp] devices` the range must also lie inside them. A send the transport refuses isn't charged. A network-scope Who-Is takes that network's slot. The one tool in passive mode, where it only lists (by default) and refuses to send. |
 | `bacnet_read` | RPM with the client's RP fallback; array elements by RP; `preset` `point` or `device`; at most `max_values` rows a call, then a cursor |
 | `bacnet_list_objects` | Object_List, cached five minutes per device for paging; `types` filter; `names` reads each name (50 a page). A list read element by element stops at the call's budget and keeps its place, so the next call (with `next_cursor`) goes on from there; `list.complete` says when it's done. Calls on one device take turns, so progress never goes back. A resumed read checks the count again and starts over if it changed, and one that hasn't gone on for 10 minutes starts over; a list read element by element is kept five minutes from when it completed; an element the device can't give is a gap (`list.gaps`); at most 64 devices' lists are kept |
 | `bacnet_describe_device` | The Device object's summary properties, services and object types by name, the address and route; `count_objects` |
@@ -561,9 +561,12 @@ Phase 3 (#2068). Off by default: with the `[mcp]` table's `mcp_writes =
 profile allows. `mcp_writes = "elicit"` lists `bacnet_write` and
 `bacnet_revert` (`readOnlyHint: false`, `destructiveHint: true`) and needs
 the profile's workspace, which holds the ledger and audit log the TUI uses.
-A profile whose `[safety]` table says `writes = "never"` offers none: with
-`mcp_writes = "elicit"` beside it, `bacnet mcp authorize` and `bacnet mcp
-serve` refuse the profile, naming both keys (#2969).
+A profile whose `[safety]` table says `writes = "never"` lets no agent
+write: with `mcp_writes = "elicit"` beside it, `bacnet mcp authorize` and
+`bacnet mcp serve` refuse the profile, naming both keys (#2969), and to an
+agent attached to the TUI the two tools are listed, but each call is
+refused (`write-not-granted`). Setting `writes` back to `"session"` needs
+no new MCP authorization where one stands.
 
 **What these controls bind** (#2969): an agent that reaches the site only
 through this server, with no shell and no write access to the profile or
@@ -697,12 +700,15 @@ so it takes back that one change and nothing another commander did.
   takes the workspace's lock (refused `workspace-locked`, naming the
   holder, when another process holds it), reads the targets again, refuses a preview
   that changed (`stale`, audited as a stale decline), records each write as
-  `sending` in the ledger and the audit log, sends, and settles; a timeout
-  leaves the entry `unknown`. A write that either can't record first isn't
-  sent, nor is any other write of its call: it is an error result
-  (`refused`, each outcome `not-sent`) and the ledger goes back as it was
-  (#2969). The lock is released after. A planned write
-  and a revert run on such a task too. Once a write is handed to its task
+  `sending` in the audit log and then the ledger, sends, and settles; a
+  timeout leaves the entry `unknown`. A write that either can't record
+  first isn't sent, nor is any other write of its call: it is an error
+  result (`refused`, each outcome `not-sent`, with why) (#2969). When it is
+  the log, the ledger isn't touched; when it is the ledger, the old one is
+  put back, and the result says so if its file still lists the write as
+  `sending`. In the log, a `sending` record with no outcome after it means
+  the write may or may not have gone. The lock is released after. A
+  planned write and a revert run on such a task too. Once a write is handed to its task
   the call never answers that nothing was sent: a cancel only stops the
   waiting, and a call past its budget answers `error: "pending"` with the
   `ledger_ids` recorded so far, `bacnet://ledger` to follow and no retry
@@ -715,7 +721,7 @@ so it takes back that one change and nothing another commander did.
   has settled (the TUI for its whole session, MCP for each write), so such
   an entry has no writer left. A task that panics is settled that way at
   once.
-- **`bacnet_revert`**: `entries` (ledger ids) or `all`, this principal's
+- **`bacnet_revert`**: `entries` (at most 100 ledger ids) or `all`, this principal's
   MCP entries only (`not-yours` for another's), on devices the policy
   reaches, checked by the address each entry's write went to
   (`network-not-allowed`, `device-not-allowed`). A revert is a write
@@ -824,8 +830,9 @@ so it takes back that one change and nothing another commander did.
   count and the authorization carry no key: whoever can edit the workspace
   or the profile can change them (above, #2969). Each
   write the plan covers is counted, under the workspace's lock, before it
-  is sent; a count that is missing, unreadable, corrupt, left by another
-  authorization, or can't be saved refuses the plan's writes
+  is sent, and stays counted when it is then refused or not sent (its
+  record can't be written, or a revert's target changed); a count that is
+  missing, unreadable, corrupt, left by another authorization, or can't be saved refuses the plan's writes
   (`plan-budget-unavailable`, nothing sent) until `bacnet mcp authorize`
   runs again; the server logs a warning at its start when it finds no
   count to trust, and `bacnet://session` shows why. While a server runs,
@@ -1226,9 +1233,10 @@ stderr; when the TUI ends the session it exits cleanly.
   takes it. The TUI refuses a workspace that is a junction or symbolic
   link, that isn't owned by its user, SYSTEM or the Administrators
   group, or that lets anyone else list or change it or, through an
-  inherit-only entry, change what is made in it (#2969; the error shows
-  the `icacls` commands to fix it). An inherit-only entry that only lets
-  others read new files is accepted. The TUI and `connect` both refuse a salt
+  inherit-only entry, read or change what is made in it (#2969; the error
+  shows the `icacls` commands to fix it). Reading is enough to do harm
+  there: a file open to read can be locked, and a locked ledger or audit
+  log stops every write. The TUI and `connect` both refuse a salt
   file that isn't a plain file, isn't owned by the user, grants anyone
   but the user, SYSTEM and the Administrators group access, or doesn't
   hold exactly 32 bytes, and `connect` refuses a nonce file by the
