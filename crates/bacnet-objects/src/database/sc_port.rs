@@ -7,7 +7,7 @@ use crate::device_identity::{NetworkPortEntry, check_sc_link_ports, is_sc_type};
 use crate::network_port::{CertificateFile, CertificateKind, NetworkPortObject};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::PropertyIdentifier as P;
-use bacnet_types::error::Refusal;
+use bacnet_types::error::{Lifecycle, Refusal};
 use bacnet_types::primitives::PropertyValue;
 use bacnet_types::sc_port::ScPortStatus;
 
@@ -358,6 +358,30 @@ impl ObjectDatabase {
     /// past the refusal that keeps it while the database is served.
     fn remove_certificate_file(&mut self, oid: &ObjectIdentifier) {
         self.take_out(oid);
+    }
+
+    /// Refuse a BACnet/SC port at revision 24 or later that comes in while
+    /// the database is served (#2852). A start gives such a port its link,
+    /// its certificate Files and its place among the ports that take
+    /// changes, and checks that the device can back the claim; one added
+    /// later would have none of it, and say it is a port like the others.
+    pub(super) fn check_sc_port_addition(
+        &self,
+        object: &(dyn BACnetObject + 'static),
+    ) -> Result<(), Error> {
+        if object.object_identifier().object_type() == ObjectType::NETWORK_PORT
+            && self.protocol_revision() >= ProtocolRevision::R24
+            && self.is_served()
+            && reads_as_sc_port(object)
+        {
+            return Err(Error::state(
+                Lifecycle::AlreadyStarted,
+                "a BACnet/SC port at protocol revision 24 or later goes into the database \
+                 before the server that serves it starts: only a start gives it its \
+                 certificates and lets peers change them",
+            ));
+        }
+        Ok(())
     }
 
     /// OBJECT / OBJECT_DELETION_NOT_PERMITTED for a certificate File while

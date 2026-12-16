@@ -2522,7 +2522,13 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   reason logged once.
 - *The PICS* describes the port when the device claims 24: the writable
   rows, the one Command value, that no change is allowed without a
-  policy, where what was activated is kept, and a lent hub's refusal.
+  policy, where what was activated is kept, and a lent hub's refusal. A
+  server whose start turned activation off says so and why, without the
+  storage's own words, and lists no writable row, File or Command value.
+  It says the policy is asked only when the gate asks it: both take the
+  policy from `ServerConfig::sc_port_change_decider`, which passes over
+  one whose `ServerPolicy::decides_sc_port_changes` is false and any
+  behind `MutationPolicy::DenyAll`.
 - *Python.* `BACnetServer` takes `sc_port_change_policy`,
   `sc_certificate_storage` and `reconnect`, which it did not have: its
   link never redialled, so no activation could have worked. It now dials
@@ -2535,9 +2541,17 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   every write. A second SC port at 24 is refused as it is added, since an
   added object can't be removed. `ScEndpoint` stays at 23, with a message
   that names `BACnetNode.sc`.
+- *Python reads the start's decision* with
+  `BACnetServer.sc_port_activation()`, a dict; a node's server has it too.
+- *A port added late.* No publication reaches a port added to a database
+  that is served already, so `ObjectDatabase::add` refuses one at claim 24
+  and later, and says to add it before the start.
+- *A node's two claims.* The ports are judged by the claim of the database
+  that holds them. A node given a database of another claim than its
+  identity's is refused as it is built, before its link opens; before this
+  the start found it, after the dial.
 - *Not built.* §4.2's refusal of a claim change while a change waits: no
-  call can reach it. A port added to a database that is served already is
-  not published, so it takes no changes before the next start.
+  call can reach it.
 
 **For part 2b.** The application's stage, validate and activate calls in
 Python; the typed client flow in `bacnet-ops` and its Python form; the

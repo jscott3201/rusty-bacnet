@@ -339,6 +339,8 @@ pub struct PicsGenerator<'a> {
     /// The running server's execution profile, when the PICS is the
     /// server's: then its Device is read through the server's view.
     served: Option<crate::device_view::DeviceExecution>,
+    /// What the running server decided of changes to its BACnet/SC ports.
+    sc_port_activation: Option<crate::sc_port_change::ScPortActivation>,
 }
 
 impl<'a> PicsGenerator<'a> {
@@ -353,6 +355,7 @@ impl<'a> PicsGenerator<'a> {
             server_config,
             pics_config,
             served: None,
+            sc_port_activation: None,
         }
     }
 
@@ -366,6 +369,16 @@ impl<'a> PicsGenerator<'a> {
 
     pub(crate) fn for_server(mut self, execution: crate::device_view::DeviceExecution) -> Self {
         self.served = Some(execution);
+        self
+    }
+
+    /// Give it what the server's start decided of changes to its BACnet/SC
+    /// ports (#2852).
+    pub(crate) fn with_sc_port_activation(
+        mut self,
+        activation: crate::sc_port_change::ScPortActivation,
+    ) -> Self {
+        self.sc_port_activation = Some(activation);
         self
     }
 
@@ -398,7 +411,11 @@ impl<'a> PicsGenerator<'a> {
             character_sets: self.pics_config.character_sets.clone(),
             special_functionality: self.pics_config.special_functionality.clone(),
             sc_tls: self.pics_config.sc_tls.clone(),
-            sc_ports: sc_port::ports(self.db, self.server_config),
+            sc_ports: sc_port::ports(
+                self.db,
+                self.server_config,
+                self.sc_port_activation.as_ref(),
+            ),
         }
     }
 

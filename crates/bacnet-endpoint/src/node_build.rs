@@ -94,6 +94,12 @@ impl NodeSettings {
                 "the node was given a database, whose Device brings its own storage",
             ));
         }
+        if let Some(database) = &self.database {
+            // The start checks it again. Here it comes before the link
+            // opens: what a BACnet/SC port needs at the identity's revision
+            // is judged by the database's claim (#2852).
+            identity.validate_database(database)?;
+        }
         device_identity::segment_timeout_agrees(identity, self.requests)?;
         if let Some(facts) = server {
             self.check_server(facts)?;

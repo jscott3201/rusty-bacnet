@@ -393,6 +393,15 @@ async fn with_nothing_stored_the_probe_keeps_what_the_link_was_built_with() {
     assert_eq!(db.sc_port_snapshot_internal(&port()), Some(configured));
     drop(db);
     assert!(site.f.server.sc_port_activation().activates());
+    let pics = (site.f.server)
+        .generate_pics(&crate::pics::PicsConfig::default())
+        .await
+        .unwrap();
+    assert!(
+        pics.sc_ports[0]
+            .writable_rows
+            .contains(&PropertyIdentifier::COMMAND)
+    );
     site.stop().await;
 }
 
@@ -420,6 +429,20 @@ async fn a_probe_that_fails_leaves_the_port_read_only() {
         panic!("{refused:?}");
     };
     assert_eq!(site.store.saves(), 1, "the probe's alone");
+    // Its PICS says so, and lists nothing a peer could change.
+    let pics = (site.f.server)
+        .generate_pics(&crate::pics::PicsConfig::default())
+        .await
+        .unwrap();
+    let [declared] = pics.sc_ports.as_slice() else {
+        panic!("one port: {:?}", pics.sc_ports);
+    };
+    assert_eq!(
+        declared.activation,
+        Some(site.f.server.sc_port_activation())
+    );
+    assert!(declared.writable_rows.is_empty());
+    assert!(!pics.generate_text().contains("VALIDATE_CHANGES"));
     // What the link was built with is in force all the same.
     assert_eq!(site.file_holds(0).await, built_with().operational);
     let warned = spy.warnings();

@@ -13889,8 +13889,19 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   `BACnetServer::sc_port_activation` says whether changes can be activated:
   a start whose storage refused a save goes on with the port read-only
   (`StorageRefused`), as `FileScPortPersistence` does on Windows for now
-  (#3078). The generated PICS says who decides changes to the port, what a
-  write may name and where an activated change is kept (`Pics::sc_ports`).
+  (#3078). The PICS a running server generates says who decides changes to
+  the port, what a write may name and where an activated change is kept
+  (`Pics::sc_ports`). When changes can't be activated it says that and why, and
+  lists nothing a peer could change. It says the policy is asked only when the
+  server asks it: a `ServerPolicy` that keeps the default
+  `authorize_sc_port_change`, which refuses every change, returns `false` from
+  `decides_sc_port_changes`.
+
+  Add the port to the database before the start. `ObjectDatabase::add` refuses
+  a BACnet/SC port at 24 (`Error::State`) while a server or an endpoint serves
+  the database, since only a start gives a port its certificates. Give each
+  device its own storage: two that share a path would each run what the other
+  saved.
 
 ### The Device's storage (#2730)
 

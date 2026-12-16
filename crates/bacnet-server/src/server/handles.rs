@@ -181,6 +181,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         pics_config: &crate::pics::PicsConfig,
     ) -> Result<crate::pics::Pics, crate::pics::PicsScTlsMismatch> {
         let (config, execution) = (Arc::clone(&self.config), self.execution);
+        let activation = self.sc_port_activation();
         let mut filled = pics_config.clone();
         if let Some(running) = &self.sc_tls {
             filled.sc_tls.declare_running_node(running)?;
@@ -190,6 +191,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let generate = move |db: OwnedRwLockReadGuard<ObjectDatabase>| {
             crate::pics::PicsGenerator::new(&db, &config, &owned)
                 .for_server(execution)
+                .with_sc_port_activation(activation)
                 .generate()
         };
         // Never waited for in the caller's task (#2772).
@@ -203,6 +205,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
             None => {
                 crate::pics::PicsGenerator::new(&*self.db.read().await, &self.config, pics_config)
                     .for_server(self.execution)
+                    .with_sc_port_activation(self.sc_port_activation())
                     .generate()
             }
         })

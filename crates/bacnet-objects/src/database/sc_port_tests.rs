@@ -287,6 +287,39 @@ fn a_served_database_keeps_its_certificate_files() {
 
 /// A link that connects with another device UUID than the identity's is
 /// refused; an unset one on either side is not compared.
+/// A port added to a served database would be no start's: at 24 it is
+/// refused, replacing one included, and the database is unchanged. Below
+/// 24, where a port has no Files and takes no change, and for a port of
+/// another kind, nothing is refused; nor is it once the server stops.
+#[test]
+fn at_24_a_served_database_takes_no_new_sc_port() {
+    let mut db = at_24();
+    db.add(sc_port(3)).unwrap();
+    let serving = db.serve();
+    let before = db.len();
+    for instance in [4, 3] {
+        let port = sc_port(instance);
+        assert!(matches!(
+            db.check_addable(port.as_ref()),
+            Err(Error::State(Lifecycle::AlreadyStarted, _))
+        ));
+        let refused = db.add(port).unwrap_err().to_string();
+        assert!(
+            refused.contains("before the server that serves it starts"),
+            "{refused}"
+        );
+    }
+    assert_eq!(db.len(), before);
+    let bip = NetworkPortObject::new_bip(5, "BIP", Default::default()).unwrap();
+    db.add(Box::new(bip)).unwrap();
+    drop(serving);
+    db.add(sc_port(4)).unwrap();
+
+    let mut below = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
+    let _serving = below.serve();
+    below.add(sc_port(3)).unwrap();
+}
+
 #[test]
 fn the_link_s_device_uuid_is_the_identity_s() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);

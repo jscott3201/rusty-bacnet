@@ -141,6 +141,11 @@ impl ObjectDatabase {
     /// answer refuses there, past [`check_addable`](Self::check_addable),
     /// and is dropped like any object `add` refuses.
     ///
+    /// Returns [`Error::State`] for a BACnet/SC port at revision 24 or later
+    /// while a server or an endpoint serves the database (#2852): only a
+    /// start takes such a port, so this one would show a peer no
+    /// certificates and take no change. Add it before the start.
+    ///
     /// Returns PROPERTY / DUPLICATE_NAME if another object already has the
     /// same `object_name()`, as
     /// [`check_name_available`](Self::check_name_available) does.
@@ -245,6 +250,7 @@ impl ObjectDatabase {
             self.check_certificate_file_membership(&identifier)?;
         }
         self.check_audit_membership(&identifier, true)?;
+        self.check_sc_port_addition(object)?;
         // A name in use by a *different* object.
         self.check_name_available(&identifier, object.object_name())?;
         self.check_claim(object)

@@ -146,7 +146,10 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
     let link = Arc::new(Link::default());
     {
         // The port joins once the server runs: the fixture's device has
-        // no Device_UUID, which a start with a BACnet/SC port asks for.
+        // no Device_UUID, which a start with a BACnet/SC port asks for. So
+        // the server lets go of its mark for as long: a database that is
+        // served takes no such port.
+        drop(f.server.serving.take());
         let mut db = f.server.db.write().await;
         db.add(Box::new(sc)).unwrap();
         if second {
@@ -164,6 +167,7 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
         let view: Arc<dyn ScPortStatus> = link.clone();
         db.publish_sc_ports_internal(Some(view), &pems, [0; 16])
             .unwrap();
+        f.server.serving = Some(bacnet_objects::host::HostedDatabase::serve(&*db));
     }
     link.guards.watch(&f.server.db);
     let store = Arc::new(Store::noting(link.guards.clone()));
@@ -349,6 +353,21 @@ async fn a_policy_that_allows_every_mutation_still_refuses_sc_port_changes() {
     let decides_nothing = site(Some(FnPolicy::new())).await;
     assert_every_write_refused(&decides_nothing).await;
     decides_nothing.stop().await;
+
+    // One that says it decides none is not asked, whatever it would say.
+    struct NotAsked;
+    impl crate::ServerPolicy for NotAsked {
+        fn decides_sc_port_changes(&self) -> bool {
+            false
+        }
+        fn authorize_sc_port_change(&self, _: &ScPortChangeContext) -> bool {
+            panic!("asked");
+        }
+    }
+    let mut unasked = site(None).await;
+    unasked.f.server.config_mut().policy = Some(Arc::new(NotAsked));
+    assert_every_write_refused(&unasked).await;
+    unasked.stop().await;
 
     // A policy of the application's own that never mentions the decision
     // gets the trait's answer.

@@ -4,8 +4,10 @@
 //! with no database guard held, and makes the change under the write guard
 //! with a token only it can mint.
 //!
-//! Nothing here allows by default. With no policy, under
-//! [`MutationPolicy::DenyAll`], or when the policy says no, the change is
+//! Nothing here allows by default. With no policy that decides such
+//! changes, under
+//! [`MutationPolicy::DenyAll`](crate::mutation::MutationPolicy::DenyAll),
+//! or when the policy says no, the change is
 //! refused with SERVICES / SERVICE_REQUEST_DENIED. A change the handler
 //! reaches with no decision made for it (the port began to take changes
 //! between the two passes, say) is refused the same way: asking then
@@ -64,7 +66,7 @@ use tracing::info;
 use super::ServerConfig;
 use super::request_services::RequestServices;
 use super::requests::ask_policy;
-use crate::mutation::{MutationPolicy, MutationTrust};
+use crate::mutation::MutationTrust;
 use crate::sc_port_change::{ScPortChangeContext, ScPortDecisionCounters, ScPortDecisions};
 
 /// SERVICES / SERVICE_REQUEST_DENIED: nobody allowed the change.
@@ -254,7 +256,8 @@ impl ScPortGate {
     }
 
     /// Ask the policy about one change, count the answer and log it,
-    /// without the value. No policy, and `DenyAll`, deny unasked.
+    /// without the value. Denied unasked when no policy decides it
+    /// ([`ServerConfig::sc_port_change_decider`]).
     pub(super) async fn ask(
         &self,
         asker: &Asker<'_>,
@@ -274,14 +277,14 @@ impl ScPortGate {
             pending,
             generation,
         };
-        let allowed = match &asker.config.policy {
-            Some(policy) if asker.config.mutation_policy == MutationPolicy::Permissive => {
+        let allowed = match asker.config.sc_port_change_decider() {
+            Some(policy) => {
                 let ask = |policy: &dyn crate::ServerPolicy, context: &ScPortChangeContext| {
                     policy.authorize_sc_port_change(context)
                 };
                 ask_policy(policy, context.clone(), ask).await
             }
-            _ => false,
+            None => false,
         };
         self.note(&context, allowed, "the policy's decision");
         allowed

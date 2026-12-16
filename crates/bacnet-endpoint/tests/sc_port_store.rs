@@ -380,3 +380,39 @@ async fn a_claim_of_24_is_refused_before_any_connection_for_each_missing_piece()
     assert!(kept.load(port()).unwrap().is_some(), "the start's save");
     bounded(node.stop()).await.unwrap();
 }
+
+/// A node whose database claims another revision than its identity is
+/// refused before any connection, whichever of the two is at 24, with the
+/// database handed back: the ports it would dial for are judged by the
+/// database's claim.
+#[tokio::test]
+async fn a_database_of_another_claim_is_refused_before_any_connection() {
+    use bacnet_types::protocol_revision::RevisionError;
+    let site = Site::new();
+    let (hub, counts) = counting_hub(&site.first).await;
+    for (device, holds) in [
+        (ProtocolRevision::R24, ProtocolRevision::R23),
+        (ProtocolRevision::R23, ProtocolRevision::R24),
+    ] {
+        let database = identity()
+            .with_protocol_revision(holds)
+            .build_database()
+            .unwrap();
+        let server = with_store(&Arc::new(Store::default())).on_reinitialize(|_, _| Ok(()));
+        let builder = Node::builder(reconnecting(&site, hub))
+            .device(identity().with_protocol_revision(device))
+            .database(database)
+            .server(server);
+        let Err(refused) = bounded(builder.build()).await else {
+            panic!("{device:?} over a database at {holds:?}");
+        };
+        let database = refused.database().expect("handed back");
+        assert_eq!(database.protocol_revision(), holds);
+        let error = Error::from(refused);
+        let Error::Revision(RevisionError::Database { database, claimed }) = error else {
+            panic!("{error}");
+        };
+        assert_eq!((database, claimed), (holds, device));
+    }
+    assert_eq!(counts[0].load(Ordering::SeqCst), 0);
+}
