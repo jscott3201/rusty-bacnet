@@ -188,7 +188,7 @@ fn kind_name(kind: ScPortChangeKind) -> &'static str {
         ScPortChangeKind::Activate => "activate",
         ScPortChangeKind::OperationalCertificate => "operational_certificate",
         ScPortChangeKind::IssuerCertificate(1) => "issuer_certificate_1",
-        ScPortChangeKind::IssuerCertificate(_) => "issuer_certificate_2",
+        ScPortChangeKind::IssuerCertificate(2) => "issuer_certificate_2",
         // No policy is asked about a start, and a later kind has no name
         // here yet: a callable that allows by name denies it.
         _ => "other",

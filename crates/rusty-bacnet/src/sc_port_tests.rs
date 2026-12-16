@@ -73,6 +73,8 @@ fn only_true_allows_and_the_context_names_the_change() {
             assert!(names.ask(asked(kind)), "{kind:?}");
         }
         assert_eq!(kind_name(ScPortChangeKind::Start), "other");
+        // A slot no port has is never named as one that a callable may allow.
+        assert_eq!(kind_name(ScPortChangeKind::IssuerCertificate(3)), "other");
     });
 }
 

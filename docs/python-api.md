@@ -7354,9 +7354,9 @@ what is missing, unless the server has all of these:
 - its one BACnet/SC port, from `add_sc_network_port`;
 - `sc_certificate_storage`, the file that keeps what a peer activated;
 - `on_reinitialize`, which puts a peer's changes into effect;
-- `reconnect`, an `ScReconnect` as `BACnetClient` takes it, with attempts left
-  to it (`max_retries=0` is refused). Before this keyword a `BACnetServer`
-  could not redial its hub at all, and without it still doesn't;
+- `reconnect`, an `ScReconnect` as `BACnetClient` takes it, with at least one
+  attempt (`max_retries=0` is refused). Without it a `BACnetServer` never dials
+  its hub again, at any revision;
 - whole seconds for the heartbeat and reconnect times;
 - one certificate in `sc_client_cert`, without intermediates, and at most two
   CA certificates in `sc_ca_cert`;

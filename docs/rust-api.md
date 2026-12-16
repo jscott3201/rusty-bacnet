@@ -13879,8 +13879,12 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   on, made at start and again when a new operational certificate goes into
   effect. If that second request can't be made, the activation stands, the
   File keeps the request it held, and the server logs a warning.
+  `BACnetServer::sc_port_activation` says whether changes can be activated:
+  a start whose storage refused a save goes on with the port read-only
+  (`StorageRefused`), as `FileScPortPersistence` does on Windows for now
+  (#3078). The generated PICS says who decides changes to the port, what a
+  write may name and where an activated change is kept (`Pics::sc_ports`).
 
-### The Device's storage (#2730)
 ### The Device's storage (#2730)
 
 The Device keeps what a peer writes to it in the storage it is built with:

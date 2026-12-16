@@ -15,9 +15,8 @@
 //! shared yet):
 //!
 //! 1. From protocol revision 24, check what the server and the link were
-//!    given ([`sc_port_claim`](super::sc_port_claim)); then load what
-//!    storage holds, on the blocking pool. A load that fails refuses the
-//!    start.
+//!    given ([`sc_port_claim`]); then load what storage holds, on the
+//!    blocking pool. A load that fails refuses the start.
 //! 2. With a set stored, have the link check it and build what would run
 //!    it ([`ScPortAtStart::restore`]): the TLS library's start verdict, by
 //!    the system clock. Any refusal refuses the start, naming the port and
