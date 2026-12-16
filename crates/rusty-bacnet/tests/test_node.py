@@ -296,17 +296,6 @@ class NodeLifecycleTests(unittest.IsolatedAsyncioTestCase):
             value = await owner.server.read_property(AI1, P.PRESENT_VALUE)
             self.assertEqual(value, rb.PropertyValue.real(3.0))
 
-    async def test_one_audit_recipient(self):
-        reporter = ObjectIdentifier(ObjectType.AUDIT_REPORTER, 1)
-        sink = ObjectIdentifier(ObjectType.DEVICE, 9)
-        owner = node(mutation_policy="read_only", source_audit_reporter=reporter,
-                     audit_recipient={"kind": "device", "object_identifier": sink})
-        owner.server.add_audit_reporter(1, "Source", audit_level="audit_all",
-                                        auditable_operations=1)
-        owner.server.configure_audit_recipient({"kind": "device", "object_identifier": sink})
-        with self.assertRaisesRegex(ValueError, "one Audit recipient"):
-            await owner.start()
-
     async def test_a_reinit_password_needs_a_handler(self):
         owner = node(reinit_password="secret")
         with self.assertRaisesRegex(rb.BacnetError, "reinit_password needs on_reinitialize"):

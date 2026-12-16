@@ -2,8 +2,9 @@
 
 ``node.server.add_audit_reporter`` gives the Reporter that
 ``source_audit_reporter`` names its Audit_Level and Auditable_Operations,
-which nothing can set later. A start refuses one added without them, and a
-Reporter that has them where nothing audits through it. The same on MS/TP,
+which nothing can set later. An added object can't be taken back, so the call
+refuses that Reporter without them and any other with them, and a node with
+one refuses target Audit. The same on MS/TP,
 over a serial port a test injects, is in ``src/node/links/mstp_tests.rs``.
 """
 import asyncio
@@ -25,6 +26,8 @@ WRITE = 1 << rb.AuditOperation.WRITE.to_raw()
 SETTINGS = {"audit_level": "audit_all", "auditable_operations": WRITE,
             "issue_confirmed_notifications": True}
 LOOPBACK = {"interface": "127.0.0.1", "port": 0, "broadcast_address": "127.255.255.255"}
+TARGET = {"instance": 2, "audit_level": "audit_all", "auditable_operations": WRITE,
+          "issue_confirmed_notifications": False}
 SOURCE = {"mutation_policy": "read_only", "source_audit_reporter": REPORTER,
           "audit_recipient": RECIPIENT}
 
@@ -69,7 +72,11 @@ class RecordsMixin:
     async def check_records(self, owner, sink):
         """Three runs of one node, each adding its Reporter again and making
         one write, at a priority of its own: "none" records nothing, so the
-        log holds the second and third runs' writes alone."""
+        log holds the second and third runs' writes alone.
+
+        A record goes out as the write's answer comes in, so the exchanges
+        the node makes with the sink after the write, before it closes, let
+        one that "none" should not have made reach the log."""
         for priority, level, expected in ((8, "none", []), (9, "audit_all", [9]),
                                           (10, "audit_all", [9, 10])):
             with self.subTest(priority=priority, level=level):
@@ -78,6 +85,8 @@ class RecordsMixin:
                 await asyncio.wait_for(owner.start(), 10)
                 await owner.client.write_property(sink, AV1, rb.PropertyIdentifier.PRESENT_VALUE,
                                                   rb.PropertyValue.real(1.0), priority=priority)
+                for _ in range(5):
+                    await owner.client.read_property(sink, AV1, rb.PropertyIdentifier.PRESENT_VALUE)
                 self.assertEqual(await self.priorities(owner.client, sink, len(expected)),
                                  expected)
                 await asyncio.wait_for(owner.close(), 10)
@@ -113,98 +122,78 @@ class ScRecordTests(RecordsMixin, ClientScFixture):
 
 
 class ReporterSettingsTests(unittest.IsolatedAsyncioTestCase):
-    """Which Reporters may have settings of their own, and which must."""
+    """Each mistake is refused by the call that makes it, with nothing
+    changed: the corrected call on the same object then works."""
 
     def node(self, **keywords):
         owner = BACnetNode.bip(INSTANCE, **LOOPBACK, **keywords)
         owner.server.add_analog_input(1, "AI 1")
         return owner
 
-    async def assert_start_refused(self, owner, text):
-        """`owner.start()` raises ValueError matching `text` and leaves the
-        objects added: a second start finds the same fault."""
-        server = getattr(owner, "server", owner)
-        for _ in range(2):
-            with self.assertRaisesRegex(ValueError, text):
-                await owner.start()
-        with self.assertRaisesRegex(ValueError, "duplicate"):
-            server.add_analog_input(1, "AI 1")
-
-    def test_the_settings_are_given_together(self):
-        server = BACnetServer(1, **LOOPBACK)
-        for given, missing in (
-                ({"audit_level": "audit_all"}, "needs auditable_operations"),
-                ({"auditable_operations": WRITE}, "needs audit_level"),
-                ({"issue_confirmed_notifications": True},
-                 "needs audit_level and auditable_operations"),
-                ({"audit_level": "none", "issue_confirmed_notifications": True},
-                 "needs auditable_operations")):
-            with self.subTest(given=given), self.assertRaisesRegex(ValueError, missing):
-                server.add_audit_reporter(1, "Reporter", **given)
+    async def test_the_source_needs_its_settings(self):
+        owner = self.node(**SOURCE)
+        for given in ({}, {"audit_level": "audit_all"}, {"auditable_operations": WRITE},
+                      {"issue_confirmed_notifications": True}):
+            with self.subTest(given=given):
+                with self.assertRaisesRegex(
+                        ValueError, "Audit Reporter 1 is the node's source_audit_reporter: "
+                                    "give it audit_level and auditable_operations"):
+                    owner.server.add_audit_reporter(1, "Source", **given)
         for settings, error in (({"audit_level": "default", "auditable_operations": 0}, ValueError),
                                 ({"audit_level": "none", "auditable_operations": True}, TypeError),
                                 ({"audit_level": "none", "auditable_operations": -1},
                                  OverflowError)):
             with self.subTest(settings=settings), self.assertRaises(error):
-                server.add_audit_reporter(1, "Reporter", **settings)
-        self.assertEqual(server._pending_registration_count(), 0)
+                owner.server.add_audit_reporter(1, "Source", **settings)
+        self.assertEqual(owner.server._pending_registration_count(), 1)
+        # The start names a source not added yet; the same node then takes
+        # it, and takes it again for the next run.
+        with self.assertRaisesRegex(ValueError, "Audit Reporter 1, which was not added"):
+            await owner.start()
+        for level in ("none", "audit_all"):
+            owner.server.add_audit_reporter(1, "Source", **{**SETTINGS, "audit_level": level})
+            async with owner:
+                pass
 
-    async def test_a_source_needs_its_level(self):
-        missing = self.node(**SOURCE)
-        await self.assert_start_refused(
-            missing, "source_audit_reporter names Audit Reporter 1, which was not added")
-        # The refused start gave the rest back, and the Reporter can follow.
-        missing.server.add_audit_reporter(1, "Source", **SETTINGS)
-        async with missing:
-            pass
-        plain = self.node(**SOURCE)
-        plain.server.add_audit_reporter(1, "Source")
-        await self.assert_start_refused(plain, "Audit Reporter 1, which was added without "
-                                               "audit_level")
-        # What an earlier run's Reporter had is not the new one's.
-        missing.server.add_audit_reporter(1, "Source")
-        missing.server.add_analog_input(1, "AI 1")
-        await self.assert_start_refused(missing, "added without audit_level")
+    async def test_no_other_reporter_takes_settings(self):
+        for owner, whose in ((BACnetServer(1, **LOOPBACK), "this server has none"),
+                             (self.node(), "this server has none"),
+                             (self.node(**SOURCE), "this node's is Audit Reporter 1")):
+            server = getattr(owner, "server", owner)
+            before = server._pending_registration_count()
+            for given in (SETTINGS, {"audit_level": "none"}, {"auditable_operations": 0},
+                          {"issue_confirmed_notifications": True}):
+                with self.subTest(whose=whose, given=given):
+                    with self.assertRaisesRegex(
+                            ValueError, f"{whose}: configure_audit_reporters sets a target"):
+                        server.add_audit_reporter(2, "Target", **given)
+            self.assertEqual(server._pending_registration_count(), before)
+            server.add_audit_reporter(2, "Target")
+            if owner is not server and "node" in whose:
+                server.add_audit_reporter(1, "Source", **SETTINGS)
+            else:
+                server.configure_audit_recipient(RECIPIENT)
+                server.configure_audit_reporters([TARGET])
+            await owner.start()
+            await (owner.stop() if owner is server else owner.close())
 
-    async def test_settings_nothing_audits_by_are_refused(self):
-        server = BACnetServer(1, **LOOPBACK)
-        server.add_analog_input(1, "AI 1")
-        server.add_audit_reporter(2, "Own", audit_level="none", auditable_operations=0)
-        await self.assert_start_refused(server, "Audit Reporter 2 was added with audit_level")
-        for keywords in ({}, SOURCE):
-            with self.subTest(keywords=keywords):
-                owner = self.node(**keywords)
-                if keywords:
-                    owner.server.add_audit_reporter(1, "Source", **SETTINGS)
-                owner.server.add_audit_reporter(2, "Own", **SETTINGS)
-                await self.assert_start_refused(
-                    owner, "Audit Reporter 2 was added with audit_level")
-
-    async def test_a_target_reporter_has_one_set_of_settings(self):
-        target = {"instance": 1, "audit_level": "audit_all", "auditable_operations": WRITE,
-                  "issue_confirmed_notifications": False}
-        server = BACnetServer(1, **LOOPBACK)
-        server.add_analog_input(1, "AI 1")
-        server.add_audit_reporter(1, "Own", **SETTINGS)
+    async def test_a_node_with_a_source_refuses_target_audit(self):
+        owner = self.node(**SOURCE)
+        server = owner.server
+        server.add_audit_reporter(1, "Source", **SETTINGS)
         server.add_audit_reporter(2, "Target")
-        server.configure_audit_recipient(RECIPIENT)
-        for reporters in ([target], [{**target, "instance": 2}, target]):
-            with self.assertRaisesRegex(ValueError, "Audit Reporter 1 has two sets of settings"):
+        for reporters in ([TARGET], [{**TARGET, "instance": 1}]):
+            with self.assertRaisesRegex(ValueError, "configure_audit_reporters is for target "
+                                                    "Audit.*Audit Reporter 1"):
                 server.configure_audit_reporters(reporters)
-        # A target Reporter configured for one run can't bring its own
-        # settings to the next.
-        server = BACnetServer(1, **LOOPBACK)
-        server.add_audit_reporter(1, "Target")
-        server.configure_audit_recipient(RECIPIENT)
-        server.configure_audit_reporters([target])
-        await server.start()
-        await server.stop()
-        with self.assertRaisesRegex(ValueError, "Audit Reporter 1 has two sets of settings"):
-            server.add_audit_reporter(1, "Target", **SETTINGS)
-        self.assertEqual(server._pending_registration_count(), 0)
-        server.add_audit_reporter(1, "Target")
-        await server.start()
-        await server.stop()
+        with self.assertRaisesRegex(ValueError, "configure_audit_recipient is for target Audit"):
+            server.configure_audit_recipient(RECIPIENT)
+        # Nothing was configured, so the node starts, and starts again.
+        async with owner:
+            pass
+        server.add_audit_reporter(1, "Source", **SETTINGS)
+        async with owner:
+            pass
 
 
 if __name__ == "__main__":

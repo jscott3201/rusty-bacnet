@@ -220,6 +220,7 @@ impl super::BACnetServer {
         identity: &bacnet_objects::DeviceIdentity,
         settings: super::ServerSettings,
         reserved: Vec<(bacnet_types::enums::ObjectType, u32, String)>,
+        source_reporter: Option<bacnet_types::primitives::ObjectIdentifier>,
     ) -> Self {
         let mut server = Self::unconfigured(ServerHost::Node(session), identity.instance());
         server.protocol_revision = identity.protocol_revision();
@@ -234,6 +235,7 @@ impl super::BACnetServer {
         server.sc_vmac = link.sc_vmac().map(|vmac| vmac.to_vec());
         server.settings = settings;
         server.reserved = reserved;
+        server.source_reporter = source_reporter;
         server
     }
 
@@ -249,6 +251,7 @@ impl super::BACnetServer {
         use std::sync::atomic::AtomicBool;
         Self {
             registered_network_port: None,
+            source_reporter: None,
             inner: host,
             device_instance,
             protocol_revision: bacnet_types::protocol_revision::ProtocolRevision::DEFAULT,

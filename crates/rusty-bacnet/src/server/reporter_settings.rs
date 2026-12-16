@@ -1,15 +1,15 @@
-//! The settings `BACnetServer.add_audit_reporter` gives a Reporter of its
-//! own, and who may hold them (#2617).
+//! The settings `BACnetServer.add_audit_reporter` gives a node's source
+//! Audit Reporter, and the calls a node with one refuses (#2617).
 //!
 //! A target Reporter gets its settings from `configure_audit_reporters`. A
 //! node's source Reporter, which reports what the node itself sends
 //! (Clause 12.63.9), is in no such list, and neither a peer nor the program
 //! can set its Audit_Level later, so it brings its settings as it is added,
-//! as the endpoint classes' Reporters do. A Reporter that brings them and
-//! isn't the source would state an Audit_Level at which nothing audits, so
-//! it is refused (#2886).
-
-use std::collections::BTreeSet;
+//! as the endpoint classes' Reporters do. The node's constructor fixes which
+//! Reporter that is, and an added object can't be taken back, so a Reporter
+//! that could not work is refused as it is added: the source without its
+//! settings, and any other with them, whose Audit_Level nothing would audit
+//! at (#2886).
 
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::enums::AuditLevel;
@@ -28,34 +28,6 @@ pub(crate) struct ReporterSettings {
 }
 
 impl ReporterSettings {
-    /// Read the three keywords: `None` when none was given. The level and
-    /// the operations go together, and `issue_confirmed_notifications=True`
-    /// needs both; ValueError names what is missing.
-    fn parse(
-        audit_level: Option<&str>,
-        auditable_operations: Option<&Bound<'_, PyAny>>,
-        confirmed: bool,
-    ) -> PyResult<Option<Self>> {
-        let missing = match (audit_level, auditable_operations) {
-            (Some(level), Some(operations)) => {
-                return Ok(Some(Self {
-                    level: reporter_audit_level(level)?,
-                    operations: reporter_auditable_operations(operations)?,
-                    confirmed,
-                }));
-            }
-            (Some(_), None) => "audit_level needs auditable_operations",
-            (None, Some(_)) => "auditable_operations needs audit_level",
-            (None, None) if confirmed => {
-                "issue_confirmed_notifications needs audit_level and auditable_operations"
-            }
-            (None, None) => return Ok(None),
-        };
-        Err(PyValueError::new_err(format!(
-            "{missing}: a Reporter's own settings are given together"
-        )))
-    }
-
     /// The Audit Reporter `instance`, named `name`, with these settings.
     pub(crate) fn reporter(self, instance: u32, name: &str) -> PyResult<AuditReporterObject> {
         let mut reporter = AuditReporterObject::new(instance, name).map_err(to_py_err)?;
@@ -75,59 +47,46 @@ impl ReporterSettings {
     }
 }
 
-/// Why `reporter` can't be both a Reporter with settings of its own and one
-/// `configure_audit_reporters` names.
-pub(super) fn configured_twice(reporter: ObjectIdentifier) -> PyErr {
-    PyValueError::new_err(format!(
-        "Audit Reporter {} has two sets of settings: add_audit_reporter gave it audit_level and \
-         configure_audit_reporters names it. Leave audit_level and auditable_operations out of \
-         add_audit_reporter for a target Reporter",
-        reporter.instance_number()
-    ))
-}
-
-/// Check the Reporters a start is about to take against `source`, the one a
-/// node's `source_audit_reporter` names: it was added, with settings of its
-/// own, and no other Reporter has them. `own` holds the Reporters added
-/// with settings, some perhaps in an earlier run.
-pub(super) fn check_source(
+/// Check that `source`, the Reporter a node's `source_audit_reporter` names,
+/// is among the objects a start is about to take. The program can still add
+/// it, so this waits for the start; its settings were checked as it was
+/// added.
+pub(super) fn check_source_added(
     pending: &[Box<dyn BACnetObject + Send>],
-    own: &BTreeSet<ObjectIdentifier>,
     source: Option<ObjectIdentifier>,
 ) -> PyResult<()> {
-    let added = |reporter: &ObjectIdentifier| {
-        pending
-            .iter()
-            .any(|object| object.object_identifier() == *reporter)
+    let Some(source) = source else {
+        return Ok(());
     };
-    if let Some(source) = source {
-        let instance = source.instance_number();
-        if !added(&source) {
-            return Err(PyValueError::new_err(format!(
-                "source_audit_reporter names Audit Reporter {instance}, which was not added: \
-                 call node.server.add_audit_reporter({instance}, name, audit_level=..., \
-                 auditable_operations=...) before start()"
-            )));
-        }
-        if !own.contains(&source) {
-            return Err(PyValueError::new_err(format!(
-                "source_audit_reporter names Audit Reporter {instance}, which was added without \
-                 audit_level and would record nothing: give add_audit_reporter audit_level and \
-                 auditable_operations"
-            )));
-        }
-    }
-    match own
+    if pending
         .iter()
-        .find(|reporter| Some(**reporter) != source && added(reporter))
+        .any(|object| object.object_identifier() == source)
     {
-        Some(reporter) => Err(PyValueError::new_err(format!(
-            "Audit Reporter {} was added with audit_level, which only the Reporter a \
-             BACnetNode's source_audit_reporter names uses: leave it out and name the Reporter \
-             in configure_audit_reporters, or make it the node's source",
-            reporter.instance_number()
-        ))),
-        None => Ok(()),
+        return Ok(());
+    }
+    let instance = source.instance_number();
+    Err(PyValueError::new_err(format!(
+        "source_audit_reporter names Audit Reporter {instance}, which was not added: call \
+         node.server.add_audit_reporter({instance}, name, audit_level=..., \
+         auditable_operations=...) before start()"
+    )))
+}
+
+impl BACnetServer {
+    /// Refuse `call`, which configures target Audit, on a node with a source
+    /// Reporter: the Device has one Audit recipient, the node's
+    /// `audit_recipient`, so the Rust node takes no target Reporters beside
+    /// it, and no call clears the configuration.
+    pub(super) fn check_no_source_reporter(&self, call: &str) -> PyResult<()> {
+        let Some(source) = self.source_reporter else {
+            return Ok(());
+        };
+        Err(PyValueError::new_err(format!(
+            "{call} is for target Audit, which a node with a source_audit_reporter (Audit \
+             Reporter {}) can't have: its Device's one Audit recipient is the node's \
+             audit_recipient",
+            source.instance_number()
+        )))
     }
 }
 
@@ -141,10 +100,8 @@ impl BACnetServer {
     /// ("none", "audit_config" or "audit_all") and `auditable_operations`
     /// (bit n for AuditOperation n) here, with
     /// `issue_confirmed_notifications` beside them; neither peers nor the
-    /// program can change them later. ValueError for a setting given without
-    /// the others it needs, and for one `configure_audit_reporters` already
-    /// names. A start refuses a Reporter with these settings that is not the
-    /// node's source.
+    /// program can change them later. ValueError for that Reporter without
+    /// both, and for any other with one of the three.
     #[pyo3(signature = (
         instance, name, *,
         audit_level=None, auditable_operations=None, issue_confirmed_notifications=false
@@ -157,34 +114,35 @@ impl BACnetServer {
         auditable_operations: Option<&Bound<'_, PyAny>>,
         issue_confirmed_notifications: bool,
     ) -> PyResult<()> {
-        let settings = ReporterSettings::parse(
-            audit_level,
-            auditable_operations,
-            issue_confirmed_notifications,
-        )?;
-        let reporter = match settings {
-            Some(settings) => settings.reporter(instance, name)?,
-            None => AuditReporterObject::new(instance, name).map_err(to_py_err)?,
+        let source = self.source_reporter.map(|source| source.instance_number());
+        let reporter = match (audit_level, auditable_operations) {
+            (Some(level), Some(operations)) if source == Some(instance) => ReporterSettings {
+                level: reporter_audit_level(level)?,
+                operations: reporter_auditable_operations(operations)?,
+                confirmed: issue_confirmed_notifications,
+            }
+            .reporter(instance, name)?,
+            _ if source == Some(instance) => {
+                return Err(PyValueError::new_err(format!(
+                    "Audit Reporter {instance} is the node's source_audit_reporter: give it \
+                     audit_level and auditable_operations, which nothing can set later"
+                )));
+            }
+            (None, None) if !issue_confirmed_notifications => {
+                AuditReporterObject::new(instance, name).map_err(to_py_err)?
+            }
+            _ => {
+                let whose = match source {
+                    Some(source) => format!("this node's is Audit Reporter {source}"),
+                    None => "this server has none".to_string(),
+                };
+                return Err(PyValueError::new_err(format!(
+                    "audit_level, auditable_operations and issue_confirmed_notifications are \
+                     for the Reporter a BACnetNode's source_audit_reporter names, and {whose}: \
+                     configure_audit_reporters sets a target Reporter's"
+                )));
+            }
         };
-        let identifier = reporter.object_identifier();
-        self.admit_pending_with(
-            (identifier.object_type(), instance, name),
-            || Ok(()),
-            || Ok(Box::new(reporter)),
-            || {
-                let mut audit = self.audit.locked();
-                if settings.is_none() {
-                    // One added with settings for an earlier run may be
-                    // remembered.
-                    audit.own_settings.remove(&identifier);
-                    return Ok(());
-                }
-                if audit.configures(identifier) {
-                    return Err(configured_twice(identifier));
-                }
-                audit.own_settings.insert(identifier);
-                Ok(())
-            },
-        )
+        self.push_pending(Box::new(reporter))
     }
 }

@@ -141,7 +141,7 @@ configure()
 "#
         ),
     );
-    let taken = plan.take(None, |_| Ok(())).unwrap();
+    let taken = plan.take(|_| Ok(())).unwrap();
     let Some(bacnet_types::constructed::BACnetRecipient::Device(device)) = taken.recipient() else {
         panic!("the start left out the recipient configured before its take");
     };

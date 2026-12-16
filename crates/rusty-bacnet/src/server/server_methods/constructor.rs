@@ -287,6 +287,7 @@ impl BACnetServer {
             bip6_foreign,
             multicast,
             registered_network_port,
+            source_reporter: None,
             sc_hub,
             sc_vmac,
             sc_device_uuid,

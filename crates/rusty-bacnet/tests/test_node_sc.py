@@ -262,6 +262,30 @@ class ScNodeTests(ClientScFixture):
         self.assertEqual(await owner.server.read_property(AI1, P.PRESENT_VALUE),
                          rb.PropertyValue.real(3.0))
 
+    async def test_a_close_after_the_open_lets_the_start_return(self):
+        # The link is open once the hub reads the Connect-Request: the node
+        # is starting, and waits for the hub's answer.
+        asked, answer = asyncio.Event(), asyncio.Event()
+
+        async def hub(reader, writer, connect):
+            asked.set()
+            await answer.wait()
+            await self.accept_sc(writer, connect)
+            await asyncio.Event().wait()
+
+        owner = self.node(await self.raw_peer(hub))
+        owner.server.add_analog_input(1, "AI 1")
+        start = asyncio.ensure_future(owner.start())
+        await asyncio.wait_for(asked.wait(), 10)
+        close = asyncio.ensure_future(owner.close())
+        answer.set()
+        self.assertIsNone(await asyncio.wait_for(start, 10))
+        await asyncio.wait_for(close, 10)
+        with self.assertRaisesRegex(RuntimeError, "node not started"):
+            await owner.local_address()
+        # The run's objects went with it.
+        owner.server.add_analog_input(1, "AI 1")
+
     async def test_a_link_that_does_not_open_gives_the_objects_back(self):
         url = await self.started_hub()
         for overrides, error in (({"ca_cert": self.path("absent.pem")}, "TLS config error"),
@@ -274,14 +298,9 @@ class ScNodeTests(ClientScFixture):
                 self.assert_holds_ai1(owner)
 
     async def test_the_servers_configuration_is_checked_before_a_tls_file_is_read(self):
-        recipient = {"kind": "device",
-                     "object_identifier": ObjectIdentifier(ObjectType.DEVICE, 9)}
         owner = self.node("wss://localhost:1", ca_cert=self.path("absent.pem"),
-                          mutation_policy="read_only", source_audit_reporter=REPORTER,
-                          audit_recipient=recipient)
-        owner.server.add_audit_reporter(1, "Source", audit_level="none", auditable_operations=0)
-        owner.server.configure_audit_recipient(recipient)
-        with self.assertRaisesRegex(ValueError, "one Audit recipient"):
+                          reinit_password="secret")
+        with self.assertRaisesRegex(rb.BacnetError, "reinit_password needs on_reinitialize"):
             await owner.start()
 
     async def test_a_start_refused_for_its_configuration_dials_no_hub(self):
@@ -300,9 +319,6 @@ class ScNodeTests(ClientScFixture):
 
         await refused(self.node(relay.url, reinit_password="secret"),
                       rb.BacnetError, "reinit_password needs on_reinitialize")
-        levelless = self.node(relay.url, **source)
-        levelless.server.add_audit_reporter(1, "Source")
-        await refused(levelless, ValueError, "Audit Reporter 1, which was added without")
         owner = self.node(relay.url, **source)
         await refused(owner, ValueError, "Audit Reporter 1, which was not added")
         # The same node, its Reporter added, dials and starts.
@@ -312,31 +328,35 @@ class ScNodeTests(ClientScFixture):
         self.assertEqual(len(relay.connections), 1)
         self.assertIsNone(await owner.server.report_device_reset_local())
 
-    async def test_the_receive_limits_reach_the_link(self):
-        # One origin's twelve What-Is-Network-Number messages, through the
-        # hub, then a heartbeat whose answer shows the link has taken them.
+    async def test_the_control_rate_limit_reaches_the_link(self):
+        # One origin's What-Is-Network-Number messages, through the hub, then
+        # a heartbeat whose answer shows the link has taken them. The default
+        # takes them all. The limit takes one a second, so it drops some
+        # unless the link is as many seconds over reading what one write sent.
+        count = 30
         done = asyncio.Event()
 
         async def hub(reader, writer, connect):
             await self.accept_sc(writer, connect)
-            for index in range(12):
-                await self.send_frame(writer, b"\x01\x08" + (index + 10).to_bytes(2, "big") +
-                                      b"\x02\0\0\0\0\x04" + b"\x01\x80\x12")
-            await self.send_frame(writer, b"\x0a\0\x44\x55")
+            frames = [b"\x01\x08" + (index + 10).to_bytes(2, "big") +
+                      b"\x02\0\0\0\0\x04" + b"\x01\x80\x12" for index in range(count)]
+            frames.append(b"\x0a\0\x44\x55")
+            writer.write(b"".join(bytes([0x82, len(frame)]) + frame for frame in frames))
+            await asyncio.wait_for(writer.drain(), 10)
             while (await self.frame(reader, True))[1] != b"\x0b\0\x44\x55":
                 pass
             done.set()
             await asyncio.Event().wait()
 
         url = await self.raw_peer(hub)
-        for limits, dropped in (({}, (0, 0)), ({"control_rate_limit": (1, 1)}, (9, 11))):
-            with self.subTest(limits=limits):
+        for limit, dropped in ((None, False), ((1, 1), True)):
+            with self.subTest(limit=limit):
                 done.clear()
-                owner = self.node(url, **limits)
+                owner = self.node(url, control_rate_limit=limit)
                 await asyncio.wait_for(owner.start(), 10)
                 await asyncio.wait_for(done.wait(), 10)
                 drops = (await owner.client.sc_npdu_drop_counts())["control_rate_drops"]
-                self.assertTrue(dropped[0] <= drops <= dropped[1], drops)
+                self.assertEqual(drops > 0, dropped, drops)
                 await self.close_node(owner)
 
 

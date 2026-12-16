@@ -23,7 +23,7 @@ use bacnet_objects::object_profile::FileTagsPersistence;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_server::host::NodeServerBuilder;
 use bacnet_server::server::ServerBuilder;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -99,6 +99,7 @@ impl PyBACnetNode {
                         &device.identity,
                         settings,
                         reserved,
+                        device.source_audit.as_ref().map(|source| source.reporter()),
                     ),
                 )?)
             }
@@ -194,8 +195,9 @@ impl Prepare {
     /// request settings, `max_apdu`, the revision and the registered port
     /// against the link, the source Audit bindings), in
     /// [`StartPlan::take`] (the Audit configuration against the objects),
-    /// in [`device_objects`] (one Audit recipient), and in
-    /// [`check_server`] (the server's settings). The Rust node checks them
+    /// and in [`check_server`] (the server's settings). What could not work
+    /// with the node's source Audit Reporter was refused by its own call on
+    /// the server. The Rust node checks them
     /// all again. Its checks of the database find nothing more: each `add_*`
     /// call held its object to the claimed revision and to the link's VMAC.
     ///
@@ -215,21 +217,20 @@ impl Prepare {
         config.link.probe()?;
         let (mut server, checked) = match (&config.device, plan) {
             (Some(device), Some(plan)) => {
-                let source = device.source_audit.as_ref().map(|source| source.reporter());
-                let mut taken = plan.take(source, |_| Ok(()))?;
-                // Only a start that passed its checks points
-                // after_reinitialize at its event loop: an `async with` on a
-                // running node, or a refused start, leaves the run's.
-                crate::py_async::attach(|py| {
-                    taken.bind_event_loop(py);
-                    Ok(())
-                })?;
+                let mut taken = plan.take(|_| Ok(()))?;
                 // The server's Audit routes and settings first: a binding
                 // refused here leaves the objects to be given back.
                 let builder =
                     taken.builder(bacnet_server::server::BACnetServer::generic_builder())?;
                 let own = device_objects(device, &taken)?;
                 check_server(&config, device, &builder).map_err(to_py_err)?;
+                // Only a start that passed these checks points
+                // after_reinitialize at its event loop; a running node's
+                // second start, or `async with`, never gets here.
+                crate::py_async::attach(|py| {
+                    taken.bind_event_loop(py);
+                    Ok(())
+                })?;
                 (Some(taken), Some((device, own, builder)))
             }
             _ => (None, None),
@@ -310,17 +311,11 @@ fn check_server(
 /// The objects a start of a node with `device` builds itself, which the
 /// server's go beside in the database: the Device and its Network Ports.
 /// The Device carries its Audit recipient: the source Audit Reporter's, or
-/// the server's own.
+/// the server's own, which a node with a source Reporter refuses.
 fn device_objects(
     device: &NodeDevice,
     taken: &TakenStart,
 ) -> PyResult<Vec<Box<dyn BACnetObject + Send>>> {
-    if device.source_audit.is_some() && taken.recipient().is_some() {
-        return Err(PyValueError::new_err(
-            "the node's Device has one Audit recipient: give audit_recipient to the node or \
-             configure_audit_recipient on node.server, not both",
-        ));
-    }
     let mut base = super::identity::build_database(
         &device.identity,
         Vec::new(),

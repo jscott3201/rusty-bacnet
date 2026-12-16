@@ -1171,17 +1171,15 @@ which reports what the node itself sends, gets its settings here,
 as on the endpoint classes: `audit_level` and
 `auditable_operations` (bit n for AuditOperation n), which it
 needs, and `issue_confirmed_notifications`. Nothing changes them
-later, so a node's start raises ValueError for a source Reporter
-added without them; `audit_level="none"` is a choice, and records
-nothing. After `close()` give them again with the Reporter.
+later, and an added object can't be taken back, so this call raises
+ValueError for that Reporter without both, with nothing added;
+`audit_level="none"` is a choice, and records nothing. After
+`close()` give them again with the Reporter.
 
-ValueError for `audit_level` without `auditable_operations` or
-the other way round, for `issue_confirmed_notifications=True`
-without both, and for a Reporter with these settings that
-`configure_audit_reporters` names, whichever call comes second.
-`start()` raises ValueError for any other Reporter that has them
-and is not a node's source, since nothing would audit by them: on a
-standalone `BACnetServer` that is every one.
+ValueError for any other Reporter given one of the three, since
+nothing would audit by it: a target Reporter's settings come from
+`configure_audit_reporters`. On a standalone `BACnetServer`, and
+on a node without `source_audit_reporter`, that is every one.
 
 ### BACnetServer.configure_audit_recipient
 
@@ -1212,6 +1210,9 @@ recipient, both writable. audit\_level and auditable\_operations take
 the forms add\_analog\_value takes; each left out keeps its default:
 "default", which inherits the Reporter's level, and every operation
 but READ, NOTIFICATION and SUBSCRIPTION.
+
+ValueError on a node with `source_audit_reporter`: its Device's one
+recipient is the node's `audit_recipient`.
 
 ### BACnetServer.configure_audit_reporters
 
@@ -1246,6 +1247,9 @@ Empty/all-None selectors select no nominal targets. Mandatory Reporter
 writes and Device recipient changes have separate bounded capture rules.
 All Reporters use the one provisioned Device recipient and share the same
 64-operation admission budget. Source reporting remains exactly one.
+
+ValueError on a node with `source_audit_reporter`, which can't have
+target Audit beside it: its Device has one Audit recipient.
 
 ### BACnetServer.add_loop
 

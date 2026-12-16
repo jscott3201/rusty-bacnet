@@ -131,10 +131,6 @@ pub(crate) struct AuditSettings {
     /// each start gives them again: the Reporters added after a stop are
     /// new objects.
     pub(super) reporter_configs: Vec<ReporterConfiguration>,
-    /// The Reporters `add_audit_reporter` last added with settings of their
-    /// own, for a node's source Audit. Changed with the registrations, under
-    /// their lock; one that a run took stays here until it is added again.
-    pub(super) own_settings: std::collections::BTreeSet<ObjectIdentifier>,
     /// The parents `configure_audit_log_parent` gave Audit Logs, by log,
     /// which each start gives them again, as for the Reporters.
     pub(super) log_parents:
@@ -144,15 +140,6 @@ pub(crate) struct AuditSettings {
     /// recipient (`configure_audit_recipient`, #2960).
     pub(super) recipient_policy: bacnet_objects::audit::ObjectAuditPolicy,
     pub(super) device_bindings: std::collections::BTreeMap<u32, server::DeviceBinding>,
-}
-
-impl AuditSettings {
-    /// Whether `configure_audit_reporters` named `reporter`.
-    pub(super) fn configures(&self, reporter: ObjectIdentifier) -> bool {
-        self.reporter_configs
-            .iter()
-            .any(|config| config.identifier == reporter)
-    }
 }
 
 /// Owned pre-start configuration; request authorization never enters Python.
@@ -245,24 +232,14 @@ impl BACnetServer {
     /// Configure one through 64 registered target Reporters before start().
     /// Each dict owns one complete configuration; the entire list is validated
     /// before any pending object changes. A later valid call replaces the set.
+    /// A node with a source_audit_reporter raises ValueError.
     fn configure_audit_reporters(&mut self, reporters: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.check_no_source_reporter("configure_audit_reporters")?;
         let configs = parse_reporters(reporters)?;
         let identities = configs.iter().map(|value| value.identifier).collect();
         let mut pending = self.lock_pending();
         self.check_forwarding_configuration()?;
         let mut audit = self.audit.locked();
-        // A Reporter with settings of its own is a node's source, not a
-        // target; one only an earlier run had is refused as not added.
-        let twice = configs
-            .iter()
-            .map(|config| config.identifier)
-            .find(|reporter| {
-                audit.own_settings.contains(reporter)
-                    && pending_audit_reporter_index(&pending, *reporter).is_ok()
-            });
-        if let Some(reporter) = twice {
-            return Err(super::reporter_settings::configured_twice(reporter));
-        }
         apply_reporters(&mut pending, &configs)?;
         audit.reporters = Some(server::AuditReportersConfig {
             reporters: identities,
@@ -281,6 +258,9 @@ impl BACnetServer {
     /// forms `add_analog_value` takes; each left out keeps its default:
     /// `"default"`, which inherits the Reporter's level, and every operation
     /// but READ, NOTIFICATION and SUBSCRIPTION.
+    ///
+    /// A node with a source_audit_reporter raises ValueError: its Device's
+    /// recipient is the node's audit_recipient.
     #[pyo3(signature = (recipient, *, audit_level=None, auditable_operations=None))]
     fn configure_audit_recipient(
         &mut self,
@@ -288,6 +268,7 @@ impl BACnetServer {
         audit_level: Option<&str>,
         auditable_operations: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
+        self.check_no_source_reporter("configure_audit_recipient")?;
         let value = crate::types::audit_recipient_from_py(recipient, "recipient")?;
         let policy = crate::object_audit_policy::parse(audit_level, auditable_operations, None)?;
         self.validate_audit_recipient_input(&value)?;

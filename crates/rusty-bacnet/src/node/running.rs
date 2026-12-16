@@ -369,8 +369,8 @@ impl super::lifecycle::Session for Running {
         let closed = match seated {
             Some(seated) => crate::client::close(seated.state).await.map_err(|error| {
                 PyRuntimeError::new_err(format!(
-                    "the endpoint stopped and released its link, but its client failed to \
-                     stop ({error}); that client keeps its own state until its stop() succeeds"
+                    "the link is stopped and released, but its client failed to stop \
+                     ({error}); that client keeps its own state until its stop() succeeds"
                 ))
             }),
             None => Ok(()),

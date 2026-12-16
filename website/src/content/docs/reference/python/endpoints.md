@@ -56,9 +56,11 @@ files and waits for the hub, on MS/TP it opens the serial port. So a
 start that fails there, is cancelled there or meets a `close()` there
 gives the objects back. One cancelled after that finishes, then stops
 the run, and its objects are spent: add them again before the next
-start. A cancelled start raises CancelledError; one that meets a
-`close()` raises RuntimeError ("node startup cancelled by close"). An
-`add_*` of an object given back raises ValueError as a duplicate.
+start. A cancelled start raises CancelledError. A start that meets a
+`close()` while it checks or opens the link raises RuntimeError ("node
+startup cancelled by close"); a `close()` that comes later lets the
+start return, then stops the run, whose objects are spent. An `add_*`
+of an object given back raises ValueError as a duplicate.
 
 What a cancelled start gives back returns a moment after the cancel, so
 an `add_*` or a `start()` straight after it can be refused as still
@@ -84,11 +86,12 @@ for the link), `registered_network_port`, `max_apdu`,
 `max_apdu` left out is the most the link carries: 1476, or 480 on
 MS/TP without `extended_frames`. `sc` and `mstp` say which of
 the others differ there.
-`audit_recipient` is the Device's one Audit recipient: a start
-beside `node.server.configure_audit_recipient(...)` raises
-ValueError. So does one whose `source_audit_reporter` names a
-Reporter that was not added, or was added without `audit_level`:
-`node.server.add_audit_reporter(1, "Source", audit_level=..., auditable_operations=...)`.
+`audit_recipient` is the Device's one Audit recipient: beside it
+`node.server.configure_audit_recipient(...)` and
+`configure_audit_reporters(...)` raise ValueError. Add the Reporter
+`source_audit_reporter` names with its settings,
+`node.server.add_audit_reporter(1, "Source", audit_level=..., auditable_operations=...)`: without them that call raises ValueError,
+and without the Reporter the start does.
 - The requests, on either kind of node: `apdu_timeout_ms`,
 `apdu_retries`, `apdu_segment_timeout_ms`,
 `min_request_interval_ms`, `queue_capacity` and, on a silent

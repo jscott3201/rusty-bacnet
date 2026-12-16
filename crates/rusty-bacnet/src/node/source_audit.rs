@@ -381,8 +381,7 @@ impl SourceAuditKeywords {
         }))
     }
 
-    /// The source Audit Reporter, which each start checks was added with
-    /// settings of its own.
+    /// The source Audit Reporter, which each start checks was added.
     pub(crate) fn reporter(&self) -> ObjectIdentifier {
         self.reporter
     }
@@ -396,9 +395,7 @@ impl SourceAuditKeywords {
     ) -> PyResult<()> {
         db.get_mut(&identity.device_oid())
             .and_then(|device| device.device_authority_internal())
-            .ok_or_else(|| {
-                PyRuntimeError::new_err("the endpoint Device lacks its Audit authority")
-            })?
+            .ok_or_else(|| PyRuntimeError::new_err("the Device lacks its Audit authority"))?
             .provision_audit_recipient(self.recipient.clone())
             .map_err(to_py_err)
     }

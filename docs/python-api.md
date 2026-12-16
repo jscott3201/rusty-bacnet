@@ -6030,9 +6030,9 @@ selects one through 64 pending Reporters through the shared Rust target owner. I
 is synchronous, opt-in and pre-start only; `add_audit_reporter(instance, name)`
 registers objects without selecting them. `add_audit_reporter`'s
 `audit_level`, `auditable_operations` and `issue_confirmed_notifications` are for a
-[node's source Reporter](#the-nodes-source-audit-reporter): a Reporter added with
-them is refused here, and by the `start()` of a standalone server, with
-`ValueError`. Every dict supplies the required fields
+[node's source Reporter](#the-nodes-source-audit-reporter), and any other Reporter
+given one of them raises `ValueError`. On a node with a source Reporter this call
+and `configure_audit_recipient` raise `ValueError`. Every dict supplies the required fields
 shown below; `monitored_objects`, `audit_priority_filter`, and `maximum_send_delay`
 are optional. Omitted or `None` delay leaves both delay/control properties absent;
 zero exposes them with immediate delivery. A valid call replaces the complete
@@ -8646,9 +8646,10 @@ and waits for the hub, on MS/TP it opens the serial port. A start that fails
 there, is cancelled there or meets a `close()` there gives the objects back.
 One cancelled after that finishes, then stops the run, and its objects are
 spent: add them again before the next start. A cancelled start raises
-`CancelledError`; one that meets a `close()` raises
-`RuntimeError("node startup cancelled by close")`. An `add_*` of an object
-given back raises `ValueError` as a duplicate.
+`CancelledError`. A start that meets a `close()` while it checks or opens the
+link raises `RuntimeError("node startup cancelled by close")`; a `close()`
+that comes later lets the start return, then stops the run, whose objects are
+spent. An `add_*` of an object given back raises `ValueError` as a duplicate.
 
 What a cancelled start gives back returns a moment after the cancel, so an
 `add_*` or a `start()` straight after it can be refused as still in progress.
@@ -8771,19 +8772,18 @@ node.server.add_audit_reporter(
     issue_confirmed_notifications=True)
 ```
 
-- Neither a peer nor the program can set the Reporter's Audit_Level later, so
-  `start()` raises `ValueError` when the Reporter was not added, or was added
-  without `audit_level`. The objects stay on `node.server`. An added object
-  can't be taken back, so a Reporter added without its settings needs a new
-  node. `audit_level="none"` is taken as the program's choice and records
-  nothing.
-- `audit_level` and `auditable_operations` go together, and
-  `issue_confirmed_notifications=True` needs both: one without the others
-  raises `ValueError` naming what is missing.
-- Only the source has settings of its own. A Reporter that
-  `configure_audit_reporters` names may not (`ValueError` from whichever of
-  the two calls comes second), and `start()` raises `ValueError` for any other
-  Reporter that does.
+- Neither a peer nor the program can set the Reporter's settings later, so
+  `add_audit_reporter` raises `ValueError` for this Reporter without both
+  `audit_level` and `auditable_operations`, and adds nothing: call it again
+  with them. `audit_level="none"` is taken as the program's choice and records
+  nothing. `start()` raises `ValueError` while the Reporter has not been
+  added; add it and start again.
+- Only the source has settings of its own: `add_audit_reporter` raises
+  `ValueError` for any other Reporter given `audit_level`,
+  `auditable_operations` or `issue_confirmed_notifications=True`.
+- The Device has one Audit recipient, the node's `audit_recipient`, so a node
+  with a source Reporter has no target Audit: `configure_audit_reporters` and
+  `configure_audit_recipient` raise `ValueError` and change nothing.
 - The Reporter goes with the run, as every object does. Add it again after
   `close()`, with its settings.
 

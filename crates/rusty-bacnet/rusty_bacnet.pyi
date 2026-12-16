@@ -9827,17 +9827,15 @@ class BACnetServer:
         as on the endpoint classes: ``audit_level`` and
         ``auditable_operations`` (bit n for AuditOperation n), which it
         needs, and ``issue_confirmed_notifications``. Nothing changes them
-        later, so a node's start raises ValueError for a source Reporter
-        added without them; ``audit_level="none"`` is a choice, and records
-        nothing. After ``close()`` give them again with the Reporter.
+        later, and an added object can't be taken back, so this call raises
+        ValueError for that Reporter without both, with nothing added;
+        ``audit_level="none"`` is a choice, and records nothing. After
+        ``close()`` give them again with the Reporter.
 
-        ValueError for ``audit_level`` without ``auditable_operations`` or
-        the other way round, for ``issue_confirmed_notifications=True``
-        without both, and for a Reporter with these settings that
-        ``configure_audit_reporters`` names, whichever call comes second.
-        ``start()`` raises ValueError for any other Reporter that has them
-        and is not a node's source, since nothing would audit by them: on a
-        standalone ``BACnetServer`` that is every one.
+        ValueError for any other Reporter given one of the three, since
+        nothing would audit by it: a target Reporter's settings come from
+        ``configure_audit_reporters``. On a standalone ``BACnetServer``, and
+        on a node without ``source_audit_reporter``, that is every one.
         """
         ...
     def configure_audit_recipient(self, recipient: AuditRecipientInput, *, audit_level: Literal["default", "none", "audit_config", "audit_all"] | None = None, auditable_operations: int | None = None) -> None:
@@ -9858,6 +9856,9 @@ class BACnetServer:
         the forms add_analog_value takes; each left out keeps its default:
         "default", which inherits the Reporter's level, and every operation
         but READ, NOTIFICATION and SUBSCRIPTION.
+
+        ValueError on a node with ``source_audit_reporter``: its Device's one
+        recipient is the node's ``audit_recipient``.
         """
         ...
     def configure_audit_reporters(self, reporters: list[AuditReporterConfiguration]) -> None:
@@ -9888,6 +9889,9 @@ class BACnetServer:
         writes and Device recipient changes have separate bounded capture rules.
         All Reporters use the one provisioned Device recipient and share the same
         64-operation admission budget. Source reporting remains exactly one.
+
+        ValueError on a node with ``source_audit_reporter``, which can't have
+        target Audit beside it: its Device has one Audit recipient.
         """
         ...
 
@@ -12153,9 +12157,11 @@ class BACnetNode:
     start that fails there, is cancelled there or meets a ``close()`` there
     gives the objects back. One cancelled after that finishes, then stops
     the run, and its objects are spent: add them again before the next
-    start. A cancelled start raises CancelledError; one that meets a
-    ``close()`` raises RuntimeError ("node startup cancelled by close"). An
-    ``add_*`` of an object given back raises ValueError as a duplicate.
+    start. A cancelled start raises CancelledError. A start that meets a
+    ``close()`` while it checks or opens the link raises RuntimeError ("node
+    startup cancelled by close"); a ``close()`` that comes later lets the
+    start return, then stops the run, whose objects are spent. An ``add_*``
+    of an object given back raises ValueError as a duplicate.
 
     What a cancelled start gives back returns a moment after the cancel, so
     an ``add_*`` or a ``start()`` straight after it can be refused as still
@@ -12181,12 +12187,13 @@ class BACnetNode:
       ``max_apdu`` left out is the most the link carries: 1476, or 480 on
       MS/TP without ``extended_frames``. ``sc`` and ``mstp`` say which of
       the others differ there.
-      ``audit_recipient`` is the Device's one Audit recipient: a start
-      beside ``node.server.configure_audit_recipient(...)`` raises
-      ValueError. So does one whose ``source_audit_reporter`` names a
-      Reporter that was not added, or was added without ``audit_level``:
+      ``audit_recipient`` is the Device's one Audit recipient: beside it
+      ``node.server.configure_audit_recipient(...)`` and
+      ``configure_audit_reporters(...)`` raise ValueError. Add the Reporter
+      ``source_audit_reporter`` names with its settings,
       ``node.server.add_audit_reporter(1, "Source", audit_level=...,
-      auditable_operations=...)``.
+      auditable_operations=...)``: without them that call raises ValueError,
+      and without the Reporter the start does.
     - The requests, on either kind of node: ``apdu_timeout_ms``,
       ``apdu_retries``, ``apdu_segment_timeout_ms``,
       ``min_request_interval_ms``, ``queue_capacity`` and, on a silent

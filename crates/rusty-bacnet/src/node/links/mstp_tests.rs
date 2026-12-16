@@ -180,29 +180,17 @@ fn the_serial_port_opens_at_each_start_and_a_close_releases_it() {
 /// serial port and gives the objects back.
 #[test]
 fn a_start_refused_for_its_configuration_opens_no_serial_port() {
-    let source = "mutation_policy='read_only', source_audit_reporter=reporter, \
-                  audit_recipient=to_device_9";
-    for (keywords, script, refusal) in [
+    for (keywords, refusal) in [
         // The Rust server builder's own check.
         (
             "reinit_password='secret'",
-            "",
             "reinit_password needs on_reinitialize",
         ),
-        // Two recipients for one Device.
+        // The source Audit Reporter was never added.
         (
-            source,
-            "node.server.add_audit_reporter(1, 'Source', audit_level='none', \
-             auditable_operations=0)\n\
-             node.server.configure_audit_recipient(to_device_9)\n",
-            "one Audit recipient",
-        ),
-        // The source Audit Reporter was never added, or without its level.
-        (source, "", "Audit Reporter 1, which was not added"),
-        (
-            source,
-            "node.server.add_audit_reporter(1, 'Source')\n",
-            "added without audit_level",
+            "mutation_policy='read_only', source_audit_reporter=reporter, \
+             audit_recipient=to_device_9",
+            "Audit Reporter 1, which was not added",
         ),
     ] {
         let (opener, opens, _) = counting_opener();
@@ -231,7 +219,6 @@ fn a_start_refused_for_its_configuration_opens_no_serial_port() {
             };
             link.inject_serial(opener);
         });
-        run(&globals, script);
         run(
             &globals,
             &format!(
@@ -410,10 +397,15 @@ asyncio.run(begin())
                 })
                 .expect("the node reported its write or stopped")
         });
+        // A record goes out on the link as the write's answer comes in, and
+        // the peer stops answering once it has one: a record "none" should
+        // not have made fails the writes after the first.
+        let writes = if level == "none" { 5 } else { 1 };
         run(
             &globals,
             &format!(
-                "async def ask():\n    await node.client.write_property('7', av1, present_value, \
+                "async def ask():\n    for _ in range({writes}):\n        \
+                 await node.client.write_property('7', av1, present_value, \
                  PropertyValue.real(1.0), priority={priority})\nasyncio.run(ask())\n"
             ),
         );
