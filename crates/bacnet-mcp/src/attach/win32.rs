@@ -257,8 +257,9 @@ impl Descriptor {
 /// ([`Options::created_by`](bacnet_types::durable::Options::created_by)).
 /// In the moment between that move and the handle's close, a reader of
 /// the published file meets a sharing violation, which
-/// [`read_private`](super::salt::read_private) reports as refused, not
-/// missing.
+/// [`read_private`](super::salt::read_private) waits out
+/// ([`read_published`](bacnet_types::durable::read_published)); one that
+/// lasts past its waits is reported as refused, not missing.
 pub(super) fn create_file(path: &Path, descriptor: &Descriptor) -> io::Result<File> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     if wide.contains(&0) {

@@ -667,3 +667,18 @@ fn an_owner_only_file_is_private_from_its_creation() {
         assert_eq!(mode(&path), 0o600, "{options:?}");
     }
 }
+
+/// Off Windows a read runs once, whatever it fails with: a Unix writer's
+/// lock is advisory, so no reader meets it, and nothing waits.
+#[cfg(not(windows))]
+#[test]
+fn off_windows_a_read_runs_once() {
+    let mut tries = 0;
+    let error = read_published(|| {
+        tries += 1;
+        Err::<(), _>(io::Error::from_raw_os_error(32))
+    })
+    .unwrap_err();
+    assert_eq!((tries, error.raw_os_error()), (1, Some(32)));
+    assert_eq!(read_published(|| Ok::<_, io::Error>(7)).unwrap(), 7);
+}

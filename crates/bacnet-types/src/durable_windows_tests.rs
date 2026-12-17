@@ -469,3 +469,116 @@ fn the_wide_path_is_what_windows_takes() {
     let error = crate::sys::wide(Path::new("a\0b")).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 }
+
+/// A read refused with either code a publish's handle gives (its lock, or
+/// its sharing only deletion) is tried again after the first wait, and
+/// passes once the handle has let go.
+#[test]
+fn a_read_a_publish_still_has_is_tried_again() {
+    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    for code in [ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION] {
+        let mut tries = 0;
+        let mut waits = Vec::new();
+        let read = read_published_with(
+            || {
+                tries += 1;
+                if tries == 1 {
+                    Err(io::Error::from_raw_os_error(code as i32))
+                } else {
+                    Ok("read")
+                }
+            },
+            |wait| waits.push(wait),
+        );
+        assert_eq!(read.unwrap(), "read", "{code}");
+        assert_eq!((tries, waits), (2, vec![READ_RETRY_WAITS[0]]), "{code}");
+    }
+}
+
+/// Any other failure is returned at once, and one of the two codes that
+/// outlasts every wait (100 ms in all) is returned as it is.
+#[test]
+fn any_other_failure_and_the_last_are_returned_as_they_are() {
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_LOCK_VIOLATION,
+    };
+    for code in [ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND] {
+        let mut tries = 0;
+        let mut waits = Vec::new();
+        let error = read_published_with(
+            || {
+                tries += 1;
+                Err::<(), _>(io::Error::from_raw_os_error(code as i32))
+            },
+            |wait| waits.push(wait),
+        )
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(code as i32));
+        assert_eq!((tries, waits), (1, Vec::new()), "{code}");
+    }
+    let mut tries = 0;
+    let mut waits = Vec::new();
+    let error = read_published_with(
+        || {
+            tries += 1;
+            Err::<(), _>(io::Error::from_raw_os_error(ERROR_LOCK_VIOLATION as i32))
+        },
+        |wait| waits.push(wait),
+    )
+    .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(ERROR_LOCK_VIOLATION as i32));
+    assert_eq!(tries, READ_RETRY_WAITS.len() + 1);
+    assert_eq!(waits, READ_RETRY_WAITS);
+    assert_eq!(waits.iter().sum::<Duration>(), Duration::from_millis(100));
+}
+
+/// What a reader meets while a publish's handle still has the new file,
+/// and that it reads the file once the handle lets go: a read fails while
+/// the file is locked (an open passes, as std's handles share everything),
+/// and an open fails while a handle that shares only deletion has it.
+#[test]
+fn a_reader_meets_the_lock_and_the_sharing_and_reads_once_they_go() {
+    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+    let scratch = Scratch::new();
+    let path = scratch.0.join("state");
+    fs::write(&path, b"new").unwrap();
+
+    let locked = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    locked.lock().unwrap();
+    let error = fs::read(&path).unwrap_err();
+    assert_eq!(
+        error.raw_os_error(),
+        Some(ERROR_LOCK_VIOLATION as i32),
+        "{error}"
+    );
+    let mut locked = Some(locked);
+    let read = read_published_with(
+        || fs::read(&path),
+        |_| {
+            if let Some(file) = locked.take() {
+                file.unlock().unwrap();
+            }
+        },
+    );
+    assert_eq!(read.unwrap(), b"new");
+
+    let shared = OpenOptions::new()
+        .write(true)
+        .share_mode(FILE_SHARE_DELETE)
+        .open(&path)
+        .unwrap();
+    let error = fs::read(&path).unwrap_err();
+    assert_eq!(
+        error.raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION as i32),
+        "{error}"
+    );
+    let mut shared = Some(shared);
+    let read = read_published_with(|| fs::read(&path), |_| drop(shared.take()));
+    assert_eq!(read.unwrap(), b"new");
+}

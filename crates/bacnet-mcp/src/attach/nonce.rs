@@ -101,7 +101,9 @@ fn publish_with(
 }
 
 /// Whether a failed publish may pass if tried again: access denied, or on
-/// Windows a sharing violation.
+/// Windows a sharing violation. A reader's side of the same moment, a
+/// nonce just published, is [`salt::read_private`]'s, which tries again
+/// by [`bacnet_types::durable::read_published`]'s rule.
 fn transient(error: &io::Error) -> bool {
     /// `ERROR_SHARING_VIOLATION`.
     #[cfg(windows)]

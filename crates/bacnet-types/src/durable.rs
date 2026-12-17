@@ -112,7 +112,15 @@
 //!   the locked file is already at the target, and a reader there meets the
 //!   lock (Windows' locks are mandatory); a handle that shares only
 //!   deletion, as MCP's private files' do, makes a reader's open fail with a
-//!   sharing violation until it closes. Microsoft doesn't say whether a
+//!   sharing violation until it closes. [`read_published`] tries such a
+//!   read again for a moment. The stack's readers that can come just after
+//!   another handle's or process's publish read through it: MCP's salt,
+//!   nonce and plan count, the tools' ledger and profiles, and, for a
+//!   program started again while the one before it still saves, object
+//!   state, a BACnet/SC port's stored state, and the persisted BDT and
+//!   multicast group. A durable log's kept copies of a damaged journal are
+//!   read by no part of the stack, and the log's own lock keeps other
+//!   processes out of its files. Microsoft doesn't say whether a
 //!   failed call can have moved the file: one that leaves the temporary name
 //!   empty, didn't fail for want of the file, and leaves the target holding
 //!   the new contents, counts as in place ([`PublishError::in_place`]). A
@@ -328,7 +336,9 @@ static COUNT: AtomicU64 = AtomicU64::new(0);
 /// file is in place ([`PublishError::in_place`]). The target's directory
 /// must exist: nothing here creates it. Finding no free temporary name
 /// (see the [module](self)) fails with [`io::ErrorKind::Other`], an error
-/// naming the target.
+/// naming the target. On Windows the new file is still this publish's for
+/// a moment once it is in place, so a reader that may come just after
+/// another handle's or process's publish reads through [`read_published`].
 pub fn publish(path: &Path, bytes: &[u8], options: Options) -> Result<Durability, PublishError> {
     let names = temporary_names(path, &COUNT).map_err(before_in_place)?;
     publish_with(path, bytes, options, names, settle)
@@ -350,6 +360,44 @@ pub fn publish_synced_by(
 ) -> Result<Durability, PublishError> {
     let names = temporary_names(path, &COUNT).map_err(before_in_place)?;
     publish_with(path, bytes, options, names, sync)
+}
+
+/// Run `read`, an open or a read of a file that [`publish`] may just have
+/// put in place from another handle or process, and on Windows run it
+/// again while that publish still has the file.
+///
+/// A Windows writer lets its lock go, and closes its handle, as soon as
+/// its move returns, with nothing in between. In that moment the new file
+/// is at its name and still the writer's: a read of it fails with
+/// `ERROR_LOCK_VIOLATION` (33), and where the writer's handle shares only
+/// deletion ([`Options::created_by`]) an open fails with
+/// `ERROR_SHARING_VIOLATION` (32). So on Windows `read` is tried again
+/// after each of a few short waits, 100 ms in all, while it fails with
+/// exactly one of those two codes; any other failure, and the last one, is
+/// returned as it is, so a file some other program keeps locked still
+/// fails, that much later. Each try must start over: open the file again,
+/// or read it from its start. Elsewhere `read` runs once: a Unix writer's
+/// lock is advisory, and no reader meets it.
+///
+/// ```
+/// use bacnet_types::durable::{self, Options};
+///
+/// let dir = std::env::temp_dir().join(format!("durable-read-{}", std::process::id()));
+/// std::fs::create_dir_all(&dir)?;
+/// let path = dir.join("state");
+/// durable::publish(&path, b"one", Options::replace())?;
+/// assert_eq!(durable::read_published(|| std::fs::read(&path))?, b"one");
+/// std::fs::remove_dir_all(&dir)?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn read_published<T>(read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    #[cfg(windows)]
+    return read_published_with(read, std::thread::sleep);
+    #[cfg(not(windows))]
+    {
+        let mut read = read;
+        read()
+    }
 }
 
 /// What makes the name [`publish`] put in place durable: on Windows the
@@ -786,9 +834,11 @@ fn put_in_place(
             return Err(before_in_place(temporary_gone(temporary)));
         }
         let Err(error) = move_once(temporary, path, replace) else {
-            // The handle now has the file at `path`: a reader there must
-            // not meet the lock.
+            // The handle now has the file at `path`, where a reader meets
+            // its lock, and its sharing: both go first, before anything
+            // else is done ([`read_published`]).
             let _ = file.unlock();
+            drop(file);
             return Ok(());
         };
         match waits.next() {
@@ -875,6 +925,49 @@ fn pause(wait: std::time::Duration) {
         return;
     }
     std::thread::sleep(wait);
+}
+
+/// The waits between tries of a read that a publish still had the file
+/// for ([`read_published`]): 100 ms in all. The writer's lock and handle go
+/// a few system calls after its move returns, so the moment is short; the
+/// waits are for a writer that a busy machine stops between those calls.
+#[cfg(windows)]
+const READ_RETRY_WAITS: [std::time::Duration; 5] = [
+    std::time::Duration::from_millis(4),
+    std::time::Duration::from_millis(8),
+    std::time::Duration::from_millis(16),
+    std::time::Duration::from_millis(32),
+    std::time::Duration::from_millis(40),
+];
+
+/// [`read_published`] on Windows, resting with `pause` between tries.
+#[cfg(windows)]
+fn read_published_with<T>(
+    mut read: impl FnMut() -> io::Result<T>,
+    mut pause: impl FnMut(std::time::Duration),
+) -> io::Result<T> {
+    let mut waits = READ_RETRY_WAITS.iter();
+    loop {
+        match read() {
+            Err(error) if still_publishing(&error) => match waits.next() {
+                Some(&wait) => pause(wait),
+                None => return Err(error),
+            },
+            done => return done,
+        }
+    }
+}
+
+/// Whether a read failed only because a publish still had the file:
+/// `ERROR_LOCK_VIOLATION` (its lock) or `ERROR_SHARING_VIOLATION` (a
+/// handle that shares only deletion), matched on the code alone.
+#[cfg(windows)]
+fn still_publishing(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    let code = error.raw_os_error();
+    [ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION]
+        .into_iter()
+        .any(|held| code == i32::try_from(held).ok())
 }
 
 /// Whether a move that failed with `error` had moved the file at

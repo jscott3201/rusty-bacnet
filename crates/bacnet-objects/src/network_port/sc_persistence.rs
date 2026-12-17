@@ -261,7 +261,7 @@ pub use file::FileScPortPersistence;
 #[cfg(feature = "std")]
 mod file {
     use std::fs::{self, File};
-    use std::io::{self, Read as _};
+    use std::io::{self, Read as _, Seek as _};
     use std::path::{Path, PathBuf};
 
     use std::sync::{Arc, Mutex, MutexGuard};
@@ -766,8 +766,16 @@ mod file {
             if !file.metadata()?.is_file() {
                 return Err(at.refused(&at.path, "must be a regular file"));
             }
-            let mut octets = Vec::new();
-            file.take(MAX_LEN as u64 + 1).read_to_end(&mut octets)?;
+            // A program started again while the one before it still saves
+            // may read just as that save ends, which on Windows still has
+            // the file for a moment ([`durable::read_published`]).
+            let octets = durable::read_published(|| {
+                // Each try reads from the start.
+                (&file).seek(io::SeekFrom::Start(0))?;
+                let mut octets = Vec::new();
+                (&file).take(MAX_LEN as u64 + 1).read_to_end(&mut octets)?;
+                Ok(octets)
+            })?;
             format::decode(port, &octets)
                 .map(Some)
                 .map_err(|error| Error::from(error).with_context(&at.path.display().to_string()))

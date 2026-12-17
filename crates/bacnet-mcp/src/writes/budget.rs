@@ -33,8 +33,8 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use bacnet_types::hex;
 use bacnet_types::sync::MutexExt;
+use bacnet_types::{durable, hex};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -75,10 +75,12 @@ pub(crate) fn key(plan: &PlanGrant) -> String {
 }
 
 /// The writes counted for `plan` in `workspace`, or why there is no count
-/// to trust.
+/// to trust. `bacnet mcp authorize` publishes the file without the lock, so
+/// this read may come just as its publish ends, which on Windows still has
+/// the file for a moment ([`durable::read_published`]).
 pub(crate) fn read(workspace: &Path, plan: &PlanGrant) -> Result<u32, String> {
     let path = workspace.join(FILE);
-    let text = match std::fs::read_to_string(&path) {
+    let text = match durable::read_published(|| std::fs::read_to_string(&path)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(format!(
