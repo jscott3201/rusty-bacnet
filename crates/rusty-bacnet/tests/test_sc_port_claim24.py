@@ -8,8 +8,10 @@ certificate and the first hub's; the foreign CA is the one a peer moves the
 device to.
 """
 import asyncio
+import base64
 import logging
 import os
+import re
 import sys
 import unittest
 import uuid
@@ -38,6 +40,20 @@ SECOND = ScReconnect(initial_delay_ms=1000, max_delay_ms=1000, max_retries=60)
 # How each class spells the link's keywords.
 NODE = {"policy": "port_change_policy", "storage": "certificate_storage"}
 SERVER = {"policy": "sc_port_change_policy", "storage": "sc_certificate_storage"}
+
+
+PEM_BLOCK = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----", re.S)
+
+
+def certificates(octets):
+    """The blocks of PEM `octets`, each as its label and DER octets: none for
+    empty octets. Certificates compare this way, never as PEM text, whose
+    line endings differ (the openssl command writes CRLF on Windows, #3078)."""
+    blocks = [(label.decode(), base64.b64decode(body))
+              for label, body in PEM_BLOCK.findall(octets)]
+    if PEM_BLOCK.sub(b"", octets).strip():
+        raise ValueError(f"octets outside a PEM block: {octets!r}")
+    return blocks
 
 
 def accept(_request):
@@ -204,6 +220,14 @@ class Claim24Tests(ClientScFixture):
         self.assertTrue(read["end_of_file"])
         return read["data"]
 
+    async def held(self, peer, file):
+        """The certificates the File `file` holds (see `certificates`)."""
+        return certificates(await self.holds(peer, file))
+
+    def given_in(self, name):
+        """The certificates in the PEM file `name` (see `certificates`)."""
+        return certificates(self.pem(name))
+
     async def put(self, peer, file, octets):
         await peer.atomic_write_file(VMAC_TEXT, file, "stream", 0, octets)
 
@@ -256,8 +280,7 @@ class Claim24Tests(ClientScFixture):
         device = build(**{names["policy"]: policy})
         await asyncio.wait_for(device.start(), 10)
         peer = await self.peer(self.first)
-        given = self.pem("server.pem")
-        self.assertEqual(await self.holds(peer, OPERATIONAL), given)
+        self.assertEqual(await self.held(peer, OPERATIONAL), self.given_in("server.pem"))
         self.assertEqual(await self.holds(peer, ISSUER_2), b"")
         self.assertTrue(self.asks_for(await self.holds(peer, REQUEST), "localhost"))
 
@@ -301,7 +324,7 @@ class Claim24Tests(ClientScFixture):
             return await self.connected_from(second) is not None
         await self.eventually("the device is on the second hub", moved)
         peer = await self.peer(second)
-        self.assertEqual(await self.holds(peer, OPERATIONAL), renewed)
+        self.assertEqual(await self.held(peer, OPERATIONAL), certificates(renewed))
         self.assertFalse(await self.pending(peer))
         self.assertTrue(self.asks_for(await self.holds(peer, REQUEST), MOVED))
 
@@ -315,7 +338,7 @@ class Claim24Tests(ClientScFixture):
         device = build(**{names["policy"]: policy})
         await asyncio.wait_for(device.start(), 10)
         self.assertTrue(await moved())
-        self.assertEqual(await self.holds(peer, OPERATIONAL), renewed)
+        self.assertEqual(await self.held(peer, OPERATIONAL), certificates(renewed))
         self.assertTrue(self.asks_for(await self.holds(peer, REQUEST), MOVED))
         with open(self.storage, "rb") as stored:
             self.assertNotIn(b"PRIVATE KEY", stored.read())
@@ -380,8 +403,8 @@ class Claim24Tests(ClientScFixture):
             with self.subTest(what):
                 device = build(**policy, **files)
                 await asyncio.wait_for(device.start(), 10)
-                self.assertEqual(await self.holds(peer, OPERATIONAL), runs)
-                self.assertEqual(await self.holds(peer, ISSUER_1), self.pem("foreign.pem"))
+                self.assertEqual(await self.held(peer, OPERATIONAL), certificates(runs))
+                self.assertEqual(await self.held(peer, ISSUER_1), self.given_in("foreign.pem"))
                 self.assertEqual(await self.holds(peer, ISSUER_2), b"")
                 await self.leaves(device, second)
 
@@ -400,7 +423,7 @@ class Claim24Tests(ClientScFixture):
 
         device = build(**policy, **moved)
         await asyncio.wait_for(device.start(), 10)
-        self.assertEqual(await self.holds(peer, OPERATIONAL), activated)
+        self.assertEqual(await self.held(peer, OPERATIONAL), certificates(activated))
 
         async def warned():
             return bool(said.ignoring())
@@ -434,7 +457,7 @@ class Claim24Tests(ClientScFixture):
         device = self.node(**policy)
         await asyncio.wait_for(device.start(), 10)
         peer = await self.peer(second)
-        self.assertEqual(await self.holds(peer, ISSUER_1), self.pem("site.pem"))
+        self.assertEqual(await self.held(peer, ISSUER_1), self.given_in("site.pem"))
         await self.empty(peer, ISSUER_1)
         before = await self.connected_from(second)
         await self.activate(peer)
@@ -472,7 +495,7 @@ class Claim24Tests(ClientScFixture):
                               sc_ca_cert=policy["ca_cert"], sc_client_cert=policy["client_cert"])
         lending.add_sc_network_port(1, "SC port", hub=second)
         await asyncio.wait_for(lending.start(), 10)
-        self.assertEqual(await self.holds(peer, ISSUER_1), self.pem("site.pem"))
+        self.assertEqual(await self.held(peer, ISSUER_1), self.given_in("site.pem"))
         await self.leaves(lending, second)
         with open(self.storage, "rb") as stored:
             self.assertEqual(stored.read(), changed)
@@ -486,7 +509,8 @@ class Claim24Tests(ClientScFixture):
         before = await self.connected_from(self.first)
         given = [await self.holds(peer, file)
                  for file in (OPERATIONAL, ISSUER_1, ISSUER_2, REQUEST)]
-        self.assertEqual(given[:3], [self.pem("server.pem"), self.pem("site.pem"), b""])
+        self.assertEqual([certificates(octets) for octets in given[:3]],
+                         [self.given_in("server.pem"), self.given_in("site.pem"), []])
         for what, write in (
                 ("File_Size", lambda: self.empty(peer, OPERATIONAL)),
                 ("certificate", lambda: self.put(peer, OPERATIONAL, self.pem("wrong.pem"))),
@@ -550,7 +574,7 @@ class Claim24Tests(ClientScFixture):
                     self.assertEqual(refused.exception.error_code, code.to_raw())
         self.assertEqual(asked, [])
         self.assertFalse(await self.pending(peer))
-        self.assertEqual(await self.holds(peer, OPERATIONAL), self.pem("server.pem"))
+        self.assertEqual(await self.held(peer, OPERATIONAL), self.given_in("server.pem"))
 
     async def test_a_server_says_that_changes_go_into_effect(self):
         """`sc_port_activation()`, on a server and through a node."""
@@ -597,7 +621,7 @@ class Claim24Tests(ClientScFixture):
         peer = await self.peer(self.first)
         with self.assertRaises(rb.BacnetProtocolError):
             await self.put(peer, OPERATIONAL, self.renewed("localhost"))
-        self.assertEqual(await self.holds(peer, OPERATIONAL), self.pem("server.pem"))
+        self.assertEqual(await self.held(peer, OPERATIONAL), self.given_in("server.pem"))
 
     async def test_each_missing_piece_is_refused_before_any_connection(self):
         (self.root / "chain.pem").write_bytes(self.pem("server.pem") + self.pem("site.pem"))
