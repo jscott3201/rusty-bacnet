@@ -1,9 +1,9 @@
 //! A certificate's stage where it stops (#2852): before anything is sent
 //! when the port was read elsewhere or the certificate's write could not
-//! go, and with the File's state not known when a request goes
-//! unanswered. On the in-memory link (`test_bus`), against devices with
-//! plain stream Files; the whole flow against a device at revision 24 is
-//! `bacnet-integration-tests`' `sc_port_certificates`.
+//! go, and with the File's state not known when a request goes unanswered
+//! or draws an Abort. On the in-memory link (`test_bus`), against devices
+//! with plain stream Files; the whole flow against a device at revision 24
+//! is `bacnet-integration-tests`' `sc_port_certificates`.
 
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::device_identity::{DeviceIdentity, build_database_with_extra};
@@ -13,9 +13,10 @@ use bacnet_server::server::BACnetServer;
 use bacnet_test_pki::{Ca, Spec};
 use bacnet_transport::test_transport::{SendLog, TestTransport};
 use bacnet_types::enums::{ConfirmedServiceChoice, EngineeringUnits, ObjectType};
+use bacnet_types::error::RemoteError;
 use bacnet_types::primitives::ObjectIdentifier;
 
-use super::test_bus::{Bus, N, at, client, name_of, requests, settle, stop};
+use super::test_bus::{Bus, N, TurnAway, at, client, name_of, requests, settle, stop};
 use super::{DeviceAddress, QUIET};
 use crate::client::RESOLVE_WAIT;
 use crate::error::OpsError;
@@ -203,6 +204,60 @@ async fn no_answer_to_the_certificate_leaves_the_file_unknown() {
             &error,
             OpsError::ScPort(ScPortFault::MayBeEmpty { emptied: true, .. })
         ),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("may be empty"), "{error}");
+    assert_eq!(requests(&sent, WRITE, 2), 1);
+    assert_eq!(requests(&sent, AWF, 2), 1);
+    stop(vec![lab]).await;
+}
+
+/// An Abort to File_Size 0 never says the File is as it was: the client
+/// builds Aborts of its own, as for a segmented reply it gives up after the
+/// device has done the request, so the File's state is not known, and the
+/// certificate's write is not sent.
+#[tokio::test(start_paused = true)]
+async fn an_abort_of_file_size_leaves_the_file_unknown() {
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let lab = filed(bus.port(2), "A").await;
+    let device = client.device(at(2)).await.unwrap();
+    bus.turn_away(2, 1, TurnAway::Abort);
+    let pem = certificate(1);
+    let files = files_at(at(2));
+    let error = device.stage_sc_certificate(&files, SLOT, &pem);
+    let error = error.await.unwrap_err();
+    let OpsError::ScPort(ScPortFault::MayBeEmpty { emptied: false, .. }) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        matches!(error.remote(), Some(RemoteError::Abort { .. })),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("may be empty"), "{error}");
+    assert!(error.to_string().contains("was not confirmed"), "{error}");
+    assert_eq!(requests(&sent, AWF, 2), 0);
+    stop(vec![lab]).await;
+}
+
+/// An Abort to the certificate's write, after the device took File_Size 0,
+/// never says the File is empty: it may hold the certificate.
+#[tokio::test(start_paused = true)]
+async fn an_abort_of_the_certificate_leaves_the_file_unknown() {
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let lab = filed(bus.port(2), "A").await;
+    let device = client.device(at(2)).await.unwrap();
+    bus.turn_away_after(2, 1, 1, TurnAway::Abort);
+    let pem = certificate(1);
+    let files = files_at(at(2));
+    let error = device.stage_sc_certificate(&files, SLOT, &pem);
+    let error = error.await.unwrap_err();
+    let OpsError::ScPort(ScPortFault::MayBeEmpty { emptied: true, .. }) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        matches!(error.remote(), Some(RemoteError::Abort { .. })),
         "{error:?}"
     );
     assert!(error.to_string().contains("may be empty"), "{error}");

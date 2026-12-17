@@ -2645,9 +2645,13 @@ CLI's `sc-cert` command.
     it would refuse it, when it needs segments the peer doesn't take or
     the client doesn't send. Only then does it write File_Size 0 and the
     whole certificate at 0, each in its own turn, since the server takes
-    a certificate File only whole (§6.7). The device's refusal of the
-    second write is `Emptied`: the File is empty. No answer to either
-    write is `MayBeEmpty`: the File may be empty, and is staged again.
+    a certificate File only whole (§6.7). The device's Error or Reject
+    to the second write is `Emptied`: the File is empty. Either write
+    ending any other way is `MayBeEmpty`: the File may be empty, and is
+    staged again. That covers no answer, a failure before the request
+    went, and every Abort: the client aborts a segmented reply itself
+    after the device has done the request, so an Abort never says the
+    request was not carried out.
     There is one stager per File: two stages to one File at once can
     interleave, and nothing on the client orders them. It needs
     `sc-tls`, so no build has a weaker check.
@@ -2688,8 +2692,8 @@ CLI's `sc-cert` command.
     port, the File and the certificate's SHA-256, and a password only as
     present.
   - A stage that stops after its File may have been emptied says so and
-    records `file_state`: `empty` after the device's refusal, `unknown`
-    after no answer. A verdict that can't be read after the device took
+    records `file_state`: `empty` after the device's Error or Reject,
+    `unknown` after any other end, an Abort included. A verdict that can't be read after the device took
     the Command fails the command, recorded as `verdict_unread`.
 - *MCP* has none of these writes. The tier table keeps a Network Port's
   Command for a person only, and a File's File_Size, a stage's first

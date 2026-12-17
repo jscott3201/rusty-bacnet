@@ -224,7 +224,7 @@ pub enum ScPortFault {
         source: Box<OpsError>,
     },
     /// The device took File_Size 0, and then refused the certificate's
-    /// write with its Error, Reject or Abort: the File is empty, and the
+    /// write with its Error or Reject: the File is empty, and the
     /// port's validation fails until it holds a certificate again. Nothing
     /// is in force until an activation.
     Emptied {
@@ -235,11 +235,13 @@ pub enum ScPortFault {
         /// The write's failure.
         source: Box<OpsError>,
     },
-    /// A request to the slot's File failed without an answer from the
-    /// device: a timeout, a link or router failure, the client stopping,
-    /// or another failure on this side, so whether the device carried it
-    /// out is not known. The File may be empty, and the port's validation
-    /// fails while it is: stage the certificate again.
+    /// A request to the slot's File ended without the device's Error or
+    /// Reject: no answer (a timeout, a link or router failure, the client
+    /// stopping), an Abort, which the client may build itself once the
+    /// device has done the request, or a failure here before it went. So
+    /// whether the device carried it out is not known. The File may be
+    /// empty, and the port's validation fails while it is: stage the
+    /// certificate again.
     MayBeEmpty {
         /// The slot.
         slot: CertificateSlot,
@@ -247,7 +249,7 @@ pub enum ScPortFault {
         file: ObjectIdentifier,
         /// Whether the device took File_Size 0 first, so that the File is
         /// empty or holds the certificate; `false` when File_Size 0 itself
-        /// went unanswered, so that it is empty or holds what it held.
+        /// wasn't confirmed, so that it is empty or holds what it held.
         emptied: bool,
         /// The failure.
         source: Box<OpsError>,
@@ -330,8 +332,8 @@ impl fmt::Display for ScPortFault {
                 source,
             } => {
                 let step = match emptied {
-                    true => "it was emptied, then the certificate's write had no answer",
-                    false => "file-size 0 had no answer",
+                    true => "it was emptied, then the certificate's write was not confirmed",
+                    false => "file-size 0 was not confirmed",
                 };
                 write!(
                     f,

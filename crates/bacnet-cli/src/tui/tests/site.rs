@@ -43,6 +43,8 @@ use crate::tui::worker::{EVENT_CHANNEL_CAPACITY, EventSink, session};
 const UNRECOGNIZED_SERVICE: u8 = 9;
 /// Abort reason: the answer would need segmentation (Clause 20.1.6).
 const SEGMENTATION_NOT_SUPPORTED: u8 = 4;
+/// Abort reason: the device is out of resources.
+const OUT_OF_RESOURCES: u8 = 9;
 
 /// How a server's port departs from a well-behaved device.
 #[derive(Debug, Clone, Copy, Default)]
@@ -51,6 +53,9 @@ pub(super) struct Quirks {
     pub(super) refuse_rpm: bool,
     /// Abort the first ReadPropertyMultiple as too large to send.
     pub(super) abort_first_rpm: bool,
+    /// Abort the first confirmed request of this service (its number) as
+    /// out of resources, in place of the device, which never sees it.
+    pub(super) abort_first: Option<u8>,
     /// Answer no confirmed request at all.
     pub(super) silent: bool,
     /// Reject SubscribeCOV and SubscribeCOVProperty as unknown services: a
@@ -313,6 +318,9 @@ fn deliver(hub: &Hub, source: &MacAddr, npdu: &[u8], to: Option<&[u8]>) {
                         invoke_id,
                         SEGMENTATION_NOT_SUPPORTED,
                     ])
+                } else if port.quirks.abort_first == Some(service) {
+                    port.quirks.abort_first = None;
+                    Some(vec![0x01, 0x00, 0x71, invoke_id, OUT_OF_RESOURCES])
                 } else if rpm && port.quirks.fail_rpm {
                     // Error PDU: class OBJECT (1), code UNKNOWN_OBJECT (31).
                     Some(vec![

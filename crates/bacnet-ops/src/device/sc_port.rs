@@ -130,12 +130,13 @@ impl<T: TransportPort + 'static> Device<T> {
     /// when `files` was read at another address than the handle sends to
     /// now (a following handle's device that has moved), and with
     /// [`ScPortFault::Unsendable`] when the certificate's write could not
-    /// go. Then the device's refusal of File_Size 0, as for a write, with
-    /// the File as it was; [`ScPortFault::Emptied`] when the device refuses
-    /// the certificate's write, the File then empty; and
-    /// [`ScPortFault::MayBeEmpty`] when either request fails with no answer
-    /// from the device, as a timeout does, the File's state then not known.
-    /// A following handle sends only where it holds the device, as a write
+    /// go. Then the device's Error or Reject to File_Size 0, as for a
+    /// write, with the File as it was; [`ScPortFault::Emptied`] when the
+    /// device answers the certificate's write with its Error or Reject, the
+    /// File then empty; and [`ScPortFault::MayBeEmpty`] when either request
+    /// ends any other way, the File's state then not known: no answer, as a
+    /// timeout, an Abort, or a failure here before the request went. A
+    /// following handle sends only where it holds the device, as a write
     /// does.
     #[cfg(feature = "sc-tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
@@ -318,12 +319,18 @@ impl<T: TransportPort + 'static> Device<T> {
     }
 }
 
-/// Whether `error` is the device's own answer to the request, its Error,
-/// Reject or Abort, which says the request was not carried out; any other
-/// failure leaves that unknown.
+/// Whether `error` is the device's own refusal of the request, its Error
+/// or Reject, which says the request was not carried out. An Abort never
+/// is, whoever built it: the client aborts a segmented reply itself, after
+/// the device has done the request. Any other failure leaves it unknown
+/// too.
 #[cfg(feature = "sc-tls")]
 fn answered(error: &OpsError) -> bool {
-    error.remote().is_some() && !error.timed_out()
+    use bacnet_types::error::RemoteError;
+    matches!(
+        error.remote(),
+        Some(RemoteError::Error { .. } | RemoteError::Reject { .. })
+    )
 }
 
 /// A port's File as one of its values names it: `None` for anything but a

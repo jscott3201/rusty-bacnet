@@ -307,7 +307,7 @@ async fn found<T: TransportPort + 'static>(
 
 /// Send `step` to `device`: its outcome, and what it says besides. A
 /// stage that failed after its File may have been emptied says what the
-/// File holds: `empty`, or `unknown` when a request had no answer. A
+/// File holds: `empty`, or `unknown` when a request wasn't confirmed. A
 /// validation's verdict comes with it, or why it couldn't be read once the
 /// Command was taken.
 async fn sent<T: TransportPort + 'static>(

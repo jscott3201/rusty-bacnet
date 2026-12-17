@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device_identity::build_database_with_extra;
+use bacnet_objects::file::FileObject;
 use bacnet_objects::property_metadata::{
     PropertyConformance, PropertyMetadata, PropertyWriteCapability,
 };
@@ -30,7 +31,7 @@ use serde_json::{Value, json};
 
 use super::cli_writes::{one_shot, site, workspace};
 use super::lab::lab_identity;
-use super::site::{ClientLimits, Server, Site};
+use super::site::{ClientLimits, Quirks, Server, Site};
 use super::writes::{LAB, LAB_MAC, audit};
 use crate::args::ScCertStep;
 use crate::args::password::{PasswordRefusal, PasswordSources};
@@ -184,15 +185,22 @@ impl BACnetObject for ScPort {
     }
 }
 
-/// The lab device at revision 24 with [`ScPort`], taking ReinitializeDevice
-/// with [`PASSWORD`].
-async fn sc_site(pending: bool) -> Site {
+/// The lab device at revision 24 with [`ScPort`] and the stream Files it
+/// names, holding `old`, taking ReinitializeDevice with [`PASSWORD`], its
+/// port behaving as `quirks` say.
+pub(super) async fn sc_site(pending: bool, quirks: Quirks) -> Site {
     let identity = lab_identity(LAB).with_protocol_revision(ProtocolRevision::R24);
-    let port: Box<dyn BACnetObject> = Box::new(ScPort { pending });
-    let database: ObjectDatabase = build_database_with_extra(&identity, vec![port]).unwrap();
+    let mut objects: Vec<Box<dyn BACnetObject>> = vec![Box::new(ScPort { pending })];
+    for instance in 5..=7 {
+        let mut file = FileObject::new(instance, format!("FILE-{instance}"), "text/plain").unwrap();
+        file.set_data(b"old".to_vec());
+        objects.push(Box::new(file));
+    }
+    let database: ObjectDatabase = build_database_with_extra(&identity, objects).unwrap();
     let server = Server {
         database: Some(database),
         password: Some(PASSWORD),
+        quirks,
         ..Server::lab(100, LAB)
     };
     Site::start_with(vec![server], ClientLimits::default()).await
@@ -236,7 +244,7 @@ fn activation() -> ScCertStep {
 #[tokio::test(start_paused = true)]
 async fn an_activation_with_nothing_pending_sends_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let site = sc_site(false).await;
+    let site = sc_site(false, Quirks::default()).await;
     let client = Arc::new(one_shot(&site).await);
     let workspace = workspace(dir.path(), true);
     let desk = open(&workspace, "sc-cert", "ops".into()).unwrap();
@@ -267,7 +275,7 @@ async fn an_activation_with_nothing_pending_sends_nothing() {
 #[tokio::test(start_paused = true)]
 async fn an_activation_goes_with_its_password_kept_out_of_the_audit_log() {
     let dir = tempfile::tempdir().unwrap();
-    let site = sc_site(true).await;
+    let site = sc_site(true, Quirks::default()).await;
     let client = Arc::new(one_shot(&site).await);
     let workspace = workspace(dir.path(), true);
     let desk = open(&workspace, "sc-cert", "ops".into()).unwrap();
