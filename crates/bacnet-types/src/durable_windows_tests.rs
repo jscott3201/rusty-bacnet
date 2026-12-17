@@ -177,6 +177,98 @@ fn a_reader_that_stays_fails_the_save_after_the_waits() {
     assert_eq!(fs::read(&path).unwrap(), b"old");
 }
 
+/// Two writers that share one ID and count (two copies of this crate in
+/// one program, or programs in separate PID namespaces) pick the same
+/// temporary name. While the first waits for a reader of the target, the
+/// other's probe finds that name's file locked and passes it over, so
+/// neither moves or removes the other's file: the other lands first, and
+/// the first, once the reader goes, lands its own bytes. The other writer
+/// runs on a thread of its own, with real waits, should it meet any.
+#[test]
+fn a_waiting_writer_keeps_its_file_from_another_writer_with_its_id() {
+    let dir = Scratch::new();
+    let path = dir.0.join("state");
+    publish(&path, b"old", Options::replace()).unwrap();
+    let reader = File::open(&path).unwrap();
+    let other = Rc::new(RefCell::new(None));
+    let landed = Rc::clone(&other);
+    let target = path.clone();
+    let waits = stand_in_for_waits(move || {
+        drop(reader);
+        let published = std::thread::spawn(move || {
+            let count = AtomicU64::new(0);
+            let names = temporary_names(&target, &count).unwrap();
+            publish_with(&target, b"other", Options::replace(), names, settle)
+        })
+        .join()
+        .unwrap();
+        *landed.borrow_mut() = Some(published);
+    });
+    let count = AtomicU64::new(0);
+    let names = temporary_names(&path, &count).unwrap();
+    let durability = publish_with(&path, b"first", Options::replace(), names, settle).unwrap();
+    assert!(matches!(durability, Durability::WrittenThrough));
+    assert!(
+        !waits.taken().is_empty(),
+        "the reader refused the first try"
+    );
+    let other = other
+        .borrow_mut()
+        .take()
+        .expect("the other writer ran during the wait");
+    assert!(matches!(other, Ok(Durability::WrittenThrough)), "{other:?}");
+    assert_eq!(fs::read(&path).unwrap(), b"first");
+    assert_eq!(Scratch::names_in(&dir.0), ["state"]);
+}
+
+/// In the moment between closing its written file and taking it back, a
+/// writer's temporary name may be taken by another writer with its ID. A
+/// file there that doesn't hold what this writer wrote is never moved, and
+/// is left alone.
+#[test]
+fn a_file_another_writer_put_at_the_temporary_name_is_never_moved() {
+    let dir = Scratch::new();
+    let path = dir.0.join("state");
+    publish(&path, b"old", Options::replace()).unwrap();
+    BEFORE_HOLD.set(Some(|temporary| {
+        fs::remove_file(temporary).unwrap();
+        fs::write(temporary, b"another writer's").unwrap();
+    }));
+    let error = publish(&path, b"new", Options::replace()).unwrap_err();
+    assert!(!error.in_place(), "{error}");
+    assert!(error.to_string().contains("another writer took"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    let names = Scratch::names_in(&dir.0);
+    assert_eq!(names.len(), 2, "{names:?}");
+    let left = names.iter().find(|name| *name != "state").unwrap();
+    assert_eq!(fs::read(dir.0.join(left)).unwrap(), b"another writer's");
+}
+
+/// A read-only target refuses the move however long it waits, so the
+/// publish fails at once: no waits, the temporary file gone, the old file
+/// as it was.
+#[test]
+fn a_read_only_target_fails_the_save_without_waiting() {
+    let dir = Scratch::new();
+    let path = dir.0.join("state");
+    publish(&path, b"old", Options::replace()).unwrap();
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions.clone()).unwrap();
+    let waits = stand_in_for_waits(|| {});
+    let error = publish(&path, b"new", Options::replace()).unwrap_err();
+    assert!(!error.in_place(), "{error}");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    assert!(waits.taken().is_empty(), "{:?}", waits.taken());
+    assert_eq!(Scratch::names_in(&dir.0), ["state"]);
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    // Writable again, so the scratch directory can go. On Windows this
+    // clears the read-only attribute alone.
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&path, permissions).unwrap();
+}
+
 /// A creation's move never replaces anything: not a file, and not a
 /// directory, each answered as a name that is taken.
 #[test]

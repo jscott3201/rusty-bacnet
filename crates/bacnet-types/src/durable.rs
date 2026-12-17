@@ -48,10 +48,13 @@
 //!   from its name, and leaves the name; a probe whose file another probe
 //!   removed in the moment between opening and locking it finds the name
 //!   holding another file, and leaves it. On Windows, where std offers no
-//!   check of which file a name holds, both moments stay open, as does the
-//!   one between closing the file and the rename (the file closes first
-//!   there, since one opened shared with nobody, as MCP's are, moves only
-//!   once closed). On a network share, two hosts can run writers with one
+//!   check of which file a name holds, both moments stay open. So does a
+//!   third there, between closing the written file (one opened shared
+//!   with nobody, as MCP's are, moves only once closed) and opening and
+//!   locking it again for the move; a writer then checks that the file it
+//!   opened again holds what it wrote, so it never moves another writer's
+//!   file, though another writer may take its name and fail it. On a
+//!   network share, two hosts can run writers with one
 //!   ID. Linux carries these locks to an NFS server as byte-range locks, so
 //!   they hold across hosts there, but an NFS mount with `local_lock=flock`
 //!   (or `all`) keeps them to one host, and between hosts the ID alone then
@@ -83,15 +86,22 @@
 //!   files on the local computer: on a network share or redirector the
 //!   guarantee is the server's, as it is on NFS. A power loss itself can't
 //!   be tested: this rests on that documentation, and, as everywhere, on a
-//!   disk that honours a flush. A move refused because another handle has
-//!   the target or the temporary file open (access denied, or a sharing
-//!   violation: a reader, a scanner or an indexer) is tried again, with
-//!   growing waits, for about a second; the file waits closed at its
-//!   temporary name, as before the first try. If it is still refused, as
-//!   it is for a read-only target, the publish fails and leaves the old
-//!   file. std's own rename replaces a target that others hold open with
-//!   delete sharing, but nothing it does is written through, so it isn't
-//!   used. Microsoft doesn't say whether a failed call can have moved the
+//!   disk that honours a flush. Before the move the writer opens its file
+//!   again, sharing deletion so that it can still be renamed, locks it, and
+//!   checks it holds the bytes written; that lock is held until the move
+//!   has returned. A move refused because another handle has the target or
+//!   the temporary file open (access denied, or a sharing violation: a
+//!   reader, a scanner or an indexer) is tried again, with growing waits,
+//!   for about a second, the file locked all the while, so no probe takes
+//!   it. A target that is a directory or read-only is not waited for. If
+//!   the move is still refused, the publish fails and leaves the old file.
+//!   std's own rename replaces a target that others hold open with delete
+//!   sharing, but nothing it does is written through, so it isn't used.
+//!   What stays open: the moment between closing the written file and
+//!   locking it again (see the lock above), and the moment between the
+//!   move and the unlock, in which a reader of the new file at the target
+//!   may find it locked (Windows' locks are mandatory). Microsoft doesn't
+//!   say whether a failed call can have moved the
 //!   file: one that leaves the temporary name empty, didn't fail for want
 //!   of the file, and leaves the target holding the new contents, counts
 //!   as in place ([`PublishError::in_place`]). A path at or past Windows'
@@ -184,7 +194,9 @@ impl Options {
     /// owner-only security descriptor on Windows. `create` must create the
     /// file new, failing with [`io::ErrorKind::AlreadyExists`] when anything
     /// is at the path and never following a link there, and open it for
-    /// writing, which also lets the publish lock it.
+    /// writing, which also lets the publish lock it. On Windows the publish
+    /// opens the written file again, to read it back and lock it, so the
+    /// file must let its own user read it.
     /// [`owner_only`](Self::owner_only) has no effect then.
     pub const fn created_by(self, create: fn(&Path) -> io::Result<File>) -> Self {
         Self {
@@ -595,6 +607,10 @@ thread_local! {
     /// write-through failed might.
     #[cfg(windows)]
     static MOVED_THEN_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A test's step just before a writer takes its temporary file back on
+    /// Windows, run once.
+    #[cfg(windows)]
+    static BEFORE_HOLD: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     /// Run in place of each wait between a held move's tries, given the
     /// wait, while set.
     #[cfg(windows)]
@@ -660,9 +676,10 @@ pub fn open_as_itself(options: &mut OpenOptions, path: &Path) -> io::Result<File
 /// Write and synchronize `bytes` to `file`, at `temporary`, and put it in
 /// place at `path`; the temporary name goes when the place step didn't
 /// take it. The file stays open, and locked, until all that is done, so no
-/// probe takes it for a leftover. On Windows it closes just before the
-/// move: a file opened shared with nobody (as MCP's are) moves only once
-/// closed.
+/// probe takes it for a leftover. On Windows the creator's handle closes
+/// once the file is written (a file opened shared with nobody, as MCP's
+/// are, moves only once closed), and the move opens and locks it again at
+/// once (`hold_again`, on Windows only).
 fn write_and_place(
     file: File,
     temporary: &Path,
@@ -712,11 +729,15 @@ const HELD_RETRY_WAITS: [std::time::Duration; 6] = [
 
 /// Put the written file at `temporary`, holding `bytes`, in place at
 /// `path` by a move that is written through, replacing a file there only
-/// for [`Place::Replace`]. A move another handle refuses is tried again
-/// after each of [`HELD_RETRY_WAITS`] while the temporary file is still
-/// there; nothing falls back to a move that is not written through. A
-/// failed move removes the temporary file, unless it had moved it (see
-/// [`moved_anyway`]).
+/// for [`Place::Replace`]. The file is first taken back, locked, and
+/// checked to be the one written ([`hold_again`]); the lock stays across
+/// every wait and the move, so no probe takes the file meanwhile. A move
+/// another handle refuses is tried again after each of
+/// [`HELD_RETRY_WAITS`], unless the refusal can't clear
+/// ([`refusal_lasts`]); nothing falls back to a move that is not written
+/// through. A failed move removes the temporary file, under the lock,
+/// unless it had moved it (see [`moved_anyway`]). A file at the temporary
+/// name that is not this writer's is left alone.
 #[cfg(windows)]
 fn put_in_place(
     temporary: &Path,
@@ -726,25 +747,92 @@ fn put_in_place(
 ) -> Result<(), PublishError> {
     let replace = place == Place::Replace;
     let mut waits = HELD_RETRY_WAITS.iter();
+    let held = loop {
+        match hold_again(temporary, bytes) {
+            Ok(held) => break held,
+            Err(error) => match waits.next() {
+                Some(&wait) if held_open(&error) => pause(wait),
+                // Not known to be this writer's file any more: left alone.
+                _ => return Err(before_in_place(error)),
+            },
+        }
+    };
     let error = loop {
+        // The lock goes as `held` drops, once the file is in place.
         let Err(error) = move_once(temporary, path, replace) else {
             return Ok(());
         };
         match waits.next() {
-            Some(&wait) if held_open(&error) && fs::symlink_metadata(temporary).is_ok() => {
-                pause(wait);
-            }
+            Some(&wait) if held_open(&error) && !refusal_lasts(path) => pause(wait),
             _ => break error,
         }
     };
+    if fs::symlink_metadata(temporary).is_ok() {
+        // Still this writer's, under its lock: removed before the lock goes.
+        let _ = fs::remove_file(temporary);
+        drop(held);
+        return Err(before_in_place(error));
+    }
+    // The lock goes before the target is read back: it would refuse the
+    // read.
+    drop(held);
     if moved_anyway(&error, temporary, path, bytes) {
         return Err(PublishError {
             error,
             in_place: true,
         });
     }
-    let _ = fs::remove_file(temporary);
     Err(before_in_place(error))
+}
+
+/// The written file at `temporary` opened again, as itself, and locked as
+/// a writer's, once its creator's handle has closed: it must still be a
+/// regular file holding `bytes`. In the moment between that close and this
+/// open, another writer with this process's ID (see the module) may have
+/// removed it as a leftover and put its own file at the name; then that
+/// writer's lock is held, or the contents differ, and this fails without
+/// touching it. The handle shares reading, writing and deletion (std's
+/// default), so the move can rename the file while it is open and locked.
+#[cfg(windows)]
+fn hold_again(temporary: &Path, bytes: &[u8]) -> io::Result<File> {
+    use std::io::Read as _;
+    #[cfg(test)]
+    if let Some(between) = BEFORE_HOLD.take() {
+        between(temporary);
+    }
+    let file = no_follow(OpenOptions::new().read(true)).open(temporary)?;
+    let taken = || {
+        io::Error::other(format!(
+            "another writer took the temporary file {} before it was moved, so nothing was put \
+             in place",
+            temporary.display()
+        ))
+    };
+    if !file.metadata()?.is_file() {
+        return Err(taken());
+    }
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::Error(error)) if lock_unsupported(&error) => {}
+        Err(TryLockError::WouldBlock) => return Err(taken()),
+        Err(TryLockError::Error(error)) => return Err(error),
+    }
+    let mut there = Vec::with_capacity(bytes.len());
+    (&file)
+        .take(bytes.len() as u64 + 1)
+        .read_to_end(&mut there)?;
+    if there != bytes {
+        return Err(taken());
+    }
+    Ok(file)
+}
+
+/// Whether a replacing move's refusal would last however long it waited:
+/// the target is a directory, or read-only. A refusal for want of access
+/// (an access control list) can't be told from a held file, and waits.
+#[cfg(windows)]
+fn refusal_lasts(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|there| there.is_dir() || there.permissions().readonly())
 }
 
 /// One try of the written-through move. A test may fail it once it has
@@ -791,16 +879,21 @@ fn pause(wait: std::time::Duration) {
 /// now, the move did not fail for want of a file there, and the target
 /// holds `bytes`. Microsoft doesn't say that a failed `MoveFileExW` never
 /// has moved the file, so such a file counts as in place, not known to be
-/// durable. The target is read back because a writer of another process
-/// with this one's ID may have removed the temporary file in the moment
-/// before the move (see the module): then the target holds something
-/// else, and the move failed.
+/// durable. The target is read back, no further than one octet past
+/// `bytes`, because something other than this move may have taken the
+/// file; then the target holds something else, and the move failed.
 #[cfg(windows)]
 fn moved_anyway(error: &io::Error, temporary: &Path, path: &Path, bytes: &[u8]) -> bool {
+    use std::io::Read as _;
     error.kind() != io::ErrorKind::NotFound
         && fs::symlink_metadata(temporary).is_err_and(|gone| gone.kind() == io::ErrorKind::NotFound)
-        && fs::metadata(path).is_ok_and(|there| there.len() == bytes.len() as u64)
-        && fs::read(path).is_ok_and(|there| there == bytes)
+        && File::open(path).is_ok_and(|there| {
+            let mut read = Vec::with_capacity(bytes.len());
+            there
+                .take(bytes.len() as u64 + 1)
+                .read_to_end(&mut read)
+                .is_ok_and(|_| read == bytes)
+        })
 }
 
 /// The most of the target's name a temporary name repeats, in bytes: the
