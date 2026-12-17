@@ -13,10 +13,15 @@
 //! The steps stay separate calls (Decision (lead, 2026-12-16)): an
 //! activation cuts the device's connections and nothing on the client
 //! undoes it, so a program sees each step's result before the next. A
-//! step's own faults are typed exceptions (`sc_port_errors`).
+//! step's own faults are typed exceptions (`sc_port_errors`). A cancelled
+//! call aborts its Future (`py_async`), and what it had sent may still take
+//! effect: the stubs tell the program to read the port and stage again.
 //!
-//! The activation's password is taken per call, kept in a buffer cleared
-//! when the call ends, and never put in a message or a `repr`.
+//! The activation's password is taken per call and stored on no object,
+//! and never put in a message or a `repr`. The binding checks it where
+//! Python holds it and keeps its one copy only until the call's Future
+//! ends, cleared then. The copies made while the request is encoded and
+//! awaits its answer are ordinary memory, not cleared.
 
 use bacnet_ops::label::object_label;
 use bacnet_ops::sc_port::{
@@ -110,7 +115,9 @@ impl PyDevice {
     /// BacnetFileEmptiedError, the File empty. Any other end of either
     /// write (no answer, an Abort, a failure before it went) raises
     /// BacnetFileMayBeEmptyError, whose `emptied` says whether File_Size 0
-    /// was confirmed: stage the certificate again.
+    /// was confirmed: stage the certificate again. A cancelled call raises
+    /// CancelledError or TimeoutError in place of these, with what the File
+    /// holds not known: read the port and stage again.
     #[pyo3(signature = (files, slot, pem))]
     fn stage_sc_certificate<'py>(
         &self,
@@ -147,7 +154,8 @@ impl PyDevice {
     /// On await: BacnetNotScPortError for another object type, nothing
     /// sent; the device's refusal of the write, or no answer to it, as a
     /// write's; then BacnetVerdictUnreadError when the device took the
-    /// Command and the verdict's read failed (its `__cause__`).
+    /// Command and the verdict's read failed (its `__cause__`). A
+    /// cancelled call may have had its Command taken: validate again.
     fn validate_sc_port<'py>(
         &self,
         py: Python<'py>,
@@ -170,17 +178,36 @@ impl PyDevice {
     /// here undoes it.
     ///
     /// An empty `password`, or one longer than 20 characters, raises
-    /// ValueError before the Future is made. On await, the device's refusal
-    /// or no answer raises as a write's: with no answer the activation may
-    /// or may not have run. The password is in no message and no `repr`.
+    /// ValueError before the Future is made, and one that is not a str
+    /// TypeError. On await, the device's refusal or no answer raises as a
+    /// write's: with no answer the activation may or may not have run, and
+    /// a cancelled call may have started it. The password is in no message
+    /// and no `repr`.
+    ///
+    /// The password is checked where Python holds it, so a refused one is
+    /// never copied; the one copy made here is cleared when the Future
+    /// ends, however it ends. The copies the request makes while it is
+    /// encoded and awaits its answer are not cleared.
     #[pyo3(signature = (*, password=None))]
     fn activate_changes<'py>(
         &self,
         py: Python<'py>,
-        password: Option<String>,
+        password: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        crate::reinitialize::password_limit("password", &password)?;
-        let password = password.map(Zeroizing::new);
+        let password = match password.filter(|p| !p.is_none()) {
+            None => None,
+            Some(password) => {
+                let Ok(text) = password.cast::<PyString>() else {
+                    return Err(PyTypeError::new_err(format!(
+                        "password is a str or None, not {}",
+                        password.get_type().name()?
+                    )));
+                };
+                let text = text.to_str()?;
+                crate::reinitialize::password_limit("password", Some(text))?;
+                Some(Zeroizing::new(text.to_owned()))
+            }
+        };
         self.call(py, move |device, style| async move {
             let at = device.activate_changes(password.as_deref().map(String::as_str));
             let at = at.await.map_err(|error| ops_err(error, style))?;

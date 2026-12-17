@@ -169,6 +169,44 @@ fn each_fault_raises_its_own_class() {
     });
 }
 
+/// The faults `fault_err` gives a class of their own, which are every
+/// `ScPortFault` variant today. The enum is `#[non_exhaustive]` and ops has
+/// no list of its variants, so its source is read: a variant added there
+/// fails this test, and until it is mapped it raises the base
+/// BacnetScPortError.
+#[test]
+fn the_faults_known_today_are_all_mapped() {
+    const KNOWN: [&str; 8] = [
+        "NotScPort",
+        "NoCertificateFiles",
+        "NotACertificate",
+        "OtherDevice",
+        "Unsendable",
+        "Emptied",
+        "MayBeEmpty",
+        "VerdictUnread",
+    ];
+    let source = include_str!("../../../bacnet-ops/src/sc_port.rs");
+    let (_, body) = source
+        .split_once("pub enum ScPortFault {\n")
+        .expect("ScPortFault in bacnet-ops/src/sc_port.rs");
+    let (body, _) = body.split_once("\n}\n").unwrap();
+    let variants: Vec<&str> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("    "))
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_uppercase()))
+        .map(|line| {
+            line.split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        variants, KNOWN,
+        "ScPortFault changed: give a new fault its class in `fault_err`"
+    );
+}
+
 /// The facts each fault carries, as attributes: a write that may have
 /// emptied the File says whether File_Size 0 was confirmed, and the
 /// request's own exception is the `__cause__`. An Abort is never the

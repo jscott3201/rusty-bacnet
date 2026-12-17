@@ -12,7 +12,9 @@ import asyncio
 import base64
 import hashlib
 import logging
+import os
 import re
+import socket
 import sys
 import threading
 import unittest
@@ -37,6 +39,12 @@ OPERATIONAL, ISSUER_1, ISSUER_2, REQUEST = (
 PASSWORD = "open sesame"
 MOVED = "moved-device.example"
 RECONNECT = ScReconnect(initial_delay_ms=1000, max_delay_ms=1000, max_retries=60)
+# The lowest level the logging bridge forwards: TRACE.
+TRACE = 5
+# A B/IP datagram of an unknown BVLC version, which the network layer drops
+# and logs (DEBUG, or WARNING at most once a while).
+BAD_VERSION = bytes([0x81, 0x0A, 0x00, 0x06, 0x02, 0x00])
+DROPPED = "Dropping an inbound NPDU"
 
 # A device that claims 24 starts only on storage that can make a save
 # durable, which the certificate file can't be on Windows yet (#3078).
@@ -58,18 +66,21 @@ def accept(_request):
 
 class HeldRelay:
     """A TCP relay from a client to a hub, whose client-to-hub direction can
-    be held: what the client sends then waits here until `release`."""
+    be held from any thread: what the client sends then waits here until
+    `release`."""
 
     def __init__(self, url):
         self.target = urlsplit(url)
-        self.open = asyncio.Event()
+        self.open = threading.Event()
         self.open.set()
         self.tasks = set()
         self.writers = []
 
     async def start(self):
         self.listener = await asyncio.start_server(self._serve, "127.0.0.1", 0)
-        self.url = f"wss://localhost:{self.listener.sockets[0].getsockname()[1]}"
+        # The address it listens on: "localhost" tries ::1 first, and on
+        # Windows a refused ::1 connect can cost about two seconds.
+        self.url = f"wss://127.0.0.1:{self.listener.sockets[0].getsockname()[1]}"
         return self
 
     def hold(self):
@@ -96,8 +107,8 @@ class HeldRelay:
 
         async def copy(source, destination, gate):
             while data := await source.read(65536):
-                if gate is not None:
-                    await gate.wait()
+                while gate is not None and not gate.is_set():
+                    await asyncio.sleep(0.005)
                 destination.write(data)
                 await destination.drain()
         pumps = [asyncio.create_task(copy(reader, upstream, self.open)),
@@ -185,6 +196,26 @@ class Fixture(ClientScFixture):
             await asyncio.wait_for(poll(), 15)
         except TimeoutError:
             self.fail(f"never: {what}")
+
+    async def logged_so_far(self, said):
+        """Wait until every record the stack queued before this call has
+        reached `said`, a list of messages. The bridge forwards its records
+        in order from one queue, so once a record queued now arrives the
+        earlier ones have too: a throwaway B/IP server is sent a datagram
+        it drops and logs, again until that record is in."""
+        server = BACnetServer(4194, interface="127.0.0.1", port=0,
+                              broadcast_address="127.0.0.1")
+        await asyncio.wait_for(server.start(), 10)
+        try:
+            host, port = (await server.local_address()).rsplit(":", 1)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                async def arrived():
+                    sender.sendto(BAD_VERSION, (host, int(port)))
+                    await asyncio.sleep(0.05)
+                    return any(DROPPED in text for text in said)
+                await self.eventually("the bridge's record of the dropped datagram", arrived)
+        finally:
+            await asyncio.wait_for(server.stop(), 10)
 
     async def connected_from(self, hub):
         return next((session["peer_address"] for session in await hub.sessions()
@@ -378,21 +409,21 @@ class DeviceStepsTests(Fixture):
             self.asked.append(context.kind)
             if context.kind == "issuer_certificate_1":
                 entered.set()
-                release.wait(10)
+                release.wait(60)
                 return False
             return True
         await self.started(sc_port_change_policy=policy, max_confirmed_in_flight=1,
                            confirmed_recovery_reserve=0)
         client, device = await self.handle()
         files = await device.sc_port(PORT)
+        renewed = self.leaf([MOVED], "renewed")
         held = asyncio.ensure_future(client.write_property(
             VMAC_TEXT, ISSUER_1, P.FILE_SIZE, PropertyValue.unsigned(0)))
         try:
             loop = asyncio.get_running_loop()
-            self.assertTrue(await loop.run_in_executor(None, entered.wait, 5))
+            self.assertTrue(await loop.run_in_executor(None, entered.wait, 30))
             with self.assertRaises(rb.BacnetFileMayBeEmptyError) as raised:
-                await device.stage_sc_certificate(
-                    files, "operational", self.leaf([MOVED], "renewed"))
+                await device.stage_sc_certificate(files, "operational", renewed)
         finally:
             release.set()
             await asyncio.gather(held, return_exceptions=True)
@@ -402,30 +433,100 @@ class DeviceStepsTests(Fixture):
         self.assertEqual(certificates(await self.holds(client, OPERATIONAL)),
                          certificates(self.pem("server.pem")))
 
+    async def test_a_stage_cancelled_between_its_writes_leaves_what_sc_port_reads(self):
+        # The policy holds the certificate's write, after File_Size 0: a
+        # task cancelled then sees CancelledError, and only the device says
+        # what its File holds.
+        entered, release = threading.Event(), threading.Event()
+
+        def policy(context):
+            self.asked.append(context.kind)
+            # Each ask after File_Size 0's waits, and is refused, until the
+            # File has been read.
+            if self.asked.count("operational_certificate") > 1 and not release.is_set():
+                entered.set()
+                release.wait(60)
+                return False
+            return True
+        await self.started(sc_port_change_policy=policy)
+        client, device = await self.handle()
+        files = await device.sc_port(PORT)
+        self.assertFalse(files.changes_pending)
+        renewed = self.leaf([MOVED], "renewed")
+        stage = asyncio.ensure_future(device.stage_sc_certificate(files, "operational", renewed))
+        try:
+            loop = asyncio.get_running_loop()
+            self.assertTrue(await loop.run_in_executor(None, entered.wait, 30))
+            stage.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await stage
+            # As the docs say: read the port, then stage again.
+            self.assertTrue((await device.sc_port(PORT)).changes_pending)
+            self.assertEqual(await self.holds(client, OPERATIONAL), b"")
+        finally:
+            release.set()
+        staged = await device.stage_sc_certificate(files, "operational", renewed)
+        self.assertEqual(staged.octets, len(renewed))
+        self.assertEqual(certificates(await self.holds(client, OPERATIONAL)),
+                         certificates(renewed))
+        self.assertEqual(set(self.asked), {"operational_certificate"})
+
+    @unittest.skipIf(sys.platform == "win32" or os.geteuid() == 0,
+                     "a directory's mode doesn't stop the save")
+    async def test_a_roll_back_save_that_fails_is_counted(self):
+        # The handler refuses an activation after storage kept it, and has
+        # made the storage's directory read-only first: the save that was
+        # to put storage back fails.
+        directory = os.path.dirname(self.storage)
+        mode = os.stat(directory).st_mode
+        self.addCleanup(os.chmod, directory, mode)
+
+        def refuse(request):
+            if request.state == rb.ReinitializedState.ACTIVATE_CHANGES:
+                os.chmod(directory, 0o500)
+                return False
+            return True
+        server = await self.started(on_reinitialize=refuse)
+        self.assertEqual((await server.sc_port_activation())["storage_rollback_failures"], 0)
+        client, device = await self.handle()
+        files = await device.sc_port(PORT)
+        await device.stage_sc_certificate(files, "issuer-2", self.pem("foreign.pem"))
+        foreign = self.pem("foreign.pem").splitlines()[1]
+        with open(self.storage, "rb") as stored:
+            self.assertNotIn(foreign, stored.read())
+        with self.assertRaises(rb.BacnetProtocolError) as raised:
+            await device.activate_changes(password=PASSWORD)
+        self.assertEqual(raised.exception.error_code, rb.ErrorCode.SERVICE_REQUEST_DENIED)
+        status = await server.sc_port_activation()
+        self.assertEqual((status["activates"], status["storage_rollback_failures"]), (True, 1))
+        # Storage keeps the refused set, which the next start would run; the
+        # device runs what it ran, with the set still waiting.
+        with open(self.storage, "rb") as stored:
+            self.assertIn(foreign, stored.read())
+        self.assertTrue((await device.sc_port(PORT)).changes_pending)
+
     async def test_a_verdict_unread_after_the_device_took_the_command(self):
-        # The client's requests pass a relay held once the device has the
-        # Command, before it answers: the answer arrives, the read after it
-        # never reaches the hub.
+        # The client's requests pass a relay that the policy holds, on its
+        # own thread, once the device has the Command and before it
+        # answers: the answer arrives, the read after it never reaches the
+        # hub. The client waits a second for each answer, so a Command it
+        # sends again before the hold only asks the policy again.
         relay = await HeldRelay(await self.first.url()).start()
         self.addAsyncCleanup(relay.close)
-        loop = asyncio.get_running_loop()
-
-        async def hold():
-            relay.hold()
 
         def policy(context):
             self.asked.append(context.kind)
             if context.kind == "command":
-                asyncio.run_coroutine_threadsafe(hold(), loop).result(5)
+                relay.hold()
             return True
         await self.started(sc_port_change_policy=policy)
-        client, device = await self.handle(relay.url, apdu_timeout_ms=300)
+        client, device = await self.handle(relay.url, apdu_timeout_ms=1000)
         with self.assertRaises(rb.BacnetVerdictUnreadError) as raised:
             await device.validate_sc_port(PORT)
         self.assertEqual(raised.exception.port, PORT)
         self.assertNotIsInstance(raised.exception, rb.BacnetTimeoutError)
         self.assertIsInstance(raised.exception.__cause__, rb.BacnetTimeoutError)
-        self.assertEqual(self.asked, ["command"])
+        self.assertEqual(set(self.asked), {"command"})
         relay.release()
         verdict = await client.read_property(VMAC_TEXT, PORT, P.COMMAND_VALIDATION_RESULT)
         self.assertEqual(verdict.value["result"], (rb.ErrorClass.OBJECT, rb.ErrorCode.SUCCESS))
@@ -439,7 +540,8 @@ class DeviceStepsTests(Fixture):
         log = logging.getLogger("rusty_bacnet")
         handler, level = Said(), log.level
         log.addHandler(handler)
-        log.setLevel(logging.DEBUG)
+        log.setLevel(TRACE)
+        rb.refresh_logging()
 
         def restore():
             log.removeHandler(handler)
@@ -455,6 +557,9 @@ class DeviceStepsTests(Fixture):
                 self.assertNotIn("x" * 21, str(raised.exception))
         with self.assertRaises(TypeError):
             device.activate_changes(PASSWORD)  # keyword only
+        with self.assertRaises(TypeError) as raised:
+            device.activate_changes(password=PASSWORD.encode())
+        self.assertNotIn(PASSWORD, str(raised.exception))
 
         wrong = "not the password"
         with self.assertRaises(rb.BacnetProtocolError) as raised:
@@ -464,14 +569,18 @@ class DeviceStepsTests(Fixture):
         # connections.
         before = await self.connected_from(self.first)
         self.assertEqual(await device.activate_changes(password=PASSWORD), VMAC_TEXT)
-        await asyncio.sleep(0.3)
-        self.assertEqual(await self.connected_from(self.first), before)
         self.assertNotIn("activate", self.asked)
 
         shown = [str(raised.exception), repr(raised.exception), repr(device), repr(client)]
+        await self.logged_so_far(said)
+        self.assertEqual(await self.connected_from(self.first), before)
+        self.assertGreater(len(said), 1)
         for text in shown + said:
+            # Octets show as hex, as "0a 1b" or "[0a, 1b]" say.
+            digits = re.sub(r"[^0-9a-f]", "", text.lower())
             for secret in (PASSWORD, wrong):
                 self.assertNotIn(secret, text)
+                self.assertNotIn(secret.encode().hex(), digits)
 
 
 @needs_durable_storage

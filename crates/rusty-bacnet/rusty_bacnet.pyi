@@ -4683,7 +4683,13 @@ class Device:
         ``BacnetFileEmptiedError``, the File empty. Any other end of either
         write (no answer, an Abort, a failure before it went) raises
         ``BacnetFileMayBeEmptyError``, whose ``emptied`` says whether
-        File_Size 0 was confirmed: stage the certificate again."""
+        File_Size 0 was confirmed: stage the certificate again.
+
+        A cancelled call (a task's ``cancel()``, or ``asyncio.wait_for``
+        running out) raises CancelledError or TimeoutError in place of these,
+        and the requests it sent may still take effect: what the File holds
+        is not known, emptied perhaps. Read the port with ``sc_port`` (its
+        ``changes_pending``) and stage the certificate again."""
         ...
 
     def validate_sc_port(self, port: ObjectIdentifier | str) -> Awaitable[ScPortValidation]:
@@ -4695,7 +4701,9 @@ class Device:
         On await: ``BacnetNotScPortError`` for another object type, nothing
         sent; the device's refusal of the write, or no answer, as a
         write's; then ``BacnetVerdictUnreadError`` when the device took the
-        Command and the verdict's read failed (its ``__cause__``)."""
+        Command and the verdict's read failed (its ``__cause__``). A
+        cancelled call may have had its Command taken, which changes nothing
+        but the verdict: validate again."""
         ...
 
     def activate_changes(self, *, password: Optional[str] = None) -> Awaitable[str]:
@@ -4708,10 +4716,19 @@ class Device:
         fit its hub. Nothing here undoes it.
 
         An empty ``password``, or one longer than 20 characters, raises
-        ValueError when the call is made. On await, the device's refusal or
-        no answer raises as a write's: with no answer the activation may or
-        may not have run. The password is in no message and no ``repr``,
-        and the handle keeps nothing of it."""
+        ValueError when the call is made, and one that is not a str
+        TypeError. On await, the device's refusal or no answer raises as a
+        write's: with no answer the activation may or may not have run. A
+        cancelled call (a task's ``cancel()``, or ``asyncio.wait_for``
+        running out) may have started the activation: wait for the device to
+        come back, then read the port with ``sc_port``, whose
+        ``changes_pending`` is False once the changes went into effect.
+
+        The password is in no message and no ``repr``, and stored on no
+        object. The binding checks it where Python holds it, so a refused
+        one is never copied, and clears its one copy when the call's Future
+        ends; the copies made while the request is encoded and awaits its
+        answer are ordinary memory, not cleared."""
         ...
 
     def __repr__(self) -> str: ...
@@ -9008,12 +9025,21 @@ class ScPortActivationStatus(TypedDict):
     full disk say: ``port`` is then the Network Port's instance and ``error``
     what the storage said, and both are None in every other state. Storage
     that can never keep a change refuses the start at 24 instead.
-    ``"other"`` is a reason this release has no name for."""
+    ``"other"`` is a reason this release has no name for.
+
+    ``storage_rollback_failures`` counts, since start, the saves that were
+    to put storage back to what runs after an activation was refused (by
+    ``on_reinitialize``, or by the link once storage kept the set) and
+    failed, each also logged at warning. Above zero, storage holds a refused
+    set, and the next start runs it in place of what runs now: fix the
+    storage, then activate a set before the device restarts so that the two
+    agree again, or accept that the restart puts the refused set in force."""
 
     activates: bool
     state: Literal["activates", "not_configured", "no_port_takes_changes", "storage_refused", "other"]
     port: int | None
     error: str | None
+    storage_rollback_failures: int
 
 @type_check_only
 class ScNpduDropCounts(TypedDict):
@@ -12030,10 +12056,11 @@ class BACnetServer:
 
     def sc_port_activation(self) -> Awaitable[ScPortActivationStatus]:
         """Whether changes to the server's BACnet/SC Network Port go into
-        effect, and when they don't, why (#2852). Read it after ``start()``:
-        a server whose certificate storage refuses a save starts all the
-        same, with the port read-only. RuntimeError before start and after
-        stop."""
+        effect, and when they don't, why (#2852); and how many saves that
+        were to put storage back after a refused activation failed
+        (``storage_rollback_failures``). Read it after ``start()``: a server
+        whose certificate storage refuses a save starts all the same, with
+        the port read-only. RuntimeError before start and after stop."""
         ...
 
     def stage_sc_certificate(
@@ -12091,8 +12118,11 @@ class BACnetServer:
         peer's ReinitializeDevice ACTIVATE_CHANGES would, without its
         password, policy and ``on_reinitialize`` (#2852): the link prepares
         what waits, storage keeps it, and the link then connects again
-        under it. A refusal leaves the changes waiting, storage in step with
-        what runs, and the connections as they were.
+        under it. A refusal leaves the changes waiting and the connections
+        as they were, and saves storage back to what runs. When that save
+        fails, storage keeps the refused set, which the next start would
+        run: it is logged at warning and counted in ``sc_port_activation()``'s
+        ``storage_rollback_failures``.
 
         On await: ``BacnetScPortRefusedError`` with ``reason``
         ``"nothing_waits"`` when nothing waits on the port;

@@ -2729,10 +2729,24 @@ CLI's `sc-cert` command.
   exists. The verdict reads as words with `str()`, its health as the
   `Health` mapping the rows use, and its octets only when they don't
   decode.
-- *The password* is taken per call and kept only in a buffer cleared when
-  the call's future ends; it is checked as ReinitializeDevice's is, with
-  no echo in the refusal. No object holds it, and a test checks every
-  message, `repr` and log line of a run with a right and a wrong one.
+- *The password* is taken per call and stored on no object. The binding
+  checks it as ReinitializeDevice's is, with no echo in the refusal, on
+  the text Python holds, so a refused one is never copied; its one copy
+  is cleared when the call's Future ends, however it ends. That is the
+  binding's part only: `bacnet-ops` copies it into the request, and the
+  request's encoding and the copy kept for a retry are ordinary memory,
+  not cleared. A test checks every message, `repr` and log line, down to
+  TRACE, of a run with a right and a wrong one.
+- *Cancellation.* The bridge aborts a call's Future when its asyncio
+  Future is done, so a call cancelled by a task's `cancel()` or by
+  `asyncio.wait_for` raises CancelledError or TimeoutError, never a
+  fault, and what it had sent may still take effect: a stage may have
+  emptied the File, a validation may have had its Command taken, and an
+  activation may have started. The stubs and the guide say so with the
+  faults, and say what to do: read the port with `sc_port` and stage
+  again, validate again, or wait for the device and read
+  `changes_pending`. A test cancels a stage held between its two writes
+  and reads the File empty and the change waiting.
 - *The faults* are one tree under `BacnetScPortError`, one class per
   `ScPortFault`, each with the fault's facts as attributes and the
   request's own exception as `__cause__`. Nothing sent is
@@ -2753,15 +2767,24 @@ CLI's `sc-cert` command.
   `BacnetStateError`, and the link's own refusal the device's Error as
   `BacnetProtocolError`. The verdict goes through `Verdict::of` on the
   health's encoding, so both paths share one rule for what passes.
-  `storage_rollback_failures` is not exposed.
+- *A failed roll-back* is exposed (Decision (lead, 2026-12-17)):
+  `sc_port_activation()`'s dict carries `storage_rollback_failures`, the
+  server's count under the Rust accessor's name, since start. Above zero,
+  storage holds a set refused after it passed the link's checks, which
+  the next start would run. A test makes the roll-back's save fail with a
+  handler that makes the storage's directory read-only and then refuses
+  the activation (Unix, not as root).
 - *The inspection* gives `ScInspectedCertificate.ca` as the vocabulary's
   text, as its other fields are.
 - *Tests.* The faults run over real TLS against a device at 24 in
   `tests/test_sc_port_steps.py`: an Error at each write from the device's
   policy, an Abort of the certificate from the AtomicWriteFile budget and
   of File_Size 0 from request admission while the policy holds another
-  write, and an unread verdict from a relay that holds the client's
-  traffic once the policy has seen the Command.
+  write, and an unread verdict from a relay that the policy holds, from
+  its own thread, once it has seen the Command. No assertion waits on a
+  short timeout: the client waits a second for each answer, a Command
+  sent again before the hold only asks the policy again, and the
+  admission test makes its certificate before it holds a write.
 
 ## 7. Identity
 

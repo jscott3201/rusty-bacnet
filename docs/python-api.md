@@ -943,13 +943,19 @@ else:
   ACTIVATE_CHANGES. The port then drops its connections and connects again
   under the new set, so a client that reaches the device through it loses it
   until then, or for good when the new set doesn't fit its hub. The password is
-  taken for the one call, and is in no message, `repr` or log line.
+  taken for the one call, stored on no object, and is in no message, `repr` or
+  log line. The binding checks it where Python holds it, so a refused one is
+  never copied, and clears its one copy when the call's Future ends; the
+  copies made while the request is encoded and awaits its answer are ordinary
+  memory, not cleared.
 
 There is no call that does all three: a stage left half done, or an activation
 that cuts the client off, is for the program to see and decide on.
 
-A stage's faults say by their class what the File holds, all of them a
-`BacnetScPortError`, with the request's own exception as `__cause__`:
+What a stage raises says what the File holds. The faults of a stage that
+went out are `BacnetScPortError` subclasses, with the request's own exception
+as `__cause__`; a refusal of File_Size 0 raises as any write's refusal, and a
+bad argument as any call's:
 
 | Raised | The File |
 |--------|----------|
@@ -959,6 +965,7 @@ A stage's faults say by their class what the File holds, all of them a
 | `BacnetProtocolError`, `BacnetRejectError` | As it was: the device refused File_Size 0 |
 | `BacnetFileEmptiedError` | Empty: the device took File_Size 0 and refused the certificate |
 | `BacnetFileMayBeEmptyError` | Not known: a write ended without the device's answer (no answer, an Abort, a failure before it went). `emptied` is True when File_Size 0 was confirmed. Stage the certificate again |
+| `asyncio.CancelledError`, `TimeoutError` | Not known: the call was cancelled, by a task's `cancel()` or `asyncio.wait_for` running out, perhaps after the device took File_Size 0. Read the port with `sc_port` (its `changes_pending`) and stage the certificate again |
 
 An Abort is not the device's answer to a write, so it is a
 `BacnetFileMayBeEmptyError` with a `BacnetAbortError` as its cause, never a
@@ -966,6 +973,13 @@ An Abort is not the device's answer to a write, so it is a
 over a timeout, so a retry on timeouts leaves them alone. After the device took
 VALIDATE_CHANGES, a read of the verdict that failed raises
 `BacnetVerdictUnreadError`: read the port's Command_Validation_Result again.
+
+A cancelled call stops waiting, and the request it sent may still take effect.
+A cancelled `validate_sc_port` may have had its Command taken, which changes
+nothing but the verdict: validate again. A cancelled `activate_changes` may
+have started the activation, and the device may be about to drop its
+connections: wait for it to come back, then read the port with `sc_port`,
+whose `changes_pending` is False once the changes went into effect.
 
 ### High-level errors
 
@@ -7481,8 +7495,8 @@ saved.
 that another start may not meet, such as a full disk or a directory this user
 can't write to. So read `await server.sc_port_activation()` (a node's is
 `node.server.sc_port_activation()`) after it: `{"activates": True, "state":
-"activates", "port": None, "error": None}` when peers' changes go into effect,
-and otherwise why not.
+"activates", "port": None, "error": None, "storage_rollback_failures": 0}` when
+peers' changes go into effect, and otherwise why not.
 
 The port's signing request File holds a certificate signing request for the key
 in use, made at start and again when a new operational certificate goes into
@@ -7515,7 +7529,9 @@ if verdict.passed:
   returns the `ScPortVerdict` the port's Command_Validation_Result then reads.
 - `activate_sc_port(port)` puts what waits in force: the link prepares it,
   storage keeps it, and the link connects again under it. A refusal leaves the
-  changes waiting and the connections as they were.
+  changes waiting and the connections as they were, and saves storage back to
+  what runs. When that save fails, storage keeps the refused set: see
+  `storage_rollback_failures` in `sc_port_activation()`.
 
 `port` is the Network Port's instance; one with no BACnet/SC port raises
 `ValueError`. A port that takes no change raises `BacnetScPortRefusedError`,
@@ -8228,13 +8244,23 @@ in [DCC policy](dcc-policy.md#password-throttle).
 #### `sc_port_activation() -> ScPortActivationStatus`
 
 Whether changes to the server's BACnet/SC Network Port go into effect, as its
-start decided (#2852): a dict with `activates`, `state`, `port` and `error`,
-typed as the `ScPortActivationStatus` TypedDict in the stub. `state` is
-`"activates"`, `"not_configured"`, `"no_port_takes_changes"` or
-`"storage_refused"`, whose `port` and `error` name the Network Port and what
-its storage said when a save failed, on a full disk say. Storage that can never
-keep a change refuses the start at revision 24 instead. It raises `RuntimeError` before start and after stop. See
+start decided (#2852): a dict with `activates`, `state`, `port`, `error` and
+`storage_rollback_failures`, typed as the `ScPortActivationStatus` TypedDict in
+the stub. `state` is `"activates"`, `"not_configured"`,
+`"no_port_takes_changes"` or `"storage_refused"`, whose `port` and `error` name
+the Network Port and what its storage said when a save failed, on a full disk
+say. Storage that can never keep a change refuses the start at revision 24
+instead. It raises `RuntimeError` before start and after stop. See
 [Certificates a peer can change](#certificates-a-peer-can-change).
+
+An activation that is refused after storage kept the new set, by
+`on_reinitialize` or by the link, saves storage back to what runs.
+`storage_rollback_failures` counts, since start, those saves that failed, each
+also logged at warning. Above zero, storage holds a set that was refused after
+it passed the link's checks, and the next start runs it in place of what runs
+now. Fix the storage (a full disk, a directory this user can't write),
+then activate a set before the device restarts, so that storage and what runs
+agree again, or accept that the restart puts the refused set in force.
 
 #### `device_binding_conflicts() -> int`
 

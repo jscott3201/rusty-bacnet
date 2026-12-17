@@ -99,8 +99,11 @@ impl BACnetServer {
     /// ReinitializeDevice ACTIVATE_CHANGES would, without its password, its
     /// policy and `on_reinitialize`: the link prepares what waits, storage
     /// keeps it, and the link then connects again under it. A refusal
-    /// leaves the changes waiting, storage in step with what runs, and the
-    /// connections as they were.
+    /// leaves the changes waiting and the connections as they were, and
+    /// puts storage back to what runs with one more save. When that save
+    /// fails, storage keeps the refused set, which the next start would
+    /// run: it is logged at warn and counted in `sc_port_activation()`'s
+    /// `storage_rollback_failures`.
     ///
     /// On await: BacnetScPortRefusedError with `reason` `"nothing_waits"`
     /// when nothing waits on the port; BacnetProtocolError for a set the

@@ -580,7 +580,8 @@ class Claim24Tests(ClientScFixture):
                 await asyncio.wait_for(device.start(), 10)
                 self.assertEqual(
                     await server.sc_port_activation(),
-                    {"activates": True, "state": "activates", "port": None, "error": None})
+                    {"activates": True, "state": "activates", "port": None, "error": None,
+                     "storage_rollback_failures": 0})
                 await self.leaves(device, self.first)
                 with self.assertRaisesRegex(RuntimeError, idle):
                     await server.sc_port_activation()
@@ -591,7 +592,8 @@ class Claim24Tests(ClientScFixture):
         await asyncio.wait_for(device.start(), 10)
         self.assertEqual(
             await device.sc_port_activation(),
-            {"activates": False, "state": "no_port_takes_changes", "port": None, "error": None})
+            {"activates": False, "state": "no_port_takes_changes", "port": None, "error": None,
+             "storage_rollback_failures": 0})
         self.assertIsNotNone(await self.connected_from(self.first))
         self.assertFalse(os.path.exists(self.storage))
 

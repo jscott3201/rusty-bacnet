@@ -1564,6 +1564,12 @@ write (no answer, an Abort, a failure before it went) raises
 `BacnetFileMayBeEmptyError`, whose `emptied` says whether
 File\_Size 0 was confirmed: stage the certificate again.
 
+A cancelled call (a task's `cancel()`, or `asyncio.wait_for`
+running out) raises CancelledError or TimeoutError in place of these,
+and the requests it sent may still take effect: what the File holds
+is not known, emptied perhaps. Read the port with `sc_port` (its
+`changes_pending`) and stage the certificate again.
+
 ### Device.validate_sc_port
 
 ```python
@@ -1578,7 +1584,9 @@ its Command\_Validation\_Result read, the verdict.
 On await: `BacnetNotScPortError` for another object type, nothing
 sent; the device's refusal of the write, or no answer, as a
 write's; then `BacnetVerdictUnreadError` when the device took the
-Command and the verdict's read failed (its `__cause__`).
+Command and the verdict's read failed (its `__cause__`). A
+cancelled call may have had its Command taken, which changes nothing
+but the verdict: validate again.
 
 ### Device.activate_changes
 
@@ -1595,10 +1603,19 @@ loses the device until then, or for good when the new set doesn't
 fit its hub. Nothing here undoes it.
 
 An empty `password`, or one longer than 20 characters, raises
-ValueError when the call is made. On await, the device's refusal or
-no answer raises as a write's: with no answer the activation may or
-may not have run. The password is in no message and no `repr`,
-and the handle keeps nothing of it.
+ValueError when the call is made, and one that is not a str
+TypeError. On await, the device's refusal or no answer raises as a
+write's: with no answer the activation may or may not have run. A
+cancelled call (a task's `cancel()`, or `asyncio.wait_for`
+running out) may have started the activation: wait for the device to
+come back, then read the port with `sc_port`, whose
+`changes_pending` is False once the changes went into effect.
+
+The password is in no message and no `repr`, and stored on no
+object. The binding checks it where Python holds it, so a refused
+one is never copied, and clears its one copy when the call's Future
+ends; the copies made while the request is encoded and awaits its
+answer are ordinary memory, not cleared.
 
 ## ScPortFiles
 

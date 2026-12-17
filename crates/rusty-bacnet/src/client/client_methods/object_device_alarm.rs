@@ -167,7 +167,7 @@ impl BACnetClient {
         time_duration: Option<u16>,
         password: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        crate::reinitialize::password_limit("password", &password)?;
+        crate::reinitialize::password_limit("password", password.as_deref())?;
         let inner = self.inner.clone();
         let peers = PeerAddresses::for_transport(&self.transport_type);
         let ed = enable_disable.to_rust();
@@ -194,7 +194,7 @@ impl BACnetClient {
         reinitialized_state: PyReinitializedState,
         password: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        crate::reinitialize::password_limit("password", &password)?;
+        crate::reinitialize::password_limit("password", password.as_deref())?;
         let inner = self.inner.clone();
         let peers = PeerAddresses::for_transport(&self.transport_type);
         let state = reinitialized_state.to_rust();

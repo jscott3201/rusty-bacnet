@@ -373,7 +373,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-A stage's faults are exceptions whose class says what the File holds: `BacnetFileEmptiedError` when the device refused the certificate after emptying it, and `BacnetFileMayBeEmptyError` when a write wasn't confirmed, its `emptied` saying whether the File was. A server changes its own port with `stage_sc_certificate`, `validate_sc_port` and `activate_sc_port`, without a peer's policy or password ([the Python reference](/rusty-bacnet/reference/python/server/)).
+A stage's faults are exceptions whose class says what the File holds: `BacnetFileEmptiedError` when the device refused the certificate after emptying it, and `BacnetFileMayBeEmptyError` when a write wasn't confirmed, its `emptied` saying whether the File was. A call cancelled by a task's `cancel()` or by `asyncio.wait_for` raises `CancelledError` or `TimeoutError` instead, and what it sent may still take effect: read the port again with `sc_port`, then stage again, validate again, or, after an activation, wait for the device to come back. The password is stored on no object and is in no message or log line; the binding clears its own copy when the call ends, but the copies the request makes while it is sent are ordinary memory. A server changes its own port with `stage_sc_certificate`, `validate_sc_port` and `activate_sc_port`, without a peer's policy or password ([the Python reference](/rusty-bacnet/reference/python/server/)).
 
 ## Keep transport identity separate from operation authority
 

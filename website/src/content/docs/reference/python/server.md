@@ -3271,10 +3271,11 @@ def sc_port_activation(self) -> Awaitable[ScPortActivationStatus]
 ```
 
 Whether changes to the server's BACnet/SC Network Port go into
-effect, and when they don't, why (#2852). Read it after `start()`:
-a server whose certificate storage refuses a save starts all the
-same, with the port read-only. RuntimeError before start and after
-stop.
+effect, and when they don't, why (#2852); and how many saves that
+were to put storage back after a refused activation failed
+(`storage_rollback_failures`). Read it after `start()`: a server
+whose certificate storage refuses a save starts all the same, with
+the port read-only. RuntimeError before start and after stop.
 
 ### BACnetServer.stage_sc_certificate
 
@@ -3348,8 +3349,11 @@ Put what waits on the BACnet/SC port `port` in force, as a
 peer's ReinitializeDevice ACTIVATE\_CHANGES would, without its
 password, policy and `on_reinitialize` (#2852): the link prepares
 what waits, storage keeps it, and the link then connects again
-under it. A refusal leaves the changes waiting, storage in step with
-what runs, and the connections as they were.
+under it. A refusal leaves the changes waiting and the connections
+as they were, and saves storage back to what runs. When that save
+fails, storage keeps the refused set, which the next start would
+run: it is logged at warning and counted in `sc_port_activation()`'s
+`storage_rollback_failures`.
 
 On await: `BacnetScPortRefusedError` with `reason`
 `"nothing_waits"` when nothing waits on the port;
@@ -3861,12 +3865,21 @@ what the storage said, and both are None in every other state. Storage
 that can never keep a change refuses the start at 24 instead.
 `"other"` is a reason this release has no name for.
 
+`storage_rollback_failures` counts, since start, the saves that were
+to put storage back to what runs after an activation was refused (by
+`on_reinitialize`, or by the link once storage kept the set) and
+failed, each also logged at warning. Above zero, storage holds a refused
+set, and the next start runs it in place of what runs now: fix the
+storage, then activate a set before the device restarts so that the two
+agree again, or accept that the restart puts the refused set in force.
+
 Keys:
 
 - `activates: bool`
 - `state: Literal["activates", "not_configured", "no_port_takes_changes", "storage_refused", "other"]`
 - `port: int | None`
 - `error: str | None`
+- `storage_rollback_failures: int`
 
 ## ScNpduDropCounts
 
