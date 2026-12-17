@@ -9,12 +9,15 @@ Issues, pull requests and CI all live on
   the bug report or feature request form. A packet capture (PCAP) of the
   exchange is welcome; leave out credentials and anything from a real network
   you don't want public.
-- **Where the project is going:** the public
-  [Rusty BACnet Roadmap](https://github.com/users/jscott3201/projects/4)
-  board shows every open issue by track, priority and target release. Its
-  **Good first issues** and **Needs decision** views are good places to start.
-  An issue with no milestone is in the backlog, and new issues join the board
-  automatically.
+- **Where the project is going:** the
+  [open issues](https://github.com/jscott3201/rusty-bacnet/issues) are the
+  public list of planned work, labelled by kind and by area. The
+  [good first issue](https://github.com/jscott3201/rusty-bacnet/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22good%20first%20issue%22)
+  and
+  [help wanted](https://github.com/jscott3201/rusty-bacnet/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22help%20wanted%22)
+  labels are good places to start. The maintainer plans releases in a private
+  tracker that syncs with these issues, so status and comments stay current
+  here; GitHub milestones are no longer used.
 - **Security vulnerabilities:** report them privately, as the
   [security policy](.github/SECURITY.md) describes, not in a public issue.
 
