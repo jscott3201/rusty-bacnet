@@ -533,13 +533,16 @@ Options:
 
 Reinitialize the device with ACTIVATE\_CHANGES: every port's pending changes take effect, and its BACnet/SC connections start again under them. It can't be undone from here.
 
+The port's Changes\_Pending is read first: with nothing pending nothing is sent. The device's password goes with --password and no value, read from BACNET\_PASSWORD or typed at a prompt that doesn't echo it; --password-stdin is refused, as the step reads the device instance from the terminal.
+
 ```text
-Usage: bacnet sc-cert activate [OPTIONS] <TARGET>
+Usage: bacnet sc-cert activate [OPTIONS] <TARGET> <PORT>
 ```
 
 Arguments:
 
 - `<TARGET>`: Target device. Required.
+- `<PORT>`: The port's Network Port instance. Required.
 
 Options:
 

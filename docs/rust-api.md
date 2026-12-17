@@ -13914,8 +13914,9 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   their link's first dial. An application that opens and dials a BACnet/SC
   link of its own, and hands it to a server with storage, does the same, or
   the start refuses the stored set: `ScPortInForce::before_dial` (in
-  `bacnet_objects::network_port`) takes the loaded record and the link
-  (`ScPortTls::before_dial`), applies the rules above, and gives the set to
+  `bacnet_objects::network_port`) takes the loaded record, the link
+  (`ScPortTls::before_dial`) and the port's `ScPortProfile`, which says
+  whether the port lends its hub, applies the rules above, and gives the set to
   hand `ScPortTls::restore_stored` (`to_dial`, `None` when nothing a change
   stored runs) and what storage is to hold (`record`).
 

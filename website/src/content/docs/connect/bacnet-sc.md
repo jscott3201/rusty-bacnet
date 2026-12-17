@@ -332,14 +332,16 @@ A device that claims protocol revision 24 keeps its BACnet/SC port's certificate
 bacnet --allow-write sc-cert stage --profile site 1201 2 operational device.pem
 bacnet --allow-write sc-cert stage --profile site 1201 2 issuer-2 new-ca.pem
 bacnet --allow-write sc-cert validate --profile site 1201 2
-bacnet --allow-write sc-cert activate --profile site 1201 --password
+bacnet --allow-write sc-cert activate --profile site 1201 2 --password
 ```
 
-- **stage** refuses a file that isn't one PEM certificate of the slot's kind (a CA for `issuer-1` and `issuer-2`, not a CA for `operational`) before anything is sent. It then empties the File and writes the certificate whole. If the device refuses the second write, the File stays empty, and the command says so.
-- **validate** asks the device to check what is pending and prints its verdict.
-- **activate** reinitializes the device with ACTIVATE_CHANGES, and needs a profile with `dangerous = true`. The device's BACnet/SC connections start again under the new certificates. If those don't work, the device can't be reached that way, and nothing here undoes it. When the profile reaches the device through a hub, or the device is on another network, each step warns of this before it asks.
+- **stage** refuses a file that isn't one PEM certificate of the slot's kind (a CA for `issuer-1` and `issuer-2`, not a CA for `operational`) before anything is sent. It also sends nothing when the certificate can't go to the device in one request, or in segments the device takes. It then empties the File and writes the certificate whole. If the device refuses the second write, the File is empty. If either write gets no answer, the File may be empty. The command says which; stage the certificate again.
+- **validate** asks the device to check what is pending and prints its verdict. A verdict that can't be read afterwards is an error.
+- **activate** reinitializes the device with ACTIVATE_CHANGES, and needs a profile with `dangerous = true`. It reads the port's Changes_Pending first and sends nothing, the password included, when nothing is pending. The device's BACnet/SC connections start again under the new certificates. If those don't work, the device can't be reached that way, and nothing here undoes it. When the profile reaches the device through a hub, or the device is on another network, each step warns of this before it asks.
 
-Each step is recorded in the profile's audit log as `sending` before its first request, and isn't sent when that record can't be written; its outcome follows. No step goes in the ledger, as none can be reverted. An MCP agent can't take these steps. In Rust, `bacnet_ops::Device` has them as `stage_sc_certificate`, `validate_sc_port` and `activate_changes`, after `sc_port` finds the port's Files.
+The device's password goes with `--password` and no value: it is read from `BACNET_PASSWORD`, or typed at a prompt that doesn't echo it. `activate` refuses `--password-stdin`, as the step is confirmed at the terminal. Stage one certificate a File at a time: two stages to one File at once can mix their writes.
+
+Each step is recorded in the profile's audit log as `sending` before its first write, and isn't sent when that record can't be written; its outcome follows. No step goes in the ledger, as none can be reverted. An MCP agent can't take these steps. In Rust, `bacnet_ops::Device` has them as `stage_sc_certificate`, `validate_sc_port` and `activate_changes`, after `sc_port` finds the port's Files.
 
 ## Keep transport identity separate from operation authority
 
