@@ -8,16 +8,14 @@ certificate and the first hub's; the foreign CA is the one a peer moves the
 device to.
 """
 import asyncio
-import base64
 import logging
 import os
-import re
 import sys
 import unittest
 import uuid
 
 import rusty_bacnet as rb
-from openssl_fixture import LEAF_EXTENSIONS, run
+from openssl_fixture import LEAF_EXTENSIONS, certificates, run
 from rusty_bacnet import (
     BACnetNode, BACnetServer, ErrorCode, ObjectIdentifier, ObjectType, PropertyIdentifier,
     PropertyValue, ReinitializedState, ScPortChangeContext, ScReconnect,
@@ -40,21 +38,6 @@ SECOND = ScReconnect(initial_delay_ms=1000, max_delay_ms=1000, max_retries=60)
 # How each class spells the link's keywords.
 NODE = {"policy": "port_change_policy", "storage": "certificate_storage"}
 SERVER = {"policy": "sc_port_change_policy", "storage": "sc_certificate_storage"}
-
-
-PEM_BLOCK = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----", re.S)
-
-
-def certificates(octets):
-    """The blocks of PEM `octets`, each as its label and DER octets: none for
-    empty octets. Certificates compare this way, never as PEM text, whose
-    line endings differ (the openssl command writes CRLF on Windows, #3078).
-    A body is base64 once its whitespace goes, or this raises."""
-    blocks = [(label.decode(), base64.b64decode(b"".join(body.split()), validate=True))
-              for label, body in PEM_BLOCK.findall(octets)]
-    if PEM_BLOCK.sub(b"", octets).strip():
-        raise ValueError(f"octets outside a PEM block: {octets!r}")
-    return blocks
 
 
 def accept(_request):
