@@ -1,10 +1,10 @@
 //! What only Windows does (#3078): the publish's move is written through,
 //! never replaces in a creation, waits a while for a target another handle
-//! holds, keeps the old file when it fails, and reaches a path past the
-//! legacy length limit. A power loss itself can't be tested here; these
-//! show the call is made and answered as the module says. The waits
-//! between a held move's tries are stood in for ([`ON_PAUSE`]): recorded,
-//! never slept.
+//! holds with the temporary file locked throughout, keeps the old file
+//! when it fails, and reaches a path past the legacy length limit. A
+//! power loss itself can't be tested here; these show the call is made and
+//! answered as the module says. The waits between a held move's tries are
+//! stood in for ([`ON_PAUSE`]): recorded, never slept.
 
 use super::*;
 use std::cell::RefCell;
@@ -221,27 +221,70 @@ fn a_waiting_writer_keeps_its_file_from_another_writer_with_its_id() {
     assert_eq!(Scratch::names_in(&dir.0), ["state"]);
 }
 
-/// In the moment between closing its written file and taking it back, a
-/// writer's temporary name may be taken by another writer with its ID. A
-/// file there that doesn't hold what this writer wrote is never moved, and
-/// is left alone.
+/// A probe of a writer with this one's ID, at any wait between the move's
+/// tries, finds the temporary file locked by the writer's own handle and
+/// leaves it at its name, contents and all; once the reader of the target
+/// goes, the move lands them.
 #[test]
-fn a_file_another_writer_put_at_the_temporary_name_is_never_moved() {
+fn a_probe_at_any_wait_finds_the_file_locked_and_leaves_it() {
     let dir = Scratch::new();
     let path = dir.0.join("state");
     publish(&path, b"old", Options::replace()).unwrap();
-    BEFORE_HOLD.set(Some(|temporary| {
-        fs::remove_file(temporary).unwrap();
-        fs::write(temporary, b"another writer's").unwrap();
-    }));
+    let mut reader = Some(File::open(&path).unwrap());
+    let probes = Rc::new(std::cell::Cell::new(0));
+    let probed = Rc::clone(&probes);
+    let at = dir.0.clone();
+    ON_PAUSE.set(Some(Box::new(move |_| {
+        let names = Scratch::names_in(&at);
+        let temporary = at.join(names.iter().find(|name| *name != "state").unwrap());
+        assert!(
+            !clear_leftover(&temporary),
+            "a probe took a live writer's file"
+        );
+        // Read back it can't be: the writer's lock refuses other handles.
+        assert_eq!(fs::metadata(&temporary).unwrap().len(), 3);
+        probed.set(probed.get() + 1);
+        if probed.get() == 3 {
+            reader.take();
+        }
+    })));
+    let published = publish(&path, b"new", Options::replace());
+    ON_PAUSE.set(None);
+    assert!(
+        matches!(published, Ok(Durability::WrittenThrough)),
+        "{published:?}"
+    );
+    assert_eq!(probes.get(), 3);
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(Scratch::names_in(&dir.0), ["state"]);
+}
+
+/// A temporary file that something takes from its name while the move
+/// waits (here a rename, which frees the name at once) fails the save with
+/// an error that says so, not one that reads as the target's directory
+/// missing; the old file stays.
+#[test]
+fn a_temporary_file_gone_from_its_name_fails_with_its_own_error() {
+    let dir = Scratch::new();
+    let path = dir.0.join("state");
+    publish(&path, b"old", Options::replace()).unwrap();
+    let reader = File::open(&path).unwrap();
+    let at = dir.0.clone();
+    let _waits = stand_in_for_waits(move || {
+        drop(reader);
+        let names = Scratch::names_in(&at);
+        let temporary = at.join(names.iter().find(|name| *name != "state").unwrap());
+        fs::rename(temporary, at.join("elsewhere")).unwrap();
+    });
     let error = publish(&path, b"new", Options::replace()).unwrap_err();
     assert!(!error.in_place(), "{error}");
-    assert!(error.to_string().contains("another writer took"), "{error}");
+    assert!(
+        error.to_string().contains("was gone from its name"),
+        "{error}"
+    );
+    assert_ne!(error.kind(), io::ErrorKind::NotFound, "{error}");
     assert_eq!(fs::read(&path).unwrap(), b"old");
-    let names = Scratch::names_in(&dir.0);
-    assert_eq!(names.len(), 2, "{names:?}");
-    let left = names.iter().find(|name| *name != "state").unwrap();
-    assert_eq!(fs::read(dir.0.join(left)).unwrap(), b"another writer's");
+    assert_eq!(Scratch::names_in(&dir.0), ["elsewhere", "state"]);
 }
 
 /// A read-only target refuses the move however long it waits, so the
