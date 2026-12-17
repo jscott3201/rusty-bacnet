@@ -274,7 +274,7 @@ pub(crate) fn relinquish_for_removed(
 /// [`StagingSource::take_owed_relinquishes`]), with the origin its own
 /// writes carry. Returns whether it owed any.
 ///
-/// [`StagingSource::take_owed_relinquishes`]: bacnet_objects::traits::StagingSource::take_owed_relinquishes
+/// [`StagingSource::take_owed_relinquishes`]: bacnet_objects::host::StagingSource::take_owed_relinquishes
 pub(crate) fn relinquish_owed_by_staging(
     db_w: &mut ObjectDatabase,
     commit: &mut BackgroundCommit,

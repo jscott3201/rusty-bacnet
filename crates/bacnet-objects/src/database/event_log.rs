@@ -59,7 +59,7 @@ impl ObjectDatabase {
     }
 
     /// [`log_event_notification`](Self::log_event_notification) once one of
-    /// `logs` lends its buffer ([`NotificationLogger`](crate::traits::NotificationLogger)).
+    /// `logs` lends its buffer ([`NotificationLogger`](crate::host::NotificationLogger)).
     pub(crate) fn record_event_notification(
         &mut self,
         logs: Vec<ObjectIdentifier>,

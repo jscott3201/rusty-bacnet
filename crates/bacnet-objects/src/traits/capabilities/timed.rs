@@ -175,10 +175,10 @@ pub trait Timed {
     /// The due time is the one [`next_monotonic_deadline`] reports, so an
     /// adapter that forwards [`timed`](crate::traits::BACnetObject::timed)
     /// keeps the deadline and the sampling together. The default has
-    /// nothing to sample. Not public API yet (#2179).
+    /// nothing to sample. The stack's own hook, for the built-in Averaging
+    /// object: an application's own type leaves the default.
     ///
     /// [`next_monotonic_deadline`]: Self::next_monotonic_deadline
-    #[doc(hidden)]
     fn take_due_sample(&mut self, _now: Duration) -> Option<BACnetObjectPropertyReference> {
         None
     }

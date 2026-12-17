@@ -18,11 +18,10 @@ use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 use crate::file::{FileConfiguration, FileStorage};
 
 pub mod capabilities;
-#[doc(hidden)]
-pub use capabilities::{
-    AccessEvents, AuditLog, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval, LogBuffer,
-    NotificationLogger, StagingSource,
+pub(crate) use capabilities::{
+    AccessEvents, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval, StagingSource,
 };
+pub use capabilities::{AuditLog, LogBuffer};
 pub use capabilities::{
     Clocks, CovReportedProperty, CovReporting, DeadlineWaker, DurableWrites, EventReporting,
     EventStanding, LifeSafety, LocalInput, LocalInputValue, MonotonicClock, ReliabilityEval,
@@ -116,8 +115,10 @@ pub enum ReliabilityEvaluation {
 /// forwards every accessor to the object inside. The public capabilities are
 /// [`Timed`], [`CovReporting`], [`EventReporting`], [`LocalInput`],
 /// [`LifeSafety`], [`ReliabilityEval`], [`ScheduleRunner`],
-/// [`DurableWrites`] and [`FileStorage`]. The `#[doc(hidden)]` ones serve
-/// built-in types and aren't public API yet.
+/// [`DurableWrites`], [`FileStorage`], [`FileConfiguration`], [`AuditLog`]
+/// and [`LogBuffer`]. The others serve the built-in types and the bundled
+/// server, and their traits are in [`host`](crate::host) (#2929): an
+/// application's own type leaves their accessors' defaults.
 ///
 /// # What isn't here
 ///
@@ -226,20 +227,18 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     }
 
     /// Borrow this object's own Audit overrides for the snapshots a host
-    /// takes under a shared guard. Not public API yet (#2179).
+    /// takes under a shared guard. The stack's own hook: an application's own type leaves the default.
     ///
     /// The default has none, so every field inherits the selected Reporter.
     /// An object that lends this lends
-    /// [`audit_policy_mut`](Self::audit_policy_mut) too. See [`AuditPolicy`].
-    #[doc(hidden)]
+    /// [`audit_policy_mut`](Self::audit_policy_mut) too. See
+    /// [`AuditPolicy`](crate::host::AuditPolicy).
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
         None
     }
 
     /// Mutably borrow this object's own Audit overrides, for the sealed
-    /// pre-commit check of a write that changes them. Not public API yet
-    /// (#2179).
-    #[doc(hidden)]
+    /// pre-commit check of a write that changes them. The stack's own hook: an application's own type leaves the default.
     fn audit_policy_mut(&mut self) -> Option<&mut dyn AuditPolicy> {
         None
     }
@@ -561,33 +560,30 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     }
 
     /// Mutably borrow a Staging object's capability, which queues target
-    /// writes when its stage changes. Not public API yet (#2179).
+    /// writes when its stage changes. The stack's own hook: an application's own type leaves the default.
     ///
     /// The default has none. The bundled server takes a plan under the
-    /// database mutation guard and makes its writes after releasing it.
-    #[doc(hidden)]
+    /// database mutation guard and makes its writes after releasing it. See
+    /// [`StagingSource`](crate::host::StagingSource).
     fn staging_source(&mut self) -> Option<&mut dyn StagingSource> {
         None
     }
 
     /// Borrow a Command or Channel object's run capability for the
-    /// generation check a host makes under a shared guard. Not public API
-    /// yet (#2179).
+    /// generation check a host makes under a shared guard. The stack's own hook: an application's own type leaves the default.
     ///
     /// An object with the capability answers here and from
     /// [`command_runner_mut`](Self::command_runner_mut) alike; the default
-    /// has none.
-    #[doc(hidden)]
+    /// has none. See [`CommandRunner`](crate::host::CommandRunner).
     fn command_runner(&self) -> Option<&dyn CommandRunner> {
         None
     }
 
     /// Mutably borrow a Command or Channel object's run capability: the
-    /// writes its Present_Value write queues. Not public API yet (#2179).
+    /// writes its Present_Value write queues. The stack's own hook: an application's own type leaves the default.
     ///
     /// The default has none. The bundled server takes a run under the guard
     /// that committed the write, then makes the writes after releasing it.
-    #[doc(hidden)]
     fn command_runner_mut(&mut self) -> Option<&mut dyn CommandRunner> {
         None
     }
@@ -604,11 +600,11 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     }
 
     /// Mutably borrow an Access Point's capability to install a completed
-    /// authorization's events as one batch. Not public API yet (#2179).
+    /// authorization's events as one batch. The stack's own hook: an application's own type leaves the default.
     ///
     /// The default has none, and the bundled server then refuses the
-    /// authorization before evaluating it.
-    #[doc(hidden)]
+    /// authorization before evaluating it. See
+    /// [`AccessEvents`](crate::host::AccessEvents).
     fn access_events(&mut self) -> Option<&mut dyn AccessEvents> {
         None
     }
@@ -671,23 +667,22 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
 
     /// Borrow an Event Enrollment's evaluation capability for the snapshots
     /// a host takes under a shared guard: its private evaluation state and
-    /// monitored source. Not public API yet (#2179).
+    /// monitored source. The stack's own hook: an application's own type leaves the default.
     ///
     /// The default has none, which says the object keeps no evaluation
     /// state. An object that lends this lends
-    /// [`enrollment_eval_mut`](Self::enrollment_eval_mut) too.
-    #[doc(hidden)]
+    /// [`enrollment_eval_mut`](Self::enrollment_eval_mut) too. See
+    /// [`EnrollmentEval`](crate::host::EnrollmentEval).
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
         None
     }
 
     /// Mutably borrow an Event Enrollment's evaluation capability: storing
     /// its evaluation state and monitored source, and committing Reliability
-    /// with a transition. Not public API yet (#2179).
+    /// with a transition. The stack's own hook: an application's own type leaves the default.
     ///
     /// The default has none: the bundled server's evaluator then keeps no
     /// state on the object and its Reliability commits fail closed.
-    #[doc(hidden)]
     fn enrollment_eval_mut(&mut self) -> Option<&mut dyn EnrollmentEval> {
         None
     }
@@ -712,12 +707,12 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
         None
     }
 
-    /// Borrow a Calendar's evaluation of its Date_List for any day. Not
-    /// public API yet (#2179).
+    /// Borrow a Calendar's evaluation of its Date_List for any day.
+    /// The stack's own hook: an application's own type leaves the default.
     ///
     /// The default has none, and the bundled server's schedule pass then
-    /// reads the object's Present_Value for its state.
-    #[doc(hidden)]
+    /// reads the object's Present_Value for its state. See
+    /// [`CalendarState`](crate::host::CalendarState).
     fn calendar_state(&self) -> Option<&dyn CalendarState> {
         None
     }
@@ -735,21 +730,18 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
 
     /// Borrow an Audit Log for the reads the bundled server makes under a
     /// shared database guard: AuditLogQuery and ReadRange over its retained
-    /// records, and its forwarding profile. Not public API yet (#2179).
+    /// records, and its forwarding profile.
     ///
     /// The default has none: the server answers an AuditLogQuery naming the
     /// object with SERVICES / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED. An object
     /// that lends this lends [`audit_log_mut`](Self::audit_log_mut) too. See
     /// [`AuditLog`].
-    #[doc(hidden)]
     fn audit_log(&self) -> Option<&dyn AuditLog> {
         None
     }
 
     /// Mutably borrow an Audit Log, for the trusted local parent a binding
-    /// sets and the Audit notifications the server stores. Not public API
-    /// yet (#2179).
-    #[doc(hidden)]
+    /// sets and the Audit notifications the server stores.
     fn audit_log_mut(&mut self) -> Option<&mut dyn AuditLog> {
         None
     }
@@ -782,22 +774,19 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
 
     /// Borrow this object's trusted local File configuration, which bindings
     /// use to set the pending payload, access method and growth limits
-    /// without downcasting the object. Not public API yet (#2179).
+    /// without downcasting the object.
     ///
     /// The default has none. The built-in [`crate::file::FileObject`] lends
     /// it through this and
     /// [`file_configuration_mut`](Self::file_configuration_mut); an object
-    /// that lends one lends the other.
-    #[doc(hidden)]
+    /// that lends one lends the other. See [`FileConfiguration`].
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
         None
     }
 
     /// Mutably borrow this object's trusted local File configuration. Its
     /// payload mutations stay object-owned and keep the accounting and
-    /// metadata behaviour of the built-in File setters. Not public API yet
-    /// (#2179).
-    #[doc(hidden)]
+    /// metadata behaviour of the built-in File setters.
     fn file_configuration_mut(&mut self) -> Option<&mut dyn FileConfiguration> {
         None
     }
@@ -829,7 +818,7 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     }
 
     /// Borrow a log's buffer for the ReadRange reads the bundled server makes
-    /// under a shared database guard. Not public API yet (#2179).
+    /// under a shared database guard.
     ///
     /// A log lends both this and [`log_buffer_mut`](Self::log_buffer_mut),
     /// or neither: the event logger finds its step through this one
@@ -837,19 +826,16 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// other. The default has none, which leaves ReadRange reading
     /// Log_Buffer through [`read_property`](Self::read_property) with no
     /// record identities to select by. See [`LogBuffer`].
-    #[doc(hidden)]
     fn log_buffer(&self) -> Option<&dyn LogBuffer> {
         None
     }
 
     /// Mutably borrow a log's buffer, for the records the trend poller and
-    /// the event logger add and the window the poller looks at. Not public
-    /// API yet (#2179).
+    /// the event logger add and the window the poller looks at.
     ///
     /// A log lends both this and [`log_buffer`](Self::log_buffer), or
     /// neither. The default has none: the trend poller adds nothing to the
     /// object, and the event logger skips it. See [`LogBuffer`].
-    #[doc(hidden)]
     fn log_buffer_mut(&mut self) -> Option<&mut dyn LogBuffer> {
         None
     }

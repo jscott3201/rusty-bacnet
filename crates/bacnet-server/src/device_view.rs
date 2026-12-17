@@ -11,13 +11,11 @@ use bacnet_objects::{
     database::ObjectDatabase,
     device::EXECUTED_SERVICES,
     file::{FileConfiguration, FileStorage},
+    host::{AuditPolicy, CalendarState, CommandRunner, EnrollmentEval},
     property_metadata::{
         PropertyConformance, PropertyMetadata, PropertyPresenceCondition, PropertyWriteCapability,
     },
-    traits::{
-        AuditLog, AuditPolicy, BACnetObject, CalendarState, CommandRunner, CovReporting,
-        EnrollmentEval, EventReporting, LogBuffer,
-    },
+    traits::{AuditLog, BACnetObject, CovReporting, EventReporting, LogBuffer},
 };
 use bacnet_types::{
     enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier as P, ServiceSupported},

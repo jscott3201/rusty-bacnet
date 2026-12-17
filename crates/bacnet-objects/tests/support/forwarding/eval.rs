@@ -6,7 +6,8 @@ use super::{Error, EventTransitionCommitError, P, Probe, Reliability};
 use bacnet_objects::event_enrollment::{
     EventEnrollmentEvalState, EventEnrollmentMonitoredSource, EventEnrollmentReliabilityCommit,
 };
-use bacnet_objects::traits::{EnrollmentEval, ReliabilityEval, ReliabilityEvaluation};
+use bacnet_objects::host::EnrollmentEval;
+use bacnet_objects::traits::{ReliabilityEval, ReliabilityEvaluation};
 
 impl EnrollmentEval for Probe {
     fn eval_state(&self) -> EventEnrollmentEvalState {

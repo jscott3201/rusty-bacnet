@@ -3,8 +3,9 @@
 
 use super::{Error, Probe, noon, own_record_error};
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::NotificationLogger;
 use bacnet_objects::log_buffer::{LogBufferRecords, LogRecordIdentity};
-use bacnet_objects::traits::{BACnetObject, LogBuffer, NotificationLogger};
+use bacnet_objects::traits::{BACnetObject, LogBuffer};
 use bacnet_types::constructed::{
     BACnetEventLogRecord, BACnetLogMultipleRecord, BACnetLogRecord, EventNotificationRequest,
 };

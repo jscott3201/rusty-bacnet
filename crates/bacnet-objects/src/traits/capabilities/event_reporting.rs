@@ -178,9 +178,9 @@ pub trait EventReporting {
     /// keeps them, or `Ok(None)` when it doesn't; either way the
     /// acknowledgment was taken. The bundled server sends an acknowledgment
     /// notification only when it has those states and also knows the
-    /// object's event algorithm, which a custom object can't yet supply
-    /// (#2179); until then a custom object's accepted acknowledgment sends
-    /// none.
+    /// object's event algorithm, which the object gives through
+    /// [`enrollment_summary_capability`](Self::enrollment_summary_capability);
+    /// an object that gives none sends none for an accepted acknowledgment.
     /// A request that matches no committed transition fails with the
     /// service error it earns (INVALID_EVENT_STATE or INVALID_TIMESTAMP),
     /// and an object that can't take acknowledgments, the default, with
@@ -200,8 +200,7 @@ pub trait EventReporting {
     /// The default opts the object out of the summary and of acknowledgment
     /// notifications. Implementations opt in only when they own an actual
     /// configured or implied event algorithm and shared committed-transition
-    /// history. Not public API yet (#2179).
-    #[doc(hidden)]
+    /// history.
     fn enrollment_summary_capability(&self) -> Option<EnrollmentSummaryCapability> {
         None
     }
@@ -209,8 +208,7 @@ pub trait EventReporting {
     /// The counts the last committed BUFFER_READY transition reported, for
     /// the server to carry as its event values (Clause 13.3.7). `None` for an
     /// object that hasn't reported one, or doesn't run that algorithm, the
-    /// default. Not public API yet (#2179).
-    #[doc(hidden)]
+    /// default.
     fn buffer_ready_report(&self) -> Option<BufferReadyReport> {
         None
     }

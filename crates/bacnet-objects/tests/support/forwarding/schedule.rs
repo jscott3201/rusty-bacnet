@@ -4,8 +4,9 @@
 
 use super::super::fixtures::{day, oid, schedule_write};
 use super::{ObjectIdentifier, ObjectType, Probe, SpecificDate, Time};
+use bacnet_objects::host::CalendarState;
 use bacnet_objects::schedule::{ScheduleTargetOutcome, ScheduleWrite};
-use bacnet_objects::traits::{CalendarState, ScheduleRunner};
+use bacnet_objects::traits::ScheduleRunner;
 
 impl ScheduleRunner for Probe {
     fn tick_schedule(

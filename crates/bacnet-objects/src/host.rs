@@ -106,6 +106,12 @@
 //!   [prepared](ScPortPrepared) of it, a [write](ScCertificateWrite) to a
 //!   certificate File, and the [certificates](ScCertificatePems) a link
 //!   publishes.
+//! - The capabilities only the built-in types and the bundled server use,
+//!   lent by [`BACnetObject`]'s accessors of the same names:
+//!   [`AuditPolicy`], [`StagingSource`], [`CommandRunner`],
+//!   [`AccessEvents`], [`EnrollmentEval`] and [`CalendarState`], and the
+//!   [`NotificationLogger`] a log's buffer names. An application's own
+//!   object type leaves those accessors' defaults.
 
 use alloc::sync::Arc;
 
@@ -140,6 +146,13 @@ pub use crate::notification_class::enrollment_summary::{
 };
 pub use crate::staging::plan::{StagingTargetWrite, StagingWritePlan};
 use crate::traits::BACnetObject;
+pub use crate::traits::capabilities::access_events::AccessEvents;
+pub use crate::traits::capabilities::audit_policy::AuditPolicy;
+pub use crate::traits::capabilities::calendar_state::CalendarState;
+pub use crate::traits::capabilities::command_runner::CommandRunner;
+pub use crate::traits::capabilities::enrollment_eval::EnrollmentEval;
+pub use crate::traits::capabilities::log_buffer::NotificationLogger;
+pub use crate::traits::capabilities::staging_source::StagingSource;
 pub use audit::{
     AuditPolicyResolution, AuditReporterRuntime, AuditReporterState, AuditStatusUpdates,
     DeviceRuntime,

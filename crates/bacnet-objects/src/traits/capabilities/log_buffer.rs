@@ -19,7 +19,7 @@ use crate::log_buffer::{LogBufferRecords, LogRecordIdentity};
 /// [`ObjectDatabase::log_event_notification`] runs once a log lends its
 /// buffer. It comes from the log ([`LogBuffer::notification_logger`]), so
 /// an image whose objects lend no log buffer links none of it (#2524).
-#[doc(hidden)]
+/// The stack's own hook, in [`host`](crate::host) (#2929).
 pub type NotificationLogger =
     fn(&mut ObjectDatabase, Vec<ObjectIdentifier>, &EventNotificationRequest);
 
@@ -33,8 +33,8 @@ pub type NotificationLogger =
 /// records the trend poller and the event logger add under the write guard.
 /// An object that lends one lends the other. The built-in Trend Log, Trend
 /// Log Multiple and Event Log objects lend it; on one of those, call its own
-/// `add_record` instead. Not public API yet (#2179).
-#[doc(hidden)]
+/// `add_record` instead. An application's own log type lends it so that
+/// ReadRange selects its records by sequence number and time.
 pub trait LogBuffer {
     /// Stable identities aligned with the resident records, oldest to
     /// newest, in the same order as the log's Log_Buffer. ReadRange selects
@@ -97,8 +97,8 @@ pub trait LogBuffer {
     /// The database's step that records the device's own event
     /// notifications in its Event Logs. It is reached through a log's
     /// vtable, not called directly, so that only an image holding a log
-    /// object links it. Keep the default.
-    #[doc(hidden)]
+    /// object links it. The stack's own hook: an application's own type
+    /// leaves the default.
     fn notification_logger(&self) -> NotificationLogger {
         ObjectDatabase::record_event_notification
     }
