@@ -149,8 +149,9 @@ async fn the_session_reads_each_device_once() {
 /// before its next File write, and the Files it named before stay for a
 /// person only beside those it names now: what the session knew only
 /// errs toward a person. Another device is left as known. A read that was
-/// out across the change isn't kept, and one that fails after it is a
-/// failure, whatever was known.
+/// out across the change is kept stale: the Files it saw stay, and the
+/// device is read again. One that fails after it is a failure, whatever
+/// was known.
 #[tokio::test]
 async fn a_device_the_tool_changes_is_read_again_keeping_what_it_named() {
     let known = CertFiles::new();
@@ -174,7 +175,7 @@ async fn a_device_the_tool_changes_is_read_again_keeping_what_it_named() {
     assert!(kept.is_empty(), "device 8 is kept");
     assert_eq!(reads.get(), 5);
 
-    // A read out while the tool changes the device isn't kept.
+    // A read out while the tool changes the device is kept, stale.
     known.forget(7);
     let racing = known.or_read((7, at(2)), async {
         known.forget(7);
@@ -182,7 +183,14 @@ async fn a_device_the_tool_changes_is_read_again_keeping_what_it_named() {
     });
     assert_eq!(&*racing.await.unwrap(), [file(4), file(9), file(5)]);
     let after = read((7, at(2)), Ok(Vec::new())).await.unwrap();
-    assert_eq!(&*after, [file(9), file(5)], "read again, File 4 not kept");
+    assert_eq!(
+        &*after,
+        [file(4), file(9), file(5)],
+        "read again, File 4 kept"
+    );
+    assert_eq!(reads.get(), 7);
+    let fresh = read((7, at(2)), Ok(vec![file(1)])).await.unwrap();
+    assert_eq!(&*fresh, [file(4), file(9), file(5)], "fresh: not read");
     assert_eq!(reads.get(), 7);
 
     known.forget(7);

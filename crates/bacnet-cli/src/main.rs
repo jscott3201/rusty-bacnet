@@ -290,12 +290,15 @@ async fn execute_command<T: TransportPort + 'static>(
             file_instance,
             start,
             input,
+            ..
         } => {
             let to = resolve_destination(client, target).await?;
-            boxed(|| {
-                commands::file::file_write_cmd(client, &to, *file_instance, *start, input, format)
-            })
-            .await?;
+            let asked = commands::file::FileWrite {
+                file_instance: *file_instance,
+                start_position: *start,
+                input_path: input,
+            };
+            boxed(|| commands::file::file_write_cmd(client, cli, &to, asked, format)).await?;
         }
         Command::Bdt { .. }
         | Command::Fdt { .. }

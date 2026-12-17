@@ -589,7 +589,9 @@ impl Desk {
 
     /// Send a confirmed preview and record each outcome: read the targets
     /// again first (a preview that no longer matches is not sent, and is
-    /// recorded as declined, stale), then the ledger, then the request.
+    /// recorded as declined, stale; one the new read finds for a person only
+    /// is not sent for a caller that isn't one), then the ledger, then the
+    /// request.
     pub async fn execute<T: TransportPort + 'static>(
         &mut self,
         client: &BACnetClient<T>,
@@ -606,6 +608,16 @@ impl Desk {
         let fresh = self
             .prepare(client, rate, caller, &specs, preview.batch, dangerous)
             .await;
+        // This read may know a File for a person only that the preview's
+        // didn't, as an agent's server and the TUI it is attached to each
+        // keep their own memory of the ports (#3117): refused as such.
+        if let Some(why) = fresh
+            .as_ref()
+            .ok()
+            .and_then(|f| prepare::for_a_person(caller, f))
+        {
+            return self.not_sent(caller, preview, &why).await;
+        }
         if !fresh.as_ref().is_ok_and(|fresh| preview.unchanged(fresh)) {
             let items: Vec<Value> = preview.items.iter().map(item_json).collect();
             let detail = fresh

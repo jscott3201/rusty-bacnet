@@ -21,7 +21,8 @@
 //! none, as a device at a revision before 24 may not), the write is for a
 //! person only too, and its reason says the tool couldn't learn whether the
 //! File holds a certificate. A device with no Network Port, or with none of
-//! BACnet/SC, names none. An Abort never counts as the device's answer.
+//! BACnet/SC, names none. An Abort never counts as the device's answer,
+//! for the whole read or for one property's row of it.
 //!
 //! What a device names is kept for the session, per device as the ledger
 //! keys it (its instance at its address, so a device re-addressed, or
@@ -33,7 +34,9 @@
 //! until an activation, or one the device reads back before it takes it,
 //! leaves both the old File and the new one holding a certificate that
 //! matters, so what the session knew only ever adds Files a person must
-//! write. A change made another way (another client, another session, the
+//! write. A read that was out across such a change is kept the same way,
+//! stale: the Files it saw stay, and the device is read again before its
+//! next File write. A change made another way (another client, another session, the
 //! device's own console) between the read and a write is not seen.
 
 use std::collections::HashMap;
@@ -43,6 +46,7 @@ use std::sync::{Arc, Mutex};
 
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::client::Wanted;
+use bacnet_ops::format::{PropertyError, RawRow};
 use bacnet_ops::limits::RequestLimits;
 use bacnet_ops::raw::{Halt, Reader, failed_locally, timed_out, unreachable};
 use bacnet_ops::sc_port::{ScPortFault, ScPortFiles};
@@ -174,6 +178,9 @@ pub async fn read<T: TransportPort + 'static>(
             .map_err(halted)?;
         match ScPortFiles::from_rows(address.clone(), port, &rows) {
             Ok(named) => {
+                if let Some(why) = signing_request_unread(&rows) {
+                    return Err(why);
+                }
                 files.extend(named.certificates);
                 files.extend(named.signing_request);
             }
@@ -186,11 +193,32 @@ pub async fn read<T: TransportPort + 'static>(
             })) if kind.to_raw() < 64 => {}
             Err(OpsError::ScPort(ScPortFault::NotScPort { .. })) => return Err(VENDOR_TYPE),
             Err(OpsError::ScPort(ScPortFault::NoCertificateFiles { .. })) => return Err(UNNAMED),
+            // An Abort that ended a row is never the device's answer.
+            Err(OpsError::Refused {
+                error: error @ RemoteError::Abort { .. },
+                ..
+            }) => return Err(unlearned(&Error::Remote(error))),
             Err(OpsError::Refused { .. }) => return Err(REFUSED),
             Err(_) => return Err(UNDECODED),
         }
     }
     Ok(files)
+}
+
+/// Why a BACnet/SC port's `rows` leave its signing request's File unknown,
+/// when they do: an Abort ended that row, so whether the port names one
+/// isn't known. [`ScPortFiles::from_rows`] reads it as naming none, which
+/// is right for the device's Error, and for `sc-cert`, which never writes
+/// it.
+fn signing_request_unread(rows: &[RawRow]) -> Option<&'static str> {
+    rows.iter().find_map(|(property, value)| match value {
+        Err(PropertyError::Remote(error @ RemoteError::Abort { .. }))
+            if *property == PropertyIdentifier::CERTIFICATE_SIGNING_REQUEST_FILE =>
+        {
+            Some(unlearned(&Error::Remote(*error)))
+        }
+        _ => None,
+    })
 }
 
 /// Why a read that halted couldn't learn the Files.
@@ -256,8 +284,9 @@ struct Known {
 /// ([`read`]), so that one read serves every write to the device: kept
 /// per device instance and address for the session's life, and read again
 /// for a device the tool changes ([`forget`](Self::forget)), the Files it
-/// named before kept beside the new. A read that fails isn't kept, so the
-/// next write reads again.
+/// named before kept beside the new. A read out across a forget is kept
+/// stale beside them. A read that fails isn't kept, so the next write
+/// reads again.
 #[derive(Debug, Default)]
 pub struct CertFiles {
     known: Mutex<Known>,
@@ -288,40 +317,39 @@ impl CertFiles {
     }
 
     /// The Files known for `key`, or `read`'s, with those `key` named
-    /// before a forget; kept unless a forget came while it ran. No lock is
-    /// held across the read.
+    /// before a forget and any kept for it while the read ran. A forget
+    /// while it ran leaves them kept stale, so the next write reads again
+    /// and keeps them too: the read may have seen the references before the
+    /// change. No lock is held across the read.
     pub(crate) async fn or_read(
         &self,
         key: Key,
         read: impl Future<Output = Result<Vec<ObjectIdentifier>, &'static str>>,
     ) -> Result<Arc<[ObjectIdentifier]>, &'static str> {
-        let (generation, before) = {
+        let generation = {
             let known = self.known.locked();
-            let before = match known.devices.get(&key) {
+            match known.devices.get(&key) {
                 Some(named) if named.fresh => return Ok(Arc::clone(&named.files)),
-                Some(named) => Some(Arc::clone(&named.files)),
-                None => None,
-            };
-            (known.generation, before)
+                _ => known.generation,
+            }
         };
         let mut files = read.await?;
-        for file in before.iter().flat_map(|before| before.iter()) {
-            if !files.contains(file) {
-                files.push(*file);
+        let mut known = self.known.locked();
+        // What was known for `key` stays: what it named before a forget,
+        // and what another read kept for it while this one ran. Nothing
+        // takes an entry out, so that holds all of it.
+        if let Some(named) = known.devices.get(&key) {
+            for file in named.files.iter() {
+                if !files.contains(file) {
+                    files.push(*file);
+                }
             }
         }
         let files: Arc<[ObjectIdentifier]> = files.into();
-        let mut known = self.known.locked();
-        let room = known.devices.len() < MAX_DEVICES || known.devices.contains_key(&key);
-        if known.generation == generation && room {
-            let fresh = Arc::clone(&files);
-            known.devices.insert(
-                key,
-                Named {
-                    files: fresh,
-                    fresh: true,
-                },
-            );
+        let fresh = known.generation == generation;
+        if known.devices.len() < MAX_DEVICES || known.devices.contains_key(&key) {
+            let kept = Arc::clone(&files);
+            known.devices.insert(key, Named { files: kept, fresh });
         }
         Ok(files)
     }

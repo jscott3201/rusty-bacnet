@@ -33,7 +33,7 @@
 use std::fmt;
 
 use bacnet_types::enums::{NetworkType, ObjectType, PropertyIdentifier};
-use bacnet_types::error::Error;
+use bacnet_types::error::{Error, RemoteError};
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 use crate::device::DeviceAddress;
@@ -147,9 +147,12 @@ impl ScPortFiles {
     ///
     /// [`OpsError::ScPort`] with [`ScPortFault::NotScPort`] for a Network_Type
     /// other than SECURE_CONNECT, and [`ScPortFault::NoCertificateFiles`]
-    /// when the port names no File for a certificate; the device's refusal
-    /// of Network_Type as [`OpsError::Refused`]; a Network_Type that is
-    /// missing or doesn't decode as [`OpsError::Client`].
+    /// when the port names no File for a certificate, which the device's
+    /// Error or Reject for one of those properties says; the device's
+    /// refusal of Network_Type as [`OpsError::Refused`], and an Abort that
+    /// ended the read of Network_Type or of a certificate File's property
+    /// the same way, since an Abort never says the port lacks it (#3117); a
+    /// Network_Type that is missing or doesn't decode as [`OpsError::Client`].
     pub fn from_rows(
         device: DeviceAddress,
         port: ObjectIdentifier,
@@ -185,8 +188,16 @@ impl ScPortFiles {
             }));
         }
         let none = |property| OpsError::ScPort(ScPortFault::NoCertificateFiles { port, property });
-        let files = |property| match values(property).as_deref() {
-            Some(files) if !files.is_empty() => Ok(files.iter().map(file).collect::<Vec<_>>()),
+        let files = |property| match (value(property), values(property).as_deref()) {
+            // Unread, not unknown to the port: an Abort is never its answer.
+            (Some(Err(PropertyError::Remote(error @ RemoteError::Abort { .. }))), _) => {
+                Err(OpsError::Refused {
+                    device: device.clone(),
+                    error: *error,
+                    detail: None,
+                })
+            }
+            (_, Some(files)) if !files.is_empty() => Ok(files.iter().map(file).collect::<Vec<_>>()),
             _ => Err(none(property)),
         };
         let operational = files(PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE)?;

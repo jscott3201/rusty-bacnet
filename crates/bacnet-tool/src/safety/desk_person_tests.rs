@@ -140,36 +140,46 @@ async fn a_revert_for_a_person_only_goes_for_a_person_alone() {
 /// A write through the desk to what the read reads of a Network Port has
 /// the session read the device again before its next File write, whatever
 /// came of it, the Files it named before kept beside the new; a write
-/// elsewhere leaves what was known.
+/// elsewhere leaves what was known. Each reference the desk can send is
+/// covered: the issuers' Files, the signing request's File, the network
+/// type. (Operational_Certificate_File alone is numbered past what the
+/// ledger records, so no front end writes it.)
 #[tokio::test(start_paused = true)]
 async fn a_write_to_the_port_references_drops_what_was_known() {
+    use PropertyIdentifier as P;
     let dir = tempfile::tempdir().unwrap();
     let lab = lab().await;
     let mut desk = Desk::open(Some(dir.path()), context(), Origin::default());
     let caller = Session::new(true);
-    let file = ObjectIdentifier::new(ObjectType::FILE, 5).unwrap();
+    let file = |instance| ObjectIdentifier::new(ObjectType::FILE, instance).unwrap();
     let key = (DEVICE, at(&A));
     let known =
         |files: Vec<ObjectIdentifier>| caller.known.or_read(key.clone(), async move { Ok(files) });
-    assert_eq!(&*known(vec![file]).await.unwrap(), [file].as_slice());
+    assert_eq!(&*known(vec![file(5)]).await.unwrap(), [file(5)].as_slice());
 
-    let elsewhere = (ao1(), PropertyIdentifier::PRESENT_VALUE);
+    let elsewhere = (ao1(), P::PRESENT_VALUE);
     let preview = planned(&desk, &lab, elsewhere, None).await;
     desk.commit(&lab.client, &lab.rate, &caller, &preview).await;
-    assert_eq!(
-        &*known(Vec::new()).await.unwrap(),
-        [file].as_slice(),
-        "kept"
-    );
+    let kept = known(Vec::new()).await.unwrap();
+    assert_eq!(&*kept, [file(5)].as_slice(), "kept");
 
     let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap();
-    // Network_Type, which the ledger records; the File references are
-    // numbered past what it records, so the desk sends none of them.
-    let reference = (port, PropertyIdentifier::NETWORK_TYPE);
-    let preview = planned(&desk, &lab, reference, None).await;
-    let done = desk.commit(&lab.client, &lab.rate, &caller, &preview).await;
-    assert_eq!(done[0].outcome, Outcome::Ack, "{done:?}");
-    let nine = ObjectIdentifier::new(ObjectType::FILE, 9).unwrap();
-    let again = known(vec![nine]).await.unwrap();
-    assert_eq!(&*again, [nine, file].as_slice(), "read again, File 5 kept");
+    let references = [
+        P::ISSUER_CERTIFICATE_FILES,
+        P::CERTIFICATE_SIGNING_REQUEST_FILE,
+        P::NETWORK_TYPE,
+    ];
+    let mut named = vec![file(5)];
+    for (new, property) in (10..).zip(references) {
+        let preview = planned(&desk, &lab, (port, property), None).await;
+        let done = desk.commit(&lab.client, &lab.rate, &caller, &preview).await;
+        assert_eq!(done[0].outcome, Outcome::Ack, "{property}: {done:?}");
+        let again = known(vec![file(new)]).await.unwrap();
+        named.insert(0, file(new));
+        assert_eq!(
+            &*again,
+            named.as_slice(),
+            "{property}: read again, old Files kept"
+        );
+    }
 }

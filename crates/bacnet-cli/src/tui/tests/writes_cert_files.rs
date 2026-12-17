@@ -38,7 +38,7 @@ use crate::tui::safety::{SafetyCommand, SafetyEvent};
 
 /// Network Port 2, a BACnet/SC port keeping its operational certificate
 /// in the File `operational` holds and its issuers' in Files 6 and 7.
-struct ScPort {
+pub(super) struct ScPort {
     operational: Arc<AtomicU32>,
 }
 
@@ -114,10 +114,10 @@ impl BACnetObject for ScPort {
     }
 }
 
-/// The lab device at revision 24 with [`ScPort`] and Files 5 to 8, taking
-/// ReinitializeDevice with [`PASSWORD`], a dangerous profile's workspace
-/// in `dir`, and an armed session.
-async fn site(dir: &std::path::Path, operational: &Arc<AtomicU32>) -> Site {
+/// The lab device at revision 24 with [`ScPort`], whose operational File
+/// `operational` holds, and Files 5 to 8, taking ReinitializeDevice with
+/// [`PASSWORD`].
+pub(super) fn server(operational: &Arc<AtomicU32>) -> Server {
     let identity = lab_identity(LAB).with_protocol_revision(ProtocolRevision::R24);
     let port = ScPort {
         operational: Arc::clone(operational),
@@ -128,13 +128,19 @@ async fn site(dir: &std::path::Path, operational: &Arc<AtomicU32>) -> Site {
         file.set_data(b"old".to_vec());
         objects.push(Box::new(file));
     }
-    let server = Server {
+    Server {
         database: Some(build_database_with_extra(&identity, objects).unwrap()),
         password: Some(PASSWORD),
         ..Server::lab(100, LAB)
-    };
+    }
+}
+
+/// [`server`], a dangerous profile's workspace in `dir`, and an armed
+/// session.
+async fn site(dir: &std::path::Path, operational: &Arc<AtomicU32>) -> Site {
     let options = options(dir, DANGEROUS, false);
-    let mut site = Site::start_with_options(vec![server], ClientLimits::default(), options).await;
+    let servers = vec![server(operational)];
+    let mut site = Site::start_with_options(servers, ClientLimits::default(), options).await;
     site.pump_until(|app| app.safety.policy.is_some()).await;
     arm(&mut site).await;
     site

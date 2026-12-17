@@ -382,7 +382,7 @@ async fn refused(
 
 /// The instance of the device at `address`: its Device object's identifier,
 /// read by the wildcard instance, which a device answers as its own.
-async fn instance<T: TransportPort + 'static>(
+pub(super) async fn instance<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     rate: &RequestLimits,
     address: &DeviceAddress,

@@ -105,7 +105,7 @@ impl std::fmt::Debug for WriteProfile {
     }
 }
 
-/// Load the profile a `write`, `writem` or `sc-cert` names into `cli`, from the store
+/// Load the profile a `write`, `writem`, `sc-cert` or `file-write` names into `cli`, from the store
 /// `store` opens, and take its workspace for `principal` (the OS user);
 /// any other command is left alone. Refused, with nothing sent, without
 /// `--profile`, beside transport flags, for a profile that can't be
@@ -122,6 +122,12 @@ pub(crate) fn load(
         Some(Command::Write { profile, .. }) => ("write", profile.clone()),
         Some(Command::Writem { profile, .. }) => ("writem", profile.clone()),
         Some(Command::ScCert { step }) => ("sc-cert", step.at().profile.clone()),
+        // Optional: it needs one only for a File on a device whose ports
+        // can't be read (`file_write`).
+        Some(Command::FileWrite {
+            profile: Some(name),
+            ..
+        }) => ("file-write", Some(name.clone())),
         _ => return Ok(()),
     };
     let refuse = |reason, missing: Vec<&'static str>, why: String| {

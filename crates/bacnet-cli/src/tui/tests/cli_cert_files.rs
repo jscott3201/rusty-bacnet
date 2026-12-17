@@ -4,20 +4,28 @@
 //! File_Size to one goes at a terminal alone, once the instance is typed,
 //! never on `--accept-tier`, and to File 8, which the port doesn't name,
 //! it is T3 as before. `file-write` sends nothing to one, naming `sc-cert
-//! stage`, and writes File 8. On paused time.
+//! stage`, and writes File 8; on a device whose ports can't be read it
+//! writes a File only for a person on a profile, recorded first. On paused
+//! time.
+
+use std::path::Path;
 
 use bacnet_ops::DeviceAddress;
-use bacnet_tool::safety::Tier;
-use bacnet_tool::safety::certs::CERTIFICATE_FILE;
+use bacnet_tool::safety::audit::testing::{fail_records, write_records};
+use bacnet_tool::safety::certs::{CERTIFICATE_FILE, SILENT};
+use bacnet_tool::safety::{Outcome, Tier};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 
 use super::cli_sc_cert::sc_site;
-use super::cli_writes::{one_shot, refusal, request, wrote};
+use serde_json::Value;
+
+use super::cli_writes::{one_shot, refusal, request, workspace, wrote};
 use super::site::{Quirks, Site};
-use super::writes::{LAB, LAB_MAC, writes_sent};
-use crate::commands::file::file_write_cmd;
-use crate::commands::write::desk::Asked;
+use super::writes::{LAB, LAB_MAC, audit, writes_sent};
+use crate::commands::file::{FileWrite, unrecorded};
+use crate::commands::write::desk::{Asked, open};
+use crate::commands::write::file_write::send;
 use crate::core::guard::tier_tests::Typed;
 use crate::core::guard::{Reason, Refusal};
 use crate::destination::Destination;
@@ -75,15 +83,48 @@ async fn file_size_to_a_certificate_file_goes_at_a_terminal_alone() {
     site.stop().await;
 }
 
-/// How many AtomicWriteFile requests reached the lab device.
+/// How many AtomicWriteFile requests went to the lab device.
 fn file_writes(site: &Site) -> usize {
     let services = site.hub.services_to(&LAB_MAC);
     services.iter().filter(|s| **s == ATOMIC_WRITE_FILE).count()
 }
 
+/// The lab device, by instance and address.
+fn lab() -> Destination {
+    Destination {
+        address: DeviceAddress::local(&LAB_MAC).unwrap(),
+        instance: Some(LAB),
+    }
+}
+
+/// `file-write` of `input` into File `instance`.
+fn into(instance: u32, input: &str) -> FileWrite<'_> {
+    FileWrite {
+        file_instance: instance,
+        start_position: 0,
+        input_path: input,
+    }
+}
+
+/// The refusal in `error`.
+fn refused(error: Box<dyn std::error::Error>) -> Refusal {
+    *error
+        .downcast::<Refusal>()
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The events of the audit records in `dir`, with their outcome's result.
+fn recorded(dir: &Path) -> Vec<(String, String)> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    let records = audit(dir);
+    let pair = |r: &Value| (text(&r["event"]), text(&r["outcome"]["result"]));
+    records.iter().map(pair).collect()
+}
+
 /// `file-write` to each File the port names is refused as for a person
-/// only, naming `sc-cert stage`, with no AtomicWriteFile sent; File 8 it
-/// writes.
+/// only, naming `sc-cert stage`, with no AtomicWriteFile sent, recorded on
+/// a profile; File 8, which it doesn't name, is written as before, and on
+/// a profile recorded as `sending` first and with its outcome after.
 #[tokio::test(start_paused = true)]
 async fn file_write_sends_nothing_to_a_certificate_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -92,25 +133,120 @@ async fn file_write_sends_nothing_to_a_certificate_file() {
     let input = input.to_str().unwrap();
     let site = sc_site(false, Quirks::default()).await;
     let client = one_shot(&site).await;
-    let to = Destination {
-        address: DeviceAddress::local(&LAB_MAC).unwrap(),
-        instance: Some(LAB),
-    };
+    let workspace = workspace(dir.path(), false);
+    let desk = open(&workspace, "file-write", "ops".into()).unwrap();
     let json = OutputFormat::Json;
+    let to = lab();
     for instance in [5, 6, 7] {
-        let sent = boxed(|| file_write_cmd(&client, &to, instance, 0, input, json)).await;
-        let refused = sent.unwrap_err().downcast::<Refusal>().unwrap();
-        assert_eq!(refused.reason, Reason::PersonOnly);
-        assert_eq!(refused.tier, Some(Tier::T3));
-        let message = &refused.message;
-        assert!(message.contains("sc-cert stage"), "{message}");
-        assert!(message.contains(CERTIFICATE_FILE), "{message}");
+        let bare = boxed(|| unrecorded(&client, &to, into(instance, input), json)).await;
+        let mut piped = Typed::new(true, &["100"]);
+        let on_profile = (boxed(|| {
+            send(
+                &client,
+                &workspace,
+                &desk,
+                &to,
+                into(instance, input),
+                &mut piped,
+            )
+        }))
+        .await;
+        for refusal in [refused(bare.unwrap_err()), refused(on_profile.unwrap_err())] {
+            assert_eq!(refusal.reason, Reason::PersonOnly);
+            assert_eq!(refusal.tier, Some(Tier::T3));
+            let message = &refusal.message;
+            assert!(message.contains("sc-cert stage"), "{message}");
+            assert!(message.contains(CERTIFICATE_FILE), "{message}");
+        }
+        assert!(piped.prompts.is_empty(), "not asked");
     }
     assert_eq!(file_writes(&site), 0, "nothing sent");
-    boxed(|| file_write_cmd(&client, &to, 8, 0, input, json))
+    let refusals = vec![("file-write".to_string(), "refused".to_string()); 3];
+    assert_eq!(recorded(dir.path()), refusals);
+
+    boxed(|| unrecorded(&client, &to, into(8, input), json))
         .await
         .unwrap();
     assert_eq!(file_writes(&site), 1);
+    let mut piped = Typed::new(false, &[]);
+    let done = boxed(|| send(&client, &workspace, &desk, &to, into(8, input), &mut piped));
+    let done = done.await.unwrap();
+    assert_eq!((done.outcome, done.octets), (Outcome::Ack, 3));
+    assert_eq!(file_writes(&site), 2);
+    let records = recorded(dir.path());
+    let last = [("sending", ""), ("file-write", "ack")].map(|(e, o)| (e.into(), o.into()));
+    assert_eq!(records[3..], last);
+    client.stop().await.unwrap();
+    site.stop().await;
+}
+
+/// The device's ports aren't read, as it answers nothing for a while (each
+/// read times out): a File no port names may hold a certificate, so it is
+/// for a person only. Without a profile, with no audit log to record it,
+/// it is refused, naming `--profile`; on a profile off a terminal, refused
+/// and recorded; at a terminal it goes only once the device instance is
+/// typed, after the reason is shown, recorded as `sending` first, and not
+/// sent when that can't be recorded. No AtomicWriteFile goes before.
+#[tokio::test(start_paused = true)]
+async fn file_write_where_the_ports_cant_be_read_goes_from_a_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("new.txt");
+    std::fs::write(&input, b"new").unwrap();
+    let input = input.to_str().unwrap();
+    // Four requests a read, its retries included, five reads.
+    let quirks = Quirks {
+        swallow_first: 20,
+        ..Quirks::default()
+    };
+    let site = sc_site(false, quirks).await;
+    let client = one_shot(&site).await;
+    let workspace = workspace(dir.path(), false);
+    let desk = open(&workspace, "file-write", "ops".into()).unwrap();
+    let json = OutputFormat::Json;
+    let to = lab();
+    let file = || into(8, input);
+
+    let bare = boxed(|| unrecorded(&client, &to, file(), json)).await;
+    let refusal = refused(bare.unwrap_err());
+    assert_eq!(
+        (refusal.reason, &refusal.missing[..]),
+        (Reason::PersonOnly, &["--profile"][..])
+    );
+    assert!(refusal.message.contains(SILENT), "{}", refusal.message);
+
+    let mut piped = Typed::new(false, &[]);
+    let sent = boxed(|| send(&client, &workspace, &desk, &to, file(), &mut piped)).await;
+    let refusal = refused(sent.unwrap_err());
+    assert_eq!(refusal.reason, Reason::PersonOnly);
+    assert!(refusal.message.contains(SILENT), "{}", refusal.message);
+
+    let mut wrong = Typed::new(true, &["99"]);
+    let sent = boxed(|| send(&client, &workspace, &desk, &to, file(), &mut wrong)).await;
+    assert_eq!(refused(sent.unwrap_err()).reason, Reason::NotConfirmed);
+    assert!(wrong.prompts[0].contains(SILENT), "{:?}", wrong.prompts);
+
+    fail_records(|event| event == "sending");
+    let mut typed = Typed::new(true, &["100"]);
+    let sent = boxed(|| send(&client, &workspace, &desk, &to, file(), &mut typed)).await;
+    write_records();
+    let error = sent.unwrap_err().to_string();
+    assert!(error.contains("could not be recorded first"), "{error}");
+    assert_eq!(file_writes(&site), 0, "nothing sent");
+
+    let mut typed = Typed::new(true, &["100"]);
+    let sent = boxed(|| send(&client, &workspace, &desk, &to, file(), &mut typed)).await;
+    assert_eq!(sent.unwrap().outcome, Outcome::Ack);
+    assert_eq!(file_writes(&site), 1);
+    let pairs = [
+        ("file-write", "refused"),
+        ("declined", ""),
+        ("sending", ""),
+        ("file-write", "ack"),
+    ];
+    assert_eq!(
+        recorded(dir.path()),
+        pairs.map(|(e, o)| (e.into(), o.into()))
+    );
     client.stop().await.unwrap();
     site.stop().await;
 }

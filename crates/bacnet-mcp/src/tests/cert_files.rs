@@ -12,8 +12,8 @@ use bacnet_objects::property_metadata::{
     PropertyConformance, PropertyMetadata, PropertyWriteCapability,
 };
 use bacnet_objects::traits::BACnetObject;
-use bacnet_tool::safety::certs::CERTIFICATE_FILE;
-use bacnet_tool::safety::ledger::{Ledger, Origin, Place};
+use bacnet_tool::safety::certs::{CERTIFICATE_FILE, UNADDRESSED};
+use bacnet_tool::safety::ledger::{FILE, Ledger, Origin, Place, VERSION};
 use bacnet_tool::safety::{Effect, Gate, Occupancy, Planned, Stored, Tier, WriteSpec, run_id};
 use bacnet_types::enums::{
     ConfirmedServiceChoice, ErrorClass, ErrorCode, NetworkType, ObjectType, PropertyIdentifier as P,
@@ -310,5 +310,40 @@ async fn a_certificate_files_revert_is_left_for_a_person() {
         .find(|r| r["event"] == "revert" && r["ledger_id"] == json!(held))
         .unwrap();
     assert_eq!(record["outcome"]["reason"], "person-only", "{record}");
+    lab.stop().await;
+}
+
+/// An entry for a File's File_Size kept without an address, as a release
+/// before #2560 wrote it, gives nowhere to read the device's ports, so its
+/// revert is left for a person, saying so, with nothing read or sent.
+#[tokio::test(start_paused = true)]
+async fn a_file_entry_kept_without_an_address_is_left_for_a_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut policy = writes(dir.path(), ArmMode::Elicit);
+    let mut grant = plan(10);
+    grant.properties = vec![P::FILE_SIZE];
+    policy.writes.plan = authorized(dir.path(), grant);
+    let mut lab = Lab::start_r24(policy).await;
+    add_port(&lab).await;
+    let entry = json!({
+        "id": 1, "run": "4242-1763000000000", "at": "2026-11-13T10:00:00.000Z",
+        "device": LAB, "object_type": 10, "instance": 8, "property": 42,
+        "index": null, "priority": null, "commandable": false,
+        "before": { "bytes": "211b", "text": "27" },
+        "written": { "bytes": "2100", "text": "0" },
+        "state": "applied", "kept": false, "seq": 1,
+        "front_end": "mcp", "principal": "tester",
+    });
+    let ledger = json!({ "version": VERSION, "entries": [entry] });
+    std::fs::write(dir.path().join(FILE), ledger.to_string()).unwrap();
+
+    let reply = revert(&mut lab, json!({ "all": true })).await;
+    assert_eq!(reply["isError"], json!(false), "{reply}");
+    let skipped = &reply["structuredContent"]["skipped"][0];
+    assert_eq!(skipped["reason"], "person-only", "{reply}");
+    let why = skipped["why"].as_str().unwrap_or_default();
+    assert!(why.contains(UNADDRESSED), "{why}");
+    assert_eq!(object_list_reads(&lab), 0, "nothing read");
+    assert_eq!(file_size(&lab, 8).await, PropertyValue::Unsigned(27));
     lab.stop().await;
 }

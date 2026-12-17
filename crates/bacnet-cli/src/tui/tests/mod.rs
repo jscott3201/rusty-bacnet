@@ -98,6 +98,8 @@ mod mcp_approve_revert;
 #[cfg(feature = "mcp")]
 mod mcp_attach;
 #[cfg(feature = "mcp")]
+mod mcp_cert_files;
+#[cfg(feature = "mcp")]
 mod mcp_writers;
 mod mstp_join_audit;
 mod mstp_layout;

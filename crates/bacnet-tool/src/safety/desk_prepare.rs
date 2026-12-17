@@ -167,6 +167,7 @@ pub(super) fn for_a_person(caller: &dyn Caller, preview: &Preview) -> Option<Str
 /// device, may not go for `caller`, when it isn't a person (#3117): the
 /// entry's target is in the table's strongest group, or reaches a File the
 /// device's BACnet/SC ports name, or any File when they can't be learned.
+/// Stops once the caller goes, which sends nothing.
 pub(super) async fn revert_for_a_person<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     rate: &RequestLimits,
@@ -183,7 +184,11 @@ pub(super) async fn revert_for_a_person<T: TransportPort + 'static>(
         None if certs::reached(object_type, property) => {
             let once = CertFiles::new();
             let known = caller.cert_files().unwrap_or(&once);
-            let named = known.named(client, rate, at, entry.device).await;
+            let named = tokio::select! {
+                biased;
+                () = caller.going() => return Some("the session ended".into()),
+                named = known.named(client, rate, at, entry.device) => named,
+            };
             let file = entry.object()?;
             certs::judged(file, named.as_deref().map_err(|why| *why))?
         }

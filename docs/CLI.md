@@ -417,7 +417,7 @@ before the CLI binds a socket.
 | Class | Commands (aliases) | Needs |
 |---|---|---|
 | read | `discover` (`whois`), `find` (`whohas`), `read` (`rp`), `readm` (`rpm`), `read-range` (`rr`), `alarms`, `alarm-summary`, `enrollment-summary`, `file-read`, `bdt`, `fdt`, `whois-router`, `routing-table`, `subscribe` (`cov`) with a finite lifetime (the default), `register`, `mstp-ports`, `capture`, `sc-check`, `tui`, `mcp`, `help` | nothing |
-| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write`; `write` and `writem` also `--profile`, and above T1 `--accept-tier` or the typed confirmation ([below](#writes-on-a-profile)) |
+| write | `write` (`wp`), `writem` (`wpm`), `create-object`, `delete-object`, `file-write`, `ack-alarm` (`ack`), `time-sync` (`ts`), `unregister`, `subscribe --lifetime 0` | `--allow-write`; `write` and `writem` also `--profile`, and above T1 `--accept-tier` or the typed confirmation ([below](#writes-on-a-profile)); `file-write` also `--profile` and the typed confirmation for a File on a device whose ports can't be read |
 | device management | `control` (`dcc`), `reinit` | `--allow-write`, plus `--yes` or the typed confirmation |
 
 `subscribe` and `register` stay read commands: each leaves an entry on the
@@ -512,7 +512,9 @@ File_Size write the CLI reads the device's Network Ports to learn which
 Files they name (#3117). When it can't learn them (the device silent, an
 Abort, its Error, a port of a vendor's network type, or an SC port that
 names no Files), every File's File_Size there is for a person only, and
-the message says why; a device with no SC port leaves its Files at T3. A write the planner
+the message says why; a device with no SC port leaves its Files at T3.
+Before, `--accept-tier t3` off a terminal sent File_Size to any File; it
+no longer does for these. A write the planner
 refuses, or one at priority 6 on a profile that isn't `dangerous`, is
 refused at any tier.
 
@@ -528,7 +530,7 @@ refused at any tier.
 | `workspace-locked` | a TUI session, an MCP server (`bacnet mcp serve`) or another write has the profile, idle or not, or a TUI holds its workspace; the message names the process and its id (not on Windows) |
 | `ledger-unusable` | its `ledger.json` can't be used |
 | `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), or priority 6 without `dangerous` |
-| `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`); `file-write` gives it at a terminal too, for a File a BACnet/SC port names |
+| `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`); `file-write` gives it at a terminal too, for a File a BACnet/SC port names, and without `--profile` for a File on a device whose ports it can't read |
 | `tier-not-accepted` | above T1, stdin is not a terminal, and `--accept-tier` doesn't cover the tier (`missing` names the flag, `tier` the tier) |
 
 ```json
@@ -2899,13 +2901,22 @@ concurrent-writer no-clobber guarantee.
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--start <N>` | `0` | Start position in file |
+| `--profile <NAME>` | | The [profile](#writes-on-a-profile) whose transport sends it and whose audit log records it, as `sending` first and with its outcome after; not sent when that first record can't be written. Transport flags are refused beside it |
 
-`file-write` first reads the device's Network Ports, and sends nothing to
-a File a BACnet/SC port keeps a certificate or signing request in, or to
-any File when the ports can't be read (#3117): it is refused
-(`person-only`, `tier` `T3`), naming `bacnet sc-cert stage`, which writes
-a port's certificate Files on a profile, at a terminal, recorded in the
-audit log first. `file-write` keeps no audit log.
+`file-write` first reads the device's Network Ports (#3117), on every
+run. To a File a BACnet/SC port keeps a certificate or signing request in
+it sends nothing: it is refused (`person-only`, `tier` `T3`), naming
+`bacnet sc-cert stage`, which writes a port's certificate Files on a
+profile, at a terminal, recorded first. When it can't learn which Files
+the ports name (the device silent, an Abort, its Error, a port of a
+vendor's network type, or an SC port that names no Files), any File there
+goes from a person alone: with `--profile NAME` at a terminal, once the
+reason is shown and the device instance typed (`--yes` doesn't stand in
+for it). Off a terminal it is refused with the reason (`person-only`),
+and so is a run without `--profile` (`missing` is `["--profile"]`), which
+leaves no audit log to record it in. On a device whose ports name no
+Files it is sent as before, recorded when `--profile` is given; the
+ledger doesn't list it, since the File's old contents aren't read.
 
 ### Network and Routing
 

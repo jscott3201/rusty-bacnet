@@ -632,7 +632,9 @@ so it takes back that one change and nothing another commander did.
   Abort, its Error, a port of a vendor's network type, or an SC port that
   names no Files), every File's File_Size there is refused the same way,
   saying the server couldn't learn whether the File holds a certificate.
-  A device with no SC port leaves its Files at T3. Over MCP a write that isn't on the T1 allow-list (Present_Value of
+  Such a File has no path over MCP at all: no plan covers it, and a
+  person's approval at an attached TUI doesn't either. A device with no
+  SC port leaves its Files at T3, as before. Over MCP a write that isn't on the T1 allow-list (Present_Value of
   an input, output or value object; a name other than the Device's; a
   description or location; state texts other than an output's; units) is
   T3 at any priority (an Accumulator's or an Access Door's Present_Value
@@ -1107,7 +1109,10 @@ stderr; when the TUI ends the session it exits cleanly.
   - A write's first call reads the targets and previews the change at its
     tier over MCP (a write off the T1 allow-list is T3 at any priority,
     and the dialog says why; priority 6 and the `person-only` group,
-    File_Size of a File an SC port names among it, are refused). The call then waits, outside its `call_budget_s`, for the
+    File_Size of a File an SC port names among it, are refused). The
+    TUI's desk reads the ports again on its own memory of them before it
+    sends, and refuses, recorded, a File it knows as a certificate's that
+    the server's read didn't. The call then waits, outside its `call_budget_s`, for the
     TUI's answer.
   - The request opens the TUI's preview dialog under an "agent request"
     banner naming the agent (its connection number, and the name its
