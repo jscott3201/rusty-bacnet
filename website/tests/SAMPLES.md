@@ -19,7 +19,7 @@ update the sample.
 | json | CLI arguments parsed by the CLI (--help) | 3 |
 | json | not checked (class G) | 1 |
 | powershell | not checked (class F) | 6 |
-| python | checked against the installed rusty_bacnet API | 6 |
+| python | checked against the installed rusty_bacnet API | 7 |
 | python | run against a loopback server | 2 |
 | python | run or compiled by another CI test | 5 |
 | python | run: builds configuration objects only | 3 |
@@ -36,7 +36,7 @@ update the sample.
 | text | run or compiled by another CI test | 9 |
 | toml | dependency table checked against the workspace | 1 |
 | toml | run or compiled by another CI test | 10 |
-| all | | 134 |
+| all | | 135 |
 
 ## Blocks
 
@@ -56,6 +56,7 @@ update the sample.
 | connect/bacnet-sc.md:225 | json | `{` | not checked (class G) | the content of a resource, shown as an example |
 | connect/bacnet-sc.md:264 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/bacnet-sc.md:331 | sh | `bacnet --allow-write sc-cert stage --profile site 1201 2 ...` | CLI arguments parsed by the CLI (--help) |  |
+| connect/bacnet-sc.md:348 | python | `# Renew a device's BACnet/SC certificates: each step is i...` | checked against the installed rusty_bacnet API |  |
 | connect/ipv6.mdx:46 | sh | `bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-inst...` | CLI arguments parsed by the CLI (--help) |  |
 | connect/ipv6.mdx:59 | python | `import asyncio` | checked against the installed rusty_bacnet API |  |
 | connect/mstp-realtime.mdx:56 | sh | `cat /sys/bus/usb-serial/devices/ttyUSB0/latency_timer` | not checked (class F) | changes the system: a USB serial adapter's latency timer |

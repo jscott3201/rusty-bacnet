@@ -2712,8 +2712,56 @@ CLI's `sc-cert` command.
   its connections.
 
 **For later.** Python's stage, validate and activate (the rest of part
-2b); emptying an issuer slot; DISCARD_CHANGES and GENERATE_CSR_FILE
+2b, §6.23); emptying an issuer slot; DISCARD_CHANGES and GENERATE_CSR_FILE
 (#2862).
+
+### 6.23 As built (PR 3c, part 2b: Python)
+
+- *The client's steps* are four `Device` calls over the Rust ones, under
+  the same names: `sc_port` returns an `ScPortFiles`,
+  `stage_sc_certificate(files, slot, pem)` an `ScStagedCertificate`,
+  `validate_sc_port` an `ScPortValidation` holding an `ScPortVerdict`,
+  and `activate_changes(*, password=None)` the address it went to. There
+  is no call that runs them on (§6.22's decision). A slot is its CLI name
+  (`"operational"`, `"issuer-1"`, `"issuer-2"`) and a PEM bytes or str.
+  The PEM is checked with `check_certificate` when the call is made, so a
+  certificate the slot doesn't take raises ValueError before a Future
+  exists. The verdict reads as words with `str()`, its health as the
+  `Health` mapping the rows use, and its octets only when they don't
+  decode.
+- *The password* is taken per call and kept only in a buffer cleared when
+  the call's future ends; it is checked as ReinitializeDevice's is, with
+  no echo in the refusal. No object holds it, and a test checks every
+  message, `repr` and log line of a run with a right and a wrong one.
+- *The faults* are one tree under `BacnetScPortError`, one class per
+  `ScPortFault`, each with the fault's facts as attributes and the
+  request's own exception as `__cause__`. Nothing sent is
+  `BacnetOtherDeviceError` (`read_at`, `sends_to`, in the link's address
+  form) or `BacnetCertificateUnsendableError`; the File empty is
+  `BacnetFileEmptiedError`; not known is `BacnetFileMayBeEmptyError` with
+  `emptied`; an unread verdict is `BacnetVerdictUnreadError`. `ops_err`
+  maps a fault before its timeout rule, so none of them is a
+  `BacnetTimeoutError`, and an Abort under a stage stays a
+  `BacnetAbortError` cause of a `BacnetFileMayBeEmptyError`. A refusal of
+  File_Size 0 is the device's answer and raises as a write's.
+- *The application's own port* has `BACnetServer.stage_sc_certificate`,
+  `stage_sc_direct_connect`, `validate_sc_port` and `activate_sc_port`
+  over `ScPortControl`; `node.server` is the same class. The port's
+  refusals that a caller acts on are `BacnetScPortRefusedError` with a
+  `reason` (`activation_off`, `takes_no_changes`, `hub_lent`,
+  `nothing_waits`); an unknown port is ValueError, a stopped server
+  `BacnetStateError`, and the link's own refusal the device's Error as
+  `BacnetProtocolError`. The verdict goes through `Verdict::of` on the
+  health's encoding, so both paths share one rule for what passes.
+  `storage_rollback_failures` is not exposed.
+- *The inspection* gives `ScInspectedCertificate.ca` as the vocabulary's
+  text, as its other fields are.
+- *Tests.* The faults run over real TLS against a device at 24 in
+  `tests/test_sc_port_steps.py`: an Error at each write from the device's
+  policy, an Abort of the certificate from the AtomicWriteFile budget and
+  of File_Size 0 from request admission while the policy holds another
+  write, and an unread verdict from a relay that holds the client's
+  traffic once the policy has seen the Command.
 
 ## 7. Identity
 

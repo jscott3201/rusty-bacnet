@@ -1514,6 +1514,157 @@ address its instance is heard at now, while its own has gone quiet,
 as text `BACnetClient.device` reads back; else None. Always None
 for a following handle, which moves itself. Sends nothing.
 
+### Device.sc_port
+
+```python
+def sc_port(self, port: ObjectIdentifier | str) -> Awaitable[ScPortFiles]
+```
+
+Read `port`, a Network Port, for its certificates (#2852): that
+it is a BACnet/SC port of protocol revision 24 or later, and the
+File each certificate is in, as an `ScPortFiles`. One
+ReadPropertyMultiple, or ReadProperty each once the device has
+refused that.
+
+On await: `BacnetNotScPortError` for another object type (nothing
+sent) or network type, `BacnetNoCertificateFilesError` when the
+port names no File for a certificate, and the device's refusal or
+silence as for a read.
+
+### Device.stage_sc_certificate
+
+```python
+def stage_sc_certificate(
+    self,
+    files: ScPortFiles,
+    slot: Literal["operational", "issuer-1", "issuer-2"],
+    pem: bytes | str,
+) -> Awaitable[ScStagedCertificate]
+```
+
+Put `pem`, one PEM certificate, in `slot` of the port
+`files` names (#2852), as an `ScStagedCertificate`. It waits on
+the port until an activation (`activate_changes`).
+
+Checked first, with nothing sent: a wrong type raises TypeError; a
+slot name, or a certificate the slot doesn't take (not one PEM
+CERTIFICATE block of at most 64 KiB the TLS library reads, a CA's
+certificate for `"operational"`, or not a CA's for an issuer
+slot), ValueError, when the call is made. Then two requests to the
+slot's File: File\_Size 0, and the certificate from its start.
+
+On await, with nothing sent: `BacnetOtherDeviceError` when
+`files` was read at another address than the handle sends to now,
+and `BacnetCertificateUnsendableError` when the certificate's
+write could not go (too long for a device that takes no segments,
+say). The device's Error or Reject to File\_Size 0 raises as a
+write's, the File as it was; to the certificate's write,
+`BacnetFileEmptiedError`, the File empty. Any other end of either
+write (no answer, an Abort, a failure before it went) raises
+`BacnetFileMayBeEmptyError`, whose `emptied` says whether
+File\_Size 0 was confirmed: stage the certificate again.
+
+### Device.validate_sc_port
+
+```python
+def validate_sc_port(self, port: ObjectIdentifier | str) -> Awaitable[ScPortValidation]
+```
+
+Have the device judge the changes waiting on `port`, a
+BACnet/SC Network Port (#2852), as an `ScPortValidation`:
+VALIDATE\_CHANGES written to its Command, which changes nothing, then
+its Command\_Validation\_Result read, the verdict.
+
+On await: `BacnetNotScPortError` for another object type, nothing
+sent; the device's refusal of the write, or no answer, as a
+write's; then `BacnetVerdictUnreadError` when the device took the
+Command and the verdict's read failed (its `__cause__`).
+
+### Device.activate_changes
+
+```python
+def activate_changes(self, *, password: Optional[str] = None) -> Awaitable[str]
+```
+
+Have the device put the changes waiting on its ports in force
+(#2852): one ReinitializeDevice ACTIVATE\_CHANGES, with `password`
+when the device asks for one. Returns the address it went to. A
+BACnet/SC port then drops its connections and connects again under
+what it runs now, so a client that reaches the device through it
+loses the device until then, or for good when the new set doesn't
+fit its hub. Nothing here undoes it.
+
+An empty `password`, or one longer than 20 characters, raises
+ValueError when the call is made. On await, the device's refusal or
+no answer raises as a write's: with no answer the activation may or
+may not have run. The password is in no message and no `repr`,
+and the handle keeps nothing of it.
+
+## ScPortFiles
+
+A BACnet/SC port on another device, as `Device.sc_port` read it
+(#2852): the File each of its certificates is in, as the device names
+them. What `Device.stage_sc_certificate` takes. Refuses `copy` and
+`pickle`.
+
+Properties:
+
+- `address: str`: Where the device answered the read, as text `BACnetClient.device` reads back.
+- `port: ObjectIdentifier`
+- `certificates: tuple[ObjectIdentifier, ObjectIdentifier, ObjectIdentifier]`: The File of each slot: operational, issuer-1, issuer-2.
+- `signing_request: Optional[ObjectIdentifier]`: The File the port's certificate signing request is in, when it names one.
+- `changes_pending: Optional[bool]`: Whether changes wait on the port, when it said; else None.
+
+### ScPortFiles.file
+
+```python
+def file(self, slot: Literal["operational", "issuer-1", "issuer-2"]) -> ObjectIdentifier
+```
+
+The File of `slot`.
+
+## ScStagedCertificate
+
+A certificate the device took into one of its port's Files, as
+`Device.stage_sc_certificate` returns it (#2852). It waits on the
+port until an activation. Refuses `copy` and `pickle`.
+
+Properties:
+
+- `address: str`
+- `port: ObjectIdentifier`
+- `slot: Literal["operational", "issuer-1", "issuer-2"]`
+- `file: ObjectIdentifier`
+- `sha256: bytes`: The certificate's SHA-256 fingerprint, the digest of its DER, as `ScInspectedCertificate.sha256` gives it.
+- `octets: int`: How many octets of PEM text went.
+
+## ScPortValidation
+
+What a device said of the changes waiting on a BACnet/SC port, as
+`Device.validate_sc_port` returns it (#2852). Refuses `copy` and
+`pickle`.
+
+Properties:
+
+- `address: str`
+- `port: ObjectIdentifier`
+- `verdict: ScPortVerdict`: The port's Command\_Validation\_Result after the VALIDATE\_CHANGES.
+
+## ScPortVerdict
+
+A BACnet/SC port's Command\_Validation\_Result (#2852): whether the
+changes waiting on the port passed the device's checks, and why not.
+`str()` reads it as words: `passed: ...` or `failed: ...` with
+the value as a read shows it, or `undecoded:` and the octets in hex.
+What `Device.validate_sc_port` and `BACnetServer.validate_sc_port`
+give. Refuses `copy` and `pickle`.
+
+Properties:
+
+- `passed: bool`: Whether the changes passed: the result is OBJECT / SUCCESS.
+- `health: Optional[Health]`: The value; None when it isn't one BACnetHealth.
+- `octets: Optional[bytes]`: The octets as read, only when they don't hold one BACnetHealth; else None.
+
 ## WritePolicy
 
 Which command priorities a `BACnetClient`'s `relinquish` may use,

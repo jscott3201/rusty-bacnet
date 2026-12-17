@@ -343,6 +343,38 @@ The device's password goes with `--password` and no value: it is read from `BACN
 
 Each step is recorded in the profile's audit log as `sending` before its first write, and isn't sent when that record can't be written; its outcome follows. No step goes in the ledger, as none can be reverted. An MCP agent can't take these steps. In Rust, `bacnet_ops::Device` has them as `stage_sc_certificate`, `validate_sc_port` and `activate_changes`, after `sc_port` finds the port's Files.
 
+**Python.** A `Device` has the same steps under the same names, each a call of its own:
+
+```python
+# Renew a device's BACnet/SC certificates: each step is its own call.
+import asyncio
+import os
+from pathlib import Path
+
+from rusty_bacnet import BACnetClient
+
+
+async def main() -> None:
+    client = BACnetClient(
+        transport="sc", sc_hub="wss://hub.example:4443", sc_vmac=bytes.fromhex("220102030499"),
+        sc_device_uuid=bytes.fromhex("00112233445566778899aabbccddeeff"),
+        sc_ca_cert="site-ca.pem", sc_client_cert="tool-cert.pem", sc_client_key="tool-key.pem")
+    async with client:
+        device = await client.device("22:01:02:03:04:05")
+        files = await device.sc_port("network-port:2")
+        await device.stage_sc_certificate(files, "operational", Path("device.pem").read_bytes())
+        await device.stage_sc_certificate(files, "issuer-2", Path("new-ca.pem").read_bytes())
+        validation = await device.validate_sc_port(files.port)
+        print(validation.verdict)
+        if validation.verdict.passed:
+            await device.activate_changes(password=os.environ["BACNET_PASSWORD"])
+
+
+asyncio.run(main())
+```
+
+A stage's faults are exceptions whose class says what the File holds: `BacnetFileEmptiedError` when the device refused the certificate after emptying it, and `BacnetFileMayBeEmptyError` when a write wasn't confirmed, its `emptied` saying whether the File was. A server changes its own port with `stage_sc_certificate`, `validate_sc_port` and `activate_sc_port`, without a peer's policy or password ([the Python reference](/rusty-bacnet/reference/python/server/)).
+
 ## Keep transport identity separate from operation authority
 
 A successful TLS connection authenticates a peer; it doesn't authorize a write or a control request. Decide that in the server's policy: [Restrict who can change a device](/rusty-bacnet/integrate/security/) covers which requests carry a verified certificate principal (direct connections only, not hub-relayed or routed ones), the hub admission and rate limits, and what Python exposes. The server's per-peer request limits and its password throttle count a direct peer by that same verified certificate, not by its VMAC, so direct peers that present one certificate share one quota; give each node its own certificate. Outgoing client transactions retain their documented correlation/routing rules, not a universal same-leaf continuity guarantee.
