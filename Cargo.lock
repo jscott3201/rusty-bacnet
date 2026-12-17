@@ -755,6 +755,7 @@ dependencies = [
  "bitflags 2.13.2",
  "libc",
  "proptest",
+ "same-file",
  "serde",
  "serde_json",
  "smallvec",

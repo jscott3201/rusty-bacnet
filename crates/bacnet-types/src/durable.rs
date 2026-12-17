@@ -47,22 +47,30 @@
 //!   and locking it finds, once it holds the lock, the file locked or gone
 //!   from its name, and leaves the name; a probe whose file another probe
 //!   removed in the moment between opening and locking it finds the name
-//!   holding another file, and leaves it. On Windows, where std offers no
-//!   check of which file a name holds, both moments stay open, and there a
-//!   file can lose its name while a writer has it open (the move needs the
-//!   writer's handle to share deletion). In either moment a probe may remove
-//!   a live writer's file, another writer may put its own file at that name,
-//!   and the first writer then moves or removes that file by name: its
-//!   publish may answer saved for the other writer's file. Once a writer has
-//!   locked its file, the handle that holds the lock stays open until the
-//!   move has returned, so a probe that opens that file finds it locked and
-//!   leaves it. On a network share, two hosts can run writers with one ID.
-//!   Linux carries these locks to an NFS server as byte-range locks, so they
-//!   hold across hosts there, but an NFS mount with `local_lock=flock` (or
-//!   `all`) keeps them to one host, and between hosts the ID alone then
-//!   decides, as it does on a filesystem with no advisory locks at all: one
-//!   writer may remove another's temporary file while it is written. Give
-//!   writers on such shares directories of their own.
+//!   holding another file, and leaves it. Unix tells which file a name holds
+//!   by its device and inode numbers. Windows, where std has no such check,
+//!   compares the volume serial number and file index that the `same-file`
+//!   crate reads for the open file and for the name opened as itself; ReFS
+//!   does not promise that 64-bit index unique, so there two files may
+//!   compare as one. A file there can lose its name while a writer has it
+//!   open (the move needs the writer's handle to share deletion), so a
+//!   Windows writer checks again just before each try of its move that the
+//!   name still holds its file, and fails the publish if not; it removes a
+//!   file by name only after the same check. A check and the step by name
+//!   after it are two steps, as are a Unix writer's creation check and its
+//!   rename. In between, the file is locked (on a filesystem with locks),
+//!   every probe of this crate leaves it (it meets the lock, or finds the
+//!   name holding another file than the one it opened), and no writer of
+//!   this crate can create a file at a taken name. Only something other than
+//!   this crate (a person or a program that can write to the directory)
+//!   could put another file at the name in that moment, and the step would
+//!   then take that file. On a network share, two hosts can run writers with
+//!   one ID. Linux carries these locks to an NFS server as byte-range locks,
+//!   so they hold across hosts there, but an NFS mount with
+//!   `local_lock=flock` (or `all`) keeps them to one host, and between hosts
+//!   the ID alone then decides, as it does on a filesystem with no advisory
+//!   locks at all: one writer may remove another's temporary file while it
+//!   is written. Give writers on such shares directories of their own.
 //! - **A filesystem that can't synchronize a directory** (some network and
 //!   FUSE mounts) answers the sync with `EINVAL`, `ENOTSUP`, `EOPNOTSUPP`,
 //!   `ENOSYS` or `EBADF`. That is [`Durability::Unsupported`], not an
@@ -99,15 +107,17 @@
 //!   leaves the old file. std's own rename replaces a target that others
 //!   hold open with delete sharing, but nothing it does is written through,
 //!   so it isn't used. The lock is let go as soon as the move returns,
-//!   explicitly rather than by closing the handle: in the moment between the
-//!   two the locked file is already at the target, and a reader there meets
-//!   the lock (Windows' locks are mandatory). Microsoft doesn't say whether
-//!   a failed call can have moved the file: one that leaves the temporary
-//!   name empty, didn't fail for want of the file, and leaves the target
-//!   holding the new contents, counts as in place
-//!   ([`PublishError::in_place`]). A path at or past Windows' legacy length
-//!   limit is made absolute and given the `\\?\` prefix, which names the
-//!   same file and lifts the limit.
+//!   explicitly rather than by closing the handle, and the handle closes
+//!   right after. In the moment between the move's return and the unlock,
+//!   the locked file is already at the target, and a reader there meets the
+//!   lock (Windows' locks are mandatory); a handle that shares only
+//!   deletion, as MCP's private files' do, makes a reader's open fail with a
+//!   sharing violation until it closes. Microsoft doesn't say whether a
+//!   failed call can have moved the file: one that leaves the temporary name
+//!   empty, didn't fail for want of the file, and leaves the target holding
+//!   the new contents, counts as in place ([`PublishError::in_place`]). A
+//!   path at or past Windows' legacy length limit is made absolute and given
+//!   the `\\?\` prefix, which names the same file and lifts the limit.
 //!
 //! Each caller decides what a failed directory sync means for it: the new
 //! file is in place by then ([`PublishError::in_place`]).
@@ -540,9 +550,16 @@ fn errno_in(error: &io::Error, errnos: &[i32]) -> bool {
         .is_some_and(|errno| errnos.contains(&errno))
 }
 
-/// Whether `file` is still the one at `path`: a probe that took the lock
-/// before this writer did removes the file before letting the lock go.
-/// Unix only; std offers no file identity on Windows.
+/// Whether `file` is still the one at `path`, the name itself and never
+/// what a link there leads to: a probe that took the lock before this
+/// writer did removes the file before letting the lock go. Unix compares
+/// device and inode numbers. Windows opens the name as itself with no
+/// access to its data, so a lock on the file is not met, and compares the
+/// volume serial number and file index of the two handles, which
+/// `same_file` reads with `GetFileInformationByHandle`; both handles close
+/// before this returns, and one that can't be had answers false. ReFS does
+/// not promise that 64-bit index unique, so there two files may compare as
+/// one.
 fn still_at(file: &File, path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -552,7 +569,24 @@ fn still_at(file: &File, path: &Path) -> bool {
             _ => false,
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let named = no_follow(OpenOptions::new().access_mode(0)).open(path);
+        // A second handle to the same open file: closing it leaves the
+        // lock, which `file` holds (the Windows tests probe after this).
+        let (Ok(open), Ok(named)) = (file.try_clone(), named) else {
+            return false;
+        };
+        match (
+            same_file::Handle::from_file(open),
+            same_file::Handle::from_file(named),
+        ) {
+            (Ok(open), Ok(named)) => open == named,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (file, path);
         true
@@ -686,7 +720,9 @@ fn write_and_place(
 ) -> Result<(), PublishError> {
     let mut file = file;
     if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        let _ = fs::remove_file(temporary);
+        if still_at(&file, temporary) {
+            let _ = fs::remove_file(temporary);
+        }
         return Err(before_in_place(error));
     }
     #[cfg(windows)]
@@ -728,8 +764,10 @@ const HELD_RETRY_WAITS: [std::time::Duration; 6] = [
 /// returned. A move another handle refuses is tried again after each of
 /// [`HELD_RETRY_WAITS`], unless the refusal can't clear
 /// ([`refusal_lasts`]); nothing falls back to a move that is not written
-/// through. A failed move removes the temporary file, unless it had moved
-/// it (see [`moved_anyway`]).
+/// through. Before each try the name must still hold this writer's file
+/// ([`still_at`]), or the publish fails and leaves whatever is there. A
+/// failed move removes the temporary file if it is still this writer's,
+/// unless it had moved it (see [`moved_anyway`]).
 #[cfg(windows)]
 fn put_in_place(
     file: File,
@@ -741,6 +779,12 @@ fn put_in_place(
     let replace = place == Place::Replace;
     let mut waits = HELD_RETRY_WAITS.iter();
     let error = loop {
+        if !still_at(&file, temporary) {
+            // Not this writer's file at the name any more: nothing moves,
+            // and nothing there is removed.
+            let _ = file.unlock();
+            return Err(before_in_place(temporary_gone(temporary)));
+        }
         let Err(error) = move_once(temporary, path, replace) else {
             // The handle now has the file at `path`: a reader there must
             // not meet the lock.
@@ -752,7 +796,7 @@ fn put_in_place(
             _ => break error,
         }
     };
-    if fs::symlink_metadata(temporary).is_ok() {
+    if still_at(&file, temporary) {
         // Removed while still locked, so no probe finds it unlocked first.
         let _ = fs::remove_file(temporary);
         let _ = file.unlock();
@@ -769,19 +813,19 @@ fn put_in_place(
         });
     }
     if error.kind() == io::ErrorKind::NotFound {
-        return Err(before_in_place(temporary_gone(temporary, &error)));
+        return Err(before_in_place(temporary_gone(temporary)));
     }
     Err(before_in_place(error))
 }
 
-/// The error for a move that failed because something took the temporary
-/// file `temporary` from its name first: not to be read as the target's
-/// directory missing.
+/// The error for a move that didn't happen, or failed, because something
+/// took the temporary file `temporary` from its name first: not to be read
+/// as the target's directory missing.
 #[cfg(windows)]
-fn temporary_gone(temporary: &Path, error: &io::Error) -> io::Error {
+fn temporary_gone(temporary: &Path) -> io::Error {
     io::Error::other(format!(
         "the temporary file {} was gone from its name before it could be moved into place, so \
-         nothing was put there ({error})",
+         nothing was put there",
         temporary.display()
     ))
 }

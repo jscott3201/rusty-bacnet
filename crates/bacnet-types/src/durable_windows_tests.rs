@@ -287,6 +287,41 @@ fn a_temporary_file_gone_from_its_name_fails_with_its_own_error() {
     assert_eq!(Scratch::names_in(&dir.0), ["elsewhere", "state"]);
 }
 
+/// Another file put at the temporary name while the move waits (the
+/// writer's own file renamed away first) is never moved and never
+/// removed: the check before the next try finds the name holding another
+/// file, and the publish fails with the temporary file gone. The target
+/// keeps its old contents.
+#[test]
+fn a_file_put_at_the_temporary_name_while_the_move_waits_is_never_moved() {
+    let dir = Scratch::new();
+    let path = dir.0.join("state");
+    publish(&path, b"old", Options::replace()).unwrap();
+    let reader = File::open(&path).unwrap();
+    let at = dir.0.clone();
+    let _waits = stand_in_for_waits(move || {
+        drop(reader);
+        let names = Scratch::names_in(&at);
+        let temporary = at.join(names.iter().find(|name| *name != "state").unwrap());
+        fs::rename(&temporary, at.join("elsewhere")).unwrap();
+        fs::write(&temporary, b"another writer's").unwrap();
+    });
+    let error = publish(&path, b"new", Options::replace()).unwrap_err();
+    assert!(!error.in_place(), "{error}");
+    assert!(
+        error.to_string().contains("was gone from its name"),
+        "{error}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    let names = Scratch::names_in(&dir.0);
+    assert_eq!(names.len(), 3, "{names:?}");
+    let other = names
+        .iter()
+        .find(|name| name.starts_with(".state."))
+        .unwrap();
+    assert_eq!(fs::read(dir.0.join(other)).unwrap(), b"another writer's");
+}
+
 /// A read-only target refuses the move however long it waits, so the
 /// publish fails at once: no waits, the temporary file gone, the old file
 /// as it was.

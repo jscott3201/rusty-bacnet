@@ -246,15 +246,14 @@ fn a_live_writers_temporary_file_is_never_removed() {
     assert_eq!(second.load(Ordering::Relaxed), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert!(live.exists(), "the live writer's file is there still");
-    // And it is that very file (std can tell only on Unix).
-    #[cfg(unix)]
+    // And it is that very file.
     assert!(still_at(&held, &live));
-    let _ = held;
 }
 
 /// A probe's step between its open and its lock: the leftover it opened
-/// goes, and a live writer's file, locked, takes the name.
-#[cfg(unix)]
+/// goes, and a live writer's file, locked, takes the name. (On Windows the
+/// leftover loses its name at once though the probe has it open: delete
+/// is shared, and NTFS deletes with POSIX semantics.)
 fn replaced_under_the_probe(path: &Path) {
     fs::remove_file(path).unwrap();
     fs::write(path, b"live").unwrap();
@@ -271,7 +270,6 @@ fn replaced_under_the_probe(path: &Path) {
 /// took, in the moment between opening and locking it gets that lock (on a
 /// file no longer named), but never removes the writer's file: the name
 /// is passed over.
-#[cfg(unix)]
 #[test]
 fn a_probe_never_removes_a_file_that_took_the_name_after_it_opened() {
     let dir = Scratch::new();
@@ -389,8 +387,8 @@ fn a_writer_probed_before_its_lock_leaves_the_name() {
 }
 
 /// A creator whose first file a probe removes, and whose name another
-/// writer takes, before the writer locks it.
-#[cfg(unix)]
+/// writer takes, before the writer locks it (on Windows too: the writer's
+/// handle shares deletion).
 fn replaced_first(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     if CREATED.replace(CREATED.get() + 1) == 0 {
@@ -403,7 +401,6 @@ fn replaced_first(path: &Path) -> io::Result<File> {
 /// A writer whose file a probe removed before the writer locked it finds,
 /// once it holds the lock, another file at the name: it leaves that file
 /// alone and takes the next name.
-#[cfg(unix)]
 #[test]
 fn a_writer_whose_name_was_taken_before_its_lock_leaves_it() {
     CREATED.set(0);

@@ -21,7 +21,7 @@ default = ["std"]
 # libc's errno values on Unix and moves a file with a written-through
 # rename on Windows). thiserror needs no std for the error: its derive
 # implements core::error::Error.
-std = ["alloc", "dep:libc", "dep:windows-sys"]
+std = ["alloc", "dep:libc", "dep:windows-sys", "dep:same-file"]
 # no_std with a global allocator: the owned types, smallvec for MacAddr, and,
 # on targets with atomic compare-and-swap, the B/IP port contract (`bip_port`).
 alloc = ["dep:smallvec"]
@@ -42,8 +42,11 @@ libc = { workspace = true, optional = true }
 
 # `durable`'s written-through rename, `MoveFileExW` (#3078), the crate's one
 # unsafe call (`sys`). The transport and MCP crates take the same version.
+# same-file tells `durable` which file a name holds (its volume and file
+# index), as dev and inode numbers do on Unix.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Storage_FileSystem"] }
+same-file = { version = "1.0.6", optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
