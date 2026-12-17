@@ -28,20 +28,24 @@ fn activation_dict(activation: &ScPortActivation) -> PyResult<Py<PyAny>> {
         }
         _ => None,
     };
-    let state = match activation {
+    crate::py_async::attach(|py| {
+        let dict = PyDict::new(py);
+        dict.set_item("activates", activation.activates())?;
+        dict.set_item("state", activation_state(activation))?;
+        dict.set_item("port", refused.map(|(port, _)| port))?;
+        dict.set_item("error", refused.map(|(_, error)| error))?;
+        Ok(dict.into_any().unbind())
+    })
+}
+
+/// `activation`'s `state`, as `sc_port_activation()` names it.
+pub(super) fn activation_state(activation: &ScPortActivation) -> &'static str {
+    match activation {
         ScPortActivation::Activates => "activates",
         ScPortActivation::NotConfigured => "not_configured",
         ScPortActivation::NoPortTakesChanges => "no_port_takes_changes",
         ScPortActivation::StorageRefused { .. } => "storage_refused",
         // A later reason has no name here yet: it isn't "activates".
         _ => "other",
-    };
-    crate::py_async::attach(|py| {
-        let dict = PyDict::new(py);
-        dict.set_item("activates", activation.activates())?;
-        dict.set_item("state", state)?;
-        dict.set_item("port", refused.map(|(port, _)| port))?;
-        dict.set_item("error", refused.map(|(_, error)| error))?;
-        Ok(dict.into_any().unbind())
-    })
+    }
 }

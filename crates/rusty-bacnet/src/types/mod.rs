@@ -92,6 +92,7 @@ pub(crate) use rpm_wpm::{
     PyDeviceWrite, PyPropertyWrite, PyReadAccessSpec, PyWriteAccessSpec, py_to_rpm_specs,
     py_to_wpm_specs, rpm_ack_to_py,
 };
+pub(crate) use sc_port_py::health_to_py;
 pub(crate) use schedule::{
     calendar_entries_from_py, date_range_from_py, special_events_from_py, weekly_schedule_from_py,
 };

@@ -158,7 +158,7 @@ impl PyDevice {
     }
 
     /// Run `call` on the handle, held for it, as a Python awaitable.
-    fn call<'py, F, R>(
+    pub(super) fn call<'py, F, R>(
         &self,
         py: Python<'py>,
         call: impl FnOnce(OpsDevice, AddressStyle) -> F + Send + 'static,

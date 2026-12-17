@@ -437,9 +437,10 @@ fn every_variant_is_mapped() {
         assert_eq!(instance, 7302);
         // The variants the other tests cover: Parse, UnknownDevice,
         // Ambiguous, NotConfirmed, Unreachable, Refused, Client, Denied
-        // (over the wire), ReadBack (over the wire) and NoPriorityArray.
+        // (over the wire), ReadBack (over the wire) and NoPriorityArray;
+        // ScPort in `sc_port_errors_tests`, each fault with its own class.
         // With Paging, Watch, ObjectList and TableFull that is all
-        // fourteen.
+        // fifteen.
     });
 }
 

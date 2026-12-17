@@ -17,6 +17,8 @@ mod points;
 mod preview;
 mod priorities;
 mod readings;
+mod sc_port_errors;
+mod sc_port_steps;
 mod specs;
 mod value;
 mod walk;
@@ -38,6 +40,8 @@ pub(crate) use device::PyDevice;
 pub(crate) use discovered::PyDiscovered;
 pub(crate) use errors::ops_err;
 pub(crate) use priorities::{PyPriorityView, PyWritePolicy};
+pub(crate) use sc_port_errors::{BacnetScPortError, port_refused as sc_port_refused};
+pub(crate) use sc_port_steps::{PyScPortVerdict, pem_arg, slot_arg};
 pub(crate) use specs::target_arg;
 pub(crate) use value::json_to_py;
 pub(crate) use watch::{
@@ -188,6 +192,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<watch_update::PyWatchUpdate>()?;
     m.add_class::<watch_update::PyWatchReason>()?;
     m.add_class::<watch_update::PyWatchMove>()?;
+    sc_port_steps::register(m)?;
+    sc_port_errors::register(m)?;
     errors::register(m)
 }
 
