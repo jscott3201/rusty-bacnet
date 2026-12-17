@@ -41,8 +41,8 @@ MOVED = "moved-device.example"
 RECONNECT = ScReconnect(initial_delay_ms=1000, max_delay_ms=1000, max_retries=60)
 # The lowest level the logging bridge forwards: TRACE.
 TRACE = 5
-# A B/IP datagram of an unknown BVLC version, which the network layer drops
-# and logs (DEBUG, or WARNING at most once a while).
+# A B/IP Original-Unicast-NPDU whose NPDU claims version 2, which the
+# network layer drops and logs (DEBUG, or WARNING at most once a while).
 BAD_VERSION = bytes([0x81, 0x0A, 0x00, 0x06, 0x02, 0x00])
 DROPPED = "Dropping an inbound NPDU"
 
@@ -465,6 +465,9 @@ class DeviceStepsTests(Fixture):
             self.assertEqual(await self.holds(client, OPERATIONAL), b"")
         finally:
             release.set()
+            if not stage.done():
+                stage.cancel()
+                await asyncio.gather(stage, return_exceptions=True)
         staged = await device.stage_sc_certificate(files, "operational", renewed)
         self.assertEqual(staged.octets, len(renewed))
         self.assertEqual(certificates(await self.holds(client, OPERATIONAL)),
@@ -575,12 +578,20 @@ class DeviceStepsTests(Fixture):
         await self.logged_so_far(said)
         self.assertEqual(await self.connected_from(self.first), before)
         self.assertGreater(len(said), 1)
+        # The bridge has no count of dropped records to read. It reports a
+        # drop with a warning on "rusty_bacnet", delivered ahead of the
+        # records queued after it, so the barrier above would have seen one.
+        self.assertEqual([text for text in said if "log records were dropped" in text], [])
         for text in shown + said:
-            # Octets show as hex, as "0a 1b" or "[0a, 1b]" say.
-            digits = re.sub(r"[^0-9a-f]", "", text.lower())
+            # Octets as hex ("0a 1b", "[0a, 1b]", "0x0a, 0x1b") or as a byte
+            # slice's Debug, in decimal ("[10, 27]").
+            hex_digits = re.sub(r"[^0-9a-f]", "", text.lower().replace("0x", ""))
+            decimal = re.sub(r"\s", "", text)
             for secret in (PASSWORD, wrong):
+                octets = secret.encode()
                 self.assertNotIn(secret, text)
-                self.assertNotIn(secret.encode().hex(), digits)
+                self.assertNotIn(octets.hex(), hex_digits)
+                self.assertNotIn(",".join(map(str, octets)), decimal)
 
 
 @needs_durable_storage

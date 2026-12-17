@@ -4725,10 +4725,12 @@ class Device:
         ``changes_pending`` is False once the changes went into effect.
 
         The password is in no message and no ``repr``, and stored on no
-        object. The binding checks it where Python holds it, so a refused
-        one is never copied, and clears its one copy when the call's Future
-        ends; the copies made while the request is encoded and awaits its
-        answer are ordinary memory, not cleared."""
+        object. The binding checks it on your str and makes no copy of a
+        refused one (a UTF-8 form CPython may cache inside the str stays
+        with that object, which is yours). It clears its one copy of an
+        accepted password when the call's Future ends; the copies made while
+        the request is encoded and awaits its answer are ordinary memory,
+        not cleared."""
         ...
 
     def __repr__(self) -> str: ...

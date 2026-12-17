@@ -2731,8 +2731,11 @@ CLI's `sc-cert` command.
   decode.
 - *The password* is taken per call and stored on no object. The binding
   checks it as ReinitializeDevice's is, with no echo in the refusal, on
-  the text Python holds, so a refused one is never copied; its one copy
-  is cleared when the call's Future ends, however it ends. That is the
+  the caller's str, and makes no copy of a refused one. Reading the str
+  may make CPython build and cache a UTF-8 form inside it, as the old
+  `String` extraction did too; that object is the caller's. The
+  binding's one copy of an accepted password is cleared when the call's
+  Future ends, however it ends. That is the
   binding's part only: `bacnet-ops` copies it into the request, and the
   request's encoding and the copy kept for a retry are ordinary memory,
   not cleared. A test checks every message, `repr` and log line, down to

@@ -944,10 +944,11 @@ else:
   under the new set, so a client that reaches the device through it loses it
   until then, or for good when the new set doesn't fit its hub. The password is
   taken for the one call, stored on no object, and is in no message, `repr` or
-  log line. The binding checks it where Python holds it, so a refused one is
-  never copied, and clears its one copy when the call's Future ends; the
-  copies made while the request is encoded and awaits its answer are ordinary
-  memory, not cleared.
+  log line. The binding checks it on your str and makes no copy of a refused
+  one (a UTF-8 form CPython may cache inside the str stays with that object,
+  which is yours). It clears its one copy of an accepted password when the
+  call's Future ends; the copies made while the request is encoded and awaits
+  its answer are ordinary memory, not cleared.
 
 There is no call that does all three: a stage left half done, or an activation
 that cuts the client off, is for the program to see and decide on.

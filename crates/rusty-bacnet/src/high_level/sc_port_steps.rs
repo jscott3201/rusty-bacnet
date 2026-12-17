@@ -18,10 +18,13 @@
 //! effect: the stubs tell the program to read the port and stage again.
 //!
 //! The activation's password is taken per call and stored on no object,
-//! and never put in a message or a `repr`. The binding checks it where
-//! Python holds it and keeps its one copy only until the call's Future
-//! ends, cleared then. The copies made while the request is encoded and
-//! awaits its answer are ordinary memory, not cleared.
+//! and never put in a message or a `repr`. The binding checks it on the
+//! caller's str and makes no copy of a refused one; reading the str may
+//! make CPython cache a UTF-8 form inside it, but that object is the
+//! caller's. The binding keeps its one copy of an accepted password only
+//! until the call's Future ends, cleared then. The copies made while the
+//! request is encoded and awaits its answer are ordinary memory, not
+//! cleared.
 
 use bacnet_ops::label::object_label;
 use bacnet_ops::sc_port::{
@@ -184,10 +187,11 @@ impl PyDevice {
     /// a cancelled call may have started it. The password is in no message
     /// and no `repr`.
     ///
-    /// The password is checked where Python holds it, so a refused one is
-    /// never copied; the one copy made here is cleared when the Future
-    /// ends, however it ends. The copies the request makes while it is
-    /// encoded and awaits its answer are not cleared.
+    /// The password is checked on the caller's str, so the binding makes
+    /// no copy of a refused one (a UTF-8 form CPython may cache inside the
+    /// str is the caller's object); the one copy made here is cleared when
+    /// the Future ends, however it ends. The copies the request makes while
+    /// it is encoded and awaits its answer are not cleared.
     #[pyo3(signature = (*, password=None))]
     fn activate_changes<'py>(
         &self,
