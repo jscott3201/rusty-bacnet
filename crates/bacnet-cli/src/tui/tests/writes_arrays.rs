@@ -186,6 +186,7 @@ fn state_text(index: Option<u32>, value: &[&str], before: &[&str]) -> Planned {
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
         why: None,
+        person_only: None,
     }
 }
 

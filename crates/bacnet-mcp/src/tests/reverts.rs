@@ -79,6 +79,7 @@ pub(super) fn pv(priority: u8, value: f32, before: Option<f32>) -> Planned {
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T1),
         why: None,
+        person_only: None,
     }
 }
 

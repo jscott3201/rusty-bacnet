@@ -17,6 +17,11 @@
 //! | priorities 3, 4, 7 and 8; relinquishing another commander's slot; a batch; at any priority, a property on neither list | T2 |
 //! | priorities 1, 2 and 5 (life safety and critical equipment, Table 19-1); at any priority, the named group with a commanding or safety effect | T3 |
 //! | priority 6, kept for minimum on and off times (Clause 19.2.3) | blocked, or T3 with `dangerous = true` |
+//!
+//! A write that reaches a File its device's BACnet/SC ports name, or any
+//! File when they couldn't be learned, is raised to the strongest group,
+//! for a person only, by what the desk read before it
+//! ([`certs`](super::certs), #3117).
 
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_ops::format::{Floats, RawRow, StateTexts, ValueFormat, decode_all};
@@ -27,6 +32,7 @@ use bacnet_types::primitives::PropertyValue;
 use bytes::BytesMut;
 
 use super::ledger::Entry;
+use super::tiers::Reach;
 use super::{Effect, Gate, Occupancy, Planned, Preview, Stored, Tier, WriteSpec, tiers};
 
 /// What is read before a write, besides the target property.
@@ -39,7 +45,9 @@ pub(crate) const PRE_READ: [PropertyIdentifier; 4] = [
 
 /// What was read before one write: the [`PRE_READ`] properties (and the
 /// whole target property, for a write without an array index) as rows,
-/// and for an indexed write the element itself, or why it couldn't be.
+/// for an indexed write the element itself, or why it couldn't be, and for
+/// a write that reaches a File's contents whether its device's ports make
+/// it for a person only.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PreRead {
     /// The properties read by name.
@@ -47,13 +55,17 @@ pub(crate) struct PreRead {
     /// The element an indexed write targets, as read just before it.
     /// `None` for a write without an index.
     pub(crate) element: Option<Result<Vec<u8>, String>>,
+    /// Why the write is for a person only by what its device's BACnet/SC
+    /// ports name ([`certs::judged`](super::certs::judged), #3117); `None`
+    /// leaves it to the table.
+    pub(crate) person_only: Option<&'static str>,
 }
 
 impl From<Vec<RawRow>> for PreRead {
     fn from(rows: Vec<RawRow>) -> Self {
         Self {
             rows,
-            element: None,
+            ..Self::default()
         }
     }
 }
@@ -119,6 +131,7 @@ pub fn undo_preview(
             let occupancy = undo_occupancy(entry);
             let property = entry.property();
             let (gate, why) = undo_gate(entry)?;
+            let person_only = tiers::reach(object.object_type(), property).person_only();
             Some(Planned {
                 spec: WriteSpec {
                     address: address.clone(),
@@ -132,6 +145,7 @@ pub fn undo_preview(
                 priority: entry.priority,
                 gate,
                 why,
+                person_only,
                 value: undo,
                 commandable: entry.commandable,
                 before: Some(entry.written.clone()),
@@ -194,6 +208,18 @@ pub(crate) fn gate(
     dangerous: bool,
 ) -> (Gate, Option<&'static str>) {
     let reach = tiers::reach(object_type, property);
+    reached(reach, priority, relinquish, occupancy, dangerous)
+}
+
+/// [`gate`] for a write that reaches `reach`: the table's, or the
+/// strongest group's when what the desk read raised it (#3117).
+fn reached(
+    reach: Reach,
+    priority: Option<u8>,
+    relinquish: bool,
+    occupancy: Occupancy,
+    dangerous: bool,
+) -> (Gate, Option<&'static str>) {
     let (tier, why) = match priority {
         Some(6) if !dangerous => return (Gate::Blocked(PRIORITY_6.into()), None),
         _ if reach.commanding() => (Tier::T3, reach.why()),
@@ -473,8 +499,11 @@ fn plan(
                 .into(),
         );
     }
-    let target = (spec.object.object_type(), spec.property);
-    let (gate, why) = gate(target, priority, relinquish, occupancy, dangerous);
+    let reach = match read.person_only {
+        Some(why) => Reach::PersonOnly(why),
+        None => tiers::reach(spec.object.object_type(), spec.property),
+    };
+    let (gate, why) = reached(reach, priority, relinquish, occupancy, dangerous);
     Ok(Planned {
         spec: spec.clone(),
         priority,
@@ -487,6 +516,7 @@ fn plan(
         notes,
         gate,
         why,
+        person_only: reach.person_only(),
     })
 }
 
@@ -501,3 +531,7 @@ mod batch_tests;
 #[cfg(test)]
 #[path = "plan_undo_tests.rs"]
 mod undo_tests;
+
+#[cfg(test)]
+#[path = "plan_person_tests.rs"]
+mod person_tests;

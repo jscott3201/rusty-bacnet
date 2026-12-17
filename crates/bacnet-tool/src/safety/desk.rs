@@ -30,24 +30,28 @@
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
 
 use bacnet_client::client::BACnetClient;
 use bacnet_transport::port::TransportPort;
+use bacnet_types::enums::ObjectType;
 use serde_json::{Map, Value, json};
 
 use super::FrontEnd;
 use super::audit::{Audit, Context, utc_now};
-use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin, Place};
+use super::certs::CertFiles;
+use super::ledger::{COVERED, Entry, Ledger, OpenError, Origin};
 use super::lock::{Marker, WorkspaceLock, lock, serving};
 use super::place::{Asked, Unsent, revert_address, turn, turn_asking};
-use super::plan::{self, PRE_READ, PreRead};
+use super::plan;
 use super::send::{item_json, revert_json, send, write_property};
 use super::{Gate, Level, Outcome, Planned, Preview, Stored, WriteSpec, run_id};
 use bacnet_ops::DeviceAddress;
-use bacnet_ops::client::Wanted;
 use bacnet_ops::limits::RequestLimits;
-use bacnet_ops::raw::{Halt, Reader, failed_locally, unreachable};
+
+#[path = "desk_prepare.rs"]
+mod prepare;
+use prepare::place;
+pub use prepare::prepare;
 
 /// Why a passive session refuses anything that transmits.
 pub const PASSIVE: &str = "passive session: nothing is transmitted";
@@ -215,6 +219,22 @@ pub trait Caller: Sync {
     /// checks its policy here, and for an attached revert that `at` is the
     /// address the person confirmed.
     fn revert_refusal(&self, _entry: &Entry, _at: &DeviceAddress) -> Option<String> {
+        None
+    }
+
+    /// Whether a person at a terminal confirms this caller's changes: the
+    /// TUI and the one-shot CLI say so. The desk sends a write for a person
+    /// only ([`Planned::person_only`]), or its revert, for no other caller
+    /// (an agent over MCP), whatever approved it (#3117).
+    fn person(&self) -> bool {
+        false
+    }
+
+    /// The session's memory of which Files each device's BACnet/SC ports
+    /// name ([`CertFiles`]), so that one read serves every write to the
+    /// device, and that the desk drops when this caller changes them.
+    /// `None` reads them again for each preview.
+    fn cert_files(&self) -> Option<&CertFiles> {
         None
     }
 }
@@ -625,6 +645,9 @@ impl Desk {
             // The session expired or was disarmed during the re-read.
             return self.not_sent(caller, preview, &why).await;
         }
+        if let Some(why) = prepare::for_a_person(caller, preview) {
+            return self.not_sent(caller, preview, &why).await;
+        }
         if self.ledger.is_none() {
             return Vec::new();
         }
@@ -672,6 +695,9 @@ impl Desk {
             }
             Err(error) => vec![Outcome::NotSent(error.to_string()); preview.items.len()],
         };
+        let targets = preview.items.iter().map(|item| &item.spec);
+        let touched = targets.map(|spec| (spec.object.object_type(), spec.property));
+        prepare::references_changed(caller, preview.device, touched);
         let mut unrecorded = Vec::with_capacity(outcomes.len());
         for ((item, id), outcome) in preview.items.iter().zip(&ids).zip(&outcomes) {
             if let Some(ledger) = &mut self.ledger {
@@ -789,6 +815,8 @@ impl Desk {
                         .await
                 }
             };
+            let touched = (ObjectType::from_raw(entry.object_type), entry.property());
+            prepare::references_changed(caller, entry.device, [touched]);
             if outcome.applied() == Some(true) {
                 if let Some(ledger) = &mut self.ledger {
                     ledger.remove(entry.id);
@@ -832,6 +860,9 @@ impl Desk {
         if let Some(why) = caller.revert_refusal(entry, &at) {
             return Outcome::NotSent(why);
         }
+        if let Some(why) = prepare::revert_for_a_person(client, rate, caller, entry, &at).await {
+            return Outcome::NotSent(why);
+        }
         let held = match turn_asking(client, rate, &at, entry.device, asked).await {
             Ok(held) => held,
             Err(error) => return Outcome::NotSent(error.to_string()),
@@ -850,112 +881,6 @@ impl Desk {
         drop(held);
         Outcome::of(&result)
     }
-}
-
-/// Read what `specs` need and plan them, the slots the writer `ledger`
-/// names holds there counted as ours (a front end without the workspace's
-/// lock reads the file); another writer's are another commander's (#2988).
-/// Every spec names one device at one address, where the pre-images are
-/// read. Stops once the caller goes.
-pub async fn prepare<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    rate: &RequestLimits,
-    caller: &dyn Caller,
-    specs: &[WriteSpec],
-    batch: bool,
-    dangerous: bool,
-    ledger: Option<(&Ledger, &Origin)>,
-) -> Result<Preview, Unplanned> {
-    let refused = |why: &str| Unplanned::Refused(why.into());
-    let first = specs.first().ok_or_else(|| refused("nothing to write"))?;
-    let (address, device) = (&first.address, first.device);
-    if specs
-        .iter()
-        .any(|spec| spec.device != device || spec.address != *address)
-    {
-        return Err(refused("a batch goes to one device"));
-    }
-    let cancel = AtomicBool::new(false);
-    let mut reader = Reader {
-        client,
-        device: address.clone(),
-        instance: Some(device),
-        rate,
-        cancel: &cancel,
-        rpm: true,
-    };
-    let mut reads = Vec::with_capacity(specs.len());
-    for spec in specs {
-        let mut wanted = PRE_READ.to_vec();
-        if !wanted.contains(&spec.property) && spec.index.is_none() {
-            wanted.push(spec.property);
-        }
-        let read = tokio::select! {
-            biased;
-            () = caller.going() => return Err(Unplanned::Unread("the session ended".into())),
-            read = reader.properties(spec.object, Wanted::List(&wanted)) => read,
-        };
-        let rows = match read {
-            Ok((rows, _)) => rows,
-            Err(Halt::Device(error)) => {
-                return Err(Unplanned::Unread(format!(
-                    "reading {}: {error}",
-                    spec.object
-                )));
-            }
-            Err(Halt::Cancelled) => return Err(Unplanned::Unread("cancelled".into())),
-        };
-        // An indexed write's pre-image is its element, read alone.
-        // Index 0 (a resize) has no pre-image to read.
-        let element = match spec.index {
-            None | Some(0) => None,
-            Some(index) => {
-                let read = tokio::select! {
-                    biased;
-                    () = caller.going() => return Err(Unplanned::Unread("the session ended".into())),
-                    read = reader.rp(spec.object, spec.property, Some(index)) => read,
-                };
-                Some(match read {
-                    Ok(bytes) => Ok(bytes),
-                    Err(Halt::Device(error)) if unreachable(&error) || failed_locally(&error) => {
-                        return Err(Unplanned::Unread(format!(
-                            "reading {}: {error}",
-                            spec.object
-                        )));
-                    }
-                    Err(Halt::Device(error)) => Err(error.to_string()),
-                    Err(Halt::Cancelled) => return Err(Unplanned::Unread("cancelled".into())),
-                })
-            }
-        };
-        reads.push(PreRead { rows, element });
-    }
-    let place = place(client, ledger.map(|(l, _)| l), address, device).await;
-    let ours = |spec: &WriteSpec, priority, now: &[u8]| {
-        ledger.is_some_and(|(l, writer)| l.owns(spec, priority, now, place, writer))
-    };
-    plan::preview(specs, &reads, ours, dangerous, batch).map_err(Unplanned::Refused)
-}
-
-/// How `ledger` places a write to the device `device` at `address` among
-/// its entries: the client's own network's number, and whether the entries
-/// kept without an address for `device` (written before #2560) are the
-/// device at `address`. They are only when the discovery table's one claim
-/// to the instance is there, where their revert would go too; two claims,
-/// or one elsewhere, keep them apart (see [`Ledger::begin`]). Sends
-/// nothing.
-async fn place<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
-    ledger: Option<&Ledger>,
-    address: &DeviceAddress,
-    device: u32,
-) -> Place {
-    let own = client.network_number();
-    let unaddressed = ledger.is_some_and(|l| l.has_unaddressed(device))
-        && DeviceAddress::claiming(client, device)
-            .await
-            .is_ok_and(|at| at.localized(own) == address.clone().localized(own));
-    Place { own, unaddressed }
 }
 
 #[cfg(test)]

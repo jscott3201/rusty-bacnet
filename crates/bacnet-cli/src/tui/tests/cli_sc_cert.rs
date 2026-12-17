@@ -185,13 +185,13 @@ impl BACnetObject for ScPort {
     }
 }
 
-/// The lab device at revision 24 with [`ScPort`] and the stream Files it
-/// names, holding `old`, taking ReinitializeDevice with [`PASSWORD`], its
-/// port behaving as `quirks` say.
+/// The lab device at revision 24 with [`ScPort`], the stream Files it
+/// names and File 8, which it doesn't, each holding `old`, taking
+/// ReinitializeDevice with [`PASSWORD`], its port behaving as `quirks` say.
 pub(super) async fn sc_site(pending: bool, quirks: Quirks) -> Site {
     let identity = lab_identity(LAB).with_protocol_revision(ProtocolRevision::R24);
     let mut objects: Vec<Box<dyn BACnetObject>> = vec![Box::new(ScPort { pending })];
-    for instance in 5..=7 {
+    for instance in 5..=8 {
         let mut file = FileObject::new(instance, format!("FILE-{instance}"), "text/plain").unwrap();
         file.set_data(b"old".to_vec());
         objects.push(Box::new(file));

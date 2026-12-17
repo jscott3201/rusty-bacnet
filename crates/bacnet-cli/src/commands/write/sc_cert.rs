@@ -92,6 +92,8 @@ pub(crate) async fn send<T: TransportPort + 'static>(
     let caller = OneShot {
         command: COMMAND,
         dangerous: workspace.dangerous,
+        person: confirm.interactive(),
+        certs: Box::default(),
     };
     let mut fields = json!({ "step": step.name(), "port": step.port() });
     let pem = match step {

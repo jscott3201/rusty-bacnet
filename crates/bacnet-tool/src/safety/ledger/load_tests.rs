@@ -48,6 +48,7 @@ fn command(value: Stored, before: Option<Stored>) -> Planned {
         notes: Vec::new(),
         gate: Gate::Allowed(Tier::T2),
         why: None,
+        person_only: None,
     }
 }
 

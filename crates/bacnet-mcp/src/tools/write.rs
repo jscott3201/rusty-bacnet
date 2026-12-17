@@ -53,8 +53,9 @@ const MAX_REASON: usize = 200;
 /// sends it from the bacnet TUI, and no other way is named to an agent.
 macro_rules! person_only_note {
     () => {
-        "A Command object's present-value, a Program's program-change and a Network Port's \
-         command are refused (person-only): a person sends them from the bacnet TUI."
+        "A Command object's present-value, a Program's program-change, a Network Port's \
+         command and file-size of a File a BACnet/SC port keeps a certificate in are refused \
+         (person-only): a person sends them from the bacnet TUI."
     };
 }
 
@@ -347,6 +348,15 @@ fn person_only(object: ObjectIdentifier, property: PropertyIdentifier, why: &str
     ToolError::refused("person-only", person_only_text(&target, why))
 }
 
+/// The refusal of a write `preview` holds for a person only (#3117): one
+/// to a File its device's BACnet/SC ports name, or to any File when they
+/// couldn't be learned, refused as the strongest group is before anything
+/// is read ([`checked`]), whatever would approve it.
+pub(super) fn for_a_person(preview: &Preview) -> Option<ToolError> {
+    let (item, why) = preview.person_only()?;
+    Some(person_only(item.spec.object, item.spec.property, why))
+}
+
 /// What an agent is told of a write to the strongest group at `target`:
 /// that a person sends it from the bacnet TUI, and no other way (#2973).
 pub(super) fn person_only_text(target: &str, why: &str) -> String {
@@ -614,6 +624,11 @@ async fn preview<T: TransportPort + 'static>(
     )
     .await
     .map_err(|unplanned| ToolError::Failed(unplanned.into()))?;
+    // Before the TUI or a client is asked: neither may approve it.
+    if let Some(error) = for_a_person(&preview) {
+        audit_refusal(workspace, caller, "write", &error, items(&preview)).await;
+        return Err(error);
+    }
     let tier = match preview.gate.clone() {
         // Raised before the approver and the audit see it; an ask is only
         // ever made at T1, which this leaves as planned, so the sealed

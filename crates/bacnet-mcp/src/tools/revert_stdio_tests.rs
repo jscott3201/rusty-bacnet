@@ -66,7 +66,7 @@ fn without_a_plan_only_t1_reverts_are_approvable() {
     let command = entry(5, (7, 85), None, (Some("2101"), "2102"));
     let unknown = entry(4, (1, 28), None, (None, "7500"));
     let entries = [pv(1, 12), pv(2, 8), pv(3, 1), command, unknown];
-    let sorted = sort(&entries, |_| true, None);
+    let sorted = sort(&entries, |_| true, None, &Raised::new());
     assert_eq!(ids(&sorted.approvable), [1]);
     assert_eq!(ids(&sorted.unknown), [4]);
     let skipped: Vec<(u64, &str)> = sorted
@@ -82,7 +82,7 @@ fn without_a_plan_only_t1_reverts_are_approvable() {
             (5, "person-only"),
         ]
     );
-    let only_two = sort(&entries, |e| e.id == 2, None);
+    let only_two = sort(&entries, |e| e.id == 2, None, &Raised::new());
     assert!(only_two.approvable.is_empty() && only_two.skipped.len() == 1);
 }
 
@@ -104,7 +104,7 @@ fn a_plan_covers_a_revert_as_it_covers_the_write() {
     };
     let out_of_service = entry(4, (1, 81), None, (Some("1000"), "1001"));
     let entries = [pv(1, 12), pv(2, 8), pv(3, 1), out_of_service];
-    let sorted = sort(&entries, |_| true, Some(&grant));
+    let sorted = sort(&entries, |_| true, Some(&grant), &Raised::new());
     assert_eq!(ids(&sorted.approvable), [1]);
     assert!(
         sorted.skipped.iter().all(|s| s.reason == "outside-plan"),
@@ -116,14 +116,17 @@ fn a_plan_covers_a_revert_as_it_covers_the_write() {
         ..grant.clone()
     };
     assert_eq!(
-        ids(&sort(&entries, |_| true, Some(&wider)).approvable),
+        ids(&sort(&entries, |_| true, Some(&wider), &Raised::new()).approvable),
         [1, 2]
     );
     let named = PlanGrant {
         properties: vec![bacnet_types::enums::PropertyIdentifier::OUT_OF_SERVICE],
         ..grant
     };
-    assert_eq!(ids(&sort(&entries, |_| true, Some(&named)).approvable), [4]);
+    assert_eq!(
+        ids(&sort(&entries, |_| true, Some(&named), &Raised::new()).approvable),
+        [4]
+    );
 }
 
 /// What the client confirmed is bound to the entries, their targets and

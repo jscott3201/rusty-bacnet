@@ -5,7 +5,8 @@
 //! write isn't (#2969). The audit records name the service, the device, the
 //! state and duration, and whether a password went with it, never the
 //! password itself; the request, password and all, is dropped once it has
-//! been sent.
+//! been sent. A ReinitializeDevice drops what the session knew of the
+//! device's BACnet/SC port Files (#3117): an activation may change them.
 
 use bacnet_client::client::BACnetClient;
 use bacnet_ops::limits::RequestLimits;
@@ -65,6 +66,9 @@ impl Runner<'_> {
                 }
             }
         };
+        if matches!(request.action, Action::Reinit { .. }) {
+            self.certs.forget(request.device);
+        }
         let label = request.label();
         let mut fields = request.audit_json();
         drop(request);

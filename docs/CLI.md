@@ -503,10 +503,16 @@ T2. What each tier needs:
 `--accept-tier` covering the tier skips the question at a terminal too.
 `--yes` never stands in for it. A write for a person only (a Command
 object's Present_Value, a Program's Program_Change, a Network Port's
-Command), which the MCP server never sends, is T3 and goes only at a
-terminal, once the device instance is typed: there `--accept-tier t3`
-doesn't skip the question, and off a terminal it is refused
-(`person-only`), as is a `writem` that holds one. A write the planner
+Command, and File_Size of a File a BACnet/SC port of the device keeps a
+certificate or signing request in), which the MCP server never sends, is
+T3 and goes only at a terminal, once the device instance is typed: there
+`--accept-tier t3` doesn't skip the question, and off a terminal it is
+refused (`person-only`), as is a `writem` that holds one. Before a
+File_Size write the CLI reads the device's Network Ports to learn which
+Files they name (#3117). When it can't learn them (the device silent, an
+Abort, its Error, a port of a vendor's network type, or an SC port that
+names no Files), every File's File_Size there is for a person only, and
+the message says why; a device with no SC port leaves its Files at T3. A write the planner
 refuses, or one at priority 6 on a profile that isn't `dangerous`, is
 refused at any tier.
 
@@ -522,7 +528,7 @@ refused at any tier.
 | `workspace-locked` | a TUI session, an MCP server (`bacnet mcp serve`) or another write has the profile, idle or not, or a TUI holds its workspace; the message names the process and its id (not on Windows) |
 | `ledger-unusable` | its `ledger.json` can't be used |
 | `blocked` | the planner refused the write (a relinquish of a property with no priority array, a `writem` naming one property twice), or priority 6 without `dangerous` |
-| `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`) |
+| `person-only` | a write for a person only, and stdin is not a terminal (`tier` is `T3`); `file-write` gives it at a terminal too, for a File a BACnet/SC port names |
 | `tier-not-accepted` | above T1, stdin is not a terminal, and `--accept-tier` doesn't cover the tier (`missing` names the flag, `tier` the tier) |
 
 ```json
@@ -1801,8 +1807,9 @@ and exception schedules, default and effective period, a Calendar's dates, a
 Timer's state and running flag, a Staging object's stages), which its device
 and priority ranges can't bound; alarm limits, enables and delays it covers
 where it names them. A Command object's Present_Value, a Program's
-Program_Change and a Network Port's Command are refused (`person-only`): a
-person sends those from the bacnet TUI. Priority 6 is always refused, and device
+Program_Change, a Network Port's Command and File_Size of a File a
+BACnet/SC port names are refused (`person-only`): a person sends those
+from the bacnet TUI. Priority 6 is always refused, and device
 management (`dcc`, `reinit`) isn't offered. The TUI's ledger lists the
 agent's changes, and `R` reverts them, armed, with each device's
 confirmation at its tier. The tools, resources,
@@ -2892,6 +2899,13 @@ concurrent-writer no-clobber guarantee.
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--start <N>` | `0` | Start position in file |
+
+`file-write` first reads the device's Network Ports, and sends nothing to
+a File a BACnet/SC port keeps a certificate or signing request in, or to
+any File when the ports can't be read (#3117): it is refused
+(`person-only`, `tier` `T3`), naming `bacnet sc-cert stage`, which writes
+a port's certificate Files on a profile, at a terminal, recorded in the
+audit log first. `file-write` keeps no audit log.
 
 ### Network and Routing
 

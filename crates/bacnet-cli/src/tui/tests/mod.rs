@@ -59,6 +59,7 @@ mod capture_frames;
 mod capture_live;
 mod capture_pcap;
 mod capture_views;
+mod cli_cert_files;
 mod cli_sc_cert;
 #[cfg(feature = "sc-tls")]
 mod cli_sc_cert_stage;
@@ -165,6 +166,7 @@ mod writes_arrays;
 mod writes_audit;
 mod writes_by_instance;
 mod writes_by_name;
+mod writes_cert_files;
 mod writes_confirm_pages;
 mod writes_indexed;
 mod writes_ledger;

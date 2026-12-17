@@ -33,10 +33,12 @@
 use std::fmt;
 
 use bacnet_types::enums::{NetworkType, ObjectType, PropertyIdentifier};
-use bacnet_types::primitives::ObjectIdentifier;
+use bacnet_types::error::Error;
+use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 use crate::device::DeviceAddress;
 use crate::error::OpsError;
+use crate::format::{PropertyError, RawRow, decode_all};
 use crate::label::{kebab, object_label};
 
 pub use bacnet_ops_core::format::sc_port::Verdict;
@@ -123,6 +125,99 @@ pub struct ScPortFiles {
 }
 
 impl ScPortFiles {
+    /// What [`Device::sc_port`](crate::Device::sc_port) reads of a Network
+    /// Port, in one request: its Network_Type, the properties naming its
+    /// certificate Files and its signing request's File, and
+    /// Changes_Pending. A front end that reads them itself, over a
+    /// [`Reader`](crate::raw::Reader), reads these and decodes them with
+    /// [`from_rows`](Self::from_rows).
+    pub const PROPERTIES: [PropertyIdentifier; 5] = [
+        PropertyIdentifier::NETWORK_TYPE,
+        PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE,
+        PropertyIdentifier::ISSUER_CERTIFICATE_FILES,
+        PropertyIdentifier::CERTIFICATE_SIGNING_REQUEST_FILE,
+        PropertyIdentifier::CHANGES_PENDING,
+    ];
+
+    /// `port` as `rows`, its answer to [`PROPERTIES`](Self::PROPERTIES) at
+    /// `device`, says it is: what [`Device::sc_port`](crate::Device::sc_port)
+    /// returns from its read. Sends nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`OpsError::ScPort`] with [`ScPortFault::NotScPort`] for a Network_Type
+    /// other than SECURE_CONNECT, and [`ScPortFault::NoCertificateFiles`]
+    /// when the port names no File for a certificate; the device's refusal
+    /// of Network_Type as [`OpsError::Refused`]; a Network_Type that is
+    /// missing or doesn't decode as [`OpsError::Client`].
+    pub fn from_rows(
+        device: DeviceAddress,
+        port: ObjectIdentifier,
+        rows: &[RawRow],
+    ) -> Result<Self, OpsError> {
+        let value = |property: PropertyIdentifier| {
+            let row = rows.iter().find(|(p, _)| *p == property);
+            row.map(|(_, value)| value.as_ref())
+        };
+        let values = |property: PropertyIdentifier| match value(property) {
+            Some(Ok(octets)) => decode_all(octets),
+            _ => None,
+        };
+        let undecoded = || OpsError::Client(Error::decoding(0, "network-type"));
+        let network_type = match value(PropertyIdentifier::NETWORK_TYPE) {
+            Some(Ok(octets)) => match decode_all(octets).as_deref() {
+                Some([PropertyValue::Enumerated(kind)]) => NetworkType::from_raw(*kind),
+                _ => return Err(undecoded()),
+            },
+            Some(Err(PropertyError::Remote(error))) => {
+                return Err(OpsError::Refused {
+                    device,
+                    error: *error,
+                    detail: None,
+                });
+            }
+            _ => return Err(undecoded()),
+        };
+        if network_type != NetworkType::SECURE_CONNECT {
+            return Err(OpsError::ScPort(ScPortFault::NotScPort {
+                port,
+                network_type: Some(network_type),
+            }));
+        }
+        let none = |property| OpsError::ScPort(ScPortFault::NoCertificateFiles { port, property });
+        let files = |property| match values(property).as_deref() {
+            Some(files) if !files.is_empty() => Ok(files.iter().map(file).collect::<Vec<_>>()),
+            _ => Err(none(property)),
+        };
+        let operational = files(PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE)?;
+        let issuers = files(PropertyIdentifier::ISSUER_CERTIFICATE_FILES)?;
+        let (&[Some(operational)], &[Some(first), Some(second)]) =
+            (operational.as_slice(), issuers.as_slice())
+        else {
+            let property = match operational.as_slice() {
+                [Some(_)] => PropertyIdentifier::ISSUER_CERTIFICATE_FILES,
+                _ => PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE,
+            };
+            return Err(none(property));
+        };
+        let signing_request =
+            match values(PropertyIdentifier::CERTIFICATE_SIGNING_REQUEST_FILE).as_deref() {
+                Some([value]) => file(value),
+                _ => None,
+            };
+        let changes_pending = match values(PropertyIdentifier::CHANGES_PENDING).as_deref() {
+            Some([PropertyValue::Boolean(pending)]) => Some(*pending),
+            _ => None,
+        };
+        Ok(Self {
+            device,
+            port,
+            certificates: [operational, first, second],
+            signing_request,
+            changes_pending,
+        })
+    }
+
     /// The File `slot` is in.
     pub fn file(&self, slot: CertificateSlot) -> ObjectIdentifier {
         let [operational, first, second] = self.certificates;
@@ -131,6 +226,17 @@ impl ScPortFiles {
             CertificateSlot::FirstIssuer => first,
             CertificateSlot::SecondIssuer => second,
         }
+    }
+}
+
+/// A port's File as one of its values names it: `None` for anything but a
+/// File's identifier.
+fn file(value: &PropertyValue) -> Option<ObjectIdentifier> {
+    match value {
+        PropertyValue::ObjectIdentifier(file) if file.object_type() == ObjectType::FILE => {
+            Some(*file)
+        }
+        _ => None,
     }
 }
 

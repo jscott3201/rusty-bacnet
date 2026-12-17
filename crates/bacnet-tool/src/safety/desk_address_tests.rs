@@ -612,6 +612,9 @@ mod writers;
 #[path = "desk_audit_tests.rs"]
 mod audit_log;
 
+#[path = "desk_person_tests.rs"]
+mod person;
+
 /// A write to a station at an address the one-station mark lifts (#2738)
 /// goes through its router to the network and MAC the address names: the
 /// pre-image reads and the WriteProperty are all sent, none refused as a

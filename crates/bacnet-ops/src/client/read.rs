@@ -461,6 +461,38 @@ impl<T: TransportPort + 'static> Reader<'_, T> {
         Ok((rows, ReadVia::Rp))
     }
 
+    /// [`properties`](Self::properties), read again by ReadProperty each
+    /// when the device fails the RPM as a whole, as a device that doesn't
+    /// know one of the properties may: not when it refused the service or
+    /// for its size (which `properties` handles), nor when it can't be
+    /// reached or the client's own link failed it (#1833), since
+    /// ReadProperty would fail the same way. That RPM failure isn't
+    /// remembered: the next read tries RPM again. What
+    /// [`Device`](crate::Device)'s reads do.
+    pub async fn properties_or_each(
+        &mut self,
+        object: ObjectIdentifier,
+        wanted: Wanted<'_>,
+    ) -> Result<(Vec<RawRow>, ReadVia), Halt> {
+        match self.properties(object, wanted).await {
+            Err(Halt::Device(error))
+                if self.rpm
+                    && !unreachable(&error)
+                    && !failed_locally(&error)
+                    && rpm_failure(&error) == RpmFailure::Other =>
+            {
+                tracing::debug!(
+                    "{object}: the RPM failed as a whole ({error}); reading one property at a time"
+                );
+                self.rpm = false;
+                let read = self.properties(object, wanted).await;
+                self.rpm = true;
+                read
+            }
+            read => read,
+        }
+    }
+
     /// The properties to read one by one for ALL.
     async fn property_list(
         &self,

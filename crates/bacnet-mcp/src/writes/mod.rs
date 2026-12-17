@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bacnet_tool::safety::certs::CertFiles;
 use bacnet_tool::safety::desk::{Caller, Waiting};
 use bacnet_tool::safety::{DEFAULT_MINUTES, Level, Preview, Tier, tiers};
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
@@ -31,10 +32,15 @@ use self::seal::Sealer;
 use crate::policy::{ArmMode, PlanGrant, WritePolicy};
 
 /// The server's write state: its armed session, the plan grant's budget
-/// spent, the confirmation sealer, and the signals that tell subscribers
-/// of `bacnet://session` and `bacnet://ledger` they changed.
+/// spent, the confirmation sealer, the signals that tell subscribers of
+/// `bacnet://session` and `bacnet://ledger` they changed, and which Files
+/// each device's BACnet/SC ports name, as read this session (#3117).
 pub(crate) struct Writes {
     pub(crate) sealer: Sealer,
+    /// Which Files each device's BACnet/SC ports name, read before the
+    /// first write that reaches a File's contents there; a write or revert
+    /// to one is for a person only.
+    pub(crate) certs: CertFiles,
     armed: Mutex<Option<Armed>>,
     /// The plan grant's writes as last read from or saved to the
     /// workspace's count ([`budget`]), which is what a write is checked
@@ -80,6 +86,7 @@ impl Writes {
         let (used, count_error) = budget::load(policy);
         Self {
             sealer: Sealer::new(),
+            certs: CertFiles::new(),
             armed: Mutex::new(None),
             plan_used: AtomicU32::new(used),
             count_error: Mutex::new(count_error),
@@ -618,6 +625,15 @@ impl Caller for McpCaller<'_> {
                 entry.device
             )),
             _ => None,
+        }
+    }
+
+    /// The TUI's, on its desk; the server's own otherwise. Never a person:
+    /// a write or revert for a person only is refused for this caller.
+    fn cert_files(&self) -> Option<&CertFiles> {
+        match self.host {
+            Some(host) => host.cert_files(),
+            None => Some(&self.writes.certs),
         }
     }
 

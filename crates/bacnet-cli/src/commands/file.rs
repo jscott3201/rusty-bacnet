@@ -9,8 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::destination::Destination;
 use bacnet_client::client::BACnetClient;
+use bacnet_ops::limits::RequestLimits;
 use bacnet_services::file::FileWriteAccessMethod;
 use bacnet_services::file::{AtomicReadFileAck, FileAccessMethod, FileReadAckMethod};
+use bacnet_tool::class::Class;
+use bacnet_tool::safety::{Tier, certs};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::error::Error;
@@ -18,6 +21,7 @@ use bacnet_types::hex::Hex;
 use bacnet_types::primitives::ObjectIdentifier;
 
 use crate::args::FileReadAccess;
+use crate::core::guard::{Reason, Refusal};
 use crate::output::{self, OutputFormat};
 
 type BoxError = Box<dyn StdError>;
@@ -567,6 +571,9 @@ pub async fn file_read_cmd<T: TransportPort + 'static>(
 }
 
 /// Write a file to a remote device via AtomicWriteFile (stream access).
+/// Refused, with nothing written, for a File a BACnet/SC port of the device
+/// keeps a certificate in, or any File when they can't be learned
+/// ([`certificate_file`], #3117).
 pub async fn file_write_cmd<T: TransportPort + 'static>(
     client: &BACnetClient<T>,
     to: &Destination,
@@ -576,6 +583,9 @@ pub async fn file_write_cmd<T: TransportPort + 'static>(
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let file_oid = ObjectIdentifier::new(ObjectType::FILE, file_instance)?;
+    if let Some(refusal) = certificate_file(client, to, file_oid).await {
+        return Err(Box::new(refusal));
+    }
 
     let file_data = std::fs::read(input_path)?;
     let data_len = file_data.len();
@@ -589,6 +599,36 @@ pub async fn file_write_cmd<T: TransportPort + 'static>(
 
     output::print_success(&format!("Wrote {data_len} bytes from {input_path}"), format);
     Ok(())
+}
+
+/// Why `file-write` sends nothing to `file` of the device at `to`, when
+/// it doesn't: a BACnet/SC port of the device keeps a certificate, or its
+/// signing request, in it, or which Files they name couldn't be learned
+/// (#3117). Such a File is for a person only, and `file-write` keeps no
+/// audit log to record it in first: `bacnet sc-cert stage` writes a port's
+/// certificate Files, at a terminal, recorded first.
+async fn certificate_file<T: TransportPort + 'static>(
+    client: &BACnetClient<T>,
+    to: &Destination,
+    file: ObjectIdentifier,
+) -> Option<Refusal> {
+    let rate = RequestLimits::new(0);
+    let named = certs::read(client, &rate, &to.address, to.instance).await;
+    let why = certs::judged(file, named.as_deref().map_err(|why| *why))?;
+    let message = format!(
+        "file-write: {} is for a person only: {why}. A person stages a port's certificate with \
+         `bacnet sc-cert stage --profile NAME` at a terminal, recorded first; nothing was sent",
+        bacnet_ops::label::object_label(file)
+    );
+    let mut refusal = Refusal::because(
+        Reason::PersonOnly,
+        "file-write",
+        Some(Class::Write),
+        vec![],
+        message,
+    );
+    refusal.tier = Some(Tier::T3);
+    Some(refusal)
 }
 
 #[cfg(test)]

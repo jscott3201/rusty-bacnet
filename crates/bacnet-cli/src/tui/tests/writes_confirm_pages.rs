@@ -66,6 +66,7 @@ fn described(n: u32, tier: Tier) -> Planned {
         notes: Vec::new(),
         gate: Gate::Allowed(tier),
         why: None,
+        person_only: None,
     }
 }
 

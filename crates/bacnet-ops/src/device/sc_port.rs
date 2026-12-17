@@ -3,28 +3,16 @@
 
 use bacnet_encoding::primitives::encode_property_value;
 use bacnet_transport::port::TransportPort;
-use bacnet_types::enums::{
-    NetworkPortCommand, NetworkType, PropertyIdentifier as P, ReinitializedState,
-};
+use bacnet_types::enums::{NetworkPortCommand, PropertyIdentifier as P, ReinitializedState};
 use bacnet_types::error::Error;
-use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
+use bacnet_types::primitives::PropertyValue;
 use bytes::BytesMut;
 
 use super::{Device, DeviceAddress};
 use crate::client::Wanted;
 use crate::error::OpsError;
-use crate::format::{PropertyError, decode_all};
 use crate::reading::IntoObject;
 use crate::sc_port::{ScPortFault, ScPortFiles, Validation, Verdict, network_port};
-
-/// What [`Device::sc_port`] reads of the port, in one request.
-const PORT_FILES: [P; 5] = [
-    P::NETWORK_TYPE,
-    P::OPERATIONAL_CERTIFICATE_FILE,
-    P::ISSUER_CERTIFICATE_FILES,
-    P::CERTIFICATE_SIGNING_REQUEST_FILE,
-    P::CHANGES_PENDING,
-];
 
 impl<T: TransportPort + 'static> Device<T> {
     /// Read `port`, a Network Port on the device, for its certificates:
@@ -44,68 +32,10 @@ impl<T: TransportPort + 'static> Device<T> {
     pub async fn sc_port(&self, port: impl IntoObject) -> Result<ScPortFiles, OpsError> {
         let port = network_port(port.into_object()?)?;
         let (rows, device) = sent!(self, |at| self
-            .rows_at(at, port, Wanted::List(&PORT_FILES))
+            .rows_at(at, port, Wanted::List(&ScPortFiles::PROPERTIES))
             .await
             .map(|(rows, _)| (rows, at.clone())))?;
-        let value = |property: P| {
-            let row = rows.iter().find(|(p, _)| *p == property);
-            row.map(|(_, value)| value.as_ref())
-        };
-        let values = |property: P| match value(property) {
-            Some(Ok(octets)) => decode_all(octets),
-            _ => None,
-        };
-        let network_type = match value(P::NETWORK_TYPE) {
-            Some(Ok(octets)) => match decode_all(octets).as_deref() {
-                Some([PropertyValue::Enumerated(kind)]) => NetworkType::from_raw(*kind),
-                _ => return Err(OpsError::Client(Error::decoding(0, "network-type"))),
-            },
-            Some(Err(PropertyError::Remote(error))) => {
-                return Err(OpsError::Refused {
-                    device,
-                    error: *error,
-                    detail: None,
-                });
-            }
-            _ => return Err(OpsError::Client(Error::decoding(0, "network-type"))),
-        };
-        if network_type != NetworkType::SECURE_CONNECT {
-            return Err(OpsError::ScPort(ScPortFault::NotScPort {
-                port,
-                network_type: Some(network_type),
-            }));
-        }
-        let none = |property| OpsError::ScPort(ScPortFault::NoCertificateFiles { port, property });
-        let files = |property| match values(property).as_deref() {
-            Some(files) if !files.is_empty() => Ok(files.iter().map(file).collect::<Vec<_>>()),
-            _ => Err(none(property)),
-        };
-        let operational = files(P::OPERATIONAL_CERTIFICATE_FILE)?;
-        let issuers = files(P::ISSUER_CERTIFICATE_FILES)?;
-        let (&[Some(operational)], &[Some(first), Some(second)]) =
-            (operational.as_slice(), issuers.as_slice())
-        else {
-            let property = match operational.as_slice() {
-                [Some(_)] => P::ISSUER_CERTIFICATE_FILES,
-                _ => P::OPERATIONAL_CERTIFICATE_FILE,
-            };
-            return Err(none(property));
-        };
-        let signing_request = match values(P::CERTIFICATE_SIGNING_REQUEST_FILE).as_deref() {
-            Some([value]) => file(value),
-            _ => None,
-        };
-        let changes_pending = match values(P::CHANGES_PENDING).as_deref() {
-            Some([PropertyValue::Boolean(pending)]) => Some(*pending),
-            _ => None,
-        };
-        Ok(ScPortFiles {
-            device,
-            port,
-            certificates: [operational, first, second],
-            signing_request,
-            changes_pending,
-        })
+        ScPortFiles::from_rows(device, port, &rows)
     }
 
     /// Put `pem`, a certificate, in `slot` of the BACnet/SC port `files`
@@ -331,19 +261,6 @@ fn answered(error: &OpsError) -> bool {
         error.remote(),
         Some(RemoteError::Error { .. } | RemoteError::Reject { .. })
     )
-}
-
-/// A port's File as one of its values names it: `None` for anything but a
-/// File's identifier.
-fn file(value: &PropertyValue) -> Option<ObjectIdentifier> {
-    match value {
-        PropertyValue::ObjectIdentifier(file)
-            if file.object_type() == bacnet_types::enums::ObjectType::FILE =>
-        {
-            Some(*file)
-        }
-        _ => None,
-    }
 }
 
 /// `value` as a WriteProperty carries it.

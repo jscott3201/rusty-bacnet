@@ -26,6 +26,7 @@ use bacnet_client::client::BACnetClient;
 use bacnet_ops::limits::RequestLimits;
 use bacnet_tool::class::Class;
 use bacnet_tool::safety::audit::Audit;
+use bacnet_tool::safety::certs::CertFiles;
 use bacnet_tool::safety::desk::{Caller, Desk, Sent, Waiting};
 use bacnet_tool::safety::ledger::Origin;
 use bacnet_tool::safety::lock::lock;
@@ -193,13 +194,17 @@ async fn tell(sink: &EventSink, event: SafetyEvent) {
 type Armed = Option<(Instant, String)>;
 
 /// The TUI as the desk's caller: its level from the session's arming, its
-/// records carrying the session's reason, and the session's end.
+/// records carrying the session's reason, and the session's end. A person
+/// confirms each of its changes, so one for a person only may go.
 struct Session<'a> {
     options: &'a SafetyOptions,
     armed: &'a Armed,
     sink: &'a EventSink,
     /// Why there is no ledger, which comes before the level in a refusal.
     missing: Option<&'a str>,
+    /// Which Files each device's BACnet/SC ports name, as this session
+    /// read them (#3117).
+    certs: &'a CertFiles,
 }
 
 impl Session<'_> {
@@ -271,13 +276,23 @@ impl Caller for Session<'_> {
     fn may_look(&self) -> bool {
         true
     }
+
+    fn person(&self) -> bool {
+        true
+    }
+
+    fn cert_files(&self) -> Option<&CertFiles> {
+        Some(self.certs)
+    }
 }
 
-/// The locked desk, and the session's arming.
+/// The locked desk, the session's arming, and which Files each device's
+/// BACnet/SC ports name, as read this session.
 struct Runner<'a> {
     options: &'a SafetyOptions,
     desk: Desk,
     armed: Armed,
+    certs: CertFiles,
 }
 
 /// A lent job's run: each target's result, when it ends.
@@ -335,12 +350,14 @@ pub(crate) async fn run<T: TransportPort + 'static, J: Lent>(
             Origin::default(),
         ),
         armed: None,
+        certs: CertFiles::new(),
     };
     let caller = Session {
         options,
         armed: &None,
         sink,
         missing: None,
+        certs: &runner.certs,
     };
     runner.desk.settle_abandoned(&caller).await;
     let (ledger, refused) = match runner.desk.ledger() {
@@ -411,6 +428,7 @@ impl<'a> Runner<'a> {
             armed: &self.armed,
             sink,
             missing: None,
+            certs: &self.certs,
         };
         let outcomes = job.run(&mut self.desk, &host).await;
         tell(sink, SafetyEvent::Ledger(self.desk.entries())).await;
@@ -426,6 +444,7 @@ impl<'a> Runner<'a> {
             armed: &self.armed,
             sink,
             missing: self.desk.missing(),
+            certs: &self.certs,
         }
     }
 
@@ -560,6 +579,7 @@ impl<'a> Runner<'a> {
                     armed: &self.armed,
                     sink,
                     missing: None,
+                    certs: &self.certs,
                 };
                 let outcomes = self
                     .desk
@@ -583,6 +603,7 @@ impl<'a> Runner<'a> {
                     armed: &self.armed,
                     sink,
                     missing: None,
+                    certs: &self.certs,
                 };
                 // Only what was confirmed, as it was shown (#2968). One the
                 // ledger has changed since is left, audited and reported as
