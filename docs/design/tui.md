@@ -559,7 +559,14 @@ field whose name holds `password`, `token`, `authorization`, `secret` or `key`
 is redacted on the way out), file payloads will be
 reduced to size plus SHA-256 when file writes arrive, and key material never
 appears. Arming, disarming, refusals, declined confirmations, reverts and kept
-entries are recorded too. Each line is flushed and synced before the next; the
+entries are recorded too. Each front end flushes and syncs each of its lines
+before its next. Front ends append under an OS lock on `audit.lock` beside the
+log, taken for the look at how the log ends and the append, so one never
+starts a blank line by looking partway through another's append (RB-3115). A
+record waits at most five seconds for another front end's hold; one held
+longer, as by a front end stopped partway, fails the record, which refuses the
+write as any record that can't be written does. The log itself is never
+locked, so a reader is never refused. The
 host name comes from `HOSTNAME`/`COMPUTERNAME` or the `hostname` command,
 looked up once. This is a client-side record, separate from BACnet audit
 reporting (Clause 19.6), and it complements the server-side

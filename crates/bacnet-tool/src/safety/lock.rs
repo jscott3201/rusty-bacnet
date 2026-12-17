@@ -111,8 +111,9 @@ fn described(front_end: &str) -> String {
 /// The lock file at `path`, opened (made if missing, never cut short). Its
 /// holder rewrites it, so on Unix it is never opened through a symbolic
 /// link, which the front ends never make (one there was planted), and a
-/// new one is owner-only, as the MCP listener's lock is.
-fn open(path: &Path) -> Result<File, String> {
+/// new one is owner-only, as the MCP listener's lock is. The audit log's
+/// lock file is opened so too.
+pub(super) fn open(path: &Path) -> Result<File, String> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
