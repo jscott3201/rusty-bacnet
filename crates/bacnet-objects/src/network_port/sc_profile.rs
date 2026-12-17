@@ -262,6 +262,13 @@ impl ScPortProfile {
         self
     }
 
+    /// Whether the port lends a hub: it hosts a hub function. Such a port
+    /// runs the certificates its link was built with, the hub's TLS
+    /// configuration being the application's (design note §6.6).
+    pub fn lends_hub(&self) -> bool {
+        self.hub_function.is_some()
+    }
+
     /// Refuse what [`ScCertificateFiles::check`] refuses, and a hub
     /// function with more accept URIs than a row shows or one a row can't
     /// show ([`ScHubFunction::with_accept_uris`]).

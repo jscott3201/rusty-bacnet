@@ -33,6 +33,7 @@ use crate::client::{
 use crate::device::{Answer, DeviceAddress};
 use crate::format::PropertyError;
 use crate::label::kebab;
+use crate::sc_port::ScPortFault;
 use crate::watch::WatchError;
 use crate::write::{WriteDenied, Written};
 
@@ -226,6 +227,11 @@ pub enum OpsError {
         /// Why that element's read failed.
         source: Box<OpsError>,
     },
+    /// A step on a BACnet/SC port's certificates failed other than by the
+    /// device's refusal or silence ([`crate::sc_port`]): the object is not
+    /// such a port, the input is not a certificate, or a step after an
+    /// acknowledged one failed, which the fault says (#2852).
+    ScPort(ScPortFault),
 }
 
 impl OpsError {
@@ -322,6 +328,7 @@ impl OpsError {
             Self::Unreachable { .. } => true,
             Self::Client(error) => is_unreachable(error),
             Self::ObjectList { source, .. } => source.unreachable(),
+            Self::ScPort(fault) => fault.source().is_some_and(Self::unreachable),
             _ => false,
         }
     }
@@ -339,6 +346,7 @@ impl OpsError {
         match self {
             Self::Client(error) => is_failed_locally(error),
             Self::ObjectList { source, .. } => source.failed_locally(),
+            Self::ScPort(fault) => fault.source().is_some_and(Self::failed_locally),
             _ => false,
         }
     }
@@ -349,6 +357,7 @@ impl OpsError {
         match self {
             Self::Unreachable { source: error, .. } | Self::Client(error) => is_timed_out(error),
             Self::ObjectList { source, .. } => source.timed_out(),
+            Self::ScPort(fault) => fault.source().is_some_and(Self::timed_out),
             _ => false,
         }
     }
@@ -359,6 +368,7 @@ impl OpsError {
             Self::Refused { error, .. } => Some(*error),
             Self::Client(error) => error.remote(),
             Self::ObjectList { source, .. } => source.remote(),
+            Self::ScPort(fault) => fault.source().and_then(Self::remote),
             Self::NoPriorityArray { .. } => Some(RemoteError::Error {
                 class: ErrorClass::PROPERTY,
                 code: ErrorCode::UNKNOWN_PROPERTY,
@@ -512,6 +522,7 @@ impl fmt::Display for OpsError {
                 source,
             } => write!(f, "Object_List element {index} of {total}: {source}"),
             Self::Watch(error) => write!(f, "{error}"),
+            Self::ScPort(fault) => write!(f, "{fault}"),
             #[cfg(feature = "sc-tls")]
             Self::Tls(error) => write!(f, "{error}"),
             Self::Client(error) => write!(f, "{error}"),
