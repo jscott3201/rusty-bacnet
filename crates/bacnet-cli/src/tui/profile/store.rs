@@ -1,6 +1,7 @@
 //! Small atomic file store. No directory is created while browsing profiles.
 
 use super::Profile;
+use bacnet_types::durable;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -104,7 +105,10 @@ impl Store {
         {
             return Err("profile is larger than 64 KiB".into());
         }
-        let text = fs::read_to_string(&path)
+        // Another TUI or `bacnet mcp authorize` may save it as this reads,
+        // which on Windows still has the file for a moment once it is in
+        // place ([`durable::read_published`]).
+        let text = durable::read_published(|| fs::read_to_string(&path))
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let mut profile: Profile =
             toml::from_str(&text).map_err(|e| format!("invalid profile {name}: {e}"))?;
@@ -135,7 +139,8 @@ impl Store {
             Err(e)
                 if create
                     && e.kind() == std::io::ErrorKind::AlreadyExists
-                    && fs::read_to_string(&path).is_ok_and(|saved| saved == text) =>
+                    && durable::read_published(|| fs::read_to_string(&path))
+                        .is_ok_and(|saved| saved == text) =>
             {
                 sync_parent(&path).map_err(|e| {
                     format!(

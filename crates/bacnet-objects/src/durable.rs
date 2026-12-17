@@ -126,8 +126,8 @@
 //!    listed there; any other write saves in place.
 //! 4. Give a file backend a `file::ObjectFile`, which tags the file with
 //!    the format and the object identifier, caps its size, and replaces it
-//!    through a synchronized temporary file, a rename and a directory sync
-//!    (`bacnet_types::durable::publish`).
+//!    through a synchronized temporary file, a rename and a directory sync,
+//!    or on Windows a rename written through (`bacnet_types::durable::publish`).
 //!
 //! The Notification Forwarder's `saving` module is the full example: a list
 //! write stages, and the operation task's saves coalesce. The Notification
@@ -451,22 +451,22 @@ impl SaveTicket {
     }
 }
 
-/// Log what the directory sync after a save in `path`'s directory came to;
-/// it never fails the save, which has landed.
+/// Log what making a save in `path`'s directory durable came to; it never
+/// fails the save, which has landed.
 ///
 /// A filesystem that cannot synchronize a directory (see
 /// [`bacnet_types::durable`]) is passed over quietly, as PostgreSQL does,
 /// with a debug line. Any other error is logged as a warning: the save
 /// stands, but a power loss right after it may bring back the previous
-/// file. Windows has no directory sync through `std::fs`, so there nothing
-/// is synchronized or logged: NTFS journals the rename, but a power loss
-/// right after it may still bring back the previous file.
+/// file. A publish on Windows needs no directory sync, since its rename is
+/// written through, and logs nothing; a name put in place there any other
+/// way has no step that makes it durable, and logs nothing either.
 #[cfg(feature = "std")]
 pub(crate) fn log_directory_sync(
     path: &Path,
-    synced: std::io::Result<bacnet_types::durable::DirectorySync>,
+    synced: std::io::Result<bacnet_types::durable::Durability>,
 ) {
-    use bacnet_types::durable::DirectorySync;
+    use bacnet_types::durable::Durability;
     let directory = || {
         path.parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -474,8 +474,12 @@ pub(crate) fn log_directory_sync(
             .display()
     };
     match synced {
-        Ok(DirectorySync::Synced | DirectorySync::NotOnThisPlatform) => {}
-        Ok(DirectorySync::Unsupported(error)) => {
+        Ok(
+            Durability::DirectorySynced
+            | Durability::WrittenThrough
+            | Durability::NotOnThisPlatform,
+        ) => {}
+        Ok(Durability::Unsupported(error)) => {
             log_debug!(directory = %directory(), %error, "Directory sync not supported here");
         }
         Err(error) => {

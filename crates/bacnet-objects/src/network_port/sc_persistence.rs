@@ -21,16 +21,18 @@
 //! ([`ScPortSaveError::NeverDurable`]), and a server that claims revision
 //! 24 does not start on it: a change a peer activates could not outlive a
 //! restart (Decision (maintainer, 2026-12-16)). The file backend is that on
-//! Windows, until the rename can be made durable there (#3078), and on a
-//! file system that can't synchronize a directory. A device there supplies
-//! its own [`ScPortPersistence`], or claims revision 23.
+//! a file system that can't synchronize a directory, on a Unix-like system
+//! it has no checked open for, and on a platform that is neither Unix nor
+//! Windows. A device there supplies its own [`ScPortPersistence`], or
+//! claims revision 23. On Windows its saves are durable: the rename is
+//! written through to the disk (#3078).
 //!
 //! **Whoever can write the stored state decides whom the device trusts**,
 //! on every platform: the issuer certificates in it are the device's trust
 //! anchors after the next start. Give the storage, and for a file its
 //! directory, the protection the private key has. The file backend checks
 //! what an operating system lets it check and says what it leaves to the
-//! deployment.
+//! deployment: on Windows, for now, all of it (#3113).
 //!
 //! Nothing reads this storage on its own: whatever loads a snapshot checks
 //! it before anything uses it, and a snapshot that fails those checks
@@ -259,12 +261,12 @@ pub use file::FileScPortPersistence;
 #[cfg(feature = "std")]
 mod file {
     use std::fs::{self, File};
-    use std::io::{self, Read as _};
+    use std::io::{self, Read as _, Seek as _};
     use std::path::{Path, PathBuf};
 
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    use bacnet_types::durable::{self, DirectorySync, Options};
+    use bacnet_types::durable::{self, Durability, Options};
     use bacnet_types::sync::MutexExt as _;
 
     use super::*;
@@ -293,8 +295,9 @@ mod file {
     /// - **Saving.** Directories the path needs are created for their
     ///   owner alone (mode 0700 on Unix). The new contents go to a
     ///   temporary file beside the target, created new and, on Unix, with
-    ///   mode 0600; it is synchronized, renamed over the target, and the
-    ///   directory is synchronized ([`bacnet_types::durable::publish`]). A
+    ///   mode 0600; it is synchronized and renamed over the target, and the
+    ///   directory is synchronized, or on Windows the rename is written
+    ///   through to the disk ([`bacnet_types::durable::publish`]). A
     ///   rename replaces a link at the target and never writes through
     ///   one. A failure at any step fails the save. That includes the
     ///   directory sync, and a filesystem that cannot synchronize a
@@ -324,17 +327,20 @@ mod file {
     ///   [`ScPortSaveError::NeverDurable`]. There is no
     ///   checked open there, and the backend does not fall back to one
     ///   that checks nothing.
-    /// - **Windows: every save is refused.** std gives no way to
-    ///   synchronize a directory there or to ask for a rename that is
-    ///   written through, so after a power loss shortly after a save the
-    ///   file could be the one from before it, and a removed issuer
-    ///   trusted again. A save is therefore refused before anything is
-    ///   written, as [`ScPortSaveError::NeverDurable`] (#3078 is the work
-    ///   that lifts this): a device that claims revision 24 supplies its
-    ///   own [`ScPortPersistence`] there. A load still
-    ///   reads a file put at the path; nothing reads an access control
-    ///   list, so the deployment must keep the file in a directory only
-    ///   the device's account can write to.
+    /// - **Windows: saves are durable, nothing checks who can write.** The
+    ///   rename is written through (#3078), so a save that returns survives
+    ///   a power loss (on a network share, as far as the share's server
+    ///   keeps that promise). A file that another process holds open may
+    ///   refuse to be replaced: the save waits about a second for it, then
+    ///   fails and leaves the old file. Nothing checks who can write the
+    ///   file or its directory: no access control list is read, and a load
+    ///   reads whatever file is at the path. Keep that directory to the
+    ///   device's own account. The check is tracked as #3113 (Decision
+    ///   (maintainer, 2026-12-16): document it now, check in 0.17.0).
+    /// - **A platform that is neither Unix nor Windows: every save is
+    ///   refused**, before anything is written, as
+    ///   [`ScPortSaveError::NeverDurable`]: there is no step there that
+    ///   makes a replaced file durable.
     ///
     /// The file holds what [`snapshot::sc_port::encode`] returns; that
     /// module documents the format. It does not coordinate between
@@ -360,22 +366,24 @@ mod file {
     }
 
     /// Whether a save whose new file is in place counts as durable, given
-    /// how the directory sync went: the one place that decides.
+    /// what the publish said of it: the one place that decides.
     ///
-    /// Only a synchronized directory counts (maintainer decision,
-    /// 2026-12-12: refuse everywhere). A filesystem that cannot
-    /// synchronize a directory does not, and neither does a platform with
-    /// no directory sync at all (Windows, until #3078): its rename is not
-    /// known to survive a power loss. Neither will change for a later save,
-    /// so both are [`ScPortSaveError::NeverDurable`]. A sync that was tried
-    /// and lost never gets here: it fails that save alone.
-    pub(super) fn durable(sync: DirectorySync) -> Result<(), ScPortSaveError> {
+    /// Only a synchronized directory, or on Windows a rename written
+    /// through, counts (maintainer decision, 2026-12-12: refuse
+    /// everywhere). A filesystem that cannot synchronize a directory does
+    /// not, and neither does a platform with no step that makes a name
+    /// durable: its rename is not known to survive a power loss. Neither
+    /// will change for a later save, so both are
+    /// [`ScPortSaveError::NeverDurable`]. A sync that was tried and lost
+    /// never gets here: it fails that save alone.
+    pub(super) fn durable(sync: Durability) -> Result<(), ScPortSaveError> {
         let why = match sync {
-            DirectorySync::Synced => return Ok(()),
-            DirectorySync::NotOnThisPlatform => Refusal::new(
-                "a file can't be replaced durably on this platform, which has no directory sync",
+            Durability::DirectorySynced | Durability::WrittenThrough => return Ok(()),
+            Durability::NotOnThisPlatform => Refusal::new(
+                "a file can't be replaced durably on this platform, which has neither a \
+                 directory sync nor a rename written through",
             ),
-            DirectorySync::Unsupported(error) => Refusal::text(format!(
+            Durability::Unsupported(error) => Refusal::text(format!(
                 "the file system can't synchronize a directory: {error}"
             )),
         };
@@ -454,16 +462,20 @@ mod file {
             }
         }
 
-        /// Save, synchronizing the directory with `sync`, with `port`'s
-        /// file held.
+        /// Save, making the name durable with `sync` in place of the
+        /// publish's own step ([`durable::publish_synced_by`]), with
+        /// `port`'s file held: for a test, on every platform.
+        #[cfg(test)]
         pub(super) fn save_synced_by(
             &self,
             port: ObjectIdentifier,
             snapshot: &ScPortSnapshot,
-            sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
+            sync: impl FnOnce(&Path) -> io::Result<Durability>,
         ) -> Result<(), ScPortSaveError> {
             let (file, _held) = self.hold(port)?;
-            file.save_synced_by(port, snapshot, sync)
+            file.save_published_by(port, snapshot, |path, octets, options| {
+                durable::publish_synced_by(path, octets, options, sync)
+            })
         }
     }
 
@@ -516,18 +528,19 @@ mod file {
             )))
         }
 
-        /// Save, synchronizing the directory with `sync`; the caller holds
+        /// Save, putting the file in place with `publish`
+        /// ([`durable::publish`], or a test's stand-in); the caller holds
         /// the file's lock.
         ///
         /// The directory check here is advisory: it stops a save into a
         /// directory the next load would refuse, but the publish that
         /// follows goes by path. The check that guards trust is the
         /// load's, made on the handles it reads through.
-        fn save_synced_by(
+        fn save_published_by(
             &self,
             port: ObjectIdentifier,
             snapshot: &ScPortSnapshot,
-            sync: impl FnOnce(&Path) -> io::Result<DirectorySync>,
+            publish: impl FnOnce(&Path, &[u8], Options) -> Result<Durability, durable::PublishError>,
         ) -> Result<(), ScPortSaveError> {
             let octets = format::encode(port, snapshot).map_err(Error::from)?;
             // Where there is no checked open, no save is ever made.
@@ -544,7 +557,7 @@ mod file {
                 return Err(io::Error::from(io::ErrorKind::NotFound).into());
             }
             let options = Options::replace().owner_only();
-            let sync = durable::publish_synced_by(&self.path, &octets, options, sync)
+            let sync = publish(&self.path, &octets, options)
                 .map_err(durable::PublishError::into_io_error)?;
             // In place; whether it is known to survive a power loss.
             durable(sync)
@@ -753,8 +766,16 @@ mod file {
             if !file.metadata()?.is_file() {
                 return Err(at.refused(&at.path, "must be a regular file"));
             }
-            let mut octets = Vec::new();
-            file.take(MAX_LEN as u64 + 1).read_to_end(&mut octets)?;
+            // A program started again while the one before it still saves
+            // may read just as that save ends, which on Windows still has
+            // the file for a moment ([`durable::read_published`]).
+            let octets = durable::read_published(|| {
+                // Each try reads from the start.
+                (&file).seek(io::SeekFrom::Start(0))?;
+                let mut octets = Vec::new();
+                (&file).take(MAX_LEN as u64 + 1).read_to_end(&mut octets)?;
+                Ok(octets)
+            })?;
             format::decode(port, &octets)
                 .map(Some)
                 .map_err(|error| Error::from(error).with_context(&at.path.display().to_string()))
@@ -765,11 +786,12 @@ mod file {
             port: ObjectIdentifier,
             snapshot: &ScPortSnapshot,
         ) -> Result<(), ScPortSaveError> {
-            // Where no directory can be synchronized, the answer is known
-            // before anything is written: a refused save writes nothing.
-            #[cfg(not(unix))]
-            durable(DirectorySync::NotOnThisPlatform)?;
-            self.save_synced_by(port, snapshot, durable::sync_parent)
+            // Where nothing makes a name durable, the answer is known before
+            // anything is written: a refused save writes nothing.
+            #[cfg(not(any(unix, windows)))]
+            durable(Durability::NotOnThisPlatform)?;
+            let (file, _held) = self.hold(port)?;
+            file.save_published_by(port, snapshot, durable::publish)
         }
     }
 }

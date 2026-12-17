@@ -110,7 +110,9 @@ cargo_fuzz() {
 # a new one in bacnet-objects/fuzz included, keeps cargo-fuzz's default,
 # address. The restore targets assert no panic and a round trip, which need
 # no sanitizer. The workspace crates they link (bacnet-objects,
-# bacnet-types, bacnet-encoding, bacnet-npdu) all #![forbid(unsafe_code)];
+# bacnet-types, bacnet-encoding, bacnet-npdu) hold no unsafe code on the
+# fuzz host: all #![forbid(unsafe_code)] but bacnet-types, which denies it
+# and allows it only in a module built for Windows alone (#3078);
 # AddressSanitizer would add checks for out-of-bounds access, use after
 # free and leaks only in the unsafe code of the rest they link: std, bytes,
 # smallvec, tracing, tracing-core and once_cell, libc (errno constants

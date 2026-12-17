@@ -15,7 +15,7 @@ import unittest
 import uuid
 
 import rusty_bacnet as rb
-from openssl_fixture import LEAF_EXTENSIONS, run
+from openssl_fixture import LEAF_EXTENSIONS, certificates, run
 from rusty_bacnet import (
     BACnetNode, BACnetServer, ErrorCode, ObjectIdentifier, ObjectType, PropertyIdentifier,
     PropertyValue, ReinitializedState, ScPortChangeContext, ScReconnect,
@@ -38,13 +38,6 @@ SECOND = ScReconnect(initial_delay_ms=1000, max_delay_ms=1000, max_retries=60)
 # How each class spells the link's keywords.
 NODE = {"policy": "port_change_policy", "storage": "certificate_storage"}
 SERVER = {"policy": "sc_port_change_policy", "storage": "sc_certificate_storage"}
-
-
-# A device that claims 24 starts only on storage that can make a save
-# durable, which the certificate file can't be on Windows yet (#3078). The
-# Rust tests run the same steps there on a store of their own.
-needs_durable_storage = unittest.skipIf(
-    sys.platform == "win32", "a start at 24 is refused on Windows (#3078)")
 
 
 def accept(_request):
@@ -211,6 +204,14 @@ class Claim24Tests(ClientScFixture):
         self.assertTrue(read["end_of_file"])
         return read["data"]
 
+    async def held(self, peer, file):
+        """The certificates the File `file` holds (see `certificates`)."""
+        return certificates(await self.holds(peer, file))
+
+    def given_in(self, name):
+        """The certificates in the PEM file `name` (see `certificates`)."""
+        return certificates(self.pem(name))
+
     async def put(self, peer, file, octets):
         await peer.atomic_write_file(VMAC_TEXT, file, "stream", 0, octets)
 
@@ -263,8 +264,7 @@ class Claim24Tests(ClientScFixture):
         device = build(**{names["policy"]: policy})
         await asyncio.wait_for(device.start(), 10)
         peer = await self.peer(self.first)
-        given = self.pem("server.pem")
-        self.assertEqual(await self.holds(peer, OPERATIONAL), given)
+        self.assertEqual(await self.held(peer, OPERATIONAL), self.given_in("server.pem"))
         self.assertEqual(await self.holds(peer, ISSUER_2), b"")
         self.assertTrue(self.asks_for(await self.holds(peer, REQUEST), "localhost"))
 
@@ -308,7 +308,7 @@ class Claim24Tests(ClientScFixture):
             return await self.connected_from(second) is not None
         await self.eventually("the device is on the second hub", moved)
         peer = await self.peer(second)
-        self.assertEqual(await self.holds(peer, OPERATIONAL), renewed)
+        self.assertEqual(await self.held(peer, OPERATIONAL), certificates(renewed))
         self.assertFalse(await self.pending(peer))
         self.assertTrue(self.asks_for(await self.holds(peer, REQUEST), MOVED))
 
@@ -322,16 +322,14 @@ class Claim24Tests(ClientScFixture):
         device = build(**{names["policy"]: policy})
         await asyncio.wait_for(device.start(), 10)
         self.assertTrue(await moved())
-        self.assertEqual(await self.holds(peer, OPERATIONAL), renewed)
+        self.assertEqual(await self.held(peer, OPERATIONAL), certificates(renewed))
         self.assertTrue(self.asks_for(await self.holds(peer, REQUEST), MOVED))
         with open(self.storage, "rb") as stored:
             self.assertNotIn(b"PRIVATE KEY", stored.read())
 
-    @needs_durable_storage
     async def test_a_peer_moves_a_node_to_another_ca(self):
         await self.moves_to_the_second_ca(self.node, NODE)
 
-    @needs_durable_storage
     async def test_a_peer_moves_a_server_to_another_ca(self):
         await self.moves_to_the_second_ca(self.server, SERVER)
 
@@ -389,8 +387,8 @@ class Claim24Tests(ClientScFixture):
             with self.subTest(what):
                 device = build(**policy, **files)
                 await asyncio.wait_for(device.start(), 10)
-                self.assertEqual(await self.holds(peer, OPERATIONAL), runs)
-                self.assertEqual(await self.holds(peer, ISSUER_1), self.pem("foreign.pem"))
+                self.assertEqual(await self.held(peer, OPERATIONAL), certificates(runs))
+                self.assertEqual(await self.held(peer, ISSUER_1), self.given_in("foreign.pem"))
                 self.assertEqual(await self.holds(peer, ISSUER_2), b"")
                 await self.leaves(device, second)
 
@@ -409,7 +407,7 @@ class Claim24Tests(ClientScFixture):
 
         device = build(**policy, **moved)
         await asyncio.wait_for(device.start(), 10)
-        self.assertEqual(await self.holds(peer, OPERATIONAL), activated)
+        self.assertEqual(await self.held(peer, OPERATIONAL), certificates(activated))
 
         async def warned():
             return bool(said.ignoring())
@@ -419,15 +417,12 @@ class Claim24Tests(ClientScFixture):
         with self.assertRaisesRegex(rb.BacnetError, "BACnet/SC port 1: .*clear the port's"):
             await asyncio.wait_for(build(**policy, **new_key).start(), 10)
 
-    @needs_durable_storage
     async def test_a_node_runs_its_configuration_until_a_change(self):
         await self.the_configuration_runs_until_a_change(self.node, NODE)
 
-    @needs_durable_storage
     async def test_a_server_runs_its_configuration_until_a_change(self):
         await self.the_configuration_runs_until_a_change(self.server, SERVER, "sc_")
 
-    @needs_durable_storage
     async def test_a_ca_a_peer_took_away_stays_refused(self):
         """The device goes on refusing it while it runs and after a restart,
         though the configuration still names it, and after a start whose
@@ -446,7 +441,7 @@ class Claim24Tests(ClientScFixture):
         device = self.node(**policy)
         await asyncio.wait_for(device.start(), 10)
         peer = await self.peer(second)
-        self.assertEqual(await self.holds(peer, ISSUER_1), self.pem("site.pem"))
+        self.assertEqual(await self.held(peer, ISSUER_1), self.given_in("site.pem"))
         await self.empty(peer, ISSUER_1)
         before = await self.connected_from(second)
         await self.activate(peer)
@@ -484,7 +479,7 @@ class Claim24Tests(ClientScFixture):
                               sc_ca_cert=policy["ca_cert"], sc_client_cert=policy["client_cert"])
         lending.add_sc_network_port(1, "SC port", hub=second)
         await asyncio.wait_for(lending.start(), 10)
-        self.assertEqual(await self.holds(peer, ISSUER_1), self.pem("site.pem"))
+        self.assertEqual(await self.held(peer, ISSUER_1), self.given_in("site.pem"))
         await self.leaves(lending, second)
         with open(self.storage, "rb") as stored:
             self.assertEqual(stored.read(), changed)
@@ -498,7 +493,8 @@ class Claim24Tests(ClientScFixture):
         before = await self.connected_from(self.first)
         given = [await self.holds(peer, file)
                  for file in (OPERATIONAL, ISSUER_1, ISSUER_2, REQUEST)]
-        self.assertEqual(given[:3], [self.pem("server.pem"), self.pem("site.pem"), b""])
+        self.assertEqual([certificates(octets) for octets in given[:3]],
+                         [self.given_in("server.pem"), self.given_in("site.pem"), []])
         for what, write in (
                 ("File_Size", lambda: self.empty(peer, OPERATIONAL)),
                 ("certificate", lambda: self.put(peer, OPERATIONAL, self.pem("wrong.pem"))),
@@ -516,12 +512,10 @@ class Claim24Tests(ClientScFixture):
             os.path.exists(self.storage) and self.pem(os.path.basename(self.storage)), kept)
         return denied.exception.error_code
 
-    @needs_durable_storage
     async def test_without_a_policy_a_peer_changes_nothing(self):
         code = await self.changes_nothing(self.node())
         self.assertEqual(code, ErrorCode.SERVICE_REQUEST_DENIED.to_raw())
 
-    @needs_durable_storage
     async def test_a_policy_that_fails_denies(self):
         """An exception, or an answer that is no bool, allows nothing."""
         answers = iter([ZeroDivisionError("the policy fails"), 1, "yes", None])
@@ -539,7 +533,6 @@ class Claim24Tests(ClientScFixture):
         self.assertEqual(next(answers, "asked each time"), "asked each time")
         self.assertTrue(reported)
 
-    @needs_durable_storage
     async def test_a_port_that_lends_a_hub_serves_it_and_takes_no_certificate(self):
         """Whatever the policy says: the hub runs on certificates of its own."""
         asked = []
@@ -565,9 +558,8 @@ class Claim24Tests(ClientScFixture):
                     self.assertEqual(refused.exception.error_code, code.to_raw())
         self.assertEqual(asked, [])
         self.assertFalse(await self.pending(peer))
-        self.assertEqual(await self.holds(peer, OPERATIONAL), self.pem("server.pem"))
+        self.assertEqual(await self.held(peer, OPERATIONAL), self.given_in("server.pem"))
 
-    @needs_durable_storage
     async def test_a_server_says_that_changes_go_into_effect(self):
         """`sc_port_activation()`, on a server and through a node."""
         for build, idle in ((self.node, "the node is not running"),
@@ -597,26 +589,6 @@ class Claim24Tests(ClientScFixture):
         self.assertIsNotNone(await self.connected_from(self.first))
         self.assertFalse(os.path.exists(self.storage))
 
-    @unittest.skipUnless(sys.platform == "win32", "the file can be made durable here")
-    async def test_storage_that_can_never_keep_a_change_is_refused_before_any_connection(self):
-        """On Windows the certificate file is such storage (#3078)."""
-        for build in (self.node, self.server):
-            with self.subTest(build=build.__name__):
-                device = build()
-                server = device.server if isinstance(device, BACnetNode) else device
-                server.add_analog_input(1, "AI 1")
-                with self.assertRaises(rb.BacnetError) as refused:
-                    await asyncio.wait_for(device.start(), 10)
-                said = str(refused.exception)
-                for part in ("BACnet/SC port 1 can't claim protocol revision 24",
-                             "can never make a save durable", "revision 23"):
-                    self.assertIn(part, said)
-                # The objects are still there for another try.
-                with self.assertRaisesRegex(ValueError, "duplicate"):
-                    server.add_analog_input(1, "AI 1")
-        self.assertEqual(self.link.connections, [])
-        self.assertFalse(os.path.exists(self.storage))
-
     @unittest.skipIf(sys.platform == "win32" or os.geteuid() == 0,
                      "a directory's mode doesn't stop the save")
     async def test_storage_that_refuses_a_save_leaves_the_port_read_only(self):
@@ -635,7 +607,7 @@ class Claim24Tests(ClientScFixture):
         peer = await self.peer(self.first)
         with self.assertRaises(rb.BacnetProtocolError):
             await self.put(peer, OPERATIONAL, self.renewed("localhost"))
-        self.assertEqual(await self.holds(peer, OPERATIONAL), self.pem("server.pem"))
+        self.assertEqual(await self.held(peer, OPERATIONAL), self.given_in("server.pem"))
 
     async def test_each_missing_piece_is_refused_before_any_connection(self):
         (self.root / "chain.pem").write_bytes(self.pem("server.pem") + self.pem("site.pem"))

@@ -100,26 +100,63 @@ fn a_late_maker_takes_the_salt_in_place() {
     assert_eq!(load(dir.path()).unwrap().0, first.0);
 }
 
-/// Two listeners starting together agree on one salt, the one in the
-/// file, every time.
+/// Listeners starting together agree on one salt, the one in the file,
+/// every time: 200 rounds of 8, so the losers read the winner's file as
+/// its publish ends, again and again (on Windows its handle still has the
+/// file for a moment, which `read_private` waits out).
 #[test]
 fn racing_listeners_agree_on_one_salt() {
-    for _ in 0..50 {
+    const RACERS: usize = 8;
+    for round in 0..200 {
         let dir = Arc::new(tempfile::tempdir().unwrap());
-        let start = Arc::new(Barrier::new(2));
-        let racers: Vec<_> = (0..2)
+        let start = Arc::new(Barrier::new(RACERS));
+        let racers: Vec<_> = (0..RACERS)
             .map(|_| {
                 let (dir, start) = (Arc::clone(&dir), Arc::clone(&start));
                 std::thread::spawn(move || {
                     start.wait();
-                    load_or_create(dir.path()).unwrap().0
+                    load_or_create(dir.path()).map(|salt| salt.0)
                 })
             })
             .collect();
-        let salts: Vec<_> = racers.into_iter().map(|r| r.join().unwrap()).collect();
-        assert_eq!(salts[0], salts[1]);
-        assert_eq!(load(dir.path()).unwrap().0, salts[0]);
+        let salts: Vec<_> = racers
+            .into_iter()
+            .map(|r| {
+                r.join()
+                    .unwrap()
+                    .unwrap_or_else(|e| panic!("round {round}: {e:?}"))
+            })
+            .collect();
+        assert!(salts.iter().all(|s| *s == salts[0]), "round {round}");
+        assert_eq!(load(dir.path()).unwrap().0, salts[0], "round {round}");
     }
+}
+
+/// A private file its writer still has open, sharing only deletion, as a
+/// publish's handle has it for a moment once the file is in place: on
+/// Windows the open is refused with a sharing violation, and
+/// `read_private` reads the file once the handle closes, within its
+/// waits.
+#[cfg(windows)]
+#[test]
+fn a_private_file_its_writer_still_has_is_read_once_it_closes() {
+    use std::sync::mpsc;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(SALT_FILE);
+    let mut held = platform::create_private(&path).unwrap();
+    held.write_all(&[5; SALT_LEN]).unwrap();
+    let error = platform::open(&path).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(32), "{error}");
+    let (started, starting) = mpsc::channel();
+    let closer = std::thread::spawn(move || {
+        starting.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        drop(held);
+    });
+    started.send(()).unwrap();
+    let read = read_private::<SALT_LEN>(&path);
+    closer.join().unwrap();
+    assert_eq!(read.unwrap(), [5; SALT_LEN]);
 }
 
 /// A salt file of the wrong length is refused as corrupt, and left as it

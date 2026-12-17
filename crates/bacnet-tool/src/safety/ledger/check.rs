@@ -30,13 +30,14 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::OpenOptions;
-use std::io::Read;
+use std::io::{Read, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use bacnet_encoding::constructed::validate_tlv_sequence;
 use bacnet_encoding::tags::extract_context_value;
 use bacnet_ops::format::{Floats, StateTexts, ValueFormat};
 use bacnet_ops::{DeviceAddress, Priority};
+use bacnet_types::durable;
 use bacnet_types::enums::{ObjectType, PropertyIdentifier};
 use bacnet_types::primitives::ObjectIdentifier;
 use serde::Deserialize;
@@ -301,7 +302,10 @@ impl fmt::Display for Fault {
 /// place and without following a symbolic link in its place (on unix; the
 /// workspace directory may itself be a link); its kind and size are read
 /// from the open file, and no more than [`MAX_FILE`] bytes are read,
-/// whatever its size says.
+/// whatever its size says. A reader without the workspace's lock may come
+/// just as another process's save ends, which on Windows still has the file
+/// for a moment: the read is tried again for that moment
+/// ([`durable::read_published`]).
 pub(super) fn read(path: &Path) -> Result<Option<String>, OpenError> {
     let unreadable = |error: std::io::Error| OpenError::Unreadable {
         path: path.to_path_buf(),
@@ -344,9 +348,13 @@ pub(super) fn read(path: &Path) -> Result<Option<String>, OpenError> {
         let bytes = metadata.len();
         return Err(refused(Refusal::TooLarge { bytes }));
     }
-    let bytes = bounded(file, metadata.len())
-        .map_err(unreadable)?
-        .map_err(refused)?;
+    let bytes = durable::read_published(|| {
+        // Each try reads from the start.
+        (&file).seek(SeekFrom::Start(0))?;
+        bounded(&file, metadata.len())
+    })
+    .map_err(unreadable)?
+    .map_err(refused)?;
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Some(text)),
         Err(_) => Err(refused(Refusal::NotText)),

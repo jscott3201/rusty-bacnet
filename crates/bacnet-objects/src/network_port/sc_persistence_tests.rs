@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use bacnet_types::durable::DirectorySync;
+use bacnet_types::durable::Durability;
 use bacnet_types::enums::ObjectType;
 use bacnet_types::error::{Error, PersistenceErrorKind, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
@@ -74,14 +74,10 @@ fn refused_with(error: &Error, text: &str) -> bool {
     matches!(error, Error::InvalidConfig(_)) && error.to_string().contains(text)
 }
 
-/// A save as the platform makes it. Where the backend refuses every save
-/// (no directory sync: Windows), the sync is stood in for, so the tests of
-/// what a save writes and a load takes still run there.
+/// A save as the platform makes it: a synchronized directory on Unix, a
+/// rename written through on Windows (#3078).
 fn save(store: &FileScPortPersistence, snapshot: &ScPortSnapshot) -> Result<(), ScPortSaveError> {
-    #[cfg(unix)]
-    return store.save(port(), snapshot);
-    #[cfg(not(unix))]
-    store.save_synced_by(port(), snapshot, |_| Ok(DirectorySync::Synced))
+    store.save(port(), snapshot)
 }
 
 fn port() -> ObjectIdentifier {
@@ -169,17 +165,18 @@ fn failed(saved: Result<(), ScPortSaveError>) -> Error {
     }
 }
 
-/// The one decision about durability: only a synchronized directory is
-/// durable. A filesystem that can't synchronize one never will be, and
-/// neither will a platform with no directory sync (Windows): each says so,
-/// with the cause.
+/// The one decision about durability: only a synchronized directory, or a
+/// rename written through (Windows), is durable. A filesystem that can't
+/// synchronize a directory never will be, and neither will a platform with
+/// no step that makes a name durable: each says so, with the cause.
 #[test]
-fn only_a_synchronized_directory_counts_as_saved() {
+fn only_a_durable_name_counts_as_saved() {
     use super::file::durable;
-    assert!(durable(DirectorySync::Synced).is_ok());
-    let why = never(durable(DirectorySync::NotOnThisPlatform));
+    assert!(durable(Durability::DirectorySynced).is_ok());
+    assert!(durable(Durability::WrittenThrough).is_ok());
+    let why = never(durable(Durability::NotOnThisPlatform));
     assert!(why.contains("on this platform"), "{why}");
-    let unsupported = DirectorySync::Unsupported(io::Error::other("no sync"));
+    let unsupported = Durability::Unsupported(io::Error::other("no sync"));
     let why = never(durable(unsupported));
     assert!(
         why.contains("can't synchronize a directory: no sync"),
@@ -245,7 +242,7 @@ fn a_directory_that_cannot_be_synchronized_fails_the_save() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
     let unsupported = |_: &Path| {
-        Ok(DirectorySync::Unsupported(io::Error::other(
+        Ok(Durability::Unsupported(io::Error::other(
             "no directory sync here",
         )))
     };
@@ -253,28 +250,48 @@ fn a_directory_that_cannot_be_synchronized_fails_the_save() {
     assert!(why.contains("no directory sync here"), "{why}");
 }
 
-/// A platform with no directory sync std can reach (Windows) can't make
-/// any save durable either, and says so too.
+/// A platform with no step that makes a name durable (neither Unix nor
+/// Windows) can't make any save durable either, and says so too.
 #[test]
-fn a_platform_without_a_directory_sync_fails_the_save() {
+fn a_platform_without_a_durable_rename_fails_the_save() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
-    let none = |_: &Path| Ok(DirectorySync::NotOnThisPlatform);
+    let none = |_: &Path| Ok(Durability::NotOnThisPlatform);
     let why = never(store.save_synced_by(port(), &snapshot(b"new"), none));
     assert!(why.contains("on this platform"), "{why}");
 }
 
-/// Windows: the backend's own save says it never can, and since the answer
-/// is known beforehand, nothing is written.
-#[cfg(not(unix))]
+/// Windows (#3078): the backend's own save is durable, its rename written
+/// through, and creates the directory it needs.
+#[cfg(windows)]
 #[test]
-fn a_save_is_refused_before_anything_is_written() {
+fn a_save_is_written_through() {
     let scratch = Scratch::new();
     let store = FileScPortPersistence::new(scratch.file("deeper/port")).unwrap();
-    let why = never(store.save(port(), &snapshot(b"new")));
-    assert!(why.contains("on this platform"), "{why}");
-    assert!(scratch.names().is_empty(), "a refused save wrote");
-    assert_eq!(store.load(port()).unwrap(), None);
+    store.save(port(), &snapshot(b"new")).unwrap();
+    assert_eq!(scratch.names(), ["deeper"]);
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"new")));
+}
+
+/// Windows: a file another process holds open, shared with nobody, can't
+/// be replaced. That save fails for now, not for good, and the file the
+/// device serves stays.
+#[cfg(windows)]
+#[test]
+fn a_held_file_fails_the_save_and_stays() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let scratch = Scratch::new();
+    let store = FileScPortPersistence::new(scratch.file("port")).unwrap();
+    save(&store, &snapshot(b"served")).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(scratch.file("port"))
+        .unwrap();
+    failed(save(&store, &snapshot(b"new")));
+    drop(held);
+    assert_eq!(store.load(port()).unwrap(), Some(snapshot(b"served")));
+    assert_eq!(scratch.names(), ["port"]);
 }
 
 /// A save that fails before the new file is in place leaves the old file,
@@ -576,7 +593,7 @@ fn second_port() -> ObjectIdentifier {
 
 /// A save through the store as `save` makes one, for `port`.
 fn save_for(store: &FileScPortPersistence, port: ObjectIdentifier, operational: &[u8]) {
-    let synced = |_: &Path| Ok(DirectorySync::Synced);
+    let synced = |_: &Path| Ok(Durability::DirectorySynced);
     store
         .save_synced_by(port, &snapshot(operational), synced)
         .unwrap();
@@ -594,7 +611,7 @@ fn a_second_port_is_given_a_file_of_its_own() {
     for refused in [
         store.load(second_port()).unwrap_err(),
         failed(store.save_synced_by(second_port(), &snapshot(b"x"), |_| {
-            Ok(DirectorySync::Synced)
+            Ok(Durability::DirectorySynced)
         })),
     ] {
         assert!(refused_with(&refused, "with_port"), "{refused}");
@@ -666,7 +683,7 @@ fn each_port_s_file_has_a_lock_of_its_own() {
             "a second save of the port overlapped the first"
         );
         waiting = Some(same);
-        Ok(DirectorySync::Synced)
+        Ok(Durability::DirectorySynced)
     };
     store
         .save_synced_by(port(), &snapshot(b"first"), held)

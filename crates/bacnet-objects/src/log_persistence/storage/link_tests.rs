@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use bacnet_types::durable::DirectorySync;
+use bacnet_types::durable::Durability;
 use bacnet_types::error::Error;
 use bacnet_types::sync::MutexExt as _;
 
@@ -269,9 +269,9 @@ fn a_copy_cut_short_without_hard_links_is_told_apart_and_cleared_by_the_next() {
 /// synchronize, by the path it was given.
 static SYNCED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-fn note_sync(path: &Path) -> io::Result<DirectorySync> {
+fn note_sync(path: &Path) -> io::Result<Durability> {
     SYNCED.locked().push(path.to_path_buf());
-    Ok(DirectorySync::Synced)
+    Ok(Durability::DirectorySynced)
 }
 
 #[test]
@@ -305,11 +305,11 @@ fn every_directory_made_has_its_own_entry_synchronized_before_the_next_is_made()
 
 #[test]
 fn a_directory_sync_that_really_fails_fails_the_open() {
-    fn broken(_: &Path) -> io::Result<DirectorySync> {
+    fn broken(_: &Path) -> io::Result<Durability> {
         Err(io::Error::other("injected directory failure"))
     }
-    fn cannot(_: &Path) -> io::Result<DirectorySync> {
-        Ok(DirectorySync::Unsupported(io::Error::other("not here")))
+    fn cannot(_: &Path) -> io::Result<Durability> {
+        Ok(Durability::Unsupported(io::Error::other("not here")))
     }
     for nested in [true, false] {
         let scratch = Scratch::new("directory-sync");

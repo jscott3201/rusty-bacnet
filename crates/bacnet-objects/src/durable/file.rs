@@ -102,27 +102,34 @@ impl ObjectFile {
     }
 
     /// The file's octets, header and all, up to one past the size cap, or
-    /// `None` when there is no file.
+    /// `None` when there is no file. A program started again while the one
+    /// before it still saves may read just as that save ends, which on
+    /// Windows still has the file for a moment: the read is tried again for
+    /// that moment ([`durable::read_published`]).
     pub(crate) fn read_octets(&self) -> Result<Option<Vec<u8>>, Error> {
         #[cfg(feature = "test-support")]
         if let Some(memory) = &self.memory {
             return Ok(memory.read(0, (self.max_bytes + 1) as usize));
         }
-        let file = match File::open(&self.path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let read = || {
+            let file = match File::open(&self.path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let mut bytes = Vec::new();
+            file.take(self.max_bytes + 1).read_to_end(&mut bytes)?;
+            Ok(Some(bytes))
         };
-        let mut bytes = Vec::new();
-        file.take(self.max_bytes + 1).read_to_end(&mut bytes)?;
-        Ok(Some(bytes))
+        Ok(durable::read_published(read)?)
     }
 
     /// Durably replace the file with `bytes`, header and all, creating its
     /// directory if need be.
     ///
     /// The file is published through a synchronized temporary file beside
-    /// it and a rename, and then the directory is synchronized
+    /// it and a rename, and then the directory is synchronized, or on
+    /// Windows the rename is written through to the disk
     /// ([`durable::publish`]), so a failed save leaves the previous file in
     /// place and a completed one survives a power loss. Once the rename
     /// succeeds the save has landed: a directory sync that fails is logged,

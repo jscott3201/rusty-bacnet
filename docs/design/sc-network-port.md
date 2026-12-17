@@ -1120,10 +1120,11 @@ starts the device with its port read-only.
   are staged off the database guard (`durable.rs`). The error is
   `NeverDurable`, with the reason, where no save can ever be made durable,
   and `Failed` for any other failure.
-- **A save is complete only when the rename is durable.** The shared
-  `sync_parent_dir` (`durable.rs:470`) only warns when the directory sync
-  fails; for this storage that failure fails the save, because losing
-  the rename would bring back a removed issuer at the next start.
+- **A save is complete only when the rename is durable.** The other file
+  backends only log a directory sync that fails, through the shared
+  `log_directory_sync` (`bacnet-objects/src/durable.rs`); for this storage
+  that failure fails the save (`durable` in `sc_persistence.rs`), because
+  losing the rename would bring back a removed issuer at the next start.
 - **What is stored**, in two parts: the operational certificate PEM with
   the two issuer PEMs (either may be empty), and the two enable values.
   Each part says who put it there (a start, from its configuration, or a
@@ -1648,7 +1649,18 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   lifts the refusal. Until then a device on Windows supplies an
   `ScPortPersistence` of its own to claim 24 (§6.21). A load still reads a file put at the path, and nothing
   checks the directory's access control list, which the deployment has to
-  keep to the device's account.
+  keep to the device's account. *Lifted by #3078:* `bacnet_types::durable`
+  now puts the file in place on Windows with `MoveFileExW` and
+  `MOVEFILE_WRITE_THROUGH`, which Microsoft documents as returning only
+  once the move is on the disk, and answers `Durability::WrittenThrough`,
+  which `durable` counts as saved. The file backend saves on Windows, and
+  only a platform that is neither Unix nor Windows is still refused before
+  anything is written. On a network share the move's guarantee is the
+  server's, as on NFS. *Who can write it on Windows:* nothing checks who
+  can write the file or its directory there, so a device that claims 24
+  on Windows relies on the deployment keeping that directory to its own
+  account. Decided (maintainer, 2026-12-16, "Document now, ACL check in
+  0.17.0"): the API docs say so, and the check is #3113.
 - *Not signed.* Decided (maintainer, 2026-12-12, "OS checks now, signing
   as a filed design"): the snapshot is not authenticated with the held
   key here; its protection is the operating system's, and signing joins
@@ -1668,8 +1680,9 @@ link. 3b-1 adds nothing a peer, a server setting or a start can reach.
   reports, in the log and to the application, when SC port changes
   cannot be activated on it: a filesystem with no directory sync, a
   directory the Unix checks refuse, or the file backend on Windows,
-  where every save is refused until #3078. Since part 2a of PR 3c the
-  first and the last of these refuse the start (§6.21).
+  where every save was refused until #3078. Since part 2a of PR 3c the
+  first and the last of these refuse the start (§6.21); since #3078 the
+  last is gone.
 - 3b-4 adds the check of the configured hubs' chains against the new
   issuers. No real link implements `activate` before that check is in
   place: until then a change of trust could cut the device off from its
@@ -2522,9 +2535,10 @@ went outright: `HIGHEST_WITH_SECURE_CONNECT`, `check_data_link`,
   (`ScPortSaveError`), so an application's own storage decides for
   itself, and the server reads no error kind and no text. The file backend
   says `NeverDurable` where the platform has no directory sync (Windows,
-  until #3078), where the file system can't synchronize a directory, and
-  on a Unix-like system with no checked open, whose load is refused before
-  that. Everything else is `Failed`, such as a full disk, a directory the
+  until #3078 wrote its rename through; now only a platform that is
+  neither Unix nor Windows), where the file system can't synchronize a
+  directory, and on a Unix-like system with no checked open, whose load is
+  refused before that. Everything else is `Failed`, such as a full disk, a directory the
   process can't write to, or a directory sync that was tried and lost: the
   device starts with its port read-only, and
   `ScPortActivation::StorageRefused` says so. (A directory of the wrong
@@ -2960,8 +2974,9 @@ Recorded on #2852 on 2026-12-07.
 
 15. **Storage that can't make a save durable**: "Refuse if it never can".
     A start that claims 24 is refused on storage that can never make a
-    save durable, such as the file backend on Windows (until #3078) or on
-    a file system that can't synchronize a directory, with a message to
+    save durable, such as the file backend on Windows (until #3078, which
+    made its saves durable there) or on a file system that can't
+    synchronize a directory, with a message to
     claim 23 or supply other storage. A one-off failure, such as a full
     disk, still starts the device with its port read-only and a warning.
     This amends the decision of 2026-12-12, "Refuse everywhere, Windows

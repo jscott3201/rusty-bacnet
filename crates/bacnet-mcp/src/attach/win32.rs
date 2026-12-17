@@ -31,8 +31,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateFileW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_NORMAL,
-    FILE_DELETE_CHILD, FILE_LIST_DIRECTORY, FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA, WRITE_DAC,
-    WRITE_OWNER,
+    FILE_DELETE_CHILD, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows_sys::Win32::System::Threading::{
@@ -251,8 +251,15 @@ impl Descriptor {
 }
 
 /// Make the file `path`, which must not exist yet, with `descriptor`
-/// from the start, open for reading and writing and shared with nobody
-/// while open.
+/// from the start, open for reading and writing. While open it is shared
+/// for deletion alone: nothing else reads or writes it, but a publish can
+/// move it into place with this handle open
+/// ([`Options::created_by`](bacnet_types::durable::Options::created_by)).
+/// In the moment between that move and the handle's close, a reader of
+/// the published file meets a sharing violation, which
+/// [`read_private`](super::salt::read_private) waits out
+/// ([`read_published`](bacnet_types::durable::read_published)); one that
+/// lasts past its waits is reported as refused, not missing.
 pub(super) fn create_file(path: &Path, descriptor: &Descriptor) -> io::Result<File> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     if wide.contains(&0) {
@@ -270,7 +277,7 @@ pub(super) fn create_file(path: &Path, descriptor: &Descriptor) -> io::Result<Fi
         CreateFileW(
             wide.as_ptr(),
             GENERIC_READ | GENERIC_WRITE,
-            0,
+            FILE_SHARE_DELETE,
             &raw const attributes,
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,

@@ -7438,8 +7438,9 @@ what is missing, unless the server has all of these:
 
 - its one BACnet/SC port, from `add_sc_network_port`;
 - `sc_certificate_storage`, the file that keeps what a peer activated, where a
-  save survives a power loss. **No path on Windows does yet (#3078), so claim 23
-  there**; elsewhere choose a file system that can synchronize a directory;
+  save survives a power loss. On Windows a save's rename is written through
+  (#3078; on a network share, as far as the share's server keeps that
+  promise); elsewhere choose a file system that can synchronize a directory;
 - `on_reinitialize`, which puts a peer's changes into effect;
 - `reconnect`, an `ScReconnect` as `BACnetClient` takes it, with at least one
   attempt (`max_retries=0` is refused). Without it a `BACnetServer` never dials
@@ -7487,8 +7488,10 @@ deleted.
 
 The key is never in the file; `sc_client_key` is always the key. The path is resolved
 against the current directory when the server is made. Keep its directory
-writable by this process's user alone, as a directory or file that others can
-write to is refused. Give each server a storage path of its own: two servers,
+writable by this process's user alone. On Unix a directory or file that others
+can write to is refused. On Windows nothing checks who can write the file or
+its directory (no access control list is read; the check is #3113), so keep
+that directory to the device's own account. Give each server a storage path of its own: two servers,
 or two processes, must not share one, since each would run what the other
 saved.
 
