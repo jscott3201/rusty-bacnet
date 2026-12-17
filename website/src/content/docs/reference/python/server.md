@@ -3275,10 +3275,96 @@ def sc_port_activation(self) -> Awaitable[ScPortActivationStatus]
 ```
 
 Whether changes to the server's BACnet/SC Network Port go into
-effect, and when they don't, why (#2852). Read it after `start()`:
-a server whose certificate storage refuses a save starts all the
-same, with the port read-only. RuntimeError before start and after
-stop.
+effect, and when they don't, why (#2852); and how many saves that
+were to put storage back after a refused activation failed
+(`storage_rollback_failures`). Read it after `start()`: a server
+whose certificate storage refuses a save starts all the same, with
+the port read-only. RuntimeError before start and after stop.
+
+### BACnetServer.stage_sc_certificate
+
+```python
+def stage_sc_certificate(
+    self,
+    port: int,
+    slot: Literal["operational", "issuer-1", "issuer-2"],
+    pem: bytes | str,
+) -> Awaitable[None]
+```
+
+Stage `pem` in `slot` of the server's own BACnet/SC port
+`port`, an instance (#2852). It replaces what the slot's File
+holds, as File\_Size 0 and then the certificate would, and waits,
+Changes\_Pending reading TRUE, until `activate_sc_port` or a peer's
+ReinitializeDevice puts it in force. `pem` is one PEM certificate;
+an empty one empties the slot. No `sc_port_change_policy` is
+asked: the application owns the device. The change is logged and
+audited as from the local device. A node's server
+(`BACnetNode.server`) has the same calls.
+
+A wrong type raises TypeError and a slot name ValueError, when the
+call is made. On await: ValueError for an instance with no BACnet/SC
+port; `BacnetScPortRefusedError` when the port takes no change
+(`reason`: `"activation_off"`, `"takes_no_changes"` or
+`"hub_lent"`); `BacnetProtocolError` for octets the TLS library
+doesn't read as one certificate (SECURITY / CERTIFICATE\_MALFORMED)
+or too long for the File (OBJECT / FILE\_FULL); `BacnetStateError`
+before start, while the server stops and after.
+
+### BACnetServer.stage_sc_direct_connect
+
+```python
+def stage_sc_direct_connect(
+    self,
+    port: int,
+    *,
+    initiate: Optional[bool] = None,
+    accept: Optional[bool] = None,
+) -> Awaitable[None]
+```
+
+Stage one of the BACnet/SC port `port`'s direct-connect
+settings (#2852): `initiate` (SC\_Direct\_Connect\_Initiate\_Enable)
+or `accept` (SC\_Direct\_Connect\_Accept\_Enable), one per call. It
+waits as a staged certificate does. Neither or both raise ValueError
+when the call is made; a setting the link was not built for raises
+`BacnetProtocolError` (PROPERTY / WRITE\_ACCESS\_DENIED) on await,
+and the rest as `stage_sc_certificate`.
+
+### BACnetServer.validate_sc_port
+
+```python
+def validate_sc_port(self, port: int) -> Awaitable[ScPortVerdict]
+```
+
+Have the BACnet/SC port `port`'s link judge what waits, changing
+nothing, as a peer's VALIDATE\_CHANGES does, and return its verdict,
+which the port's Command\_Validation\_Result then reads (#2852). A
+write that lands after the copy the link judged makes it OBJECT /
+BUSY. On await, the refusals of `stage_sc_certificate`.
+
+### BACnetServer.activate_sc_port
+
+```python
+def activate_sc_port(self, port: int) -> Awaitable[None]
+```
+
+Put what waits on the BACnet/SC port `port` in force, as a
+peer's ReinitializeDevice ACTIVATE\_CHANGES would, without its
+password, policy and `on_reinitialize` (#2852): the link prepares
+what waits, storage keeps it, and the link then connects again
+under it. A refusal leaves the changes waiting and the connections
+as they were, and saves storage back to what runs. When that save
+fails, storage keeps the refused set, which the next start would
+run: it is logged at warning and counted in `sc_port_activation()`'s
+`storage_rollback_failures`.
+
+On await: `BacnetScPortRefusedError` with `reason`
+`"nothing_waits"` when nothing waits on the port;
+`BacnetProtocolError` for a set the link refuses (PROPERTY /
+INVALID\_CONFIGURATION\_DATA), a change that moved on since it was
+prepared, or storage's failure; and the other refusals of
+`stage_sc_certificate`.
 
 ### BACnetServer.sc_npdu_drop_counts
 
@@ -3783,12 +3869,21 @@ what the storage said, and both are None in every other state. Storage
 that can never keep a change refuses the start at 24 instead.
 `"other"` is a reason this release has no name for.
 
+`storage_rollback_failures` counts, since start, the saves that were
+to put storage back to what runs after an activation was refused (by
+`on_reinitialize`, or by the link once storage kept the set) and
+failed, each also logged at warning. Above zero, storage holds a refused
+set, and the next start runs it in place of what runs now: fix the
+storage, then activate a set before the device restarts so that the two
+agree again, or accept that the restart puts the refused set in force.
+
 Keys:
 
 - `activates: bool`
 - `state: Literal["activates", "not_configured", "no_port_takes_changes", "storage_refused", "other"]`
 - `port: int | None`
 - `error: str | None`
+- `storage_rollback_failures: int`
 
 ## ScNpduDropCounts
 

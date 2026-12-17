@@ -51,7 +51,7 @@ pub(crate) fn dcc_configuration(
             ));
         }
     };
-    crate::reinitialize::password_limit("dcc_password", password)?;
+    crate::reinitialize::password_limit("dcc_password", password.as_deref())?;
     policy
         .validate(password)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;

@@ -903,6 +903,85 @@ ask only the instances between them: give both or neither.
 | `.duplicate` | True when another address claims the same instance: name it by address or by the row |
 | `.entry` | Its [`DiscoveredDevice`](#discovereddevice) row |
 
+### A BACnet/SC port's certificates
+
+A device that claims protocol revision 24 lets a peer replace the certificates
+its BACnet/SC port runs on, when its policy allows the peer (#2852). A
+`Device` does it in three steps, each a call of its own, so a program sees what
+one did before it takes the next:
+
+```python
+device = await client.device("02:00:00:00:00:06")
+files = await device.sc_port("network-port:1")
+await device.stage_sc_certificate(files, "operational", renewed_pem)
+await device.stage_sc_certificate(files, "issuer-2", new_ca_pem)
+validation = await device.validate_sc_port(files.port)
+if validation.verdict.passed:
+    await device.activate_changes(password=password)
+else:
+    print(validation.verdict)  # "failed: ..." with what the device said
+```
+
+- `sc_port(port)` reads the port as an `ScPortFiles`: its `address`, its
+  `port`, the File of each slot (`certificates`, or `file(slot)`), the
+  `signing_request` File and whether `changes_pending`. A port that isn't a
+  BACnet/SC port of revision 24 raises `BacnetNotScPortError`, one that names
+  no certificate File `BacnetNoCertificateFilesError`.
+- `stage_sc_certificate(files, slot, pem)` puts one PEM certificate, as bytes
+  or str, in `"operational"`, `"issuer-1"` or `"issuer-2"`: File_Size 0, then
+  the certificate. It is checked first, and nothing is sent when the slot
+  doesn't take it: an operational certificate is not a CA's, an issuer's is,
+  and either is one PEM block the TLS library reads (`ValueError`). It returns
+  an `ScStagedCertificate` with the `sha256` fingerprint of what went. The
+  certificate waits on the port until an activation.
+- `validate_sc_port(port)` writes VALIDATE_CHANGES to the port's Command and
+  reads its Command_Validation_Result: an `ScPortValidation` whose `verdict`,
+  an `ScPortVerdict`, says whether the changes `passed`, with the `health`
+  value (`timestamp`, `result`, `property`, `details`), and reads as words with
+  `str()`.
+- `activate_changes(*, password=None)` sends ReinitializeDevice
+  ACTIVATE_CHANGES. The port then drops its connections and connects again
+  under the new set, so a client that reaches the device through it loses it
+  until then, or for good when the new set doesn't fit its hub. The password is
+  taken for the one call, stored on no object, and is in no message, `repr` or
+  log line. The binding checks it on your str and makes no copy of a refused
+  one (a UTF-8 form CPython may cache inside the str stays with that object,
+  which is yours). It clears its one copy of an accepted password when the
+  call's Future ends; the copies made while the request is encoded and awaits
+  its answer are ordinary memory, not cleared.
+
+There is no call that does all three: a stage left half done, or an activation
+that cuts the client off, is for the program to see and decide on.
+
+What a stage raises says what the File holds. The faults of a stage that
+went out are `BacnetScPortError` subclasses, with the request's own exception
+as `__cause__`; a refusal of File_Size 0 raises as any write's refusal, and a
+bad argument as any call's:
+
+| Raised | The File |
+|--------|----------|
+| `ValueError`, `TypeError` | As it was: nothing sent |
+| `BacnetOtherDeviceError` | As it was: `files` was read at another address (`read_at`) than the handle sends to (`sends_to`); read the port again |
+| `BacnetCertificateUnsendableError` | As it was: the certificate's write could not go, such as too long for a device that takes no segments |
+| `BacnetProtocolError`, `BacnetRejectError` | As it was: the device refused File_Size 0 |
+| `BacnetFileEmptiedError` | Empty: the device took File_Size 0 and refused the certificate |
+| `BacnetFileMayBeEmptyError` | Not known: a write ended without the device's answer (no answer, an Abort, a failure before it went). `emptied` is True when File_Size 0 was confirmed. Stage the certificate again |
+| `asyncio.CancelledError`, `TimeoutError` | Not known: the call was cancelled, by a task's `cancel()` or `asyncio.wait_for` running out, perhaps after the device took File_Size 0. Read the port with `sc_port` (its `changes_pending`) and stage the certificate again |
+
+An Abort is not the device's answer to a write, so it is a
+`BacnetFileMayBeEmptyError` with a `BacnetAbortError` as its cause, never a
+`BacnetFileEmptiedError`. None of these classes is a `BacnetTimeoutError`, even
+over a timeout, so a retry on timeouts leaves them alone. After the device took
+VALIDATE_CHANGES, a read of the verdict that failed raises
+`BacnetVerdictUnreadError`: read the port's Command_Validation_Result again.
+
+A cancelled call stops waiting, and the request it sent may still take effect.
+A cancelled `validate_sc_port` may have had its Command taken, which changes
+nothing but the verdict: validate again. A cancelled `activate_changes` may
+have started the activation, and the device may be about to drop its
+connections: wait for it to come back, then read the port with `sc_port`,
+whose `changes_pending` is False once the changes went into effect.
+
 ### High-level errors
 
 | Raised | When |
@@ -919,6 +998,7 @@ ask only the instances between them: give both or neither.
 | `BacnetStateError` (also `RuntimeError`) | The client or its link refused the request for its state before it went: the client not started yet, stopping or stopped, the link stopped, or a router-application client's router closed. `state` says which (`"not_running"` for a client not started, #2819). Nothing was sent, and the device wasn't asked. A request that went out before its link stopped raises `BacnetError` whose message says the device may have carried it out |
 | `BacnetReadBackError`, `BacnetNoPriorityArrayError` | A relinquish the device acknowledged whose read back failed, or found no Priority_Array |
 | `BacnetPagingError` | A device broke a paged read's rules. No call pages yet |
+| `BacnetScPortError` and its subclasses | A step on a BACnet/SC port's certificates; see [A BACnet/SC port's certificates](#a-bacnetsc-ports-certificates) |
 
 In a `read_many`, a property's failure is its `Reading.error`, and a device
 going silent or a link failing after the first rows is `Readings.stopped`:
@@ -2790,7 +2870,12 @@ and `direct_issuer` / `direct_issuer_index`: whether, and which, peer-trust
 certificate signed the identity leaf directly (`"direct"` with its zero-based
 index, `"not_direct"`, `"unknown"`, or `"not_assessed"` without peer trust).
 Each certificate also carries `spki_sha256`, the key pin `sc_hub_key_pins`
-takes (see [SC hub name check and key pins](#sc-hub-name-check-and-key-pins)).
+takes (see [SC hub name check and key pins](#sc-hub-name-check-and-key-pins)),
+and `ca`, what its basic constraints say (#2852): `"ca"`, `"not_ca"`,
+`"absent"` (no such extension, which TLS reads as not a CA's), `"unreadable"`,
+`"too_many_extensions"`, or `"not_assessed"` when it doesn't parse. A
+certificate staged in a BACnet/SC port's operational slot must not be a CA's,
+and one in an issuer slot must be.
 These are advisory observations and do not change startup acceptance. See
 [the bounds, error contract and examples](sc-offline-inspection.md).
 
@@ -7414,13 +7499,51 @@ saved.
 that another start may not meet, such as a full disk or a directory this user
 can't write to. So read `await server.sc_port_activation()` (a node's is
 `node.server.sc_port_activation()`) after it: `{"activates": True, "state":
-"activates", "port": None, "error": None}` when peers' changes go into effect,
-and otherwise why not.
+"activates", "port": None, "error": None, "storage_rollback_failures": 0}` when
+peers' changes go into effect, and otherwise why not.
 
 The port's signing request File holds a certificate signing request for the key
 in use, made at start and again when a new operational certificate goes into
-effect. There is no Python call yet for the application itself to change the
-port's certificates (#2852).
+effect. The application changes its own port's certificates with the calls
+below; a client changes another device's with a `Device`'s
+([A BACnet/SC port's certificates](#a-bacnetsc-ports-certificates)).
+
+#### The application's own port
+
+The server changes its own BACnet/SC port in the same three steps a peer takes,
+without the peer's policy, password and `on_reinitialize`, since the
+application owns the device (#2852). Each change is logged and audited as from
+the local device. A node's server, `node.server`, has the same calls.
+
+```python
+await server.stage_sc_certificate(2, "operational", renewed_pem)
+await server.stage_sc_certificate(2, "issuer-2", new_ca_pem)
+verdict = await server.validate_sc_port(2)
+if verdict.passed:
+    await server.activate_sc_port(2)
+```
+
+- `stage_sc_certificate(port, slot, pem)` replaces what the slot's File holds
+  and waits, as a peer's two writes would. An empty `pem` empties the slot.
+  Octets the TLS library doesn't read as one certificate raise
+  `BacnetProtocolError` (SECURITY / CERTIFICATE_MALFORMED).
+- `stage_sc_direct_connect(port, *, initiate=None, accept=None)` stages one
+  direct-connect setting per call.
+- `validate_sc_port(port)` has the link judge what waits, changing nothing, and
+  returns the `ScPortVerdict` the port's Command_Validation_Result then reads.
+- `activate_sc_port(port)` puts what waits in force: the link prepares it,
+  storage keeps it, and the link connects again under it. A refusal leaves the
+  changes waiting and the connections as they were, and saves storage back to
+  what runs. When that save fails, storage keeps the refused set: see
+  `storage_rollback_failures` in `sc_port_activation()`.
+
+`port` is the Network Port's instance; one with no BACnet/SC port raises
+`ValueError`. A port that takes no change raises `BacnetScPortRefusedError`,
+whose `reason` is `"activation_off"` (the start decided changes can't take
+effect: see `sc_port_activation()`), `"takes_no_changes"` (a claim below 24, or
+a link that can't change), `"hub_lent"` (a port that lends a hub runs the hub's
+configuration) or, for an activation, `"nothing_waits"`. Before `start()`,
+while the server stops and after, the calls raise `BacnetStateError`.
 
 ### Registered B/IP Network Port
 
@@ -8125,13 +8248,23 @@ in [DCC policy](dcc-policy.md#password-throttle).
 #### `sc_port_activation() -> ScPortActivationStatus`
 
 Whether changes to the server's BACnet/SC Network Port go into effect, as its
-start decided (#2852): a dict with `activates`, `state`, `port` and `error`,
-typed as the `ScPortActivationStatus` TypedDict in the stub. `state` is
-`"activates"`, `"not_configured"`, `"no_port_takes_changes"` or
-`"storage_refused"`, whose `port` and `error` name the Network Port and what
-its storage said when a save failed, on a full disk say. Storage that can never
-keep a change refuses the start at revision 24 instead. It raises `RuntimeError` before start and after stop. See
+start decided (#2852): a dict with `activates`, `state`, `port`, `error` and
+`storage_rollback_failures`, typed as the `ScPortActivationStatus` TypedDict in
+the stub. `state` is `"activates"`, `"not_configured"`,
+`"no_port_takes_changes"` or `"storage_refused"`, whose `port` and `error` name
+the Network Port and what its storage said when a save failed, on a full disk
+say. Storage that can never keep a change refuses the start at revision 24
+instead. It raises `RuntimeError` before start and after stop. See
 [Certificates a peer can change](#certificates-a-peer-can-change).
+
+An activation that is refused after storage kept the new set, by
+`on_reinitialize` or by the link, saves storage back to what runs.
+`storage_rollback_failures` counts, since start, those saves that failed, each
+also logged at warning. Above zero, storage holds a set that was refused after
+it passed the link's checks, and the next start runs it in place of what runs
+now. Fix the storage (a full disk, a directory this user can't write),
+then activate a set before the device restarts, so that storage and what runs
+agree again, or accept that the restart puts the refused set in force.
 
 #### `device_binding_conflicts() -> int`
 
@@ -8259,6 +8392,7 @@ All BACnet errors are raised as Python exceptions:
 | `BacnetWriteDeniedError` | The client's `write_policy` refuses the priority a `Device.write` or a `relinquish` names; nothing was sent. `priority`, `relinquish`, `object_id`, `property_id` and `array_index` say what it named (see [the write policy](#the-write-policy)) |
 | `BacnetReadBackError` | The device acknowledged a `relinquish`, which took effect, but the read after it failed; `written` is the relinquish and `__cause__` the read's error. Not a `BacnetTimeoutError` |
 | `BacnetNoPriorityArrayError` | A `BacnetProtocolError` (PROPERTY / UNKNOWN_PROPERTY): the device says the object has no Priority_Array. `object_id` is the object, and `written` the NULL a `relinquish` sent first (None from `priority_array`) |
+| `BacnetScPortError` | A step on a BACnet/SC port's certificates failed (#2852); its subclasses say what the step did: `BacnetNotScPortError` and `BacnetNoCertificateFilesError` (not such a port), `BacnetOtherDeviceError` and `BacnetCertificateUnsendableError` (nothing sent), `BacnetFileEmptiedError` (the File empty), `BacnetFileMayBeEmptyError` (not known; `emptied` says whether File_Size 0 was confirmed), `BacnetVerdictUnreadError` (the verdict's read failed) and `BacnetScPortRefusedError` (the application's own call refused; `reason` says why). `__cause__` is the request's own error. Not a `BacnetTimeoutError` (see [A BACnet/SC port's certificates](#a-bacnetsc-ports-certificates)) |
 | `BacnetTransportError` | A socket or I/O failure: a bind or listen that fails (B/IP, B/IPv6, `ScHub.start`), a failed SC dial. Also an `OSError` |
 | `BacnetStateError` | A call refused for the state its component was in (#1833): a client, server, endpoint, router or hub called before its start, while or after it stops, or started twice (#2819); a send on a transport that isn't started or has stopped, a router-application client's router closed, a channel closed under the call, a BACnet/SC node whose hub isn't connected. Nothing was done, and the link didn't fail. Also a `RuntimeError`. `state` is `"not_running"` (not started, or stopped and able to start again), `"closed"` (stopped for good), `"stopping"` (a stop under way, a stop that failed and awaits another `stop()`, or an abort waiting for it), `"already_started"` (a second start, or a change only a component not started yet takes, such as adding objects) or `"not_connected"`. A request that went out before the client or its link stopped under it raises `BacnetError` instead, whose message says the device may have carried it out (a `write_bdt` or `delete_fdt_entry` may have changed the table) |
 | `BacnetRouterCloseError` | A `BACnetRouter`'s cleanup failed; `failures` holds a tuple of `RouterCleanupFailure` records (see [B/IP router](#bip-router)) |

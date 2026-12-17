@@ -2726,8 +2726,82 @@ CLI's `sc-cert` command.
   its connections.
 
 **For later.** Python's stage, validate and activate (the rest of part
-2b); emptying an issuer slot; DISCARD_CHANGES and GENERATE_CSR_FILE
+2b, §6.23); emptying an issuer slot; DISCARD_CHANGES and GENERATE_CSR_FILE
 (#2862).
+
+### 6.23 As built (PR 3c, part 2b: Python)
+
+- *The client's steps* are four `Device` calls over the Rust ones, under
+  the same names: `sc_port` returns an `ScPortFiles`,
+  `stage_sc_certificate(files, slot, pem)` an `ScStagedCertificate`,
+  `validate_sc_port` an `ScPortValidation` holding an `ScPortVerdict`,
+  and `activate_changes(*, password=None)` the address it went to. There
+  is no call that runs them on (§6.22's decision). A slot is its CLI name
+  (`"operational"`, `"issuer-1"`, `"issuer-2"`) and a PEM bytes or str.
+  The PEM is checked with `check_certificate` when the call is made, so a
+  certificate the slot doesn't take raises ValueError before a Future
+  exists. The verdict reads as words with `str()`, its health as the
+  `Health` mapping the rows use, and its octets only when they don't
+  decode.
+- *The password* is taken per call and stored on no object. The binding
+  checks it as ReinitializeDevice's is, with no echo in the refusal, on
+  the caller's str, and makes no copy of a refused one. Reading the str
+  may make CPython build and cache a UTF-8 form inside it, as the old
+  `String` extraction did too; that object is the caller's. The
+  binding's one copy of an accepted password is cleared when the call's
+  Future ends, however it ends. That is the
+  binding's part only: `bacnet-ops` copies it into the request, and the
+  request's encoding and the copy kept for a retry are ordinary memory,
+  not cleared. A test checks every message, `repr` and log line, down to
+  TRACE, of a run with a right and a wrong one.
+- *Cancellation.* The bridge aborts a call's Future when its asyncio
+  Future is done, so a call cancelled by a task's `cancel()` or by
+  `asyncio.wait_for` raises CancelledError or TimeoutError, never a
+  fault, and what it had sent may still take effect: a stage may have
+  emptied the File, a validation may have had its Command taken, and an
+  activation may have started. The stubs and the guide say so with the
+  faults, and say what to do: read the port with `sc_port` and stage
+  again, validate again, or wait for the device and read
+  `changes_pending`. A test cancels a stage held between its two writes
+  and reads the File empty and the change waiting.
+- *The faults* are one tree under `BacnetScPortError`, one class per
+  `ScPortFault`, each with the fault's facts as attributes and the
+  request's own exception as `__cause__`. Nothing sent is
+  `BacnetOtherDeviceError` (`read_at`, `sends_to`, in the link's address
+  form) or `BacnetCertificateUnsendableError`; the File empty is
+  `BacnetFileEmptiedError`; not known is `BacnetFileMayBeEmptyError` with
+  `emptied`; an unread verdict is `BacnetVerdictUnreadError`. `ops_err`
+  maps a fault before its timeout rule, so none of them is a
+  `BacnetTimeoutError`, and an Abort under a stage stays a
+  `BacnetAbortError` cause of a `BacnetFileMayBeEmptyError`. A refusal of
+  File_Size 0 is the device's answer and raises as a write's.
+- *The application's own port* has `BACnetServer.stage_sc_certificate`,
+  `stage_sc_direct_connect`, `validate_sc_port` and `activate_sc_port`
+  over `ScPortControl`; `node.server` is the same class. The port's
+  refusals that a caller acts on are `BacnetScPortRefusedError` with a
+  `reason` (`activation_off`, `takes_no_changes`, `hub_lent`,
+  `nothing_waits`); an unknown port is ValueError, a stopped server
+  `BacnetStateError`, and the link's own refusal the device's Error as
+  `BacnetProtocolError`. The verdict goes through `Verdict::of` on the
+  health's encoding, so both paths share one rule for what passes.
+- *A failed roll-back* is exposed (Decision (lead, 2026-12-17)):
+  `sc_port_activation()`'s dict carries `storage_rollback_failures`, the
+  server's count under the Rust accessor's name, since start. Above zero,
+  storage holds a set refused after it passed the link's checks, which
+  the next start would run. A test makes the roll-back's save fail with a
+  handler that makes the storage's directory read-only and then refuses
+  the activation (Unix, not as root).
+- *The inspection* gives `ScInspectedCertificate.ca` as the vocabulary's
+  text, as its other fields are.
+- *Tests.* The faults run over real TLS against a device at 24 in
+  `tests/test_sc_port_steps.py`: an Error at each write from the device's
+  policy, an Abort of the certificate from the AtomicWriteFile budget and
+  of File_Size 0 from request admission while the policy holds another
+  write, and an unread verdict from a relay that the policy holds, from
+  its own thread, once it has seen the Command. No assertion waits on a
+  short timeout: the client waits a second for each answer, a Command
+  sent again before the hold only asks the policy again, and the
+  admission test makes its certificate before it holds a write.
 
 ## 7. Identity
 

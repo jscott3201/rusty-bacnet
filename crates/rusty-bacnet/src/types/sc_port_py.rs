@@ -156,7 +156,7 @@ pub(super) fn failed_request_to_py<'py>(
 }
 
 /// Current_Health or Command_Validation_Result, the `Health` mapping.
-pub(super) fn health_to_py<'py>(
+pub(crate) fn health_to_py<'py>(
     py: Python<'py>,
     value: &BACnetHealth,
 ) -> PyResult<Bound<'py, PyDict>> {

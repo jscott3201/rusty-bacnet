@@ -300,6 +300,7 @@ SAMPLES: dict[str, object] = {
     "connect/bacnet-sc.md::{": Skip("G", "the content of a resource, shown as an example"),
     "connect/bacnet-sc.md::import asyncio": ApiCheck(),
     "connect/bacnet-sc.md::# One BACnet/SC node: a server and a client on one hub connection.": ApiCheck(),
+    "connect/bacnet-sc.md::# Renew a device's BACnet/SC certificates: each step is its own call.": ApiCheck(),
     "connect/ipv6.mdx::bacnet --ipv6 --ipv6-interface 2001:db8::20 --device-instance 4321 read "
     "'[2001:db8::10]:47808' dev:1234 object-name": Parse(),
     "connect/ipv6.mdx::import asyncio": ApiCheck(),

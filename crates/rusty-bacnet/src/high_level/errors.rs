@@ -18,7 +18,8 @@
 //!
 //! The last two carry the acknowledged write as `written`, so a caller
 //! tells "sent" from "not sent" without parsing text, and never sends a
-//! relinquish twice.
+//! relinquish twice. A BACnet/SC port's certificate steps raise their own
+//! (`sc_port_errors`).
 
 use bacnet_ops::device::Answer;
 use bacnet_ops::error::PagingFault;
@@ -62,6 +63,13 @@ const DENIED_ATTRIBUTES: [&str; 5] = [
 /// device's address in `style`, the client's link's. Futures call this on
 /// binding threads, so attributes are set through the exit gate.
 pub(crate) fn ops_err(error: OpsError, style: AddressStyle) -> PyErr {
+    // A BACnet/SC port step's fault before the timeout below: what the
+    // step did (a File emptied, or perhaps emptied) is the fact a caller
+    // needs, and a timeout underneath is its `__cause__` (#2852).
+    let error = match error {
+        OpsError::ScPort(fault) => return super::sc_port_errors::fault_err(fault, style),
+        error => error,
+    };
     let message = error.to_string();
     let not_confirmed = error.not_confirmed_text(&|address| address.styled(style));
     // A request that timed out, however the client reported it (the
