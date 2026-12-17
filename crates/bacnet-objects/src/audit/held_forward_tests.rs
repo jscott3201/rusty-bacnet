@@ -17,7 +17,7 @@ use super::{
     AuditBatchStage, AuditLogForwarding, AuditLogObject, ConfirmedAuditNotificationOutcome,
     MAX_HELD_NOTIFICATION_OCTETS,
 };
-use crate::host::OwedForward;
+use crate::host::{AuditStatusUpdates, OwedForward};
 use crate::log_persistence::{LockPolicy, MemoryLogFiles};
 use crate::traits::{AuditLog, Timed};
 

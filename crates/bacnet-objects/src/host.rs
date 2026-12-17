@@ -73,6 +73,7 @@
 //!   [delivery token](AuditDeliveryToken) and
 //!   [change sink](AuditReporterChangeSink): what a runtime reads of a
 //!   Reporter, and how it takes the changes to one.
+//!   [`AuditStatusUpdates`] is how it changes the status.
 //! - [`TargetAuditAssociation`], [`SelectedAuditReporter`],
 //!   [`AuditPolicyResolution`] and [`EffectiveAuditPolicy`]: which Reporter
 //!   reports an operation, and whether it does.
@@ -104,7 +105,10 @@ pub use crate::database::membership::{MembershipWaker, MembershipWork};
 pub use crate::database::revision::Serving;
 pub use crate::device::audit_recipient::{AuditRecipientChangeSink, AuditWriteSource};
 use crate::traits::BACnetObject;
-pub use audit::{AuditPolicyResolution, AuditReporterRuntime, AuditReporterState, DeviceRuntime};
+pub use audit::{
+    AuditPolicyResolution, AuditReporterRuntime, AuditReporterState, AuditStatusUpdates,
+    DeviceRuntime,
+};
 
 /// Keeps the host traits to this crate's own types.
 pub(crate) mod sealed {

@@ -44,7 +44,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use bacnet_client::host::{AuditTarget, AuditedRequest, SourceAuditor};
-use bacnet_objects::host::{AuditDeliveryToken, AuditReporterState, EventNumbers};
+use bacnet_objects::host::{
+    AuditDeliveryToken, AuditReporterState, AuditStatusUpdates, EventNumbers,
+};
 use bacnet_types::bitstring::BACnetPriorityFilter;
 use bytes::Bytes;
 

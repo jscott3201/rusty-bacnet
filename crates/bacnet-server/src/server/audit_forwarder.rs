@@ -5,7 +5,7 @@ use super::event_recipient_route::{ConfirmedRecipientRoute, RecipientRoute};
 use super::notification_transactions::{NotificationWorkerResult, run_notification_worker};
 use super::*;
 use bacnet_objects::database::LocalDevice;
-use bacnet_objects::host::{AuditLogForwarding, OwedForward};
+use bacnet_objects::host::{AuditLogForwarding, AuditStatusUpdates, OwedForward};
 use bacnet_types::constructed::BACnetAuditNotification;
 use tokio::sync::OwnedSemaphorePermit;
 

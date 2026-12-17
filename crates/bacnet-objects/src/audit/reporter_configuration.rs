@@ -43,6 +43,7 @@ impl AuditReporterObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::AuditStatusUpdates;
     #[test]
     fn audit_reporter_configuration_aba_invalidates_delivery_authority_and_failed_updates_do_not() {
         let mut reporter = AuditReporterObject::new(1, "AR").unwrap();

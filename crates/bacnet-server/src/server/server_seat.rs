@@ -332,6 +332,8 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
     }
 }
 
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for ServerBuilder<T> {}
+
 impl<T: TransportPort + 'static> crate::host::NodeServerBuilder for ServerBuilder<T> {
     fn node_facts(&self) -> NodeBuilderFacts {
         NodeBuilderFacts {
@@ -567,6 +569,8 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         .await
     }
 }
+
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for SeatedServerBuilder<T> {}
 
 impl<T: TransportPort + 'static> crate::host::NodeSeatedServerBuilder for SeatedServerBuilder<T> {
     fn node_identity(mut self, identity: bacnet_objects::DeviceIdentity) -> Self {

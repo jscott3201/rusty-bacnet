@@ -1,6 +1,6 @@
 //! Per-element pre-state selection and successful policy-change exceptions.
 use super::*;
-use bacnet_objects::host::{AuditPolicyResolution, AuditReporterState};
+use bacnet_objects::host::{AuditPolicyResolution, AuditReporterState, AuditStatusUpdates};
 use bacnet_objects::property_metadata::has_property;
 use bacnet_types::error::RemoteError;
 

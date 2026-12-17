@@ -9,6 +9,58 @@
 //! Applications build a server with [`ServerBuilder`](crate::server::ServerBuilder),
 //! or a node with `bacnet-endpoint`, and use their public API instead.
 //!
+//! The traits are sealed: they are implemented for this crate's own builders
+//! and server only, and run where those types keep their state.
+//!
+//! A type of another crate can hold a seated builder and call a sealed
+//! trait's methods on it:
+//!
+//! ```
+//! use bacnet_server::host::{NodeSeatedServerBuilder, ReinitializeAudit};
+//! use bacnet_server::server::SeatedServerBuilder;
+//! use bacnet_transport::bip::BipTransport;
+//! use bacnet_types::primitives::ObjectIdentifier;
+//!
+//! struct Mine(SeatedServerBuilder<BipTransport>);
+//!
+//! impl Mine {
+//!     fn node_registered_port(self, oid: ObjectIdentifier) -> Self {
+//!         Self(self.0.node_registered_port(oid))
+//!     }
+//!     fn on_accepted_reinitialize(self, observer: ReinitializeAudit) -> Self {
+//!         Self(self.0.on_accepted_reinitialize(observer))
+//!     }
+//! }
+//! ```
+//!
+//! but it can't implement one. This is the same example with the trait's
+//! `impl` in place of the inherent one:
+//!
+//! ```compile_fail,E0277
+//! use bacnet_server::host::{NodeSeatedServerBuilder, ReinitializeAudit};
+//! use bacnet_server::server::SeatedServerBuilder;
+//! use bacnet_transport::bip::BipTransport;
+//! use bacnet_types::primitives::ObjectIdentifier;
+//! use tokio::sync::oneshot;
+//!
+//! struct Mine(SeatedServerBuilder<BipTransport>);
+//!
+//! impl NodeSeatedServerBuilder for Mine {
+//!     fn node_identity(self, identity: bacnet_objects::DeviceIdentity) -> Self {
+//!         Self(self.0.node_identity(identity))
+//!     }
+//!     fn hold_requests_until(self, gate: oneshot::Receiver<()>) -> Self {
+//!         Self(self.0.hold_requests_until(gate))
+//!     }
+//!     fn node_registered_port(self, oid: ObjectIdentifier) -> Self {
+//!         Self(self.0.node_registered_port(oid))
+//!     }
+//!     fn on_accepted_reinitialize(self, observer: ReinitializeAudit) -> Self {
+//!         Self(self.0.on_accepted_reinitialize(observer))
+//!     }
+//! }
+//! ```
+//!
 //! - [`caller_waits`]: an application's call that needs a lock the server's
 //!   own work takes too, without the wait in the call's task (#2772).
 //! - [`network_port_registration`]: the registered B/IP or B/IPv6 Network
@@ -103,9 +155,15 @@ pub fn recipient_change_record(
     })
 }
 
+/// Keeps the host traits to this crate's own types.
+pub(crate) mod sealed {
+    /// Implemented beside each implementation of a host trait.
+    pub trait Sealed {}
+}
+
 /// What a node asks of a [`ServerBuilder`](crate::server::ServerBuilder)
 /// before its link starts (#2617), so a refusal leaves the link unstarted.
-pub trait NodeServerBuilder {
+pub trait NodeServerBuilder: sealed::Sealed {
     /// What the node checks of the builder before its link starts.
     fn node_facts(&self) -> NodeBuilderFacts;
 
@@ -145,7 +203,7 @@ pub trait NodeServerBuilder {
 /// What a node sets on a
 /// [`SeatedServerBuilder`](crate::server::SeatedServerBuilder) before it
 /// builds the server on its seat (#2617).
-pub trait NodeSeatedServerBuilder: Sized {
+pub trait NodeSeatedServerBuilder: sealed::Sealed + Sized {
     /// The node's Device identity, which the server serves when the seat
     /// carries the node's device settings (the endpoint's node gives
     /// both).
@@ -168,7 +226,7 @@ pub trait NodeSeatedServerBuilder: Sized {
 }
 
 /// What a node does with the server on its seat (#2617, #2766).
-pub trait NodeServer: Sized {
+pub trait NodeServer: sealed::Sealed + Sized {
     /// The pool the server's confirmed notifications take their invoke IDs
     /// and workers from: on a node's seat, the node's source Audit sends
     /// through it too, so the server completes and joins those records.

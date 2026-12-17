@@ -1,6 +1,7 @@
 //! Target-only association authority; selector membership is independent of filters.
 use super::*;
 use crate::collections::HashSet;
+use crate::host::AuditStatusUpdates;
 use crate::sync::Mutex;
 
 /// A Reporter chosen for an operation, as it was configured then.

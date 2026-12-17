@@ -1,6 +1,7 @@
 //! Atomic local Reporter-property changes through the existing notification owner.
 use super::audit_reporter::{DeliveryCompletion, deliver, encode_notification, small_value};
 use super::*;
+use bacnet_objects::host::AuditStatusUpdates;
 use bacnet_objects::{
     clock::ClockFrame,
     host::{

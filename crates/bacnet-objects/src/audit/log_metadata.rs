@@ -85,6 +85,7 @@ mod tests {
     use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, Time};
 
     use crate::clock::{ClockFrame, ClockReader};
+    use crate::host::AuditStatusUpdates;
     use crate::traits::BACnetObject;
 
     #[derive(Clone)]

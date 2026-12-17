@@ -3,6 +3,7 @@ use super::audit_reporter::{
     DeliveryCompletion, deliver, deliver_global_broadcast, encode_notification,
 };
 use super::*;
+use bacnet_objects::host::AuditStatusUpdates;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_objects::{
     clock::ClockFrame,

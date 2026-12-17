@@ -1,4 +1,5 @@
 //! Node-private source Audit ownership. No discovery cache or persistent outbox.
+use bacnet_objects::host::AuditStatusUpdates;
 use bacnet_objects::property_metadata::has_property;
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Weak};

@@ -1,5 +1,6 @@
 //! Shared one-attempt wire delivery and configuration-fenced health.
 use super::*;
+use bacnet_objects::host::AuditStatusUpdates;
 use bacnet_types::sync::MutexExt;
 
 pub(in crate::server) fn encode_notification(
