@@ -1234,7 +1234,9 @@ stderr; when the TUI ends the session it exits cleanly.
   link, that isn't owned by its user, SYSTEM or the Administrators
   group, or that lets anyone else list or change it or, through an
   inherit-only entry, read or change what is made in it (#2969; the error
-  shows the `icacls` commands to fix it). Reading is enough to do harm
+  shows the `icacls` commands to fix it). An OWNER RIGHTS entry is the
+  owner's, so it passes: a directory Python makes with mode 0o700 has one,
+  and so does a workspace made inside it (#3123). Reading is enough to do harm
   there: a file open to read can be locked, and a locked ledger or audit
   log stops every write. The TUI and `connect` both refuse a salt
   file that isn't a plain file, isn't owned by the user, grants anyone
@@ -1488,8 +1490,11 @@ stderr; when the TUI ends the session it exits cleanly.
   times, stale temporary files swept, and a corrupt, linked, non-file or
   readable-by-others nonce file refused. `attach/acl_tests.rs`
   (every platform): the owners and entries the salt file and the workspace
-  accept, and each forbidden right refused, in an inherit-only entry too.
-  `attach/win32_tests.rs` (Windows): a workspace junction refused. `attach/pipe_tests.rs`: every instance's refusal of remote
+  accept, and each forbidden right refused, in an inherit-only entry too;
+  the list Python's private directories carry accepted under each trusted
+  owner. `attach/win32_tests.rs` (Windows): a workspace junction refused,
+  and a workspace inside a directory Python made private accepted unless
+  that directory is open to Users. `attach/pipe_tests.rs`: every instance's refusal of remote
   clients and the first's claim on the name, a name already held under
   a chosen nonce refused with no nonce published, and the kernel's copy of
   the descriptor and label.
