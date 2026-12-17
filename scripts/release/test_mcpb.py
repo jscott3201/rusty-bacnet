@@ -25,7 +25,7 @@ import mcpb
 # and tools/list with the manifest's tools. MODE makes it misbehave.
 FAKE = textwrap.dedent('''\
     #!/usr/bin/env python3
-    import json, os, sys
+    import json, os, sys, time
     MODE = "{mode}"
     name = sys.argv[sys.argv.index("--profile") + 1]
     path = os.path.join(os.environ["BACNET_CONFIG_DIR"], "profiles", name + ".toml")
@@ -34,6 +34,8 @@ FAKE = textwrap.dedent('''\
             sys.exit(f"Error: no profile named {{name}}; run `bacnet mcp authorize --profile {{name}}`")
         if "authorized_transport" not in open(path).read():
             sys.exit(f"Error: not authorized; run `bacnet mcp authorize --profile {{name}}`")
+    if MODE == "refuses-workspace" and name == "smoke":
+        sys.exit("Error: the workspace is open to other users; MCP is not served from it")
     here = os.path.dirname(os.path.abspath(__file__))
     tools = json.load(open(os.path.join(here, "..", "manifest.json")))["tools"]
     notes = {{"readOnlyHint": True, "destructiveHint": False}}
@@ -55,6 +57,10 @@ FAKE = textwrap.dedent('''\
         else:
             result = {{"tools": listed}}
         print(json.dumps({{"jsonrpc": "2.0", "id": message["id"], "result": result}}), flush=True)
+        if MODE == "quits-after-initialize":
+            sys.exit(3)
+    if MODE == "lingers":
+        time.sleep(60)
 ''')
 
 
@@ -533,12 +539,46 @@ class SmokeTests(unittest.TestCase):
     def test_each_fault_fails(self):
         cases = {"writes": "tools/list gave", "unannotated": "not annotated read-only",
                  "destructive": "not annotated read-only",
-                 "chatty": "not JSON-RPC", "ignores-consent": "kept running"}
+                 "chatty": "not JSON-RPC", "ignores-consent": "kept running",
+                 "lingers": "still running 2.0 s after stdin closed, so killed",
+                 "quits-after-initialize": "(exit 3)",
+                 "refuses-workspace": "(exit 1)\nError: the workspace is open to other users"}
         for mode, want in cases.items():
             with self.subTest(mode=mode):
                 with self.assertRaises(mcpb.SmokeError) as caught, contextlib.redirect_stdout(io.StringIO()):
                     self.smoke(mode, timeout=2.0)
                 self.assertIn(want, str(caught.exception))
+
+    def test_a_server_that_stops_by_itself_is_waited_for_not_killed(self):
+        # On Windows a kill that reaches a server already exiting lets Popen
+        # return before the process is gone, its executable still in use
+        # when the directory is removed (#3123).
+        for mode in ("good", "quits-after-initialize", "refuses-workspace"):
+            with self.subTest(mode=mode):
+                bundle = self.bundle(mode)
+                with mock.patch.object(subprocess.Popen, "kill", side_effect=AssertionError("killed")), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    try:
+                        mcpb.smoke(bundle, timeout=5.0)
+                    except mcpb.SmokeError:
+                        pass
+
+    def test_a_directory_left_in_use_fails_beside_the_failure_before_it(self):
+        real = tempfile.TemporaryDirectory.cleanup
+
+        def in_use(tmp):
+            real(tmp)
+            raise PermissionError(13, "Access is denied", "bundle/server/bacnet")
+
+        for mode, wants in {"good": ["could not be removed", "Access is denied"],
+                            "refuses-workspace": ["open to other users", "could not be removed"]}.items():
+            with self.subTest(mode=mode):
+                bundle = self.bundle(mode)
+                with mock.patch.object(tempfile.TemporaryDirectory, "cleanup", in_use), \
+                        self.assertRaises(mcpb.SmokeError) as caught, contextlib.redirect_stdout(io.StringIO()):
+                    mcpb.smoke(bundle, timeout=5.0)
+                for want in wants:
+                    self.assertIn(want, str(caught.exception))
 
     def test_another_platforms_bundle_fails(self):
         files = Files(self, FAKE.format(mode="good").encode())

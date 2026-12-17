@@ -2530,7 +2530,12 @@ one failing doesn't cancel the others.
   authorize`; the authorized read-only profile
   [`mcpb/smoke-profile.toml`](../scripts/release/mcpb/smoke-profile.toml)
   must answer `initialize` with a read-only title and `tools/list` with
-  exactly the manifest's tools, each annotated read-only.
+  exactly the manifest's tools, each annotated read-only, then exit 0 once
+  its stdin closes. A server is ended by closing its stdin and waiting,
+  never by a kill first: on Windows a kill that reaches a server already
+  exiting returns before the process is gone, and its executable is then
+  still in use (#3123). A file in the scratch directory still in use when
+  it is removed fails the test, beside the failure before it, if any.
 - **Python suite** (Linux): `python -m unittest discover -s
   crates/rusty-bacnet/tests` against the installed cp312 wheel.
 - **glibc 2.17** (Linux):
@@ -2714,7 +2719,10 @@ was written; run it again by hand after a format change. The smoke profile
 records an authorization, because a host can't run `bacnet mcp authorize`;
 `crates/bacnet-cli/tests/mcp_stdio.rs` serves it on every CI run and compares
 its tools with the manifest's, so a change to the profile format or the
-tool list fails there before a release.
+tool list fails there before a release. It also checks that each server
+exits 0 within 5 seconds of its stdin closing, and on Windows serves the
+profile from a store made private as Python makes the smoke test's
+scratch directory (#3123).
 
 ### Builds
 
