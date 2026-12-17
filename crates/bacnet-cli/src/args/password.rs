@@ -16,7 +16,8 @@
 //!
 //! Each source has the flag's refusals: an empty password and one over
 //! [`MAX_PASSWORD_CHARS`] characters are refused before anything is sent,
-//! and no refusal repeats the password.
+//! and no refusal repeats the password. `sc-cert activate` refuses
+//! `--password-stdin` ([`STDIN_AT_A_TERMINAL`]).
 
 use std::ffi::OsString;
 use std::fmt;
@@ -117,6 +118,9 @@ pub(crate) fn resolve(
     sources: &mut dyn PasswordSources,
 ) -> Result<(), PasswordRefusal> {
     match &mut cli.command {
+        Some(super::Command::ScCert {
+            step: super::ScCertStep::Activate { password, .. },
+        }) if password.password_stdin => Err(PasswordRefusal(STDIN_AT_A_TERMINAL.to_owned())),
         Some(
             super::Command::Control { password, .. }
             | super::Command::Reinit { password, .. }
@@ -127,6 +131,14 @@ pub(crate) fn resolve(
         _ => Ok(()),
     }
 }
+
+/// Why `sc-cert activate` refuses `--password-stdin`, before anything is
+/// read: the step reads the device instance from the terminal, so its
+/// standard input is never a pipe, and a line typed there would echo.
+pub(crate) const STDIN_AT_A_TERMINAL: &str = "sc-cert activate takes no --password-stdin: \
+     the step is confirmed by typing the device instance at a terminal, so standard input is \
+     that terminal, not a pipe; give --password with no value to read BACNET_PASSWORD or to \
+     type the password at a prompt that doesn't echo it";
 
 /// A password refused before anything is sent. Its text never holds the
 /// password.

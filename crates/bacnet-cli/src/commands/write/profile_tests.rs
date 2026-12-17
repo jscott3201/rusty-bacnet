@@ -137,7 +137,7 @@ fn each_unusable_profile_is_refused_with_why() {
     );
     // So is each step of `sc-cert`, from its first release (#2852, #3110).
     let steps: [&'static [&'static str]; 2] = [
-        &["bacnet", "sc-cert", "activate", "10.0.0.1"],
+        &["bacnet", "sc-cert", "activate", "10.0.0.1", "2"],
         &["bacnet", "sc-cert", "validate", "10.0.0.1", "2"],
     ];
     for step in steps {
@@ -151,6 +151,7 @@ fn each_unusable_profile_is_refused_with_why() {
         "sc-cert",
         "activate",
         "10.0.0.1",
+        "2",
         "--profile",
         "lab",
     ];

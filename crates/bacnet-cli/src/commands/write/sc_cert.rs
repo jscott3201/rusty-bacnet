@@ -6,12 +6,13 @@
 //! Every step is for a person only: it goes once the device instance is
 //! typed at a terminal, and neither `--yes` nor `--accept-tier` covers it.
 //! A certificate is checked before any request is sent, discovery
-//! included. Each step is recorded as `sending` in the profile's audit log
-//! before its first write and is not sent when that record can't be
-//! written (#2969); its outcome is recorded after. Nothing goes in the
-//! ledger, as no step can be reverted from here. The records name the
-//! port, the File, the certificate's SHA-256 and whether a password went,
-//! never the File's text or the password.
+//! included. Every step reads its port first; an activation with nothing
+//! pending on it sends nothing. Each step is recorded as `sending` in the
+//! profile's audit log before its first write and is not sent when that
+//! record can't be written (#2969); its outcome is recorded after. Nothing
+//! goes in the ledger, as no step can be reverted from here. The records
+//! name the port, the File, the certificate's SHA-256 and whether a
+//! password went, never the File's text or the password.
 
 use std::error::Error;
 use std::future::Future;
@@ -50,8 +51,8 @@ pub(crate) struct Done {
     pub(crate) step: &'static str,
     /// How its request ended.
     pub(crate) outcome: Outcome,
-    /// What it says besides, as an object: the octets staged, a File left
-    /// empty, the verdict.
+    /// What it says besides, as an object: the octets staged, what a File
+    /// a stage stopped in holds, the verdict or why it wasn't read.
     pub(crate) said: Value,
     /// Why its outcome wasn't recorded in the audit log, when it wasn't.
     pub(crate) audit: Option<String>,
@@ -92,10 +93,7 @@ pub(crate) async fn send<T: TransportPort + 'static>(
         command: COMMAND,
         dangerous: workspace.dangerous,
     };
-    let mut fields = json!({ "step": step.name() });
-    if let Some(port) = step.port() {
-        fields["port"] = json!(port);
-    }
+    let mut fields = json!({ "step": step.name(), "port": step.port() });
     let pem = match step {
         ScCertStep::Stage { slot, pem, .. } => {
             fields["slot"] = json!(slot.name());
@@ -122,8 +120,19 @@ pub(crate) async fn send<T: TransportPort + 'static>(
         Err(why) => return Err(unsent(desk, &caller, fields, why).await),
     };
     fields["device"] = json!(instance);
-    if let (ScCertStep::Stage { slot, .. }, Some(files)) = (step, &files) {
+    if let ScCertStep::Stage { slot, .. } = step {
         fields["file"] = json!(object_label(files.file(*slot)));
+    }
+    // An activation with nothing pending puts nothing in force, and sends
+    // no password for it. A port that doesn't say goes to the device.
+    if let ScCertStep::Activate { .. } = step
+        && files.changes_pending == Some(false)
+    {
+        let why = format!(
+            "network-port {} has no pending changes, so there is nothing to activate",
+            step.port()
+        );
+        return Err(unsent(desk, &caller, fields, why).await);
     }
     // Present when one went, written as `[redacted]`, as the TUI's.
     if let ScCertStep::Activate { password, .. } = step
@@ -150,7 +159,7 @@ pub(crate) async fn send<T: TransportPort + 'static>(
     if let Err(refusal) = checked {
         return Err(refuse(desk, &caller, fields, refusal).await);
     }
-    let sending = || sent(&device, step, files.as_ref(), pem.as_deref());
+    let sending = || sent(&device, step, &files, pem.as_deref());
     let (outcome, said) = match recorded_first(desk, &caller, fields.clone(), sending).await {
         Ok(sent) => sent,
         Err(why) => {
@@ -197,11 +206,11 @@ fn certificate(slot: CertificateSlot, path: &Path) -> Result<(Vec<u8>, [u8; 32])
     use bacnet_types::sc_port::MAX_CERTIFICATE_PEM_OCTETS as MAX;
     let shown = || crate::output::screen(&path.display().to_string());
     let failed = |e: std::io::Error| format!("{}: {e}", shown());
-    if !std::fs::metadata(path).map_err(failed)?.is_file() {
-        return Err(format!("{} is not a regular file", shown()));
-    }
+    // Opened without waiting for a FIFO's other end, and the open file is
+    // what is checked, so a path swapped after a look can't stall it.
+    let file = crate::tui::profile::checks::open_regular(path)
+        .map_err(|why| format!("{} {why}", shown()))?;
     let mut pem = Vec::new();
-    let file = std::fs::File::open(path).map_err(failed)?;
     file.take(MAX as u64 + 1)
         .read_to_end(&mut pem)
         .map_err(failed)?;
@@ -231,9 +240,8 @@ fn certificate(_: CertificateSlot, _: &Path) -> Result<(Vec<u8>, [u8; 32]), Stri
 /// profile that doesn't allow device management.
 fn refusal(step: &ScCertStep, caller: &OneShot, interactive: bool) -> Option<Refusal> {
     let name = step.name();
-    if let Some(port) = step.port()
-        && ObjectIdentifier::new(ObjectType::NETWORK_PORT, port).is_err()
-    {
+    let port = step.port();
+    if ObjectIdentifier::new(ObjectType::NETWORK_PORT, port).is_err() {
         let message =
             format!("{COMMAND} {name}: no Network Port has instance {port}; nothing was sent");
         return Some(blocked(COMMAND, message));
@@ -274,12 +282,12 @@ fn why(step: &ScCertStep) -> Option<&'static str> {
     }
 }
 
-/// The device `step` names, its instance, its port's Files when the step
-/// names a port, and whether it is on the client's own network.
+/// The device `step` names, its instance, its port as read now, and
+/// whether it is on the client's own network.
 async fn found<T: TransportPort + 'static>(
     ops: &Client<T>,
     step: &ScCertStep,
-) -> Result<(Device<T>, u32, Option<ScPortFiles>, bool), String> {
+) -> Result<(Device<T>, u32, ScPortFiles, bool), String> {
     let to = crate::resolve_destination(ops.low_level(), &step.at().target)
         .await
         .map_err(|e| e.to_string())?;
@@ -291,64 +299,67 @@ async fn found<T: TransportPort + 'static>(
         Some(instance) => instance,
         None => device.resolve_instance().await.map_err(|e| e.to_string())?,
     };
-    let files = match step.port() {
-        Some(port) => {
-            let port =
-                ObjectIdentifier::new(ObjectType::NETWORK_PORT, port).map_err(|e| e.to_string())?;
-            Some(device.sc_port(port).await.map_err(|e| e.to_string())?)
-        }
-        None => None,
-    };
+    let port =
+        ObjectIdentifier::new(ObjectType::NETWORK_PORT, step.port()).map_err(|e| e.to_string())?;
+    let files = device.sc_port(port).await.map_err(|e| e.to_string())?;
     Ok((device, instance, files, to.address.is_local()))
 }
 
 /// Send `step` to `device`: its outcome, and what it says besides. A
-/// staged File left empty says so; a validation's verdict comes with it,
-/// or why it couldn't be read once the Command was taken.
+/// stage that failed after its File may have been emptied says what the
+/// File holds: `empty`, or `unknown` when a request had no answer. A
+/// validation's verdict comes with it, or why it couldn't be read once the
+/// Command was taken.
 async fn sent<T: TransportPort + 'static>(
     device: &Device<T>,
     step: &ScCertStep,
-    files: Option<&ScPortFiles>,
+    files: &ScPortFiles,
     pem: Option<&[u8]>,
 ) -> (Outcome, Value) {
-    match (step, files) {
+    match step {
         #[cfg(feature = "sc-tls")]
-        (ScCertStep::Stage { slot, .. }, Some(files)) => {
+        ScCertStep::Stage { slot, .. } => {
             let pem = pem.unwrap_or_default();
             match device.stage_sc_certificate(files, *slot, pem).await {
                 Ok(staged) => (Outcome::Ack, json!({ "octets": staged.octets })),
                 Err(OpsError::ScPort(ScPortFault::Emptied { source, .. })) => {
-                    (outcome(&source), json!({ "emptied": true }))
+                    (outcome(&source), json!({ "file_state": "empty" }))
                 }
+                Err(OpsError::ScPort(ScPortFault::MayBeEmpty { source, .. })) => {
+                    (outcome(&source), json!({ "file_state": "unknown" }))
+                }
+                Err(
+                    error @ OpsError::ScPort(
+                        ScPortFault::Unsendable { .. } | ScPortFault::OtherDevice { .. },
+                    ),
+                ) => (Outcome::NotSent(error.to_string()), json!({})),
                 Err(error) => (outcome(&error), json!({})),
             }
         }
-        (ScCertStep::Validate { .. }, Some(files)) => {
-            match device.validate_sc_port(files.port).await {
-                Ok(validation) => {
-                    let verdict = &validation.verdict;
-                    let said =
-                        json!({ "verdict": verdict.to_string(), "passed": verdict.passed() });
-                    (Outcome::Ack, said)
-                }
-                Err(OpsError::ScPort(ScPortFault::VerdictUnread { source, .. })) => (
-                    Outcome::Ack,
-                    json!({ "verdict_unread": source.to_string() }),
-                ),
-                Err(error) => (outcome(&error), json!({})),
-            }
+        // Without `sc-tls` a stage is refused before it is read for.
+        #[cfg(not(feature = "sc-tls"))]
+        ScCertStep::Stage { .. } => {
+            let _ = pem;
+            let why = "staging needs the 'sc-tls' feature".to_string();
+            (Outcome::NotSent(why), json!({}))
         }
-        (ScCertStep::Activate { password, .. }, _) => {
+        ScCertStep::Validate { .. } => match device.validate_sc_port(files.port).await {
+            Ok(validation) => {
+                let verdict = &validation.verdict;
+                let said = json!({ "verdict": verdict.to_string(), "passed": verdict.passed() });
+                (Outcome::Ack, said)
+            }
+            Err(OpsError::ScPort(ScPortFault::VerdictUnread { source, .. })) => (
+                Outcome::Ack,
+                json!({ "verdict_unread": source.to_string() }),
+            ),
+            Err(error) => (outcome(&error), json!({})),
+        },
+        ScCertStep::Activate { password, .. } => {
             match device.activate_changes(password.value()).await {
                 Ok(_) => (Outcome::Ack, json!({})),
                 Err(error) => (outcome(&error), json!({})),
             }
-        }
-        // A stage or a validation reads its port before it is confirmed.
-        _ => {
-            let _ = pem;
-            let why = "its port's Files were not read".to_string();
-            (Outcome::NotSent(why), json!({}))
         }
     }
 }
@@ -396,7 +407,7 @@ fn hub_warning(transport: &str, local: bool, step: &ScCertStep) -> Option<String
 /// What a person is shown before typing the instance.
 fn preview(step: &ScCertStep, instance: u32, fields: &Value, warning: Option<&str>) -> String {
     let text = |key: &str| fields[key].as_str().unwrap_or("?").to_string();
-    let port = step.port().unwrap_or_default();
+    let port = step.port();
     let mut shown = match step {
         ScCertStep::Stage { slot, .. } => format!(
             "{COMMAND} stage: device {instance}, network-port {port}: the {slot} certificate File \
@@ -409,8 +420,8 @@ fn preview(step: &ScCertStep, instance: u32, fields: &Value, warning: Option<&st
              port's pending changes and gives its verdict"
         ),
         ScCertStep::Activate { .. } => format!(
-            "{COMMAND} activate: device {instance} is reinitialized with ACTIVATE_CHANGES: every \
-             port's pending changes take effect"
+            "{COMMAND} activate: device {instance} is reinitialized with ACTIVATE_CHANGES: the \
+             pending changes of network-port {port}, and of every other port, take effect"
         ),
     };
     if let Some(warning) = warning {
@@ -448,23 +459,36 @@ async fn unsent(desk: &Desk, caller: &OneShot, mut fields: Value, why: String) -
     format!("{COMMAND} {name}: {why}; nothing was sent").into()
 }
 
-/// Print what `done` came to; a step the device didn't take, a failed
-/// verdict, and a File left empty are errors.
+/// Print what `done` came to. A step the device didn't take, a File it
+/// may have left empty, a failed verdict and one that couldn't be read are
+/// errors.
 fn print(done: &Done, format: OutputFormat) -> Result<(), Box<dyn Error>> {
     let Done { device, step, .. } = done;
     let unrecorded = (done.audit.as_ref())
         .map(|why| format!("; it was not recorded in the audit log: {why}"))
         .unwrap_or_default();
     if done.outcome != Outcome::Ack {
-        let empty = if done.said["emptied"] == true {
-            "; the File was emptied first and is empty now: stage a certificate in it again"
-        } else {
-            ""
+        let file = match done.said["file_state"].as_str() {
+            Some("empty") => {
+                "; the File was emptied first and is empty now: stage a certificate in it again"
+            }
+            Some(_) => {
+                "; the File may be empty, as whether the device carried out the request is not \
+                 known: stage the certificate again"
+            }
+            None => "",
         };
         let outcome = done.outcome.describe();
         return Err(
-            format!("{COMMAND} {step} on device {device}: {outcome}{empty}{unrecorded}").into(),
+            format!("{COMMAND} {step} on device {device}: {outcome}{file}{unrecorded}").into(),
         );
+    }
+    if let Some(why) = done.said["verdict_unread"].as_str() {
+        return Err(format!(
+            "{COMMAND} validate on device {device}: the device took validate-changes, but its \
+             verdict could not be read: {why}{unrecorded}"
+        )
+        .into());
     }
     if done.said["passed"] == false {
         let verdict = done.said["verdict"].as_str().unwrap_or_default();
@@ -475,9 +499,6 @@ fn print(done: &Done, format: OutputFormat) -> Result<(), Box<dyn Error>> {
             println!("{}", crate::output::success_text("OK", format));
             if let Some(verdict) = done.said["verdict"].as_str() {
                 println!("  {}", crate::output::screen(verdict));
-            }
-            if let Some(why) = done.said["verdict_unread"].as_str() {
-                println!("  the Command was taken, but its verdict couldn't be read: {why}");
             }
             if !unrecorded.is_empty() {
                 crate::output::print_error(&format!("{COMMAND} {step} was sent{unrecorded}"));

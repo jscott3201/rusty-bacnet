@@ -70,7 +70,7 @@ async fn a_step_is_recorded_before_it_is_sent_or_not_sent() {
 #[test]
 fn a_step_is_refused_before_anything_is_read() {
     let validate = step(&["validate", "--profile", "lab", "100", "2"]);
-    let activate = step(&["activate", "--profile", "lab", "100"]);
+    let activate = step(&["activate", "--profile", "lab", "100", "2"]);
     let unnumbered = step(&["validate", "--profile", "lab", "100", "4194304"]);
     let blocked = refusal(&unnumbered, &caller(true), true).unwrap();
     assert_eq!(blocked.reason, Reason::Blocked);
@@ -110,7 +110,7 @@ fn a_step_is_refused_before_anything_is_read() {
 #[test]
 fn a_way_through_a_hub_is_warned_of() {
     let stage = step(&["validate", "--profile", "lab", "100", "2"]);
-    let activate = step(&["activate", "--profile", "lab", "100"]);
+    let activate = step(&["activate", "--profile", "lab", "100", "2"]);
     let hub = hub_warning("SC", true, &activate).unwrap();
     assert!(hub.contains("through a BACnet/SC hub"), "{hub}");
     assert!(hub.contains("can't be undone"), "{hub}");
@@ -161,6 +161,63 @@ fn only_a_certificate_of_the_slot_s_kind_is_staged() {
     assert!(certificate(ops, &dir.path().join("none.pem")).is_err());
     let why = certificate(ops, dir.path()).unwrap_err();
     assert!(why.ends_with("is not a regular file"), "{why}");
+}
+
+/// A FIFO given as the certificate is refused at once: the file is opened
+/// without waiting for a writer, and the open file is what is checked.
+#[cfg(all(unix, feature = "sc-tls"))]
+#[test]
+fn a_fifo_given_as_the_certificate_is_refused_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("device.pem");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    // On a thread of its own, so an open that waits fails the test rather
+    // than hanging it.
+    std::thread::spawn(move || {
+        let _ = tx.send(certificate(CertificateSlot::Operational, &path));
+    });
+    let read = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("refused at once, not blocked opening the FIFO");
+    let why = read.unwrap_err();
+    assert!(why.ends_with("is not a regular file"), "{why}");
+}
+
+/// What a step came to, printed: a File a stage stopped in is empty or may
+/// be, a verdict that couldn't be read and a failed one are errors, as is
+/// a refusal; a passed verdict and a stage that went through are not.
+#[test]
+fn a_step_that_left_something_unknown_fails() {
+    let done = |step, outcome, said| Done {
+        device: 100,
+        step,
+        outcome,
+        said,
+        audit: None,
+    };
+    let printed = |done: Done| print(&done, OutputFormat::Json).map_err(|e| e.to_string());
+    let timeout = Outcome::Timeout;
+    let refused = Outcome::Denied;
+    let empty = printed(done("stage", refused, json!({ "file_state": "empty" })));
+    assert!(empty.unwrap_err().contains("is empty now"));
+    let unknown = printed(done("stage", timeout, json!({ "file_state": "unknown" })));
+    let unknown = unknown.unwrap_err();
+    assert!(unknown.contains("the File may be empty"), "{unknown}");
+    assert!(unknown.contains("no answer"), "{unknown}");
+    let unread = json!({ "verdict_unread": "no answer" });
+    let unread = printed(done("validate", Outcome::Ack, unread)).unwrap_err();
+    assert!(unread.contains("verdict could not be read: no answer"), "{unread}");
+    let failed = json!({ "verdict": "failed", "passed": false });
+    assert!(printed(done("validate", Outcome::Ack, failed)).is_err());
+    let passed = json!({ "verdict": "passed", "passed": true });
+    assert!(printed(done("validate", Outcome::Ack, passed)).is_ok());
+    assert!(printed(done("stage", Outcome::Ack, json!({ "octets": 900 }))).is_ok());
 }
 
 /// A high-level error as the audit log's outcome: the device's policy, and

@@ -40,9 +40,18 @@ pub(crate) enum ScCertStep {
     /// Reinitialize the device with ACTIVATE_CHANGES: every port's pending
     /// changes take effect, and its BACnet/SC connections start again
     /// under them. It can't be undone from here.
+    ///
+    /// The port's Changes_Pending is read first: with nothing pending
+    /// nothing is sent. The device's password goes with --password and no
+    /// value, read from BACNET_PASSWORD or typed at a prompt that doesn't
+    /// echo it; --password-stdin is refused, as the step reads the device
+    /// instance from the terminal.
     Activate {
         #[command(flatten)]
         at: ScCertAt,
+        /// The port's Network Port instance.
+        #[arg(value_name = "PORT")]
+        network_port: u32,
         #[command(flatten)]
         password: PasswordArgs,
     },
@@ -67,13 +76,12 @@ impl ScCertStep {
         }
     }
 
-    /// The Network Port instance the step names; an activation names none.
-    pub(crate) fn port(&self) -> Option<u32> {
+    /// The Network Port instance the step names.
+    pub(crate) fn port(&self) -> u32 {
         match self {
-            Self::Stage { network_port, .. } | Self::Validate { network_port, .. } => {
-                Some(*network_port)
-            }
-            Self::Activate { .. } => None,
+            Self::Stage { network_port, .. }
+            | Self::Validate { network_port, .. }
+            | Self::Activate { network_port, .. } => *network_port,
         }
     }
 

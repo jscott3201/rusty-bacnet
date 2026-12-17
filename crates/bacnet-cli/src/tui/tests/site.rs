@@ -413,7 +413,8 @@ pub(super) struct Server {
     pub(super) octet: u8,
     /// Its device instance.
     pub(super) instance: u32,
-    /// Its objects; a bare Device object when `None`.
+    /// Its objects; a bare Device object when `None`. The Device claims
+    /// the revision the database was built for.
     pub(super) database: Option<ObjectDatabase>,
     /// How its port misbehaves.
     pub(super) quirks: Quirks,
@@ -517,7 +518,12 @@ impl Site {
         let mut started = Vec::new();
         for server in servers {
             let (identity, database) = match server.database {
-                Some(database) => (lab_identity(server.instance), database),
+                // The Device claims the revision its database was built for.
+                Some(database) => {
+                    let claim = database.protocol_revision();
+                    let identity = lab_identity(server.instance).with_protocol_revision(claim);
+                    (identity, database)
+                }
                 None => bare_device(server.instance),
             };
             let identity = match server.max_apdu {
