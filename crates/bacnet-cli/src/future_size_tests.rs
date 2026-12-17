@@ -58,8 +58,15 @@ const MAIN_BOUND: usize = 1_432 + 32;
 /// (#2852): `sc_cert::run` boxes the step's own future, so this one holds
 /// a pointer to it. Awaiting the step inline would bring it back to the
 /// size of the step's future.
-#[cfg(feature = "tui")]
+#[cfg(all(feature = "tui", not(windows)))]
 const SC_CERT_RUN_BOUND: usize = 376 + 32;
+
+/// [`SC_CERT_RUN_BOUND`] on Windows, where it was 416 bytes for a B/IP
+/// client, measured on CI's Windows x86_64 runner: the profile's desk it
+/// holds across the step keeps paths and open files, whose types are
+/// wider there.
+#[cfg(all(feature = "tui", windows))]
+const SC_CERT_RUN_BOUND: usize = 416 + 32;
 
 /// The `sc-cert` step's own future (`sc_cert::send`, #2852), which
 /// `sc_cert::run` boxes, was 4,352 bytes for a B/IP client and 9,096 for a
@@ -130,17 +137,25 @@ fn the_one_shot_futures_stay_within_their_bounds() {
 }
 
 /// The `sc-cert` step's futures (#2852): the one the dispatch boxes, and
-/// the step's own, which that one boxes.
+/// the step's own, which that one boxes. Every size is printed and
+/// checked before the test fails, so one run on a platform gives them all.
 #[cfg(feature = "tui")]
 #[test]
 fn the_sc_cert_step_s_futures_stay_within_their_bounds() {
     use crate::commands::write::{run_sc_cert, sc_cert};
-    within(
+    let mut over = Vec::new();
+    let mut check = |name: &str, size: usize, bound: usize| {
+        eprintln!("{name}'s future is {size} bytes, bound {bound}");
+        if size > bound {
+            over.push(format!("{name}'s future is {size} bytes, over {bound}"));
+        }
+    };
+    check(
         "run_sc_cert::<BipTransport>",
         returns3(run_sc_cert::<BipTransport>),
         SC_CERT_RUN_BOUND,
     );
-    within(
+    check(
         "sc_cert::send::<BipTransport>",
         returns5(sc_cert::send::<BipTransport>),
         SC_CERT_STEP_BIP_BOUND,
@@ -148,15 +163,16 @@ fn the_sc_cert_step_s_futures_stay_within_their_bounds() {
     #[cfg(feature = "sc-tls")]
     {
         type Sc = bacnet_transport::sc::ScTransport<bacnet_transport::sc_tls::TlsWebSocket>;
-        within(
+        check(
             "run_sc_cert::<ScTransport>",
             returns3(run_sc_cert::<Sc>),
             SC_CERT_RUN_BOUND,
         );
-        within(
+        check(
             "sc_cert::send::<ScTransport>",
             returns5(sc_cert::send::<Sc>),
             SC_CERT_STEP_SC_BOUND,
         );
     }
+    assert!(over.is_empty(), "{}", over.join("; "));
 }
