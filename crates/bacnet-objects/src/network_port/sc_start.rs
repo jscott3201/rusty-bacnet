@@ -34,7 +34,9 @@ use bacnet_types::sc_port::{
     ScPortRestore, ScPortSettings, ScPortStatus, ScPortSwap,
 };
 
-use super::{NetworkPortObject, ScPortChange, ScPortChangeKind, ScPortOrigin, ScPortSnapshot};
+use super::{
+    NetworkPortObject, ScPortChange, ScPortChangeKind, ScPortOrigin, ScPortProfile, ScPortSnapshot,
+};
 use crate::common;
 use crate::prelude::*;
 use crate::traits::BACnetObject;
@@ -57,10 +59,11 @@ pub struct ScPortAtStart {
     /// one link runs one set, so a set stored for such a port can't be
     /// put in force.
     pub shares_link: bool,
-    /// Whether the port's declaration lends a hub. Such a port runs the
-    /// certificates its link was built with, and only its direct-connect
-    /// settings can come from storage (design note §6.6).
-    pub lends_hub: bool,
+    /// The port's declaration: whether it lends a hub
+    /// ([`ScPortProfile::lends_hub`]), whose port runs the certificates its
+    /// link was built with, and only its direct-connect settings can come
+    /// from storage (design note §6.6).
+    pub profile: ScPortProfile,
     status: Option<Arc<dyn ScPortStatus>>,
     settings: ScPortSettings,
 }
@@ -91,22 +94,24 @@ pub struct ScPortAtStart {
 /// set: by then the link has connected under what it was built with.
 ///
 /// ```
-/// use bacnet_objects::network_port::{ScPortInForce, ScPortPersistence};
+/// use bacnet_objects::network_port::{ScPortInForce, ScPortPersistence, ScPortProfile};
 /// use bacnet_types::error::{Error, Refusal};
 /// use bacnet_types::primitives::ObjectIdentifier;
 /// use bacnet_types::sc_port::{ScPortBeforeDial, ScPortRefusal};
 ///
 /// /// `link` is the port's TLS configuration as the link will start
 /// /// (`ScPortTls::before_dial` in `bacnet-transport`), before anything
-/// /// has connected through it.
+/// /// has connected through it; `profile` the declaration its Network Port
+/// /// is built with.
 /// fn before_first_dial(
 ///     storage: &dyn ScPortPersistence,
 ///     port: ObjectIdentifier,
+///     profile: &ScPortProfile,
 ///     link: &dyn ScPortBeforeDial,
 /// ) -> Result<Option<ScPortRefusal>, Error> {
 ///     let refused =
 ///         |refusal: ScPortRefusal| Error::InvalidConfig(Refusal::text(refusal.details));
-///     let in_force = ScPortInForce::before_dial(storage.load(port)?, link, false)
+///     let in_force = ScPortInForce::before_dial(storage.load(port)?, link, profile)
 ///         .map_err(refused)?;
 ///     // Only what a change stored is put in force; without one the link
 ///     // runs what it was built with. An operational certificate whose only
@@ -141,8 +146,9 @@ impl ScPortInForce {
     /// What a BACnet/SC port runs from the first connection of `link`, its
     /// link before the first dial, with `stored` in its storage (`None`:
     /// nothing stored), and what that storage is to hold: see the type's
-    /// rules. `lends_hub` says whether the port's declaration lends a hub
-    /// ([`ScPortProfile::hub_function`](super::ScPortProfile::hub_function)).
+    /// rules. `profile` is the port's declaration, as its Network Port is
+    /// built with: whether it lends a hub ([`ScPortProfile::lends_hub`])
+    /// comes from it.
     ///
     /// # Errors
     ///
@@ -154,10 +160,10 @@ impl ScPortInForce {
     pub fn before_dial(
         stored: Option<ScPortSnapshot>,
         link: &dyn ScPortBeforeDial,
-        lends_hub: bool,
+        profile: &ScPortProfile,
     ) -> Result<Self, ScPortRefusal> {
         let built = built_enables(&link.settings());
-        Self::over(stored, link.certificates(), built, lends_hub)
+        Self::over(stored, link.certificates(), built, profile.lends_hub())
     }
 
     /// What to put in force on the link before its first dial
@@ -341,7 +347,8 @@ impl ScPortAtStart {
     /// link's certificates are to run.
     pub fn over(&self, stored: ScPortSnapshot) -> Result<ScPortInForce, ScPortRefusal> {
         let link = self.link_certificates();
-        ScPortInForce::over(Some(stored), link, self.built_enables(), self.lends_hub)
+        let lends_hub = self.profile.lends_hub();
+        ScPortInForce::over(Some(stored), link, self.built_enables(), lends_hub)
     }
 
     /// Have the link build what would run `in_force` from the start
@@ -423,7 +430,7 @@ impl NetworkPortObject {
             claimed,
             takes_changes: self.claimed >= ProtocolRevision::R24 && sc.could_take_changes(),
             shares_link: sc.shares_link(),
-            lends_hub: sc.profile.hub_function.is_some(),
+            profile: sc.profile.clone(),
             status: sc.status.clone(),
             settings: sc.settings.clone(),
         })

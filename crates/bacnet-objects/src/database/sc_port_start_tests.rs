@@ -3,9 +3,9 @@
 //! start, all or none: the link's swap, the copy in effect, both enables
 //! and the certificate Files.
 use super::*;
-use crate::network_port::ScPortInForce;
+use crate::network_port::{ScHubFunction, ScPortInForce, ScPortProfile};
 use bacnet_encoding::constructed::sc_port::decode_health;
-use bacnet_types::sc_port::{ScPortBeforeDial, ScPortCertificatePems};
+use bacnet_types::sc_port::{ScHubFunctionStatus, ScPortBeforeDial, ScPortCertificatePems};
 
 fn pem(body: &str) -> Vec<u8> {
     alloc::format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n").into_bytes()
@@ -305,6 +305,21 @@ impl ScPortBeforeDial for BeforeDial {
     }
 }
 
+/// A hub function a port lends, with nothing to say of itself.
+struct LentHub;
+
+impl ScHubFunctionStatus for LentHub {
+    fn enabled(&self) -> bool {
+        true
+    }
+    fn connections(&self) -> Vec<bacnet_types::constructed::BACnetSCHubFunctionConnection> {
+        Vec::new()
+    }
+    fn failed_requests(&self) -> Vec<bacnet_types::constructed::BACnetSCFailedConnectionRequest> {
+        Vec::new()
+    }
+}
+
 /// The one public call an application makes before its own link's first
 /// dial: with nothing stored, or a record a start saved, the link runs what
 /// it was built with and nothing is put in force; storage is to hold that,
@@ -316,6 +331,10 @@ fn an_application_works_out_its_link_before_the_first_dial() {
     let mut settings = ScPortSettings::default();
     settings.direct_initiate = true;
     let link = BeforeDial(settings);
+    let declared = ScPortProfile::default();
+    let lent = declared
+        .clone()
+        .with_hub_function(ScHubFunction::new(Arc::new(LentHub)));
     let built = ScPortSnapshot::new(
         ScPortOrigin::Configured,
         link_names().operational,
@@ -328,7 +347,7 @@ fn an_application_works_out_its_link_before_the_first_dial() {
     (saved.certificates_origin, saved.settings_origin) =
         (ScPortOrigin::Configured, ScPortOrigin::Configured);
     for stored in [None, Some(saved)] {
-        let set = ScPortInForce::before_dial(stored, &link, false).unwrap();
+        let set = ScPortInForce::before_dial(stored, &link, &declared).unwrap();
         assert_eq!(set.to_dial(), None);
         assert_eq!(set.record(), built);
         assert!(!set.runs_a_change());
@@ -336,7 +355,7 @@ fn an_application_works_out_its_link_before_the_first_dial() {
 
     let mut certificates_alone = stored();
     certificates_alone.settings_origin = ScPortOrigin::Configured;
-    let set = ScPortInForce::before_dial(Some(certificates_alone.clone()), &link, false).unwrap();
+    let set = ScPortInForce::before_dial(Some(certificates_alone.clone()), &link, &declared).unwrap();
     let dial = set.to_dial().unwrap();
     assert_eq!(dial.certificates, Some(stored().certificates()));
     assert_eq!(
@@ -346,13 +365,13 @@ fn an_application_works_out_its_link_before_the_first_dial() {
     assert_eq!(set.record().certificates_origin, ScPortOrigin::Changed);
 
     // A lent hub's port: the link's certificates run, the stored ones stay.
-    let set = ScPortInForce::before_dial(Some(certificates_alone), &link, true).unwrap();
+    let set = ScPortInForce::before_dial(Some(certificates_alone), &link, &lent).unwrap();
     assert_eq!(set.to_dial(), None);
     assert_eq!(set.kept(), Some(&stored().certificates()));
     assert_eq!(set.record().certificates(), stored().certificates());
 
     // Accept stored on, and the link isn't built to accept.
-    let refused = ScPortInForce::before_dial(Some(stored()), &link, false).unwrap_err();
+    let refused = ScPortInForce::before_dial(Some(stored()), &link, &declared).unwrap_err();
     assert_eq!(refused.property, Some(P::SC_DIRECT_CONNECT_ACCEPT_ENABLE));
 }
 

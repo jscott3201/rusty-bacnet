@@ -455,7 +455,7 @@ pub(in crate::server) async fn restore_before_dial(
         let in_force = match &restored {
             Some(restored) => restored,
             None => {
-                configured = ScPortInForce::before_dial(None, link, port.lends_hub)
+                configured = ScPortInForce::before_dial(None, link, &port.profile)
                     .map_err(|refusal| sc_port_claim::refused(port, &described(&refusal)))?;
                 &configured
             }
@@ -502,7 +502,7 @@ async fn restore_stored(
     // The rules an application that dials its own link is given, applied
     // here as there.
     let in_force =
-        ScPortInForce::before_dial(Some(stored), link, port.lends_hub).map_err(&set_refused)?;
+        ScPortInForce::before_dial(Some(stored), link, &port.profile).map_err(&set_refused)?;
     if let Some(changes) = in_force.to_dial() {
         link.restore_stored(&changes).map_err(&set_refused)?;
     }
@@ -537,7 +537,7 @@ async fn stored_change(
         return Ok(None);
     };
     let changed = |origin| origin == ScPortOrigin::Changed;
-    let link_judges = changed(stored.certificates_origin) && !port.lends_hub;
+    let link_judges = changed(stored.certificates_origin) && !port.profile.lends_hub();
     if !link_judges && !holds_certificates(&stored) {
         return Err(refused(
             at,
@@ -586,7 +586,7 @@ fn set_refused(
     stored: &ScPortSnapshot,
 ) -> impl Fn(ScPortRefusal) -> Error + use<> {
     let at = port.port;
-    let from_storage = stored.certificates_origin == ScPortOrigin::Changed && !port.lends_hub;
+    let from_storage = stored.certificates_origin == ScPortOrigin::Changed && !port.profile.lends_hub();
     move |refusal| {
         let why = described(&refusal);
         if from_storage {
