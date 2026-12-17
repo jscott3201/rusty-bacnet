@@ -2023,6 +2023,7 @@ python3 -m unittest discover -s scripts/release
 python3 -m unittest discover -s scripts -p 'test_changelog.py'
 python3 scripts/changelog.py check
 bash scripts/ci/fuzz.sh lock --check        # the fuzz crates' lockfiles; see "Fuzzing"
+cargo metadata --manifest-path benchmarks/counts/Cargo.toml --locked --format-version 1 > /dev/null   # the counts harness's lockfile; refresh with: cargo update --manifest-path benchmarks/counts/Cargo.toml --workspace
 actionlint .github/workflows/*.yml          # after editing a workflow
 ```
 
