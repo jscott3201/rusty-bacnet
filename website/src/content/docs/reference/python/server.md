@@ -213,7 +213,8 @@ on Windows nothing checks who can write the file or its directory
 the device's own account. A start at revision 24 is refused, before
 it dials, where a save can never be made durable: on a file system
 that can't synchronize a directory (on Windows a save is written
-through, #3078). Both keywords need the port,
+through, #3078; on a network share that promise is the share's
+server's to keep). Both keywords need the port,
 `add_sc_network_port`, or `start()` raises ValueError.
 
 `mutation_policy` (keyword-only, default `"permissive"`): who

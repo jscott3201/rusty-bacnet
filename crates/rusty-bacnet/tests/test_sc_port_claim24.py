@@ -48,8 +48,9 @@ PEM_BLOCK = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----", re
 def certificates(octets):
     """The blocks of PEM `octets`, each as its label and DER octets: none for
     empty octets. Certificates compare this way, never as PEM text, whose
-    line endings differ (the openssl command writes CRLF on Windows, #3078)."""
-    blocks = [(label.decode(), base64.b64decode(body))
+    line endings differ (the openssl command writes CRLF on Windows, #3078).
+    A body is base64 once its whitespace goes, or this raises."""
+    blocks = [(label.decode(), base64.b64decode(b"".join(body.split()), validate=True))
               for label, body in PEM_BLOCK.findall(octets)]
     if PEM_BLOCK.sub(b"", octets).strip():
         raise ValueError(f"octets outside a PEM block: {octets!r}")

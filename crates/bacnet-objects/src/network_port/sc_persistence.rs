@@ -329,14 +329,14 @@ mod file {
     ///   that checks nothing.
     /// - **Windows: saves are durable, nothing checks who can write.** The
     ///   rename is written through (#3078), so a save that returns survives
-    ///   a power loss. A file that another process holds open may refuse
-    ///   to be replaced: the save waits about a second for it, then fails
-    ///   and leaves the old file. Nothing
-    ///   checks who can write the file or its directory: no access control
-    ///   list is read, and a load reads whatever file is at the path. Keep
-    ///   that directory to the device's own account. The check is tracked
-    ///   as #3113 (Decision (maintainer, 2026-12-16): document it now,
-    ///   check in 0.17.0).
+    ///   a power loss (on a network share, as far as the share's server
+    ///   keeps that promise). A file that another process holds open may
+    ///   refuse to be replaced: the save waits about a second for it, then
+    ///   fails and leaves the old file. Nothing checks who can write the
+    ///   file or its directory: no access control list is read, and a load
+    ///   reads whatever file is at the path. Keep that directory to the
+    ///   device's own account. The check is tracked as #3113 (Decision
+    ///   (maintainer, 2026-12-16): document it now, check in 0.17.0).
     /// - **A platform that is neither Unix nor Windows: every save is
     ///   refused**, before anything is written, as
     ///   [`ScPortSaveError::NeverDurable`]: there is no step there that
