@@ -68,6 +68,9 @@ pub(crate) struct ScCertAt {
     pub(crate) target: String,
 }
 
+// Read by the step's run, which needs the profiles of the `tui` feature;
+// without it the write guard refuses the command first.
+#[cfg(feature = "tui")]
 impl ScCertStep {
     /// The profile and the device the step names.
     pub(crate) fn at(&self) -> &ScCertAt {
