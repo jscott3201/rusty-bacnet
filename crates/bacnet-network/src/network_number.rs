@@ -16,7 +16,7 @@ pub enum NumberControl {
     /// A local query.
     WhatIs {
         /// Whether it came as a logical broadcast, which lets a node that
-        /// is not a router hold its answer ([`DelayedAnswer`]); one sent to
+        /// is not a router hold its answer (up to [`ANSWER_DELAY_MAX`]); one sent to
         /// the node alone is answered at once (Clause 6.4.19).
         broadcast: bool,
     },
@@ -270,9 +270,10 @@ impl Drop for Note<'_> {
 }
 
 mod answer;
+pub(crate) use answer::DelayedAnswer;
 #[cfg(any(test, feature = "test-support"))]
 pub use answer::queue_answer_waits;
-pub use answer::{ANSWER_DELAY_MAX, ANSWER_DELAY_MIN, DelayedAnswer};
+pub use answer::{ANSWER_DELAY_MAX, ANSWER_DELAY_MIN};
 
 mod rounds;
 use rounds::Question;

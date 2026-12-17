@@ -26,11 +26,9 @@ pub(crate) mod membership;
 mod network_port;
 mod object_list;
 pub(crate) mod revision;
-mod sc_port;
+pub(crate) mod sc_port;
 mod sc_port_changes;
 mod store;
-#[doc(hidden)]
-pub use sc_port::ScCertificatePems;
 mod trend_poll;
 pub use adapter::{AdapterRefused, check_claim};
 use audit_ownership::AuditOwnership;
@@ -550,7 +548,7 @@ impl ObjectDatabase {
     pub fn set_clock_reader(&mut self, clock: Option<Arc<dyn ClockReader>>) {
         self.clocks.clock = clock;
         self.rebind_clocks();
-        self.lend_sc_clock_internal();
+        self.lend_sc_clock();
     }
 
     /// Bind one process-local monotonic source to the database and every

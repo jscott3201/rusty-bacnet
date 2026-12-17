@@ -47,9 +47,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::{ScPortChangeSteps, ScPortPending, ScPortPrepared, ScPortReads};
 use bacnet_objects::network_port::{
-    ScPortChangeKind, ScPortPending, ScPortPersistence, ScPortPrepared, ScPortSaveError,
-    ScPortSnapshot,
+    ScPortChangeKind, ScPortPersistence, ScPortSaveError, ScPortSnapshot,
 };
 use bacnet_types::enums::{ErrorClass, ErrorCode};
 use bacnet_types::error::Error;
@@ -114,7 +114,7 @@ impl<'a> Staged<'a> {
     /// storage keeps what it activated.
     pub(in crate::server) fn left_ahead(&mut self, db: &ObjectDatabase) {
         self.unsettled
-            .retain_mut(|(port, saved)| match db.sc_port_snapshot_internal(port) {
+            .retain_mut(|(port, saved)| match db.sc_port_snapshot(port) {
                 Some(served) if served != *saved => {
                     *saved = served;
                     true
@@ -267,7 +267,7 @@ impl ScPortGate {
         asker: &Asker<'_>,
         storage: Option<&Arc<dyn ScPortPersistence>>,
     ) -> Result<Staged<'_>, Refused> {
-        let pending = db.read().await.sc_ports_pending_internal();
+        let pending = db.read().await.sc_ports_pending();
         #[cfg(test)]
         self.after_ahead_pass.wait().await;
         let kind = ScPortChangeKind::Activate;
@@ -321,7 +321,7 @@ impl ScPortGate {
             let db = db.read().await;
             for prepared in &staged.prepared {
                 let port = prepared.port();
-                if db.sc_port_generation_internal(&port) != Some(prepared.generation()) {
+                if db.sc_port_generation(&port) != Some(prepared.generation()) {
                     return Err((Some(port), self.refuse_undecided(port, kind)));
                 }
             }
@@ -363,7 +363,7 @@ impl ScPortGate {
         self.check_staged(db, staged)?;
         // Each decision is for its port as it stands, so what is left to
         // ask is whether every port with values waiting has one.
-        for port in db.sc_ports_pending_internal() {
+        for port in db.sc_ports_pending() {
             if !(staged.prepared.iter()).any(|prepared| prepared.port() == port.port) {
                 return Err((Some(port.port), self.refuse_undecided(port.port, kind)));
             }
@@ -383,7 +383,7 @@ impl ScPortGate {
         let kind = ScPortChangeKind::Activate;
         for prepared in &staged.prepared {
             let port = prepared.port();
-            if db.sc_port_generation_internal(&port) != Some(prepared.generation()) {
+            if db.sc_port_generation(&port) != Some(prepared.generation()) {
                 return Err((Some(port), self.refuse_undecided(port, kind)));
             }
         }
@@ -405,7 +405,7 @@ impl ScPortGate {
         for prepared in staged.prepared.drain(..) {
             let port = prepared.port();
             let reconnect = match self.token(port, ScPortChangeKind::Activate) {
-                Some(token) => db.activate_sc_port_changes_internal(token, prepared),
+                Some(token) => db.activate_sc_port_changes(token, prepared),
                 None => Err(denied()),
             };
             match reconnect {
@@ -436,7 +436,7 @@ pub(in crate::server) type Activated = (ObjectIdentifier, Box<str>);
 /// The digests of each certificate in effect on `port`, read from its
 /// copy in effect, for an activation's log line and Audit record (§6.10).
 pub(in crate::server) fn in_effect_on(db: &ObjectDatabase, port: ObjectIdentifier) -> Box<str> {
-    (db.sc_port_certificates_internal(&port))
+    (db.sc_port_certificates(&port))
         .map(|certificates| super::sc_port_start::in_effect(certificates).into_boxed_str())
         .unwrap_or_default()
 }

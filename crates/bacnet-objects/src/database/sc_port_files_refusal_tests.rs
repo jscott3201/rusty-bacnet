@@ -18,13 +18,13 @@ fn a_port_that_lends_a_hub_refuses_certificate_writes() {
         (Kind::IssuerCertificate(1), FILES[1]),
         (Kind::IssuerCertificate(2), FILES[2]),
     ] {
-        let target = site.db.sc_certificate_file_internal(&file(instance));
+        let target = site.db.sc_certificate_file(&file(instance));
         let target = target.expect("a File of a port that takes changes");
         assert_eq!((target.port, target.kind), (port(), kind));
         assert!(target.hub_lent);
         // The port itself takes no token for it, whatever the File says.
         let (owner, held) = (site.owner().clone(), named(&site, instance));
-        let token = ScPortChange::new_internal(&owner, port(), kind);
+        let token = ScPortChange::new(&owner, port(), kind);
         let lender = site.db.builtin_sc_port(&port()).unwrap();
         assert!(
             lender
@@ -42,11 +42,11 @@ fn a_port_that_lends_a_hub_refuses_certificate_writes() {
     assert_eq!(read_only, PropertyValue::Boolean(true));
 
     let owner = site.owner().clone();
-    let token = ScPortChange::new_internal(&owner, port(), Kind::DirectInitiate);
+    let token = ScPortChange::new(&owner, port(), Kind::DirectInitiate);
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     let off = PropertyValue::Boolean(false);
     (site.db)
-        .apply_sc_port_change_internal(token, &port(), row, &off, None)
+        .apply_sc_port_change(token, &port(), row, &off, None)
         .unwrap();
 }
 
@@ -61,7 +61,7 @@ fn a_port_and_a_file_each_refuse_on_their_own() {
     let owner = site.owner().clone();
     let held = site.db.builtin_sc_port(&port()).unwrap();
     let kind = CertificateKind::Operational;
-    let token = || ScPortChange::new_internal(&owner, port(), Kind::OperationalCertificate);
+    let token = || ScPortChange::new(&owner, port(), Kind::OperationalCertificate);
     assert!(held.sc_certificate_target(&file(FILES[0]), kind).is_some());
     assert!(
         held.sc_certificate_change(token(), &file(FILES[0]), kind)

@@ -755,10 +755,11 @@ impl<T: TransportPort + 'static> NetworkLayer<T> {
             .await
     }
 
-    /// Attach selected-object protection before starting the owned transport.
-    #[doc(hidden)]
-    pub fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
-        self.transport.retain_network_port_lease_internal(lease)
+    /// Hand `lease` to the owned transport before it starts: the stack's own
+    /// hook for a registered Network Port, which a node calls. See
+    /// [`TransportPort::retain_network_port_lease`], which this forwards to.
+    pub fn retain_network_port_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
+        self.transport.retain_network_port_lease(lease)
     }
 
     /// Access the underlying transport.

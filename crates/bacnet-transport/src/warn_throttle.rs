@@ -48,6 +48,10 @@ impl WarnThrottle {
     }
 }
 
+// The path [`warn_throttled!`](crate::warn_throttled) expands to in the
+// caller's crate, which may not depend on `tracing` itself. A macro reaches
+// it only through `$crate`, so it must be public, and it stays hidden: it is
+// that expansion's path, not an API to call (#2929).
 #[doc(hidden)]
 pub use tracing as __tracing;
 

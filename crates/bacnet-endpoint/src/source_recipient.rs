@@ -4,6 +4,7 @@ use super::routers::{Hop, SourceRoute, SourceRouters, routed_unicast};
 use super::*;
 use bacnet_network::network_number::LocalNetworkNumber;
 use bacnet_objects::clock::ClockFrame;
+use bacnet_objects::host::AuditStatusUpdates;
 use bacnet_objects::host::{
     AuditOwnership, AuditProtection, AuditRecipientChangeSink, AuditWriteSource, DeviceRuntime,
     EventSequence,

@@ -674,16 +674,21 @@ pub trait TransportPort: Send + Sync {
         None
     }
 
-    /// Retain selected Network Port protection through the last socket owner.
-    /// Must be installed once before start, only on a transport that reports
-    /// a [`bip_port`](Self::bip_port) or a [`bip6_port`](Self::bip6_port).
-    /// Successful stop releases it after quiescence; abort/drop must retain it
-    /// in every surviving socket worker. Custom implementors own this contract.
-    #[doc(hidden)]
-    fn retain_network_port_lease_internal(
-        &mut self,
-        _lease: std::sync::Arc<()>,
-    ) -> Result<(), Error> {
+    /// Hold `lease`, a database's mark that this link owns its registered
+    /// Network Port (#1940), for as long as the link's socket lives: the
+    /// stack's own hook, which the server and a node call once, before
+    /// start, on a link that reports a [`bip_port`](Self::bip_port) or a
+    /// [`bip6_port`](Self::bip6_port). While the lease lives, the database
+    /// keeps the port for this link: no other owner takes it, and it can't
+    /// be removed or replaced. A stop that succeeds lets go of it
+    /// once the link is quiet; an abort or a drop leaves it with every socket
+    /// worker that outlives them.
+    ///
+    /// The default refuses with [`Error::Unsupported`], so the server and the
+    /// node refuse to register a Network Port for the link. The stack's B/IP
+    /// and B/IPv6 links hold the lease; a wrapper forwards it to its inner
+    /// link. A transport of an application's own keeps the default.
+    fn retain_network_port_lease(&mut self, _lease: std::sync::Arc<()>) -> Result<(), Error> {
         Err(Error::unsupported(
             "transport cannot retain a registered B/IP port",
         ))

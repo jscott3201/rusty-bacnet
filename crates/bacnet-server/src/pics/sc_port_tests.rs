@@ -2,6 +2,7 @@
 //! it declares at protocol revision 24, that it lists nothing a server
 //! takes no changes to, and that it is absent below.
 
+use bacnet_objects::host::{ScPortChangeSteps, ScPortPublication};
 use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
@@ -78,12 +79,12 @@ fn pics_held(
     let port = NetworkPortObject::new_sc_with_profile(3, "SC", 0, [2; 6], 1476, profile).unwrap();
     let mut db = ObjectDatabase::with_protocol_revision(claimed);
     db.add(Box::new(port)).unwrap();
-    let pems = bacnet_objects::database::ScCertificatePems::default();
-    db.publish_sc_ports_internal(Some(Arc::new(Link)), &pems, [0; 16])
+    let pems = bacnet_objects::host::ScCertificatePems::default();
+    db.publish_sc_ports(Some(Arc::new(Link)), &pems, [0; 16])
         .unwrap();
     let _owner = held
         .as_ref()
-        .and_then(|activation| db.own_sc_ports_internal(activation.activates()));
+        .and_then(|activation| db.own_sc_ports(activation.activates()));
     let oid = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 3).unwrap();
     assert!(db.get(&oid).is_some());
     let settings = PicsConfig::default();

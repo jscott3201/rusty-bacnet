@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::host::NetworkPorts;
 use crate::property_metadata::PropertyWriteCapability;
 use bacnet_encoding::constructed::{decode_host_n_port, encode_host_n_port};
 use bacnet_types::bip_port::{BbmdChanges, BbmdTables, BipPortMode};
@@ -132,17 +133,14 @@ pub(super) fn bbmd_port(tables: &Arc<Tables>, activation: bool) -> (ObjectDataba
         NetworkPortObject::new_bip(1, "NP", config).unwrap(),
     ))
     .unwrap();
-    let (_, lease) = db
-        .reserve_bip_port_internal(oid(), [127, 0, 0, 1], 47808)
-        .unwrap();
+    let (_, lease) = db.reserve_bip_port(oid(), [127, 0, 0, 1], 47808).unwrap();
     let tables: Arc<dyn BbmdTables> = tables.clone();
     let mode = BipPortMode::Bbmd {
         tables: Some(tables),
     };
-    db.publish_bip_port_internal(oid(), [127, 0, 0, 1], 47808, 1476, mode)
+    db.publish_bip_port(oid(), [127, 0, 0, 1], 47808, 1476, mode)
         .unwrap();
-    db.set_network_port_activation_internal(oid(), activation)
-        .unwrap();
+    db.set_network_port_activation(oid(), activation).unwrap();
     (db, lease)
 }
 

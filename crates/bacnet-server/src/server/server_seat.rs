@@ -48,7 +48,7 @@
 //!
 //! [`NOTIFICATION_RESERVE`]: bacnet_endpoint_core::coordinator::NOTIFICATION_RESERVE
 
-use bacnet_objects::host::DeviceRuntime;
+use bacnet_objects::host::{DeviceRuntime, NetworkPorts};
 use bacnet_objects::network_port::ScPortAtStart;
 use std::any::Any;
 use std::future::Future;
@@ -332,6 +332,8 @@ impl<T: TransportPort + 'static> ServerBuilder<T> {
     }
 }
 
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for ServerBuilder<T> {}
+
 impl<T: TransportPort + 'static> crate::host::NodeServerBuilder for ServerBuilder<T> {
     fn node_facts(&self) -> NodeBuilderFacts {
         NodeBuilderFacts {
@@ -540,7 +542,7 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         // server's own link.
         if let Some(oid) = self.node_port {
             let activation = self.config.on_reinitialize.is_some();
-            if let Err(error) = db.set_network_port_activation_internal(oid, activation) {
+            if let Err(error) = db.set_network_port_activation(oid, activation) {
                 return Err(StartError::new(error, Some(db)));
             }
             self.config.registered_network_port = Some(oid);
@@ -567,6 +569,8 @@ impl<T: TransportPort + 'static> SeatedServerBuilder<T> {
         .await
     }
 }
+
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for SeatedServerBuilder<T> {}
 
 impl<T: TransportPort + 'static> crate::host::NodeSeatedServerBuilder for SeatedServerBuilder<T> {
     fn node_identity(mut self, identity: bacnet_objects::DeviceIdentity) -> Self {

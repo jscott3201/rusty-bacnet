@@ -94,8 +94,6 @@ mod port_ownership;
 mod port_retry;
 mod principal;
 mod rate_table;
-// Shared with the workspace's other crates; not API for applications.
-#[doc(hidden)]
 pub mod runtime_clock;
 pub mod sc;
 pub mod sc_frame;
@@ -112,7 +110,6 @@ pub mod tap;
 #[cfg(feature = "sc-tls")]
 mod tcp_connect;
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub mod test_transport;
 #[cfg(feature = "sc-tls")]
 mod tls_reject;

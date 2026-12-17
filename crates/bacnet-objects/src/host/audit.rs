@@ -9,14 +9,15 @@ use bacnet_types::primitives::PropertyValue;
 
 use super::sealed::Sealed;
 use super::{
-    AuditOwnership, AuditRecipientChangeSink, AuditReporterChangeSink, AuditReporterConfiguration,
-    AuditReporterStatus, AuditWriteSource, EffectiveAuditPolicy,
+    AuditDeliveryToken, AuditOwnership, AuditRecipientChangeSink, AuditReporterChangeSink,
+    AuditReporterConfiguration, AuditReporterStatus, AuditWriteSource, EffectiveAuditPolicy,
 };
 use crate::audit::{AuditReporterAuthority, AuditReporterObject, ObjectAuditPolicy};
 use crate::device::DeviceAuthority;
 
 impl Sealed for AuditReporterObject {}
 impl Sealed for AuditReporterAuthority<'_> {}
+impl Sealed for AuditReporterStatus {}
 impl Sealed for ObjectAuditPolicy {}
 impl Sealed for DeviceAuthority<'_> {}
 
@@ -37,6 +38,62 @@ pub trait AuditReporterState: Sealed {
     /// Whether an active runtime takes the changes to its configuration,
     /// to report them, before they are made.
     fn captures_changes(&self) -> bool;
+}
+
+/// Changing an Audit Reporter's [status](AuditReporterStatus): what the
+/// Audit runtime that reports for the Reporter, and the Reporter's own
+/// writes, commit to it. Reading the status is its own methods.
+///
+/// A configuration or recipient commit moves the status to a new epoch, and
+/// a [delivery token](AuditDeliveryToken) taken under an older one no longer
+/// counts: a delivery that completes after a change says nothing of the
+/// Reporter's health under the new settings.
+pub trait AuditStatusUpdates: Sealed {
+    /// Commit `next` as the Reporter's configuration, once `prepare` has
+    /// readied everything that follows from it with the token of the epoch
+    /// `next` starts. An error from `prepare`, or an exhausted epoch or
+    /// capture revision, leaves the status as it was. A configuration equal
+    /// to the current one keeps its epoch and only runs `prepare`.
+    fn commit_configuration<R>(
+        &self,
+        next: AuditReporterConfiguration,
+        prepare: impl FnOnce(AuditDeliveryToken) -> Result<R, Error>,
+    ) -> Result<R, Error>;
+
+    /// Note whether another enabled Reporter monitors an object this one
+    /// does, which is a configuration error.
+    fn set_overlap(&self, overlap: bool);
+
+    /// Commit a change of the Device's Audit recipient for this Reporter:
+    /// `commit` runs with whether its notifications go out confirmed and
+    /// the token of the next epoch, and once it succeeds the Reporter is
+    /// configured, its communication failure cleared and the epoch taken. A
+    /// failed `commit` changes nothing. `commit` must not reach this status
+    /// or a delivery queue again.
+    fn commit_recipient_change<R>(
+        &self,
+        commit: impl FnOnce(bool, AuditDeliveryToken) -> Result<R, Error>,
+    ) -> Result<R, Error>;
+
+    /// Take the epoch [`next_configuration_epoch`](AuditReporterStatus::next_configuration_epoch)
+    /// gave, for a recipient change checked across every Reporter first,
+    /// under the lock of the change's owner: the Reporter is configured
+    /// and its communication failure cleared.
+    ///
+    /// # Panics
+    ///
+    /// When `next` is not the epoch after the current one.
+    fn commit_recipient_epoch(&self, next: u64);
+
+    /// Say whether the Reporter has somewhere to send to. A communication
+    /// failure stays as it is.
+    fn set_configured(&self, configured: bool);
+
+    /// Record how a delivery begun with `epoch` ended. A failure marks a
+    /// communication failure; a success clears one only when no delivery
+    /// has failed since `epoch` was taken. A token of an older epoch
+    /// changes nothing.
+    fn complete_delivery(&self, epoch: AuditDeliveryToken, success: bool);
 }
 
 /// Resolving an object's Audit settings against its Reporter's.

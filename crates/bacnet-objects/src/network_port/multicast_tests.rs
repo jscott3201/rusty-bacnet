@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::database::ObjectDatabase;
+use crate::host::NetworkPorts;
 use crate::property_metadata::{
     PropertyConformance, PropertyPresenceCondition, PropertyWriteCapability,
 };
@@ -79,15 +80,12 @@ pub(super) fn port(group: Option<&Arc<Group>>, activation: bool) -> (ObjectDatab
         NetworkPortObject::new_bip(1, "NP", config).unwrap(),
     ))
     .unwrap();
-    let (_, lease) = db
-        .reserve_bip_port_internal(oid(), [127, 0, 0, 1], 47808)
-        .unwrap();
-    db.publish_bip_port_internal(oid(), [127, 0, 0, 1], 47808, 1476, BipPortMode::Normal)
+    let (_, lease) = db.reserve_bip_port(oid(), [127, 0, 0, 1], 47808).unwrap();
+    db.publish_bip_port(oid(), [127, 0, 0, 1], 47808, 1476, BipPortMode::Normal)
         .unwrap();
     let view = group.map(|group| Arc::clone(group) as Arc<dyn IpMulticast>);
-    db.set_network_port_multicast_internal(oid(), view).unwrap();
-    db.set_network_port_activation_internal(oid(), activation)
-        .unwrap();
+    db.set_network_port_multicast(oid(), view).unwrap();
+    db.set_network_port_activation(oid(), activation).unwrap();
     (db, lease)
 }
 
@@ -263,7 +261,7 @@ fn a_new_publication_drops_a_written_group() {
     let group = Group::new(OFF);
     let (mut db, _lease) = port(Some(&group), true);
     write(&mut db, octets(GROUP)).unwrap();
-    db.set_network_port_multicast_internal(oid(), Some(group.clone() as Arc<dyn IpMulticast>))
+    db.set_network_port_multicast(oid(), Some(group.clone() as Arc<dyn IpMulticast>))
         .unwrap();
     assert!(!changes_pending(&db));
     assert_eq!(group_read(&db), OFF);
@@ -272,7 +270,7 @@ fn a_new_publication_drops_a_written_group() {
 #[test]
 fn an_ipv6_port_never_serves_the_row() {
     let mut port = NetworkPortObject::new_bip6(1, "NP6", Bip6PortConfig::default()).unwrap();
-    port.set_multicast_internal(Some(Group::new(GROUP) as Arc<dyn IpMulticast>));
+    port.set_multicast(Some(Group::new(GROUP) as Arc<dyn IpMulticast>));
     assert!(!crate::property_metadata::has_property(
         &port.property_metadata(),
         P::BACNET_IP_MULTICAST_ADDRESS

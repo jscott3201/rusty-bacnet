@@ -44,8 +44,9 @@ use crate::property_metadata::{
 };
 
 /// The counts one BUFFER_READY report carries (Clause 13.3.7), as the
-/// server projects them into the notification's event values.
-#[doc(hidden)]
+/// server projects them into the notification's event values. A log
+/// returns it from
+/// [`EventReporting::buffer_ready_report`](crate::traits::EventReporting::buffer_ready_report).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BufferReadyReport {
     /// Previous_Notification: Last_Notify_Record before this report, the

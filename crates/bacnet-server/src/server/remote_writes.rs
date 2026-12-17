@@ -178,7 +178,7 @@ pub(super) struct RemoteWriter<'a, T: TransportPort + 'static> {
 #[derive(Clone, Copy)]
 pub(super) struct RunCheck<'a> {
     pub(super) db: &'a Arc<RwLock<ObjectDatabase>>,
-    pub(super) run: &'a bacnet_objects::command::CommandRun,
+    pub(super) run: &'a bacnet_objects::host::CommandRun,
 }
 
 impl RunCheck<'_> {

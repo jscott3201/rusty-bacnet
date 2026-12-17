@@ -4,6 +4,7 @@
 //! [`TransportPort::bip6_port`] and publishes its VMAC and multicast group
 //! too, as the full server's does (#1579, #1940).
 use super::*;
+use bacnet_objects::host::{IdentityRegistration, NetworkPorts, ScPortPublication};
 use bacnet_server::host::network_port_registration as registration;
 use bacnet_transport::port::{Bip6Port, BipPort};
 
@@ -35,13 +36,12 @@ impl<T: TransportPort + 'static> Node<T> {
         let mut db = db.write().await;
         // Validate identity before reservation so a rejected configuration has no effects.
         let configured = db
-            .configured_bip_port_internal(&oid)
+            .configured_bip_port(&oid)
             .ok_or(Error::invalid_config("selected built-in B/IP port missing"))?;
         if let Some(identity) = &self.identity {
-            identity.validate_registered_bip_internal(oid, &configured)?;
+            identity.validate_registered_bip(oid, &configured)?;
         }
-        let (_, lease) =
-            db.reserve_bip_port_internal(oid, address.ip().octets(), address.port())?;
+        let (_, lease) = db.reserve_bip_port(oid, address.ip().octets(), address.port())?;
         self.registered_port_lease = Arc::downgrade(&lease);
         ingress.retain_network_port_lease(lease)
     }
@@ -67,16 +67,13 @@ impl<T: TransportPort + 'static> Node<T> {
             });
         let address = registration::bip6_address(&port, served)?;
         // Validate identity before reservation so a rejected configuration has no effects.
-        let configured = db
-            .configured_bip6_port_internal(&oid)
-            .ok_or(Error::invalid_config(
-                "selected built-in B/IPv6 port missing",
-            ))?;
+        let configured = db.configured_bip6_port(&oid).ok_or(Error::invalid_config(
+            "selected built-in B/IPv6 port missing",
+        ))?;
         if let Some(identity) = &self.identity {
-            identity.validate_registered_bip6_internal(oid, &configured)?;
+            identity.validate_registered_bip6(oid, &configured)?;
         }
-        let (_, lease) =
-            db.reserve_bip6_port_internal(oid, address.ip().octets(), address.port())?;
+        let (_, lease) = db.reserve_bip6_port(oid, address.ip().octets(), address.port())?;
         self.registered_port_lease = Arc::downgrade(&lease);
         ingress.retain_network_port_lease(lease)
     }
@@ -124,15 +121,13 @@ impl<T: TransportPort + 'static> Node<T> {
         // The port's configured number is the local network number from the
         // start (#1403); the Number owner copies every later change from the
         // port, as the full server's does.
-        if let Some(state) = db.network_number_internal(oid, None) {
+        if let Some(state) = db.network_number(oid, None) {
             local_network.publish(state);
         }
         if let Some(identity) = &mut self.identity {
             match bound {
-                Bound::V4(address) => identity.publish_registered_bip_internal(oid, address),
-                Bound::V6(address, vmac) => {
-                    identity.publish_registered_bip6_internal(oid, address, vmac)
-                }
+                Bound::V4(address) => identity.publish_registered_bip(oid, address),
+                Bound::V6(address, vmac) => identity.publish_registered_bip6(oid, address, vmac),
             }
         }
         Ok(())
@@ -162,7 +157,7 @@ impl<T: TransportPort + 'static> Node<T> {
         database
             .write()
             .await
-            .publish_sc_ports_internal(status, &Default::default(), uuid)
+            .publish_sc_ports(status, &Default::default(), uuid)
     }
 }
 

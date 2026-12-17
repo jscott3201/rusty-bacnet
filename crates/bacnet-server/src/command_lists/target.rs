@@ -30,7 +30,7 @@
 
 use std::fmt;
 
-use bacnet_objects::command::{CommandRun, RunPlan, WriteFailure};
+use bacnet_objects::host::{CommandRun, RunPlan, WriteFailure};
 use bacnet_types::constructed::BACnetActionCommand;
 use bacnet_types::enums::{ErrorCode, RejectReason};
 use bacnet_types::error::{Error, RemoteError};

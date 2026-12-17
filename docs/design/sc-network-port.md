@@ -569,7 +569,7 @@ are left to a PR 2c):
   host name can't be shown, since a view is a trait another crate can
   implement.
 - The hub is lent the database's clock with the link
-  (`lend_sc_clock_internal`), and dates its records as the link's
+  (`lend_sc_clock`), and dates its records as the link's
   recorder does: the dating moved to `sc/record_dates.rs`, shared by
   both. A port added with a lent hub after the clock reader was bound is
   lent the clock as it is added, so it needs no publication. A hub lent
@@ -689,7 +689,7 @@ transport type):
   listener, the failed connection requests.
 
 The object holds an `Arc<dyn ScPortStatus>` lent to it when the port is
-published (`publish_sc_port_internal`, beside the B/IP functions in
+published (`publish_sc_ports`, beside the B/IP functions in
 `objects/database/network_port.rs`), the way the B/IP views are lent. An
 SC port published without a view (a test, or a declaration-only port of
 a device on another link) answers its live rows with the never-started
@@ -1411,7 +1411,7 @@ through the test-only bypass.
   it reserved the port". An SC port is not reserved: publication lends it
   the link's view and returns nothing. So the database gives the server
   that serves it a lease of its own at start
-  (`ObjectDatabase::own_sc_ports_internal`, called in the server's
+  (`ScPortChangeSteps::own_sc_ports` in `bacnet_objects::host`, called in the server's
   assembly for a standalone server and for a seat alike). The port keeps a
   weak reference and compares with `Arc::ptr_eq`. The lease is separate
   from the port's binding, so Out_Of_Service and the status rows behave as
@@ -1422,9 +1422,10 @@ through the test-only bypass.
   port and the kind. It is not a secret and has no octets: there is
   nothing to compare in constant time and nothing a peer could send. It
   cannot be made without the port's lease. The constructor and
-  `own_sc_ports_internal` are public (hidden) functions, since the server
-  is another crate, so the type system is not what keeps a token from
-  code that holds the database: the one-lease rule is. A handler or
+  `own_sc_ports` are public (in `bacnet_objects::host` since #2929),
+  since the server is another crate, so the type system is not what
+  keeps a token from code that holds the database: the one-lease rule
+  is. A handler or
   application code that asks for the ports of a served database gets
   none, and a lease it makes itself is no port's owner, so only the
   serving server's gate can mint a token a port takes. On a database no
@@ -1763,7 +1764,7 @@ still refused.
   every port of a link is a later design.
 - *The token.* `ScPortChangeKind` gains `OperationalCertificate` and
   `IssuerCertificate(slot)`. A File remembers the port that names it,
-  and `apply_sc_certificate_write_internal` checks the token against
+  and `apply_sc_certificate_write` checks the token against
   that port and the File's kind, as the port's rows are checked. The
   File lends no storage to write and no File configuration, and its
   `write_property` refuses every row, so `get_mut`, a handler, an
@@ -1982,7 +1983,7 @@ change.
   on it; adds the application's port API (§6.4's table) through the
   same staged path and turn; and adds the GENERAL record's SHA-256 of
   each activated File, from the copy in effect
-  (`sc_port_snapshot_internal`). It also warns at start when the stored
+  (`sc_port_snapshot`). It also warns at start when the stored
   set differs from the one the application configured, and makes
   `storage_rollback_failures` readable through the port API.
 - *Part 2 merges before 3b-4 lets any link answer `can_change() ==
@@ -2056,7 +2057,7 @@ refuses the start.
   became.
 - *Put in force with the server's own token*, of a new kind,
   `ScPortChangeKind::Start`, which no policy is asked about and no
-  counter counts. `ObjectDatabase::start_sc_port_internal` is all or
+  counter counts. `ScPortStartup::start_sc_port` is all or
   none: it checks each certificate File can hold its certificate, makes
   the link's swap, then sets the copy in effect, both enables and the
   Files. The links reconnect once nothing is held.
@@ -2163,7 +2164,7 @@ change, so on a real link every call is refused as activation off.
 - *The digests.* The activation's GENERAL record (both routes) names the
   SHA-256 of each certificate in effect once the swap is made or
   refused, read from the port's copy in effect
-  (`sc_port_snapshot_internal`), never from the request or what waited:
+  (`sc_port_snapshot`), never from the request or what waited:
   a refused activation names the earlier set. The activation's info line
   carries the same text. Without `sc-tls` the record gives each
   certificate's length instead, labelled as such.

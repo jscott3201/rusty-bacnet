@@ -5,6 +5,7 @@
 //! the record's two parts does is `parts`'s.
 use super::*;
 use crate::policy::FnPolicy;
+use bacnet_objects::host::ScPortReads;
 use bacnet_objects::network_port::ScPortOrigin::{Changed, Configured};
 
 /// A site whose link was built with [`built_with`], its storage holding
@@ -112,7 +113,7 @@ async fn an_activation_marks_what_it_saves_before_it_takes_effect() {
     (changed.settings_origin, changed.direct_initiate) = (Changed, false);
     assert_eq!(site.store.stored(port()), Some(changed.clone()));
     let db = site.f.server.db.read().await;
-    assert_eq!(db.sc_port_snapshot_internal(&port()), Some(configured()));
+    assert_eq!(db.sc_port_snapshot(&port()), Some(configured()));
     drop(db);
     site.stop().await;
 
@@ -194,7 +195,7 @@ async fn a_lent_hub_takes_no_setting_a_start_saved() {
         let mut site = site_built(Some(allow), built).await;
         site.f.server.start_sc_ports_for_test().await.unwrap();
         let db = site.f.server.db.read().await;
-        let running = db.sc_port_certificates_internal(&port()).cloned();
+        let running = db.sc_port_certificates(&port()).cloned();
         drop(db);
         assert_eq!(site.read(INITIATE).await, PropertyValue::Boolean(initiates));
         assert_eq!(running, Some(built_with()));

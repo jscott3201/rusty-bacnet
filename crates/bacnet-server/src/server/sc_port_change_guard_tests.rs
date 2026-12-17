@@ -4,6 +4,7 @@
 //! no decision gets, what a refused activation leaves, and what the Audit
 //! Reporter hears of each.
 use super::*;
+use bacnet_objects::host::ScPortChangeSteps;
 use bacnet_services::device_mgmt::DeviceCommunicationControlRequest;
 use bacnet_types::enums::EnableDisable;
 use std::future::Future;
@@ -350,15 +351,7 @@ async fn two_ports_on_one_link_take_no_changes() {
         }
     }
     assert_eq!(asked.load(Ordering::SeqCst), 0, "the policy is not asked");
-    assert!(
-        site.f
-            .server
-            .db
-            .read()
-            .await
-            .sc_ports_pending_internal()
-            .is_empty()
-    );
+    assert!(site.f.server.db.read().await.sc_ports_pending().is_empty());
     assert_eq!(site.reinitialize(State::ACTIVATE_CHANGES).await, None);
     assert_eq!(site.link.activated.load(Ordering::SeqCst), 0);
     assert_eq!(asked.load(Ordering::SeqCst), 0);
@@ -424,7 +417,7 @@ async fn a_handler_cannot_take_the_ports_from_the_server() {
     let took = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&took);
     site.f.server.config_mut().on_reinitialize = Some(Arc::new(move |_, db| {
-        let lease = db.own_sc_ports_internal(true);
+        let lease = db.own_sc_ports(true);
         seen.store(lease.is_some(), Ordering::SeqCst);
         Ok(())
     }));

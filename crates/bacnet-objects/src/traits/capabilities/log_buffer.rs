@@ -17,11 +17,36 @@ use crate::log_buffer::{LogBufferRecords, LogRecordIdentity};
 /// The step that records an event notification this device built in its
 /// Event Logs, `logs`: what
 /// [`ObjectDatabase::log_event_notification`] runs once a log lends its
-/// buffer. It comes from the log ([`LogBuffer::notification_logger`]), so
-/// an image whose objects lend no log buffer links none of it (#2524).
-#[doc(hidden)]
+/// buffer. It comes from the log's [`LogBuffer`] vtable, so an image whose
+/// objects lend no log buffer links none of it (#2524). Every log carries
+/// the same step, the stack's own, in [`host`](crate::host) (#2929): no
+/// log, built-in or not, supplies another.
 pub type NotificationLogger =
     fn(&mut ObjectDatabase, Vec<ObjectIdentifier>, &EventNotificationRequest);
+
+/// The stack's half of every [`LogBuffer`]: a supertrait no type implements
+/// by hand, so an application's own log can't swap the step the database
+/// runs for every Event Log (#2929).
+pub(crate) mod logging_step {
+    use super::{LogBuffer, NotificationLogger, ObjectDatabase};
+
+    /// The [`NotificationLogger`] a log's vtable carries. Each [`LogBuffer`]
+    /// has it through the blanket impl below, and the module is private to
+    /// the crate, so no other impl can be written.
+    pub trait LogsNotifications {
+        /// The database's step that records the device's own event
+        /// notifications in its Event Logs. It is reached through a log's
+        /// vtable, not called directly, so that only an image holding a log
+        /// object links it.
+        fn notification_logger(&self) -> NotificationLogger;
+    }
+
+    impl<T: LogBuffer> LogsNotifications for T {
+        fn notification_logger(&self) -> NotificationLogger {
+            ObjectDatabase::record_event_notification
+        }
+    }
+}
 
 /// A log object whose buffer the host pages and fills.
 ///
@@ -33,9 +58,45 @@ pub type NotificationLogger =
 /// records the trend poller and the event logger add under the write guard.
 /// An object that lends one lends the other. The built-in Trend Log, Trend
 /// Log Multiple and Event Log objects lend it; on one of those, call its own
-/// `add_record` instead. Not public API yet (#2179).
-#[doc(hidden)]
-pub trait LogBuffer {
+/// `add_record` instead. An application's own log type lends it so that
+/// ReadRange selects its records by sequence number and time.
+///
+/// The step that records the device's own event notifications in its Event
+/// Logs is the stack's, carried by every log through a supertrait the crate
+/// keeps to itself. An application's own log takes those records through
+/// [`add_event_log_record`](Self::add_event_log_record) and can't supply a
+/// step of its own (#2929):
+///
+/// ```
+/// use bacnet_objects::log_buffer::LogRecordIdentity;
+/// use bacnet_objects::traits::LogBuffer;
+///
+/// struct OwnLog;
+///
+/// impl LogBuffer for OwnLog {
+///     fn record_identities(&self) -> Vec<LogRecordIdentity> {
+///         Vec::new()
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail,E0407
+/// use bacnet_objects::host::NotificationLogger;
+/// use bacnet_objects::log_buffer::LogRecordIdentity;
+/// use bacnet_objects::traits::LogBuffer;
+///
+/// struct OwnLog;
+///
+/// impl LogBuffer for OwnLog {
+///     fn record_identities(&self) -> Vec<LogRecordIdentity> {
+///         Vec::new()
+///     }
+///     fn notification_logger(&self) -> NotificationLogger {
+///         unimplemented!()
+///     }
+/// }
+/// ```
+pub trait LogBuffer: logging_step::LogsNotifications {
     /// Stable identities aligned with the resident records, oldest to
     /// newest, in the same order as the log's Log_Buffer. ReadRange selects
     /// records by sequence number and time through them. Sequence numbers
@@ -92,15 +153,6 @@ pub trait LogBuffer {
     /// window, does nothing and returns `false`.
     fn refresh_window(&mut self) -> bool {
         false
-    }
-
-    /// The database's step that records the device's own event
-    /// notifications in its Event Logs. It is reached through a log's
-    /// vtable, not called directly, so that only an image holding a log
-    /// object links it. Keep the default.
-    #[doc(hidden)]
-    fn notification_logger(&self) -> NotificationLogger {
-        ObjectDatabase::record_event_notification
     }
 }
 

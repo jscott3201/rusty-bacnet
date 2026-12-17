@@ -1,5 +1,5 @@
 use super::*;
-use bacnet_objects::host::AuditReporterState;
+use bacnet_objects::host::{AuditReporterState, AuditStatusUpdates};
 use bacnet_services::audit::AuditNotificationRequest;
 
 fn enabled(confirmed: bool) -> bacnet_objects::audit::AuditReporterObject {

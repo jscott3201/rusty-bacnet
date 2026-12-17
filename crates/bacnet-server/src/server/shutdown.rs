@@ -435,6 +435,8 @@ impl<T: TransportPort> BACnetServer<T> {
     }
 }
 
+impl<T: TransportPort + 'static> crate::host::sealed::Sealed for BACnetServer<T> {}
+
 impl<T: TransportPort + 'static> crate::host::NodeServer for BACnetServer<T> {
     fn notification_pool(&self) -> &Arc<NotificationTransactions> {
         &self.notification_transactions

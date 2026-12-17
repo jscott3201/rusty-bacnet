@@ -19,9 +19,9 @@
 //! ([`ScPortChangeKind::Start`]): the link's swap first, then the copy in
 //! effect, each direct-connect setting, the certificate Files and the
 //! signing request's, all or none
-//! ([`ObjectDatabase::start_sc_port_internal`]).
+//! ([`ScPortStartup::start_sc_port`]).
 //!
-//! [`ObjectDatabase::start_sc_port_internal`]: crate::database::ObjectDatabase::start_sc_port_internal
+//! [`ScPortStartup::start_sc_port`]: crate::host::ScPortStartup::start_sc_port
 
 use alloc::sync::Arc;
 
@@ -43,7 +43,6 @@ use crate::traits::BACnetObject;
 
 /// A BACnet/SC port as its server's start found it, to load its storage
 /// for, check and probe with no database guard held.
-#[doc(hidden)]
 pub struct ScPortAtStart {
     /// The port.
     pub port: ObjectIdentifier,
@@ -313,7 +312,6 @@ pub(crate) fn built_enables(settings: &ScPortSettings) -> [bool; 2] {
 /// Refuse a device claiming `claimed` on a BACnet/SC link with no BACnet/SC
 /// port `held`: from protocol revision 24 the link's certificates are
 /// changed through that object, and without it nothing could change them.
-#[doc(hidden)]
 pub fn check_sc_link_has_port(claimed: ProtocolRevision, held: bool) -> Result<(), Error> {
     if held || claimed < ProtocolRevision::R24 {
         return Ok(());
@@ -424,7 +422,7 @@ impl NetworkPortObject {
         object
             .as_stored_any(crate::traits::ObjectStorageAccess(()))
             .downcast_ref::<Self>()
-            .filter(|port| port.is_sc_internal())
+            .filter(|port| port.is_sc())
     }
 
     /// This BACnet/SC port as a start finds it in a database claiming

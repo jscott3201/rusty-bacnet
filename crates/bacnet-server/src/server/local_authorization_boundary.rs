@@ -94,7 +94,7 @@ impl BACnetObject for Boundary {
     fn local_input(&mut self) -> Option<&mut dyn bacnet_objects::traits::LocalInput> {
         self.inner.local_input()
     }
-    fn access_events(&mut self) -> Option<&mut dyn bacnet_objects::traits::AccessEvents> {
+    fn access_events(&mut self) -> Option<&mut dyn bacnet_objects::host::AccessEvents> {
         if self.supports {
             self.inner.access_events()
         } else {

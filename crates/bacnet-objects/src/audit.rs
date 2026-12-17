@@ -714,6 +714,10 @@ impl BACnetObject for AuditLogObject {
         Some(self)
     }
 
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
+        self.forwarding.clone()
+    }
+
     #[cfg(feature = "durable-writes")]
     fn durable_writes(&mut self) -> Option<&mut dyn crate::durable::DurableWrites> {
         Some(self)
@@ -732,10 +736,6 @@ impl BACnetObject for AuditLogObject {
 impl crate::traits::AuditLog for AuditLogObject {
     fn storage(&self) -> &dyn AuditLogStorage {
         self
-    }
-
-    fn forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
-        self.forwarding.clone()
     }
 
     fn set_parent(

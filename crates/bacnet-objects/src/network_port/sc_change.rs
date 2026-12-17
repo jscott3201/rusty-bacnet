@@ -13,7 +13,7 @@
 //!
 //! **The token.** An [`ScPortChange`] is no secret and holds none: it
 //! borrows the lease the database gave the server that serves it
-//! ([`own_sc_ports_internal`](crate::database::ObjectDatabase::own_sc_ports_internal))
+//! ([`own_sc_ports`](crate::host::ScPortChangeSteps::own_sc_ports))
 //! and names one port and one kind of change. The port compares the lease
 //! with the one it was given, by the identity of the allocation
 //! (`Arc::ptr_eq`), and the kind and port with what the change touches. So
@@ -35,7 +35,7 @@
 //! effect is exactly what was checked and allowed.
 //! [`activate_network_port_changes`](crate::database::ObjectDatabase::activate_network_port_changes)
 //! leaves these values waiting: they go into effect only through
-//! [`activate_sc_port_changes_internal`](crate::database::ObjectDatabase::activate_sc_port_changes_internal).
+//! [`activate_sc_port_changes`](crate::host::ScPortChangeSteps::activate_sc_port_changes).
 //!
 //! The rows take writes only on a port whose owner can activate them (a
 //! server that answers ReinitializeDevice and keeps what it activates in
@@ -55,7 +55,7 @@
 //! **Certificates.** A write to the operational certificate File or an
 //! issuer certificate File (Clauses 12.56.Y24 and Y25) carries a token
 //! too, of that File's kind for the port that names it
-//! ([`apply_sc_certificate_write_internal`](crate::database::ObjectDatabase::apply_sc_certificate_write_internal)).
+//! ([`apply_sc_certificate_write`](crate::host::ScCertificateFileSteps::apply_sc_certificate_write)).
 //! The File holds what was written; the port keeps the copy in effect, and
 //! Changes_Pending reads TRUE while a File differs from it. A link checks
 //! and activates the three as one set ([`ScPortCertificatePems`]). A port
@@ -127,7 +127,6 @@ impl ScPortChangeKind {
 
 /// What a write would change on a BACnet/SC port that takes the change
 /// now.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScPortTarget {
     /// The port: the one written, or the one that names the File written.
@@ -173,14 +172,9 @@ impl<'a> ScPortChange<'a> {
 
     /// The right to make the `kind` change to `port`, for the holder of
     /// `owner`, the lease
-    /// [`own_sc_ports_internal`](crate::database::ObjectDatabase::own_sc_ports_internal)
+    /// [`own_sc_ports`](crate::host::ScPortChangeSteps::own_sc_ports)
     /// returned.
-    #[doc(hidden)]
-    pub fn new_internal(
-        owner: &'a Arc<()>,
-        port: ObjectIdentifier,
-        kind: ScPortChangeKind,
-    ) -> Self {
+    pub fn new(owner: &'a Arc<()>, port: ObjectIdentifier, kind: ScPortChangeKind) -> Self {
         Self { owner, port, kind }
     }
 }
@@ -188,7 +182,6 @@ impl<'a> ScPortChange<'a> {
 /// A BACnet/SC port's waiting values as a first pass copies them under a
 /// read guard, to decide on, check and prepare with no database guard
 /// held: an activation's, or a VALIDATE_CHANGES command's.
-#[doc(hidden)]
 pub struct ScPortPending {
     /// The port.
     pub port: ObjectIdentifier,
@@ -267,7 +260,6 @@ impl ScPortPending {
 /// It holds nothing to drop: a request carries it beside its decisions,
 /// and a string there made every WriteProperty's audit drop larger, which
 /// cost 26 instructions a request in `perf-counts` (#2852).
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct ScPortVerdict {
     port: ObjectIdentifier,
@@ -337,7 +329,6 @@ impl core::fmt::Debug for Details {
 /// into effect ([`ScPortPending::prepare`], the only way to one): the
 /// values, checked and built on with no guard held, for the port and the
 /// change generation they were copied at.
-#[doc(hidden)]
 pub struct ScPortPrepared {
     port: ObjectIdentifier,
     generation: u64,
@@ -756,7 +747,7 @@ impl NetworkPortObject {
     /// Give the port to `owner`, which says whether it answers
     /// ReinitializeDevice. The database gives a port only while no lease
     /// for it is alive.
-    pub(crate) fn own_sc_internal(&mut self, owner: &Arc<()>, activation: bool) {
+    pub(crate) fn own_sc(&mut self, owner: &Arc<()>, activation: bool) {
         if let Some(sc) = self.sc.as_deref_mut() {
             sc.changes.owner = Arc::downgrade(owner);
             sc.changes.activation = activation;

@@ -1,7 +1,7 @@
 //! Typed source recipient provision, route configuration and atomic preflight.
 
 use super::*;
-use bacnet_objects::host::AuditReporterState;
+use bacnet_objects::host::{AuditReporterState, AuditStatusUpdates};
 use bacnet_objects::property_metadata::is_writable_property;
 use bacnet_transport::link::BipLink;
 use bacnet_types::enums::Reliability;

@@ -85,6 +85,7 @@ mod tests {
     use bacnet_types::primitives::{Date, ObjectIdentifier, PropertyValue, Time};
 
     use crate::clock::{ClockFrame, ClockReader};
+    use crate::host::AuditStatusUpdates;
     use crate::traits::BACnetObject;
 
     #[derive(Clone)]
@@ -184,7 +185,7 @@ mod tests {
                 .unwrap(),
             PropertyValue::Boolean(true)
         );
-        let old = object.audit_log().and_then(|log| log.forwarding()).unwrap();
+        let old = object.audit_log_forwarding().unwrap();
         assert_eq!(
             object.read_property(P::RELIABILITY, None).unwrap(),
             PropertyValue::Enumerated(Reliability::CONFIGURATION_ERROR.to_raw())
@@ -200,7 +201,7 @@ mod tests {
             }
         );
         object.set_member_of(Some(parent));
-        let new = object.audit_log().and_then(|log| log.forwarding()).unwrap();
+        let new = object.audit_log_forwarding().unwrap();
         new.status().set_configured(true);
         old.status().complete_delivery(epoch, false);
         assert_eq!(
@@ -236,14 +237,7 @@ mod tests {
             .unwrap()
             .set_parent(parent.clone())
             .unwrap();
-        assert_eq!(
-            object
-                .audit_log()
-                .and_then(|log| log.forwarding())
-                .unwrap()
-                .parent(),
-            &parent
-        );
+        assert_eq!(object.audit_log_forwarding().unwrap().parent(), &parent);
         assert_eq!(
             object.read_property(P::MEMBER_OF, None).unwrap(),
             PropertyValue::ApplicationData(vec![0x0c, 0x02, 0, 0, 9, 0x1c, 0x0f, 0x40, 0, 2])

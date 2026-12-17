@@ -2,6 +2,7 @@ use crate::property_metadata::PropertyMetadata;
 use std::borrow::Cow;
 
 use super::super::*;
+use crate::host::{EnrollmentSummaryClassProjectionError, resolve_enrollment_summary_class};
 
 #[test]
 fn projection_resolves_direct_instance_selects_coordinate_and_matches_membership() {
@@ -31,13 +32,12 @@ fn projection_resolves_direct_instance_selects_coordinate_and_matches_membership
         (EventTransition::ToNormal, 33),
     ] {
         let projection =
-            resolve_enrollment_summary_class_internal(&db, 7, transition, Some((&recipient, 77)))
-                .unwrap();
+            resolve_enrollment_summary_class(&db, 7, transition, Some((&recipient, 77))).unwrap();
         assert_eq!(projection.priority, priority);
         assert!(projection.enrollment_member);
     }
     assert!(
-        !resolve_enrollment_summary_class_internal(
+        !resolve_enrollment_summary_class(
             &db,
             7,
             EventTransition::ToOffnormal,
@@ -55,7 +55,7 @@ fn projection_reports_missing_direct_instance_even_when_another_class_uses_numbe
     unrelated.notification_class = 7;
     db.add(Box::new(unrelated)).unwrap();
     assert_eq!(
-        resolve_enrollment_summary_class_internal(&db, 7, EventTransition::ToNormal, None),
+        resolve_enrollment_summary_class(&db, 7, EventTransition::ToNormal, None),
         Err(EnrollmentSummaryClassProjectionError::NotificationClassMissing)
     );
 }
@@ -125,7 +125,7 @@ fn direct_objects_missing_or_malformed_own_class_property_still_resolve() {
         .unwrap();
 
         assert_eq!(
-            resolve_enrollment_summary_class_internal(&db, 7, EventTransition::ToNormal, None)
+            resolve_enrollment_summary_class(&db, 7, EventTransition::ToNormal, None)
                 .unwrap()
                 .priority,
             33
@@ -144,19 +144,14 @@ fn malformed_recipient_list_is_lazy_until_membership_is_requested() {
     .unwrap();
 
     assert_eq!(
-        resolve_enrollment_summary_class_internal(&db, 7, EventTransition::ToNormal, None)
+        resolve_enrollment_summary_class(&db, 7, EventTransition::ToNormal, None)
             .unwrap()
             .priority,
         33
     );
     let recipient = BACnetRecipient::Device(ObjectIdentifier::new(ObjectType::DEVICE, 9).unwrap());
     assert_eq!(
-        resolve_enrollment_summary_class_internal(
-            &db,
-            7,
-            EventTransition::ToNormal,
-            Some((&recipient, 77)),
-        ),
+        resolve_enrollment_summary_class(&db, 7, EventTransition::ToNormal, Some((&recipient, 77)),),
         Err(EnrollmentSummaryClassProjectionError::RecipientListMalformed)
     );
 }

@@ -4,13 +4,14 @@ use bacnet_objects::audit::{
 };
 use bacnet_objects::clock::{ClockFrame, ClockReader};
 use bacnet_objects::event_enrollment::{EventEnrollmentEvalState, EventEnrollmentMonitoredSource};
+use bacnet_objects::host::EnrollmentEval;
 use bacnet_objects::host::{AuditPolicyResolution, AuditReporterState};
 use bacnet_objects::property_metadata::{
     Datatype, PropertyConformance, PropertyMetadata, PropertyWriteCapability, ValueType,
     has_property, is_array_property, is_list_property, is_writable_property, property_list,
     required_properties,
 };
-use bacnet_objects::traits::{AuditLog, Clocks, EnrollmentEval, Timed};
+use bacnet_objects::traits::{AuditLog, Clocks, Timed};
 use bacnet_types::bitstring::{AuditOperationFlags, BACnetPriorityFilter};
 use bacnet_types::constructed::{BACnetAuditLogQueryParameters, BACnetObjectSelector};
 use bacnet_types::enums::{AuditOperation, DeviceStatus, ErrorClass, ErrorCode};

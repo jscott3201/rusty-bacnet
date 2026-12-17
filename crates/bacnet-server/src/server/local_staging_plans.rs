@@ -10,7 +10,7 @@ use crate::server::event_notifications::{commit_written_transition, committing};
 use crate::server::event_send::{Settle, settled as settled_lanes};
 use bacnet_device_core::cov::life_safety::LifeSafetyCovChange;
 use bacnet_device_core::write::local;
-use bacnet_objects::staging::StagingWritePlan;
+use bacnet_objects::host::StagingWritePlan;
 
 /// A peer request's COV fanout, made after its response, that its Staging
 /// plans' targets join: its whole-object and Life Safety changes.

@@ -7,6 +7,7 @@
 //! so is every call once stop has begun.
 use super::*;
 use crate::sc_port_change::{ScPortActivation, ScPortApiError, ScPortStage};
+use bacnet_objects::host::ScPortReads;
 use bacnet_types::constructed::BACnetHealth;
 use std::task::Poll;
 
@@ -24,9 +25,7 @@ impl Site {
     /// what waits).
     async fn initiates(&self) -> bool {
         let db = self.f.server.db.read().await;
-        db.sc_port_snapshot_internal(&port())
-            .unwrap()
-            .direct_initiate
+        db.sc_port_snapshot(&port()).unwrap().direct_initiate
     }
 
     /// The decisions counted on the policy's account, every kind.
@@ -266,7 +265,7 @@ async fn an_activation_overtaken_by_a_write_is_refused() {
         // Asked again, both go in.
         site.api().activate().await.unwrap();
         let db = site.f.server.db.read().await;
-        let in_effect = db.sc_port_snapshot_internal(&port()).unwrap();
+        let in_effect = db.sc_port_snapshot(&port()).unwrap();
         assert!(!in_effect.direct_initiate && !in_effect.direct_accept);
         drop(db);
         site.stop().await;
@@ -305,7 +304,7 @@ async fn a_roll_back_that_fails_counts_through_the_api() {
     assert_eq!(site.api().storage_rollback_failures(), 1);
     let in_effect = {
         let db = site.f.server.db.read().await;
-        db.sc_port_snapshot_internal(&port())
+        db.sc_port_snapshot(&port())
     };
     assert_eq!(site.store.stored(port()), in_effect);
     assert_ne!(site.store.stored(port()), before);

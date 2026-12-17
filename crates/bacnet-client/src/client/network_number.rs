@@ -21,7 +21,7 @@
 //! The client also answers the question when it holds the number. It is
 //! not a router, so the same clause lets it hold its answer to a broadcast
 //! question for a random wait and skip it when another node answers first
-//! (#2597, [`bacnet_network::network_number::DelayedAnswer`]); a question
+//! (#2597, [`NumberOwner`]); a question
 //! sent to the client alone is answered at once.
 use super::device_events::{self, TableNotices};
 use super::*;

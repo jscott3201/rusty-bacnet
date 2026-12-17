@@ -1,6 +1,6 @@
 //! Value-free read intents. No delivery admission occurs under a read guard.
 use super::*;
-use bacnet_objects::host::AuditPolicyResolution;
+use bacnet_objects::host::{AuditPolicyResolution, AuditStatusUpdates};
 use bacnet_types::error::RemoteError;
 
 pub(in crate::server) struct ReadAuditIntent(PendingWrite);

@@ -15,8 +15,9 @@ use crate::command::{CommandRun, WriteFailure};
 /// for the generation check a host makes under a shared database guard.
 /// The bundled server takes the run under the guard that committed the
 /// Present_Value write, makes the writes after releasing it and records
-/// each outcome under a fresh guard. Not public API yet (#2179).
-#[doc(hidden)]
+/// each outcome under a fresh guard. This is the stack's own capability,
+/// in [`host`](crate::host) (#2929): an application's own type doesn't lend
+/// it.
 pub trait CommandRunner {
     /// Take the run the last Present_Value write queued: a Command's
     /// selected list, or a Channel's value for its members; for a Timer, the

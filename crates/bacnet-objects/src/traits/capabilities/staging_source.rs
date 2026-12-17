@@ -12,8 +12,8 @@ use crate::staging::StagingWritePlan;
 /// The bundled server takes a plan while it holds the database's write
 /// guard, makes the plan's writes after releasing it, checking the
 /// generation again under the guard that applies each one, and reports how
-/// the plan ended. Not public API yet (#2179).
-#[doc(hidden)]
+/// the plan ended. This is the stack's own capability, in
+/// [`host`](crate::host) (#2929): an application's own type doesn't lend it.
 pub trait StagingSource {
     /// Take the target writes the last stage change queued, if any.
     fn take_staging_write_plan(&mut self) -> Option<StagingWritePlan>;

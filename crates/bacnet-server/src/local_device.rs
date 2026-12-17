@@ -1,5 +1,5 @@
 //! Startup identity resolution and the frozen announcement target.
-use bacnet_objects::host::HostedDatabase;
+use bacnet_objects::host::{HostedDatabase, ScPortPublication};
 use bacnet_objects::{DeviceIdentity, database::ObjectDatabase};
 use bacnet_types::{data_link::DataLink, error::Error, primitives::ObjectIdentifier};
 
@@ -68,7 +68,7 @@ pub(crate) fn check_sc_ports_on_links(
     if beside {
         bacnet_objects::device_identity::check_sc_link_ports(identity.network_ports(), vmac)?;
     }
-    db.check_sc_ports_internal(beside, vmac, identity.device_uuid())
+    db.check_sc_ports(beside, vmac, identity.device_uuid())
 }
 
 /// Check the global selected Device once before I/O; do not change

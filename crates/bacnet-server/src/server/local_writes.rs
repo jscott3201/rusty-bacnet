@@ -4,7 +4,7 @@ use crate::command_lists::TakenRuns;
 use bacnet_device_core::write::local::LocalCommandSource;
 use bacnet_device_core::write::{Applied, WriteCommitObserver, WriteTarget};
 use bacnet_objects::access_control::AccessControlInput;
-use bacnet_objects::command::CommandRun;
+use bacnet_objects::host::CommandRun;
 use bacnet_objects::load_control::LoadControlSetting;
 use bacnet_objects::traits::not_supported;
 use bacnet_types::constructed::BACnetRecipient;

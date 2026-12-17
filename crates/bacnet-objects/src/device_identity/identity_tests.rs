@@ -412,29 +412,24 @@ fn a_registered_bip_port_must_match_the_database_configuration() {
         .with_bip6_port(2, 20, LAN6, 47808)
         .unwrap();
     identity
-        .validate_registered_bip_internal(port_oid(1), &bip_config(10, LAN, 47808))
+        .validate_registered_bip(port_oid(1), &bip_config(10, LAN, 47808))
         .unwrap();
     for config in [
         bip_config(10, Ipv4Addr::new(10, 0, 0, 1), 47808),
         bip_config(10, LAN, 47809),
         bip_config(11, LAN, 47808),
     ] {
-        let message =
-            config_refusal(identity.validate_registered_bip_internal(port_oid(1), &config));
+        let message = config_refusal(identity.validate_registered_bip(port_oid(1), &config));
         assert!(message.contains("differs"), "{config:?}: {message}");
     }
     // The B/IPv6 entry is the wrong type for a B/IP check.
     assert!(
-        config_refusal(
-            identity.validate_registered_bip_internal(port_oid(2), &bip_config(20, LAN, 47808))
-        )
-        .contains("differs")
+        config_refusal(identity.validate_registered_bip(port_oid(2), &bip_config(20, LAN, 47808)))
+            .contains("differs")
     );
     assert!(
-        config_refusal(
-            identity.validate_registered_bip_internal(port_oid(9), &bip_config(10, LAN, 47808))
-        )
-        .contains("missing")
+        config_refusal(identity.validate_registered_bip(port_oid(9), &bip_config(10, LAN, 47808)))
+            .contains("missing")
     );
 }
 
@@ -449,26 +444,25 @@ fn a_registered_bip6_port_must_match_the_database_configuration() {
     let mut config = bip6_config(20, LAN6, 47808);
     config.vmac = [9, 9, 9];
     identity
-        .validate_registered_bip6_internal(port_oid(2), &config)
+        .validate_registered_bip6(port_oid(2), &config)
         .unwrap();
     for config in [
         bip6_config(20, Ipv6Addr::LOCALHOST, 47808),
         bip6_config(20, LAN6, 47809),
         bip6_config(21, LAN6, 47808),
     ] {
-        let message =
-            config_refusal(identity.validate_registered_bip6_internal(port_oid(2), &config));
+        let message = config_refusal(identity.validate_registered_bip6(port_oid(2), &config));
         assert!(message.contains("differs"), "{config:?}: {message}");
     }
     assert!(
         config_refusal(
-            identity.validate_registered_bip6_internal(port_oid(1), &bip6_config(10, LAN6, 47808))
+            identity.validate_registered_bip6(port_oid(1), &bip6_config(10, LAN6, 47808))
         )
         .contains("differs")
     );
     assert!(
         config_refusal(
-            identity.validate_registered_bip6_internal(port_oid(3), &bip6_config(20, LAN6, 47808))
+            identity.validate_registered_bip6(port_oid(3), &bip6_config(20, LAN6, 47808))
         )
         .contains("missing")
     );
@@ -481,8 +475,8 @@ fn publishing_a_started_port_records_its_bound_address() {
         .unwrap()
         .with_bip6_port(2, 20, Ipv6Addr::UNSPECIFIED, 0)
         .unwrap();
-    identity.publish_registered_bip_internal(port_oid(1), SocketAddrV4::new(LAN, 50000));
-    identity.publish_registered_bip6_internal(
+    identity.publish_registered_bip(port_oid(1), SocketAddrV4::new(LAN, 50000));
+    identity.publish_registered_bip6(
         port_oid(2),
         SocketAddrV6::new(LAN6, 50001, 0, 0),
         [0xA, 0xB, 0xC],
@@ -495,10 +489,10 @@ fn publishing_a_started_port_records_its_bound_address() {
     assert_eq!(ports[1].mac.as_slice(), &[0xA, 0xB, 0xC]);
     // The published entries are what the next checks compare against.
     identity
-        .validate_registered_bip_internal(port_oid(1), &bip_config(10, LAN, 50000))
+        .validate_registered_bip(port_oid(1), &bip_config(10, LAN, 50000))
         .unwrap();
     identity
-        .validate_registered_bip6_internal(port_oid(2), &bip6_config(20, LAN6, 50001))
+        .validate_registered_bip6(port_oid(2), &bip6_config(20, LAN6, 50001))
         .unwrap();
     let db = identity.build_database().unwrap();
     assert_eq!(

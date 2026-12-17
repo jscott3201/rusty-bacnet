@@ -41,17 +41,12 @@ use crate::event::EventTransition;
 use crate::traits::BACnetObject;
 
 mod creation_only;
-mod enrollment_summary;
+pub(crate) mod enrollment_summary;
 mod metadata;
 mod persistence;
 pub(crate) mod recipient_list;
 mod saving;
 mod window;
-#[doc(hidden)]
-pub use enrollment_summary::{
-    EnrollmentSummaryClassProjection, EnrollmentSummaryClassProjectionError,
-    resolve_enrollment_summary_class_internal,
-};
 #[cfg(feature = "std")]
 pub use persistence::FileNotificationClassPersistence;
 pub use persistence::{NotificationClassPersistence, NotificationClassSnapshot};

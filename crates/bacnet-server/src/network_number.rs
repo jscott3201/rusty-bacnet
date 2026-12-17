@@ -8,6 +8,7 @@
 //! unknown is learned into the port by the same rule as any other.
 use bacnet_network::network_number::{Held, LocalNetworkNumber, NumberStore};
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::NetworkPorts;
 use bacnet_types::network_number::NetworkNumber;
 use bacnet_types::primitives::ObjectIdentifier;
 use std::sync::Arc;
@@ -72,7 +73,7 @@ impl NumberStore for NodeNumber {
                 #[cfg(any(test, feature = "test-support"))]
                 CONTROL_WRITERS.with(|count| count.set(count.get() + 1));
                 let mut db = db.write().await;
-                let state = db.network_number_internal(*oid, announcement)?;
+                let state = db.network_number(*oid, announcement)?;
                 self.slot.publish(state);
                 Some(state)
             }

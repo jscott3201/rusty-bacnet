@@ -13,7 +13,7 @@ impl Site {
     /// The start's put in force, with `request` for the port's File.
     fn start(&mut self, request: &[u8]) -> Result<(), Error> {
         let owner = self.owner.clone().expect("SC ports held");
-        let change = ScPortChange::new_internal(&owner, port(), Kind::Start);
+        let change = ScPortChange::new(&owner, port(), Kind::Start);
         let pems = published();
         let set = ScPortSnapshot::new(
             ScPortOrigin::Changed,
@@ -28,7 +28,7 @@ impl Site {
             kept: None,
         };
         (self.db)
-            .start_sc_port_internal(change, &in_force, request, None, None)
+            .start_sc_port(change, &in_force, request, None, None)
             .map(ScPortReconnect::run)
     }
 }

@@ -450,7 +450,7 @@ impl TransportPort for BipTransport {
         Some(self)
     }
 
-    fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
+    fn retain_network_port_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
         // One text, the variant by cause: started (or a start tried), the
         // lease held already, or no single B/IP mode to lend.
         const REFUSED: &str =

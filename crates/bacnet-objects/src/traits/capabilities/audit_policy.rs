@@ -14,9 +14,9 @@ use crate::host::AuditPolicyAuthority;
 /// lends one lends the other. The built-in Analog Value, Binary Value, Color
 /// and Color Temperature objects lend it, and the Device while it serves
 /// Audit_Notification_Recipient (#2960). An object that lends none has no
-/// overrides: every field inherits the selected Reporter. Not public API yet
-/// (#2179).
-#[doc(hidden)]
+/// overrides: every field inherits the selected Reporter. This is the
+/// stack's own capability, in [`host`](crate::host) (#2929): an
+/// application's own type doesn't lend it.
 pub trait AuditPolicy {
     /// A snapshot of the overrides. Absent fields inherit the selected
     /// Reporter; source reporting doesn't inspect remote policies.

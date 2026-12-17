@@ -54,8 +54,8 @@ pub struct EventEnrollmentPending {
 /// configuration and lives on the object directly). Clause 13.3 assigns the
 /// baseline's initialization and the countdown's existence to local matters,
 /// so they are reachable only through the evaluator's capability
-/// ([`EnrollmentEval::eval_state`](crate::traits::EnrollmentEval::eval_state) /
-/// [`EnrollmentEval::set_eval_state`](crate::traits::EnrollmentEval::set_eval_state)).
+/// ([`EnrollmentEval::eval_state`](crate::host::EnrollmentEval::eval_state) /
+/// [`EnrollmentEval::set_eval_state`](crate::host::EnrollmentEval::set_eval_state)).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EventEnrollmentEvalState {
     /// Delayed transition in flight, if any.

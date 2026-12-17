@@ -140,7 +140,7 @@ async fn a_removed_staging_objects_null_lands_before_its_replacement_writes() {
         db.add(Box::new(BinaryOutputObject::new(5, "BO-5").unwrap()))
             .unwrap();
         let mut old = staging(20.0);
-        assert!(bacnet_objects::traits::StagingSource::take_staging_write_plan(&mut old).is_some());
+        assert!(bacnet_objects::host::StagingSource::take_staging_write_plan(&mut old).is_some());
         db.add(Box::new(old)).unwrap();
         db.remove(&stg5()).unwrap().unwrap();
         db.add(Box::new(staging(5.0))).unwrap();

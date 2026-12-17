@@ -72,11 +72,11 @@ async fn the_lease_is_retained_once_before_start_and_released_by_stop() {
     let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(77));
     let lease = Arc::new(());
     transport
-        .retain_network_port_lease_internal(Arc::clone(&lease))
+        .retain_network_port_lease(Arc::clone(&lease))
         .unwrap();
     // The lease is held already: another holder of the one.
     assert!(matches!(
-        transport.retain_network_port_lease_internal(Arc::new(())),
+        transport.retain_network_port_lease(Arc::new(())),
         Err(Error::LimitReached(_))
     ));
     let _rx = transport.start().await.unwrap();
@@ -95,7 +95,7 @@ async fn the_lease_is_retained_once_before_start_and_released_by_stop() {
     assert_eq!(Arc::strong_count(&lease), 1);
     // A transport that has started takes no lease.
     assert!(matches!(
-        transport.retain_network_port_lease_internal(Arc::new(())),
+        transport.retain_network_port_lease(Arc::new(())),
         Err(Error::State(Lifecycle::AlreadyStarted, _))
     ));
 }
@@ -105,7 +105,7 @@ async fn a_dropped_transport_releases_the_lease_once_its_tasks_end() {
     let mut transport = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(78));
     let lease = Arc::new(());
     transport
-        .retain_network_port_lease_internal(Arc::clone(&lease))
+        .retain_network_port_lease(Arc::clone(&lease))
         .unwrap();
     let _rx = transport.start().await.unwrap();
     drop(transport);

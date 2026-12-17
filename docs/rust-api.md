@@ -5581,12 +5581,17 @@ trait of its own in `bacnet_objects::traits`, and an accessor for it on
 - **Adapters forward.** An object that wraps another (a read view, an
   endpoint's source Reporter) forwards every accessor to the object inside,
   so the inner object's own capability answers.
-- **Public and hidden.** `Timed`, `DurableWrites`, `FileStorage`,
-  `LocalInput`, `LifeSafety`, `EventReporting`, `ReliabilityEval`,
-  `ScheduleRunner` and `CovReporting` are public. The `#[doc(hidden)]` ones
-  (staging, command runs, access events, enrollment evaluation, the
-  Calendar's state, Audit policies, logs and File configuration) serve the
-  built-in types and aren't public API yet. `device_authority()`,
+- **Public and the stack's own.** `Timed`, `DurableWrites`, `FileStorage`,
+  `FileConfiguration`, `LocalInput`, `LifeSafety`, `EventReporting`,
+  `ReliabilityEval`, `ScheduleRunner`, `CovReporting`, `AuditLog` and
+  `LogBuffer` are public. The rest (`StagingSource`, `CommandRunner`,
+  `AccessEvents`, `EnrollmentEval`, `CalendarState` and `AuditPolicy`)
+  serve the built-in types and the bundled server: their traits are in
+  `bacnet_objects::host` (#2929), outside semver, and an application's own
+  type leaves their accessors' defaults. So does `Timed::take_due_sample`,
+  and `audit_log_forwarding()`, which only the built-in Audit Log lends.
+  Every log buffer carries the stack's own event-logging step; no log
+  supplies another. `device_authority()`,
   `audit_reporter()` and `audit_reporter_mut()` are public, and lend the
   built-in Device's and Audit Reporter's own types rather than a trait
   (#2929).
@@ -5692,15 +5697,17 @@ The capabilities, with what each accessor's `None` means:
   read the object type, so a custom Life Safety Point or Zone narrows its own
   property set, for example to `bacnet_objects::life_safety::COV_PROPERTIES`.
   Calls on a concrete type need `use bacnet_objects::traits::CovReporting`.
-- **`audit_log()` and `audit_log_mut()` → `AuditLog`** (hidden, #2179), for
+- **`audit_log()` and `audit_log_mut()` → `AuditLog`** (#2179), for
   an Audit Log. `storage()` is the `AuditLogStorage` that AuditLogQuery and
   ReadRange read under a shared guard (it was the public
-  `audit_log_storage_internal()`); `forwarding()`, `set_parent(..)` and
-  `notification_sink()` replace the forwarding, parent and
-  `audit_log_notification_sink_internal()` hooks. An Audit Log that lends
+  `audit_log_storage_internal()`); `set_parent(..)` and
+  `notification_sink()` replace the parent and
+  `audit_log_notification_sink_internal()` hooks, and the forwarding hook is
+  the stack's own `audit_log_forwarding()` (#2929). An Audit Log that lends
   none answers AuditLogQuery with `SERVICES /
   OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED`. Audit overrides moved the same way
-  to the hidden `AuditPolicy` (`audit_policy()` and `audit_policy_mut()`), and
+  to `AuditPolicy` (`audit_policy()` and `audit_policy_mut()`, the trait in
+  `bacnet_objects::host`), and
   the built-in Reporter is reached through `audit_reporter()` and
   `audit_reporter_mut()`, whose authority's `configure` replaced
   `configure_audit_reporter_internal`.
@@ -7947,7 +7954,7 @@ A running server records its own event notifications in every Event Log. Each
 notification it builds for an event or acknowledgment transition, intrinsic or
 from an Event Enrollment, goes through `ObjectDatabase::log_event_notification`,
 which adds a notification record stamped with the Device clock's local date and
-time to each Event Log through the hidden `LogBuffer` capability that
+time to each Event Log through the `LogBuffer` capability that
 `BACnetObject::log_buffer_mut` lends (the built-in `EventLogObject` takes it
 like `add_record`; an Event Log that lends none, or takes no event-log
 records, is skipped as `OBJECT / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED`). The
@@ -8154,7 +8161,7 @@ Property_List, but ReadProperty and ReadPropertyMultiple answer it with
 `PROPERTY / READ_ACCESS_DENIED` (also inside RPM `ALL` and `REQUIRED`):
 Clauses 12.25.14, 12.27.13 and 12.30.19 make the buffer reachable only
 through ReadRange. ReadRange reads each object's records through the
-hidden `LogBuffer` capability that `BACnetObject::log_buffer` lends, a
+`LogBuffer` capability that `BACnetObject::log_buffer` lends, a
 `LogBufferRecords` view from `buffer_records()`, and returns
 each item as one record framed as its Clause 21 production:
 
@@ -8204,7 +8211,7 @@ value no record could carry is logged as `SERVICES / OTHER`. Records an
 application adds itself are not capped.
 
 An application adds a record to a built-in log with the log's own
-`add_record`. The trend poller adds records through the hidden `LogBuffer`
+`add_record`. The trend poller adds records through the `LogBuffer`
 capability (`BACnetObject::log_buffer_mut`, #2179): its fallible
 `add_trend_record` takes Trend Log records and `add_trend_multiple_record`
 Trend Log Multiple records. Each returns its insertion result directly; the
@@ -8740,7 +8747,7 @@ attempt. References are always local: a written reference naming another
 device is refused (see below). The server's monotonic operation task does this through
 `ObjectDatabase::sample_due_averaging_objects`, which an application driving
 its own database can call as well. It asks each Averaging object for its
-due sample through the hidden `Timed::take_due_sample` (#2179), so an
+due sample through `Timed::take_due_sample`, the stack's own hook (#2179), so an
 adapter that forwards `timed()` keeps a wrapped one sampled.
 
 The application feeds an object that has no reference. In a running server it

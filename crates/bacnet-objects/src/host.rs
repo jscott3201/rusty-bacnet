@@ -73,6 +73,7 @@
 //!   [delivery token](AuditDeliveryToken) and
 //!   [change sink](AuditReporterChangeSink): what a runtime reads of a
 //!   Reporter, and how it takes the changes to one.
+//!   [`AuditStatusUpdates`] is how it changes the status.
 //! - [`TargetAuditAssociation`], [`SelectedAuditReporter`],
 //!   [`AuditPolicyResolution`] and [`EffectiveAuditPolicy`]: which Reporter
 //!   reports an operation, and whether it does.
@@ -82,7 +83,37 @@
 //!   [`AuditWriteSource`]: what a runtime does to the served Device, and how
 //!   it takes the changes of the Audit recipient.
 //! - [`AuditLogForwarding`], [`OwedForwards`] and [`OwedForward`]: what an
-//!   Audit Log owes its parent log.
+//!   Audit Log owes its parent log. Only the built-in Audit Log lends a
+//!   forwarding profile, through [`BACnetObject::audit_log_forwarding`].
+//! - [`CommandRun`], [`RunPlan`], [`WriteFailure`], [`ChannelDistribution`]
+//!   and [`ChannelMember`]: the writes a Command, Channel or Timer queues
+//!   for the server, and how one failed.
+//! - [`StagingWritePlan`] and [`StagingTargetWrite`]: the target writes a
+//!   Staging object's stage change queues.
+//! - [`resolve_enrollment_summary_class`] and its
+//!   [projection](EnrollmentSummaryClassProjection): the Notification Class
+//!   values GetEnrollmentSummary reports for an enrollment.
+//! - [`InitialValues`]: CreateObject's initial values, applied to the object
+//!   it created.
+//! - [`NetworkPorts`] and [`IdentityRegistration`]: the B/IP or B/IPv6
+//!   Network Port a server or a node registers for its link, in the
+//!   database and in the identity.
+//! - [`ScPortPublication`], [`ScPortStartup`], [`ScPortChangeSteps`],
+//!   [`ScCertificateFileSteps`] and [`ScPortReads`]: a server's BACnet/SC
+//!   ports, from the start's checks to the activation of a change, with the
+//!   [token](ScPortChange) a change takes, what it
+//!   [targets](ScPortTarget), the copies of what [waits](ScPortPending)
+//!   and what the link [judged](ScPortVerdict) and
+//!   [prepared](ScPortPrepared) of it, a [write](ScCertificateWrite) to a
+//!   certificate File, and the [certificates](ScCertificatePems) a link
+//!   publishes.
+//! - The capabilities only the built-in types and the bundled server use,
+//!   lent by [`BACnetObject`]'s accessors of the same names:
+//!   [`AuditPolicy`], [`StagingSource`], [`CommandRunner`],
+//!   [`AccessEvents`], [`EnrollmentEval`] and [`CalendarState`]. An
+//!   application's own object type leaves those accessors' defaults.
+//! - [`NotificationLogger`]: the step every log buffer carries, the same
+//!   for every log.
 
 use alloc::sync::Arc;
 
@@ -91,6 +122,7 @@ use bacnet_types::error::Error;
 use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 
 mod audit;
+mod ports;
 
 pub use crate::audit::association::{SelectedAuditReporter, TargetAuditAssociation};
 pub use crate::audit::forwarding::{AuditLogForwarding, OwedForward, OwedForwards};
@@ -98,20 +130,49 @@ pub use crate::audit::object_policy::EffectiveAuditPolicy;
 pub use crate::audit::policy_authority::{AuditPolicyAuthority, PreparedAuditPolicyWrite};
 pub use crate::audit::reporter_change::{AuditReporterChangeSink, AuditReporterConfiguration};
 pub use crate::audit::reporter_status::{AuditDeliveryToken, AuditReporterStatus};
+pub use crate::channel::distribution::{ChannelDistribution, ChannelMember};
+pub use crate::command::run::{CommandRun, RunPlan, WriteFailure};
 pub use crate::database::audit_ownership::AuditOwnership;
 pub use crate::database::event_sequence::{EventSequence, EventSequenceReservation};
 pub use crate::database::membership::{MembershipWaker, MembershipWork};
 pub use crate::database::revision::Serving;
+pub use crate::database::sc_port::ScCertificatePems;
 pub use crate::device::audit_recipient::{AuditRecipientChangeSink, AuditWriteSource};
+pub use crate::network_port::certificate_file::ScCertificateWrite;
+pub use crate::network_port::sc_change::{
+    ScPortChange, ScPortPending, ScPortPrepared, ScPortTarget, ScPortVerdict,
+};
+pub use crate::notification_class::enrollment_summary::{
+    EnrollmentSummaryClassProjection, EnrollmentSummaryClassProjectionError,
+    resolve_enrollment_summary_class,
+};
+pub use crate::staging::plan::{StagingTargetWrite, StagingWritePlan};
 use crate::traits::BACnetObject;
-pub use audit::{AuditPolicyResolution, AuditReporterRuntime, AuditReporterState, DeviceRuntime};
+pub use crate::traits::capabilities::access_events::AccessEvents;
+pub use crate::traits::capabilities::audit_policy::AuditPolicy;
+pub use crate::traits::capabilities::calendar_state::CalendarState;
+pub use crate::traits::capabilities::command_runner::CommandRunner;
+pub use crate::traits::capabilities::enrollment_eval::EnrollmentEval;
+pub use crate::traits::capabilities::log_buffer::NotificationLogger;
+pub use crate::traits::capabilities::staging_source::StagingSource;
+pub use audit::{
+    AuditPolicyResolution, AuditReporterRuntime, AuditReporterState, AuditStatusUpdates,
+    DeviceRuntime,
+};
+pub use ports::{
+    IdentityRegistration, NetworkPorts, ScCertificateFileSteps, ScPortChangeSteps,
+    ScPortPublication, ScPortReads, ScPortStartup,
+};
 
 /// Keeps the host traits to this crate's own types.
 pub(crate) mod sealed {
     /// Implemented once for each type a host trait extends.
     pub trait Sealed {}
 
+    // `DeviceIdentity`'s is in `ports`, beside the trait it seals for it.
+
     impl Sealed for crate::database::ObjectDatabase {}
+    impl Sealed for crate::creation::CreationOnly {}
 }
 
 /// Serving a database: whose Device it speaks for, the mark that it is
@@ -214,4 +275,23 @@ pub trait AuditProtection: sealed::Sealed {
     /// Release the matching sealed owner after its runtime has joined all
     /// tasks.
     fn release_audit(&mut self, owner: &Arc<AuditOwnership>);
+}
+
+/// Applying CreateObject's initial values to the object it created, which
+/// the server's CreateObject does through the type's
+/// [`Creatable`](crate::creation::Creatable) answers rather than the write
+/// route, so a property set only at creation takes its value.
+pub trait InitialValues: sealed::Sealed {
+    /// Apply an initial value to the object `oid` names in `db`, through
+    /// [`Creatable::initialize_property`](crate::creation::Creatable::initialize_property).
+    /// An object that isn't of the type these answers came from, or isn't
+    /// there, is refused with PROPERTY / WRITE_ACCESS_DENIED, as the
+    /// default refuses.
+    fn initialize(
+        &self,
+        db: &mut crate::database::ObjectDatabase,
+        oid: &ObjectIdentifier,
+        property: PropertyIdentifier,
+        value: PropertyValue,
+    ) -> Result<(), Error>;
 }

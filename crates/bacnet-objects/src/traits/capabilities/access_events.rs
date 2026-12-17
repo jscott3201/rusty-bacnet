@@ -13,8 +13,9 @@ use crate::access_control::{AccessEventReport, CommittedAccessEvent};
 /// The object returns itself from
 /// [`BACnetObject::access_events`](crate::traits::BACnetObject::access_events);
 /// an object that lends none takes no batch, which the bundled server checks
-/// before it evaluates an authorization. Not public API yet (#2179).
-#[doc(hidden)]
+/// before it evaluates an authorization. This is the stack's own
+/// capability, in [`host`](crate::host) (#2929): an application's own type
+/// doesn't lend it.
 pub trait AccessEvents {
     /// Install at most four ordered authorization event reports atomically.
     ///

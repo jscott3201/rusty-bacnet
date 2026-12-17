@@ -133,9 +133,7 @@ fn a_network_port_lease_goes_to_whoever_reported_the_port() {
     let mut outer = TestTransport::builder()
         .inner(TestTransport::builder().normal_bip(endpoint).build())
         .build();
-    outer
-        .retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    outer.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(Arc::strong_count(&lease), 2);
     drop(outer);
     assert_eq!(Arc::strong_count(&lease), 1);
@@ -143,19 +141,13 @@ fn a_network_port_lease_goes_to_whoever_reported_the_port() {
     // The test transport reported it: it holds the lease itself, until a
     // stop (even a failing one) or the drop releases it.
     let mut outer = TestTransport::builder().normal_bip(endpoint).build();
-    outer
-        .retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    outer.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(Arc::strong_count(&lease), 2);
     drop(outer);
 
     // No port anywhere: refused, and nobody keeps the lease.
     let mut outer = TestTransport::builder().inner(TestTransport::new()).build();
-    assert!(
-        outer
-            .retain_network_port_lease_internal(Arc::clone(&lease))
-            .is_err()
-    );
+    assert!(outer.retain_network_port_lease(Arc::clone(&lease)).is_err());
     assert_eq!(Arc::strong_count(&lease), 1);
 }
 
@@ -497,8 +489,7 @@ fn a_b_ipv6_port_lease_is_held_where_the_port_is() {
     };
     let lease = Arc::new(());
     let mut own = TestTransport::builder().bip6_port(port()).build();
-    own.retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    own.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(Arc::strong_count(&lease), 2);
     drop(own);
     assert_eq!(Arc::strong_count(&lease), 1);
@@ -507,9 +498,7 @@ fn a_b_ipv6_port_lease_is_held_where_the_port_is() {
         .inner(TestTransport::builder().bip6_port(port()).build())
         .build();
     assert!(outer.bip6_port().is_some());
-    outer
-        .retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    outer.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(Arc::strong_count(&lease), 2);
 }
 

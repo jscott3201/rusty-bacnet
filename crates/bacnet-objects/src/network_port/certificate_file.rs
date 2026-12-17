@@ -22,7 +22,7 @@
 //! lends no File storage to write and no File configuration, to a
 //! handler, an object writing for a peer or the application alike. The
 //! one way in is `CertificateFile::write`, which only the database's
-//! [`apply_sc_certificate_write_internal`](crate::database::ObjectDatabase::apply_sc_certificate_write_internal)
+//! [`apply_sc_certificate_write`](crate::host::ScCertificateFileSteps::apply_sc_certificate_write)
 //! reaches, with a change token (`sc_change`). The signing request's File
 //! takes no write at all: the server puts the request in it, at its start
 //! and after an activation that changes the operational certificate.
@@ -103,7 +103,6 @@ impl CertificateKind {
 }
 
 /// A write to a certificate File, as a change token allows it.
-#[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum ScCertificateWrite<'a> {
     /// An AtomicWriteFile stream write of `data` at `start`.

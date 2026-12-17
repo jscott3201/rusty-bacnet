@@ -118,14 +118,11 @@ impl TransportPort for AnyTransport {
         }
     }
 
-    fn retain_network_port_lease_internal(
-        &mut self,
-        lease: std::sync::Arc<()>,
-    ) -> Result<(), Error> {
+    fn retain_network_port_lease(&mut self, lease: std::sync::Arc<()>) -> Result<(), Error> {
         match self {
-            Self::Bip(transport) => transport.retain_network_port_lease_internal(lease),
+            Self::Bip(transport) => transport.retain_network_port_lease(lease),
             #[cfg(feature = "ipv6")]
-            Self::Bip6(transport) => transport.retain_network_port_lease_internal(lease),
+            Self::Bip6(transport) => transport.retain_network_port_lease(lease),
             _ => Err(Error::unsupported(
                 "registered ports require B/IP or B/IPv6",
             )),

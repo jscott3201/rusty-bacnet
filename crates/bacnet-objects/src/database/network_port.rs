@@ -2,6 +2,7 @@
 //! or B/IPv6 link. Both IP versions share one registration path; only the
 //! address types differ.
 use super::*;
+use crate::host::NetworkPorts;
 use crate::network_port::{
     Bip6Bind, Bip6PortConfig, BipPortConfig, NetworkPortObject, PortAddress, PortBind, Reserved,
 };
@@ -31,51 +32,33 @@ impl ObjectDatabase {
             .downcast_mut::<NetworkPortObject>()
             .filter(|port| port.object_identifier() == *oid)
     }
+}
 
-    /// Snapshot only the concrete built-in object; adapters cannot impersonate it.
-    #[doc(hidden)]
-    pub fn configured_bip_port_internal(
-        &mut self,
-        oid: &ObjectIdentifier,
-    ) -> Option<BipPortConfig> {
+impl NetworkPorts for ObjectDatabase {
+    fn configured_bip_port(&mut self, oid: &ObjectIdentifier) -> Option<BipPortConfig> {
         self.builtin_network_port_mut(oid)?
-            .configuration_internal()
+            .bip_configuration()
             .cloned()
     }
 
-    /// Snapshot only the concrete built-in B/IPv6 object.
-    #[doc(hidden)]
-    pub fn configured_bip6_port_internal(
-        &mut self,
-        oid: &ObjectIdentifier,
-    ) -> Option<Bip6PortConfig> {
+    fn configured_bip6_port(&mut self, oid: &ObjectIdentifier) -> Option<Bip6PortConfig> {
         self.builtin_network_port_mut(oid)?
-            .bip6_configuration_internal()
+            .bip6_configuration()
             .cloned()
     }
 
-    /// Reserve exactly one concrete built-in B/IP object before bind, in any
-    /// B/IP mode. The returned token must move into the transport before it
-    /// can start.
-    #[doc(hidden)]
-    pub fn reserve_bip_port_internal(
+    fn reserve_bip_port(
         &mut self,
         oid: ObjectIdentifier,
         ip: [u8; 4],
         udp: u16,
     ) -> Result<(BipPortConfig, Arc<()>), Error> {
         let lease = self.reserve_port(oid, PortAddress::V4(ip, udp))?;
-        let configured = self
-            .configured_bip_port_internal(&oid)
-            .expect("reserved B/IP port");
+        let configured = self.configured_bip_port(&oid).expect("reserved B/IP port");
         Ok((configured, lease))
     }
 
-    /// Reserve exactly one concrete built-in B/IPv6 object before bind, in
-    /// any mode, as [`reserve_bip_port_internal`](Self::reserve_bip_port_internal)
-    /// does for B/IP.
-    #[doc(hidden)]
-    pub fn reserve_bip6_port_internal(
+    fn reserve_bip6_port(
         &mut self,
         oid: ObjectIdentifier,
         ip: [u8; 16],
@@ -83,11 +66,87 @@ impl ObjectDatabase {
     ) -> Result<(Bip6PortConfig, Arc<()>), Error> {
         let lease = self.reserve_port(oid, PortAddress::V6(ip, udp))?;
         let configured = self
-            .configured_bip6_port_internal(&oid)
+            .configured_bip6_port(&oid)
             .expect("reserved B/IPv6 port");
         Ok((configured, lease))
     }
 
+    fn publish_bip_port(
+        &mut self,
+        oid: ObjectIdentifier,
+        ip: [u8; 4],
+        udp: u16,
+        capacity: u32,
+        mode: BipPortMode,
+    ) -> Result<(), Error> {
+        self.publish_port(oid, PortBind::V4(ip, udp), capacity, mode)
+    }
+
+    #[allow(clippy::too_many_arguments)] // one bind, as the B/IP call takes it
+    fn publish_bip6_port(
+        &mut self,
+        oid: ObjectIdentifier,
+        ip: [u8; 16],
+        udp: u16,
+        vmac: [u8; 3],
+        multicast: [u8; 16],
+        capacity: u32,
+        mode: BipPortMode,
+    ) -> Result<(), Error> {
+        let bind = Bip6Bind {
+            ip,
+            udp,
+            vmac,
+            multicast,
+        };
+        self.publish_port(oid, PortBind::V6(bind), capacity, mode)
+    }
+
+    fn registered_port(&self) -> Option<ObjectIdentifier> {
+        self.network_port
+            .as_ref()
+            .filter(|port| port.published && port.lease.strong_count() != 0)
+            .map(|port| port.oid)
+    }
+
+    fn network_number(
+        &mut self,
+        oid: ObjectIdentifier,
+        announcement: Option<(u16, u8)>,
+    ) -> Option<bacnet_types::network_number::NetworkNumber> {
+        if self.registered_port() != Some(oid) {
+            return None;
+        }
+        Some(
+            self.builtin_network_port_mut(&oid)?
+                .network_number(announcement),
+        )
+    }
+
+    fn set_network_port_activation(
+        &mut self,
+        oid: ObjectIdentifier,
+        activation: bool,
+    ) -> Result<(), Error> {
+        self.builtin_network_port_mut(&oid)
+            .ok_or_else(|| Error::invalid_argument("selected Network Port authority disappeared"))?
+            .set_activation(activation);
+        Ok(())
+    }
+
+    fn set_network_port_multicast(
+        &mut self,
+        oid: ObjectIdentifier,
+        multicast: Option<alloc::sync::Arc<dyn bacnet_types::bip_port::IpMulticast>>,
+    ) -> Result<(), Error> {
+        self.builtin_network_port_mut(&oid)
+            .ok_or_else(|| Error::invalid_argument("selected Network Port authority disappeared"))?
+            .set_multicast(multicast);
+        Ok(())
+    }
+}
+
+impl ObjectDatabase {
     fn reserve_port(
         &mut self,
         oid: ObjectIdentifier,
@@ -112,7 +171,7 @@ impl ObjectDatabase {
         let authority = self.builtin_network_port_mut(&oid).ok_or_else(|| {
             Error::invalid_argument("registration requires the selected built-in Network Port")
         })?;
-        let configured = match authority.configured_address_internal() {
+        let configured = match authority.configured_address() {
             Some(configured) if configured == address => configured,
             Some(configured) if configured.same_family(address) => {
                 return Err(Error::invalid_config(
@@ -127,8 +186,8 @@ impl ObjectDatabase {
             }
         };
         let lease = Arc::new(());
-        authority.reserve_internal(&lease)?;
-        let reserved = authority.reserved_internal();
+        authority.reserve(&lease)?;
+        let reserved = authority.reserved();
         self.network_port = Some(NetworkPortRegistration {
             oid,
             lease: Arc::downgrade(&lease),
@@ -146,8 +205,7 @@ impl ObjectDatabase {
     /// the next start reserves it again, a configured UDP port 0 included.
     /// Nothing changes while the owner holds the port's lease, or when it
     /// never published.
-    #[doc(hidden)]
-    pub fn withdraw_network_port_internal(&mut self) {
+    pub(crate) fn withdraw_network_port(&mut self) {
         let Some(registration) = self
             .network_port
             .take_if(|port| port.lease.strong_count() == 0)
@@ -157,48 +215,8 @@ impl ObjectDatabase {
         if registration.published
             && let Some(port) = self.builtin_network_port_mut(&registration.oid)
         {
-            port.withdraw_internal(registration.reserved);
+            port.withdraw(registration.reserved);
         }
-    }
-
-    /// Reconcile one actual bind and its B/IP mode under the database write
-    /// lock before publication. In BBMD mode `mode` must carry the started
-    /// transport's tables, which the object then reads live.
-    #[doc(hidden)]
-    pub fn publish_bip_port_internal(
-        &mut self,
-        oid: ObjectIdentifier,
-        ip: [u8; 4],
-        udp: u16,
-        capacity: u32,
-        mode: BipPortMode,
-    ) -> Result<(), Error> {
-        self.publish_port(oid, PortBind::V4(ip, udp), capacity, mode)
-    }
-
-    /// Reconcile one actual B/IPv6 bind (address, UDP port), the VMAC it
-    /// uses, the multicast group it broadcasts to and its mode, as
-    /// [`publish_bip_port_internal`](Self::publish_bip_port_internal) does
-    /// for B/IP.
-    #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)] // one bind, as the B/IP call takes it
-    pub fn publish_bip6_port_internal(
-        &mut self,
-        oid: ObjectIdentifier,
-        ip: [u8; 16],
-        udp: u16,
-        vmac: [u8; 3],
-        multicast: [u8; 16],
-        capacity: u32,
-        mode: BipPortMode,
-    ) -> Result<(), Error> {
-        let bind = Bip6Bind {
-            ip,
-            udp,
-            vmac,
-            multicast,
-        };
-        self.publish_port(oid, PortBind::V6(bind), capacity, mode)
     }
 
     fn publish_port(
@@ -232,70 +250,11 @@ impl ObjectDatabase {
         }
         self.builtin_network_port_mut(&oid)
             .ok_or_else(|| Error::invalid_argument("selected Network Port authority disappeared"))?
-            .reconcile_internal(&lease, bind, capacity, mode)?;
+            .reconcile(&lease, bind, capacity, mode)?;
         self.network_port
             .as_mut()
             .expect("validated registration")
             .published = true;
-        Ok(())
-    }
-
-    /// Explicit published receiving port, never a selection by database order.
-    #[doc(hidden)]
-    pub fn registered_port_internal(&self) -> Option<ObjectIdentifier> {
-        self.network_port
-            .as_ref()
-            .filter(|port| port.published && port.lease.strong_count() != 0)
-            .map(|port| port.oid)
-    }
-
-    /// Read or learn through the explicitly published receiving owner only.
-    /// Callers hold the database write lock, so RP/RPM observe coherent pairs.
-    #[doc(hidden)]
-    pub fn network_number_internal(
-        &mut self,
-        oid: ObjectIdentifier,
-        announcement: Option<(u16, u8)>,
-    ) -> Option<bacnet_types::network_number::NetworkNumber> {
-        if self.registered_port_internal() != Some(oid) {
-            return None;
-        }
-        Some(
-            self.builtin_network_port_mut(&oid)?
-                .network_number_internal(announcement),
-        )
-    }
-
-    /// Say whether the registered port's owner activates written values,
-    /// answering ReinitializeDevice ACTIVATE_CHANGES and WARMSTART. Until it
-    /// does, the pending-activation rows refuse writes.
-    #[doc(hidden)]
-    pub fn set_network_port_activation_internal(
-        &mut self,
-        oid: ObjectIdentifier,
-        activation: bool,
-    ) -> Result<(), Error> {
-        self.builtin_network_port_mut(&oid)
-            .ok_or_else(|| Error::invalid_argument("selected Network Port authority disappeared"))?
-            .set_activation_internal(activation);
-        Ok(())
-    }
-
-    /// Lend the registered B/IP port the multicast group of its owner, as
-    /// the owner reports it after start ([`IpMulticast`]), or none for an
-    /// owner that can't use multicast. The port then serves
-    /// BACnet_IP_Multicast_Address (#941).
-    ///
-    /// [`IpMulticast`]: bacnet_types::bip_port::IpMulticast
-    #[doc(hidden)]
-    pub fn set_network_port_multicast_internal(
-        &mut self,
-        oid: ObjectIdentifier,
-        multicast: Option<alloc::sync::Arc<dyn bacnet_types::bip_port::IpMulticast>>,
-    ) -> Result<(), Error> {
-        self.builtin_network_port_mut(&oid)
-            .ok_or_else(|| Error::invalid_argument("selected Network Port authority disappeared"))?
-            .set_multicast_internal(multicast);
         Ok(())
     }
 
