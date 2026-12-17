@@ -1,12 +1,48 @@
 //! What only Windows does (#3078): the publish's move is written through,
-//! never replaces in a creation, keeps the old file when it fails, and
-//! reaches a path past the legacy length limit. A power loss itself can't
-//! be tested here; these show the call is made and answered as the module
-//! says.
+//! never replaces in a creation, waits a while for a target another handle
+//! holds, keeps the old file when it fails, and reaches a path past the
+//! legacy length limit. A power loss itself can't be tested here; these
+//! show the call is made and answered as the module says. The waits
+//! between a held move's tries are stood in for ([`ON_PAUSE`]): recorded,
+//! never slept.
 
 use super::*;
+use std::cell::RefCell;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// Stand in for the waits between a held move's tries on this thread:
+/// each is recorded instead of slept, and `at_first` runs at the first.
+/// The stand-in goes when the returned guard drops.
+fn stand_in_for_waits(at_first: impl FnOnce() + 'static) -> Waits {
+    let waits = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&waits);
+    let mut at_first = Some(at_first);
+    ON_PAUSE.set(Some(Box::new(move |wait| {
+        seen.borrow_mut().push(wait);
+        if let Some(at_first) = at_first.take() {
+            at_first();
+        }
+    })));
+    Waits(waits)
+}
+
+/// The waits a stand-in recorded; dropping it ends the stand-in.
+struct Waits(Rc<RefCell<Vec<Duration>>>);
+
+impl Waits {
+    fn taken(&self) -> Vec<Duration> {
+        self.0.borrow().clone()
+    }
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        ON_PAUSE.set(None);
+    }
+}
 
 /// A directory of its own under the system's temporary directory, removed
 /// as it drops.
@@ -81,6 +117,7 @@ fn a_held_target_is_kept_and_the_temporary_file_goes() {
         .share_mode(0)
         .open(&path)
         .unwrap();
+    let _waits = stand_in_for_waits(|| {});
     for options in [Options::replace(), Options::create_new()] {
         let error = publish(&path, b"new", options).unwrap_err();
         assert!(!error.in_place(), "{options:?}: {error}");
@@ -90,6 +127,54 @@ fn a_held_target_is_kept_and_the_temporary_file_goes() {
     assert_eq!(fs::read(&path).unwrap(), b"old");
     publish(&path, b"new", Options::replace()).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"new");
+}
+
+/// A reader that has the target open the way std opens a file (sharing
+/// it, deletion included) refuses a written-through move that would
+/// replace it, as it would not refuse std's own rename. One that closes
+/// within the waits lets the save land.
+#[test]
+fn a_reader_that_closes_while_the_move_waits_lets_the_save_land() {
+    let dir = Scratch::new();
+    let path = dir.0.join("state");
+    publish(&path, b"old", Options::replace()).unwrap();
+    let reader = File::open(&path).unwrap();
+    let waits = stand_in_for_waits(move || drop(reader));
+    let durability = publish(&path, b"new", Options::replace()).unwrap();
+    assert!(matches!(durability, Durability::WrittenThrough));
+    // A scanner may refuse a try too; the reader refused the first.
+    assert_eq!(
+        waits.taken().first(),
+        Some(&HELD_RETRY_WAITS[0]),
+        "the first try was refused"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert_eq!(Scratch::names_in(&dir.0), ["state"]);
+}
+
+/// A reader that never closes: every wait is spent, about a second in
+/// all, then the save fails as refused, before anything is in place. The
+/// old file stays, and the temporary file goes.
+#[test]
+fn a_reader_that_stays_fails_the_save_after_the_waits() {
+    let dir = Scratch::new();
+    let path = dir.0.join("state");
+    publish(&path, b"old", Options::replace()).unwrap();
+    let reader = File::open(&path).unwrap();
+    let waits = stand_in_for_waits(|| {});
+    let error = publish(&path, b"new", Options::replace()).unwrap_err();
+    assert!(!error.in_place(), "{error}");
+    let error = error.into_io_error();
+    assert!(held_open(&error), "{error}");
+    assert_eq!(waits.taken(), HELD_RETRY_WAITS);
+    let total: Duration = HELD_RETRY_WAITS.iter().sum();
+    assert!(
+        (Duration::from_millis(900)..=Duration::from_millis(1000)).contains(&total),
+        "{total:?}"
+    );
+    assert_eq!(Scratch::names_in(&dir.0), ["state"]);
+    drop(reader);
+    assert_eq!(fs::read(&path).unwrap(), b"old");
 }
 
 /// A creation's move never replaces anything: not a file, and not a
@@ -134,19 +219,27 @@ fn a_move_that_fails_after_moving_is_in_place() {
     assert_eq!(Scratch::names_in(&dir.0), ["state"]);
 }
 
-/// A failed move whose file is still at its temporary name, or that failed
-/// for want of that file, did not move it.
+/// A failed move counts as having moved the file only when its temporary
+/// name is empty, it did not fail for want of that file, and the target
+/// holds the new contents: not when another writer removed the temporary
+/// file and the target holds something else, or nothing.
 #[test]
-fn only_an_emptied_temporary_name_counts_as_moved() {
+fn only_an_emptied_temporary_name_and_the_new_contents_count_as_moved() {
     let dir = Scratch::new();
     let there = dir.0.join(".state.1.0.tmp");
     fs::write(&there, b"new").unwrap();
     let gone = dir.0.join(".state.1.1.tmp");
+    let target = dir.0.join("state");
+    fs::write(&target, b"new").unwrap();
     let denied = io::Error::from(io::ErrorKind::PermissionDenied);
     let missing = io::Error::from(io::ErrorKind::NotFound);
-    assert!(!moved_anyway(&denied, &there));
-    assert!(moved_anyway(&denied, &gone));
-    assert!(!moved_anyway(&missing, &gone));
+    assert!(!moved_anyway(&denied, &there, &target, b"new"));
+    assert!(moved_anyway(&denied, &gone, &target, b"new"));
+    assert!(!moved_anyway(&missing, &gone, &target, b"new"));
+    assert!(!moved_anyway(&denied, &gone, &target, b"other"));
+    assert!(!moved_anyway(&denied, &gone, &target, b"new, longer"));
+    fs::remove_file(&target).unwrap();
+    assert!(!moved_anyway(&denied, &gone, &target, b"new"));
 }
 
 /// A directory deeper than the legacy limit allows (std reaches it with

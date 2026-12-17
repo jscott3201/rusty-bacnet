@@ -67,26 +67,36 @@
 //!   `MOVEFILE_WRITE_THROUGH`, plus `MOVEFILE_REPLACE_EXISTING` for a
 //!   replace; a creation leaves that flag off, so the move fails if
 //!   anything has the name, and needs no hard links (FAT and exFAT have
-//!   none). Microsoft's page for the call says that with write-through it
-//!   returns only once the move has reached the disk; its page for
-//!   `FlushFileBuffers`, which [`File::sync_all`] calls, says that call
-//!   writes all of a file's buffered data to the device, so the contents
-//!   are there first. A publish that returns is therefore durable
+//!   none). `MOVEFILE_COPY_ALLOWED` is never set, so the move never
+//!   crosses volumes and never copies: the temporary file is beside the
+//!   target, and the move renames it there or fails. Microsoft's page for
+//!   the call says that with write-through it does not return until the
+//!   file is moved on the disk; its page for `FlushFileBuffers`, which
+//!   [`File::sync_all`] calls, says that call writes all of a file's
+//!   buffered data to the device, so the contents are there first. A
+//!   publish that returns is therefore durable
 //!   ([`Durability::WrittenThrough`]) with no directory step, which Windows
 //!   would not offer: Microsoft documents opening a directory (with backup
 //!   semantics) but no flush of one, so [`sync_parent`] does nothing there
 //!   ([`Durability::NotOnThisPlatform`]) and a name put in place any other
-//!   way is not known to survive a power loss. A power loss itself can't
+//!   way is not known to survive a power loss. The call's page speaks of
+//!   files on the local computer: on a network share or redirector the
+//!   guarantee is the server's, as it is on NFS. A power loss itself can't
 //!   be tested: this rests on that documentation, and, as everywhere, on a
-//!   disk that honours a flush. A target that is read-only, or that
-//!   another handle holds open, may be refused (access denied, or a
-//!   sharing violation): that publish fails and leaves the old file. std's
-//!   own rename tries harder to replace such a file, but nothing it does is
-//!   written through, so it isn't used. Microsoft doesn't say whether a
-//!   failed call can have moved the file: one that leaves the temporary
-//!   name empty, and didn't fail for want of the file, counts as in place
-//!   ([`PublishError::in_place`]). A path too long for Windows' legacy
-//!   limit gets the `\\?\` prefix, as std's own calls give it.
+//!   disk that honours a flush. A move refused because another handle has
+//!   the target or the temporary file open (access denied, or a sharing
+//!   violation: a reader, a scanner or an indexer) is tried again, with
+//!   growing waits, for about a second; the file waits closed at its
+//!   temporary name, as before the first try. If it is still refused, as
+//!   it is for a read-only target, the publish fails and leaves the old
+//!   file. std's own rename replaces a target that others hold open with
+//!   delete sharing, but nothing it does is written through, so it isn't
+//!   used. Microsoft doesn't say whether a failed call can have moved the
+//!   file: one that leaves the temporary name empty, didn't fail for want
+//!   of the file, and leaves the target holding the new contents, counts
+//!   as in place ([`PublishError::in_place`]). A path at or past Windows'
+//!   legacy length limit is made absolute and given the `\\?\` prefix,
+//!   which names the same file and lifts the limit.
 //!
 //! Each caller decides what a failed directory sync means for it: the new
 //! file is in place by then ([`PublishError::in_place`]).
@@ -488,16 +498,19 @@ pub fn lock_unsupported(error: &io::Error) -> bool {
 
 /// Whether a hard link ([`Options::create_new`]'s last step on Unix)
 /// failed only because the filesystem has none: FAT and exFAT answer
-/// `EPERM` on Linux, and an unsupported errno elsewhere on Unix. On
-/// Windows that step is a move, which needs no links, so only an
-/// unsupported kind counts. Not a stable API (#2921).
+/// `EPERM` on Linux, and an unsupported errno elsewhere on Unix. Never
+/// elsewhere: on Windows that step is a move, which needs no links, so no
+/// failure of a creation there means the filesystem lacks them. Not a
+/// stable API (#2921).
 #[doc(hidden)]
 pub fn link_unsupported(error: &io::Error) -> bool {
     #[cfg(unix)]
-    const NO_LINKS: &[i32] = &[libc::EPERM];
+    return lock_unsupported(error) || errno_in(error, &[libc::EPERM]);
     #[cfg(not(unix))]
-    const NO_LINKS: &[i32] = &[];
-    lock_unsupported(error) || errno_in(error, NO_LINKS)
+    {
+        let _ = error;
+        false
+    }
 }
 
 /// The errnos that say a filesystem can't do what was asked.
@@ -568,6 +581,10 @@ fn clear_leftover(path: &Path) -> bool {
     }
 }
 
+/// What a test runs in place of a wait between a held move's tries.
+#[cfg(all(test, windows))]
+type StandIn = Box<dyn FnMut(std::time::Duration)>;
+
 #[cfg(test)]
 thread_local! {
     /// A test's step between a probe's open and its lock, run once.
@@ -578,6 +595,10 @@ thread_local! {
     /// write-through failed might.
     #[cfg(windows)]
     static MOVED_THEN_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Run in place of each wait between a held move's tries, given the
+    /// wait, while set.
+    #[cfg(windows)]
+    static ON_PAUSE: std::cell::RefCell<Option<StandIn>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The file at `path` for a lock probe, opened as itself: for reading and
@@ -657,6 +678,9 @@ fn write_and_place(
         let _ = fs::remove_file(temporary);
         return Err(before_in_place(error));
     }
+    #[cfg(windows)]
+    return put_in_place(temporary, path, bytes, place);
+    #[cfg(not(windows))]
     put_in_place(temporary, path, place)
 }
 
@@ -674,23 +698,46 @@ fn put_in_place(temporary: &Path, path: &Path, place: Place) -> Result<(), Publi
     placed.map_err(before_in_place)
 }
 
-/// Put the written file at `temporary` in place at `path` by a move that
-/// is written through, replacing a file there only for
-/// [`Place::Replace`]. A failed move removes the temporary file, unless it
-/// had moved it (see [`moved_anyway`]).
+/// The waits between tries of a move that another handle refused
+/// ([`held_open`]): doubling, about a second in all (945 ms).
 #[cfg(windows)]
-fn put_in_place(temporary: &Path, path: &Path, place: Place) -> Result<(), PublishError> {
-    let moved = crate::sys::move_written_through(temporary, path, place == Place::Replace);
-    #[cfg(test)]
-    let moved = if MOVED_THEN_FAILED.take() {
-        moved.and(Err(io::Error::other("injected failure after the move")))
-    } else {
-        moved
+const HELD_RETRY_WAITS: [std::time::Duration; 6] = [
+    std::time::Duration::from_millis(15),
+    std::time::Duration::from_millis(30),
+    std::time::Duration::from_millis(60),
+    std::time::Duration::from_millis(120),
+    std::time::Duration::from_millis(240),
+    std::time::Duration::from_millis(480),
+];
+
+/// Put the written file at `temporary`, holding `bytes`, in place at
+/// `path` by a move that is written through, replacing a file there only
+/// for [`Place::Replace`]. A move another handle refuses is tried again
+/// after each of [`HELD_RETRY_WAITS`] while the temporary file is still
+/// there; nothing falls back to a move that is not written through. A
+/// failed move removes the temporary file, unless it had moved it (see
+/// [`moved_anyway`]).
+#[cfg(windows)]
+fn put_in_place(
+    temporary: &Path,
+    path: &Path,
+    bytes: &[u8],
+    place: Place,
+) -> Result<(), PublishError> {
+    let replace = place == Place::Replace;
+    let mut waits = HELD_RETRY_WAITS.iter();
+    let error = loop {
+        let Err(error) = move_once(temporary, path, replace) else {
+            return Ok(());
+        };
+        match waits.next() {
+            Some(&wait) if held_open(&error) && fs::symlink_metadata(temporary).is_ok() => {
+                pause(wait);
+            }
+            _ => break error,
+        }
     };
-    let Err(error) = moved else {
-        return Ok(());
-    };
-    if moved_anyway(&error, temporary) {
+    if moved_anyway(&error, temporary, path, bytes) {
         return Err(PublishError {
             error,
             in_place: true,
@@ -700,15 +747,60 @@ fn put_in_place(temporary: &Path, path: &Path, place: Place) -> Result<(), Publi
     Err(before_in_place(error))
 }
 
-/// Whether a move that failed with `error` had moved the file at
-/// `temporary` all the same: its name holds nothing now, though the move
-/// did not fail for want of a file there. Microsoft doesn't say that a
-/// failed `MoveFileExW` never has, so such a file counts as in place,
-/// not known to be durable.
+/// One try of the written-through move. A test may fail it once it has
+/// moved the file.
 #[cfg(windows)]
-fn moved_anyway(error: &io::Error, temporary: &Path) -> bool {
+fn move_once(temporary: &Path, path: &Path, replace: bool) -> io::Result<()> {
+    let moved = crate::sys::move_written_through(temporary, path, replace);
+    #[cfg(test)]
+    if MOVED_THEN_FAILED.take() {
+        return moved.and(Err(io::Error::other("injected failure after the move")));
+    }
+    moved
+}
+
+/// Whether a move failed because a file it needs is open elsewhere or
+/// read-only: access denied (what a replacing move answers for a target
+/// another handle has open, delete sharing or not, and for a read-only
+/// one) or a sharing violation.
+#[cfg(windows)]
+fn held_open(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    let code = error.raw_os_error();
+    [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION]
+        .into_iter()
+        .any(|refused| code == i32::try_from(refused).ok())
+}
+
+/// Wait `wait` before the move's next try. A test may stand in for the
+/// wait (`ON_PAUSE`).
+#[cfg(windows)]
+fn pause(wait: std::time::Duration) {
+    #[cfg(test)]
+    if ON_PAUSE
+        .with_borrow_mut(|stand_in| stand_in.as_mut().map(|stand_in| stand_in(wait)))
+        .is_some()
+    {
+        return;
+    }
+    std::thread::sleep(wait);
+}
+
+/// Whether a move that failed with `error` had moved the file at
+/// `temporary` to `path` all the same: the temporary name holds nothing
+/// now, the move did not fail for want of a file there, and the target
+/// holds `bytes`. Microsoft doesn't say that a failed `MoveFileExW` never
+/// has moved the file, so such a file counts as in place, not known to be
+/// durable. The target is read back because a writer of another process
+/// with this one's ID may have removed the temporary file in the moment
+/// before the move (see the module): then the target holds something
+/// else, and the move failed.
+#[cfg(windows)]
+fn moved_anyway(error: &io::Error, temporary: &Path, path: &Path, bytes: &[u8]) -> bool {
     error.kind() != io::ErrorKind::NotFound
         && fs::symlink_metadata(temporary).is_err_and(|gone| gone.kind() == io::ErrorKind::NotFound)
+        && fs::metadata(path).is_ok_and(|there| there.len() == bytes.len() as u64)
+        && fs::read(path).is_ok_and(|there| there == bytes)
 }
 
 /// The most of the target's name a temporary name repeats, in bytes: the

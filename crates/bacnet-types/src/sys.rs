@@ -43,9 +43,13 @@ pub(crate) fn move_written_through(from: &Path, to: &Path, replace: bool) -> io:
     Ok(())
 }
 
-/// `path` as a Windows call takes it: UTF-16 ending in its only NUL, given
-/// the `\\?\` prefix when it is too long for the legacy limit, as std does
-/// for its own calls, so a path std's file calls reach is reached here too.
+/// `path` as a Windows call takes it: UTF-16 ending in its only NUL. A
+/// path that has a `\\?\` or `\??\` prefix already, or that is absolute
+/// and, with its NUL, shorter than [`LEGACY_MAX_PATH`], goes as it is. Any
+/// other is made absolute (`GetFullPathNameW`, through std), and if that
+/// is not shorter, given the `\\?\` prefix (`\\?\UNC\` for a share).
+/// Both forms name the same file; the prefix lifts the limit, so a long
+/// path std's own file calls reach is reached here too.
 pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
     let units: Vec<u16> = path.as_os_str().encode_wide().collect();
     if units.contains(&0) {
@@ -54,7 +58,7 @@ pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
             "a path passed to Windows cannot hold a NUL",
         ));
     }
-    let mut wide = if verbatim(&units) || (units.len() < LEGACY_MAX_PATH && absolute(&units)) {
+    let mut wide = if verbatim(&units) || (units.len() + 1 < LEGACY_MAX_PATH && absolute(&units)) {
         units
     } else {
         // GetFullPathNameW, through std: absolute, with `.` and `..` gone

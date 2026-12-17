@@ -532,7 +532,8 @@ impl Medium for FileMedium {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
             Err(error) => {
                 let error = error.into_io_error();
-                // FAT, exFAT and their like have no hard links.
+                // On Unix, FAT, exFAT and their like have no hard links;
+                // a creation on Windows needs none, so never comes here.
                 if durable::link_unsupported(&error) {
                     return self.keep_without_links(number, &octets);
                 }
