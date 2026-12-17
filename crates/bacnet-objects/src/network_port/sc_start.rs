@@ -95,9 +95,16 @@ pub struct ScPortAtStart {
 ///
 /// ```
 /// use bacnet_objects::network_port::{ScPortInForce, ScPortPersistence, ScPortProfile};
-/// use bacnet_types::error::{Error, Refusal};
+/// use bacnet_types::error::Error;
 /// use bacnet_types::primitives::ObjectIdentifier;
 /// use bacnet_types::sc_port::{ScPortBeforeDial, ScPortRefusal};
+///
+/// /// Why the link may not dial: its port's storage failed, or what the
+/// /// storage holds can't run on it, the refusal saying why.
+/// enum NotDialed {
+///     Storage(Error),
+///     Refused(ScPortRefusal),
+/// }
 ///
 /// /// `link` is the port's TLS configuration as the link will start
 /// /// (`ScPortTls::before_dial` in `bacnet-transport`), before anything
@@ -108,20 +115,20 @@ pub struct ScPortAtStart {
 ///     port: ObjectIdentifier,
 ///     profile: &ScPortProfile,
 ///     link: &dyn ScPortBeforeDial,
-/// ) -> Result<Option<ScPortRefusal>, Error> {
-///     let refused =
-///         |refusal: ScPortRefusal| Error::InvalidConfig(Refusal::text(refusal.details));
-///     let in_force = ScPortInForce::before_dial(storage.load(port)?, link, profile)
-///         .map_err(refused)?;
+/// ) -> Result<Option<ScPortRefusal>, NotDialed> {
+///     let stored = storage.load(port).map_err(NotDialed::Storage)?;
+///     let in_force =
+///         ScPortInForce::before_dial(stored, link, profile).map_err(NotDialed::Refused)?;
 ///     // Only what a change stored is put in force; without one the link
 ///     // runs what it was built with. An operational certificate whose only
 ///     // fault is its date runs, and its refusal comes back to report.
 ///     let expired = match in_force.to_dial() {
-///         Some(set) => link.restore_stored(&set).map_err(refused)?,
+///         Some(set) => link.restore_stored(&set).map_err(NotDialed::Refused)?,
 ///         None => None,
 ///     };
 ///     // A server holding the port saves this at its start too.
-///     storage.save(port, &in_force.record())?;
+///     let saved = storage.save(port, &in_force.record());
+///     saved.map_err(|error| NotDialed::Storage(error.into()))?;
 ///     Ok(expired)
 /// }
 /// ```
