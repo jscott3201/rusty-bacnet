@@ -10,7 +10,7 @@ use crate::server::event_send::Settle;
 use crate::server::sc_port_gate;
 use bacnet_device_core::cov::life_safety::LifeSafetyCovChange;
 use bacnet_device_core::write::{self, WpmOutcome};
-use bacnet_objects::staging::StagingWritePlan;
+use bacnet_objects::host::StagingWritePlan;
 use bacnet_services::cov::{SubscribeCOVPropertyRequest, SubscribeCOVRequest};
 use bacnet_services::cov_multiple::SubscribeCOVPropertyMultipleRequest;
 use bacnet_services::file::AtomicWriteFileRequest;

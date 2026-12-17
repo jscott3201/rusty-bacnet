@@ -3,7 +3,8 @@
 //! leave a wrapped Command or Channel busy.
 use super::*;
 use bacnet_objects::channel::ChannelObject;
-use bacnet_objects::command::{CommandObject, WriteFailure};
+use bacnet_objects::command::CommandObject;
+use bacnet_objects::host::WriteFailure;
 use bacnet_types::constructed::{
     BACnetActionCommand, BACnetActionList, BACnetDeviceObjectPropertyReference,
 };

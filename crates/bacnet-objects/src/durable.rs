@@ -520,7 +520,6 @@ static CRC32_TABLE: [u32; 256] = {
 };
 
 /// What [`DurableWrites::stage_write`] gave its caller.
-#[doc(hidden)]
 #[derive(Debug)]
 pub enum StageStep {
     /// The object queued a save of the state the write would leave, and keeps
@@ -539,7 +538,6 @@ pub enum StageStep {
 
 /// One write a request makes to an object, as
 /// [`DurableWrites::stage_writes`] receives it.
-#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingWrite {
     /// The property written.

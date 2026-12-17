@@ -42,7 +42,7 @@ use super::request_tasks::RequestTaskSpawner;
 use super::*;
 use crate::command_lists::{RunHost, TakenRuns};
 use bacnet_device_core::write::Unfinished;
-use bacnet_objects::command::{CommandRun, WriteFailure};
+use bacnet_objects::host::{CommandRun, WriteFailure};
 use bacnet_services::read_property::ReadPropertyRequest;
 use bacnet_types::constructed::{BACnetActionCommand, BACnetDeviceObjectPropertyReference};
 

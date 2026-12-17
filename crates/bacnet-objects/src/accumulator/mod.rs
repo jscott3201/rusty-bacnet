@@ -50,7 +50,6 @@ mod pulse_rate_tests;
 #[cfg(test)]
 mod reliability_max_tests;
 
-#[doc(hidden)]
 pub(crate) use pulse_converter::InputReading;
 pub use pulse_converter::PulseConverterObject;
 

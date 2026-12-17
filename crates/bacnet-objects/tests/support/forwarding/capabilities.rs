@@ -17,11 +17,11 @@ use super::probe::CUSTOM;
 use super::rows::{Row, commit, event_log_record, multiple_record, record};
 use bacnet_objects::access_control::AccessEventReport;
 use bacnet_objects::channel::MemberDatatype;
-use bacnet_objects::command::WriteFailure;
 use bacnet_objects::command_source::CommandOrigin;
 use bacnet_objects::event_enrollment::{
     EventEnrollmentEvalState, EventEnrollmentReliabilityCommit,
 };
+use bacnet_objects::host::WriteFailure;
 use bacnet_objects::schedule::ScheduleTargetOutcome;
 use bacnet_objects::traits::LocalInputValue;
 use bacnet_types::constructed::{BACnetDeviceObjectPropertyReference, BACnetDeviceObjectReference};
