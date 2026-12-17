@@ -6,23 +6,38 @@
 //! (`front_end`, and for MCP the `principal`), where (profile, transport
 //! and local address), the session level and the event; a write adds its
 //! target, service, parameters, priority, pre-image and outcome. Arming,
-//! disarming, refusals and declined confirmations are recorded too. Every
-//! line is flushed and synced before the next. Front ends append to one
+//! disarming, refusals and declined confirmations are recorded too. Each
+//! front end flushes and syncs each of its lines before its next. Front
+//! ends append to one
 //! file without the workspace's lock: each record is one `write` of a whole
 //! line in append mode. A full disk can tear one, leaving a part of a line
 //! with no end; the next record then starts with a newline, so it stands on
 //! a line of its own (#2969). The torn part is left there, since cutting it
 //! off could take another front end's record with it.
 //!
+//! That look at how the file ends, and the append after it, are made under
+//! an OS lock on [`LOCK`] beside the log, which every front end's handle
+//! takes, in one process or several. Without it a look could fall in the
+//! middle of another handle's append, whose line Linux makes visible a page
+//! at a time, see a line with no end yet, and start a blank line
+//! (RB-3115). A record waits for another front end's hold at most
+//! [`LOCK_WAIT`]; one held longer, as by a front end stopped partway (Ctrl-Z,
+//! a debugger), fails the record, which refuses the write as any record that
+//! can't be written does, rather than hang this front end too. The log
+//! itself is never locked: Windows refuses to read a locked range, and a
+//! reader (a person tailing the log, a test) is never refused or kept
+//! waiting. One that reads during an append may see that record cut short,
+//! never a blank line.
+//!
 //! Secrets never reach the file: any field whose name holds `password`,
 //! `token`, `authorization`, `secret` or `key` is redacted on the way out.
 //! This record is separate from BACnet audit reporting (Clause 19.6).
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
@@ -30,6 +45,22 @@ use super::{FrontEnd, Level};
 
 /// The log's file in the workspace.
 pub const FILE: &str = "audit.jsonl";
+
+/// The lock file beside the log, locked by each front end for the look at
+/// how the log ends and the append after it; never written.
+pub const LOCK: &str = "audit.lock";
+
+/// The longest a record waits while another front end holds [`LOCK`]. A
+/// working holder keeps it for one look and one append, microseconds even
+/// on a slow disk, as the sync comes after; one that keeps it for seconds
+/// has stopped. Five seconds is thousands of times what a working holder
+/// takes, and still short enough that the person or agent waiting sees the
+/// write refused rather than a hang.
+pub const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a record sleeps between tries for [`LOCK`]: under contention it
+/// adds no more than this to a record, less than the record's own sync.
+const LOCK_RETRY: Duration = Duration::from_millis(5);
 
 /// What a redacted value is written as.
 pub const REDACTED: &str = "[redacted]";
@@ -70,10 +101,62 @@ pub struct Context {
 /// The open log. Records are written on the blocking pool (the host name
 /// lookup and the sync can stall), one at a time, each awaited.
 pub struct Audit {
-    file: Arc<Mutex<File>>,
+    files: Arc<Mutex<Files>>,
     context: Context,
     front_end: FrontEnd,
     principal: Option<String>,
+}
+
+/// The log, and the lock file its appends are made under. The mutex keeps
+/// one handle's records apart: an OS lock taken twice through one handle
+/// doesn't wait.
+struct Files {
+    log: File,
+    lock: File,
+    /// Where `lock` is, for a refusal to name.
+    lock_path: PathBuf,
+}
+
+/// The OS lock on [`LOCK`], released when dropped, by a panic too, so
+/// another front end never waits on a lock no one will release.
+struct Held<'a>(&'a File);
+
+impl<'a> Held<'a> {
+    /// Take the OS lock on `lock`, at `path`, trying again every
+    /// [`LOCK_RETRY`] while another handle holds it, for up to `wait`; past
+    /// that, or on any other failure, the refusal says why.
+    fn take(lock: &'a File, path: &Path, wait: Duration) -> Result<Self, String> {
+        let started = Instant::now();
+        loop {
+            match File::try_lock(lock) {
+                Ok(()) => return Ok(Self(lock)),
+                Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
+                    std::thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(format!(
+                        "cannot write the audit log: another front end has held {} for over \
+                         {wait:?}, so the record was not written; a front end stopped partway \
+                         (as by Ctrl-Z) holds it until it goes on or ends",
+                        path.display()
+                    ));
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(format!(
+                        "cannot write the audit log: cannot lock {}: {error}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        // A lock that won't release now goes when the handle closes.
+        let _ = File::unlock(self.0);
+    }
 }
 
 impl Audit {
@@ -88,11 +171,17 @@ impl Audit {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options
+        let log = options
             .open(&path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let lock_path = workspace.join(LOCK);
+        let lock = super::lock::open(&lock_path)?;
         Ok(Self {
-            file: Arc::new(Mutex::new(file)),
+            files: Arc::new(Mutex::new(Files {
+                log,
+                lock,
+                lock_path,
+            })),
             context,
             front_end: FrontEnd::Tui,
             principal: None,
@@ -108,14 +197,16 @@ impl Audit {
     }
 
     /// Append one record: the common fields, `event`, then `fields`. Done
-    /// on the blocking pool; the file's lock is held only there, never
-    /// across an await.
+    /// on the blocking pool; the handle's mutex and the OS lock on [`LOCK`]
+    /// are held only there, never across an await, and the OS lock only for
+    /// the look at the log's end and the append, not the sync. Fails when
+    /// another front end holds that lock for over [`LOCK_WAIT`].
     pub async fn record(&self, level: Level, event: &str, fields: Value) -> Result<(), String> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(error) = testing::injected(event) {
             return Err(error);
         }
-        let file = Arc::clone(&self.file);
+        let files = Arc::clone(&self.files);
         let context = self.context.clone();
         let mut fields = fields;
         if let Value::Object(map) = &mut fields {
@@ -125,20 +216,31 @@ impl Audit {
             }
         }
         let event = event.to_string();
+        #[cfg(any(test, feature = "test-support"))]
+        let wait = testing::lock_wait().unwrap_or(LOCK_WAIT);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let wait = LOCK_WAIT;
         tokio::task::spawn_blocking(move || {
             let mut line = line(&context, level, &event, fields);
             // lock-poison: fail-closed (a panic mid-write may have torn a record)
-            let mut file = file
+            let mut files = files
                 .lock()
                 .map_err(|_| "the audit log's lock is poisoned".to_string())?;
+            let Files {
+                log,
+                lock,
+                lock_path,
+            } = &mut *files;
+            let held = Held::take(lock, lock_path, wait)?;
             // Looked at each time: another front end's record may be the
             // torn one.
-            if torn(&mut file).map_err(|e| format!("cannot read the audit log: {e}"))? {
+            if torn(log).map_err(|e| format!("cannot read the audit log: {e}"))? {
                 line.insert(0, '\n');
             }
-            file.write_all(line.as_bytes())
-                .and_then(|()| file.flush())
-                .and_then(|()| file.sync_data())
+            let written = log.write_all(line.as_bytes()).and_then(|()| log.flush());
+            drop(held);
+            written
+                .and_then(|()| log.sync_data())
                 .map_err(|e| format!("cannot write the audit log: {e}"))
         })
         .await
@@ -165,12 +267,25 @@ fn torn(file: &mut File) -> std::io::Result<bool> {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod testing {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
 
     type Fails = Box<dyn FnMut(&str) -> bool>;
 
     thread_local! {
         static FAILS: RefCell<Option<Fails>> = const { RefCell::new(None) };
+        static LOCK_WAIT: Cell<Option<Duration>> = const { Cell::new(None) };
+    }
+
+    /// Records asked for on this thread wait at most `wait` for another
+    /// front end's hold on [`super::LOCK`], in place of
+    /// [`super::LOCK_WAIT`], so a test of a held lock needn't wait seconds.
+    pub fn wait_for_the_lock(wait: Duration) {
+        LOCK_WAIT.with(|w| w.set(Some(wait)));
+    }
+
+    pub(super) fn lock_wait() -> Option<Duration> {
+        LOCK_WAIT.with(Cell::get)
     }
 
     /// From now on, fail each record on this thread whose event `fails`
@@ -318,5 +433,88 @@ mod tests {
         assert_eq!(records[0]["params"]["api_key"], REDACTED);
         assert_eq!(records[1]["front_end"], "tui");
         assert!(records[1].get("principal").is_none());
+    }
+
+    /// Front ends that write at once, each through its own handle on the
+    /// log, leave one whole line a record and no blank line (RB-3115).
+    /// Each record is longer than a page, so every append spans a page
+    /// boundary, where a file's size can be seen partway through it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn front_ends_writing_at_once_leave_one_line_a_record() {
+        const WRITERS: usize = 4;
+        const RECORDS: usize = 50;
+        let dir = tempfile::tempdir().unwrap();
+        let context = Context {
+            profile: Some("lab".into()),
+            transport: "BIP",
+            local: "10.0.0.1:47808".into(),
+        };
+        let pad = "x".repeat(5_000);
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|writer| {
+                let audit = Audit::open(dir.path(), context.clone()).unwrap();
+                let pad = pad.clone();
+                tokio::spawn(async move {
+                    for n in 0..RECORDS {
+                        let fields = json!({ "writer": writer, "n": n, "pad": pad });
+                        audit
+                            .record(Level::ReadOnly, "write", fields)
+                            .await
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.await.unwrap();
+        }
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for (at, line) in text.lines().enumerate() {
+            let record: Value = serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("line {} is not a record ({e}): {line:.60}", at + 1));
+            let key = (record["writer"].as_u64(), record["n"].as_u64());
+            assert!(seen.insert(key), "record {key:?} twice");
+        }
+        assert_eq!(seen.len(), WRITERS * RECORDS);
+        assert_eq!(text.lines().count(), WRITERS * RECORDS);
+    }
+
+    /// Another front end's hold on [`LOCK`], here a second handle on the
+    /// lock file, held past the wait fails the record, naming the lock file,
+    /// with nothing written; one let go within the wait lets the record
+    /// land (RB-3115).
+    #[tokio::test]
+    async fn a_record_waits_a_while_for_the_lock_then_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = Context {
+            profile: Some("lab".into()),
+            transport: "BIP",
+            local: "10.0.0.1:47808".into(),
+        };
+        let audit = Audit::open(dir.path(), context).unwrap();
+        let other = super::super::lock::open(&dir.path().join(LOCK)).unwrap();
+        File::lock(&other).unwrap();
+        let wait = Duration::from_millis(50);
+        testing::wait_for_the_lock(wait);
+        let started = Instant::now();
+        let record = audit.record(Level::ReadOnly, "write", json!({}));
+        let error = record.await.unwrap_err();
+        assert!(started.elapsed() >= wait, "{:?}", started.elapsed());
+        assert!(error.contains(LOCK), "{error}");
+        assert!(error.contains("another front end has held"), "{error}");
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(text, "");
+
+        testing::wait_for_the_lock(LOCK_WAIT);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            File::unlock(&other).unwrap();
+        });
+        let record = audit.record(Level::ReadOnly, "write", json!({}));
+        record.await.unwrap();
+        release.join().unwrap();
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
     }
 }
