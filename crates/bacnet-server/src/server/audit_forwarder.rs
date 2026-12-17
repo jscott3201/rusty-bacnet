@@ -73,7 +73,7 @@ pub(super) fn initialize<T: TransportPort>(
         .audit_notification_sink
         .filter(|sink| sink.object_type() == ObjectType::AUDIT_LOG)
         .and_then(|sink| db.get(&sink))
-        .and_then(|object| object.audit_log().and_then(|log| log.forwarding()))
+        .and_then(|object| object.audit_log_forwarding())
     {
         // Before the link starts, while no local network number is known.
         profile.status().set_configured(
@@ -119,10 +119,7 @@ impl ForwardBatch {
     /// forwards nowhere. Starting it sends nothing when nothing is owed.
     pub(super) fn held(db: &ObjectDatabase, sink: ObjectIdentifier) -> Option<Self> {
         Some(Self {
-            profile: db
-                .get(&sink)?
-                .audit_log()
-                .and_then(|log| log.forwarding())?,
+            profile: db.get(&sink)?.audit_log_forwarding()?,
             local: present_local(db),
             payload: None,
         })

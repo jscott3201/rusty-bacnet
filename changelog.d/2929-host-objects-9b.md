@@ -1,7 +1,7 @@
 ---
 section: Changed
 ---
-- **Breaking (Rust API):** the object, transport and network crates hide
-  nothing: what the workspace's crates share is in a documented `host`
-  module, `bacnet_server::host`'s traits are sealed, and the capabilities an
-  application's own object type needs are public (#2929).
+- **Breaking (Rust API):** object and network crates hide nothing, and
+  transport only its warning macro's `$crate` path: what workspace crates
+  share is in documented `host` modules, `bacnet_server::host`'s traits are
+  sealed, and what an application's object needs is public (#2929).

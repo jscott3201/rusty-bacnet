@@ -83,7 +83,8 @@
 //!   [`AuditWriteSource`]: what a runtime does to the served Device, and how
 //!   it takes the changes of the Audit recipient.
 //! - [`AuditLogForwarding`], [`OwedForwards`] and [`OwedForward`]: what an
-//!   Audit Log owes its parent log.
+//!   Audit Log owes its parent log. Only the built-in Audit Log lends a
+//!   forwarding profile, through [`BACnetObject::audit_log_forwarding`].
 //! - [`CommandRun`], [`RunPlan`], [`WriteFailure`], [`ChannelDistribution`]
 //!   and [`ChannelMember`]: the writes a Command, Channel or Timer queues
 //!   for the server, and how one failed.
@@ -109,9 +110,10 @@
 //! - The capabilities only the built-in types and the bundled server use,
 //!   lent by [`BACnetObject`]'s accessors of the same names:
 //!   [`AuditPolicy`], [`StagingSource`], [`CommandRunner`],
-//!   [`AccessEvents`], [`EnrollmentEval`] and [`CalendarState`], and the
-//!   [`NotificationLogger`] a log's buffer names. An application's own
-//!   object type leaves those accessors' defaults.
+//!   [`AccessEvents`], [`EnrollmentEval`] and [`CalendarState`]. An
+//!   application's own object type leaves those accessors' defaults.
+//! - [`NotificationLogger`]: the step every log buffer carries, the same
+//!   for every log.
 
 use alloc::sync::Arc;
 

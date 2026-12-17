@@ -5588,8 +5588,10 @@ trait of its own in `bacnet_objects::traits`, and an accessor for it on
   `AccessEvents`, `EnrollmentEval`, `CalendarState` and `AuditPolicy`)
   serve the built-in types and the bundled server: their traits are in
   `bacnet_objects::host` (#2929), outside semver, and an application's own
-  type leaves their accessors' defaults. So do `LogBuffer::notification_logger`,
-  `AuditLog::forwarding` and `Timed::take_due_sample`. `device_authority()`,
+  type leaves their accessors' defaults. So does `Timed::take_due_sample`,
+  and `audit_log_forwarding()`, which only the built-in Audit Log lends.
+  Every log buffer carries the stack's own event-logging step; no log
+  supplies another. `device_authority()`,
   `audit_reporter()` and `audit_reporter_mut()` are public, and lend the
   built-in Device's and Audit Reporter's own types rather than a trait
   (#2929).
@@ -5698,9 +5700,10 @@ The capabilities, with what each accessor's `None` means:
 - **`audit_log()` and `audit_log_mut()` → `AuditLog`** (#2179), for
   an Audit Log. `storage()` is the `AuditLogStorage` that AuditLogQuery and
   ReadRange read under a shared guard (it was the public
-  `audit_log_storage_internal()`); `forwarding()`, `set_parent(..)` and
-  `notification_sink()` replace the forwarding, parent and
-  `audit_log_notification_sink_internal()` hooks. An Audit Log that lends
+  `audit_log_storage_internal()`); `set_parent(..)` and
+  `notification_sink()` replace the parent and
+  `audit_log_notification_sink_internal()` hooks, and the forwarding hook is
+  the stack's own `audit_log_forwarding()` (#2929). An Audit Log that lends
   none answers AuditLogQuery with `SERVICES /
   OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED`. Audit overrides moved the same way
   to `AuditPolicy` (`audit_policy()` and `audit_policy_mut()`, the trait in

@@ -24,7 +24,8 @@ use bacnet_objects::event::{
 };
 use bacnet_objects::file::{FileConfiguration, FileObject, FileStorage};
 use bacnet_objects::host::{
-    AccessEvents, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval, StagingSource,
+    AccessEvents, AuditLogForwarding, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval,
+    StagingSource,
 };
 use bacnet_objects::host::{CommandRun, RunPlan, StagingWritePlan, WriteFailure};
 use bacnet_objects::log_persistence::{LockPolicy, MemoryLogFiles, MemoryLogStorage};
@@ -286,6 +287,10 @@ impl BACnetObject for Probe {
     fn audit_log_mut(&mut self) -> Option<&mut dyn AuditLog> {
         self.called("audit_log_mut", ());
         Some(self)
+    }
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
+        self.called("audit_log_forwarding", ());
+        self.audit_log.audit_log_forwarding()
     }
     fn durable_writes(&mut self) -> Option<&mut dyn DurableWrites> {
         self.called("durable_writes", ());

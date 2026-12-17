@@ -8,7 +8,8 @@ use bacnet_objects::audit::{AuditReporterAuthority, AuditReporterObject};
 use bacnet_objects::durable::DurableWrites;
 use bacnet_objects::file::{FileConfiguration, FileStorage};
 use bacnet_objects::host::{
-    AccessEvents, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval, StagingSource,
+    AccessEvents, AuditLogForwarding, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval,
+    StagingSource,
 };
 use bacnet_objects::property_metadata::{PropertyMetadata, PropertyWriteCapability};
 use bacnet_objects::traits::{
@@ -251,6 +252,10 @@ impl BACnetObject for SourceReporter {
 
     fn audit_log_mut(&mut self) -> Option<&mut dyn AuditLog> {
         self.wrapped.audit_log_mut()
+    }
+
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
+        self.wrapped.audit_log_forwarding()
     }
 
     fn durable_writes(&mut self) -> Option<&mut dyn DurableWrites> {

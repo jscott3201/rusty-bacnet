@@ -6,4 +6,5 @@ section: Migration notes
   traits `NetworkPorts`, `ScPortPublication`, `ScPortStartup`,
   `ScPortChangeSteps`, `ScCertificateFileSteps` and `ScPortReads`, and
   `DeviceIdentity`'s of `IdentityRegistration`, without the suffix; import
-  the trait.
+  the trait. `withdraw_network_port_internal` is crate-private, as
+  `withdraw_network_port`.

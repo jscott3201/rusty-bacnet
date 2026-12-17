@@ -9,6 +9,7 @@ pub use claim_token::ClaimToken;
 pub(crate) use object_storage::ObjectStorageAccess;
 
 use alloc::borrow::Cow;
+use alloc::sync::Arc;
 
 use bacnet_types::enums::{PropertyIdentifier, Reliability};
 use bacnet_types::error::Error;
@@ -16,6 +17,7 @@ use bacnet_types::primitives::{ObjectIdentifier, PropertyValue};
 use bacnet_types::protocol_revision::{ProtocolRevision, RevisionError};
 
 use crate::file::{FileConfiguration, FileStorage};
+use crate::host::AuditLogForwarding;
 
 pub mod capabilities;
 pub(crate) use capabilities::{
@@ -227,7 +229,8 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     }
 
     /// Borrow this object's own Audit overrides for the snapshots a host
-    /// takes under a shared guard. The stack's own hook: an application's own type leaves the default.
+    /// takes under a shared guard. The stack's own hook: an application's own
+    /// type leaves the default.
     ///
     /// The default has none, so every field inherits the selected Reporter.
     /// An object that lends this lends
@@ -238,7 +241,8 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     }
 
     /// Mutably borrow this object's own Audit overrides, for the sealed
-    /// pre-commit check of a write that changes them. The stack's own hook: an application's own type leaves the default.
+    /// pre-commit check of a write that changes them. The stack's own hook:
+    /// an application's own type leaves the default.
     fn audit_policy_mut(&mut self) -> Option<&mut dyn AuditPolicy> {
         None
     }
@@ -560,7 +564,8 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     }
 
     /// Mutably borrow a Staging object's capability, which queues target
-    /// writes when its stage changes. The stack's own hook: an application's own type leaves the default.
+    /// writes when its stage changes. The stack's own hook: an application's
+    /// own type leaves the default.
     ///
     /// The default has none. The bundled server takes a plan under the
     /// database mutation guard and makes its writes after releasing it. See
@@ -569,8 +574,9 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
         None
     }
 
-    /// Borrow a Command or Channel object's run capability for the
-    /// generation check a host makes under a shared guard. The stack's own hook: an application's own type leaves the default.
+    /// Borrow a Command or Channel object's run capability for the generation
+    /// check a host makes under a shared guard. The stack's own hook: an
+    /// application's own type leaves the default.
     ///
     /// An object with the capability answers here and from
     /// [`command_runner_mut`](Self::command_runner_mut) alike; the default
@@ -580,7 +586,8 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     }
 
     /// Mutably borrow a Command or Channel object's run capability: the
-    /// writes its Present_Value write queues. The stack's own hook: an application's own type leaves the default.
+    /// writes its Present_Value write queues. The stack's own hook: an
+    /// application's own type leaves the default.
     ///
     /// The default has none. The bundled server takes a run under the guard
     /// that committed the write, then makes the writes after releasing it.
@@ -600,7 +607,8 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     }
 
     /// Mutably borrow an Access Point's capability to install a completed
-    /// authorization's events as one batch. The stack's own hook: an application's own type leaves the default.
+    /// authorization's events as one batch. The stack's own hook: an
+    /// application's own type leaves the default.
     ///
     /// The default has none, and the bundled server then refuses the
     /// authorization before evaluating it. See
@@ -730,7 +738,7 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
 
     /// Borrow an Audit Log for the reads the bundled server makes under a
     /// shared database guard: AuditLogQuery and ReadRange over its retained
-    /// records, and its forwarding profile.
+    /// records.
     ///
     /// The default has none: the server answers an AuditLogQuery naming the
     /// object with SERVICES / OPTIONAL_FUNCTIONALITY_NOT_SUPPORTED. An object
@@ -743,6 +751,16 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// Mutably borrow an Audit Log, for the trusted local parent a binding
     /// sets and the Audit notifications the server stores.
     fn audit_log_mut(&mut self) -> Option<&mut dyn AuditLog> {
+        None
+    }
+
+    /// The built-in Audit Log's forwarding profile, which the server's
+    /// forwarder reads under a shared guard; never durable pending work.
+    /// The default has none: the object forwards nothing.
+    ///
+    /// The stack's own hook: an application's own type leaves the default.
+    /// See [`AuditLogForwarding`].
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
         None
     }
 
@@ -820,12 +838,13 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// Borrow a log's buffer for the ReadRange reads the bundled server makes
     /// under a shared database guard.
     ///
-    /// A log lends both this and [`log_buffer_mut`](Self::log_buffer_mut),
-    /// or neither: the event logger finds its step through this one
-    /// ([`LogBuffer::notification_logger`]) and adds the records through the
-    /// other. The default has none, which leaves ReadRange reading
-    /// Log_Buffer through [`read_property`](Self::read_property) with no
-    /// record identities to select by. See [`LogBuffer`].
+    /// A log lends both this and [`log_buffer_mut`](Self::log_buffer_mut), or
+    /// neither: the event logger finds its step through this one (the
+    /// [`NotificationLogger`](crate::host::NotificationLogger) every log
+    /// carries) and adds the records through the other. The default has none,
+    /// which leaves ReadRange reading Log_Buffer through
+    /// [`read_property`](Self::read_property) with no record identities to
+    /// select by. See [`LogBuffer`].
     fn log_buffer(&self) -> Option<&dyn LogBuffer> {
         None
     }
