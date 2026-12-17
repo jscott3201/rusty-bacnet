@@ -173,6 +173,36 @@ impl RoutedPathEntry {
     fn answered_at(&self, now: TokioInstant) -> Option<AnsweredFrames> {
         self.answered.filter(|answered| answered.until > now)
     }
+
+    /// The largest NPDU the path carries now: its configured limit, or the
+    /// conservative default, under any bound learned from a router's
+    /// reason-4 reject. Inlined into [`RoutedPathLease::open`], whose code
+    /// it was (#2852).
+    #[inline(always)]
+    fn max_npdu(&self) -> u16 {
+        let configured_or_conservative =
+            self.configured
+                .as_ref()
+                .map_or(DEFAULT_ROUTED_PATH_MAX_NPDU, |configured| {
+                    tracing::trace!(
+                        max_npdu = configured.max_npdu,
+                        provenance = ?configured.provenance,
+                        age = ?configured.observed_at.elapsed(),
+                        "Using configured routed-path NPDU limit"
+                    );
+                    configured.max_npdu
+                });
+        self.learned
+            .as_ref()
+            .map_or(configured_or_conservative, |learned| {
+                tracing::trace!(
+                    exclusive_max_npdu = learned.exclusive_max_npdu,
+                    age = ?learned.observed_at.elapsed(),
+                    "Applying learned routed-path upper bound"
+                );
+                configured_or_conservative.min(learned.exclusive_max_npdu.saturating_sub(1))
+            })
+    }
 }
 
 struct RoutedPathState {
@@ -331,6 +361,17 @@ impl RoutedPathLimits {
     #[cfg(test)]
     pub(super) fn entry_count(&self) -> usize {
         self.state().entries.len()
+    }
+
+    /// The APDU allowance a request through `router_mac` to `dnet` would
+    /// open with now ([`RoutedPathLease::open`]), after the forwarded NPCI
+    /// that [`forwarded_npci_len`] measured: the path's limit, or the
+    /// conservative default for a path with no entry yet. It reserves,
+    /// waits for and records nothing (#2852).
+    pub(super) fn allowance(&self, router_mac: &[u8], dnet: u16, forwarded_npci_len: u16) -> u16 {
+        let key = RoutedPathKey::new(router_mac, dnet);
+        let max_npdu = (self.state().entries.get(&key)).map_or(DEFAULT_ROUTED_PATH_MAX_NPDU, |entry| entry.max_npdu());
+        max_npdu.saturating_sub(forwarded_npci_len)
     }
 
     /// Reserve and lock the path through `router_mac` to `dnet`, and wait
@@ -651,31 +692,7 @@ impl RoutedPathLease {
         // `from_slice` copies at once; this is the request's one copy of the
         // key on the path, which its install takes.
         entry.opening = Some(MacAddr::from_slice(tsm_mac));
-        let configured_or_conservative =
-            entry
-                .configured
-                .as_ref()
-                .map_or(DEFAULT_ROUTED_PATH_MAX_NPDU, |configured| {
-                    tracing::trace!(
-                        max_npdu = configured.max_npdu,
-                        provenance = ?configured.provenance,
-                        age = ?configured.observed_at.elapsed(),
-                        "Using configured routed-path NPDU limit"
-                    );
-                    configured.max_npdu
-                });
-        let effective_npdu = entry
-            .learned
-            .as_ref()
-            .map_or(configured_or_conservative, |learned| {
-                tracing::trace!(
-                    exclusive_max_npdu = learned.exclusive_max_npdu,
-                    age = ?learned.observed_at.elapsed(),
-                    "Applying learned routed-path upper bound"
-                );
-                configured_or_conservative.min(learned.exclusive_max_npdu.saturating_sub(1))
-            });
-        effective_npdu.saturating_sub(forwarded_npci_len)
+        entry.max_npdu().saturating_sub(forwarded_npci_len)
     }
 
     /// Mark the current generation answered by the device: an
