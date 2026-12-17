@@ -464,8 +464,8 @@ fn file_reads_preserve_errno_bound_size_and_retain_only_owned_observations() {
 }
 
 /// Basic constraints are read as the certificate states them: a CA's
-/// marked one, absence as no CA, and a repeated or broken extension as
-/// unknown rather than either.
+/// marked one, an extension that says not, no extension, a repeated or
+/// broken one, and none read past 64 extensions, each told apart.
 #[test]
 fn basic_constraints_say_whether_a_certificate_is_a_ca_s() {
     let ca = |is_ca| {
@@ -474,9 +474,18 @@ fn basic_constraints_say_whether_a_certificate_is_a_ca_s() {
         inspect(&certificate(p).0).ca
     };
     let unconstrained = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    assert_eq!(ca(unconstrained), Some(true));
-    assert_eq!(ca(rcgen::IsCa::ExplicitNoCa), Some(false));
-    assert_eq!(ca(rcgen::IsCa::NoCa), Some(false));
+    assert_eq!(ca(unconstrained), ScBasicConstraints::Ca);
+    assert_eq!(ca(rcgen::IsCa::ExplicitNoCa), ScBasicConstraints::NotCa);
+    assert_eq!(ca(rcgen::IsCa::NoCa), ScBasicConstraints::Absent);
+    let mut p = params();
+    p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    p.custom_extensions = (0..65)
+        .map(|n| extension(&[1, 2, 3, n], vec![0x05, 0]))
+        .collect();
+    assert_eq!(
+        inspect(&certificate(p).0).ca,
+        ScBasicConstraints::TooManyExtensions
+    );
     let constraints = [2, 5, 29, 19];
     // SEQUENCE { BOOLEAN TRUE }, as a CA's states it.
     let marked = vec![0x30, 0x03, 0x01, 0x01, 0xff];
@@ -489,6 +498,9 @@ fn basic_constraints_say_whether_a_certificate_is_a_ca_s() {
         p.custom_extensions = (extensions.into_iter())
             .map(|value| extension(&constraints, value))
             .collect();
-        assert_eq!(inspect(&certificate(p).0).ca, None);
+        assert_eq!(
+            inspect(&certificate(p).0).ca,
+            ScBasicConstraints::Unreadable
+        );
     }
 }

@@ -134,7 +134,9 @@ pub(crate) struct Bus {
     broken: Mutex<HashSet<u8>>,
     /// Unicasts to each station still to be lost on the way, as one lost
     /// datagram is.
-    losing: Mutex<std::collections::HashMap<u8, usize>>,
+    /// Per station: the unicasts to let through first, then how many to
+    /// lose.
+    losing: Mutex<std::collections::HashMap<u8, (usize, usize)>>,
     /// The Time_Of_Device_Restart each station answers a ReadProperty of
     /// with, in place of its server, which has none.
     restart_times: Mutex<std::collections::HashMap<u8, Vec<u8>>>,
@@ -322,7 +324,13 @@ impl Bus {
     /// The next `count` unicasts to station `n` are lost on the way: one
     /// request it misses, as a lost datagram, while it answers the rest.
     pub(crate) fn lose(&self, n: u8, count: usize) {
-        self.losing.lock().unwrap().insert(n, count);
+        self.lose_after(n, 0, count);
+    }
+
+    /// [`Self::lose`], once `skip` unicasts to station `n` have gone
+    /// through: a later request of several it misses.
+    pub(crate) fn lose_after(&self, n: u8, skip: usize, count: usize) {
+        self.losing.lock().unwrap().insert(n, (skip, count));
     }
 
     /// Whether a unicast to `to` is lost, counting it.
@@ -332,7 +340,11 @@ impl Bus {
         };
         let mut losing = self.losing.lock().unwrap();
         match losing.get_mut(&n) {
-            Some(left) if *left > 0 => {
+            Some((skip, _)) if *skip > 0 => {
+                *skip -= 1;
+                false
+            }
+            Some((_, left)) if *left > 0 => {
                 *left -= 1;
                 true
             }

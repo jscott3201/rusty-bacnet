@@ -246,7 +246,7 @@ fn inspect_certificate(
         key_usage: ScExtensionInspection::default(),
         extended_key_usage: ScExtensionInspection::default(),
         findings: Vec::new(),
-        ca: None,
+        ca: ScBasicConstraints::NotAssessed,
     };
     match X509CertificateParser::new()
         .with_deep_parse_extensions(false)

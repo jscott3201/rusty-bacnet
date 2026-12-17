@@ -114,17 +114,29 @@ impl<T: TransportPort + 'static> Device<T> {
     /// nothing sent when it fails. Then two requests to the slot's File: a
     /// WriteProperty of File_Size 0, as the device takes a certificate only
     /// whole into an empty File, and an AtomicWriteFile of the PEM text
-    /// from the start.
+    /// from the start. Before the first, the second is checked with the
+    /// client's own rules
+    /// ([`BACnetClient::check_request_size`](bacnet_client::client::BACnetClient::check_request_size)),
+    /// so the File is not emptied for a write that could not go.
+    ///
+    /// One stager per File: two stages to one File at once can interleave,
+    /// one's File_Size 0 landing after the other's write, and nothing here
+    /// stops that.
     ///
     /// # Errors
     ///
-    /// [`OpsError::ScPort`] with [`ScPortFault::NotACertificate`], nothing
-    /// sent; the device's refusal of File_Size 0, or no answer to it, as
-    /// for a write, with the File as it was; then
-    /// [`ScPortFault::Emptied`] when the certificate's write fails: the
-    /// File is empty, as the error says, until a certificate is staged
-    /// again. A following handle sends only where it holds the device, as
-    /// a write does.
+    /// [`OpsError::ScPort`], nothing sent, with
+    /// [`ScPortFault::NotACertificate`], with [`ScPortFault::OtherDevice`]
+    /// when `files` was read at another address than the handle sends to
+    /// now (a following handle's device that has moved), and with
+    /// [`ScPortFault::Unsendable`] when the certificate's write could not
+    /// go. Then the device's refusal of File_Size 0, as for a write, with
+    /// the File as it was; [`ScPortFault::Emptied`] when the device refuses
+    /// the certificate's write, the File then empty; and
+    /// [`ScPortFault::MayBeEmpty`] when either request fails with no answer
+    /// from the device, as a timeout does, the File's state then not known.
+    /// A following handle sends only where it holds the device, as a write
+    /// does.
     #[cfg(feature = "sc-tls")]
     #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
     pub async fn stage_sc_certificate(
@@ -133,36 +145,72 @@ impl<T: TransportPort + 'static> Device<T> {
         slot: crate::sc_port::CertificateSlot,
         pem: &[u8],
     ) -> Result<crate::sc_port::Staged, OpsError> {
-        use bacnet_services::file::FileWriteAccessMethod;
+        use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
         let sha256 = crate::sc_port::check_certificate(slot, pem).map_err(OpsError::ScPort)?;
         let file = files.file(slot);
+        let other = |sends_to: DeviceAddress| {
+            OpsError::ScPort(ScPortFault::OtherDevice {
+                read_at: files.device.clone(),
+                sends_to,
+            })
+        };
+        // Before a following handle confirms its device, which may ask it.
+        let here = self.address();
+        if here != files.device {
+            return Err(other(here));
+        }
         let at = self.write_target().await?;
+        if at != files.device {
+            return Err(other(at));
+        }
+        let request = AtomicWriteFileRequest {
+            file_identifier: file,
+            access: FileWriteAccessMethod::Stream {
+                file_start_position: 0,
+                file_data: pem.to_vec(),
+            },
+        };
+        let mut service_data = BytesMut::new();
+        request.encode(&mut service_data);
+        let client = self.client.low_level();
+        let path = super::path_to(client, &at).await;
+        let path = self.change_sent(&at, path).await?;
+        if let Err(error) = client.check_request_size(&path, &service_data) {
+            let source = Box::new(OpsError::at(&at, error));
+            return Err(OpsError::ScPort(ScPortFault::Unsendable { slot, file, source }));
+        }
+        let may_be_empty = |emptied, source| {
+            OpsError::ScPort(ScPortFault::MayBeEmpty {
+                slot,
+                file,
+                emptied,
+                source: Box::new(source),
+            })
+        };
         let empty = encoded(&PropertyValue::Unsigned(0))?;
         let sent = async {
             let (path, _turn) = self.turn_at(&at).await?;
-            let client = self.client.low_level();
             client
                 .write_property(&path, file, P::FILE_SIZE, None, empty, None)
                 .await
         };
-        self.change_sent(&at, sent.await).await?;
-        let access = FileWriteAccessMethod::Stream {
-            file_start_position: 0,
-            file_data: pem.to_vec(),
-        };
+        match self.change_sent(&at, sent.await).await {
+            Ok(()) => {}
+            Err(refused) if answered(&refused) => return Err(refused),
+            Err(source) => return Err(may_be_empty(false, source)),
+        }
+        let AtomicWriteFileRequest { access, .. } = request;
         let sent = async {
             let (path, _turn) = self.turn_at(&at).await?;
-            self.client
-                .low_level()
-                .atomic_write_file(&path, file, access)
-                .await
+            client.atomic_write_file(&path, file, access).await
         };
-        if let Err(source) = self.change_sent(&at, sent.await).await {
-            return Err(OpsError::ScPort(ScPortFault::Emptied {
-                slot,
-                file,
-                source: Box::new(source),
-            }));
+        match self.change_sent(&at, sent.await).await {
+            Ok(_) => {}
+            Err(source) if answered(&source) => {
+                let source = Box::new(source);
+                return Err(OpsError::ScPort(ScPortFault::Emptied { slot, file, source }));
+            }
+            Err(source) => return Err(may_be_empty(true, source)),
         }
         Ok(crate::sc_port::Staged {
             device: at,
@@ -260,6 +308,14 @@ impl<T: TransportPort + 'static> Device<T> {
         }
         result.map_err(|error| OpsError::at(at, error))
     }
+}
+
+/// Whether `error` is the device's own answer to the request, its Error,
+/// Reject or Abort, which says the request was not carried out; any other
+/// failure leaves that unknown.
+#[cfg(feature = "sc-tls")]
+fn answered(error: &OpsError) -> bool {
+    error.remote().is_some() && !error.timed_out()
 }
 
 /// A port's File as one of its values names it: `None` for anything but a

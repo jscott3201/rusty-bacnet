@@ -582,6 +582,7 @@ dependencies = [
  "bacnet-ops-core",
  "bacnet-server",
  "bacnet-services",
+ "bacnet-test-pki",
  "bacnet-transport",
  "bacnet-types",
  "bytes",

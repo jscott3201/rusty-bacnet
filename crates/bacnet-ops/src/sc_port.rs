@@ -201,16 +201,55 @@ pub enum ScPortFault {
         /// Why.
         reason: &'static str,
     },
-    /// The device took File_Size 0, and then the certificate's write
-    /// failed: the File is empty now, and the port's validation fails
-    /// until it holds a certificate again. Nothing is in force until an
-    /// activation.
+    /// The port's Files were read at another address than the handle
+    /// sends to now, as when a following handle's device has moved since:
+    /// they may not be that device's. Nothing was sent; read the port
+    /// again.
+    OtherDevice {
+        /// Where the port was read.
+        read_at: DeviceAddress,
+        /// Where the handle sends now.
+        sends_to: DeviceAddress,
+    },
+    /// The certificate's AtomicWriteFile could not go to the device as the
+    /// client stands, in one APDU or in segments both sides take
+    /// ([`BACnetClient::check_request_size`](bacnet_client::client::BACnetClient::check_request_size)).
+    /// Nothing was sent, so the File is as it was.
+    Unsendable {
+        /// The slot.
+        slot: CertificateSlot,
+        /// Its File.
+        file: ObjectIdentifier,
+        /// Why it could not go.
+        source: Box<OpsError>,
+    },
+    /// The device took File_Size 0, and then refused the certificate's
+    /// write with its Error, Reject or Abort: the File is empty, and the
+    /// port's validation fails until it holds a certificate again. Nothing
+    /// is in force until an activation.
     Emptied {
         /// The slot.
         slot: CertificateSlot,
         /// Its File.
         file: ObjectIdentifier,
         /// The write's failure.
+        source: Box<OpsError>,
+    },
+    /// A request to the slot's File failed without an answer from the
+    /// device: a timeout, a link or router failure, the client stopping,
+    /// or another failure on this side, so whether the device carried it
+    /// out is not known. The File may be empty, and the port's validation
+    /// fails while it is: stage the certificate again.
+    MayBeEmpty {
+        /// The slot.
+        slot: CertificateSlot,
+        /// Its File.
+        file: ObjectIdentifier,
+        /// Whether the device took File_Size 0 first, so that the File is
+        /// empty or holds the certificate; `false` when File_Size 0 itself
+        /// went unanswered, so that it is empty or holds what it held.
+        emptied: bool,
+        /// The failure.
         source: Box<OpsError>,
     },
     /// The device took VALIDATE_CHANGES, and then reading
@@ -224,10 +263,15 @@ pub enum ScPortFault {
 }
 
 impl ScPortFault {
-    /// The failure after an acknowledged step, when there was one.
+    /// The request's failure underneath, when there was one: a step the
+    /// client could not send, or one that failed after a step the device
+    /// acknowledged.
     pub fn source(&self) -> Option<&OpsError> {
         match self {
-            Self::Emptied { source, .. } | Self::VerdictUnread { source, .. } => Some(source),
+            Self::Unsendable { source, .. }
+            | Self::Emptied { source, .. }
+            | Self::MayBeEmpty { source, .. }
+            | Self::VerdictUnread { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -262,12 +306,40 @@ impl fmt::Display for ScPortFault {
                     "not sent: not a certificate for the {slot} slot: {reason}"
                 )
             }
+            Self::OtherDevice { read_at, sends_to } => write!(
+                f,
+                "not sent: the port was read at {read_at}, but the device is now at {sends_to}; \
+                 read the port again"
+            ),
+            Self::Unsendable { slot, file, source } => write!(
+                f,
+                "not sent: the certificate's write to {} ({slot}) could not go: {source}; the \
+                 file is as it was",
+                object_label(*file)
+            ),
             Self::Emptied { slot, file, source } => write!(
                 f,
                 "{} ({slot}) was emptied, then the certificate's write failed: {source}; \
                  it stays empty until a certificate is staged again",
                 object_label(*file)
             ),
+            Self::MayBeEmpty {
+                slot,
+                file,
+                emptied,
+                source,
+            } => {
+                let step = match emptied {
+                    true => "it was emptied, then the certificate's write had no answer",
+                    false => "file-size 0 had no answer",
+                };
+                write!(
+                    f,
+                    "{} ({slot}): {step}: {source}; the file may be empty: stage the \
+                     certificate again",
+                    object_label(*file)
+                )
+            }
             Self::VerdictUnread { port, source } => write!(
                 f,
                 "{} took validate-changes, but reading command-validation-result failed: {source}",
@@ -300,7 +372,8 @@ impl fmt::Display for ScPortFault {
 #[cfg(feature = "sc-tls")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sc-tls")))]
 pub fn check_certificate(slot: CertificateSlot, pem: &[u8]) -> Result<[u8; 32], ScPortFault> {
-    use bacnet_transport::sc_tls::{certificate_sha256, inspection, is_port_certificate};
+    use bacnet_transport::sc_tls::inspection::{self, ScBasicConstraints::*};
+    use bacnet_transport::sc_tls::{certificate_sha256, is_port_certificate};
     let refused = |reason| ScPortFault::NotACertificate { slot, reason };
     if !bacnet_types::sc_port::is_one_pem_block(pem, "CERTIFICATE") {
         return Err(refused(
@@ -315,19 +388,27 @@ pub fn check_certificate(slot: CertificateSlot, pem: &[u8]) -> Result<[u8; 32], 
     // Its dates are not looked at, so any time will do.
     let report =
         inspection::inspect_sc_pem(pem, None, None, Some(0)).map_err(|_| refused(unread))?;
-    let ca = (report.certificates.first()).and_then(|certificate| certificate.ca);
+    let ca = (report.certificates.first()).map(|certificate| certificate.ca);
     match (slot.is_issuer(), ca) {
-        (true, Some(true)) | (false, Some(false)) => Ok(sha256),
-        (true, Some(false)) => Err(refused(
+        (true, Some(Ca)) | (false, Some(NotCa | Absent)) => Ok(sha256),
+        (true, Some(Absent)) => Err(refused(
+            "it has no basic constraints extension, so it is not marked a CA's certificate, \
+             which an issuer slot holds",
+        )),
+        (true, Some(NotCa)) => Err(refused(
             "its basic constraints do not mark it a CA's certificate, which an issuer slot holds",
         )),
-        (false, Some(true)) => Err(refused(
+        (false, Some(Ca)) => Err(refused(
             "its basic constraints mark it a CA's certificate; the operational slot holds the \
              port's own",
         )),
-        (_, None) => Err(refused(
-            "its basic constraints are repeated or do not parse",
+        (_, Some(TooManyExtensions)) => Err(refused(
+            "it has more than 64 extensions, more than the check reads",
         )),
+        (_, Some(Unreadable)) => Err(refused(
+            "its basic constraints extension is repeated or does not parse",
+        )),
+        (_, _) => Err(refused(unread)),
     }
 }
 

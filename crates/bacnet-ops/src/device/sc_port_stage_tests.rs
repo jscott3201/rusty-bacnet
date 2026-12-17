@@ -1,0 +1,211 @@
+//! A certificate's stage where it stops (#2852): before anything is sent
+//! when the port was read elsewhere or the certificate's write could not
+//! go, and with the File's state not known when a request goes
+//! unanswered. On the in-memory link (`test_bus`), against devices with
+//! plain stream Files; the whole flow against a device at revision 24 is
+//! `bacnet-integration-tests`' `sc_port_certificates`.
+
+use bacnet_objects::analog::AnalogInputObject;
+use bacnet_objects::device_identity::{DeviceIdentity, build_database_with_extra};
+use bacnet_objects::file::FileObject;
+use bacnet_objects::traits::BACnetObject;
+use bacnet_server::server::BACnetServer;
+use bacnet_test_pki::{Ca, Spec};
+use bacnet_transport::test_transport::{SendLog, TestTransport};
+use bacnet_types::enums::{ConfirmedServiceChoice, EngineeringUnits, ObjectType};
+use bacnet_types::primitives::ObjectIdentifier;
+
+use super::test_bus::{Bus, N, at, client, name_of, requests, settle, stop};
+use super::{DeviceAddress, QUIET};
+use crate::client::RESOLVE_WAIT;
+use crate::error::OpsError;
+use crate::sc_port::{CertificateSlot, ScPortFault, ScPortFiles};
+
+const WRITE: ConfirmedServiceChoice = ConfirmedServiceChoice::WRITE_PROPERTY;
+const AWF: ConfirmedServiceChoice = ConfirmedServiceChoice::ATOMIC_WRITE_FILE;
+const SLOT: CertificateSlot = CertificateSlot::Operational;
+
+fn file(instance: u32) -> ObjectIdentifier {
+    ObjectIdentifier::new(ObjectType::FILE, instance).unwrap()
+}
+
+/// Device N, named `name`, with stream Files 5 to 7 holding `old`.
+async fn filed(port: TestTransport, name: &str) -> BACnetServer<TestTransport> {
+    let identity = DeviceIdentity::new(N, 42).unwrap();
+    let ai = AnalogInputObject::new(1, name, EngineeringUnits::DEGREES_CELSIUS).unwrap();
+    let mut objects: Vec<Box<dyn BACnetObject>> = vec![Box::new(ai)];
+    for instance in 5..=7 {
+        let mut stream = FileObject::new(instance, format!("FILE-{instance}"), "text/plain").unwrap();
+        stream.set_data(b"old".to_vec());
+        objects.push(Box::new(stream));
+    }
+    let database = build_database_with_extra(&identity, objects).unwrap();
+    BACnetServer::generic_builder()
+        .device(identity)
+        .database(database)
+        .transport(port)
+        .build()
+        .await
+        .unwrap()
+}
+
+/// The port as a read at `device` would leave it, its Files 5 to 7.
+fn files_at(device: DeviceAddress) -> ScPortFiles {
+    ScPortFiles {
+        device,
+        port: ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap(),
+        certificates: [file(5), file(6), file(7)],
+        signing_request: None,
+        changes_pending: Some(false),
+    }
+}
+
+/// A device's own certificate, for the operational slot: with `names`
+/// long enough, too long for one APDU.
+fn certificate(names: usize) -> Vec<u8> {
+    let names = (0..names).map(|n| format!("name-{n:03}.device.example.invalid"));
+    let leaf = Ca::new().leaf(Spec::names(names));
+    leaf.pem().into_bytes()
+}
+
+/// The writes `sent` holds to stations 2 and 3.
+fn writes(sent: &SendLog) -> usize {
+    [WRITE, AWF]
+        .into_iter()
+        .map(|service| requests(sent, service, 2) + requests(sent, service, 3))
+        .sum()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_port_read_at_another_address_is_refused_with_nothing_sent() {
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let lab = filed(bus.port(2), "A").await;
+    let device = client.device(at(2)).await.unwrap();
+    let pem = certificate(1);
+    let files = files_at(at(3));
+    let error = device.stage_sc_certificate(&files, SLOT, &pem);
+    let error = error.await.unwrap_err();
+    let OpsError::ScPort(ScPortFault::OtherDevice { read_at, sends_to }) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!((read_at, sends_to), (&at(3), &at(2)));
+    assert!(error.to_string().starts_with("not sent"), "{error}");
+    assert_eq!(writes(&sent), 0);
+    stop(vec![lab]).await;
+}
+
+/// A following handle whose device moved after its port was read sends
+/// nothing to either address.
+#[tokio::test(start_paused = true)]
+async fn a_following_handle_that_moved_since_the_read_sends_nothing() {
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let old = filed(bus.port(2), "A").await;
+    bus.i_am(2, N);
+    settle().await;
+    let device = client.device(N).await.unwrap();
+    assert_eq!(name_of(&device).await.unwrap(), "A");
+    let files = files_at(device.address());
+    tokio::time::sleep(QUIET * 2).await;
+    let new = filed(bus.port(3), "B").await;
+    bus.i_am(3, N);
+    settle().await;
+    bus.silence(2);
+    assert!(name_of(&device).await.unwrap_err().timed_out());
+    tokio::time::sleep(RESOLVE_WAIT).await;
+    assert_eq!(name_of(&device).await.unwrap(), "B");
+    assert_eq!(device.address(), at(3));
+
+    let pem = certificate(1);
+    let error = device.stage_sc_certificate(&files, SLOT, &pem).await;
+    let error = error.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            OpsError::ScPort(ScPortFault::OtherDevice { read_at, sends_to })
+                if *read_at == at(2) && *sends_to == at(3)
+        ),
+        "{error:?}"
+    );
+    assert_eq!(writes(&sent), 0);
+    stop(vec![old, new]).await;
+}
+
+/// The device's I-Am says it takes no segments, and the certificate is
+/// too long for one APDU: the client would refuse its write, so File_Size
+/// 0 is never sent and the File keeps what it held.
+#[tokio::test(start_paused = true)]
+async fn a_certificate_the_client_could_not_send_empties_nothing() {
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let lab = filed(bus.port(2), "A").await;
+    bus.i_am(2, N);
+    settle().await;
+    let device = client.device(at(2)).await.unwrap();
+    let pem = certificate(60);
+    assert!(pem.len() > 1476, "{} octets", pem.len());
+    let files = files_at(at(2));
+    let error = device.stage_sc_certificate(&files, SLOT, &pem);
+    let error = error.await.unwrap_err();
+    let OpsError::ScPort(ScPortFault::Unsendable { file: staged, .. }) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(*staged, file(5));
+    assert!(error.to_string().starts_with("not sent"), "{error}");
+    assert_eq!(writes(&sent), 0);
+    stop(vec![lab]).await;
+}
+
+/// File_Size 0 goes unanswered: whether the File was emptied is not known,
+/// and the certificate's write is not sent.
+#[tokio::test(start_paused = true)]
+async fn no_answer_to_file_size_leaves_the_file_unknown() {
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let lab = filed(bus.port(2), "A").await;
+    let device = client.device(at(2)).await.unwrap();
+    bus.lose(2, 1);
+    let pem = certificate(1);
+    let files = files_at(at(2));
+    let error = device.stage_sc_certificate(&files, SLOT, &pem);
+    let error = error.await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            OpsError::ScPort(ScPortFault::MayBeEmpty { emptied: false, .. })
+        ),
+        "{error:?}"
+    );
+    assert!(error.timed_out(), "{error:?}");
+    assert!(error.to_string().contains("may be empty"), "{error}");
+    assert_eq!(requests(&sent, AWF, 2), 0);
+    stop(vec![lab]).await;
+}
+
+/// The device takes File_Size 0 and the certificate's write goes
+/// unanswered: the File is empty or holds the certificate, which the error
+/// says is not known, where a refusal would say empty.
+#[tokio::test(start_paused = true)]
+async fn no_answer_to_the_certificate_leaves_the_file_unknown() {
+    let bus = Bus::new();
+    let (client, sent) = client(&bus).await;
+    let lab = filed(bus.port(2), "A").await;
+    let device = client.device(at(2)).await.unwrap();
+    bus.lose_after(2, 1, 1);
+    let pem = certificate(1);
+    let files = files_at(at(2));
+    let error = device.stage_sc_certificate(&files, SLOT, &pem);
+    let error = error.await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            OpsError::ScPort(ScPortFault::MayBeEmpty { emptied: true, .. })
+        ),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("may be empty"), "{error}");
+    assert_eq!(requests(&sent, WRITE, 2), 1);
+    assert_eq!(requests(&sent, AWF, 2), 1);
+    stop(vec![lab]).await;
+}

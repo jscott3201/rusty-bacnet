@@ -12,8 +12,8 @@ use x509_parser::{
 };
 
 use super::{
-    ScExtensionInspection, ScFindingArea as Area, ScFindingKind as Kind, ScInspectedCertificate,
-    ScInspectionFinding,
+    ScBasicConstraints, ScExtensionInspection, ScFindingArea as Area, ScFindingKind as Kind,
+    ScInspectedCertificate, ScInspectionFinding,
 };
 
 const MAX_EXTENSIONS: usize = 64;
@@ -22,6 +22,7 @@ const MAX_VALUES: usize = 16;
 
 pub(super) fn inspect(cert: &X509Certificate<'_>, entry: &mut ScInspectedCertificate) {
     if cert.extensions().len() > MAX_EXTENSIONS {
+        entry.ca = ScBasicConstraints::TooManyExtensions;
         finding(&mut entry.findings, Area::Certificate, Kind::Truncated);
         return;
     }
@@ -67,21 +68,20 @@ pub(super) fn inspect(cert: &X509Certificate<'_>, entry: &mut ScInspectedCertifi
         }
     }
 }
-/// What `cert`'s basic constraints say of it being a CA's: `false` with
-/// the extension absent, nothing when it is repeated or does not parse
-/// whole.
-fn ca(cert: &X509Certificate<'_>) -> Option<bool> {
+/// What `cert`'s basic constraints say of it being a CA's.
+fn ca(cert: &X509Certificate<'_>) -> ScBasicConstraints {
     let mut matching = (cert.extensions().iter())
         .filter(|extension| extension.oid.as_bytes() == [0x55, 0x1d, 0x13]);
     let Some(extension) = matching.next() else {
-        return Some(false);
+        return ScBasicConstraints::Absent;
     };
     if matching.next().is_some() {
-        return None;
+        return ScBasicConstraints::Unreadable;
     }
     match BasicConstraints::from_der(extension.value) {
-        Ok(([], constraints)) => Some(constraints.ca),
-        _ => None,
+        Ok(([], constraints)) if constraints.ca => ScBasicConstraints::Ca,
+        Ok(([], _)) => ScBasicConstraints::NotCa,
+        _ => ScBasicConstraints::Unreadable,
     }
 }
 fn finding(findings: &mut Vec<ScInspectionFinding>, area: Area, kind: Kind) {
