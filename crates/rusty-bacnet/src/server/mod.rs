@@ -435,6 +435,7 @@ mod server_methods {
     mod request_admission;
     mod sc_npdu;
     mod sc_port_activation;
+    mod sc_port_control;
     pub(crate) mod time_sync_policy;
     mod trend_log_methods;
     mod value_registration;

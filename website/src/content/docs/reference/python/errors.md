@@ -394,6 +394,158 @@ Attributes:
 - `object_id: ObjectIdentifier`
 - `written: Optional[Written]`
 
+## BacnetScPortError
+
+`class BacnetScPortError(BacnetError)`
+
+Raised by a step on a BACnet/SC port's certificates (#2852): the
+`Device` calls `sc_port`, `stage_sc_certificate` and
+`validate_sc_port`, and the application's own `BACnetServer` calls.
+Each subclass says by its class what was done, so a caller never reads
+the message. A step that failed after a request went has that
+request's exception as `__cause__`; none of these classes is a
+`BacnetTimeoutError`, even when the cause is, so a retry on timeouts
+leaves a stage that may have emptied a File alone.
+
+## BacnetNotScPortError
+
+`class BacnetNotScPortError(BacnetScPortError)`
+
+The object is not a BACnet/SC Network Port of protocol revision 24
+or later. Only the read went, or nothing for another object type.
+
+Attributes:
+port: The object named.
+network\_type: Its Network\_Type in kebab case (`"ipv4"`), for a
+Network Port; else None.
+
+Attributes:
+
+- `port: ObjectIdentifier`
+- `network_type: Optional[str]`
+
+## BacnetNoCertificateFilesError
+
+`class BacnetNoCertificateFilesError(BacnetScPortError)`
+
+The port names no File for a certificate, as a device that claims
+revision 24 does.
+
+Attributes:
+port: The Network Port.
+property\_id: The property that names none.
+
+Attributes:
+
+- `port: ObjectIdentifier`
+- `property_id: PropertyIdentifier`
+
+## BacnetOtherDeviceError
+
+`class BacnetOtherDeviceError(BacnetScPortError)`
+
+Nothing was sent: the `ScPortFiles` given were read at another
+address than the handle sends to now. Read the port again.
+
+Attributes:
+read\_at: Where the port was read, as `Device.address` gives it.
+sends\_to: Where the handle sends now.
+
+Attributes:
+
+- `read_at: str`
+- `sends_to: str`
+
+## BacnetCertificateUnsendableError
+
+`class BacnetCertificateUnsendableError(BacnetScPortError)`
+
+Nothing was sent: the certificate's write could not go, so neither
+request went and the File is as it was. `__cause__` says why.
+
+Attributes:
+slot: `"operational"`, `"issuer-1"` or `"issuer-2"`.
+file: The slot's File.
+
+Attributes:
+
+- `slot: Literal["operational", "issuer-1", "issuer-2"]`
+- `file: ObjectIdentifier`
+
+## BacnetFileEmptiedError
+
+`class BacnetFileEmptiedError(BacnetScPortError)`
+
+The device took File\_Size 0, then answered the certificate's write
+with its Error or Reject (the `__cause__`): the File is empty, and
+stays so until a certificate is staged again.
+
+Attributes:
+slot: `"operational"`, `"issuer-1"` or `"issuer-2"`.
+file: The slot's File.
+
+Attributes:
+
+- `slot: Literal["operational", "issuer-1", "issuer-2"]`
+- `file: ObjectIdentifier`
+
+## BacnetFileMayBeEmptyError
+
+`class BacnetFileMayBeEmptyError(BacnetScPortError)`
+
+A write of the stage ended without the device's answer: no answer,
+an Abort, or a failure before it went (the `__cause__`). Whether the
+device carried it out is not known, so stage the certificate again.
+
+Attributes:
+slot: `"operational"`, `"issuer-1"` or `"issuer-2"`.
+file: The slot's File.
+emptied: True when the device confirmed File\_Size 0, so it is the
+certificate's write that ended so and the File is empty or holds
+the certificate; False when it is File\_Size 0 itself, the File
+then as it was or empty.
+
+Attributes:
+
+- `slot: Literal["operational", "issuer-1", "issuer-2"]`
+- `file: ObjectIdentifier`
+- `emptied: bool`
+
+## BacnetVerdictUnreadError
+
+`class BacnetVerdictUnreadError(BacnetScPortError)`
+
+The device took VALIDATE\_CHANGES, then the read of the port's
+Command\_Validation\_Result failed (the `__cause__`). Read it again.
+
+Attributes:
+port: The Network Port.
+
+Attributes:
+
+- `port: ObjectIdentifier`
+
+## BacnetScPortRefusedError
+
+`class BacnetScPortRefusedError(BacnetScPortError)`
+
+The application's own call on its BACnet/SC port was refused for the
+port's state, and changed nothing.
+
+Attributes:
+instance: The port's instance.
+reason: `"activation_off"` (the server's start decided changes
+can't be put in force: see `sc_port_activation()`),
+`"takes_no_changes"` (the port claims a revision below 24,
+shares its link, or its link can't change), `"hub_lent"` (the
+port lends a hub, whose certificates are its own configuration's)
+or `"nothing_waits"` (an activation with nothing staged).
+
+Attributes:
+
+- `instance: int`
+- `reason: Literal["activation_off", "takes_no_changes", "hub_lent", "nothing_waits"]`
+
 ## BacnetTransportError
 
 `class BacnetTransportError(BacnetError, OSError)`

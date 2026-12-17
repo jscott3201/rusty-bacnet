@@ -437,9 +437,12 @@ fn every_variant_is_mapped() {
         assert_eq!(instance, 7302);
         // The variants the other tests cover: Parse, UnknownDevice,
         // Ambiguous, NotConfirmed, Unreachable, Refused, Client, Denied
-        // (over the wire), ReadBack (over the wire) and NoPriorityArray.
-        // With Paging, Watch, ObjectList and TableFull that is all
-        // fourteen.
+        // (over the wire), ReadBack (over the wire) and NoPriorityArray;
+        // ScPort in `sc_port_errors_tests`, each fault known today with its
+        // own class. With Paging, Watch, ObjectList and TableFull that is all
+        // fifteen. `ScPortFault` is `#[non_exhaustive]`, so a fault added
+        // later raises the base BacnetScPortError until it is given a class;
+        // `the_faults_known_today_are_all_mapped` fails when one is added.
     });
 }
 

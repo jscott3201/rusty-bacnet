@@ -39,20 +39,29 @@ __all__ = [
     "BacnetAmbiguousDeviceError",
     "BacnetBvlcNakError",
     "BacnetBvlcUnexpectedResponseError",
+    "BacnetCertificateUnsendableError",
     "BacnetError",
+    "BacnetFileEmptiedError",
+    "BacnetFileMayBeEmptyError",
     "BacnetLogNotAdvancingError",
     "BacnetLookupError",
     "BacnetNetworkRejectError",
+    "BacnetNoCertificateFilesError",
     "BacnetNoPriorityArrayError",
+    "BacnetNotScPortError",
+    "BacnetOtherDeviceError",
     "BacnetPagingError",
     "BacnetProtocolError",
     "BacnetReadBackError",
     "BacnetReadRangeViolationError",
     "BacnetRejectError",
     "BacnetRouterCloseError",
+    "BacnetScPortError",
+    "BacnetScPortRefusedError",
     "BacnetStateError",
     "BacnetTimeoutError",
     "BacnetTransportError",
+    "BacnetVerdictUnreadError",
     "BacnetWriteDeniedError",
     "Bbmd",
     "BipEndpoint",
@@ -132,7 +141,11 @@ __all__ = [
     "ScPeerInfo",
     "ScPemInspection",
     "ScPortChangeContext",
+    "ScPortFiles",
+    "ScPortValidation",
+    "ScPortVerdict",
     "ScReconnect",
+    "ScStagedCertificate",
     "ScSubjectAltName",
     "ScUntrustedPeerInfo",
     "Segmentation",
@@ -4631,8 +4644,196 @@ class Device:
         for a following handle, which moves itself. Sends nothing."""
         ...
 
+    def sc_port(self, port: ObjectIdentifier | str) -> Awaitable[ScPortFiles]:
+        """Read ``port``, a Network Port, for its certificates (#2852): that
+        it is a BACnet/SC port of protocol revision 24 or later, and the
+        File each certificate is in, as an ``ScPortFiles``. One
+        ReadPropertyMultiple, or ReadProperty each once the device has
+        refused that.
+
+        On await: ``BacnetNotScPortError`` for another object type (nothing
+        sent) or network type, ``BacnetNoCertificateFilesError`` when the
+        port names no File for a certificate, and the device's refusal or
+        silence as for a read."""
+        ...
+
+    def stage_sc_certificate(
+        self,
+        files: ScPortFiles,
+        slot: Literal["operational", "issuer-1", "issuer-2"],
+        pem: bytes | str,
+    ) -> Awaitable[ScStagedCertificate]:
+        """Put ``pem``, one PEM certificate, in ``slot`` of the port
+        ``files`` names (#2852), as an ``ScStagedCertificate``. It waits on
+        the port until an activation (``activate_changes``).
+
+        Checked first, with nothing sent: a wrong type raises TypeError; a
+        slot name, or a certificate the slot doesn't take (not one PEM
+        CERTIFICATE block of at most 64 KiB the TLS library reads, a CA's
+        certificate for ``"operational"``, or not a CA's for an issuer
+        slot), ValueError, when the call is made. Then two requests to the
+        slot's File: File_Size 0, and the certificate from its start.
+
+        On await, with nothing sent: ``BacnetOtherDeviceError`` when
+        ``files`` was read at another address than the handle sends to now,
+        and ``BacnetCertificateUnsendableError`` when the certificate's
+        write could not go (too long for a device that takes no segments,
+        say). The device's Error or Reject to File_Size 0 raises as a
+        write's, the File as it was; to the certificate's write,
+        ``BacnetFileEmptiedError``, the File empty. Any other end of either
+        write (no answer, an Abort, a failure before it went) raises
+        ``BacnetFileMayBeEmptyError``, whose ``emptied`` says whether
+        File_Size 0 was confirmed: stage the certificate again.
+
+        A cancelled call (a task's ``cancel()``, or ``asyncio.wait_for``
+        running out) raises CancelledError or TimeoutError in place of these,
+        and the requests it sent may still take effect: what the File holds
+        is not known, emptied perhaps. Read the port with ``sc_port`` (its
+        ``changes_pending``) and stage the certificate again."""
+        ...
+
+    def validate_sc_port(self, port: ObjectIdentifier | str) -> Awaitable[ScPortValidation]:
+        """Have the device judge the changes waiting on ``port``, a
+        BACnet/SC Network Port (#2852), as an ``ScPortValidation``:
+        VALIDATE_CHANGES written to its Command, which changes nothing, then
+        its Command_Validation_Result read, the verdict.
+
+        On await: ``BacnetNotScPortError`` for another object type, nothing
+        sent; the device's refusal of the write, or no answer, as a
+        write's; then ``BacnetVerdictUnreadError`` when the device took the
+        Command and the verdict's read failed (its ``__cause__``). A
+        cancelled call may have had its Command taken, which changes nothing
+        but the verdict: validate again."""
+        ...
+
+    def activate_changes(self, *, password: Optional[str] = None) -> Awaitable[str]:
+        """Have the device put the changes waiting on its ports in force
+        (#2852): one ReinitializeDevice ACTIVATE_CHANGES, with ``password``
+        when the device asks for one. Returns the address it went to. A
+        BACnet/SC port then drops its connections and connects again under
+        what it runs now, so a client that reaches the device through it
+        loses the device until then, or for good when the new set doesn't
+        fit its hub. Nothing here undoes it.
+
+        An empty ``password``, or one longer than 20 characters, raises
+        ValueError when the call is made, and one that is not a str
+        TypeError. On await, the device's refusal or no answer raises as a
+        write's: with no answer the activation may or may not have run. A
+        cancelled call (a task's ``cancel()``, or ``asyncio.wait_for``
+        running out) may have started the activation: wait for the device to
+        come back, then read the port with ``sc_port``, whose
+        ``changes_pending`` is False once the changes went into effect.
+
+        The password is in no message and no ``repr``, and stored on no
+        object. The binding checks it on your str and makes no copy of a
+        refused one (a UTF-8 form CPython may cache inside the str stays
+        with that object, which is yours). It clears its one copy of an
+        accepted password when the call's Future ends; the copies made while
+        the request is encoded and awaits its answer are ordinary memory,
+        not cleared."""
+        ...
+
     def __repr__(self) -> str: ...
 
+
+@final
+class ScPortFiles:
+    """A BACnet/SC port on another device, as ``Device.sc_port`` read it
+    (#2852): the File each of its certificates is in, as the device names
+    them. What ``Device.stage_sc_certificate`` takes. Refuses ``copy`` and
+    ``pickle``."""
+
+    @property
+    def address(self) -> str:
+        """Where the device answered the read, as text
+        ``BACnetClient.device`` reads back."""
+        ...
+    @property
+    def port(self) -> ObjectIdentifier: ...
+    @property
+    def certificates(self) -> tuple[ObjectIdentifier, ObjectIdentifier, ObjectIdentifier]:
+        """The File of each slot: operational, issuer-1, issuer-2."""
+        ...
+    def file(self, slot: Literal["operational", "issuer-1", "issuer-2"]) -> ObjectIdentifier:
+        """The File of ``slot``."""
+        ...
+    @property
+    def signing_request(self) -> Optional[ObjectIdentifier]:
+        """The File the port's certificate signing request is in, when it
+        names one."""
+        ...
+    @property
+    def changes_pending(self) -> Optional[bool]:
+        """Whether changes wait on the port, when it said; else None."""
+        ...
+    def __repr__(self) -> str: ...
+
+@final
+class ScStagedCertificate:
+    """A certificate the device took into one of its port's Files, as
+    ``Device.stage_sc_certificate`` returns it (#2852). It waits on the
+    port until an activation. Refuses ``copy`` and ``pickle``."""
+
+    @property
+    def address(self) -> str: ...
+    @property
+    def port(self) -> ObjectIdentifier: ...
+    @property
+    def slot(self) -> Literal["operational", "issuer-1", "issuer-2"]: ...
+    @property
+    def file(self) -> ObjectIdentifier: ...
+    @property
+    def sha256(self) -> bytes:
+        """The certificate's SHA-256 fingerprint, the digest of its DER, as
+        ``ScInspectedCertificate.sha256`` gives it."""
+        ...
+    @property
+    def octets(self) -> int:
+        """How many octets of PEM text went."""
+        ...
+    def __repr__(self) -> str: ...
+
+@final
+class ScPortValidation:
+    """What a device said of the changes waiting on a BACnet/SC port, as
+    ``Device.validate_sc_port`` returns it (#2852). Refuses ``copy`` and
+    ``pickle``."""
+
+    @property
+    def address(self) -> str: ...
+    @property
+    def port(self) -> ObjectIdentifier: ...
+    @property
+    def verdict(self) -> ScPortVerdict:
+        """The port's Command_Validation_Result after the
+        VALIDATE_CHANGES."""
+        ...
+    def __repr__(self) -> str: ...
+
+@final
+class ScPortVerdict:
+    """A BACnet/SC port's Command_Validation_Result (#2852): whether the
+    changes waiting on the port passed the device's checks, and why not.
+    ``str()`` reads it as words: ``passed: ...`` or ``failed: ...`` with
+    the value as a read shows it, or ``undecoded: `` and the octets in hex.
+    What ``Device.validate_sc_port`` and ``BACnetServer.validate_sc_port``
+    give. Refuses ``copy`` and ``pickle``."""
+
+    @property
+    def passed(self) -> bool:
+        """Whether the changes passed: the result is OBJECT / SUCCESS."""
+        ...
+    @property
+    def health(self) -> Optional[Health]:
+        """The value; None when it isn't one BACnetHealth."""
+        ...
+    @property
+    def octets(self) -> Optional[bytes]:
+        """The octets as read, only when they don't hold one BACnetHealth;
+        else None."""
+        ...
+    def __str__(self) -> str: ...
+    def __repr__(self) -> str: ...
 
 @final
 class WritePolicy:
@@ -5350,6 +5551,115 @@ class BacnetNoPriorityArrayError(BacnetProtocolError):
     object_id: ObjectIdentifier
     written: Optional[Written]
 
+class BacnetScPortError(BacnetError):
+    """Raised by a step on a BACnet/SC port's certificates (#2852): the
+    ``Device`` calls ``sc_port``, ``stage_sc_certificate`` and
+    ``validate_sc_port``, and the application's own ``BACnetServer`` calls.
+    Each subclass says by its class what was done, so a caller never reads
+    the message. A step that failed after a request went has that
+    request's exception as ``__cause__``; none of these classes is a
+    ``BacnetTimeoutError``, even when the cause is, so a retry on timeouts
+    leaves a stage that may have emptied a File alone."""
+
+class BacnetNotScPortError(BacnetScPortError):
+    """The object is not a BACnet/SC Network Port of protocol revision 24
+    or later. Only the read went, or nothing for another object type.
+
+    Attributes:
+        port: The object named.
+        network_type: Its Network_Type in kebab case (``"ipv4"``), for a
+            Network Port; else None.
+    """
+    port: ObjectIdentifier
+    network_type: Optional[str]
+
+class BacnetNoCertificateFilesError(BacnetScPortError):
+    """The port names no File for a certificate, as a device that claims
+    revision 24 does.
+
+    Attributes:
+        port: The Network Port.
+        property_id: The property that names none.
+    """
+    port: ObjectIdentifier
+    property_id: PropertyIdentifier
+
+class BacnetOtherDeviceError(BacnetScPortError):
+    """Nothing was sent: the ``ScPortFiles`` given were read at another
+    address than the handle sends to now. Read the port again.
+
+    Attributes:
+        read_at: Where the port was read, as ``Device.address`` gives it.
+        sends_to: Where the handle sends now.
+    """
+    read_at: str
+    sends_to: str
+
+class BacnetCertificateUnsendableError(BacnetScPortError):
+    """Nothing was sent: the certificate's write could not go, so neither
+    request went and the File is as it was. ``__cause__`` says why.
+
+    Attributes:
+        slot: ``"operational"``, ``"issuer-1"`` or ``"issuer-2"``.
+        file: The slot's File.
+    """
+    slot: Literal["operational", "issuer-1", "issuer-2"]
+    file: ObjectIdentifier
+
+class BacnetFileEmptiedError(BacnetScPortError):
+    """The device took File_Size 0, then answered the certificate's write
+    with its Error or Reject (the ``__cause__``): the File is empty, and
+    stays so until a certificate is staged again.
+
+    Attributes:
+        slot: ``"operational"``, ``"issuer-1"`` or ``"issuer-2"``.
+        file: The slot's File.
+    """
+    slot: Literal["operational", "issuer-1", "issuer-2"]
+    file: ObjectIdentifier
+
+class BacnetFileMayBeEmptyError(BacnetScPortError):
+    """A write of the stage ended without the device's answer: no answer,
+    an Abort, or a failure before it went (the ``__cause__``). Whether the
+    device carried it out is not known, so stage the certificate again.
+
+    Attributes:
+        slot: ``"operational"``, ``"issuer-1"`` or ``"issuer-2"``.
+        file: The slot's File.
+        emptied: True when the device confirmed File_Size 0, so it is the
+            certificate's write that ended so and the File is empty or holds
+            the certificate; False when it is File_Size 0 itself, the File
+            then as it was or empty.
+    """
+    slot: Literal["operational", "issuer-1", "issuer-2"]
+    file: ObjectIdentifier
+    emptied: bool
+
+class BacnetVerdictUnreadError(BacnetScPortError):
+    """The device took VALIDATE_CHANGES, then the read of the port's
+    Command_Validation_Result failed (the ``__cause__``). Read it again.
+
+    Attributes:
+        port: The Network Port.
+    """
+    port: ObjectIdentifier
+
+class BacnetScPortRefusedError(BacnetScPortError):
+    """The application's own call on its BACnet/SC port was refused for the
+    port's state, and changed nothing.
+
+    Attributes:
+        instance: The port's instance.
+        reason: ``"activation_off"`` (the server's start decided changes
+            can't be put in force: see ``sc_port_activation()``),
+            ``"takes_no_changes"`` (the port claims a revision below 24,
+            shares its link, or its link can't change), ``"hub_lent"`` (the
+            port lends a hub, whose certificates are its own configuration's)
+            or ``"nothing_waits"`` (an activation with nothing staged).
+    """
+    instance: int
+    reason: Literal["activation_off", "takes_no_changes", "hub_lent", "nothing_waits"]
+
 class BacnetTransportError(BacnetError, OSError):
     """Raised when a transport socket or I/O operation fails.
 
@@ -5958,6 +6268,16 @@ class ScInspectedCertificate:
     def key_usage(self) -> ScExtensionInspection: ...
     @property
     def extended_key_usage(self) -> ScExtensionInspection: ...
+    @property
+    def ca(
+        self,
+    ) -> Literal["not_assessed", "absent", "ca", "not_ca", "unreadable", "too_many_extensions"]:
+        """Whether the certificate says it is a CA's, from its basic
+        constraints (#2852): ``"absent"`` for no such extension, which TLS
+        reads as not a CA's; ``"not_assessed"`` when the certificate does
+        not parse. An operational certificate is not a CA's; an issuer's
+        is."""
+        ...
     @property
     def findings(self) -> tuple[ScInspectionFinding, ...]: ...
 
@@ -8707,12 +9027,21 @@ class ScPortActivationStatus(TypedDict):
     full disk say: ``port`` is then the Network Port's instance and ``error``
     what the storage said, and both are None in every other state. Storage
     that can never keep a change refuses the start at 24 instead.
-    ``"other"`` is a reason this release has no name for."""
+    ``"other"`` is a reason this release has no name for.
+
+    ``storage_rollback_failures`` counts, since start, the saves that were
+    to put storage back to what runs after an activation was refused (by
+    ``on_reinitialize``, or by the link once storage kept the set) and
+    failed, each also logged at warning. Above zero, storage holds a refused
+    set, and the next start runs it in place of what runs now: fix the
+    storage, then activate a set before the device restarts so that the two
+    agree again, or accept that the restart puts the refused set in force."""
 
     activates: bool
     state: Literal["activates", "not_configured", "no_port_takes_changes", "storage_refused", "other"]
     port: int | None
     error: str | None
+    storage_rollback_failures: int
 
 @type_check_only
 class ScNpduDropCounts(TypedDict):
@@ -11729,10 +12058,80 @@ class BACnetServer:
 
     def sc_port_activation(self) -> Awaitable[ScPortActivationStatus]:
         """Whether changes to the server's BACnet/SC Network Port go into
-        effect, and when they don't, why (#2852). Read it after ``start()``:
-        a server whose certificate storage refuses a save starts all the
-        same, with the port read-only. RuntimeError before start and after
-        stop."""
+        effect, and when they don't, why (#2852); and how many saves that
+        were to put storage back after a refused activation failed
+        (``storage_rollback_failures``). Read it after ``start()``: a server
+        whose certificate storage refuses a save starts all the same, with
+        the port read-only. RuntimeError before start and after stop."""
+        ...
+
+    def stage_sc_certificate(
+        self,
+        port: int,
+        slot: Literal["operational", "issuer-1", "issuer-2"],
+        pem: bytes | str,
+    ) -> Awaitable[None]:
+        """Stage ``pem`` in ``slot`` of the server's own BACnet/SC port
+        ``port``, an instance (#2852). It replaces what the slot's File
+        holds, as File_Size 0 and then the certificate would, and waits,
+        Changes_Pending reading TRUE, until ``activate_sc_port`` or a peer's
+        ReinitializeDevice puts it in force. ``pem`` is one PEM certificate;
+        an empty one empties the slot. No ``sc_port_change_policy`` is
+        asked: the application owns the device. The change is logged and
+        audited as from the local device. A node's server
+        (``BACnetNode.server``) has the same calls.
+
+        A wrong type raises TypeError and a slot name ValueError, when the
+        call is made. On await: ValueError for an instance with no BACnet/SC
+        port; ``BacnetScPortRefusedError`` when the port takes no change
+        (``reason``: ``"activation_off"``, ``"takes_no_changes"`` or
+        ``"hub_lent"``); ``BacnetProtocolError`` for octets the TLS library
+        doesn't read as one certificate (SECURITY / CERTIFICATE_MALFORMED)
+        or too long for the File (OBJECT / FILE_FULL); ``BacnetStateError``
+        before start, while the server stops and after."""
+        ...
+
+    def stage_sc_direct_connect(
+        self,
+        port: int,
+        *,
+        initiate: Optional[bool] = None,
+        accept: Optional[bool] = None,
+    ) -> Awaitable[None]:
+        """Stage one of the BACnet/SC port ``port``'s direct-connect
+        settings (#2852): ``initiate`` (SC_Direct_Connect_Initiate_Enable)
+        or ``accept`` (SC_Direct_Connect_Accept_Enable), one per call. It
+        waits as a staged certificate does. Neither or both raise ValueError
+        when the call is made; a setting the link was not built for raises
+        ``BacnetProtocolError`` (PROPERTY / WRITE_ACCESS_DENIED) on await,
+        and the rest as ``stage_sc_certificate``."""
+        ...
+
+    def validate_sc_port(self, port: int) -> Awaitable[ScPortVerdict]:
+        """Have the BACnet/SC port ``port``'s link judge what waits, changing
+        nothing, as a peer's VALIDATE_CHANGES does, and return its verdict,
+        which the port's Command_Validation_Result then reads (#2852). A
+        write that lands after the copy the link judged makes it OBJECT /
+        BUSY. On await, the refusals of ``stage_sc_certificate``."""
+        ...
+
+    def activate_sc_port(self, port: int) -> Awaitable[None]:
+        """Put what waits on the BACnet/SC port ``port`` in force, as a
+        peer's ReinitializeDevice ACTIVATE_CHANGES would, without its
+        password, policy and ``on_reinitialize`` (#2852): the link prepares
+        what waits, storage keeps it, and the link then connects again
+        under it. A refusal leaves the changes waiting and the connections
+        as they were, and saves storage back to what runs. When that save
+        fails, storage keeps the refused set, which the next start would
+        run: it is logged at warning and counted in ``sc_port_activation()``'s
+        ``storage_rollback_failures``.
+
+        On await: ``BacnetScPortRefusedError`` with ``reason``
+        ``"nothing_waits"`` when nothing waits on the port;
+        ``BacnetProtocolError`` for a set the link refuses (PROPERTY /
+        INVALID_CONFIGURATION_DATA), a change that moved on since it was
+        prepared, or storage's failure; and the other refusals of
+        ``stage_sc_certificate``."""
         ...
 
     def sc_npdu_drop_counts(self) -> Awaitable[ScNpduDropCounts]:

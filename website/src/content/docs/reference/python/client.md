@@ -2143,6 +2143,7 @@ Properties:
 - `san: ScExtensionInspection`
 - `key_usage: ScExtensionInspection`
 - `extended_key_usage: ScExtensionInspection`
+- `ca: Literal["not_assessed", "absent", "ca", "not_ca", "unreadable", "too_many_extensions"]`: Whether the certificate says it is a CA's, from its basic constraints (#2852): `"absent"` for no such extension, which TLS reads as not a CA's; `"not_assessed"` when the certificate does not parse. An operational certificate is not a CA's; an issuer's is.
 - `findings: tuple[ScInspectionFinding, ...]`
 
 ## ScKeyFilePermissions

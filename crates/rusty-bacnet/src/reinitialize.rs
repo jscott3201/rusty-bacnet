@@ -350,14 +350,14 @@ impl RunAfterReinitialize {
 /// is empty (#2094) or over the 20-character limit (#2060) with ValueError,
 /// at construction or before a request is sent, as the native server and
 /// endpoint refuse it at start and the encoders refuse it.
-pub(crate) fn password_limit(name: &str, password: &Option<String>) -> PyResult<()> {
+pub(crate) fn password_limit(name: &str, password: Option<&str>) -> PyResult<()> {
     use bacnet_services::device_mgmt::{MAX_PASSWORD_CHARS, password_fits};
-    if password.as_deref() == Some("") {
+    if password == Some("") {
         return Err(PyValueError::new_err(format!(
             "an empty {name} is refused: give a nonempty {name}, or None for no password"
         )));
     }
-    if password.as_deref().is_some_and(|p| !password_fits(p)) {
+    if password.is_some_and(|p| !password_fits(p)) {
         return Err(PyValueError::new_err(format!(
             "{name} exceeds the {MAX_PASSWORD_CHARS}-character limit"
         )));
@@ -383,7 +383,7 @@ impl EndpointReinitialize {
         password: Option<String>,
     ) -> PyResult<Self> {
         let callables = parse(on_reinitialize, after_reinitialize)?;
-        password_limit("reinit_password", &password)?;
+        password_limit("reinit_password", password.as_deref())?;
         Ok(Self {
             callables,
             password,

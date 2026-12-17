@@ -117,6 +117,15 @@ impl PyScInspectedCertificate {
     fn extended_key_usage(&self) -> PyScExtensionInspection {
         PyScExtensionInspection(self.0.extended_key_usage.clone())
     }
+    /// Whether the certificate says it is a CA's, from its basic
+    /// constraints (#2852): `"ca"`, `"not_ca"`, `"absent"` (no such
+    /// extension), `"unreadable"`, `"too_many_extensions"` or
+    /// `"not_assessed"`. A certificate's slot follows from it: an
+    /// operational certificate is not a CA's, an issuer's is.
+    #[getter]
+    fn ca(&self) -> &'static str {
+        self.0.ca.as_str()
+    }
     #[getter]
     fn findings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(

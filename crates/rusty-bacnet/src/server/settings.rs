@@ -102,7 +102,7 @@ impl ServerKeywordArgs<'_, '_> {
             self.dcc_source_restriction,
             self.dcc_disable_rate_limit,
         )?;
-        crate::reinitialize::password_limit("reinit_password", &self.reinit_password)?;
+        crate::reinitialize::password_limit("reinit_password", self.reinit_password.as_deref())?;
         let budgets = budgets(self.budgets)?;
         let cov_policy = super::cov_policy::cov_policy(self.cov_policy)?;
         let time_sync_policy = super::time_sync_policy::time_sync_policy(self.time_sync_policy)?;
