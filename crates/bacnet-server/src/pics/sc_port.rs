@@ -84,7 +84,7 @@ pub(super) fn ports(
                 instance: port.port.instance_number(),
                 activation: activation.cloned(),
                 writable_rows,
-                lends_hub: port.lends_hub,
+                lends_hub: port.profile.lends_hub(),
                 asks_policy: config.sc_port_change_decider().is_some(),
             }
         })

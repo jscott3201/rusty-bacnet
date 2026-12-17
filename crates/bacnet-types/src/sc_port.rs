@@ -472,6 +472,9 @@ pub trait ScPortBeforeDial: Send + Sync {
 
     /// Put `stored` in force before the first connection, giving the
     /// refusal its date alone made; refused once anything has connected.
+    /// `stored` is the set the port runs, worked out from its storage's
+    /// record (`ScPortInForce::before_dial` in `bacnet-objects`), never the
+    /// record as it was loaded.
     fn restore_stored(
         &self,
         stored: &ScPortChanges,

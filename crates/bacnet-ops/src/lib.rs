@@ -50,6 +50,10 @@
 //!   frame from the transport's frame tap ([`IAmArrivals`]), with its
 //!   arrival time and who put it on the link: the device, a forwarding
 //!   BBMD or a router;
+//! - [`sc_port`]: a BACnet/SC port's certificates on another device:
+//!   [`Device::sc_port`] finds their Files, then a certificate is staged,
+//!   the device's verdict read and the changes activated, each step its own
+//!   call;
 //! - [`sc_report`]: what a BACnet/SC TLS connection negotiated, decoded
 //!   once for every front end ([`Client::sc_link`]), with the note beside a
 //!   key-exchange policy that is not the default and the hint after a
@@ -83,6 +87,7 @@ pub mod inventory;
 pub mod limits;
 pub mod raw;
 pub mod reading;
+pub mod sc_port;
 pub mod sc_report;
 pub mod target;
 pub mod watch;

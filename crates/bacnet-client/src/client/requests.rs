@@ -7,6 +7,14 @@ use bacnet_encoding::apdu::MINIMUM_MESSAGE_SIZE;
 #[path = "request_wait.rs"]
 mod wait;
 
+#[path = "request_size.rs"]
+mod size;
+
+/// The octets an unsegmented confirmed request's APDU puts before its
+/// service data: its type and flags, the sizes it accepts, its invoke ID
+/// and its service choice.
+const UNSEGMENTED_REQUEST_HEADER: usize = 4;
+
 /// Which term of Clause 5.2.1.2's minimum bound the transmittable length down.
 ///
 /// Named separately so the error blames the right one. The checked value is a
@@ -322,7 +330,7 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             .as_ref()
             .zip(routed_forwarded_npci_len)
             .map(|(lease, npci_len)| lease.open(&tsm_mac, npci_len));
-        let unsegmented_apdu_size = 4 + service_data.len();
+        let unsegmented_apdu_size = UNSEGMENTED_REQUEST_HEADER + service_data.len();
         let RequestSize {
             remote_max_apdu,
             remote_max_segments,

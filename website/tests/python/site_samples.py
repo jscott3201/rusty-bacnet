@@ -296,6 +296,7 @@ SAMPLES: dict[str, object] = {
     "connect/bacnet-sc.md::bacnet --sc \\": Parse(),
     "connect/bacnet-sc.md::bacnet -v --sc --sc-key-exchange hybrid-required \\": Parse(),
     "connect/bacnet-sc.md::bacnet sc-check --sc-cert hub-cert.pem --json": Parse(),
+    "connect/bacnet-sc.md::bacnet --allow-write sc-cert stage --profile site 1201 2 operational device.pem": Parse(),
     "connect/bacnet-sc.md::{": Skip("G", "the content of a resource, shown as an example"),
     "connect/bacnet-sc.md::import asyncio": ApiCheck(),
     "connect/bacnet-sc.md::# One BACnet/SC node: a server and a client on one hub connection.": ApiCheck(),

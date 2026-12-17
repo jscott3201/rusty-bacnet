@@ -105,7 +105,7 @@ impl std::fmt::Debug for WriteProfile {
     }
 }
 
-/// Load the profile a `write` or `writem` names into `cli`, from the store
+/// Load the profile a `write`, `writem` or `sc-cert` names into `cli`, from the store
 /// `store` opens, and take its workspace for `principal` (the OS user);
 /// any other command is left alone. Refused, with nothing sent, without
 /// `--profile`, beside transport flags, for a profile that can't be
@@ -121,6 +121,7 @@ pub(crate) fn load(
     let (command, name) = match &cli.command {
         Some(Command::Write { profile, .. }) => ("write", profile.clone()),
         Some(Command::Writem { profile, .. }) => ("writem", profile.clone()),
+        Some(Command::ScCert { step }) => ("sc-cert", step.at().profile.clone()),
         _ => return Ok(()),
     };
     let refuse = |reason, missing: Vec<&'static str>, why: String| {
@@ -134,14 +135,15 @@ pub(crate) fn load(
         ))
     };
     let Some(name) = name else {
-        return refuse(
-            Reason::ProfileRequired,
-            vec!["--profile"],
+        let why = if command == "sc-cert" {
+            "each step needs --profile NAME: the profile's workspace keeps the audit log that \
+             records it, and the profile's transport sends it"
+        } else {
             "a write needs --profile NAME: the profile's workspace keeps the ledger and the audit \
              log that record it, so the TUI on that profile lists and reverts it, and the \
              profile's transport sends it"
-                .into(),
-        );
+        };
+        return refuse(Reason::ProfileRequired, vec!["--profile"], why.into());
     };
     if has_transport_flags(cli) {
         return refuse(

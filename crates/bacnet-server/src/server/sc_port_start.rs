@@ -72,7 +72,6 @@ use bacnet_types::error::{Error, Refusal};
 use bacnet_types::primitives::ObjectIdentifier;
 use bacnet_types::sc_port::{
     ScPortBeforeDial, ScPortCertificatePems, ScPortReconnect, ScPortRefusal, ScPortRestore,
-    ScPortSettings,
 };
 use tracing::{debug, info, warn};
 
@@ -230,10 +229,7 @@ async fn ready_port(port: &ScPortAtStart, config: &ServerConfig) -> Result<Ready
     }
     let set_refused = set_refused(port, &stored);
     let in_force = port.over(stored).map_err(&set_refused)?;
-    let restored = match in_force.runs_a_change() {
-        true => Some(port.restore(&in_force).map_err(&set_refused)?),
-        false => None,
-    };
+    let restored = port.restore(&in_force).map_err(&set_refused)?;
     if let Some(expired) = (restored.as_ref()).and_then(|run| run.outside_validity.as_ref()) {
         warn!(
             port = %at,
@@ -282,10 +278,10 @@ fn log_certificates(
 /// The same for the direct-connect settings, against the functions the
 /// link was `built` for, which are the settings wherever no change's win.
 fn log_settings(at: ObjectIdentifier, in_force: &ScPortInForce, built: [bool; 2]) {
-    if in_force.enables() != built {
+    if in_force.direct_connect() != built {
         warn!(
             port = %at,
-            stored = %enables(in_force.enables()),
+            stored = %enables(in_force.direct_connect()),
             configured = %enables(built),
             "BACnet/SC port: the direct-connect settings an activation stored differ from \
              those the link was built with; the stored ones run, and the configured ones are \
@@ -298,7 +294,7 @@ fn log_settings(at: ObjectIdentifier, in_force: &ScPortInForce, built: [bool; 2]
 /// that lends its hub keeps certificates the port doesn't run (Decision
 /// (lead, 2026-12-14)), when they are not the link's anyway.
 fn log_kept(at: ObjectIdentifier, in_force: &ScPortInForce, link: Option<&ScPortCertificatePems>) {
-    if let Some(kept) = &in_force.kept
+    if let Some(kept) = in_force.kept()
         && !same_certificates(kept, link)
     {
         info!(
@@ -459,10 +455,8 @@ pub(in crate::server) async fn restore_before_dial(
         let in_force = match &restored {
             Some(restored) => restored,
             None => {
-                let built = link
-                    .certificates()
+                configured = ScPortInForce::before_dial(None, link, &port.profile)
                     .map_err(|refusal| sc_port_claim::refused(port, &described(&refusal)))?;
-                configured = ScPortInForce::configured(built, built_enables(&settings));
                 &configured
             }
         };
@@ -478,15 +472,6 @@ pub(in crate::server) async fn restore_before_dial(
         }
     }
     Ok(())
-}
-
-/// Direct initiate and direct accept as a link with `settings` was built
-/// for them.
-fn built_enables(settings: &ScPortSettings) -> [bool; 2] {
-    [
-        settings.direct_initiate,
-        settings.direct_accept_uris.is_some(),
-    ]
 }
 
 /// The stored set's half of [`restore_before_dial`]: what is in force on
@@ -513,15 +498,16 @@ async fn restore_stored(
         ));
     }
     let set_refused = set_refused(port, &stored);
-    let (given, built) = (link.certificates(), built_enables(&link.settings()));
+    let given = link.certificates().ok();
+    // The rules an application that dials its own link is given, applied
+    // here as there.
     let in_force =
-        ScPortInForce::over(stored, given.clone(), built, port.lends_hub).map_err(&set_refused)?;
-    if in_force.runs_a_change() {
-        let changes = in_force.to_restore(built).map_err(&set_refused)?;
+        ScPortInForce::before_dial(Some(stored), link, &port.profile).map_err(&set_refused)?;
+    if let Some(changes) = in_force.to_dial() {
         link.restore_stored(&changes).map_err(&set_refused)?;
     }
     // The rest is the server's start's to say, on the same link.
-    log_certificates(at, &in_force, given.ok().as_ref());
+    log_certificates(at, &in_force, given.as_ref());
     Ok(Some(in_force))
 }
 
@@ -551,7 +537,7 @@ async fn stored_change(
         return Ok(None);
     };
     let changed = |origin| origin == ScPortOrigin::Changed;
-    let link_judges = changed(stored.certificates_origin) && !port.lends_hub;
+    let link_judges = changed(stored.certificates_origin) && !port.profile.lends_hub();
     if !link_judges && !holds_certificates(&stored) {
         return Err(refused(
             at,
@@ -600,7 +586,8 @@ fn set_refused(
     stored: &ScPortSnapshot,
 ) -> impl Fn(ScPortRefusal) -> Error + use<> {
     let at = port.port;
-    let from_storage = stored.certificates_origin == ScPortOrigin::Changed && !port.lends_hub;
+    let from_storage =
+        stored.certificates_origin == ScPortOrigin::Changed && !port.profile.lends_hub();
     move |refusal| {
         let why = described(&refusal);
         if from_storage {
