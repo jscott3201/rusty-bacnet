@@ -232,7 +232,7 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// The default has none, so every field inherits the selected Reporter.
     /// An object that lends this lends
     /// [`audit_policy_mut`](Self::audit_policy_mut) too. See
-    /// [`AuditPolicy`](crate::host::AuditPolicy).
+    /// [`AuditPolicy`].
     fn audit_policy(&self) -> Option<&dyn AuditPolicy> {
         None
     }
@@ -564,7 +564,7 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     ///
     /// The default has none. The bundled server takes a plan under the
     /// database mutation guard and makes its writes after releasing it. See
-    /// [`StagingSource`](crate::host::StagingSource).
+    /// [`StagingSource`].
     fn staging_source(&mut self) -> Option<&mut dyn StagingSource> {
         None
     }
@@ -574,7 +574,7 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     ///
     /// An object with the capability answers here and from
     /// [`command_runner_mut`](Self::command_runner_mut) alike; the default
-    /// has none. See [`CommandRunner`](crate::host::CommandRunner).
+    /// has none. See [`CommandRunner`].
     fn command_runner(&self) -> Option<&dyn CommandRunner> {
         None
     }
@@ -604,7 +604,7 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     ///
     /// The default has none, and the bundled server then refuses the
     /// authorization before evaluating it. See
-    /// [`AccessEvents`](crate::host::AccessEvents).
+    /// [`AccessEvents`].
     fn access_events(&mut self) -> Option<&mut dyn AccessEvents> {
         None
     }
@@ -672,7 +672,7 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     /// The default has none, which says the object keeps no evaluation
     /// state. An object that lends this lends
     /// [`enrollment_eval_mut`](Self::enrollment_eval_mut) too. See
-    /// [`EnrollmentEval`](crate::host::EnrollmentEval).
+    /// [`EnrollmentEval`].
     fn enrollment_eval(&self) -> Option<&dyn EnrollmentEval> {
         None
     }
@@ -712,7 +712,7 @@ pub trait BACnetObject: Send + Sync + object_storage::StoredObject {
     ///
     /// The default has none, and the bundled server's schedule pass then
     /// reads the object's Present_Value for its state. See
-    /// [`CalendarState`](crate::host::CalendarState).
+    /// [`CalendarState`].
     fn calendar_state(&self) -> Option<&dyn CalendarState> {
         None
     }

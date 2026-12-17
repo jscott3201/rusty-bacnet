@@ -656,7 +656,10 @@ fn capability_methods() -> BTreeSet<String> {
 pub fn assert_rows_cover_the_capabilities() {
     let declared_modules: BTreeSet<_> = MODULE
         .lines()
-        .filter_map(|line| line.strip_prefix("mod ")?.strip_suffix(';'))
+        .filter_map(|line| {
+            let line = line.strip_prefix("pub(crate) ").unwrap_or(line);
+            line.strip_prefix("mod ")?.strip_suffix(';')
+        })
         .collect();
     let read: BTreeSet<_> = SOURCES.iter().map(|(module, _)| *module).collect();
     assert_eq!(
