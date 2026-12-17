@@ -586,7 +586,8 @@ fn set_refused(
     stored: &ScPortSnapshot,
 ) -> impl Fn(ScPortRefusal) -> Error + use<> {
     let at = port.port;
-    let from_storage = stored.certificates_origin == ScPortOrigin::Changed && !port.profile.lends_hub();
+    let from_storage =
+        stored.certificates_origin == ScPortOrigin::Changed && !port.profile.lends_hub();
     move |refusal| {
         let why = described(&refusal);
         if from_storage {

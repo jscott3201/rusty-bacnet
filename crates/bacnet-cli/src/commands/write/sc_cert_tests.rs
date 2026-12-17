@@ -212,7 +212,10 @@ fn a_step_that_left_something_unknown_fails() {
     assert!(unknown.contains("no answer"), "{unknown}");
     let unread = json!({ "verdict_unread": "no answer" });
     let unread = printed(done("validate", Outcome::Ack, unread)).unwrap_err();
-    assert!(unread.contains("verdict could not be read: no answer"), "{unread}");
+    assert!(
+        unread.contains("verdict could not be read: no answer"),
+        "{unread}"
+    );
     let failed = json!({ "verdict": "failed", "passed": false });
     assert!(printed(done("validate", Outcome::Ack, failed)).is_err());
     let passed = json!({ "verdict": "passed", "passed": true });

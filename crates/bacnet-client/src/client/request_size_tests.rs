@@ -4,8 +4,8 @@
 use std::time::Instant;
 
 use bacnet_transport::test_transport::{SendLog, TestTransport};
-use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, Segmentation};
 use bacnet_types::MacAddr;
+use bacnet_types::enums::{ConfirmedServiceChoice, ObjectType, Segmentation};
 use bacnet_types::error::{Error, SegmentationError};
 use bacnet_types::primitives::ObjectIdentifier;
 
@@ -135,7 +135,9 @@ async fn a_routed_path_sizes_the_check_as_it_sizes_the_request() {
     assert!(
         matches!(
             sent_anyway,
-            Err(Error::Segmentation(SegmentationError::PeerCannotReceive { .. }))
+            Err(Error::Segmentation(
+                SegmentationError::PeerCannotReceive { .. }
+            ))
         ),
         "the request is refused as the check said: {sent_anyway:?}"
     );

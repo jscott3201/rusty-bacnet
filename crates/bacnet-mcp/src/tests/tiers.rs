@@ -460,7 +460,11 @@ async fn a_bacnet_sc_port_s_certificate_steps_stay_outside_mcp() {
         let file = db.get(&oid).unwrap();
         file.read_property(PropertyIdentifier::FILE_SIZE, None)
     };
-    assert_eq!(size.unwrap(), PropertyValue::Unsigned(27), "nothing written");
+    assert_eq!(
+        size.unwrap(),
+        PropertyValue::Unsigned(27),
+        "nothing written"
+    );
 
     let tools = lab
         .agent

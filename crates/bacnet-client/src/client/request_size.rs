@@ -70,12 +70,12 @@ impl<T: TransportPort + 'static> BACnetClient<T> {
             }
         };
         let (target, routed_forwarded_npci_len) = self.send_target(named)?;
-        let routed_path_max_apdu = (target.routed_path())
-            .zip(routed_forwarded_npci_len)
-            .map(|((router_mac, dnet), npci_len)| {
+        let routed_path_max_apdu = (target.routed_path()).zip(routed_forwarded_npci_len).map(
+            |((router_mac, dnet), npci_len)| {
                 self.routed_path_limits
                     .allowance(router_mac, dnet, npci_len)
-            });
+            },
+        );
         let RequestSize {
             remote_max_apdu,
             remote_max_segments,

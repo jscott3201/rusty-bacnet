@@ -177,7 +177,11 @@ impl<T: TransportPort + 'static> Device<T> {
         let path = self.change_sent(&at, path).await?;
         if let Err(error) = client.check_request_size(&path, &service_data) {
             let source = Box::new(OpsError::at(&at, error));
-            return Err(OpsError::ScPort(ScPortFault::Unsendable { slot, file, source }));
+            return Err(OpsError::ScPort(ScPortFault::Unsendable {
+                slot,
+                file,
+                source,
+            }));
         }
         let may_be_empty = |emptied, source| {
             OpsError::ScPort(ScPortFault::MayBeEmpty {
@@ -208,7 +212,11 @@ impl<T: TransportPort + 'static> Device<T> {
             Ok(_) => {}
             Err(source) if answered(&source) => {
                 let source = Box::new(source);
-                return Err(OpsError::ScPort(ScPortFault::Emptied { slot, file, source }));
+                return Err(OpsError::ScPort(ScPortFault::Emptied {
+                    slot,
+                    file,
+                    source,
+                }));
             }
             Err(source) => return Err(may_be_empty(true, source)),
         }

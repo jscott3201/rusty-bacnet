@@ -35,7 +35,8 @@ async fn filed(port: TestTransport, name: &str) -> BACnetServer<TestTransport> {
     let ai = AnalogInputObject::new(1, name, EngineeringUnits::DEGREES_CELSIUS).unwrap();
     let mut objects: Vec<Box<dyn BACnetObject>> = vec![Box::new(ai)];
     for instance in 5..=7 {
-        let mut stream = FileObject::new(instance, format!("FILE-{instance}"), "text/plain").unwrap();
+        let mut stream =
+            FileObject::new(instance, format!("FILE-{instance}"), "text/plain").unwrap();
         stream.set_data(b"old".to_vec());
         objects.push(Box::new(stream));
     }

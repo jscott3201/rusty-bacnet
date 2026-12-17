@@ -370,7 +370,8 @@ impl RoutedPathLimits {
     /// waits for and records nothing (#2852).
     pub(super) fn allowance(&self, router_mac: &[u8], dnet: u16, forwarded_npci_len: u16) -> u16 {
         let key = RoutedPathKey::new(router_mac, dnet);
-        let max_npdu = (self.state().entries.get(&key)).map_or(DEFAULT_ROUTED_PATH_MAX_NPDU, |entry| entry.max_npdu());
+        let max_npdu = (self.state().entries.get(&key))
+            .map_or(DEFAULT_ROUTED_PATH_MAX_NPDU, |entry| entry.max_npdu());
         max_npdu.saturating_sub(forwarded_npci_len)
     }
 

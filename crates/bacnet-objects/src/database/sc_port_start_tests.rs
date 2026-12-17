@@ -355,7 +355,8 @@ fn an_application_works_out_its_link_before_the_first_dial() {
 
     let mut certificates_alone = stored();
     certificates_alone.settings_origin = ScPortOrigin::Configured;
-    let set = ScPortInForce::before_dial(Some(certificates_alone.clone()), &link, &declared).unwrap();
+    let set =
+        ScPortInForce::before_dial(Some(certificates_alone.clone()), &link, &declared).unwrap();
     let dial = set.to_dial().unwrap();
     assert_eq!(dial.certificates, Some(stored().certificates()));
     assert_eq!(

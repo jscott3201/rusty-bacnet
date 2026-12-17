@@ -249,7 +249,15 @@ fn every_source_refuses_an_empty_or_over_long_password() {
 /// and `--password` is taken as for `reinit`.
 #[test]
 fn sc_cert_activate_refuses_password_stdin_before_reading_it() {
-    let head = ["bacnet", "sc-cert", "activate", "--profile", "lab", "100", "2"];
+    let head = [
+        "bacnet",
+        "sc-cert",
+        "activate",
+        "--profile",
+        "lab",
+        "100",
+        "2",
+    ];
     let line = |option: &'static str| head.iter().copied().chain([option]).collect::<Vec<_>>();
     let mut cli = parse(line("--password-stdin")).unwrap();
     let mut sources = Fake::with_stdin("lab-pass\n");

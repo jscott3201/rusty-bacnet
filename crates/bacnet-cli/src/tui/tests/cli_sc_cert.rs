@@ -13,12 +13,12 @@ use std::borrow::Cow;
 use std::io::BufRead;
 use std::sync::Arc;
 
+use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::device_identity::build_database_with_extra;
 use bacnet_objects::property_metadata::{
     PropertyConformance, PropertyMetadata, PropertyWriteCapability,
 };
 use bacnet_objects::traits::BACnetObject;
-use bacnet_objects::database::ObjectDatabase;
 use bacnet_tool::safety::Outcome;
 use bacnet_types::enums::{
     ErrorClass, ErrorCode, NetworkType, ObjectType, PropertyIdentifier as P,
@@ -123,16 +123,18 @@ impl BACnetObject for ScPort {
     }
     fn read_property(&self, property: P, index: Option<u32>) -> Result<PropertyValue, Error> {
         let file = |instance| {
-            PropertyValue::ObjectIdentifier(ObjectIdentifier::new(ObjectType::FILE, instance).unwrap())
+            PropertyValue::ObjectIdentifier(
+                ObjectIdentifier::new(ObjectType::FILE, instance).unwrap(),
+            )
         };
         match (property, index) {
             (P::OBJECT_IDENTIFIER, None) => {
                 Ok(PropertyValue::ObjectIdentifier(self.object_identifier()))
             }
             (P::OBJECT_NAME, None) => Ok(PropertyValue::CharacterString(self.object_name().into())),
-            (P::OBJECT_TYPE, None) => Ok(PropertyValue::Enumerated(
-                ObjectType::NETWORK_PORT.to_raw(),
-            )),
+            (P::OBJECT_TYPE, None) => {
+                Ok(PropertyValue::Enumerated(ObjectType::NETWORK_PORT.to_raw()))
+            }
             (P::NETWORK_TYPE, None) => Ok(PropertyValue::Enumerated(
                 NetworkType::SECURE_CONNECT.to_raw(),
             )),
@@ -159,9 +161,17 @@ impl BACnetObject for ScPort {
     }
     fn property_metadata(&self) -> Cow<'_, [PropertyMetadata]> {
         let row = |property, conformance| {
-            PropertyMetadata::new(property, conformance, None, PropertyWriteCapability::ReadOnly)
+            PropertyMetadata::new(
+                property,
+                conformance,
+                None,
+                PropertyWriteCapability::ReadOnly,
+            )
         };
-        let (required, optional) = (PropertyConformance::RequiredRead, PropertyConformance::Optional);
+        let (required, optional) = (
+            PropertyConformance::RequiredRead,
+            PropertyConformance::Optional,
+        );
         Cow::Owned(vec![
             row(P::OBJECT_IDENTIFIER, required),
             row(P::OBJECT_NAME, required),
@@ -205,7 +215,15 @@ impl PasswordSources for OnTheLine {
 
 /// `sc-cert activate` on port 2 of the lab device, with [`PASSWORD`].
 fn activation() -> ScCertStep {
-    let mut step = step(&["activate", "--profile", "lab", "100", "2", "--password", PASSWORD]);
+    let mut step = step(&[
+        "activate",
+        "--profile",
+        "lab",
+        "100",
+        "2",
+        "--password",
+        PASSWORD,
+    ]);
     let ScCertStep::Activate { password, .. } = &mut step else {
         unreachable!()
     };
