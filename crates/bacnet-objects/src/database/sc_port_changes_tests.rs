@@ -3,6 +3,7 @@
 //! exactly its target, written values wait, and only an activation
 //! decided for the current change generation puts them into effect.
 use super::*;
+use crate::host::ScPortPublication;
 use crate::network_port::{
     NetworkPortObject, ScCertificateFiles, ScPortChange, ScPortChangeKind as Kind, ScPortOrigin,
     ScPortPrepared, ScPortProfile, ScPortSnapshot,
@@ -123,9 +124,9 @@ fn served_ports(ports: &[u32], link: &Arc<Link>) -> (ObjectDatabase, Arc<()>) {
     }
     db.set_protocol_revision(ProtocolRevision::R24).unwrap();
     let view: Arc<dyn ScPortStatus> = link.clone();
-    db.publish_sc_ports_internal(Some(view), &Default::default(), [0; 16])
+    db.publish_sc_ports(Some(view), &Default::default(), [0; 16])
         .unwrap();
-    let owner = db.own_sc_ports_internal(true).expect("SC ports held");
+    let owner = db.own_sc_ports(true).expect("SC ports held");
     (db, owner)
 }
 
@@ -146,24 +147,24 @@ fn apply(
     property: P,
     value: PropertyValue,
 ) -> Result<(), Error> {
-    let change = ScPortChange::new_internal(owner, port(2), kind);
-    db.apply_sc_port_change_internal(change, &port(2), property, &value, None)
+    let change = ScPortChange::new(owner, port(2), kind);
+    db.apply_sc_port_change(change, &port(2), property, &value, None)
 }
 
 /// A VALIDATE_CHANGES on port 2 with the link's verdict on a copy made
 /// now, as the server makes it ahead of its guard.
 fn validate(db: &mut ObjectDatabase, owner: &Arc<()>) -> Result<(), Error> {
-    let verdict = db.sc_port_copy_internal(&port(2)).unwrap().validate();
+    let verdict = db.sc_port_copy(&port(2)).unwrap().validate();
     let kind = Kind::Command(Command::VALIDATE_CHANGES);
-    let change = ScPortChange::new_internal(owner, port(2), kind);
+    let change = ScPortChange::new(owner, port(2), kind);
     let value = PropertyValue::Enumerated(Command::VALIDATE_CHANGES.to_raw());
-    db.apply_sc_port_change_internal(change, &port(2), P::COMMAND, &value, Some(verdict))
+    db.apply_sc_port_change(change, &port(2), P::COMMAND, &value, Some(verdict))
 }
 
 /// What the link prepared for what waits on port 2 now, as an
 /// activation's first pass has it prepare with no guard held.
 fn prepared(db: &ObjectDatabase) -> ScPortPrepared {
-    let mut pending = db.sc_ports_pending_internal();
+    let mut pending = db.sc_ports_pending();
     pending.remove(0).prepare().expect("the link prepares")
 }
 
@@ -172,13 +173,13 @@ fn activate(
     owner: &Arc<()>,
     prepared: ScPortPrepared,
 ) -> Result<(), Error> {
-    let change = ScPortChange::new_internal(owner, port(2), Kind::Activate);
-    db.activate_sc_port_changes_internal(change, prepared)
+    let change = ScPortChange::new(owner, port(2), Kind::Activate);
+    db.activate_sc_port_changes(change, prepared)
         .map(ScPortReconnect::run)
 }
 
 fn generation(db: &ObjectDatabase) -> u64 {
-    db.sc_ports_pending_internal()[0].generation
+    db.sc_ports_pending()[0].generation
 }
 
 fn code(result: Result<(), Error>) -> (ErrorClass, ErrorCode) {
@@ -219,7 +220,7 @@ fn a_write_with_no_token_is_refused_at_the_port() {
         read(&db, 2, P::CHANGES_PENDING),
         PropertyValue::Boolean(false)
     );
-    assert!(db.sc_ports_pending_internal().is_empty());
+    assert!(db.sc_ports_pending().is_empty());
 }
 
 /// §6.5: an accepted write waits. The row reads the value written,
@@ -239,7 +240,7 @@ fn a_write_with_its_token_waits_for_activation() {
         PropertyValue::Boolean(true)
     );
     assert_eq!(link.activated.load(Ordering::SeqCst), 0);
-    let pending = db.sc_ports_pending_internal();
+    let pending = db.sc_ports_pending();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].kinds, [Kind::DirectInitiate]);
 
@@ -256,7 +257,7 @@ fn a_write_with_its_token_waits_for_activation() {
         code(refused),
         (ErrorClass::PROPERTY, ErrorCode::INVALID_DATA_TYPE)
     );
-    assert!(db.sc_ports_pending_internal().is_empty());
+    assert!(db.sc_ports_pending().is_empty());
 }
 
 /// §6.4: the target is judged again under the guard. A token made for
@@ -271,8 +272,8 @@ fn a_token_for_another_target_is_refused() {
     let validate = PropertyValue::Enumerated(Command::VALIDATE_CHANGES.to_raw());
 
     // Another port: the token names port 3, the write touches port 2.
-    let other_port = ScPortChange::new_internal(&owner, port(3), Kind::DirectInitiate);
-    let refused = db.apply_sc_port_change_internal(other_port, &port(2), initiate, &off(), None);
+    let other_port = ScPortChange::new(&owner, port(3), Kind::DirectInitiate);
+    let refused = db.apply_sc_port_change(other_port, &port(2), initiate, &off(), None);
     assert_eq!(code(refused), DENIED);
     // Another row.
     let refused = apply(&mut db, &owner, Kind::DirectInitiate, accept, off());
@@ -307,7 +308,7 @@ fn a_token_for_another_target_is_refused() {
     let refused = apply(&mut db, &stranger, Kind::DirectInitiate, initiate, off());
     assert_eq!(code(refused), DENIED);
 
-    assert!(db.sc_ports_pending_internal().is_empty());
+    assert!(db.sc_ports_pending().is_empty());
     assert_eq!(read(&db, 2, initiate), PropertyValue::Boolean(true));
 }
 
@@ -319,13 +320,13 @@ fn a_token_for_another_target_is_refused() {
 fn the_ports_cannot_be_taken_while_their_owner_holds_them() {
     let link = Arc::new(Link::default());
     let (mut db, owner) = served(&link);
-    assert!(db.own_sc_ports_internal(true).is_none());
-    assert!(db.own_sc_ports_internal(false).is_none());
+    assert!(db.own_sc_ports(true).is_none());
+    assert!(db.own_sc_ports(false).is_none());
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     let forged = Arc::new(());
     let refused = apply(&mut db, &forged, Kind::DirectInitiate, row, off());
     assert_eq!(code(refused), DENIED);
-    assert!(db.sc_ports_pending_internal().is_empty());
+    assert!(db.sc_ports_pending().is_empty());
     // The refused takes changed nothing: the owner's token still works,
     // and the ports still take changes.
     apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
@@ -346,7 +347,7 @@ fn a_new_owner_takes_the_ports_once_the_lease_is_dropped() {
     let stray = Arc::new(());
     assert_eq!(code(activate(&mut db, &stray, decided)), NOT_DECIDED);
 
-    let second = db.own_sc_ports_internal(true).expect("the ports are free");
+    let second = db.own_sc_ports(true).expect("the ports are free");
     activate(&mut db, &second, again).unwrap();
     assert_eq!(link.activated.load(Ordering::SeqCst), 1);
 }
@@ -361,8 +362,8 @@ fn a_change_at_the_top_of_the_generation_counter_is_refused() {
     (db.builtin_sc_port_mut(&port(2)).unwrap()).set_sc_generation_for_tests(u64::MAX);
     let refused = apply(&mut db, &owner, Kind::DirectInitiate, row, off());
     assert_eq!(code(refused), DENIED);
-    assert!(db.sc_ports_pending_internal().is_empty());
-    assert_eq!(db.sc_port_generation_internal(&port(2)), Some(u64::MAX));
+    assert!(db.sc_ports_pending().is_empty());
+    assert_eq!(db.sc_port_generation(&port(2)), Some(u64::MAX));
 }
 
 /// §6.4's table: `activate_network_port_changes`, which application code
@@ -406,7 +407,7 @@ fn an_activation_for_a_generation_that_moved_is_refused() {
 
     assert_eq!(code(activate(&mut db, &owner, decided)), NOT_DECIDED);
     assert_eq!(link.activated.load(Ordering::SeqCst), 0);
-    assert_eq!(db.sc_ports_pending_internal()[0].kinds.len(), 2);
+    assert_eq!(db.sc_ports_pending()[0].kinds.len(), 2);
 
     // Decided again, for what waits now, it goes in.
     let (current, reused) = (prepared(&db), prepared(&db));
@@ -439,11 +440,11 @@ fn an_activation_without_its_own_token_is_refused() {
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
 
-    let write = ScPortChange::new_internal(&owner, port(2), Kind::DirectInitiate);
-    let refused = db.activate_sc_port_changes_internal(write, prepared(&db));
+    let write = ScPortChange::new(&owner, port(2), Kind::DirectInitiate);
+    let refused = db.activate_sc_port_changes(write, prepared(&db));
     assert_eq!(code(refused.map(drop)), NOT_DECIDED);
-    let other_port = ScPortChange::new_internal(&owner, port(3), Kind::Activate);
-    let refused = db.activate_sc_port_changes_internal(other_port, prepared(&db));
+    let other_port = ScPortChange::new(&owner, port(3), Kind::Activate);
+    let refused = db.activate_sc_port_changes(other_port, prepared(&db));
     assert_eq!(code(refused.map(drop)), NOT_DECIDED);
     let stranger = prepared(&db);
     assert_eq!(
@@ -567,7 +568,7 @@ fn a_port_that_cannot_activate_takes_no_change() {
     });
     let (mut db, owner) = served(&fixed);
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
-    let kind = db.sc_port_change_kind_internal(&port(2), row, &off());
+    let kind = db.sc_port_change_kind(&port(2), row, &off());
     assert_eq!(kind.unwrap(), None);
     assert_eq!(
         code(apply(&mut db, &owner, Kind::DirectInitiate, row, off())),
@@ -576,7 +577,7 @@ fn a_port_that_cannot_activate_takes_no_change() {
 
     let link = Arc::new(Link::default());
     let (mut db, _) = served(&link);
-    let owner = db.own_sc_ports_internal(false).unwrap();
+    let owner = db.own_sc_ports(false).unwrap();
     assert_eq!(
         code(apply(&mut db, &owner, Kind::DirectInitiate, row, off())),
         DENIED
@@ -612,9 +613,9 @@ fn a_publication_drops_what_waited() {
     let decided = prepared(&db);
 
     let view: Arc<dyn ScPortStatus> = link.clone();
-    db.publish_sc_ports_internal(Some(view), &Default::default(), [0; 16])
+    db.publish_sc_ports(Some(view), &Default::default(), [0; 16])
         .unwrap();
-    assert!(db.sc_ports_pending_internal().is_empty());
+    assert!(db.sc_ports_pending().is_empty());
     assert_eq!(read(&db, 2, row), PropertyValue::Boolean(true));
     assert_eq!(code(activate(&mut db, &owner, decided)), NOT_DECIDED);
 }
@@ -648,22 +649,18 @@ fn ports_that_share_a_link_take_no_changes() {
     for instance in [2, 3] {
         let oid = port(instance);
         assert_eq!(writable(&db, instance), (false, false), "port {instance}");
-        let token = |kind| ScPortChange::new_internal(&owner, oid, kind);
+        let token = |kind| ScPortChange::new(&owner, oid, kind);
         let initiate = token(Kind::DirectInitiate);
-        let refused = db.apply_sc_port_change_internal(initiate, &oid, row, &off(), None);
+        let refused = db.apply_sc_port_change(initiate, &oid, row, &off(), None);
         assert_eq!(code(refused), DENIED);
         let validate = PropertyValue::Enumerated(Command::VALIDATE_CHANGES.to_raw());
         let kind = Kind::Command(Command::VALIDATE_CHANGES);
-        let refused =
-            db.apply_sc_port_change_internal(token(kind), &oid, P::COMMAND, &validate, None);
+        let refused = db.apply_sc_port_change(token(kind), &oid, P::COMMAND, &validate, None);
         assert_eq!(code(refused), DENIED);
         // Nothing to validate on: no copy is made of a port that takes
         // no change.
-        assert!(db.sc_port_copy_internal(&oid).is_none());
-        assert_eq!(
-            db.sc_port_change_kind_internal(&oid, row, &off()).unwrap(),
-            None
-        );
+        assert!(db.sc_port_copy(&oid).is_none());
+        assert_eq!(db.sc_port_change_kind(&oid, row, &off()).unwrap(), None);
         for (slot, kind) in [
             (0, Kind::OperationalCertificate),
             (1, Kind::IssuerCertificate(1)),
@@ -671,23 +668,23 @@ fn ports_that_share_a_link_take_no_changes() {
         ] {
             let written = file(1000 * instance + slot);
             assert!(read_only(&db, written.instance_number()), "File {written}");
-            assert_eq!(db.sc_certificate_file_internal(&written), None);
+            assert_eq!(db.sc_certificate_file(&written), None);
             let stream = Write::Stream {
                 start: FileWriteStart::At(0),
                 data: pem,
             };
-            let refused = db.apply_sc_certificate_write_internal(token(kind), &written, stream);
+            let refused = db.apply_sc_certificate_write(token(kind), &written, stream);
             assert!(refused.is_err(), "File {written}");
         }
     }
-    assert!(db.sc_ports_pending_internal().is_empty());
+    assert!(db.sc_ports_pending().is_empty());
     assert_eq!(link.activated.load(Ordering::SeqCst), 0);
 
     // Alone on its link, the same port takes them.
     let (mut db, owner) = served(&link);
     assert_eq!(writable(&db, 2), (true, true));
     assert!(!read_only(&db, 2000));
-    assert!(db.sc_certificate_file_internal(&file(2000)).is_some());
+    assert!(db.sc_certificate_file(&file(2000)).is_some());
     apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
 }
 
@@ -705,25 +702,24 @@ fn a_verdict_is_recorded_only_for_the_generation_it_was_made_on() {
     let result = |db: &ObjectDatabase| read(db, 2, P::COMMAND_VALIDATION_RESULT);
     let never = result(&db);
     link.refuse.store(true, Ordering::SeqCst);
-    let stale = db.sc_port_copy_internal(&port(2)).unwrap().validate();
+    let stale = db.sc_port_copy(&port(2)).unwrap().validate();
     apply(&mut db, &owner, Kind::DirectAccept, row, off()).unwrap();
 
     let kind = Kind::Command(Command::VALIDATE_CHANGES);
     let value = PropertyValue::Enumerated(Command::VALIDATE_CHANGES.to_raw());
-    let token = || ScPortChange::new_internal(&owner, port(2), kind);
-    let busy = db.apply_sc_port_change_internal(token(), &port(2), P::COMMAND, &value, Some(stale));
+    let token = || ScPortChange::new(&owner, port(2), kind);
+    let busy = db.apply_sc_port_change(token(), &port(2), P::COMMAND, &value, Some(stale));
     assert_eq!(code(busy), (ErrorClass::OBJECT, ErrorCode::BUSY));
     assert_eq!(result(&db), never, "a stale verdict records nothing");
-    let none = db.apply_sc_port_change_internal(token(), &port(2), P::COMMAND, &value, None);
+    let none = db.apply_sc_port_change(token(), &port(2), P::COMMAND, &value, None);
     assert_eq!(code(none), DENIED);
     assert_eq!(result(&db), never);
 
     // A verdict on port 3 of another device is no verdict on port 2.
     let other_link = Arc::new(Link::default());
     let (other, _other_owner) = served_ports(&[3], &other_link);
-    let elsewhere = other.sc_port_copy_internal(&port(3)).unwrap().validate();
-    let refused =
-        db.apply_sc_port_change_internal(token(), &port(2), P::COMMAND, &value, Some(elsewhere));
+    let elsewhere = other.sc_port_copy(&port(3)).unwrap().validate();
+    let refused = db.apply_sc_port_change(token(), &port(2), P::COMMAND, &value, Some(elsewhere));
     assert_eq!(code(refused), DENIED);
     assert_eq!(result(&db), never);
 
@@ -750,7 +746,7 @@ fn only_the_values_prepared_go_into_effect() {
 
     assert_eq!(code(activate(&mut db, &owner, decided)), NOT_DECIDED);
     assert_eq!(link.activated.load(Ordering::SeqCst), 0);
-    assert_eq!(db.sc_ports_pending_internal()[0].kinds.len(), 2);
+    assert_eq!(db.sc_ports_pending()[0].kinds.len(), 2);
 }
 
 /// A link's words on a refusal are recorded as the port's connection
@@ -790,7 +786,7 @@ fn a_decision_for_an_earlier_generation_activates_nothing_for_the_same_values() 
     let decided = prepared(&db);
     let on = PropertyValue::Boolean(true);
     apply(&mut db, &owner, Kind::DirectInitiate, row, on).unwrap();
-    assert!(db.sc_ports_pending_internal().is_empty());
+    assert!(db.sc_ports_pending().is_empty());
     apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
     assert_ne!(generation(&db), decided.generation());
 
@@ -827,7 +823,7 @@ fn a_port_that_stopped_taking_changes_activates_nothing() {
 fn storage_holds_the_values_in_effect() {
     let link = Arc::new(Link::default());
     let (mut db, owner) = served(&link);
-    let in_effect = |db: &ObjectDatabase| db.sc_port_snapshot_internal(&port(2)).unwrap();
+    let in_effect = |db: &ObjectDatabase| db.sc_port_snapshot(&port(2)).unwrap();
     let both = |snapshot: &ScPortSnapshot| (snapshot.direct_initiate, snapshot.direct_accept);
     let origins = |snapshot: &ScPortSnapshot| {
         let ScPortSnapshot {
@@ -844,7 +840,7 @@ fn storage_holds_the_values_in_effect() {
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
     assert_eq!(both(&in_effect(&db)), (true, true), "a write only waits");
-    let pending = db.sc_ports_pending_internal().remove(0);
+    let pending = db.sc_ports_pending().remove(0);
     assert_eq!(both(pending.stored()), (false, true));
     assert_eq!(pending.stored().operational_certificate, b"");
     // Given by a change once it is in, and by the configuration till then.
@@ -853,7 +849,7 @@ fn storage_holds_the_values_in_effect() {
 
     activate(&mut db, &owner, pending.prepare().unwrap()).unwrap();
     assert_eq!(in_effect(&db), *pending.stored());
-    assert!(db.sc_port_snapshot_internal(&port(9)).is_none());
+    assert!(db.sc_port_snapshot(&port(9)).is_none());
 }
 
 #[cfg(feature = "std")]

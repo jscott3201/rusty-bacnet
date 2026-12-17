@@ -63,7 +63,7 @@ use crate::mutation::{
     MutationService, MutationTarget, MutationTrust, WriteGroupTarget,
 };
 use bacnet_network::layer::ReceivedApdu;
-use bacnet_objects::command::RunPlan;
+use bacnet_objects::host::RunPlan;
 use bacnet_objects::traits::BACnetObject;
 use bacnet_services::write_group::WriteGroupRequest;
 use bacnet_transport::port::TransportProvenance;

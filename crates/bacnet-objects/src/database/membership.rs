@@ -28,7 +28,7 @@
 //! by the distinct slots removed Schedules and Staging objects held.
 //!
 //! [`ScheduleRunner::take_relinquish_writes`]: crate::traits::ScheduleRunner::take_relinquish_writes
-//! [`StagingSource::take_relinquish_writes`]: crate::traits::StagingSource::take_relinquish_writes
+//! [`StagingSource::take_relinquish_writes`]: crate::host::StagingSource::take_relinquish_writes
 
 use crate::prelude::*;
 use alloc::sync::Arc;
@@ -99,7 +99,7 @@ impl ObjectDatabase {
     /// Queue the NULLs `removed`, the object just taken out under `oid`,
     /// owes the slots it holds, when it lends a
     /// [`ScheduleRunner`](crate::traits::ScheduleRunner) or a
-    /// [`StagingSource`](crate::traits::StagingSource), and wake the
+    /// [`StagingSource`](crate::host::StagingSource), and wake the
     /// server. The object gives them up as it leaves, so it owes none after.
     pub(super) fn commander_removed(
         &mut self,

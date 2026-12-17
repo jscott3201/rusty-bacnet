@@ -11,13 +11,11 @@ use bacnet_objects::{
     database::ObjectDatabase,
     device::EXECUTED_SERVICES,
     file::{FileConfiguration, FileStorage},
+    host::{AuditLogForwarding, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval},
     property_metadata::{
         PropertyConformance, PropertyMetadata, PropertyPresenceCondition, PropertyWriteCapability,
     },
-    traits::{
-        AuditLog, AuditPolicy, BACnetObject, CalendarState, CommandRunner, CovReporting,
-        EnrollmentEval, EventReporting, LogBuffer,
-    },
+    traits::{AuditLog, BACnetObject, CovReporting, EventReporting, LogBuffer},
 };
 use bacnet_types::{
     enums::{ErrorClass, ErrorCode, ObjectType, PropertyIdentifier as P, ServiceSupported},
@@ -26,7 +24,7 @@ use bacnet_types::{
 };
 use identity::IdentityView;
 use std::borrow::Cow;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// What a full client executes beside a full server on one node (#2617):
 /// I-Am and I-Have, which its discovery takes in, and the COV
@@ -377,6 +375,9 @@ impl BACnetObject for DeviceReadView<'_> {
     }
     fn audit_log(&self) -> Option<&dyn AuditLog> {
         self.object.audit_log()
+    }
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
+        self.object.audit_log_forwarding()
     }
     fn holds_storage_lock(&self) -> bool {
         self.object.holds_storage_lock()

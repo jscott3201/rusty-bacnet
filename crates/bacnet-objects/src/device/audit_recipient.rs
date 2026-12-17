@@ -97,7 +97,7 @@ impl DeviceAuthority<'_> {
     /// Note whether the database holding this Device holds a BACnet/SC
     /// port, which makes Device_UUID required; the database tells it as
     /// ports come and go (#2852).
-    pub(crate) fn set_sc_port_held_internal(&mut self, held: bool) {
+    pub(crate) fn set_sc_port_held(&mut self, held: bool) {
         self.0.sc_port_held = held;
     }
     /// Set Protocol_Services_Supported, as

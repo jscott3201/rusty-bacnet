@@ -55,7 +55,7 @@ async fn stop_releases_the_lease_the_transport_holds() {
         }
         let mut transport = builder.build();
         transport
-            .retain_network_port_lease_internal(Arc::clone(&lease))
+            .retain_network_port_lease(Arc::clone(&lease))
             .unwrap();
         assert_eq!(Arc::strong_count(&lease), 2);
         assert_eq!(transport.stop().await.is_err(), failing);
@@ -155,9 +155,7 @@ async fn bip_port_and_lease_hooks_and_a_start_held_after_the_link_is_up() {
 
     // The lease is witnessed, then held by the inner transport, which keeps it.
     let lease = Arc::new(());
-    outer
-        .retain_network_port_lease_internal(Arc::clone(&lease))
-        .unwrap();
+    outer.retain_network_port_lease(Arc::clone(&lease)).unwrap();
     assert_eq!(witnessed.lock().unwrap().strong_count(), 2);
     drop(lease);
     assert_eq!(witnessed.lock().unwrap().strong_count(), 1);

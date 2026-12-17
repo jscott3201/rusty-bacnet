@@ -38,52 +38,44 @@
 //!
 //! [`BACnetObject`]: super::BACnetObject
 
-mod access_events;
+pub(crate) mod access_events;
 mod audit_log;
-mod audit_policy;
-mod calendar_state;
-mod command_runner;
+pub(crate) mod audit_policy;
+pub(crate) mod calendar_state;
+pub(crate) mod command_runner;
 mod cov_reporting;
-mod enrollment_eval;
+pub(crate) mod enrollment_eval;
 mod event_reporting;
 mod life_safety;
 mod local_input;
-mod log_buffer;
+pub(crate) mod log_buffer;
 mod reliability_eval;
 mod schedule_runner;
-mod staging_source;
+pub(crate) mod staging_source;
 mod timed;
 
 pub use crate::durable::DurableWrites;
-#[doc(hidden)]
-pub use access_events::AccessEvents;
-#[doc(hidden)]
+pub(crate) use access_events::AccessEvents;
 pub use audit_log::AuditLog;
-#[doc(hidden)]
-pub use audit_policy::AuditPolicy;
+pub(crate) use audit_policy::AuditPolicy;
 pub(crate) use audit_policy::{impl_audit_policy, lend_audit_policy};
-#[doc(hidden)]
-pub use calendar_state::CalendarState;
-#[doc(hidden)]
-pub use command_runner::CommandRunner;
+pub(crate) use calendar_state::CalendarState;
+pub(crate) use command_runner::CommandRunner;
 pub(crate) use cov_reporting::lend_cov_reporting;
 pub use cov_reporting::{CovReportedProperty, CovReporting};
-#[doc(hidden)]
-pub use enrollment_eval::EnrollmentEval;
+pub(crate) use enrollment_eval::EnrollmentEval;
 pub(crate) use enrollment_eval::lend_enrollment_eval;
 pub use event_reporting::{EventReporting, EventStanding, no_alarm_configured};
 pub(crate) use event_reporting::{lend_event_reporting, no_event_standing};
 pub use life_safety::LifeSafety;
 pub use local_input::{LocalInput, LocalInputValue};
-#[doc(hidden)]
-pub use log_buffer::{LogBuffer, NotificationLogger};
+pub use log_buffer::LogBuffer;
 pub(crate) use log_buffer::{impl_log_buffer, lend_log_buffer};
 pub use reliability_eval::ReliabilityEval;
 pub(crate) use reliability_eval::lend_reliability_eval;
 pub use schedule_runner::ScheduleRunner;
 pub(crate) use schedule_runner::lend_schedule_runner;
-#[doc(hidden)]
-pub use staging_source::StagingSource;
+pub(crate) use staging_source::StagingSource;
 pub(crate) use timed::same_handle;
 pub use timed::{Clocks, DeadlineWaker, MonotonicClock, Retirement, Timed};
 

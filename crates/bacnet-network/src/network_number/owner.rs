@@ -160,7 +160,6 @@ thread_local! {
 /// in the task that starts it, so set this on the test's thread before the
 /// start.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub fn waits_for_tests(waits: Option<NumberWaits>) {
     TEST_WAITS.with(|held| held.set(waits));
 }
@@ -172,7 +171,6 @@ impl NumberWaits {
     /// and `hold_min` and `hold_max` the first and the longest hold between
     /// the questions that announcements call for.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub const fn for_tests(
         window: Duration,
         check: Duration,

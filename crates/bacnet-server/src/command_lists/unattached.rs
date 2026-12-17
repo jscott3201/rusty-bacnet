@@ -25,8 +25,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use bacnet_encoding::primitives::encode_property_value;
-use bacnet_objects::command::CommandRun;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::CommandRun;
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_types::constructed::{BACnetActionCommand, BACnetDeviceObjectPropertyReference};
 use bacnet_types::error::Error;

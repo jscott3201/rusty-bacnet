@@ -4,10 +4,7 @@ use alloc::sync::Arc;
 use bacnet_types::bip_port::BipPortMode;
 
 impl NetworkPortObject {
-    pub(crate) fn network_number_internal(
-        &mut self,
-        announcement: Option<(u16, u8)>,
-    ) -> NetworkNumber {
+    pub(crate) fn network_number(&mut self, announcement: Option<(u16, u8)>) -> NetworkNumber {
         if let Some((number, flag)) = announcement
             && self.network_number.observe(number, flag)
                 == bacnet_types::network_number::Observation::ConfiguredConflict
@@ -22,7 +19,7 @@ impl NetworkPortObject {
     }
 
     /// Borrow the complete configured B/IP snapshot.
-    pub(crate) fn configuration_internal(&self) -> Option<&BipPortConfig> {
+    pub(crate) fn bip_configuration(&self) -> Option<&BipPortConfig> {
         match &self.ip {
             Some(IpConfig::V4(config)) => Some(config),
             _ => None,
@@ -30,7 +27,7 @@ impl NetworkPortObject {
     }
 
     /// Borrow the complete configured B/IPv6 snapshot.
-    pub(crate) fn bip6_configuration_internal(&self) -> Option<&Bip6PortConfig> {
+    pub(crate) fn bip6_configuration(&self) -> Option<&Bip6PortConfig> {
         match &self.ip {
             Some(IpConfig::V6(config)) => Some(config),
             _ => None,
@@ -38,7 +35,7 @@ impl NetworkPortObject {
     }
 
     /// The configured address and UDP port, B/IP or B/IPv6.
-    pub(crate) fn configured_address_internal(&self) -> Option<PortAddress> {
+    pub(crate) fn configured_address(&self) -> Option<PortAddress> {
         self.ip.as_ref().map(IpConfig::address)
     }
 
@@ -50,7 +47,7 @@ impl NetworkPortObject {
     /// another owner holds is a one-holder resource taken (`LimitReached`);
     /// one the application left Out_Of_Service is refused as the database
     /// it started the owner with (`InvalidConfig`).
-    pub(crate) fn reserve_internal(&mut self, lease: &Arc<()>) -> Result<(), Error> {
+    pub(crate) fn reserve(&mut self, lease: &Arc<()>) -> Result<(), Error> {
         const UNAVAILABLE: &str = "Network Port is unavailable for B/IP registration";
         let Some(config) = self.ip.as_ref() else {
             return Err(Error::unsupported(UNAVAILABLE));
@@ -72,7 +69,7 @@ impl NetworkPortObject {
     }
 
     /// What a publication replaces, as the reservation leaves it.
-    pub(crate) fn reserved_internal(&self) -> Reserved {
+    pub(crate) fn reserved(&self) -> Reserved {
         Reserved {
             ip: self.ip.clone(),
             mac_address: self.mac_address.clone(),
@@ -83,7 +80,7 @@ impl NetworkPortObject {
     /// Put the port back as its reservation left it, after an owner that
     /// published went without starting (#2752), so the next reservation
     /// matches the configured address and UDP port again.
-    pub(crate) fn withdraw_internal(&mut self, reserved: Reserved) {
+    pub(crate) fn withdraw(&mut self, reserved: Reserved) {
         if let Some(config) = &reserved.ip {
             self.network_number = NetworkNumber::configured(config.network_number())
                 .expect("validated Network Number");
@@ -100,7 +97,7 @@ impl NetworkPortObject {
     /// Publish the matching owner's actual bind, supported capacity and
     /// B/IP or B/IPv6 mode. A BBMD's tables stay the owner's: the object
     /// reads them live.
-    pub(crate) fn reconcile_internal(
+    pub(crate) fn reconcile(
         &mut self,
         lease: &Arc<()>,
         bind: PortBind,
@@ -137,7 +134,7 @@ impl NetworkPortObject {
     /// Lend the B/IP multicast group of the owner that published, or none
     /// for a transport that can't use multicast. Any written group is
     /// dropped.
-    pub(crate) fn set_multicast_internal(
+    pub(crate) fn set_multicast(
         &mut self,
         view: Option<Arc<dyn bacnet_types::bip_port::IpMulticast>>,
     ) {
@@ -148,7 +145,7 @@ impl NetworkPortObject {
 impl NetworkPortObject {
     /// Say whether this port's owner activates written values: it answers
     /// ReinitializeDevice ACTIVATE_CHANGES and WARMSTART.
-    pub(crate) fn set_activation_internal(&mut self, activation: bool) {
+    pub(crate) fn set_activation(&mut self, activation: bool) {
         self.activation = activation;
     }
 
@@ -158,7 +155,7 @@ impl NetworkPortObject {
 }
 
 /// The configured bind, MAC address and APDU length a reserved port held
-/// before its owner published, for [`NetworkPortObject::withdraw_internal`].
+/// before its owner published, for [`NetworkPortObject::withdraw`].
 pub(crate) struct Reserved {
     ip: Option<IpConfig>,
     mac_address: MacAddr,

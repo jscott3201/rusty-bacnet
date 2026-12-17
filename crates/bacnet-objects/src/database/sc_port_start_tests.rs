@@ -58,7 +58,7 @@ fn start(
     link: &Link,
     expired: Option<&ScPortRefusal>,
 ) -> Result<(), Error> {
-    db.start_sc_port_internal(change, &in_force(stored()), &[], swap(link), expired)
+    db.start_sc_port(change, &in_force(stored()), &[], swap(link), expired)
         .map(ScPortReconnect::run)
 }
 
@@ -68,8 +68,8 @@ fn assert_unstarted(db: &ObjectDatabase, link: &Link, generation: u64) {
     assert_eq!(link.activated.load(Ordering::SeqCst), 0);
     assert_eq!(holds(db, 0), Vec::<u8>::new());
     assert_eq!(holds(db, 2), Vec::<u8>::new());
-    assert_ne!(db.sc_port_snapshot_internal(&port(2)), Some(stored()));
-    assert_eq!(db.sc_port_generation_internal(&port(2)), Some(generation));
+    assert_ne!(db.sc_port_snapshot(&port(2)), Some(stored()));
+    assert_eq!(db.sc_port_generation(&port(2)), Some(generation));
 }
 
 /// The stored set goes in force with the owner's token: swapped in, the
@@ -79,11 +79,11 @@ fn assert_unstarted(db: &ObjectDatabase, link: &Link, generation: u64) {
 fn a_start_puts_the_stored_set_in_force() {
     let link = Arc::new(Link::default());
     let (mut db, owner) = served(&link);
-    let before = db.sc_port_generation_internal(&port(2)).unwrap();
-    let change = ScPortChange::new_internal(&owner, port(2), Kind::Start);
+    let before = db.sc_port_generation(&port(2)).unwrap();
+    let change = ScPortChange::new(&owner, port(2), Kind::Start);
     start(&mut db, change, &link, None).unwrap();
     assert_eq!(link.activated.load(Ordering::SeqCst), 1);
-    assert_eq!(db.sc_port_snapshot_internal(&port(2)), Some(stored()));
+    assert_eq!(db.sc_port_snapshot(&port(2)), Some(stored()));
     assert_eq!(holds(&db, 0), stored().operational_certificate);
     assert_eq!(holds(&db, 1), Vec::<u8>::new());
     assert_eq!(holds(&db, 2), stored().issuer_certificates[1]);
@@ -93,8 +93,8 @@ fn a_start_puts_the_stored_set_in_force() {
         PropertyValue::Boolean(true)
     );
     assert_eq!(read(&db, 2, P::CHANGES_PENDING), off());
-    assert_eq!(db.sc_port_generation_internal(&port(2)), Some(before + 1));
-    assert!(db.sc_ports_pending_internal().is_empty());
+    assert_eq!(db.sc_port_generation(&port(2)), Some(before + 1));
+    assert!(db.sc_ports_pending().is_empty());
 }
 
 /// Only the owner's token for the port's start puts a set in force:
@@ -104,12 +104,12 @@ fn a_start_puts_the_stored_set_in_force() {
 fn a_start_needs_its_own_token() {
     let link = Arc::new(Link::default());
     let (mut db, owner) = served(&link);
-    let generation = db.sc_port_generation_internal(&port(2)).unwrap();
+    let generation = db.sc_port_generation(&port(2)).unwrap();
     let stranger = Arc::new(());
     for change in [
-        ScPortChange::new_internal(&stranger, port(2), Kind::Start),
-        ScPortChange::new_internal(&owner, port(2), Kind::Activate),
-        ScPortChange::new_internal(&owner, port(3), Kind::Start),
+        ScPortChange::new(&stranger, port(2), Kind::Start),
+        ScPortChange::new(&owner, port(2), Kind::Activate),
+        ScPortChange::new(&owner, port(3), Kind::Start),
     ] {
         assert_eq!(code(start(&mut db, change, &link, None)), DENIED);
         assert_unstarted(&db, &link, generation);
@@ -132,12 +132,12 @@ fn a_start_needs_its_own_token() {
 fn a_start_that_fails_part_way_changes_nothing() {
     let link = Arc::new(Link::default());
     let (mut db, owner) = served(&link);
-    let generation = db.sc_port_generation_internal(&port(2)).unwrap();
+    let generation = db.sc_port_generation(&port(2)).unwrap();
     let mut unframed = stored();
     unframed.issuer_certificates[1] = b"not a certificate".to_vec();
-    let change = ScPortChange::new_internal(&owner, port(2), Kind::Start);
+    let change = ScPortChange::new(&owner, port(2), Kind::Start);
     let unframed = in_force(unframed);
-    let refused = db.start_sc_port_internal(change, &unframed, &[], swap(&link), None);
+    let refused = db.start_sc_port(change, &unframed, &[], swap(&link), None);
     assert!(
         matches!(refused, Err(Error::InvalidConfig(_))),
         "{refused:?}"
@@ -145,7 +145,7 @@ fn a_start_that_fails_part_way_changes_nothing() {
     assert_unstarted(&db, &link, generation);
 
     link.refuse_swap.store(true, Ordering::SeqCst);
-    let change = ScPortChange::new_internal(&owner, port(2), Kind::Start);
+    let change = ScPortChange::new(&owner, port(2), Kind::Start);
     let refused = start(&mut db, change, &link, None);
     let invalid = (ErrorClass::PROPERTY, ErrorCode::INVALID_CONFIGURATION_DATA);
     assert_eq!(code(refused), invalid);
@@ -164,7 +164,7 @@ fn a_date_the_start_ran_past_is_shown_until_the_next_validation() {
         words,
     )
     .with_property(P::OPERATIONAL_CERTIFICATE_FILE);
-    let change = ScPortChange::new_internal(&owner, port(2), Kind::Start);
+    let change = ScPortChange::new(&owner, port(2), Kind::Start);
     start(&mut db, change, &link, Some(&expired)).unwrap();
     let health = |db: &ObjectDatabase| {
         let PropertyValue::ApplicationData(octets) = read(db, 2, P::COMMAND_VALIDATION_RESULT)
@@ -387,28 +387,25 @@ fn kept_certificates_stay_in_what_storage_holds() {
     let mut record = stored();
     record.settings_origin = ScPortOrigin::Configured;
     let set = ScPortInForce::over(Some(record), Ok(link_names()), [true, true], true).unwrap();
-    let change = ScPortChange::new_internal(&owner, port(2), Kind::Start);
-    (db.start_sc_port_internal(change, &set, &[], swap(&link), None))
+    let change = ScPortChange::new(&owner, port(2), Kind::Start);
+    (db.start_sc_port(change, &set, &[], swap(&link), None))
         .map(ScPortReconnect::run)
         .unwrap();
-    let running = |db: &ObjectDatabase| db.sc_port_certificates_internal(&port(2)).cloned();
+    let running = |db: &ObjectDatabase| db.sc_port_certificates(&port(2)).cloned();
     assert_eq!(running(&db), Some(link_names()));
     assert_eq!(holds(&db, 0), link_names().operational);
     let mut expected = stored();
     (expected.settings_origin, expected.direct_initiate) = (ScPortOrigin::Configured, true);
-    assert_eq!(
-        db.sc_port_snapshot_internal(&port(2)),
-        Some(expected.clone())
-    );
+    assert_eq!(db.sc_port_snapshot(&port(2)), Some(expected.clone()));
 
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     apply(&mut db, &owner, Kind::DirectInitiate, row, off()).unwrap();
     let pending = prepared(&db);
     (expected.settings_origin, expected.direct_initiate) = (ScPortOrigin::Changed, false);
-    let waits = db.sc_ports_pending_internal().remove(0);
+    let waits = db.sc_ports_pending().remove(0);
     assert_eq!(*waits.stored(), expected, "before it takes effect");
     activate(&mut db, &owner, pending).unwrap();
-    assert_eq!(db.sc_port_snapshot_internal(&port(2)), Some(expected));
+    assert_eq!(db.sc_port_snapshot(&port(2)), Some(expected));
     assert_eq!(running(&db), Some(link_names()));
-    assert!(db.sc_port_certificates_internal(&port(9)).is_none());
+    assert!(db.sc_port_certificates(&port(9)).is_none());
 }

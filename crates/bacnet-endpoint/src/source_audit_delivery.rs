@@ -4,6 +4,7 @@ use super::*;
 use bacnet_encoding::apdu::{Apdu, ConfirmedRequest, UnconfirmedRequest, encode_apdu};
 use bacnet_endpoint_core::host::EndpointEgressAdmissionError;
 use bacnet_npdu::NetworkPriority;
+use bacnet_objects::host::AuditStatusUpdates;
 use bacnet_server::host::{NotificationWorkerResult, run_notification_worker};
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_types::enums::{ConfirmedServiceChoice, UnconfirmedServiceChoice};

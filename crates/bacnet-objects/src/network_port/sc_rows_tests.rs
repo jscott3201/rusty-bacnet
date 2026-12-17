@@ -74,7 +74,7 @@ fn settings(kind: Kind) -> ScPortSettings {
 fn port(kind: Kind, claimed: ProtocolRevision) -> (NetworkPortObject, Arc<View>) {
     let view = View::new(settings(kind));
     let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
-    port.lend_sc_status_internal(Some(view.clone()));
+    port.lend_sc_status(Some(view.clone()));
     port.tell_claim(claimed, &ClaimToken::new()).unwrap();
     (port, view)
 }
@@ -435,7 +435,7 @@ fn a_uri_a_row_cannot_show_shows_empty() {
         settings.failover_hub_uri = bad.into();
         settings.direct_accept_uris = Some(vec![bad.into(), "wss://ok.example".into()]);
         let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
-        port.lend_sc_status_internal(Some(View::new(settings)));
+        port.lend_sc_status(Some(View::new(settings)));
         port.tell_claim(ProtocolRevision::R24, &ClaimToken::new())
             .unwrap();
         let empty = PropertyValue::CharacterString(String::new());
@@ -462,7 +462,7 @@ fn a_uri_a_row_cannot_show_shows_empty() {
     let mut settings = settings(Kind::Accepts);
     settings.direct_accept_uris = Some((0..20).map(|n| format!("wss://n{n}.example")).collect());
     let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
-    port.lend_sc_status_internal(Some(View::new(settings)));
+    port.lend_sc_status(Some(View::new(settings)));
     port.tell_claim(ProtocolRevision::R24, &ClaimToken::new())
         .unwrap();
     assert_eq!(
@@ -478,7 +478,7 @@ fn a_part_of_a_second_reads_as_a_whole_one() {
     let mut settings = settings(Kind::NodeOnly);
     settings.connect_wait = Duration::from_millis(2_500);
     let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
-    port.lend_sc_status_internal(Some(View::new(settings)));
+    port.lend_sc_status(Some(View::new(settings)));
     port.tell_claim(ProtocolRevision::R24, &ClaimToken::new())
         .unwrap();
     assert_eq!(

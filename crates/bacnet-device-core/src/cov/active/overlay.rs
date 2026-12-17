@@ -3,15 +3,16 @@
 //! [`CovTable`], and serves everything else as stored (Clause 12.11).
 
 use alloc::borrow::Cow;
+use alloc::sync::Arc;
 
 use bacnet_objects::audit::AuditReporterObject;
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::file::{FileConfiguration, FileStorage};
-use bacnet_objects::property_metadata::{PropertyMetadata, has_property};
-use bacnet_objects::traits::{
-    AuditLog, AuditPolicy, BACnetObject, CalendarState, CommandRunner, CovReporting,
-    EnrollmentEval, EventReporting, LogBuffer,
+use bacnet_objects::host::{
+    AuditLogForwarding, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval,
 };
+use bacnet_objects::property_metadata::{PropertyMetadata, has_property};
+use bacnet_objects::traits::{AuditLog, BACnetObject, CovReporting, EventReporting, LogBuffer};
 use bacnet_time::Instant;
 use bacnet_types::enums::{ErrorClass, ErrorCode, PropertyIdentifier as P};
 use bacnet_types::error::Error;
@@ -172,6 +173,9 @@ impl<const MULTIPLE: bool> BACnetObject for ActiveCovView<'_, MULTIPLE> {
     }
     fn audit_log(&self) -> Option<&dyn AuditLog> {
         self.stored.audit_log()
+    }
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
+        self.stored.audit_log_forwarding()
     }
     fn file_configuration(&self) -> Option<&dyn FileConfiguration> {
         self.stored.file_configuration()

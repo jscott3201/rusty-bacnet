@@ -1,5 +1,6 @@
 use super::*;
 use PropertyIdentifier as P;
+use bacnet_objects::host::NetworkPorts;
 use bacnet_objects::{network_port::NetworkPortObject, traits::BACnetObject};
 use bacnet_types::primitives::PropertyValue;
 
@@ -230,10 +231,8 @@ fn pics_network_port_lists_the_rows_its_bip_mode_adds() {
             .unwrap(),
         ))
         .unwrap();
-        let (_, _lease) = db
-            .reserve_bip_port_internal(oid, [127, 0, 0, 1], 47808)
-            .unwrap();
-        db.publish_bip_port_internal(oid, [127, 0, 0, 1], 47808, 1476, mode)
+        let (_, _lease) = db.reserve_bip_port(oid, [127, 0, 0, 1], 47808).unwrap();
+        db.publish_bip_port(oid, [127, 0, 0, 1], 47808, 1476, mode)
             .unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);
@@ -326,13 +325,10 @@ fn pics_lists_the_pending_rows_writable_only_when_their_view_can_change() {
                     .unwrap(),
                 ))
                 .unwrap();
-                let (_, _lease) = db
-                    .reserve_bip_port_internal(oid, [127, 0, 0, 1], 47808)
+                let (_, _lease) = db.reserve_bip_port(oid, [127, 0, 0, 1], 47808).unwrap();
+                db.publish_bip_port(oid, [127, 0, 0, 1], 47808, 1476, mode)
                     .unwrap();
-                db.publish_bip_port_internal(oid, [127, 0, 0, 1], 47808, 1476, mode)
-                    .unwrap();
-                db.set_network_port_activation_internal(oid, activation)
-                    .unwrap();
+                db.set_network_port_activation(oid, activation).unwrap();
                 let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
                     .instance_types_only(&db);
                 let listed = &pics.supported_object_types[0].supported_properties;
@@ -436,10 +432,8 @@ fn pics_network_port_lists_the_ipv6_rows_in_each_mode() {
             NetworkPortObject::new_bip6(1, "NP-1", config.clone()).unwrap(),
         ))
         .unwrap();
-        let (_, _lease) = db
-            .reserve_bip6_port_internal(oid, ip.octets(), 47808)
-            .unwrap();
-        db.publish_bip6_port_internal(
+        let (_, _lease) = db.reserve_bip6_port(oid, ip.octets(), 47808).unwrap();
+        db.publish_bip6_port(
             oid,
             ip.octets(),
             47808,
@@ -449,8 +443,7 @@ fn pics_network_port_lists_the_ipv6_rows_in_each_mode() {
             mode,
         )
         .unwrap();
-        db.set_network_port_activation_internal(oid, activation)
-            .unwrap();
+        db.set_network_port_activation(oid, activation).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);
         let rows: Vec<_> = pics.supported_object_types[0]
@@ -518,16 +511,13 @@ fn pics_lists_the_nat_rows_of_a_nat_capable_ipv4_bbmd() {
             NetworkPortObject::new_bip(1, "NP-1", config).unwrap(),
         ))
         .unwrap();
-        let (_, _lease) = db
-            .reserve_bip_port_internal(oid, [127, 0, 0, 1], 47808)
-            .unwrap();
+        let (_, _lease) = db.reserve_bip_port(oid, [127, 0, 0, 1], 47808).unwrap();
         let mode = BipPortMode::Bbmd {
             tables: Some(Arc::new(NatViews(can_change))),
         };
-        db.publish_bip_port_internal(oid, [127, 0, 0, 1], 47808, 1476, mode)
+        db.publish_bip_port(oid, [127, 0, 0, 1], 47808, 1476, mode)
             .unwrap();
-        db.set_network_port_activation_internal(oid, activation)
-            .unwrap();
+        db.set_network_port_activation(oid, activation).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);
         let listed = &pics.supported_object_types[0].supported_properties;
@@ -584,16 +574,13 @@ fn pics_lists_the_multicast_row_of_a_port_that_can_use_multicast() {
             NetworkPortObject::new_bip(1, "NP-1", config).unwrap(),
         ))
         .unwrap();
-        let (_, _lease) = db
-            .reserve_bip_port_internal(oid, [127, 0, 0, 1], 47808)
-            .unwrap();
-        db.publish_bip_port_internal(oid, [127, 0, 0, 1], 47808, 1476, BipPortMode::Normal)
+        let (_, _lease) = db.reserve_bip_port(oid, [127, 0, 0, 1], 47808).unwrap();
+        db.publish_bip_port(oid, [127, 0, 0, 1], 47808, 1476, BipPortMode::Normal)
             .unwrap();
         let view = lent
             .then(|| Arc::new(Group(can_change)) as Arc<dyn bacnet_types::bip_port::IpMulticast>);
-        db.set_network_port_multicast_internal(oid, view).unwrap();
-        db.set_network_port_activation_internal(oid, activation)
-            .unwrap();
+        db.set_network_port_multicast(oid, view).unwrap();
+        db.set_network_port_activation(oid, activation).unwrap();
         let pics = generate_pics(&db, &ServerConfig::default(), &PicsConfig::default())
             .instance_types_only(&db);
         let row = pics.supported_object_types[0]

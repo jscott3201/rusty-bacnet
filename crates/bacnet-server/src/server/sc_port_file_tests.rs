@@ -11,7 +11,7 @@
 //! TLS library parses it. `sc_port_file_unjudged_tests` covers a build
 //! without.
 use super::*;
-use bacnet_objects::database::ScCertificatePems;
+use bacnet_objects::host::ScCertificatePems;
 use bacnet_objects::network_port::ScCertificateFiles;
 use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
 

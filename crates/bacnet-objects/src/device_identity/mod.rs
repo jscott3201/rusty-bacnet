@@ -1,6 +1,7 @@
 //! Shared Device declarations and stock object construction.
 mod network_port;
 use crate::common::numbered_name;
+use crate::host::IdentityRegistration;
 use crate::prelude::*;
 use crate::{
     database::ObjectDatabase,
@@ -249,9 +250,10 @@ impl DeviceIdentity {
         entry.build_object()?;
         Ok(entry)
     }
+}
 
-    #[doc(hidden)]
-    pub fn validate_registered_bip_internal(
+impl IdentityRegistration for DeviceIdentity {
+    fn validate_registered_bip(
         &self,
         oid: ObjectIdentifier,
         config: &BipPortConfig,
@@ -269,12 +271,7 @@ impl DeviceIdentity {
         Ok(())
     }
 
-    /// Check the selected B/IPv6 entry against the database's configured
-    /// port: address, UDP port and network number. The VMAC is not compared:
-    /// both are placeholders that publication replaces with the VMAC the
-    /// transport uses, as a B/IP check leaves the derived MAC out.
-    #[doc(hidden)]
-    pub fn validate_registered_bip6_internal(
+    fn validate_registered_bip6(
         &self,
         oid: ObjectIdentifier,
         config: &Bip6PortConfig,
@@ -292,10 +289,7 @@ impl DeviceIdentity {
         Ok(())
     }
 
-    /// Record the started B/IPv6 port's bound address and the VMAC it uses
-    /// in the selected entry.
-    #[doc(hidden)]
-    pub fn publish_registered_bip6_internal(
+    fn publish_registered_bip6(
         &mut self,
         oid: ObjectIdentifier,
         address: core::net::SocketAddrV6,
@@ -315,12 +309,7 @@ impl DeviceIdentity {
         );
     }
 
-    #[doc(hidden)]
-    pub fn publish_registered_bip_internal(
-        &mut self,
-        oid: ObjectIdentifier,
-        address: core::net::SocketAddrV4,
-    ) {
+    fn publish_registered_bip(&mut self, oid: ObjectIdentifier, address: core::net::SocketAddrV4) {
         let entry = self
             .network_ports
             .iter_mut()
@@ -333,7 +322,9 @@ impl DeviceIdentity {
             address.port(),
         );
     }
+}
 
+impl DeviceIdentity {
     /// Device instance number.
     pub fn instance(&self) -> u32 {
         self.instance

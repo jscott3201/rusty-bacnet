@@ -1,7 +1,7 @@
 //! `check_addable` gives every refusal `add` gives, without taking the
 //! object (#2752): a caller that can't rebuild an object checks it first.
 
-use crate::host::AuditProtection;
+use crate::host::{AuditProtection, NetworkPorts};
 use std::borrow::Cow;
 
 use super::*;
@@ -66,7 +66,7 @@ fn guarded() -> (ObjectDatabase, Arc<()>, Arc<AuditOwnership>) {
     ))
     .unwrap();
     let (_, lease) = db
-        .reserve_bip_port_internal(oid(ObjectType::NETWORK_PORT, 1), [127, 0, 0, 1], 0)
+        .reserve_bip_port(oid(ObjectType::NETWORK_PORT, 1), [127, 0, 0, 1], 0)
         .unwrap();
     let owner = AuditOwnership::for_source(
         oid(ObjectType::DEVICE, 10),

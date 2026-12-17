@@ -50,7 +50,7 @@ fn a_refusal_is_logged_escaped_and_bounded() {
     link.refuse.store(true, Ordering::SeqCst);
     link.wordy.store(true, Ordering::SeqCst);
     validate(&mut db, &owner).unwrap();
-    let pending = db.sc_ports_pending_internal().remove(0);
+    let pending = db.sc_ports_pending().remove(0);
     assert!(pending.prepare().is_err());
 
     let words = format!("no\tlistener {}", "y".repeat(WORDY));

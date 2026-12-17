@@ -1,5 +1,6 @@
 use super::*;
 use bacnet_objects::creation::CreationOnly;
+use bacnet_objects::host::InitialValues;
 use bacnet_types::error::RemoteError;
 
 /// Handle a CreateObject request.
@@ -412,7 +413,7 @@ fn default_name(db: &ObjectDatabase, object_type: ObjectType, instance: u32) -> 
 /// unique, and a NULL the property leaves as it is taken as applied
 /// ([`relinquish`](bacnet_device_core::write::relinquish)). A whole value for one of the type's
 /// creation-only properties goes to its initializer
-/// ([`CreationOnly::initialize`]) instead of the write route, which keeps
+/// ([`InitialValues::initialize`]) instead of the write route, which keeps
 /// refusing it (#1429). A State_Text written whole goes the write route, which sets
 /// the state count from it (#1443); when the request gives the count
 /// itself ([`StateCounts::Given`]), one that would change it is

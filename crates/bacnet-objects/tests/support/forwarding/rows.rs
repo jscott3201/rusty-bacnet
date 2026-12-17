@@ -144,6 +144,11 @@ pub const QUERIES: &[(&str, Query)] = &[
         format!("{:?}", o.calendar_state().map(address))
     }),
     ("audit_log", |o| format!("{:?}", o.audit_log().map(address))),
+    // The profile itself, by address: a view lends the stored object's.
+    ("audit_log_forwarding", |o| {
+        let forwarding = o.audit_log_forwarding();
+        format!("{:?}", forwarding.as_deref().map(address))
+    }),
     ("holds_storage_lock", |o| {
         format!("{:?}", o.holds_storage_lock())
     }),

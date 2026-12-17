@@ -9,8 +9,10 @@
 //! `#[tokio::test(start_paused = true)]` they read the paused clock, and a
 //! test steps every window and deadline with `tokio::time::advance`.
 //!
-//! The module is for the workspace's own crates: hidden from the docs, and
-//! not a stable API, so it may change in any release.
+//! The stack's crates and an application share it (#2929): an application
+//! that keeps its own windows beside the stack's, or drives a portable core
+//! on Tokio, reads the same clock here, so a paused-time test moves its
+//! windows and the stack's together.
 
 use bacnet_time::HostClock;
 

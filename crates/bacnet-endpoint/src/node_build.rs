@@ -1,6 +1,7 @@
 //! What [`NodeBuilder::build`] does: the checks that need no I/O, then the
 //! node composed over the opened link (#2617).
 
+use bacnet_objects::host::{ScPortPublication, ScPortStartup};
 use bacnet_server::host::{NodeBuilderFacts, NodeServerBuilder};
 use bacnet_server::server::{BACnetServer, ServerBuilder};
 use bacnet_transport::link::{LinkHandles, LinkNode, LinkSpec, OpenLink};
@@ -389,8 +390,8 @@ impl Prepared {
                 }
             };
             let vmac = vmac.as_ref().map(MacAddr::as_slice);
-            db.check_sc_ports_internal(true, vmac, identity.device_uuid())?;
-            db.sc_ports_at_start_internal()
+            db.check_sc_ports(true, vmac, identity.device_uuid())?;
+            db.sc_ports_at_start()
         };
         match server {
             Some(server) => server.restore_sc_ports_before_dial(&ports, port).await,

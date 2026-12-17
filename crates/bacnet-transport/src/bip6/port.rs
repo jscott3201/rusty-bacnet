@@ -539,7 +539,7 @@ impl TransportPort for Bip6Transport {
         })
     }
 
-    fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
+    fn retain_network_port_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
         // One text, the variant by cause: started (or a start tried), or
         // the lease held already.
         const REFUSED: &str = "registered B/IPv6 lease requires an unstarted transport";

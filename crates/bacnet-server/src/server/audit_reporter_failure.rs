@@ -1,5 +1,6 @@
 //! Context capture and bounded resource-loss delivery for target records.
 use super::*;
+use bacnet_objects::host::AuditStatusUpdates;
 
 impl<T: TransportPort + 'static> WriteAudit<'_, T> {
     pub(super) fn failure_ticket(

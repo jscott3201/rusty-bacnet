@@ -5,6 +5,7 @@
 //! port that lends a hub refuses it whoever asks.
 use super::*;
 use crate::file::FileWriteStart as Start;
+use crate::host::{ScCertificatePems, ScPortPublication};
 use crate::network_port::{
     NetworkPortObject, ScCertificateFiles, ScCertificateWrite as Write, ScHubFunction,
     ScPortChange, ScPortChangeKind as Kind, ScPortPrepared, ScPortProfile,
@@ -169,9 +170,9 @@ fn site_of(ports: &[u32], link: Link, hub: bool, activation: bool) -> Site {
     }
     db.set_protocol_revision(ProtocolRevision::R24).unwrap();
     let view: Arc<dyn ScPortStatus> = link.clone();
-    db.publish_sc_ports_internal(Some(view), &published(), [0; 16])
+    db.publish_sc_ports(Some(view), &published(), [0; 16])
         .unwrap();
-    let owner = db.own_sc_ports_internal(activation);
+    let owner = db.own_sc_ports(activation);
     Site { db, owner, link }
 }
 
@@ -219,17 +220,17 @@ impl Site {
         data: &[u8],
     ) -> Result<u64, Error> {
         let owner = self.owner.clone().expect("SC ports held");
-        let change = ScPortChange::new_internal(&owner, port(), kind);
+        let change = ScPortChange::new(&owner, port(), kind);
         let write = Write::Stream { start, data };
-        (self.db).apply_sc_certificate_write_internal(change, &file(instance), write)
+        (self.db).apply_sc_certificate_write(change, &file(instance), write)
     }
 
     /// A write of File_Size, through the entry a WriteProperty takes.
     fn resize(&mut self, kind: Kind, instance: u32, size: u64) -> Result<(), Error> {
         let owner = self.owner.clone().expect("SC ports held");
-        let change = ScPortChange::new_internal(&owner, port(), kind);
+        let change = ScPortChange::new(&owner, port(), kind);
         let value = PropertyValue::Unsigned(size);
-        (self.db).apply_sc_port_change_internal(change, &file(instance), P::FILE_SIZE, &value, None)
+        (self.db).apply_sc_port_change(change, &file(instance), P::FILE_SIZE, &value, None)
     }
 
     fn data(&self, instance: u32) -> Vec<u8> {
@@ -249,7 +250,7 @@ impl Site {
     }
 
     fn generation(&self) -> u64 {
-        self.db.sc_port_generation_internal(&port()).unwrap()
+        self.db.sc_port_generation(&port()).unwrap()
     }
 
     /// What is in effect for the File `instance`, as the port keeps it.
@@ -277,15 +278,15 @@ impl Site {
 
     /// What the link prepared for what waits now, with no guard held.
     fn prepared(&self) -> ScPortPrepared {
-        let mut pending = self.db.sc_ports_pending_internal();
+        let mut pending = self.db.sc_ports_pending();
         pending.remove(0).prepare().expect("the link prepares")
     }
 
     fn activate(&mut self, prepared: ScPortPrepared) -> Result<(), Error> {
         let owner = self.owner.clone().expect("SC ports held");
-        let change = ScPortChange::new_internal(&owner, port(), Kind::Activate);
+        let change = ScPortChange::new(&owner, port(), Kind::Activate);
         (self.db)
-            .activate_sc_port_changes_internal(change, prepared)
+            .activate_sc_port_changes(change, prepared)
             .map(ScPortReconnect::run)
     }
 }
@@ -355,25 +356,19 @@ fn a_certificate_write_needs_the_token_for_exactly_its_file() {
         (&owner, port(), Kind::OperationalCertificate, FILES[3]),
     ];
     for (lease, named, kind, instance) in wrong {
-        let token = || ScPortChange::new_internal(lease, named, kind);
+        let token = || ScPortChange::new(lease, named, kind);
         let stream = Write::Stream {
             start: Start::At(0),
             data: &new,
         };
-        let refused =
-            (site.db).apply_sc_certificate_write_internal(token(), &file(instance), stream);
+        let refused = (site.db).apply_sc_certificate_write(token(), &file(instance), stream);
         assert_eq!(code(refused), FILE_DENIED, "{kind:?} on File {instance}");
         let refused =
-            (site.db).apply_sc_certificate_write_internal(token(), &file(instance), Write::Size(0));
+            (site.db).apply_sc_certificate_write(token(), &file(instance), Write::Size(0));
         assert_eq!(code(refused), WRITE_DENIED, "{kind:?} on File {instance}");
         let size = PropertyValue::Unsigned(0);
-        let refused = (site.db).apply_sc_port_change_internal(
-            token(),
-            &file(instance),
-            P::FILE_SIZE,
-            &size,
-            None,
-        );
+        let refused =
+            (site.db).apply_sc_port_change(token(), &file(instance), P::FILE_SIZE, &size, None);
         assert_eq!(code(refused), WRITE_DENIED, "{kind:?} on File {instance}");
     }
     assert_eq!(site.state(), before);
@@ -388,15 +383,14 @@ fn a_certificate_write_needs_the_token_for_exactly_its_file() {
         assert_eq!(site.data(instance), new);
     }
     // A File's token changes no other property of it, nor a port's row.
-    let token = ScPortChange::new_internal(&owner, port(), Kind::OperationalCertificate);
+    let token = ScPortChange::new(&owner, port(), Kind::OperationalCertificate);
     let archive = PropertyValue::Boolean(true);
     let refused =
-        (site.db).apply_sc_port_change_internal(token, &file(FILES[0]), P::ARCHIVE, &archive, None);
+        (site.db).apply_sc_port_change(token, &file(FILES[0]), P::ARCHIVE, &archive, None);
     assert_eq!(code(refused), WRITE_DENIED);
-    let token = ScPortChange::new_internal(&owner, port(), Kind::OperationalCertificate);
+    let token = ScPortChange::new(&owner, port(), Kind::OperationalCertificate);
     let text = PropertyValue::CharacterString("0".into());
-    let refused =
-        (site.db).apply_sc_port_change_internal(token, &file(FILES[0]), P::FILE_SIZE, &text, None);
+    let refused = (site.db).apply_sc_port_change(token, &file(FILES[0]), P::FILE_SIZE, &text, None);
     assert_eq!(
         code(refused),
         (ErrorClass::PROPERTY, ErrorCode::INVALID_DATA_TYPE)
@@ -424,7 +418,7 @@ fn a_written_certificate_waits_beside_the_copy_in_effect() {
     assert_eq!(site.in_effect(FILES[0]), was, "not yet in effect");
     assert_eq!(site.generation(), generation + 1);
     assert!(site.link.activated.lock().unwrap().is_empty());
-    let waiting = site.db.sc_ports_pending_internal();
+    let waiting = site.db.sc_ports_pending();
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].kinds, [Kind::OperationalCertificate]);
 
@@ -436,7 +430,7 @@ fn a_written_certificate_waits_beside_the_copy_in_effect() {
     site.write(Kind::OperationalCertificate, FILES[0], &was)
         .unwrap();
     assert!(!site.pending());
-    assert!(site.db.sc_ports_pending_internal().is_empty());
+    assert!(site.db.sc_ports_pending().is_empty());
     assert_eq!(site.generation(), generation + 3);
 }
 
@@ -575,7 +569,7 @@ fn file_size_takes_zero_only() {
         .unwrap();
     assert!(site.data(FILES[1]).is_empty());
     assert!(site.pending());
-    let waiting = site.db.sc_ports_pending_internal();
+    let waiting = site.db.sc_ports_pending();
     assert_eq!(waiting[0].kinds, [Kind::IssuerCertificate(1)]);
     // An empty slot that is empty in effect: nothing to empty, nothing
     // moves.
@@ -601,11 +595,11 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
     // nothing.
     let owner = site.owner().clone();
     let validate = Kind::Command(Command::VALIDATE_CHANGES);
-    let token = ScPortChange::new_internal(&owner, port(), validate);
+    let token = ScPortChange::new(&owner, port(), validate);
     let value = PropertyValue::Enumerated(Command::VALIDATE_CHANGES.to_raw());
-    let verdict = site.db.sc_port_copy_internal(&port()).unwrap().validate();
+    let verdict = site.db.sc_port_copy(&port()).unwrap().validate();
     (site.db)
-        .apply_sc_port_change_internal(token, &port(), P::COMMAND, &value, Some(verdict))
+        .apply_sc_port_change(token, &port(), P::COMMAND, &value, Some(verdict))
         .unwrap();
     let set = |link: &Mutex<Vec<ScPortChanges>>| {
         let asked = link.lock().unwrap();
@@ -624,7 +618,7 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
 
     // The ahead pass's copy carries the same set to the link's
     // preparation.
-    let waiting = site.db.sc_ports_pending_internal();
+    let waiting = site.db.sc_ports_pending();
     assert_eq!(waiting[0].kinds, [Kind::IssuerCertificate(2)]);
     let refused = waiting[0].prepare().unwrap();
     assert_eq!(site.link.checked.lock().unwrap().len(), 2);
@@ -663,14 +657,14 @@ fn the_link_judges_the_files_as_one_set_and_only_an_activation_puts_them_into_ef
     assert_eq!(site.in_effect(FILES[2]), newer);
     assert_eq!(site.in_effect(FILES[0]), was.operational.unwrap());
     assert!(!site.pending());
-    assert!(site.db.sc_ports_pending_internal().is_empty());
+    assert!(site.db.sc_ports_pending().is_empty());
 
     // With only an enable waiting the link is handed no certificates.
-    let token = ScPortChange::new_internal(&owner, port(), Kind::DirectInitiate);
+    let token = ScPortChange::new(&owner, port(), Kind::DirectInitiate);
     let row = P::SC_DIRECT_CONNECT_INITIATE_ENABLE;
     let off = PropertyValue::Boolean(false);
     (site.db)
-        .apply_sc_port_change_internal(token, &port(), row, &off, None)
+        .apply_sc_port_change(token, &port(), row, &off, None)
         .unwrap();
     let prepared = site.prepared();
     site.activate(prepared).unwrap();
@@ -699,24 +693,14 @@ fn read_only_follows_whether_the_port_takes_changes() {
     let taking = site();
     for instance in &FILES[..3] {
         assert_eq!(writable(&taking, *instance), (true, vec![P::FILE_SIZE]));
-        assert!(
-            taking
-                .db
-                .sc_certificate_file_internal(&file(*instance))
-                .is_some()
-        );
+        assert!(taking.db.sc_certificate_file(&file(*instance)).is_some());
     }
     assert_eq!(writable(&taking, FILES[3]), (false, vec![]));
-    assert!(
-        taking
-            .db
-            .sc_certificate_file_internal(&file(FILES[3]))
-            .is_none()
-    );
+    assert!(taking.db.sc_certificate_file(&file(FILES[3])).is_none());
     let size = PropertyValue::Unsigned(0);
     let target = |site: &Site, instance, property| {
         (site.db)
-            .sc_port_change_kind_internal(&file(instance), property, &size)
+            .sc_port_change_kind(&file(instance), property, &size)
             .unwrap()
     };
     assert!(target(&taking, FILES[0], P::FILE_SIZE).is_some());
@@ -735,12 +719,7 @@ fn read_only_follows_whether_the_port_takes_changes() {
         let before = closed.state();
         for instance in FILES {
             assert_eq!(writable(&closed, instance), (false, vec![]));
-            assert!(
-                closed
-                    .db
-                    .sc_certificate_file_internal(&file(instance))
-                    .is_none()
-            );
+            assert!(closed.db.sc_certificate_file(&file(instance)).is_none());
             assert!(target(&closed, instance, P::FILE_SIZE).is_none());
         }
         let new = certificate("bmV3");
@@ -764,7 +743,7 @@ fn a_publication_drops_what_was_written() {
     assert!(site.pending());
     let view: Arc<dyn ScPortStatus> = site.link.clone();
     (site.db)
-        .publish_sc_ports_internal(Some(view), &published(), [0; 16])
+        .publish_sc_ports(Some(view), &published(), [0; 16])
         .unwrap();
     assert!(!site.pending());
     assert_eq!(site.data(FILES[0]), published().operational.unwrap());

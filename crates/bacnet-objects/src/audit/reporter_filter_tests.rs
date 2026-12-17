@@ -1,5 +1,5 @@
 use super::*;
-use crate::host::{AuditPolicyResolution, AuditReporterState};
+use crate::host::{AuditPolicyResolution, AuditReporterState, AuditStatusUpdates};
 use bacnet_types::error::RemoteError;
 
 #[test]

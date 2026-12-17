@@ -12,6 +12,7 @@ use super::*;
 use crate::policy::FnPolicy;
 use crate::sc_port_change::{ScPortChangeContext, ScPortChangeKind as Kind, ScPortKindCounters};
 use bacnet_objects::command::CommandObject;
+use bacnet_objects::host::ScPortPublication;
 use bacnet_objects::network_port::{NetworkPortObject, ScPortOrigin, ScPortSnapshot};
 use bacnet_services::device_mgmt::ReinitializeDeviceRequest;
 use bacnet_types::constructed::{BACnetActionCommand, BACnetActionList};
@@ -93,7 +94,7 @@ struct Built {
     /// them.
     only_accepts: bool,
     /// What the certificate Files hold when published.
-    pems: bacnet_objects::database::ScCertificatePems,
+    pems: bacnet_objects::host::ScCertificatePems,
     /// Set, the ports are left for the test to take as a start takes
     /// them (`Site::start`), and this is what the link names as the
     /// certificates it was built with, and what storage holds beforehand.
@@ -170,8 +171,7 @@ async fn site_built(policy: Option<FnPolicy>, built: Built) -> Site {
             db.add(Box::new(third.unwrap())).unwrap();
         }
         let view: Arc<dyn ScPortStatus> = link.clone();
-        db.publish_sc_ports_internal(Some(view), &pems, [0; 16])
-            .unwrap();
+        db.publish_sc_ports(Some(view), &pems, [0; 16]).unwrap();
         f.server.serving = Some(bacnet_objects::host::HostedDatabase::serve(&*db));
     }
     link.guards.watch(&f.server.db);

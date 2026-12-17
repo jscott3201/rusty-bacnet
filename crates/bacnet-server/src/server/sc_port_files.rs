@@ -11,7 +11,7 @@
 
 use bacnet_objects::database::ObjectDatabase;
 use bacnet_objects::file::FileWriteStart;
-use bacnet_objects::network_port::ScCertificateWrite;
+use bacnet_objects::host::{ScCertificateFileSteps, ScCertificateWrite};
 use bacnet_services::file::{AtomicWriteFileRequest, FileWriteAccessMethod};
 use bacnet_transport::port::TransportPort;
 use bacnet_types::enums::{ErrorClass, ErrorCode};
@@ -83,7 +83,7 @@ pub(in crate::server) async fn decide_file_write<T: TransportPort + 'static>(
     let found = match &request {
         Some(request) => {
             let file = request.file_identifier;
-            let target = services.db.read().await.sc_certificate_file_internal(&file);
+            let target = services.db.read().await.sc_certificate_file(&file);
             target.map(|target| (file, None, target))
         }
         None => None,
@@ -132,7 +132,7 @@ impl ScPortWrites {
         start: FileWriteStart,
         data: &[u8],
     ) -> Option<Result<u64, Error>> {
-        let target = db.sc_certificate_file_internal(&file)?;
+        let target = db.sc_certificate_file(&file)?;
         if target.hub_lent {
             self.gate.refuse_hub_lent(&target);
             return Some(Err(Error::protocol(
@@ -143,7 +143,7 @@ impl ScPortWrites {
         let write = ScCertificateWrite::Stream { start, data };
         Some(
             self.token((file, None, target))
-                .and_then(|(token, _)| db.apply_sc_certificate_write_internal(token, &file, write)),
+                .and_then(|(token, _)| db.apply_sc_certificate_write(token, &file, write)),
         )
     }
 }

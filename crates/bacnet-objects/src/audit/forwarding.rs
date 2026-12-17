@@ -7,6 +7,7 @@ use bytes::Bytes;
 
 use super::held::MAX_HELD_NOTIFICATION_OCTETS;
 use super::{AuditLogObject, AuditReporterStatus};
+use crate::host::AuditStatusUpdates;
 use crate::sync::Mutex;
 
 /// Instance-owned, memory-only forwarding configuration and delivery health.

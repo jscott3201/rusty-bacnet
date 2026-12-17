@@ -41,7 +41,8 @@ use std::future::Future;
 use bacnet_device_core::write::local::{self, LocalChange, LocalCommandSource, Observed};
 use bacnet_encoding::constructed::sc_port::decode_health;
 use bacnet_objects::file::FileWriteStart;
-use bacnet_objects::network_port::{ScPortChangeKind as Kind, ScPortTarget};
+use bacnet_objects::host::{ScCertificateFileSteps, ScPortChangeSteps, ScPortReads, ScPortTarget};
+use bacnet_objects::network_port::ScPortChangeKind as Kind;
 use bacnet_types::constructed::BACnetHealth;
 use bacnet_types::enums::NetworkPortCommand;
 
@@ -205,14 +206,14 @@ impl<T: TransportPort + 'static> Call<T> {
     /// said changes can be activated, and the port takes them now.
     fn check(&self, db: &ObjectDatabase) -> Result<(), ScPortApiError> {
         let instance = self.instance();
-        if db.sc_port_snapshot_internal(&self.port).is_none() {
+        if db.sc_port_snapshot(&self.port).is_none() {
             return Err(ScPortApiError::UnknownPort { instance });
         }
         let activation = self.gate.activation();
         if !activation.activates() {
             return Err(ScPortApiError::ActivationOff(activation));
         }
-        if db.sc_port_copy_internal(&self.port).is_none() {
+        if db.sc_port_copy(&self.port).is_none() {
             return Err(ScPortApiError::TakesNoChanges { instance });
         }
         Ok(())
@@ -226,7 +227,7 @@ impl<T: TransportPort + 'static> Call<T> {
         property: PropertyIdentifier,
         value: &PropertyValue,
     ) -> Result<ScPortTarget, ScPortApiError> {
-        match db.sc_port_change_kind_internal(&self.port, property, value) {
+        match db.sc_port_change_kind(&self.port, property, value) {
             Ok(Some(target)) => Ok(target),
             Ok(None) => Err(refused(
                 ErrorClass::PROPERTY,
@@ -272,12 +273,12 @@ impl<T: TransportPort + 'static> Call<T> {
         let (file, target) = {
             let db = self.db.read().await;
             self.check(&db)?;
-            let file = db.sc_certificate_file_of_internal(&self.port, kind);
+            let file = db.sc_certificate_file_of(&self.port, kind);
             let file =
                 file.ok_or_else(|| refused(ErrorClass::PROPERTY, ErrorCode::WRITE_ACCESS_DENIED))?;
             let instance = self.instance();
             let target = db
-                .sc_certificate_file_internal(&file)
+                .sc_certificate_file(&file)
                 .ok_or(ScPortApiError::TakesNoChanges { instance })?;
             if target.hub_lent {
                 self.gate.refuse_hub_lent(&target);
@@ -371,7 +372,7 @@ impl<T: TransportPort + 'static> Call<T> {
             self.check(&db)?;
             let target = self.row_target(&db, property, &value)?;
             let instance = self.instance();
-            let copy = db.sc_port_copy_internal(&self.port);
+            let copy = db.sc_port_copy(&self.port);
             (
                 target,
                 copy.ok_or(ScPortApiError::TakesNoChanges { instance })?,
@@ -410,7 +411,7 @@ impl<T: TransportPort + 'static> Call<T> {
         let pending = {
             let db = self.db.read().await;
             self.check(&db)?;
-            let mut pending = db.sc_ports_pending_internal();
+            let mut pending = db.sc_ports_pending();
             pending.retain(|pending| pending.port == self.port);
             pending
         };

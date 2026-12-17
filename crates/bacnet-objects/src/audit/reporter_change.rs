@@ -1,7 +1,7 @@
 //! Object-owned configuration snapshots and the active target mutation boundary.
 use super::*;
 use crate::clock::ClockFrame;
-use crate::host::{AuditReporterRuntime, AuditReporterState, AuditWriteSource};
+use crate::host::{AuditReporterRuntime, AuditReporterState, AuditStatusUpdates, AuditWriteSource};
 
 /// One coherent Reporter property snapshot. Runtime readers never mutate it.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -4,6 +4,7 @@
 //! Files.
 use super::*;
 use crate::device_identity::{NetworkPortEntry, check_sc_link_ports, is_sc_type};
+use crate::host::ScPortPublication;
 use crate::network_port::{CertificateFile, CertificateKind, NetworkPortObject};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::PropertyIdentifier as P;
@@ -14,7 +15,7 @@ use bacnet_types::sc_port::ScPortStatus;
 /// The PEM text of the certificates a BACnet/SC link presents and trusts,
 /// for the Files its port names. Public material only: the operational
 /// certificate, up to two issuers and a signing request, never a key.
-#[doc(hidden)]
+/// [`ScPortPublication::publish_sc_ports`] puts them in the Files.
 #[derive(Clone, Debug, Default)]
 pub struct ScCertificatePems {
     /// The operational certificate, one PEM block.
@@ -53,7 +54,7 @@ impl ObjectDatabase {
             .as_mut()
             .as_stored_any_mut(crate::traits::ObjectStorageAccess(()))
             .downcast_mut::<NetworkPortObject>()
-            .filter(|port| port.is_sc_internal())
+            .filter(|port| port.is_sc())
     }
 
     /// The identifiers of the built-in BACnet/SC ports held.
@@ -65,7 +66,7 @@ impl ObjectDatabase {
                     object
                         .as_stored_any(crate::traits::ObjectStorageAccess(()))
                         .downcast_ref::<NetworkPortObject>()
-                        .is_some_and(NetworkPortObject::is_sc_internal)
+                        .is_some_and(NetworkPortObject::is_sc)
                 })
             })
             .collect()
@@ -125,27 +126,14 @@ impl ObjectDatabase {
             if let Some(mut device) =
                 (self.objects.get_mut(&oid)).and_then(|object| object.device_authority())
             {
-                device.set_sc_port_held_internal(held);
+                device.set_sc_port_held(held);
             }
         }
     }
+}
 
-    /// The start check of the database a device serves (#2852), the one
-    /// an application supplies included. On or `beside_sc_link`, its
-    /// Network Port objects are held to the rule the identity's entries
-    /// are ([`check_sc_link_ports`](crate::device_identity::check_sc_link_ports)):
-    /// a VIRTUAL port with a six-octet MAC is refused by name, and with
-    /// `vmac` known, a BACnet/SC port built with another VMAC. On any
-    /// link, a database holding a BACnet/SC port needs the identity's
-    /// `device_uuid` to be set (Table 12-13, footnote 21).
-    ///
-    /// At claim 24 and later a BACnet/SC port is the bundled
-    /// [`NetworkPortObject`], whose settings and certificate Files the
-    /// server can change: an application's own Network Port type that reads
-    /// as one is refused by name, and so is a database that holds none
-    /// beside a BACnet/SC link.
-    #[doc(hidden)]
-    pub fn check_sc_ports_internal(
+impl ScPortPublication for ObjectDatabase {
+    fn check_sc_ports(
         &self,
         beside_sc_link: bool,
         vmac: Option<&[u8]>,
@@ -169,49 +157,7 @@ impl ObjectDatabase {
         self.check_sc_ports_are_bundled(beside_sc_link)
     }
 
-    /// The last rule of [`check_sc_ports_internal`](Self::check_sc_ports_internal).
-    fn check_sc_ports_are_bundled(&self, beside_sc_link: bool) -> Result<(), Error> {
-        if self.protocol_revision < ProtocolRevision::R24 {
-            return Ok(());
-        }
-        let own_type = self.find_by_type(ObjectType::NETWORK_PORT).into_iter();
-        let own_type = own_type
-            .filter(|oid| self.builtin_sc_port(oid).is_none())
-            .find(|oid| self.objects.get(oid).is_some_and(reads_as_sc_port));
-        if let Some(oid) = own_type {
-            return Err(Error::InvalidConfig(
-                Refusal::new(
-                    "Network Port {} reads as a BACnet/SC port and is the application's own \
-                     type, whose settings and certificate Files the server can't change: at \
-                     protocol revision 24 and later use NetworkPortObject::new_sc, or claim 23",
-                )
-                .with_value(u64::from(oid.instance_number())),
-            ));
-        }
-        if beside_sc_link {
-            let held = !self.sc_port_oids().is_empty();
-            return crate::network_port::check_sc_link_has_port(self.protocol_revision, held);
-        }
-        Ok(())
-    }
-
-    /// Publish the BACnet/SC ports held, once their link has started: lend
-    /// each `status`, the link's view (`None` for a link that lends none),
-    /// and, at claim 24 and later, add its four certificate Files holding
-    /// `pems`. A database with a clock
-    /// ([`set_clock_reader`](Self::set_clock_reader)) lends the link that
-    /// clock, to date its connection records with, and lends it again
-    /// when a later reader is bound; with none nothing is lent, and their
-    /// times read unspecified until one is bound. Taking the reader away
-    /// afterwards takes the link's clock away too. A File replaces one a
-    /// previous start added; an instance another object holds is refused,
-    /// and so is one two ports name. A link whose device UUID is not
-    /// `device_uuid`, the identity's, is refused too when both are set.
-    /// Every File is checked as [`add`](Self::add) will take it before the
-    /// first is changed, and nothing is lent before every check passes, so
-    /// a refusal leaves the ports and the database as they were.
-    #[doc(hidden)]
-    pub fn publish_sc_ports_internal(
+    fn publish_sc_ports(
         &mut self,
         status: Option<Arc<dyn ScPortStatus>>,
         pems: &ScCertificatePems,
@@ -236,7 +182,7 @@ impl ObjectDatabase {
                 let port = object
                     .as_stored_any(crate::traits::ObjectStorageAccess(()))
                     .downcast_ref::<NetworkPortObject>()
-                    .and_then(NetworkPortObject::sc_profile_internal)
+                    .and_then(NetworkPortObject::sc_profile)
                     .expect("listed SC port");
                 let instances = port.certificate_files.instances();
                 for ((instance, kind), pem) in instances
@@ -271,14 +217,42 @@ impl ObjectDatabase {
             bacnet_types::sc_port::ScPortCertificatePems::new(operational, [first, second]);
         for oid in &ports {
             if let Some(port) = self.builtin_sc_port_mut(oid) {
-                port.lend_sc_status_internal(status.clone());
+                port.lend_sc_status(status.clone());
                 port.sc_certificates_published(in_effect.clone());
             }
         }
         self.sc_ports_mark_shared();
         self.sc_certificate_files_follow_ports();
         if self.clocks.clock.is_some() {
-            self.lend_sc_clock_internal();
+            self.lend_sc_clock();
+        }
+        Ok(())
+    }
+}
+
+impl ObjectDatabase {
+    /// The last rule of [`check_sc_ports`](ScPortPublication::check_sc_ports).
+    fn check_sc_ports_are_bundled(&self, beside_sc_link: bool) -> Result<(), Error> {
+        if self.protocol_revision < ProtocolRevision::R24 {
+            return Ok(());
+        }
+        let own_type = self.find_by_type(ObjectType::NETWORK_PORT).into_iter();
+        let own_type = own_type
+            .filter(|oid| self.builtin_sc_port(oid).is_none())
+            .find(|oid| self.objects.get(oid).is_some_and(reads_as_sc_port));
+        if let Some(oid) = own_type {
+            return Err(Error::InvalidConfig(
+                Refusal::new(
+                    "Network Port {} reads as a BACnet/SC port and is the application's own \
+                     type, whose settings and certificate Files the server can't change: at \
+                     protocol revision 24 and later use NetworkPortObject::new_sc, or claim 23",
+                )
+                .with_value(u64::from(oid.instance_number())),
+            ));
+        }
+        if beside_sc_link {
+            let held = !self.sc_port_oids().is_empty();
+            return crate::network_port::check_sc_link_has_port(self.protocol_revision, held);
         }
         Ok(())
     }
@@ -296,13 +270,13 @@ impl ObjectDatabase {
     /// A hub lent to a port's declaration is lent the same clock, for the
     /// records it keeps of its connections and of the requests it refused;
     /// a port added with one after the reader was bound is lent it then.
-    pub(super) fn lend_sc_clock_internal(&mut self) {
+    pub(super) fn lend_sc_clock(&mut self) {
         for oid in self.sc_port_oids() {
             self.lend_sc_clock_to(&oid);
         }
     }
 
-    /// [`lend_sc_clock_internal`](Self::lend_sc_clock_internal) for the
+    /// [`lend_sc_clock`](Self::lend_sc_clock) for the
     /// port `oid`, if it is a BACnet/SC port.
     fn lend_sc_clock_to(&mut self, oid: &ObjectIdentifier) {
         let clock = self.clocks.clock.clone();
@@ -316,10 +290,10 @@ impl ObjectDatabase {
         let Some(port) = self.builtin_sc_port_mut(oid) else {
             return;
         };
-        if let Some(status) = port.sc_status_internal() {
+        if let Some(status) = port.sc_status() {
             status.lend_clock(lent());
         }
-        if let Some(hub) = port.sc_hub_function_internal() {
+        if let Some(hub) = port.sc_hub_function() {
             hub.status().lend_clock(lent());
         }
     }
@@ -436,9 +410,9 @@ fn port_entry(object: &(dyn BACnetObject + 'static), network_type: u32) -> Netwo
     let builtin = object
         .as_stored_any(crate::traits::ObjectStorageAccess(()))
         .downcast_ref::<NetworkPortObject>()
-        .filter(|port| port.is_sc_internal());
+        .filter(|port| port.is_sc());
     let mac = match builtin {
-        Some(port) => port.configured_mac_internal().clone(),
+        Some(port) => port.configured_mac().clone(),
         None => match object.read_property(P::MAC_ADDRESS, None) {
             Ok(PropertyValue::OctetString(mac)) => MacAddr::from_slice(&mac),
             _ => MacAddr::new(),

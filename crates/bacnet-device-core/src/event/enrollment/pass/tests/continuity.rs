@@ -9,10 +9,10 @@ use bacnet_objects::binary::BinaryInputObject;
 use bacnet_objects::event_enrollment::{
     EventEnrollmentEvalState, EventEnrollmentObject, EventEnrollmentPending,
 };
+use bacnet_objects::host::EnrollmentEval;
 use bacnet_objects::host::EventNumbers;
 use bacnet_objects::property_metadata::PropertyMetadata;
 use bacnet_objects::traits::BACnetObject;
-use bacnet_objects::traits::EnrollmentEval;
 use bacnet_types::constructed::{
     BACnetDeviceObjectPropertyReference, BACnetEventParameter, BACnetPropertyStates,
     ChangeOfValueCriteria, FaultParameters,

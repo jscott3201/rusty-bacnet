@@ -49,8 +49,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bacnet_device_core::write::Unfinished;
-use bacnet_objects::command::{CommandRun, RunPlan, WriteFailure};
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::{CommandRun, RunPlan, WriteFailure};
 use bacnet_objects::traits::BACnetObject;
 use bacnet_types::constructed::{BACnetActionCommand, BACnetDeviceObjectPropertyReference};
 use bacnet_types::error::Error;

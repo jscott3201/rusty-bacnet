@@ -28,6 +28,7 @@
 //! [`extra_candidates`] and [`prerequisite`] are the targeted pass's
 //! values for rows that take only particular ones.
 
+use bacnet_objects::host::NetworkPorts;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -415,11 +416,11 @@ fn bbmd_port(database: &mut ObjectDatabase, oid: ObjectIdentifier) -> Arc<()> {
         .expect("a valid B/IP configuration");
     database.add(Box::new(port)).expect("a lone port");
     let (_, lease) = database
-        .reserve_bip_port_internal(oid, [127, 0, 0, 1], 47808)
+        .reserve_bip_port(oid, [127, 0, 0, 1], 47808)
         .expect("the configured address");
     let tables: Arc<dyn BbmdTables> = Arc::new(Tables);
     database
-        .publish_bip_port_internal(
+        .publish_bip_port(
             oid,
             [127, 0, 0, 1],
             47808,
@@ -430,10 +431,10 @@ fn bbmd_port(database: &mut ObjectDatabase, oid: ObjectIdentifier) -> Arc<()> {
         )
         .expect("the reserved bind");
     database
-        .set_network_port_multicast_internal(oid, Some(Arc::new(Group)))
+        .set_network_port_multicast(oid, Some(Arc::new(Group)))
         .expect("the registered port");
     database
-        .set_network_port_activation_internal(oid, true)
+        .set_network_port_activation(oid, true)
         .expect("the registered port");
     lease
 }

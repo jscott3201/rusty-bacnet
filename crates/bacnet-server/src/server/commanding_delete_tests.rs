@@ -247,7 +247,7 @@ async fn timer_deleted_while_its_start_writes_wait_on_another_device_writes_no_m
 #[tokio::test(start_paused = true)]
 async fn the_server_host_refuses_a_write_for_a_stale_run_under_its_guard() {
     use crate::command_lists::RunHost;
-    use bacnet_objects::command::{CommandRun, RunPlan};
+    use bacnet_objects::host::{CommandRun, RunPlan};
     let h = Harness::start_with(ServerConfig::default(), |db| {
         outputs(db);
         db.add(Box::new(CommandObject::new(1, "CMD-1").unwrap()))

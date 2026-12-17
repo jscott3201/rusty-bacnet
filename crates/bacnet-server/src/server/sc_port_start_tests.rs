@@ -15,6 +15,7 @@ use crate::server::test_transport::TestTransport;
 use crate::server::warn_spy::WarnSpy;
 use bacnet_objects::DeviceIdentity;
 use bacnet_objects::device_identity::{NetworkPortEntry, build_database_with_extra};
+use bacnet_objects::host::ScPortReads;
 use bacnet_objects::network_port::ScCertificateFiles;
 use bacnet_types::data_link::DataLink;
 
@@ -121,7 +122,7 @@ async fn a_start_runs_what_storage_holds() {
     assert_eq!(certificates.issuers, stored().issuer_certificates);
     let db = server.db.read().await;
     // Direct initiate is off as stored; below claim 24 no row shows it.
-    assert_eq!(db.sc_port_snapshot_internal(&port()), Some(stored()));
+    assert_eq!(db.sc_port_snapshot(&port()), Some(stored()));
     drop(db);
     assert_eq!(store.saves(), 0, "nothing to probe below claim 24");
     assert_eq!(
@@ -336,7 +337,7 @@ async fn site_at_start(
     stored: Option<ScPortSnapshot>,
 ) -> Site {
     let built = Built {
-        pems: bacnet_objects::database::ScCertificatePems {
+        pems: bacnet_objects::host::ScCertificatePems {
             operational: Some(pem("UHVibGlzaGVk")),
             issuers: [None, None],
             signing_request: None,
@@ -408,7 +409,7 @@ async fn with_nothing_stored_the_probe_keeps_what_the_link_was_built_with() {
     );
     assert_eq!(site.file_holds(0).await, built_with().operational);
     let db = site.f.server.db.read().await;
-    assert_eq!(db.sc_port_snapshot_internal(&port()), Some(configured));
+    assert_eq!(db.sc_port_snapshot(&port()), Some(configured));
     drop(db);
     assert!(site.f.server.sc_port_activation().activates());
     let pics = (site.f.server)
@@ -587,7 +588,7 @@ fn stop_with_no_save_counted_arms_no_timer() {
 async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
     let lent = |stored, built_with| Built {
         hub: true,
-        pems: bacnet_objects::database::ScCertificatePems {
+        pems: bacnet_objects::host::ScCertificatePems {
             operational: Some(pem("UHVibGlzaGVk")),
             issuers: [None, None],
             signing_request: None,
@@ -606,8 +607,8 @@ async fn a_port_that_lends_its_hub_takes_only_the_stored_settings() {
     assert_eq!(asked.certificates.as_ref(), Some(&built));
     assert_eq!(asked.direct_initiate, Some(false), "the stored setting");
     let db = site.f.server.db.read().await;
-    assert_eq!(db.sc_port_certificates_internal(&port()), Some(&built));
-    assert_eq!(db.sc_port_snapshot_internal(&port()), Some(stored()));
+    assert_eq!(db.sc_port_certificates(&port()), Some(&built));
+    assert_eq!(db.sc_port_snapshot(&port()), Some(stored()));
     drop(db);
     assert_eq!(site.store.saves(), 1);
     assert_eq!(site.store.stored(port()), Some(stored()));

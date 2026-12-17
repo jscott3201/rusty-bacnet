@@ -4,7 +4,9 @@ use super::notification_transactions::{
 };
 use super::*;
 use bacnet_device_core::write::{WriteCommitObserver, WriteTarget};
-use bacnet_objects::host::{AuditPolicyResolution, AuditReporterState, AuditReporterStatus};
+use bacnet_objects::host::{
+    AuditPolicyResolution, AuditReporterState, AuditReporterStatus, AuditStatusUpdates,
+};
 use bacnet_services::audit::AuditNotificationRequest;
 use bacnet_types::constructed::{
     AuditPropertyReference, BACnetAddress, BACnetAuditNotification, BACnetRecipient,

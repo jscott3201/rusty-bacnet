@@ -3,6 +3,7 @@
 //! handler when the dry run refuses them, and after it on a late race.
 //! The port's tables are a fake whose answers the test sets.
 
+use bacnet_objects::host::NetworkPorts;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::network_port_mode_tests::port_oid;
@@ -67,14 +68,13 @@ fn database(tables: &Arc<Tables>) -> (RwLock<ObjectDatabase>, Arc<()>) {
     ))
     .unwrap();
     let (_, lease) = db
-        .reserve_bip_port_internal(port_oid(), [127, 0, 0, 1], 47808)
+        .reserve_bip_port(port_oid(), [127, 0, 0, 1], 47808)
         .unwrap();
     let view: Arc<dyn BbmdTables> = tables.clone();
     let mode = BipPortMode::Bbmd { tables: Some(view) };
-    db.publish_bip_port_internal(port_oid(), [127, 0, 0, 1], 47808, 1476, mode)
+    db.publish_bip_port(port_oid(), [127, 0, 0, 1], 47808, 1476, mode)
         .unwrap();
-    db.set_network_port_activation_internal(port_oid(), true)
-        .unwrap();
+    db.set_network_port_activation(port_oid(), true).unwrap();
     db.get_mut(&port_oid())
         .unwrap()
         .write_property(

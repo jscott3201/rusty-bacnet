@@ -48,7 +48,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bacnet_device_core::write::{WriteTarget, gate_and_decode_write, relinquish};
 use bacnet_encoding::npdu::NpduAddress;
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_objects::network_port::{ScPortChange, ScPortChangeKind, ScPortTarget, ScPortVerdict};
+use bacnet_objects::host::{
+    ScCertificateFileSteps, ScPortChange, ScPortChangeSteps, ScPortTarget, ScPortVerdict,
+};
+use bacnet_objects::network_port::ScPortChangeKind;
 use bacnet_services::wpm::{WritePropertyMultipleCursor, WritePropertyMultipleEvent};
 use bacnet_services::write_property::WritePropertyRequest;
 use bacnet_transport::port::{TransportPort, TransportProvenance};
@@ -204,7 +207,7 @@ impl ScPortGate {
             saves,
         } = started;
         let files = match owner {
-            Some(_) => db.sc_certificate_file_instances_internal(),
+            Some(_) => db.sc_certificate_file_instances(),
             None => Vec::new(),
         };
         Self {
@@ -404,7 +407,7 @@ impl ScPortGate {
         kind: ScPortChangeKind,
     ) -> Option<ScPortChange<'_>> {
         let owner = self.owner.as_ref()?;
-        Some(ScPortChange::new_internal(owner, port, kind))
+        Some(ScPortChange::new(owner, port, kind))
     }
 }
 
@@ -459,7 +462,7 @@ async fn validated(db: &RwLock<ObjectDatabase>, decided: &mut [Decided]) {
     let validates = ScPortChangeKind::Command(NetworkPortCommand::VALIDATE_CHANGES);
     for decided in decided.iter_mut() {
         if decided.answer == Answer::Allowed && decided.target.kind == validates {
-            let copy = db.read().await.sc_port_copy_internal(&decided.target.port);
+            let copy = db.read().await.sc_port_copy(&decided.target.port);
             decided.verdict = copy.map(|copy| copy.validate());
         }
     }
@@ -475,7 +478,7 @@ fn recognise(
     value: &[u8],
 ) -> Option<Recognised> {
     let value = gate_and_decode_write(db.get(&oid)?, property, index, value).ok()?;
-    let target = db.sc_port_change_kind_internal(&oid, property, &value);
+    let target = db.sc_port_change_kind(&oid, property, &value);
     Some((oid, Some(property), target.ok()??))
 }
 
@@ -521,7 +524,7 @@ pub(in crate::server) fn decide_attempts<'a, T: TransportPort + 'static>(
                 };
                 // An error here is a Command value that is no enumeration:
                 // the guarded pass answers it, and the walk goes on.
-                if let Ok(Some(target)) = db.sc_port_change_kind_internal(&oid, property, &value) {
+                if let Ok(Some(target)) = db.sc_port_change_kind(&oid, property, &value) {
                     found.push((oid, Some(property), target));
                 }
             }
@@ -584,7 +587,7 @@ impl ScPortWrites {
         write: WriteTarget<'_>,
         value: &PropertyValue,
     ) -> Option<Result<(), Error>> {
-        match db.sc_port_change_kind_internal(&write.oid, write.property, value) {
+        match db.sc_port_change_kind(&write.oid, write.property, value) {
             Ok(Some(target)) => Some(self.change(db, write, value, target)),
             Ok(None) => None,
             Err(_) if relinquish::is_null_octets(write.value) => {
@@ -615,7 +618,7 @@ impl ScPortWrites {
             ));
         }
         let (token, verdict) = self.token((write.oid, Some(write.property), target))?;
-        db.apply_sc_port_change_internal(token, &write.oid, write.property, value, verdict)
+        db.apply_sc_port_change(token, &write.oid, write.property, value, verdict)
     }
 
     /// The token for the change `found`, under the write guard, when the

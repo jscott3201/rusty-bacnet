@@ -104,11 +104,11 @@ pub enum EventTransition {
 
 /// Object-owned GetEnrollmentSummary event capability.
 ///
-/// This internal projection identifies the object's one configured or implied
-/// event algorithm and the coordinate of its latest successful commit. It does
-/// not expose detector state or treat the CHANGE_OF_RELIABILITY notification
-/// override as a second event algorithm.
-#[doc(hidden)]
+/// What an object returns from
+/// [`EventReporting::enrollment_summary_capability`](crate::traits::EventReporting::enrollment_summary_capability):
+/// its one configured or implied event algorithm and the coordinate of its
+/// latest successful commit. It does not expose detector state or treat the
+/// CHANGE_OF_RELIABILITY notification override as a second event algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnrollmentSummaryCapability {
     /// Configured or object-type-implied event algorithm.

@@ -14,6 +14,7 @@ use bacnet_encoding::apdu::encode_apdu;
 use bacnet_objects::DeviceIdentity;
 use bacnet_objects::analog::AnalogInputObject;
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::NetworkPorts;
 use bacnet_objects::multistate::MultiStateValueObject;
 use bacnet_objects::network_port::{BipPortConfig, NetworkPortObject};
 use bacnet_types::MacAddr;
@@ -52,14 +53,12 @@ fn refusals() -> Vec<(&'static str, &'static str, Error)> {
         NetworkPortObject::new_bip(1, "Port", BipPortConfig::default()).unwrap(),
     ))
     .unwrap();
-    let (_, lease) = db.reserve_bip_port_internal(port, [0; 4], 47808).unwrap();
-    let held = db
-        .reserve_bip_port_internal(port, [0; 4], 47808)
-        .unwrap_err();
+    let (_, lease) = db.reserve_bip_port(port, [0; 4], 47808).unwrap();
+    let held = db.reserve_bip_port(port, [0; 4], 47808).unwrap_err();
     drop(lease);
     let device = ObjectIdentifier::new(ObjectType::DEVICE, 1).unwrap();
     let not_a_port = ObjectDatabase::new()
-        .reserve_bip_port_internal(device, [0; 4], 47808)
+        .reserve_bip_port(device, [0; 4], 47808)
         .unwrap_err();
     let point = AnalogInputObject::new(1, "AI", EngineeringUnits::NO_UNITS).unwrap();
     let no_flags = PreparedFlags {

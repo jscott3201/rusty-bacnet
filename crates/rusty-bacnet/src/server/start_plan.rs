@@ -172,11 +172,7 @@ impl StartPlan {
         }
         audit_configuration::apply_audit_log_parents(&mut pending, &audit.log_parents)?;
         for object in pending.iter() {
-            if object
-                .audit_log()
-                .and_then(|log| log.forwarding())
-                .is_some()
-            {
+            if object.audit_log_forwarding().is_some() {
                 audit_configuration::pending_audit_log_index(&pending, object.object_identifier())?;
             }
         }

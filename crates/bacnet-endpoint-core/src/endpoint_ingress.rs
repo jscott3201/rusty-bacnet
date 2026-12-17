@@ -763,7 +763,7 @@ impl<T: TransportPort + 'static> crate::host::NodeIngress for EndpointIngress<T>
         self.network
             .as_mut()
             .ok_or_else(|| started_once("missing network"))?
-            .retain_network_port_lease_internal(lease)
+            .retain_network_port_lease(lease)
     }
 
     async fn start_with_server_seat(

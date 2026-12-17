@@ -2,7 +2,7 @@
 //! the database holds.
 
 use super::*;
-use bacnet_objects::host::AuditReporterState;
+use bacnet_objects::host::{AuditReporterState, AuditStatusUpdates};
 use bacnet_services::object_mgmt::{CreateObjectRequest, DeleteObjectRequest};
 
 impl Request<'_> {

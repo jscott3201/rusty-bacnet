@@ -1,4 +1,5 @@
 use super::*;
+use bacnet_objects::host::ScPortStartup;
 
 #[cfg(test)]
 #[path = "sc_dcc_mtls_tests.rs"]
@@ -231,7 +232,7 @@ impl ScServerBuilder {
                 &[],
                 Some(&self.vmac),
             )?;
-            let ports = db.sc_ports_at_start_internal();
+            let ports = db.sc_ports_at_start();
             let link = port_tls.before_dial(settings);
             super::sc_port_start::restore_before_dial(&ports, &self.config, &link).await?;
             port_tls.connect(&self.hub_url, self.vmac).await

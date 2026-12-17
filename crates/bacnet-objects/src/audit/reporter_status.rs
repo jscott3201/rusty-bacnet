@@ -1,9 +1,13 @@
 use super::AuditReporterConfiguration;
+use crate::host::AuditStatusUpdates;
 use crate::sync::Mutex;
 
 use bacnet_types::enums::Reliability;
 
-/// Internal, object-instance-owned delivery health, independent of BACnet writes.
+/// An Audit Reporter's configuration and delivery health, which the
+/// Reporter shares with the runtime that reports for it, apart from what
+/// BACnet writes change. Reading it is these methods; an Audit runtime
+/// changes it through [`AuditStatusUpdates`].
 #[derive(Default)]
 pub struct AuditReporterStatus(pub(super) Mutex<State>);
 
@@ -36,68 +40,6 @@ impl AuditReporterStatus {
     pub(super) fn confirmed(&self) -> bool {
         self.0.lock().configuration.confirmed
     }
-    /// Prepare all consequences before committing the complete configuration once.
-    pub fn commit_configuration<R>(
-        &self,
-        next: AuditReporterConfiguration,
-        prepare: impl FnOnce(AuditDeliveryToken) -> Result<R, bacnet_types::error::Error>,
-    ) -> Result<R, bacnet_types::error::Error> {
-        let mut state = self.0.lock();
-        if state.configuration == next {
-            return prepare(AuditDeliveryToken {
-                configuration: state.configuration_epoch,
-                failure: state.failure_epoch,
-            });
-        }
-        let configuration = state
-            .configuration_epoch
-            .checked_add(1)
-            .filter(|v| *v != u64::MAX)
-            .ok_or_else(|| {
-                bacnet_types::error::Error::limit_reached("audit generation exhausted")
-            })?;
-        let capture = state.capture_revision.checked_add(1).ok_or_else(|| {
-            bacnet_types::error::Error::limit_reached("audit capture revision exhausted")
-        })?;
-        let result = prepare(AuditDeliveryToken {
-            configuration,
-            failure: state.failure_epoch,
-        })?;
-        state.capture_revision = capture;
-        state.configuration = next;
-        state.configuration_epoch = configuration;
-        Ok(result)
-    }
-    /// Note whether another enabled Reporter monitors an object this one
-    /// does, which is a CONFIGURATION_ERROR.
-    pub fn set_overlap(&self, overlap: bool) {
-        self.0.lock().overlap = overlap;
-    }
-    /// Reserve the next configuration and both delivery tokens atomically with
-    /// a synchronous recipient commit. A failed preparation leaves health and
-    /// configuration untouched. The closure must not reenter status or a queue.
-    pub fn commit_recipient_change<R>(
-        &self,
-        commit: impl FnOnce(bool, AuditDeliveryToken) -> Result<R, bacnet_types::error::Error>,
-    ) -> Result<R, bacnet_types::error::Error> {
-        let mut state = self.0.lock();
-        let configuration = state
-            .configuration_epoch
-            .checked_add(1)
-            .filter(|epoch| *epoch != u64::MAX)
-            .ok_or_else(|| {
-                bacnet_types::error::Error::limit_reached("audit generation exhausted")
-            })?;
-        let token = AuditDeliveryToken {
-            configuration,
-            failure: state.failure_epoch,
-        };
-        let result = commit(state.configuration.confirmed, token)?;
-        state.configuration_epoch = configuration;
-        state.configured = true;
-        state.communication_failure = false;
-        Ok(result)
-    }
 
     /// Invalidate snapshots on actual configuration or database membership changes.
     pub(crate) fn configuration_changed(&self) {
@@ -127,20 +69,6 @@ impl AuditReporterStatus {
             .filter(|v| *v != u64::MAX)
             .ok_or_else(|| bacnet_types::error::Error::limit_reached("audit generation exhausted"))
     }
-    /// Publish a previously checked rotation under the owning commit lock.
-    pub fn commit_recipient_epoch(&self, next: u64) {
-        let mut state = self.0.lock();
-        assert_eq!(state.configuration_epoch.checked_add(1), Some(next));
-        state.configuration_epoch = next;
-        state.configured = true;
-        state.communication_failure = false;
-    }
-
-    /// Update destination/configuration availability without hiding send failures.
-    pub fn set_configured(&self, configured: bool) {
-        self.0.lock().configured = configured;
-    }
-
     /// Snapshot failure identity before a delivery is admitted.
     pub fn begin_delivery(&self) -> AuditDeliveryToken {
         let state = self.0.lock();
@@ -171,8 +99,91 @@ impl AuditReporterStatus {
             })
     }
 
-    /// A success cannot clear a failure that happened after this send began.
-    pub fn complete_delivery(&self, epoch: AuditDeliveryToken, success: bool) {
+    pub(super) fn reliability(&self) -> Reliability {
+        let state = self.0.lock();
+        if !state.configured || state.overlap {
+            Reliability::CONFIGURATION_ERROR
+        } else if state.communication_failure {
+            Reliability::COMMUNICATION_FAILURE
+        } else {
+            Reliability::NO_FAULT_DETECTED
+        }
+    }
+}
+
+impl AuditStatusUpdates for AuditReporterStatus {
+    fn commit_configuration<R>(
+        &self,
+        next: AuditReporterConfiguration,
+        prepare: impl FnOnce(AuditDeliveryToken) -> Result<R, bacnet_types::error::Error>,
+    ) -> Result<R, bacnet_types::error::Error> {
+        let mut state = self.0.lock();
+        if state.configuration == next {
+            return prepare(AuditDeliveryToken {
+                configuration: state.configuration_epoch,
+                failure: state.failure_epoch,
+            });
+        }
+        let configuration = state
+            .configuration_epoch
+            .checked_add(1)
+            .filter(|v| *v != u64::MAX)
+            .ok_or_else(|| {
+                bacnet_types::error::Error::limit_reached("audit generation exhausted")
+            })?;
+        let capture = state.capture_revision.checked_add(1).ok_or_else(|| {
+            bacnet_types::error::Error::limit_reached("audit capture revision exhausted")
+        })?;
+        let result = prepare(AuditDeliveryToken {
+            configuration,
+            failure: state.failure_epoch,
+        })?;
+        state.capture_revision = capture;
+        state.configuration = next;
+        state.configuration_epoch = configuration;
+        Ok(result)
+    }
+
+    fn set_overlap(&self, overlap: bool) {
+        self.0.lock().overlap = overlap;
+    }
+
+    fn commit_recipient_change<R>(
+        &self,
+        commit: impl FnOnce(bool, AuditDeliveryToken) -> Result<R, bacnet_types::error::Error>,
+    ) -> Result<R, bacnet_types::error::Error> {
+        let mut state = self.0.lock();
+        let configuration = state
+            .configuration_epoch
+            .checked_add(1)
+            .filter(|epoch| *epoch != u64::MAX)
+            .ok_or_else(|| {
+                bacnet_types::error::Error::limit_reached("audit generation exhausted")
+            })?;
+        let token = AuditDeliveryToken {
+            configuration,
+            failure: state.failure_epoch,
+        };
+        let result = commit(state.configuration.confirmed, token)?;
+        state.configuration_epoch = configuration;
+        state.configured = true;
+        state.communication_failure = false;
+        Ok(result)
+    }
+
+    fn commit_recipient_epoch(&self, next: u64) {
+        let mut state = self.0.lock();
+        assert_eq!(state.configuration_epoch.checked_add(1), Some(next));
+        state.configuration_epoch = next;
+        state.configured = true;
+        state.communication_failure = false;
+    }
+
+    fn set_configured(&self, configured: bool) {
+        self.0.lock().configured = configured;
+    }
+
+    fn complete_delivery(&self, epoch: AuditDeliveryToken, success: bool) {
         let mut state = self.0.lock();
         if epoch.configuration != state.configuration_epoch || epoch.configuration == u64::MAX {
             return;
@@ -182,17 +193,6 @@ impl AuditReporterStatus {
             state.failure_epoch = state.failure_epoch.saturating_add(1);
         } else if epoch.failure == state.failure_epoch && epoch.failure != u64::MAX {
             state.communication_failure = false;
-        }
-    }
-
-    pub(super) fn reliability(&self) -> Reliability {
-        let state = self.0.lock();
-        if !state.configured || state.overlap {
-            Reliability::CONFIGURATION_ERROR
-        } else if state.communication_failure {
-            Reliability::COMMUNICATION_FAILURE
-        } else {
-            Reliability::NO_FAULT_DETECTED
         }
     }
 }

@@ -17,9 +17,9 @@ use super::{
     AuditBatchStage, AuditLogForwarding, AuditLogObject, ConfirmedAuditNotificationOutcome,
     MAX_HELD_NOTIFICATION_OCTETS,
 };
-use crate::host::OwedForward;
+use crate::host::{AuditStatusUpdates, OwedForward};
 use crate::log_persistence::{LockPolicy, MemoryLogFiles};
-use crate::traits::{AuditLog, Timed};
+use crate::traits::{BACnetObject, Timed};
 
 fn parent() -> BACnetDeviceObjectReference {
     BACnetDeviceObjectReference {
@@ -29,7 +29,7 @@ fn parent() -> BACnetDeviceObjectReference {
 }
 
 fn forwarding(log: &AuditLogObject) -> Arc<AuditLogForwarding> {
-    AuditLog::forwarding(log).expect("a parent is set")
+    BACnetObject::audit_log_forwarding(log).expect("a parent is set")
 }
 
 /// The ids of the notifications owed a forward, taking them.

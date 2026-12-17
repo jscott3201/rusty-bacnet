@@ -15,7 +15,6 @@ use bacnet_objects::analog::AnalogValueObject;
 use bacnet_objects::audit::{
     AuditLogObject, AuditReporterAuthority, AuditReporterObject, ObjectAuditPolicy,
 };
-use bacnet_objects::command::{CommandRun, RunPlan, WriteFailure};
 use bacnet_objects::command_source::CommandOrigin;
 use bacnet_objects::device::{DeviceAuthority, DeviceConfig, DeviceObject};
 use bacnet_objects::durable::DurableWrites;
@@ -24,15 +23,18 @@ use bacnet_objects::event::{
     EventTransitionCommitError, TransitionOutcome,
 };
 use bacnet_objects::file::{FileConfiguration, FileObject, FileStorage};
+use bacnet_objects::host::{
+    AccessEvents, AuditLogForwarding, AuditPolicy, CalendarState, CommandRunner, EnrollmentEval,
+    StagingSource,
+};
+use bacnet_objects::host::{CommandRun, RunPlan, StagingWritePlan, WriteFailure};
 use bacnet_objects::log_persistence::{LockPolicy, MemoryLogFiles, MemoryLogStorage};
 use bacnet_objects::log_reporting::BufferReadyReport;
 use bacnet_objects::property_metadata::PropertyMetadata;
-use bacnet_objects::staging::StagingWritePlan;
 use bacnet_objects::traits::{
-    AccessEvents, AuditLog, AuditPolicy, BACnetObject, CalendarState, ClaimToken, Clocks,
-    CommandRunner, CovReportedProperty, CovReporting, EnrollmentEval, EventReporting, LifeSafety,
-    LifeSafetyOperationEffect, LifeSafetyOperationOutcome, LocalInput, LocalInputValue, LogBuffer,
-    ReliabilityEval, ScheduleRunner, StagingSource, Timed,
+    AuditLog, BACnetObject, ClaimToken, Clocks, CovReportedProperty, CovReporting, EventReporting,
+    LifeSafety, LifeSafetyOperationEffect, LifeSafetyOperationOutcome, LocalInput, LocalInputValue,
+    LogBuffer, ReliabilityEval, ScheduleRunner, Timed,
 };
 use bacnet_objects::trend::TrendLogObject;
 use bacnet_types::calendar::SpecificDate;
@@ -285,6 +287,10 @@ impl BACnetObject for Probe {
     fn audit_log_mut(&mut self) -> Option<&mut dyn AuditLog> {
         self.called("audit_log_mut", ());
         Some(self)
+    }
+    fn audit_log_forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
+        self.called("audit_log_forwarding", ());
+        self.audit_log.audit_log_forwarding()
     }
     fn durable_writes(&mut self) -> Option<&mut dyn DurableWrites> {
         self.called("durable_writes", ());

@@ -267,7 +267,7 @@ impl CovTable {
         self.subs.contains(key)
     }
 
-    fn remove_internal(&mut self, key: &CovSubscriptionKey, was_cancelled: bool) -> bool {
+    fn remove_entry(&mut self, key: &CovSubscriptionKey, was_cancelled: bool) -> bool {
         let Some(sub) = self.subs.remove(key) else {
             return false;
         };
@@ -304,7 +304,7 @@ impl CovTable {
 
     /// Cancel only the exact family/form/property/index identity.
     pub fn unsubscribe(&mut self, key: &CovSubscriptionKey) -> bool {
-        self.remove_internal(key, true)
+        self.remove_entry(key, true)
     }
 
     /// Cancel every reference in the exact Multiple context.
@@ -314,7 +314,7 @@ impl CovTable {
             .map(|sub| sub.key.clone())
             .collect();
         for key in keys {
-            self.remove_internal(&key, true);
+            self.remove_entry(&key, true);
         }
     }
 
@@ -326,7 +326,7 @@ impl CovTable {
             .map(|sub| sub.key.clone())
             .collect();
         for key in to_remove {
-            self.remove_internal(&key, false);
+            self.remove_entry(&key, false);
         }
     }
 
@@ -346,7 +346,7 @@ impl CovTable {
             .collect();
         let count = to_remove.len();
         for key in to_remove {
-            self.remove_internal(&key, true);
+            self.remove_entry(&key, true);
         }
         count
     }
@@ -371,7 +371,7 @@ impl CovTable {
         }
         let mut purged = 0;
         for key in to_remove {
-            purged += usize::from(self.remove_internal(&key, false));
+            purged += usize::from(self.remove_entry(&key, false));
         }
         self.counts.subscriptions_purged += purged as u64;
         // Outstanding reports here are all before their deadlines.

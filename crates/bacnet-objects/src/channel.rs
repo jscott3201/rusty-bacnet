@@ -75,6 +75,7 @@ use crate::traits::{BACnetObject, CommandRunner};
 
 mod arrays;
 mod coercion;
+pub(crate) mod distribution;
 mod metadata;
 mod saving;
 
@@ -82,39 +83,11 @@ use arrays::ChannelConfig;
 
 pub use arrays::{MAX_CHANNEL_MEMBERS, MAX_CONTROL_GROUPS};
 pub use coercion::{CoercionFailure, MemberDatatype, coerce_channel_value};
+pub(crate) use distribution::{ChannelDistribution, ChannelMember};
 
 /// The priority Last_Priority holds when a write carried none, and its
 /// initial value (Clause 12.53.6).
 const DEFAULT_PRIORITY: u8 = 16;
-
-/// One member a distribution writes.
-#[doc(hidden)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChannelMember {
-    /// The property written; never an empty reference. One naming a Device
-    /// other than this one is written in that device.
-    pub reference: BACnetDeviceObjectPropertyReference,
-    /// Milliseconds after the distribution starts before this member is
-    /// written: its Execution_Delay element.
-    pub delay_ms: u32,
-    /// The member's zero-based slot in List_Of_Object_Property_References.
-    pub slot: usize,
-    /// For a member in another device, the datatype an earlier distribution
-    /// learned for it, if any (#1342).
-    pub learned: Option<MemberDatatype>,
-}
-
-/// A Channel's Present_Value write, for the server to pass on.
-#[doc(hidden)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChannelDistribution {
-    /// The value written, before any coercion.
-    pub value: PropertyValue,
-    /// The priority the write carried, which each member write carries too.
-    pub priority: Option<u8>,
-    /// The members to write, in list order.
-    pub members: Vec<ChannelMember>,
-}
 
 /// BACnet Channel object: forwards each Present_Value write to a list of
 /// member properties.

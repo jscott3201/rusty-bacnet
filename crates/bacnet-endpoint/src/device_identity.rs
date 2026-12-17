@@ -1,7 +1,7 @@
 //! Resolve Device declarations while the node still owns an unstarted link.
 use crate::node::Node;
 use bacnet_objects::database::ObjectDatabase;
-use bacnet_objects::host::HostedDatabase;
+use bacnet_objects::host::{HostedDatabase, ScPortPublication};
 use bacnet_objects::object_profile::FileTagsPersistence;
 use bacnet_transport::port::TransportPort;
 use bacnet_types::MacAddr;
@@ -26,7 +26,7 @@ impl<T: TransportPort + 'static> Node<T> {
         // The database's Network Port objects against the link, as the
         // identity's entries are above (#2852).
         let check_ports = |database: &ObjectDatabase| {
-            database.check_sc_ports_internal(
+            database.check_sc_ports(
                 self.data_links.contains(&DataLink::Sc),
                 self.sc_vmac.as_ref().map(MacAddr::as_slice),
                 identity.device_uuid(),

@@ -94,7 +94,7 @@ fn port(hub: Option<&Arc<Hub>>, accepts: bool) -> (NetworkPortObject, Arc<Link>)
     });
     let mut port =
         NetworkPortObject::new_sc_with_profile(2, "port-2", 7, VMAC, 1476, profile).unwrap();
-    port.lend_sc_status_internal(Some(link.clone()));
+    port.lend_sc_status(Some(link.clone()));
     port.tell_claim(ProtocolRevision::R24, &crate::traits::ClaimToken::new())
         .unwrap();
     (port, link)

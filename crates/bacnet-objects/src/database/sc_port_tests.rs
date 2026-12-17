@@ -4,7 +4,7 @@
 use super::*;
 use crate::DeviceIdentity;
 use crate::file::FileObject;
-use crate::host::HostedDatabase;
+use crate::host::{HostedDatabase, ScPortStartup};
 use crate::network_port::{NetworkPortObject, ScCertificateFiles, ScPortProfile};
 use bacnet_types::MacAddr;
 use bacnet_types::enums::{NetworkType, PropertyIdentifier as P, ScHubConnectorState};
@@ -115,7 +115,7 @@ fn no_files_below_24_and_a_file_at_a_default_instance_stays() {
         FileObject::new(DEFAULT_FILES[0], "mine", "text/plain").unwrap(),
     ))
     .unwrap();
-    db.publish_sc_ports_internal(Some(std::sync::Arc::new(View(UUID))), &pems(), UUID)
+    db.publish_sc_ports(Some(std::sync::Arc::new(View(UUID))), &pems(), UUID)
         .unwrap();
     assert_eq!(
         db.find_by_type(ObjectType::FILE),
@@ -132,10 +132,8 @@ fn no_files_below_24_and_a_file_at_a_default_instance_stays() {
 #[test]
 fn at_24_the_files_hold_the_pem_and_refuse_writes() {
     let mut db = at_24();
-    db.publish_sc_ports_internal(None, &pems(), [0; 16])
-        .unwrap();
-    db.publish_sc_ports_internal(None, &pems(), [0; 16])
-        .unwrap();
+    db.publish_sc_ports(None, &pems(), [0; 16]).unwrap();
+    db.publish_sc_ports(None, &pems(), [0; 16]).unwrap();
     let files = db.find_by_type(ObjectType::FILE);
     assert_eq!(files, DEFAULT_FILES.map(file_oid));
     let names: Vec<_> = files
@@ -200,7 +198,7 @@ fn a_file_holds_one_public_pem_block() {
             operational: Some(bad),
             ..ScCertificatePems::default()
         };
-        assert!(db.publish_sc_ports_internal(None, &pems, [0; 16]).is_err());
+        assert!(db.publish_sc_ports(None, &pems, [0; 16]).is_err());
         assert!(db.find_by_type(ObjectType::FILE).is_empty());
     }
     // The request's label is its own.
@@ -209,7 +207,7 @@ fn a_file_holds_one_public_pem_block() {
         signing_request: Some(PEM.to_vec()),
         ..ScCertificatePems::default()
     };
-    assert!(db.publish_sc_ports_internal(None, &pems, [0; 16]).is_err());
+    assert!(db.publish_sc_ports(None, &pems, [0; 16]).is_err());
 }
 
 /// An instance another object holds, or one two ports name, is refused,
@@ -221,9 +219,7 @@ fn a_taken_instance_is_refused() {
         FileObject::new(DEFAULT_FILES[2], "mine", "text/plain").unwrap(),
     ))
     .unwrap();
-    let error = db
-        .publish_sc_ports_internal(None, &pems(), [0; 16])
-        .unwrap_err();
+    let error = db.publish_sc_ports(None, &pems(), [0; 16]).unwrap_err();
     assert!(
         error
             .to_string()
@@ -239,9 +235,7 @@ fn a_taken_instance_is_refused() {
     db.add(sc_port(2)).unwrap();
     db.add(sc_port(3)).unwrap();
     db.set_protocol_revision(ProtocolRevision::R24).unwrap();
-    let error = db
-        .publish_sc_ports_internal(None, &pems(), [0; 16])
-        .unwrap_err();
+    let error = db.publish_sc_ports(None, &pems(), [0; 16]).unwrap_err();
     assert!(error.to_string().contains("names too"), "{error}");
     // Distinct instances are taken.
     let profile = ScPortProfile::default().with_certificate_files(ScCertificateFiles {
@@ -256,8 +250,7 @@ fn a_taken_instance_is_refused() {
     ))
     .unwrap();
     db.set_protocol_revision(ProtocolRevision::R24).unwrap();
-    db.publish_sc_ports_internal(None, &pems(), [0; 16])
-        .unwrap();
+    db.publish_sc_ports(None, &pems(), [0; 16]).unwrap();
     assert_eq!(db.find_by_type(ObjectType::FILE).len(), 8);
 }
 
@@ -266,8 +259,7 @@ fn a_taken_instance_is_refused() {
 #[test]
 fn a_served_database_keeps_its_certificate_files() {
     let mut db = at_24();
-    db.publish_sc_ports_internal(None, &pems(), [0; 16])
-        .unwrap();
+    db.publish_sc_ports(None, &pems(), [0; 16]).unwrap();
     let serving = db.serve();
     let oid = file_oid(DEFAULT_FILES[0]);
     let Err(error) = db.remove(&oid) else {
@@ -279,8 +271,7 @@ fn a_served_database_keeps_its_certificate_files() {
     );
     let other = FileObject::new(DEFAULT_FILES[0], "other", "text/plain").unwrap();
     assert!(db.add(Box::new(other)).is_err());
-    db.publish_sc_ports_internal(None, &pems(), [0; 16])
-        .unwrap();
+    db.publish_sc_ports(None, &pems(), [0; 16]).unwrap();
     drop(serving);
     assert!(db.remove(&oid).unwrap().is_some());
 }
@@ -326,12 +317,11 @@ fn the_link_s_device_uuid_is_the_identity_s() {
     db.add(sc_port(2)).unwrap();
     let view = |uuid| Some(std::sync::Arc::new(View(uuid)) as std::sync::Arc<dyn ScPortStatus>);
     let error = db
-        .publish_sc_ports_internal(view([9; 16]), &pems(), UUID)
+        .publish_sc_ports(view([9; 16]), &pems(), UUID)
         .unwrap_err();
     assert!(error.to_string().contains("Device_UUID"), "{error}");
-    db.publish_sc_ports_internal(view(UUID), &pems(), UUID)
-        .unwrap();
-    db.publish_sc_ports_internal(view([9; 16]), &pems(), [0; 16])
+    db.publish_sc_ports(view(UUID), &pems(), UUID).unwrap();
+    db.publish_sc_ports(view([9; 16]), &pems(), [0; 16])
         .unwrap();
 }
 
@@ -357,7 +347,7 @@ fn a_supplied_database_is_checked_as_the_identity_is() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     db.add(virtual_port()).unwrap();
     for vmac in [Some(&VMAC[..]), None] {
-        let error = db.check_sc_ports_internal(true, vmac, UUID).unwrap_err();
+        let error = db.check_sc_ports(true, vmac, UUID).unwrap_err();
         let text = error.to_string();
         assert!(
             text.contains("Network Port 9 is VIRTUAL with a 6-octet MAC"),
@@ -368,15 +358,13 @@ fn a_supplied_database_is_checked_as_the_identity_is() {
         assert!(text.starts_with("the database's "), "{error}");
     }
     // Off an SC link, a VIRTUAL port is a virtual network's.
-    db.check_sc_ports_internal(false, None, [0; 16]).unwrap();
+    db.check_sc_ports(false, None, [0; 16]).unwrap();
 
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     db.add(sc_port(2)).unwrap();
-    db.check_sc_ports_internal(true, Some(&VMAC), UUID).unwrap();
-    db.check_sc_ports_internal(true, None, UUID).unwrap();
-    let error = db
-        .check_sc_ports_internal(true, Some(&[9; 6]), UUID)
-        .unwrap_err();
+    db.check_sc_ports(true, Some(&VMAC), UUID).unwrap();
+    db.check_sc_ports(true, None, UUID).unwrap();
+    let error = db.check_sc_ports(true, Some(&[9; 6]), UUID).unwrap_err();
     assert!(
         error
             .to_string()
@@ -384,17 +372,15 @@ fn a_supplied_database_is_checked_as_the_identity_is() {
         "{error}"
     );
     for beside in [true, false] {
-        let error = db
-            .check_sc_ports_internal(beside, Some(&VMAC), [0; 16])
-            .unwrap_err();
+        let error = db.check_sc_ports(beside, Some(&VMAC), [0; 16]).unwrap_err();
         assert!(error.to_string().contains("needs a Device_UUID"), "{error}");
     }
     // The configured VMAC is compared, not the one the link reports now: a
     // port lent a link that drew another VMAC still passes the next start's
     // check against the configured one, and reads the drawn one.
-    db.publish_sc_ports_internal(Some(std::sync::Arc::new(Redrawn)), &pems(), UUID)
+    db.publish_sc_ports(Some(std::sync::Arc::new(Redrawn)), &pems(), UUID)
         .unwrap();
-    db.check_sc_ports_internal(true, Some(&VMAC), UUID).unwrap();
+    db.check_sc_ports(true, Some(&VMAC), UUID).unwrap();
     let port = db.get(&ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap());
     assert_eq!(
         port.unwrap().read_property(P::MAC_ADDRESS, None).unwrap(),
@@ -403,9 +389,7 @@ fn a_supplied_database_is_checked_as_the_identity_is() {
     assert!(db.holds_sc_port());
     let empty = ObjectDatabase::with_protocol_revision(ProtocolRevision::R23);
     assert!(!empty.holds_sc_port());
-    empty
-        .check_sc_ports_internal(true, Some(&VMAC), [0; 16])
-        .unwrap();
+    empty.check_sc_ports(true, Some(&VMAC), [0; 16]).unwrap();
 }
 
 /// A second publication refused at its third File, whose instance or name
@@ -421,8 +405,7 @@ fn a_third_file_s_taken_instance_or_name_refuses_before_any_change() {
     let third = file_oid(DEFAULT_FILES[2]);
     for by_name in [false, true] {
         let mut db = at_24();
-        db.publish_sc_ports_internal(None, &pems(), [0; 16])
-            .unwrap();
+        db.publish_sc_ports(None, &pems(), [0; 16]).unwrap();
         // The third certificate File gives way to an application's own.
         assert!(db.remove(&third).unwrap().is_some());
         let mine = if by_name {
@@ -433,8 +416,7 @@ fn a_third_file_s_taken_instance_or_name_refuses_before_any_change() {
         db.add(Box::new(mine)).unwrap();
         let before = db.find_by_type(ObjectType::FILE);
         assert!(
-            db.publish_sc_ports_internal(None, &renewed, [0; 16])
-                .is_err(),
+            db.publish_sc_ports(None, &renewed, [0; 16]).is_err(),
             "by name: {by_name}"
         );
         assert_eq!(db.find_by_type(ObjectType::FILE), before);
@@ -455,7 +437,7 @@ fn at_24_only_a_bundled_port_passes_the_start_check() {
         (ProtocolRevision::R24, true),
     ] {
         let check = |db: &ObjectDatabase, beside, words: &str| {
-            let checked = db.check_sc_ports_internal(beside, None, UUID);
+            let checked = db.check_sc_ports(beside, None, UUID);
             assert_eq!(checked.is_err(), refused, "{claimed}: {checked:?}");
             if let Err(error) = checked {
                 assert!(error.to_string().contains(words), "{error}");
@@ -463,14 +445,14 @@ fn at_24_only_a_bundled_port_passes_the_start_check() {
         };
         let mut db = ObjectDatabase::with_protocol_revision(claimed);
         check(&db, true, "needs the link's Network Port object");
-        db.check_sc_ports_internal(false, None, UUID).unwrap();
+        db.check_sc_ports(false, None, UUID).unwrap();
         db.add(Box::new(OwnPort)).unwrap();
         for beside in [true, false] {
             check(&db, beside, "Network Port 3 reads as a BACnet/SC port");
         }
         let mut db = ObjectDatabase::with_protocol_revision(claimed);
         db.add(sc_port(2)).unwrap();
-        db.check_sc_ports_internal(true, Some(&VMAC), UUID).unwrap();
+        db.check_sc_ports(true, Some(&VMAC), UUID).unwrap();
     }
 }
 
@@ -481,8 +463,8 @@ fn at_24_only_a_bundled_port_passes_the_start_check() {
 fn at_24_a_wrapped_port_the_server_cannot_reach_is_refused() {
     let mut db = ObjectDatabase::with_protocol_revision(ProtocolRevision::R24);
     db.add(deaf_sc_port(2)).unwrap();
-    assert!(db.sc_ports_at_start_internal().is_empty());
-    let error = db.check_sc_ports_internal(false, None, UUID).unwrap_err();
+    assert!(db.sc_ports_at_start().is_empty());
+    let error = db.check_sc_ports(false, None, UUID).unwrap_err();
     assert!(
         error
             .to_string()

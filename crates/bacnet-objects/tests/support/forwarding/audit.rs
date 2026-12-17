@@ -4,11 +4,11 @@
 
 use super::{Error, Probe};
 use bacnet_objects::audit::{AuditLogNotificationSink, AuditLogStorage, ObjectAuditPolicy};
-use bacnet_objects::host::{AuditLogForwarding, AuditPolicyAuthority};
-use bacnet_objects::traits::{AuditLog, AuditPolicy, BACnetObject};
+use bacnet_objects::host::AuditPolicy;
+use bacnet_objects::host::AuditPolicyAuthority;
+use bacnet_objects::traits::{AuditLog, BACnetObject};
 use bacnet_types::constructed::BACnetDeviceObjectReference;
 use bacnet_types::enums::AuditLevel;
-use std::sync::Arc;
 
 impl AuditPolicy for Probe {
     fn object_policy(&self) -> ObjectAuditPolicy {
@@ -28,10 +28,6 @@ impl AuditLog for Probe {
     fn storage(&self) -> &dyn AuditLogStorage {
         self.called("AuditLog::storage", ());
         &self.audit_log
-    }
-    fn forwarding(&self) -> Option<Arc<AuditLogForwarding>> {
-        self.called("AuditLog::forwarding", ());
-        self.audit_log.audit_log()?.forwarding()
     }
     fn set_parent(&mut self, parent: BACnetDeviceObjectReference) -> Result<(), Error> {
         self.called("AuditLog::set_parent", (parent,));
