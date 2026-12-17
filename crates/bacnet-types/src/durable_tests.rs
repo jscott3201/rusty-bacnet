@@ -1,5 +1,7 @@
 //! The durable publish (#2921): placing, cleaning up, the temporary name
-//! rule, the directory sync rule and the owner-only mode.
+//! rule, the directory sync rule and the owner-only mode. What only
+//! Windows does, its written-through move (#3078), is in
+//! `durable_windows_tests.rs`.
 
 use super::*;
 use std::cell::Cell;
@@ -41,17 +43,30 @@ impl Drop for Scratch {
     }
 }
 
-/// What a successful directory sync is on this platform.
-fn synced(sync: &DirectorySync) -> bool {
+/// What a successful publish answers on this platform: a synchronized
+/// directory on Unix, a move written through on Windows.
+fn synced(sync: &Durability) -> bool {
     if cfg!(unix) {
-        matches!(sync, DirectorySync::Synced)
+        matches!(sync, Durability::DirectorySynced)
+    } else if cfg!(windows) {
+        matches!(sync, Durability::WrittenThrough)
     } else {
-        matches!(sync, DirectorySync::NotOnThisPlatform)
+        matches!(sync, Durability::NotOnThisPlatform)
     }
 }
 
-/// A publish creates the file, then replaces it whole, syncs the
-/// directory each time, and leaves nothing temporary behind.
+/// What a successful [`sync_parent`] answers on this platform: Windows
+/// documents no flush of a directory.
+fn directory_synced(sync: &Durability) -> bool {
+    if cfg!(unix) {
+        matches!(sync, Durability::DirectorySynced)
+    } else {
+        matches!(sync, Durability::NotOnThisPlatform)
+    }
+}
+
+/// A publish creates the file, then replaces it whole, makes the name
+/// durable each time, and leaves nothing temporary behind.
 #[test]
 fn a_publish_creates_then_replaces_the_file() {
     let dir = Scratch::new();
@@ -65,14 +80,16 @@ fn a_publish_creates_then_replaces_the_file() {
     assert_eq!(dir.names(), ["state"]);
 }
 
-/// A creation links the new file into place and drops the temporary name;
-/// one over a file that is there fails before anything is in place, and
-/// leaves that file and nothing temporary.
+/// A creation puts the new file in place (a link, or on Windows a move)
+/// and drops the temporary name; one over a file that is there fails
+/// before anything is in place, and leaves that file and nothing
+/// temporary.
 #[test]
 fn a_creation_never_replaces_a_file() {
     let dir = Scratch::new();
     let path = dir.join("salt");
-    publish(&path, b"first", Options::create_new()).unwrap();
+    let sync = publish(&path, b"first", Options::create_new()).unwrap();
+    assert!(synced(&sync), "{sync:?}");
     assert_eq!(fs::read(&path).unwrap(), b"first");
     assert_eq!(dir.names(), ["salt"]);
     let error = publish(&path, b"second", Options::create_new()).unwrap_err();
@@ -181,7 +198,7 @@ fn a_leftover_of_this_process_id_is_cleared_and_its_name_used() {
     fs::write(first_name(&path), b"stale").unwrap();
     let count = AtomicU64::new(0);
     let names = temporary_names(&path, &count).unwrap();
-    let sync = publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    let sync = publish_with(&path, b"new", Options::replace(), names, settle).unwrap();
     assert!(synced(&sync), "{sync:?}");
     assert_eq!(count.load(Ordering::Relaxed), 1, "the name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
@@ -200,7 +217,7 @@ fn a_link_at_a_leftover_name_is_passed_over_never_followed() {
     std::os::unix::fs::symlink(&victim, first_name(&path)).unwrap();
     let count = AtomicU64::new(0);
     let names = temporary_names(&path, &count).unwrap();
-    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, settle).unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert_eq!(fs::read(&victim).unwrap(), b"untouched");
@@ -225,19 +242,18 @@ fn a_live_writers_temporary_file_is_never_removed() {
     assert_eq!(live, first_name(&path));
     let second = AtomicU64::new(0);
     let names = temporary_names(&path, &second).unwrap();
-    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, settle).unwrap();
     assert_eq!(second.load(Ordering::Relaxed), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert!(live.exists(), "the live writer's file is there still");
-    // And it is that very file (std can tell only on Unix).
-    #[cfg(unix)]
+    // And it is that very file.
     assert!(still_at(&held, &live));
-    let _ = held;
 }
 
 /// A probe's step between its open and its lock: the leftover it opened
-/// goes, and a live writer's file, locked, takes the name.
-#[cfg(unix)]
+/// goes, and a live writer's file, locked, takes the name. (On Windows the
+/// leftover loses its name at once though the probe has it open: delete
+/// is shared, and NTFS deletes with POSIX semantics.)
 fn replaced_under_the_probe(path: &Path) {
     fs::remove_file(path).unwrap();
     fs::write(path, b"live").unwrap();
@@ -254,7 +270,6 @@ fn replaced_under_the_probe(path: &Path) {
 /// took, in the moment between opening and locking it gets that lock (on a
 /// file no longer named), but never removes the writer's file: the name
 /// is passed over.
-#[cfg(unix)]
 #[test]
 fn a_probe_never_removes_a_file_that_took_the_name_after_it_opened() {
     let dir = Scratch::new();
@@ -263,7 +278,7 @@ fn a_probe_never_removes_a_file_that_took_the_name_after_it_opened() {
     PROBE_OPENED.set(Some(replaced_under_the_probe));
     let count = AtomicU64::new(0);
     let names = temporary_names(&path, &count).unwrap();
-    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, settle).unwrap();
     PROBE.take();
     assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
@@ -285,7 +300,7 @@ fn a_fifo_at_a_leftover_name_is_passed_over() {
     assert!(made.success(), "mkfifo: {made}");
     let count = AtomicU64::new(0);
     let names = temporary_names(&path, &count).unwrap();
-    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, settle).unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
     let kept = fs::symlink_metadata(first_name(&path)).unwrap();
     assert!(kept.file_type().is_fifo());
@@ -364,7 +379,7 @@ fn a_writer_probed_before_its_lock_leaves_the_name() {
     let names = [dir.join(".probed.tmp"), dir.join(".free.tmp")];
     let calls = Cell::new(0);
     let options = Options::replace().created_by(probed_first);
-    publish_with(&path, b"new", options, fixed(&names, &calls), sync_parent).unwrap();
+    publish_with(&path, b"new", options, fixed(&names, &calls), settle).unwrap();
     PROBE.take();
     assert_eq!(calls.get(), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
@@ -372,8 +387,8 @@ fn a_writer_probed_before_its_lock_leaves_the_name() {
 }
 
 /// A creator whose first file a probe removes, and whose name another
-/// writer takes, before the writer locks it.
-#[cfg(unix)]
+/// writer takes, before the writer locks it (on Windows too: the writer's
+/// handle shares deletion).
 fn replaced_first(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new().write(true).create_new(true).open(path)?;
     if CREATED.replace(CREATED.get() + 1) == 0 {
@@ -386,7 +401,6 @@ fn replaced_first(path: &Path) -> io::Result<File> {
 /// A writer whose file a probe removed before the writer locked it finds,
 /// once it holds the lock, another file at the name: it leaves that file
 /// alone and takes the next name.
-#[cfg(unix)]
 #[test]
 fn a_writer_whose_name_was_taken_before_its_lock_leaves_it() {
     CREATED.set(0);
@@ -395,7 +409,7 @@ fn a_writer_whose_name_was_taken_before_its_lock_leaves_it() {
     let names = [dir.join(".replaced.tmp"), dir.join(".free.tmp")];
     let calls = Cell::new(0);
     let options = Options::replace().created_by(replaced_first);
-    publish_with(&path, b"new", options, fixed(&names, &calls), sync_parent).unwrap();
+    publish_with(&path, b"new", options, fixed(&names, &calls), settle).unwrap();
     assert_eq!(calls.get(), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert_eq!(fs::read(&names[0]).unwrap(), b"another writer's");
@@ -421,7 +435,7 @@ fn a_name_taken_again_after_its_leftover_goes_is_passed_over() {
     let count = AtomicU64::new(0);
     let names = temporary_names(&path, &count).unwrap();
     let options = Options::replace().created_by(taken_again);
-    publish_with(&path, b"new", options, names, sync_parent).unwrap();
+    publish_with(&path, b"new", options, names, settle).unwrap();
     assert_eq!(CREATED.get(), 3, "the leftover's name twice, then the next");
     assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
@@ -440,7 +454,7 @@ fn leftovers_never_lock_a_file_out() {
     }
     let count = AtomicU64::new(0);
     let names = temporary_names(&path, &count).unwrap();
-    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, settle).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"new");
 }
 
@@ -456,7 +470,7 @@ fn a_leftover_that_cannot_be_removed_is_passed_over() {
     fs::write(leftover.join("inside"), b"kept").unwrap();
     let count = AtomicU64::new(0);
     let names = temporary_names(&path, &count).unwrap();
-    publish_with(&path, b"new", Options::replace(), names, sync_parent).unwrap();
+    publish_with(&path, b"new", Options::replace(), names, settle).unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 2, "the next name was used");
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert_eq!(fs::read(leftover.join("inside")).unwrap(), b"kept");
@@ -477,7 +491,7 @@ fn an_unwritable_directory_fails_at_once() {
     }
     let count = AtomicU64::new(0);
     let names = temporary_names(&path, &count).unwrap();
-    let result = publish_with(&path, b"new", Options::replace(), names, sync_parent);
+    let result = publish_with(&path, b"new", Options::replace(), names, settle);
     fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
     let error = result.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
@@ -503,7 +517,7 @@ fn a_taken_temporary_name_is_passed_over_never_followed() {
     let calls = Cell::new(0);
     for options in [Options::replace(), Options::replace().owner_only()] {
         calls.set(0);
-        let sync = publish_with(&path, b"new", options, fixed(&names, &calls), sync_parent);
+        let sync = publish_with(&path, b"new", options, fixed(&names, &calls), settle);
         assert!(synced(&sync.unwrap()));
         assert_eq!(calls.get(), 2, "the taken name was passed over");
     }
@@ -531,7 +545,7 @@ fn a_publish_gives_up_after_a_few_taken_names() {
         b"new",
         Options::replace(),
         fixed(&names, &calls),
-        sync_parent,
+        settle,
     )
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Other, "{error}");
@@ -553,7 +567,8 @@ fn a_publish_gives_up_after_a_few_taken_names() {
 
 /// A directory sync that fails after the new file is in place is an error
 /// that says so, the new file there; one the filesystem can't do is
-/// reported as such, not as an error.
+/// reported as such, not as an error. (On Windows the step stood in for
+/// here is the one that only answers that the move was written through.)
 #[test]
 fn a_failed_directory_sync_is_an_error_with_the_file_in_place() {
     let dir = Scratch::new();
@@ -566,33 +581,36 @@ fn a_failed_directory_sync_is_an_error_with_the_file_in_place() {
     .unwrap_err();
     assert!(error.in_place());
     assert!(
-        error.to_string().starts_with("the new file is in place"),
+        error
+            .to_string()
+            .starts_with("the new file is in place, but it may not survive a power loss"),
         "{error}"
     );
     assert!(error.to_string().ends_with("disk gone"), "{error}");
     assert_eq!(fs::read(&path).unwrap(), b"new");
     assert_eq!(dir.names(), ["state"]);
     let sync = publish_with(&path, b"newer", Options::replace(), &mut names, |_| {
-        Ok(DirectorySync::Unsupported(io::Error::other("no")))
+        Ok(Durability::Unsupported(io::Error::other("no")))
     })
     .unwrap();
-    assert!(matches!(sync, DirectorySync::Unsupported(_)));
+    assert!(matches!(sync, Durability::Unsupported(_)));
     assert_eq!(fs::read(&path).unwrap(), b"newer");
 }
 
 /// The directory sync syncs a bare name's working directory, and a
-/// directory that can't be opened is an error, not "unsupported".
+/// directory that can't be opened is an error, not "unsupported". On
+/// Windows it does nothing, and says so.
 #[test]
 fn a_directory_sync_of_a_missing_directory_is_an_error() {
     let dir = Scratch::new();
-    assert!(synced(&sync_parent(&dir.join("state")).unwrap()));
-    assert!(synced(&sync_parent(Path::new("state")).unwrap()));
+    assert!(directory_synced(&sync_parent(&dir.join("state")).unwrap()));
+    assert!(directory_synced(&sync_parent(Path::new("state")).unwrap()));
     let gone = dir.join("gone").join("state");
     if cfg!(unix) {
         let error = sync_parent(&gone).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     } else {
-        assert!(synced(&sync_parent(&gone).unwrap()));
+        assert!(directory_synced(&sync_parent(&gone).unwrap()));
     }
 }
 
@@ -648,4 +666,19 @@ fn an_owner_only_file_is_private_from_its_creation() {
         publish(&path, b"secret", options.owner_only()).unwrap();
         assert_eq!(mode(&path), 0o600, "{options:?}");
     }
+}
+
+/// Off Windows a read runs once, whatever it fails with: a Unix writer's
+/// lock is advisory, so no reader meets it, and nothing waits.
+#[cfg(not(windows))]
+#[test]
+fn off_windows_a_read_runs_once() {
+    let mut tries = 0;
+    let error = read_published(|| {
+        tries += 1;
+        Err::<(), _>(io::Error::from_raw_os_error(32))
+    })
+    .unwrap_err();
+    assert_eq!((tries, error.raw_os_error()), (1, Some(32)));
+    assert_eq!(read_published(|| Ok::<_, io::Error>(7)).unwrap(), 7);
 }

@@ -1699,7 +1699,8 @@ can't work.
   them with no sanitizer (`-s none`); any other target keeps it. They check
   for a panic and a broken round trip, which need no sanitizer, and the
   workspace crates they link (bacnet-objects, bacnet-types, bacnet-encoding,
-  bacnet-npdu) forbid unsafe code. AddressSanitizer would only add checks
+  bacnet-npdu) build no unsafe code there: bacnet-types allows it only in a
+  module built for Windows alone (#3078), and the others forbid it. AddressSanitizer would only add checks
   for memory errors in the unsafe code of their other dependencies (std,
   bytes, smallvec, tracing, once_cell, libc and libfuzzer-sys), which are
   fuzzed upstream. They run about 2.7 times faster without it, and the

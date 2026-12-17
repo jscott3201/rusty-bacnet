@@ -140,9 +140,13 @@ impl GroupFile {
         self.finished.load(Ordering::Acquire)
     }
 
-    /// What the file holds; `None` when there is no file yet.
+    /// What the file holds; `None` when there is no file yet. A program
+    /// started again while the one before it still saves may read just as
+    /// that save ends, which on Windows still has the file for a moment: the
+    /// read is tried again for that moment
+    /// ([`read_published`](bacnet_types::durable::read_published)).
     pub(crate) fn load(&self) -> Result<Option<PersistedGroup>, Error> {
-        match std::fs::read(&self.path) {
+        match bacnet_types::durable::read_published(|| std::fs::read(&self.path)) {
             Ok(data) => PersistedGroup::decode(&data).map(Some),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(Error::Transport(error)),

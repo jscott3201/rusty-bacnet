@@ -757,10 +757,12 @@ dependencies = [
  "bitflags 2.13.2",
  "libc",
  "proptest",
+ "same-file",
  "serde",
  "serde_json",
  "smallvec",
  "thiserror",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

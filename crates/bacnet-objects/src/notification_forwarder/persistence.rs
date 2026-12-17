@@ -67,13 +67,12 @@ pub(super) const MAX_FILE_BYTES: u64 = format::MAX_LEN as u64;
 /// A file holding one forwarder's lists, replaced whole on each save.
 ///
 /// A save writes a temporary file beside it, synchronizes it, renames it over
-/// the old one and then synchronizes the directory
-/// ([`bacnet_types::durable::publish`]), so a failed save leaves the
-/// previous lists in place and a completed one survives a power loss. Once
-/// the rename succeeds the save has landed: a directory sync that fails is
-/// logged, not returned. (On Windows the directory is not synchronized: see
-/// [`bacnet_types::durable`].) It does not coordinate between
-/// processes.
+/// the old one and then synchronizes the directory, or on Windows writes the
+/// rename through to the disk ([`bacnet_types::durable::publish`]), so a
+/// failed save leaves the previous lists in place and a completed one
+/// survives a power loss. Once the rename succeeds the save has landed: a
+/// directory sync that fails is logged, not returned. It does not
+/// coordinate between processes.
 ///
 /// The file holds what [`snapshot::notification_forwarder::encode`] returns; that module
 /// documents the format.

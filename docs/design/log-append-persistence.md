@@ -401,8 +401,9 @@ Steps 1 and 3 run in chunks and can be abandoned between chunks.
 
 **Why in place, not a rename.** A renamed journal is only as durable as
 its directory entry, and `publish` can return with the directory sync
-failed, unsupported, or absent (Windows): synchronized Audit records
-would sit under a name a power failure can undo. Here every name is made
+failed or unsupported: synchronized Audit records would sit under a name
+a power failure can undo. (On Windows, since #3078, `publish` writes its
+rename through instead, but a log's names are made only once anyway.) Here every name is made
 before the log accepts anything. A mark or truncate that did not reach
 the disk leaves transactions the image holds, which replay skips.
 

@@ -2,7 +2,10 @@
 // Tests always build with std, so feature-off test runs need no imports of
 // their own.
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
-#![forbid(unsafe_code)]
+// Denied, not forbidden: `sys`, built only for Windows with `std`, holds the
+// crate's one unsafe call and the only allow (#3078). The test
+// `unsafe_stays_in_sys` fails on unsafe code or an allow anywhere else.
+#![deny(unsafe_code)]
 
 // `format!` and `vec!` without std's prelude. Without `alloc` the crate
 // links no allocator at all (#1614).
@@ -46,7 +49,14 @@ pub mod sc_port;
 // std's locks, taken whether poisoned or not (#2559).
 #[cfg(feature = "std")]
 pub mod sync;
+// The written-through rename `durable` puts a file in place with (#3078).
+#[cfg(all(windows, feature = "std"))]
+mod sys;
 pub mod text;
+
+// Unsafe code stays in `sys` (#3078).
+#[cfg(test)]
+mod fence_tests;
 
 /// BACnet MAC address — stack-allocated for typical sizes (≤6 bytes).
 ///

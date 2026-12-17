@@ -9,7 +9,6 @@ the foreign CA is the one the steps move the device to. Certificates are
 compared as PEM label and DER, never as PEM text.
 """
 import asyncio
-import base64
 import hashlib
 import logging
 import os
@@ -21,7 +20,7 @@ import unittest
 from urllib.parse import urlsplit
 
 import rusty_bacnet as rb
-from openssl_fixture import LEAF_EXTENSIONS, run
+from openssl_fixture import LEAF_EXTENSIONS, certificates, run
 from rusty_bacnet import (
     BACnetNode, BACnetServer, ObjectIdentifier, ObjectType, PropertyIdentifier, PropertyValue,
     ScReconnect, Segmentation, inspect_sc_pem,
@@ -45,20 +44,6 @@ TRACE = 5
 # network layer drops and logs (DEBUG, or WARNING at most once a while).
 BAD_VERSION = bytes([0x81, 0x0A, 0x00, 0x06, 0x02, 0x00])
 DROPPED = "Dropping an inbound NPDU"
-
-# A device that claims 24 starts only on storage that can make a save
-# durable, which the certificate file can't be on Windows yet (#3078).
-needs_durable_storage = unittest.skipIf(
-    sys.platform == "win32", "a start at 24 is refused on Windows (#3078)")
-
-PEM_BLOCK = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----", re.S)
-
-
-def certificates(octets):
-    """Each PEM block in `octets` as its label and DER."""
-    return [(label, base64.b64decode(re.sub(rb"\s+", b"", body), validate=True))
-            for label, body in PEM_BLOCK.findall(octets)]
-
 
 def accept(_request):
     return True
@@ -234,7 +219,6 @@ class Fixture(ClientScFixture):
         return self.pem(f"{out}.pem")
 
 
-@needs_durable_storage
 class DeviceStepsTests(Fixture):
     """The three steps on a client's handle."""
 
@@ -594,7 +578,6 @@ class DeviceStepsTests(Fixture):
                 self.assertNotIn(",".join(map(str, octets)), decimal)
 
 
-@needs_durable_storage
 class OwnPortTests(Fixture):
     """The application's calls on its own port."""
 

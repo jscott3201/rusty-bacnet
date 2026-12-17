@@ -26,7 +26,9 @@ are copied with `shutil`, and `openssl` is found on PATH as the suite always
 did (on Windows, `openssl.exe` through the same lookup).
 """
 import atexit
+import base64
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -106,6 +108,22 @@ def run(root, *args, timeout=COMMAND_TIMEOUT):
 
 
 _available = None
+
+
+PEM_BLOCK = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----", re.S)
+
+
+def certificates(octets):
+    """The blocks of PEM `octets`, each as its label and DER octets: none for
+    empty octets. Certificates compare this way, never as PEM text, whose
+    line endings differ (the openssl command writes CRLF on Windows, #3078).
+    A body is base64 once its whitespace goes, or this raises; so do octets
+    outside a block. The SC tests all compare certificates with this."""
+    blocks = [(label.decode(), base64.b64decode(b"".join(body.split()), validate=True))
+              for label, body in PEM_BLOCK.findall(octets)]
+    if PEM_BLOCK.sub(b"", octets).strip():
+        raise ValueError(f"octets outside a PEM block: {octets!r}")
+    return blocks
 
 
 def require_openssl():
