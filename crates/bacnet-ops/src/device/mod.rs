@@ -182,6 +182,7 @@ mod raw_place;
 mod reads;
 mod resolve;
 mod route;
+mod sc_port;
 mod watching;
 mod writes;
 
@@ -475,6 +476,12 @@ mod routed_tests;
 
 #[cfg(test)]
 mod router_app_tests;
+
+#[cfg(test)]
+mod sc_port_tests;
+
+#[cfg(all(test, feature = "sc-tls"))]
+mod sc_port_stage_tests;
 
 #[cfg(test)]
 pub(crate) mod test_bus;

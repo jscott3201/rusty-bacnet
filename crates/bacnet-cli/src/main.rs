@@ -9,6 +9,7 @@
 use std::future::Future;
 use std::net::Ipv4Addr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::destination::Destination;
@@ -104,7 +105,7 @@ fn resolve_destination<'a, T: TransportPort + 'static>(
 
 /// Execute a one-shot CLI command.
 async fn execute_command<T: TransportPort + 'static>(
-    client: &BACnetClient<T>,
+    client: &Arc<BACnetClient<T>>,
     cli: &Cli,
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -242,6 +243,9 @@ async fn execute_command<T: TransportPort + 'static>(
             let to = resolve_destination(client, target).await?;
             boxed(|| commands::device::reinit_cmd(client, &to, state, password.value(), format))
                 .await?;
+        }
+        Command::ScCert { .. } => {
+            boxed(|| commands::write::run_sc_cert(client, cli, format)).await?
         }
         Command::Alarms { target, max } => {
             let to = resolve_destination(client, target).await?;
@@ -392,6 +396,7 @@ async fn run<T: TransportPort + 'static>(
     cli: &Cli,
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let client = Arc::new(client);
     let command = boxed(|| execute_command(&client, cli, format));
     boxed(|| stop_after(&client, cli, format, command)).await
 }
@@ -404,6 +409,7 @@ async fn run_bip(
     format: OutputFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cmd = cli.command.as_ref().expect("a command after parsing");
+    let client = Arc::new(client);
     let command = boxed(|| async {
         if !boxed(|| execute_bip_command(&client, cmd, cli.ttl, format)).await? {
             boxed(|| execute_command(&client, cli, format)).await?;

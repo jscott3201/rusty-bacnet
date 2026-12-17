@@ -42,6 +42,8 @@ futures-util.workspace = true
 bacnet-network.workspace = true
 bacnet-objects = { workspace = true, features = ["std"] }
 bacnet-server.workspace = true
+# The certificates the BACnet/SC port's stage steps are tested with.
+bacnet-test-pki.workspace = true
 bacnet-transport = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 

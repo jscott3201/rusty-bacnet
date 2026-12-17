@@ -4,7 +4,8 @@
 //! is loaded before anything is sent ([`profile()`]); the writes are then
 //! read, planned, confirmed and sent on the shared write desk (`desk`).
 //! Both need the `tui` feature, which holds the profiles: without it a
-//! write is refused, naming the feature.
+//! write is refused, naming the feature. `sc-cert` (#2852) runs on the
+//! same desk with its own steps (`sc_cert`).
 
 #[cfg(feature = "tui")]
 pub(crate) mod desk;
@@ -12,8 +13,11 @@ pub(crate) mod desk;
 mod parse;
 #[cfg(feature = "tui")]
 pub(crate) mod profile;
+#[cfg(feature = "tui")]
+pub(crate) mod sc_cert;
 
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 
 use bacnet_client::client::BACnetClient;
 use bacnet_transport::port::TransportPort;
@@ -26,7 +30,7 @@ use crate::transport::TransportArgs;
 #[cfg(feature = "tui")]
 pub(crate) use profile::WriteProfile;
 
-/// Load the profile a `write` or `writem` names into `cli` before anything
+/// Load the profile a `write`, `writem` or `sc-cert` names into `cli` before anything
 /// is sent (`profile::load`); refused without the `tui` feature, which
 /// holds the profiles. Any other command is left alone.
 pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
@@ -41,6 +45,7 @@ pub(crate) fn profile(cli: &mut Cli) -> Result<(), Refusal> {
         let command = match cli.command {
             Some(Command::Write { .. }) => "write",
             Some(Command::Writem { .. }) => "writem",
+            Some(Command::ScCert { .. }) => "sc-cert",
             _ => return Ok(()),
         };
         let message = format!(
@@ -101,6 +106,25 @@ pub(crate) async fn run<T: TransportPort + 'static>(
     {
         let _ = (client, cli, format);
         Err("write and writem need the 'tui' feature".into())
+    }
+}
+
+/// Run an `sc-cert` step whose profile [`profile()`] loaded
+/// (`sc_cert::run`); without the `tui` feature the write guard has refused
+/// it already.
+pub(crate) async fn run_sc_cert<T: TransportPort + 'static>(
+    client: &Arc<BACnetClient<T>>,
+    cli: &Cli,
+    format: OutputFormat,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "tui")]
+    {
+        sc_cert::run(client, cli, format).await
+    }
+    #[cfg(not(feature = "tui"))]
+    {
+        let _ = (client, cli, format);
+        Err("sc-cert needs the 'tui' feature".into())
     }
 }
 

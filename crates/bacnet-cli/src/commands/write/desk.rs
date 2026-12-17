@@ -75,11 +75,11 @@ pub(crate) struct Done {
 /// The one-shot command as the desk's caller: armed for this one command,
 /// with dangerous operations as its profile allows. It never goes away
 /// mid-write, and it reverts nothing, so it never looks for a device.
-struct OneShot {
-    /// `write` or `writem`, on each of its audit records.
-    command: &'static str,
+pub(super) struct OneShot {
+    /// `write`, `writem` or `sc-cert`, on each of its audit records.
+    pub(super) command: &'static str,
     /// The profile's `dangerous`.
-    dangerous: bool,
+    pub(super) dangerous: bool,
 }
 
 impl Caller for OneShot {
@@ -240,7 +240,7 @@ fn person_only(preview: &Preview) -> Option<String> {
 }
 
 /// The refusal of a write for a person only with stdin not a terminal.
-fn for_a_person(command: &'static str, why: String) -> Refusal {
+pub(super) fn for_a_person(command: &'static str, why: String) -> Refusal {
     let message = format!(
         "{command}: {why}. Run it at a terminal, where it goes once the device instance is \
          typed; --accept-tier doesn't cover it; nothing was sent"
@@ -257,7 +257,7 @@ fn for_a_person(command: &'static str, why: String) -> Refusal {
 }
 
 /// A write the planner refused or blocked.
-fn blocked(command: &'static str, message: String) -> Refusal {
+pub(super) fn blocked(command: &'static str, message: String) -> Refusal {
     Refusal::because(
         Reason::Blocked,
         command,

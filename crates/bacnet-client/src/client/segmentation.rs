@@ -50,7 +50,7 @@ enum WindowAck {
 
 /// Split a request's service data into segments the peer takes, at most
 /// `remote_max_segments` of them when it set a bound.
-fn split_request(
+pub(super) fn split_request(
     service_data: &[u8],
     remote_max_apdu: u16,
     remote_max_segments: Option<u32>,
