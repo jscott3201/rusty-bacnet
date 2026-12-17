@@ -101,6 +101,7 @@ dependencies = [
  "libc",
  "smallvec",
  "thiserror",
+ "windows-sys",
 ]
 
 [[package]]
