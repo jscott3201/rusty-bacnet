@@ -10,6 +10,7 @@
 //! it no peer can activate a setting. What needs only certificates runs
 //! through that builder in `live`'s claim tests.
 use super::*;
+use bacnet_objects::host::ScPortReads;
 
 /// A start of the port on the storage the one before left.
 struct Run {
@@ -56,7 +57,7 @@ impl Site {
     async fn holds(&self) -> [(ScPortOrigin, Held); 2] {
         let held = self.store.stored(port()).unwrap();
         let db = self.f.server.db.read().await;
-        assert_eq!(db.sc_port_snapshot_internal(&port()).as_ref(), Some(&held));
+        assert_eq!(db.sc_port_snapshot(&port()).as_ref(), Some(&held));
         drop(db);
         let pems = ScPortCertificatePems::new(
             held.operational_certificate.clone(),
@@ -72,7 +73,7 @@ impl Site {
     /// The certificates in effect.
     async fn runs(&self) -> ScPortCertificatePems {
         let db = self.f.server.db.read().await;
-        db.sc_port_certificates_internal(&port()).unwrap().clone()
+        db.sc_port_certificates(&port()).unwrap().clone()
     }
 
     /// Turn direct initiate off, as a peer does, and activate it.

@@ -1,6 +1,7 @@
 //! Raw BVLL/NPDU fixtures exercise the two actual NORMAL B/IP owners.
 use super::*;
 use crate::{Node, read_only_server};
+use bacnet_objects::host::NetworkPorts;
 use bacnet_test_support::{bounded, spin_until};
 use bacnet_transport::link::Prebuilt;
 use bacnet_transport::{
@@ -661,7 +662,7 @@ async fn network_number_endpoint_input_closed_keeps_admitted_control_lease_until
         drop(input);
         bounded(gates.stop_finished.notified()).await;
         assert_eq!(
-            guard.registered_port_internal(),
+            guard.registered_port(),
             Some(selected()),
             "control still owns the lease after actual socket cleanup"
         );

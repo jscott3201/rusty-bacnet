@@ -12,6 +12,7 @@ use crate::server::test_transport::TestTransport;
 use bacnet_encoding::constructed::{
     decode_bdt_entry_list, decode_fdt_entry_list, decode_host_n_port, encode_bdt_entry_list,
 };
+use bacnet_objects::host::NetworkPorts;
 use bacnet_objects::network_port::Bip6PortConfig;
 use bacnet_transport::port::{Bip6Port, BipPort};
 use bacnet_types::bip_port::{BbmdChanges, BbmdTables, BipPortMode};
@@ -459,10 +460,10 @@ async fn registration_refuses_a_vmac_that_is_not_the_served_devices() {
             matches!(&error, Err(Error::InvalidConfig(message)) if message.to_string() == expected),
             "{error:?}"
         );
-        assert_eq!(db.registered_port_internal(), None, "{expected}");
+        assert_eq!(db.registered_port(), None, "{expected}");
         // Nothing holds the port: it can be reserved.
         drop(
-            db.reserve_bip6_port_internal(port_oid(), PORT_IP.octets(), UDP)
+            db.reserve_bip6_port(port_oid(), PORT_IP.octets(), UDP)
                 .unwrap(),
         );
         assert_eq!(refusal(start_with(port, database(), false).await), expected);

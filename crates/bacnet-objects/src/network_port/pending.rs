@@ -23,7 +23,7 @@
 //! global address and be two-hop only), so they can be written in any
 //! order. The rows take
 //! writes only when the port's owner answers ReinitializeDevice
-//! (`set_activation_internal`); otherwise a written value could never take
+//! (`set_activation`); otherwise a written value could never take
 //! effect, and the write is WRITE_ACCESS_DENIED.
 
 use bacnet_types::bip_port::{BbmdChanges, ForeignDeviceChanges};

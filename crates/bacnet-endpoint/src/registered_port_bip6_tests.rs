@@ -9,6 +9,7 @@ use crate::{Node, read_only_server};
 use bacnet_client::client::BACnetClient;
 use bacnet_encoding::constructed::decode_host_n_port;
 use bacnet_encoding::primitives::decode_application_value;
+use bacnet_objects::host::NetworkPorts;
 use bacnet_test_support::{bounded, bounded_for};
 use bacnet_transport::bip6::{Bip6ForeignDeviceConfig, Bip6Transport};
 use bacnet_transport::link::Prebuilt;
@@ -272,11 +273,11 @@ async fn a_mismatched_b_ipv6_identity_entry_reserves_nothing() {
         assert!(endpoint.registered_port_lease.upgrade().is_none(), "{case}");
         {
             let mut db = endpoint.database.as_ref().unwrap().write().await;
-            assert_eq!(db.registered_port_internal(), None, "{case}");
+            assert_eq!(db.registered_port(), None, "{case}");
             // Nothing holds the port: it can be reserved, and the
             // reservation ends with its token.
             drop(
-                db.reserve_bip6_port_internal(port(), Ipv6Addr::LOCALHOST.octets(), 0)
+                db.reserve_bip6_port(port(), Ipv6Addr::LOCALHOST.octets(), 0)
                     .unwrap_or_else(|error| panic!("{case}: {error}")),
             );
         }
@@ -291,7 +292,7 @@ async fn a_mismatched_b_ipv6_identity_entry_reserves_nothing() {
                 .unwrap()
                 .read()
                 .await
-                .registered_port_internal(),
+                .registered_port(),
             Some(port()),
             "{case}"
         );
@@ -324,9 +325,9 @@ async fn a_b_ipv6_vmac_from_another_device_reserves_nothing() {
         assert!(!endpoint.is_running(), "{case}");
         assert!(endpoint.registered_port_lease.upgrade().is_none(), "{case}");
         let mut db = endpoint.database.as_ref().unwrap().write().await;
-        assert_eq!(db.registered_port_internal(), None, "{case}");
+        assert_eq!(db.registered_port(), None, "{case}");
         drop(
-            db.reserve_bip6_port_internal(port(), Ipv6Addr::LOCALHOST.octets(), 0)
+            db.reserve_bip6_port(port(), Ipv6Addr::LOCALHOST.octets(), 0)
                 .unwrap_or_else(|error| panic!("{case}: {error}")),
         );
     }
@@ -351,21 +352,21 @@ async fn stop_releases() -> std::io::Result<()> {
     let db = Arc::clone(endpoint.database.as_ref().unwrap());
     {
         let mut db = db.write().await;
-        assert_eq!(db.registered_port_internal(), Some(port()));
+        assert_eq!(db.registered_port(), Some(port()));
         // While the endpoint runs it holds the reservation.
         assert!(
-            db.reserve_bip6_port_internal(port(), Ipv6Addr::LOCALHOST.octets(), 0)
+            db.reserve_bip6_port(port(), Ipv6Addr::LOCALHOST.octets(), 0)
                 .is_err()
         );
     }
     endpoint.stop().await.unwrap();
     {
         let mut db = db.write().await;
-        assert_eq!(db.registered_port_internal(), None);
+        assert_eq!(db.registered_port(), None);
         // The port now describes the bind it published; a next owner
         // reserves that.
         drop(
-            db.reserve_bip6_port_internal(port(), Ipv6Addr::LOCALHOST.octets(), bound)
+            db.reserve_bip6_port(port(), Ipv6Addr::LOCALHOST.octets(), bound)
                 .unwrap(),
         );
     }

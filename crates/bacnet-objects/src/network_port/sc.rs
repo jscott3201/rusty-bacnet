@@ -150,17 +150,17 @@ impl NetworkPortObject {
     }
 
     /// Whether this is a BACnet/SC port.
-    pub(crate) fn is_sc_internal(&self) -> bool {
+    pub(crate) fn is_sc(&self) -> bool {
         self.sc.is_some()
     }
 
     /// The VMAC the port was built with, whatever its link reports now.
-    pub(crate) fn configured_mac_internal(&self) -> &MacAddr {
+    pub(crate) fn configured_mac(&self) -> &MacAddr {
         &self.mac_address
     }
 
     /// The certificate File instances, for an SC port.
-    pub(crate) fn sc_profile_internal(&self) -> Option<&ScPortProfile> {
+    pub(crate) fn sc_profile(&self) -> Option<&ScPortProfile> {
         self.sc_port().map(|sc| &sc.profile)
     }
 
@@ -177,12 +177,12 @@ impl NetworkPortObject {
     }
 
     /// The hub function an SC port's declaration lends, if any.
-    pub(crate) fn sc_hub_function_internal(&self) -> Option<&super::ScHubFunction> {
+    pub(crate) fn sc_hub_function(&self) -> Option<&super::ScHubFunction> {
         self.sc_port()?.profile.hub_function.as_ref()
     }
 
     /// The link's view an SC port was lent, if any.
-    pub(crate) fn sc_status_internal(&self) -> Option<Arc<dyn ScPortStatus>> {
+    pub(crate) fn sc_status(&self) -> Option<Arc<dyn ScPortStatus>> {
         self.sc.as_deref()?.status.clone()
     }
 
@@ -190,7 +190,7 @@ impl NetworkPortObject {
     /// settings the link started with (their defaults when it reports
     /// none). A URI that doesn't fit a row is shown empty, and said once
     /// here. Does nothing to another port.
-    pub(crate) fn lend_sc_status_internal(&mut self, status: Option<Arc<dyn ScPortStatus>>) {
+    pub(crate) fn lend_sc_status(&mut self, status: Option<Arc<dyn ScPortStatus>>) {
         let oid = self.oid;
         let Some(sc) = self.sc.as_deref_mut() else {
             return;

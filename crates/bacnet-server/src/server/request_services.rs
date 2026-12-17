@@ -1,5 +1,7 @@
 //! Owned handle bundles the request dispatch path passes around.
 use super::*;
+#[cfg(test)]
+use bacnet_objects::host::{ScPortChangeSteps, ScPortStartup};
 
 /// The server handles a confirmed-request task owns: object database,
 /// network, COV state, segmented-send state, notification and DCC state, the
@@ -323,7 +325,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
         let activation = self.config.sc_port_activation(Some(Ok(())));
         let mut db = self.db.write().await;
         let started = super::sc_port_start::StartedScPorts {
-            owner: db.own_sc_ports_internal(activation.activates()),
+            owner: db.own_sc_ports(activation.activates()),
             activation,
             saves: Arc::default(),
         };
@@ -337,7 +339,7 @@ impl<T: TransportPort + 'static> BACnetServer<T> {
     /// that sets the ports up once the server runs, at a claim a start
     /// refuses on an SC link.
     pub(super) async fn start_sc_ports_for_test(&mut self) -> Result<(), Error> {
-        let ports = self.db.read().await.sc_ports_at_start_internal();
+        let ports = self.db.read().await.sc_ports_at_start();
         let prepared = super::sc_port_start::prepare(ports, &self.config).await?;
         let mut db = self.db.write().await;
         let (started, reconnects) = prepared.install(&mut db)?;

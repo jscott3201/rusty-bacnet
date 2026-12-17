@@ -4,6 +4,7 @@
 //! (Table 12-72) with that mode's own.
 #![cfg(feature = "ipv6")]
 
+use bacnet_objects::host::NetworkPorts;
 use bacnet_types::error::RemoteError;
 use std::net::{Ipv6Addr, SocketAddrV6};
 
@@ -366,12 +367,11 @@ async fn register_and_start(
     transport: &mut Bip6Transport,
 ) -> Result<(), Error> {
     let configured = transport.bip6_port().unwrap().endpoint;
-    let (_, lease) =
-        db.reserve_bip6_port_internal(oid, configured.ip().octets(), configured.port())?;
+    let (_, lease) = db.reserve_bip6_port(oid, configured.ip().octets(), configured.port())?;
     transport.retain_network_port_lease(lease)?;
     let _rx = transport.start().await?;
     let bound = transport.bip6_port().unwrap();
-    db.publish_bip6_port_internal(
+    db.publish_bip6_port(
         oid,
         bound.endpoint.ip().octets(),
         bound.endpoint.port(),
@@ -418,7 +418,7 @@ async fn failed_start_and_stop() -> std::io::Result<()> {
             .is_err()
     );
     drop(unbindable);
-    assert_eq!(db.registered_port_internal(), None);
+    assert_eq!(db.registered_port(), None);
     // A foreign device needs a Device instance, so this start fails after
     // the port was reserved and the lease handed over.
     let mut failing = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, None);
@@ -433,17 +433,17 @@ async fn failed_start_and_stop() -> std::io::Result<()> {
     );
     // While the failed transport lives it still holds the reservation.
     assert!(
-        db.reserve_bip6_port_internal(port(), Ipv6Addr::LOCALHOST.octets(), 0)
+        db.reserve_bip6_port(port(), Ipv6Addr::LOCALHOST.octets(), 0)
             .is_err()
     );
     drop(failing);
-    assert_eq!(db.registered_port_internal(), None);
+    assert_eq!(db.registered_port(), None);
 
     let mut first = Bip6Transport::new(Ipv6Addr::LOCALHOST, 0, Some(SERVER_INSTANCE));
     register_and_start(&mut db, port(), &mut first)
         .await
         .unwrap();
-    assert_eq!(db.registered_port_internal(), Some(port()));
+    assert_eq!(db.registered_port(), Some(port()));
     let read = |db: &ObjectDatabase, property| {
         db.get(&port())
             .unwrap()
@@ -456,7 +456,7 @@ async fn failed_start_and_stop() -> std::io::Result<()> {
     );
     let bound = first.local_address().unwrap().port();
     first.stop().await.unwrap();
-    assert_eq!(db.registered_port_internal(), None);
+    assert_eq!(db.registered_port(), None);
     // The stopped owner let its UDP port go.
     let released = SocketAddrV6::new(Ipv6Addr::LOCALHOST, bound, 0, 0);
     bind_eventually(Duration::from_secs(5), || {
@@ -474,7 +474,7 @@ async fn failed_start_and_stop() -> std::io::Result<()> {
         Err(Error::Transport(error)) => return Err(error),
         Err(other) => panic!("the second owner registers: {other:?}"),
     }
-    assert_eq!(db.registered_port_internal(), Some(port()));
+    assert_eq!(db.registered_port(), Some(port()));
     assert_eq!(
         read(&db, P::MAC_ADDRESS),
         PropertyValue::OctetString(vec![0x00, 0x10, 0xE1])

@@ -10,6 +10,7 @@
 //! rule refuses has to be declared where a reader of the PICS finds it.
 
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::ScPortStartup;
 use bacnet_types::enums::{NetworkPortCommand, PropertyIdentifier};
 use bacnet_types::protocol_revision::ProtocolRevision;
 
@@ -68,7 +69,7 @@ pub(super) fn ports(
     activation: Option<&ScPortActivation>,
 ) -> Vec<PicsScPort> {
     let activates = activation.is_some_and(ScPortActivation::activates);
-    db.sc_ports_at_start_internal()
+    db.sc_ports_at_start()
         .into_iter()
         .filter(|port| port.claimed >= ProtocolRevision::R24)
         .map(|port| {

@@ -9,6 +9,7 @@
 //! too.
 use super::*;
 use crate::host::network_port_registration as registration;
+use bacnet_objects::host::{NetworkPorts, ScPortPublication};
 
 impl<T: TransportPort + 'static> ServerBuilder<T> {
     /// Select the concrete built-in Network Port for this owned B/IP or
@@ -58,7 +59,7 @@ pub(super) fn prepare<T: TransportPort>(
             return Err(Error::unsupported(NOT_BIP));
         }
     };
-    let (_, lease) = db.reserve_bip_port_internal(oid, address.ip().octets(), address.port())?;
+    let (_, lease) = db.reserve_bip_port(oid, address.ip().octets(), address.port())?;
     transport.retain_network_port_lease(lease)
 }
 
@@ -76,7 +77,7 @@ fn prepare_bip6<T: TransportPort>(
 ) -> Result<(), Error> {
     let port = transport.bip6_port().ok_or(Error::unsupported(NOT_BIP))?;
     let address = registration::bip6_address(&port, Some(device_instance))?;
-    let (_, lease) = db.reserve_bip6_port_internal(oid, address.ip().octets(), address.port())?;
+    let (_, lease) = db.reserve_bip6_port(oid, address.ip().octets(), address.port())?;
     transport.retain_network_port_lease(lease)
 }
 
@@ -105,10 +106,10 @@ pub(super) fn publish<T: TransportPort + 'static>(
         }
     }
     // Written values activate only through a ReinitializeDevice handler.
-    db.set_network_port_activation_internal(oid, activation)?;
+    db.set_network_port_activation(oid, activation)?;
     // The port's configured number is the local network number from the
     // start; the control worker copies every later change from the port.
-    if let Some(state) = db.network_number_internal(oid, None) {
+    if let Some(state) = db.network_number(oid, None) {
         network.local_network_number().publish(state);
     }
     Ok(())
@@ -125,7 +126,7 @@ pub(super) fn publish_sc<T: TransportPort>(
     transport: &T,
     identity: &bacnet_objects::DeviceIdentity,
 ) -> Result<(), Error> {
-    db.publish_sc_ports_internal(
+    db.publish_sc_ports(
         transport.sc_port_status(),
         &Default::default(),
         identity.device_uuid(),

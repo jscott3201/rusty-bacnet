@@ -728,7 +728,7 @@ database guard would reopen #1494's failure.
 
 **#2179 (capability accessors).** Before #2179, `BACnetObject` had 101
 methods, 69 of them `_internal`; after PR 8b it has 46, most of them
-capability accessors, and one `_internal`. The core calls a few: `registered_port_internal`,
+capability accessors, and one `_internal`. The core calls a few: `registered_port`,
 `device_authority`, `audit_reporter_authority_internal` (now
 `audit_reporter_mut`, #2179's PR 8b), and three
 command-run hooks in the moved run-ending code (`take_command_run_internal`,

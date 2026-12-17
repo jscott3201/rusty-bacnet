@@ -55,7 +55,7 @@
 //! set at step 2: it has connected under what it was built with.
 //!
 //! Then, holding the database ([`Prepared::install`]), the server takes
-//! its ports ([`own_sc_ports_internal`](bacnet_objects::database::ObjectDatabase::own_sc_ports_internal),
+//! its ports ([`own_sc_ports`](bacnet_objects::host::ScPortChangeSteps::own_sc_ports),
 //! with the start's [`ScPortActivation`]) and puts each set in force with
 //! its own token: the link's swap, the copy in effect, the direct-connect
 //! settings and the certificate Files. The links' reconnects run once
@@ -64,8 +64,9 @@
 use std::sync::Arc;
 
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::{ScPortChange, ScPortChangeSteps, ScPortStartup};
 use bacnet_objects::network_port::{
-    ScPortAtStart, ScPortChange, ScPortChangeKind, ScPortInForce, ScPortOrigin, ScPortPersistence,
+    ScPortAtStart, ScPortChangeKind, ScPortInForce, ScPortOrigin, ScPortPersistence,
     ScPortSaveError, ScPortSnapshot,
 };
 use bacnet_types::error::{Error, Refusal};
@@ -117,7 +118,7 @@ pub(in crate::server) async fn start(
     db: &mut ObjectDatabase,
     config: &ServerConfig,
 ) -> Result<StartedScPorts, Error> {
-    let ports = db.sc_ports_at_start_internal();
+    let ports = db.sc_ports_at_start();
     let prepared = prepare(ports, config).await?;
     let (started, reconnects) = prepared.install(db)?;
     for reconnect in reconnects {
@@ -322,7 +323,7 @@ impl Prepared {
             activation,
             saves,
         } = self;
-        let owner = db.own_sc_ports_internal(activation.activates());
+        let owner = db.own_sc_ports(activation.activates());
         // What the server reports is what it holds: with the ports held by
         // another lease it activates nothing.
         let activation = match (&owner, activation) {
@@ -363,9 +364,9 @@ impl Prepared {
                         .into(),
                 ));
             };
-            let token = ScPortChange::new_internal(owner, port, ScPortChangeKind::Start);
+            let token = ScPortChange::new(owner, port, ScPortChangeKind::Start);
             let reconnect = db
-                .start_sc_port_internal(token, &in_force, &signing_request, swap, expired.as_ref())
+                .start_sc_port(token, &in_force, &signing_request, swap, expired.as_ref())
                 .map_err(|error| {
                     refused(
                         port,
@@ -401,7 +402,7 @@ fn log_activation(activation: &ScPortActivation) {
 
 /// Before the first dial of `link`, the BACnet/SC link `ports` will be
 /// published on (a database's, from
-/// [`sc_ports_at_start_internal`](ObjectDatabase::sc_ports_at_start_internal)):
+/// [`sc_ports_at_start`](bacnet_objects::host::ScPortStartup::sc_ports_at_start)):
 /// check what a claim of protocol revision 24 asks of it and of the server
 /// `config` ([`sc_port_claim`]), and put the set the server's storage holds
 /// for the port in force on the link (Decision (lead, 2026-12-13)). The
@@ -686,7 +687,7 @@ fn fingerprints(pems: Option<&ScPortCertificatePems>) -> String {
 
 /// The SHA-256 fingerprint of each of `certificates`, named, for an
 /// activation's Audit record and log line: what is in effect on a port, read
-/// from its copy in effect (`sc_port_certificates_internal`), not what its
+/// from its copy in effect (`sc_port_certificates`), not what its
 /// storage holds. Without a TLS library it gives each one's length.
 pub(in crate::server) fn in_effect(certificates: &ScPortCertificatePems) -> String {
     #[cfg(feature = "sc-tls")]

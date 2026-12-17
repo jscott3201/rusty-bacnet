@@ -31,14 +31,14 @@ use crate::traits::BACnetObject;
 mod bip6_config;
 mod bip_config;
 mod bip_mode;
-mod certificate_file;
+pub(crate) mod certificate_file;
 mod ip_config;
 mod metadata;
 mod multicast;
 mod pending;
 mod registration;
 mod sc;
-mod sc_change;
+pub(crate) mod sc_change;
 mod sc_persistence;
 mod sc_profile;
 mod sc_records;
@@ -49,7 +49,7 @@ pub use bip_config::BipPortConfig;
 pub(crate) use bip6_config::Bip6Bind;
 pub use bip6_config::Bip6PortConfig;
 pub use certificate_file::MAX_CERTIFICATE_FILE_OCTETS;
-pub use certificate_file::ScCertificateWrite;
+pub(crate) use certificate_file::ScCertificateWrite;
 pub(crate) use certificate_file::{
     CertificateFile, CertificateKind, as_certificate_file, is_certificate_file,
 };
@@ -57,8 +57,9 @@ use ip_config::IpConfig;
 pub(crate) use ip_config::{PortAddress, PortBind};
 pub(crate) use registration::Reserved;
 pub use sc::SC_PROPRIETARY_NETWORK_TYPE;
-pub use sc_change::{
-    ScPortChange, ScPortChangeKind, ScPortPending, ScPortPrepared, ScPortTarget, ScPortVerdict,
+pub use sc_change::ScPortChangeKind;
+pub(crate) use sc_change::{
+    ScPortChange, ScPortPending, ScPortPrepared, ScPortTarget, ScPortVerdict,
 };
 #[cfg(feature = "std")]
 pub use sc_persistence::FileScPortPersistence;

@@ -190,8 +190,8 @@ pub trait NodeServerBuilder: sealed::Sealed {
     /// and put what this builder's storage holds for the node's port in
     /// force on the link, so no connection is made under anything else
     /// (#2852). `ports` are the BACnet/SC ports of the node's database
-    /// ([`ObjectDatabase::sc_ports_at_start_internal`]), which may hold
-    /// nothing else yet. The SC server builder's own rule, with the
+    /// ([`ScPortStartup::sc_ports_at_start`](bacnet_objects::host::ScPortStartup::sc_ports_at_start)),
+    /// which may hold nothing else yet. The SC server builder's own rule, with the
     /// refusals of the server's start.
     fn restore_sc_ports_before_dial(
         &self,

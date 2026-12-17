@@ -2,6 +2,7 @@
 //! publication, shared by the full server and the shared endpoint (#1940),
 //! so both owners refuse the same addresses and publish the same fields.
 use bacnet_objects::database::ObjectDatabase;
+use bacnet_objects::host::NetworkPorts;
 use bacnet_transport::port::{Bip6Port, BipPort};
 use bacnet_types::bip6_vmac::device_instance_vmac;
 use bacnet_types::error::{Error, Refusal};
@@ -93,7 +94,7 @@ pub fn publish_bip(
     capacity: u32,
 ) -> Result<SocketAddrV4, Error> {
     let address = port.endpoint;
-    db.publish_bip_port_internal(
+    db.publish_bip_port(
         oid,
         address.ip().octets(),
         address.port(),
@@ -101,7 +102,7 @@ pub fn publish_bip(
         port.mode,
     )?;
     // A port that can use B/IP multicast serves its group (#941).
-    db.set_network_port_multicast_internal(oid, port.multicast)?;
+    db.set_network_port_multicast(oid, port.multicast)?;
     Ok(address)
 }
 
@@ -117,7 +118,7 @@ pub fn publish_bip6(
         .vmac
         .ok_or_else(|| invalid("started B/IPv6 port reports no VMAC"))?;
     let address = port.endpoint;
-    db.publish_bip6_port_internal(
+    db.publish_bip6_port(
         oid,
         address.ip().octets(),
         address.port(),

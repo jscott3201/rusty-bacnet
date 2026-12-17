@@ -87,7 +87,7 @@ impl ScPortStatus for Bare {
 
 fn port_at_24(view: Option<Arc<dyn ScPortStatus>>) -> NetworkPortObject {
     let mut port = NetworkPortObject::new_sc(2, "port-2", 7, VMAC, 1476).unwrap();
-    port.lend_sc_status_internal(view);
+    port.lend_sc_status(view);
     port.tell_claim(ProtocolRevision::R24, &crate::traits::ClaimToken::new())
         .unwrap();
     port

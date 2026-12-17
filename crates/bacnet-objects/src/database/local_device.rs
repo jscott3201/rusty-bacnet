@@ -90,7 +90,7 @@ impl HostedDatabase for ObjectDatabase {
 
     fn undo_refused_start(&mut self) {
         self.release_outputs();
-        self.withdraw_network_port_internal();
+        self.withdraw_network_port();
     }
 }
 

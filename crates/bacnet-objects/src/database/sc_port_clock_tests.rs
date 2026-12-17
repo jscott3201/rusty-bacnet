@@ -57,7 +57,7 @@ fn frame(day: u8, day_of_week: u8, hour: u8) -> ClockFrame {
 
 fn publish(db: &mut ObjectDatabase) -> Arc<Lent> {
     let view = Arc::new(Lent::default());
-    db.publish_sc_ports_internal(Some(view.clone()), &pems(), [0; 16])
+    db.publish_sc_ports(Some(view.clone()), &pems(), [0; 16])
         .unwrap();
     view
 }

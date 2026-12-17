@@ -1,6 +1,8 @@
 //! Per-element pre-state selection and successful policy-change exceptions.
 use super::*;
-use bacnet_objects::host::{AuditPolicyResolution, AuditReporterState, AuditStatusUpdates};
+use bacnet_objects::host::{
+    AuditPolicyResolution, AuditReporterState, AuditStatusUpdates, ScCertificateFileSteps,
+};
 use bacnet_objects::property_metadata::has_property;
 use bacnet_types::error::RemoteError;
 
@@ -199,7 +201,7 @@ impl<T: TransportPort + 'static> WriteCommitObserver for WriteAudit<'_, T> {
 /// decision, or refused (#2852), and every outcome is recorded.
 impl<T: TransportPort + 'static> crate::handlers::AtomicWriteObserver for WriteAudit<'_, T> {
     fn writes(&self, db: &ObjectDatabase, file: &ObjectIdentifier) -> bool {
-        self.pending.sc_port().is_some() && db.sc_certificate_file_internal(file).is_some()
+        self.pending.sc_port().is_some() && db.sc_certificate_file(file).is_some()
     }
 
     fn commit_stream(

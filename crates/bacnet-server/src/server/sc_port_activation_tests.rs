@@ -7,6 +7,7 @@
 use super::*;
 use crate::server::reinitialize::{Answered, Requester, ScPorts, checked, guarded};
 use crate::server::sc_port_activation::SAVES_WAIT_AT_STOP;
+use bacnet_objects::host::{ScPortChangeSteps, ScPortPublication, ScPortReads};
 use bacnet_objects::network_port::ScPortSnapshot;
 use bacnet_transport::port::TransportProvenance;
 
@@ -20,7 +21,7 @@ impl Site {
     /// What a start would load for port 2, and what is in effect on it.
     async fn storage_and_effect(&self) -> (Option<ScPortSnapshot>, ScPortSnapshot) {
         let db = self.f.server.db.read().await;
-        let in_effect = db.sc_port_snapshot_internal(&port()).unwrap();
+        let in_effect = db.sc_port_snapshot(&port()).unwrap();
         (self.store.stored(port()), in_effect)
     }
 
@@ -221,7 +222,7 @@ async fn a_roll_back_that_fails_is_logged_and_counted() {
     assert_eq!(site.write(INITIATE, off()).await, None);
     let decided = {
         let db = site.f.server.db.read().await;
-        db.sc_ports_pending_internal()[0].stored().clone()
+        db.sc_ports_pending()[0].stored().clone()
     };
     site.refuse_restarts();
     site.store.fail(&[2]);
@@ -400,9 +401,9 @@ async fn a_link_published_again_before_the_settle_leaves_the_activated_set_store
     {
         let mut db = site.f.server.db.write().await;
         let view: Arc<dyn ScPortStatus> = site.link.clone();
-        db.publish_sc_ports_internal(Some(view), &Default::default(), [0; 16])
+        db.publish_sc_ports(Some(view), &Default::default(), [0; 16])
             .unwrap();
-        let republished = db.sc_port_snapshot_internal(&port()).unwrap();
+        let republished = db.sc_port_snapshot(&port()).unwrap();
         assert!(
             republished.direct_initiate,
             "the publication changed nothing"
