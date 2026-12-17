@@ -147,6 +147,35 @@ fn a_grant_to_new_files_may_not_let_others_open_them() {
     check(allow(GENERIC_ALL, creator_owner())).unwrap_err();
 }
 
+/// The list a directory made by Python's `os.mkdir(path, 0o700)` holds, and
+/// passes to its subdirectories as direct entries: SYSTEM, Administrators
+/// and OWNER RIGHTS, each with full access, on it and on what is made in it
+/// (#3123). OWNER RIGHTS there grants the owner, so the list is accepted
+/// under each owner the check trusts, and a stranger's ownership is still
+/// refused, the entry or not.
+#[test]
+fn owner_rights_on_the_workspace_is_its_owner() {
+    const OBJECT_AND_CONTAINER: u8 = 0x3;
+    let full = |sid: Sid| ace(ACCESS_ALLOWED, OBJECT_AND_CONTAINER, 0x001F_01FF, sid);
+    let python = |more: Option<Sid>| {
+        let mut list = vec![
+            full(Sid(SYSTEM.to_vec())),
+            full(Sid(ADMINISTRATORS.to_vec())),
+            full(Sid(OWNER_RIGHTS.to_vec())),
+        ];
+        list.extend(more.map(full));
+        list
+    };
+    for owner in [own(), Sid(SYSTEM.to_vec()), Sid(ADMINISTRATORS.to_vec())] {
+        private_dir(&owner, &python(None), &own()).unwrap();
+    }
+    let error = private_dir(&users(), &python(None), &own()).unwrap_err();
+    assert!(error.contains("owned by Users (S-1-5-32-545)"), "{error}");
+    // Another user's entry beside it is refused as before.
+    let error = private_dir(&own(), &python(Some(users())), &own()).unwrap_err();
+    assert!(error.contains("lets Users (S-1-5-32-545) list"), "{error}");
+}
+
 /// The salt file must be the user's own, and may grant only the user,
 /// SYSTEM and Administrators, as the workspace; any other grant, of any
 /// right, or an entry of a kind not read is refused.

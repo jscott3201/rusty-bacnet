@@ -83,8 +83,8 @@ const SYSTEM: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
 const ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 0x02, 0, 0];
 
 /// CREATOR OWNER (S-1-3-0), which an entry passed on to a new file names its
-/// creator by, and OWNER RIGHTS (S-1-3-4), which is whoever owns the file:
-/// the same one.
+/// creator by, and OWNER RIGHTS (S-1-3-4), which is whoever owns the file or
+/// directory the entry is on: for a new file, the same one.
 const CREATOR_OWNER: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0];
 const OWNER_RIGHTS: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0];
 
@@ -161,9 +161,11 @@ const FORBIDDEN: u32 = rights::LIST
 /// does, since a handle open to read is enough to lock the ledger's lock
 /// file or the log, which stops every write. What a passed-on entry grants
 /// CREATOR OWNER or OWNER RIGHTS goes to whoever made the file, which only
-/// those trusted here can. A deny entry changes nothing; an entry of a kind
-/// this module can't read is taken as a grant. The message completes "the
-/// workspace …".
+/// those trusted here can. An OWNER RIGHTS entry on the directory itself
+/// grants its owner, checked first (#3123): a directory Python makes with
+/// mode 0o700 holds one, and its subdirectories inherit it. A deny entry
+/// changes nothing; an entry of a kind this module can't read is taken as
+/// a grant. The message completes "the workspace …".
 pub(super) fn private_dir(owner: &Sid, list: &[Ace], own: &Sid) -> Result<(), String> {
     if !trusted(owner, own) {
         return Err(format!("is owned by {}", shown(owner)));
@@ -171,7 +173,7 @@ pub(super) fn private_dir(owner: &Sid, list: &[Ace], own: &Sid) -> Result<(), St
     for ace in list {
         let passed_on = ace.flags & INHERIT_ONLY != 0;
         let ours = |sid: &Sid| {
-            trusted(sid, own) || (passed_on && (sid.0 == CREATOR_OWNER || sid.0 == OWNER_RIGHTS))
+            trusted(sid, own) || sid.0 == OWNER_RIGHTS || (passed_on && sid.0 == CREATOR_OWNER)
         };
         let harmless = ace.kind == ACCESS_DENIED
             || (ace.kind == ACCESS_ALLOWED
