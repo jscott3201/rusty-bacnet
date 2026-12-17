@@ -10,12 +10,18 @@ use clap::Parser;
 
 use super::*;
 
-/// `sc-cert` with `args` after it, as parsed.
+/// `sc-cert` with `args` after it, as parsed. On the thread `main` parses
+/// on: in a debug build clap's derived parser builds every command's
+/// arguments in one frame, about 1.5 MiB of stack for any command line,
+/// more than the 1 MiB test threads of CI's stack guard (#953).
 pub(crate) fn step(args: &[&str]) -> ScCertStep {
-    let line = ["bacnet", "sc-cert"]
+    let line: Vec<String> = ["bacnet", "sc-cert"]
         .into_iter()
-        .chain(args.iter().copied());
-    match Cli::try_parse_from(line).unwrap().command {
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect();
+    let cli = crate::parse_on_large_stack(move || Cli::try_parse_from(line));
+    match cli.unwrap().command {
         Some(Command::ScCert { step }) => step,
         other => panic!("{other:?}"),
     }

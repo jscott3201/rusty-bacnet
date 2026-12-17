@@ -54,6 +54,25 @@ const BIP_DISPATCH_BOUND: usize = 232 + 32;
 #[cfg(not(windows))]
 const MAIN_BOUND: usize = 1_432 + 32;
 
+/// `run_sc_cert`'s future was 376 bytes for B/IP and BACnet/SC clients
+/// (#2852): `sc_cert::run` boxes the step's own future, so this one holds
+/// a pointer to it. Awaiting the step inline would bring it back to the
+/// size of the step's future.
+#[cfg(feature = "tui")]
+const SC_CERT_RUN_BOUND: usize = 376 + 32;
+
+/// The `sc-cert` step's own future (`sc_cert::send`, #2852), which
+/// `sc_cert::run` boxes, was 4,352 bytes for a B/IP client and 9,096 for a
+/// BACnet/SC client, measured with the CLI's features as CI builds them
+/// (sc-tls, pcap, serial, mcp); it holds the port read and the stage's
+/// requests.
+#[cfg(feature = "tui")]
+const SC_CERT_STEP_BIP_BOUND: usize = 4_352 + 32;
+
+/// [`SC_CERT_STEP_BIP_BOUND`] for a BACnet/SC client.
+#[cfg(all(feature = "tui", feature = "sc-tls"))]
+const SC_CERT_STEP_SC_BOUND: usize = 9_096 + 32;
+
 /// The size of the future `f` returns, without calling it.
 #[cfg(not(windows))]
 fn returns1<A, F: Future>(_: impl FnOnce(A) -> F) -> usize {
@@ -68,6 +87,12 @@ fn returns3<A, B, C, F: Future>(_: impl FnOnce(A, B, C) -> F) -> usize {
 
 /// [`returns3`] for a function of four arguments.
 fn returns4<A, B, C, D, F: Future>(_: impl FnOnce(A, B, C, D) -> F) -> usize {
+    size_of::<F>()
+}
+
+/// [`returns3`] for a function of five arguments.
+#[cfg(feature = "tui")]
+fn returns5<A, B, C, D, G, F: Future>(_: impl FnOnce(A, B, C, D, G) -> F) -> usize {
     size_of::<F>()
 }
 
@@ -102,4 +127,36 @@ fn the_one_shot_futures_stay_within_their_bounds() {
     );
     #[cfg(not(windows))]
     within("cli_main", returns1(cli_main), MAIN_BOUND);
+}
+
+/// The `sc-cert` step's futures (#2852): the one the dispatch boxes, and
+/// the step's own, which that one boxes.
+#[cfg(feature = "tui")]
+#[test]
+fn the_sc_cert_step_s_futures_stay_within_their_bounds() {
+    use crate::commands::write::{run_sc_cert, sc_cert};
+    within(
+        "run_sc_cert::<BipTransport>",
+        returns3(run_sc_cert::<BipTransport>),
+        SC_CERT_RUN_BOUND,
+    );
+    within(
+        "sc_cert::send::<BipTransport>",
+        returns5(sc_cert::send::<BipTransport>),
+        SC_CERT_STEP_BIP_BOUND,
+    );
+    #[cfg(feature = "sc-tls")]
+    {
+        type Sc = bacnet_transport::sc::ScTransport<bacnet_transport::sc_tls::TlsWebSocket>;
+        within(
+            "run_sc_cert::<ScTransport>",
+            returns3(run_sc_cert::<Sc>),
+            SC_CERT_RUN_BOUND,
+        );
+        within(
+            "sc_cert::send::<ScTransport>",
+            returns5(sc_cert::send::<Sc>),
+            SC_CERT_STEP_SC_BOUND,
+        );
+    }
 }
