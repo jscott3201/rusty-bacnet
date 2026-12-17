@@ -188,6 +188,13 @@ jobs:
       # lock` fails here, not in a scheduled fuzz run (docs/ci.md, "Fuzzing").
       - name: Fuzz crate lockfiles
         run: bash scripts/ci/fuzz.sh lock --check
+      # The counts harness (benchmarks/counts) is its own workspace with its own
+      # lockfile, and perf-counts.yml builds it with --locked. A dependency
+      # added to a crate it uses must reach that lockfile in the same PR
+      # (`cargo update --manifest-path benchmarks/counts/Cargo.toml --workspace`),
+      # or the next perf-counts run cannot resolve (#3078 left it stale).
+      - name: Counts harness lockfile
+        run: cargo metadata --manifest-path benchmarks/counts/Cargo.toml --locked --format-version 1 > /dev/null
       # A [dependencies] entry no source file of its package names, in every
       # package under the root, the fuzz crates included (#2925). Without
       # --with-metadata, which can rewrite lock files, it reads the manifests
