@@ -4,13 +4,14 @@
 //! record after it, whose result says what the file holds; an outcome
 //! record that fails changes nothing already sent, and the result says it
 //! is missing; and a record torn partway spoils only itself. Records and
-//! saves fail through their own test seams, so on every platform.
+//! saves fail through their own test seams, so on every platform; a record
+//! that waits too long for the audit log's lock fails for real.
 
 use serde_json::Value;
 
 use super::*;
 use crate::safety::audit;
-use crate::safety::audit::testing::{fail_records, write_records};
+use crate::safety::audit::testing::{fail_records, wait_for_the_lock, write_records};
 use crate::safety::file::testing::{fail_directory_syncs, fail_publishes};
 use crate::safety::ledger::State;
 
@@ -104,6 +105,42 @@ async fn a_write_the_audit_log_cannot_record_first_is_not_sent() {
         assert_eq!(done[0].outcome, Outcome::Ack, "@{priority}");
         assert_eq!(written(&lab), 1, "@{priority}");
     }
+}
+
+/// A write whose `sending` record finds another front end holding the
+/// audit log's lock past the wait is refused as any write that can't be
+/// recorded first: not sent, the ledger and its file as they were, the
+/// refusal naming the lock file. Once the lock is let go the same write
+/// goes (RB-3115).
+#[tokio::test(start_paused = true)]
+async fn a_write_whose_record_finds_the_audit_lock_held_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lab, mut desk) = wrote_one(dir.path()).await;
+    let (entries, bytes) = (desk.entries(), file(dir.path()));
+    let next = WriteSpec {
+        value: Some("6".into()),
+        ..spec(at(&A))
+    };
+    let preview = planned(&desk, &lab, &[next]).await;
+    let held = crate::safety::lock::open(&dir.path().join(audit::LOCK)).unwrap();
+    std::fs::File::lock(&held).unwrap();
+    wait_for_the_lock(std::time::Duration::from_millis(20));
+
+    let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+    let Outcome::NotSent(why) = &done[0].outcome else {
+        panic!("{done:?}");
+    };
+    assert!(why.contains("could not be recorded first"), "{why}");
+    assert!(why.contains(audit::LOCK), "{why}");
+    assert_eq!(done[0].entry, None);
+    assert_eq!(written(&lab), 0);
+    assert_eq!(desk.entries(), entries);
+    assert_eq!(file(dir.path()), bytes);
+
+    std::fs::File::unlock(&held).unwrap();
+    let done = desk.commit(&lab.client, &lab.rate, &Armed, &preview).await;
+    assert_eq!(done[0].outcome, Outcome::Ack);
+    assert_eq!(written(&lab), 1);
 }
 
 /// A preview of two writes whose second can't be recorded sends neither,
