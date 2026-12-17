@@ -46,7 +46,8 @@ impl BACnetServer {
             CertificateSlot::FirstIssuer => ScPortStage::IssuerCertificate { slot: 1, pem },
             CertificateSlot::SecondIssuer => ScPortStage::IssuerCertificate { slot: 2, pem },
         };
-        self.stage_sc_port(py, port, change)
+        let staged = stage(self.inner.clone(), port, change);
+        crate::py_async::future_into_py(py, crate::unit_result(staged))
     }
 
     /// Stage one of the BACnet/SC port `port`'s direct-connect settings:
@@ -73,7 +74,8 @@ impl BACnetServer {
                 ));
             }
         };
-        self.stage_sc_port(py, port, change)
+        let staged = stage(self.inner.clone(), port, change);
+        crate::py_async::future_into_py(py, crate::unit_result(staged))
     }
 
     /// Have the BACnet/SC port `port`'s link judge what waits, changing
@@ -120,26 +122,13 @@ impl BACnetServer {
     }
 }
 
-impl BACnetServer {
-    /// Stage `change` on the BACnet/SC port `port`, as a Python awaitable.
-    fn stage_sc_port<'py>(
-        &self,
-        py: Python<'py>,
-        port: u32,
-        change: ScPortStage,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let inner = self.inner.clone();
-        crate::py_async::future_into_py(
-            py,
-            crate::unit_result(async move {
-                let staged = {
-                    let guard = inner.read().await;
-                    guard.server()?.sc_port(port).stage(change).await
-                };
-                staged.map_err(|error| api_err(error, port))
-            }),
-        )
-    }
+/// Stage `change` on the server's BACnet/SC port `port`.
+async fn stage(inner: ServerHost, port: u32, change: ScPortStage) -> PyResult<()> {
+    let staged = {
+        let guard = inner.read().await;
+        guard.server()?.sc_port(port).stage(change).await
+    };
+    staged.map_err(|error| api_err(error, port))
 }
 
 /// `error`, the application's call on its port `instance` refused, as the
