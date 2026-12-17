@@ -13903,7 +13903,8 @@ let mut db = identity.build_database()?; // claims 24, as its Device does
   `FileScPortPersistence` can never do so on a file system that can't
   synchronize a directory: supply an `ScPortPersistence` of your own there,
   or claim 23. On Windows its saves are durable, the rename written through
-  to the disk (#3078). The PICS a running
+  to the disk (#3078), but nothing checks who can write the file or its
+  directory, so keep that directory to the device's own account (#3113). The PICS a running
   server generates says who decides changes to the port, what a write may name
   and where an activated change is kept (`Pics::sc_ports`). When changes can't be activated it says that and why, and
   lists nothing a peer could change. It says the policy is asked only when the

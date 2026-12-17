@@ -7402,8 +7402,10 @@ deleted.
 
 The key is never in the file; `sc_client_key` is always the key. The path is resolved
 against the current directory when the server is made. Keep its directory
-writable by this process's user alone, as a directory or file that others can
-write to is refused. Give each server a storage path of its own: two servers,
+writable by this process's user alone. On Unix a directory or file that others
+can write to is refused. On Windows nothing checks who can write the file or
+its directory (no access control list is read; the check is #3113), so keep
+that directory to the device's own account. Give each server a storage path of its own: two servers,
 or two processes, must not share one, since each would run what the other
 saved.
 

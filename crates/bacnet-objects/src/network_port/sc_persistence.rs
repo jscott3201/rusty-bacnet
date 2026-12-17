@@ -32,7 +32,7 @@
 //! anchors after the next start. Give the storage, and for a file its
 //! directory, the protection the private key has. The file backend checks
 //! what an operating system lets it check and says what it leaves to the
-//! deployment.
+//! deployment: on Windows, for now, all of it (#3113).
 //!
 //! Nothing reads this storage on its own: whatever loads a snapshot checks
 //! it before anything uses it, and a snapshot that fails those checks
@@ -330,10 +330,13 @@ mod file {
     /// - **Windows: saves are durable, nothing checks who can write.** The
     ///   rename is written through (#3078), so a save that returns survives
     ///   a power loss. A file that another process holds open may refuse
-    ///   to be replaced: that save fails and leaves the old file. A load
-    ///   reads a file put at the path; nothing reads an access control
-    ///   list, so the deployment must keep the file in a directory only
-    ///   the device's account can write to.
+    ///   to be replaced: the save waits about a second for it, then fails
+    ///   and leaves the old file. Nothing
+    ///   checks who can write the file or its directory: no access control
+    ///   list is read, and a load reads whatever file is at the path. Keep
+    ///   that directory to the device's own account. The check is tracked
+    ///   as #3113 (Decision (maintainer, 2026-12-16): document it now,
+    ///   check in 0.17.0).
     /// - **A platform that is neither Unix nor Windows: every save is
     ///   refused**, before anything is written, as
     ///   [`ScPortSaveError::NeverDurable`]: there is no step there that
