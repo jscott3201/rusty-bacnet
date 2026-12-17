@@ -368,7 +368,7 @@ async fn register_and_start(
     let configured = transport.bip6_port().unwrap().endpoint;
     let (_, lease) =
         db.reserve_bip6_port_internal(oid, configured.ip().octets(), configured.port())?;
-    transport.retain_network_port_lease_internal(lease)?;
+    transport.retain_network_port_lease(lease)?;
     let _rx = transport.start().await?;
     let bound = transport.bip6_port().unwrap();
     db.publish_bip6_port_internal(

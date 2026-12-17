@@ -42,11 +42,10 @@ pub const ANSWER_DELAY_MIN: Duration = Duration::from_millis(500);
 pub const ANSWER_DELAY_MAX: Duration = Duration::from_secs(10);
 
 /// One node's answer to What-Is-Network-Number: none pending, or one due at
-/// a deadline. There is never more than one. Hidden: it is the stack's own
-/// owners' machinery, shared across its crates, not an application API.
-#[doc(hidden)]
+/// a deadline. There is never more than one. [`NumberOwner`](super::NumberOwner)
+/// holds it.
 #[derive(Debug, Default)]
-pub struct DelayedAnswer {
+pub(crate) struct DelayedAnswer {
     due: Option<Instant>,
 }
 
@@ -126,7 +125,6 @@ thread_local! {
 /// runtime, where which node answers first has to be known: hand each node
 /// its question in turn, so the waits go to the nodes in that order.
 #[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
 pub fn queue_answer_waits(waits: impl IntoIterator<Item = Duration>) {
     QUEUED_WAITS.with(|queued| queued.borrow_mut().extend(waits));
 }

@@ -129,11 +129,8 @@ impl TransportPort for AppTransport {
         self.link()?.sc_port_status()
     }
 
-    fn retain_network_port_lease_internal(
-        &mut self,
-        lease: std::sync::Arc<()>,
-    ) -> Result<(), Error> {
-        each!(self, t => t.retain_network_port_lease_internal(lease))
+    fn retain_network_port_lease(&mut self, lease: std::sync::Arc<()>) -> Result<(), Error> {
+        each!(self, t => t.retain_network_port_lease(lease))
     }
 
     fn prepare_for_routing(&mut self) {

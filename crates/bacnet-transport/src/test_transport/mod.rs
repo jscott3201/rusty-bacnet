@@ -1,7 +1,7 @@
 //! The one `TransportPort` double the workspace's tests share (#904, #2557).
 //!
-//! Test support, behind the `test-support` feature and hidden from the
-//! documentation: it is not a stable surface, and nothing outside a
+//! Test support, built only for this crate's tests and with the
+//! `test-support` feature: it is not a stable surface, and nothing outside a
 //! `dev-dependencies` table may enable the feature.
 //!
 //! `BACnetServer<T>`, `NetworkLayer<T>` and `BACnetRouter` are generic over
@@ -474,7 +474,7 @@ impl TransportPort for TestTransport {
             .or_else(|| self.inner.as_ref().and_then(|i| i.sc_port_status()))
     }
 
-    fn retain_network_port_lease_internal(&mut self, lease: Arc<()>) -> Result<(), Error> {
+    fn retain_network_port_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
         if let Some(hook) = &self.hooks.on_retain_lease {
             hook(&lease);
         }

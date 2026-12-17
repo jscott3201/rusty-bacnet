@@ -311,7 +311,6 @@ impl RouterLearning {
     /// would: for tests of an owner's sends through a known router, this
     /// crate's and other crates'. Not for production builds.
     #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
     pub fn learn_for_test(&self, network: u16, router: &[u8]) {
         let mut book = self.book.locked();
         if let Some(entry) = book.track(network, now()) {

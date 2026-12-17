@@ -91,7 +91,6 @@ mod ingress;
 /// commands it answers and what a TEST echoes, reachable from outside the
 /// crate for the transport's fuzz crate (feature `test-support`).
 #[cfg(feature = "test-support")]
-#[doc(hidden)]
 pub use ingress::{FrameIngress, classify_frame};
 
 // Local single-link policy: only our unicast or BACnet all-FF broadcast.

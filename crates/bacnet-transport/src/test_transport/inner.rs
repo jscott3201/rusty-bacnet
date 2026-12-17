@@ -157,6 +157,6 @@ impl<T: TransportPort + 'static> InnerPort for T {
         TransportPort::bip6_transport(self)
     }
     fn retain_lease(&mut self, lease: Arc<()>) -> Result<(), Error> {
-        TransportPort::retain_network_port_lease_internal(self, lease)
+        TransportPort::retain_network_port_lease(self, lease)
     }
 }

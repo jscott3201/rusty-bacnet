@@ -59,7 +59,7 @@ pub(super) fn prepare<T: TransportPort>(
         }
     };
     let (_, lease) = db.reserve_bip_port_internal(oid, address.ip().octets(), address.port())?;
-    transport.retain_network_port_lease_internal(lease)
+    transport.retain_network_port_lease(lease)
 }
 
 /// A registered port's link that is neither B/IP nor B/IPv6.
@@ -77,7 +77,7 @@ fn prepare_bip6<T: TransportPort>(
     let port = transport.bip6_port().ok_or(Error::unsupported(NOT_BIP))?;
     let address = registration::bip6_address(&port, Some(device_instance))?;
     let (_, lease) = db.reserve_bip6_port_internal(oid, address.ip().octets(), address.port())?;
-    transport.retain_network_port_lease_internal(lease)
+    transport.retain_network_port_lease(lease)
 }
 
 pub(super) fn publish<T: TransportPort + 'static>(

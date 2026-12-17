@@ -20,10 +20,10 @@ async fn token_follows_last_socket_worker() -> std::io::Result<()> {
     let token = Arc::new(());
     let weak = Arc::downgrade(&token);
     let mut transport = BipTransport::new(Ipv4Addr::LOCALHOST, 0, Ipv4Addr::BROADCAST);
-    transport.retain_network_port_lease_internal(token).unwrap();
+    transport.retain_network_port_lease(token).unwrap();
     // A lease is held already: another holder of the one.
     assert!(matches!(
-        transport.retain_network_port_lease_internal(Arc::new(())),
+        transport.retain_network_port_lease(Arc::new(())),
         Err(Error::LimitReached(_))
     ));
     let _received = transport.start().await.unwrap();
@@ -61,21 +61,17 @@ async fn normal_capability_and_joined_stop_release_are_explicit() {
     ));
     let token = Arc::new(());
     let weak = Arc::downgrade(&token);
-    transport.retain_network_port_lease_internal(token).unwrap();
+    transport.retain_network_port_lease(token).unwrap();
     let _received = transport.start().await.unwrap();
     assert!(transport.supports_local_nonrouter_number_controls());
     // Started, which comes before the lease it holds.
     assert!(matches!(
-        transport.retain_network_port_lease_internal(Arc::new(())),
+        transport.retain_network_port_lease(Arc::new(())),
         Err(Error::State(Lifecycle::AlreadyStarted, _))
     ));
     transport.stop().await.unwrap();
     assert!(weak.upgrade().is_none());
-    assert!(
-        transport
-            .retain_network_port_lease_internal(Arc::new(()))
-            .is_err()
-    );
+    assert!(transport.retain_network_port_lease(Arc::new(())).is_err());
 }
 
 /// A BBMD reports its mode before start, takes the lease, and lends its own
@@ -90,7 +86,7 @@ async fn bbmd_reports_its_mode_and_lends_its_live_tables_once_started() {
     assert!(matches!(staged.mode, BipPortMode::Bbmd { tables: None }));
     let token = Arc::new(());
     let weak = Arc::downgrade(&token);
-    bbmd.retain_network_port_lease_internal(token).unwrap();
+    bbmd.retain_network_port_lease(token).unwrap();
     let _received = bbmd.start().await.unwrap();
     let started = bbmd.bip_port().unwrap();
     assert_eq!(
@@ -139,10 +135,7 @@ async fn bbmd_reports_its_mode_and_lends_its_live_tables_once_started() {
 
     bbmd.stop().await.unwrap();
     assert!(weak.upgrade().is_none());
-    assert!(
-        bbmd.retain_network_port_lease_internal(Arc::new(()))
-            .is_err()
-    );
+    assert!(bbmd.retain_network_port_lease(Arc::new(())).is_err());
 }
 
 #[tokio::test]
@@ -162,9 +155,7 @@ async fn foreign_device_reports_its_bbmd_and_lifetime() {
         BACnetHostNPort::from_socket_addr(SocketAddrV4::new([10, 0, 0, 1].into(), 47809).into())
     );
     assert_eq!(registration.subscription_lifetime(), 60);
-    foreign
-        .retain_network_port_lease_internal(Arc::new(()))
-        .unwrap();
+    foreign.retain_network_port_lease(Arc::new(())).unwrap();
 }
 
 #[test]
@@ -179,7 +170,7 @@ fn a_bbmd_that_also_registers_as_a_foreign_device_has_no_single_mode() {
     assert!(both.bip_port().is_none());
     // Not started and holding no lease: the refusal is the configuration's.
     assert!(matches!(
-        both.retain_network_port_lease_internal(Arc::new(())),
+        both.retain_network_port_lease(Arc::new(())),
         Err(Error::InvalidConfig(_))
     ));
 }
