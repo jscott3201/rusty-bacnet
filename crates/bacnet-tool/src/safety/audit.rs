@@ -14,6 +14,16 @@
 //! a line of its own (#2969). The torn part is left there, since cutting it
 //! off could take another front end's record with it.
 //!
+//! That look at how the file ends, and the append after it, are made under
+//! an OS lock on [`LOCK`] beside the log, which every front end's handle
+//! takes, in one process or several. Without it a look could fall in the
+//! middle of another handle's append, whose line Linux makes visible a page
+//! at a time, see a line with no end yet, and start a blank line
+//! (RB-3115). The log itself is never locked: Windows refuses to read a
+//! locked range, and a reader (a person tailing the log, a test) is never
+//! refused or kept waiting. One that reads during an append may see that
+//! record cut short, never a blank line.
+//!
 //! Secrets never reach the file: any field whose name holds `password`,
 //! `token`, `authorization`, `secret` or `key` is redacted on the way out.
 //! This record is separate from BACnet audit reporting (Clause 19.6).
@@ -30,6 +40,10 @@ use super::{FrontEnd, Level};
 
 /// The log's file in the workspace.
 pub const FILE: &str = "audit.jsonl";
+
+/// The lock file beside the log, locked by each front end for the look at
+/// how the log ends and the append after it; never written.
+pub const LOCK: &str = "audit.lock";
 
 /// What a redacted value is written as.
 pub const REDACTED: &str = "[redacted]";
@@ -70,10 +84,37 @@ pub struct Context {
 /// The open log. Records are written on the blocking pool (the host name
 /// lookup and the sync can stall), one at a time, each awaited.
 pub struct Audit {
-    file: Arc<Mutex<File>>,
+    files: Arc<Mutex<Files>>,
     context: Context,
     front_end: FrontEnd,
     principal: Option<String>,
+}
+
+/// The log, and the lock file its appends are made under. The mutex keeps
+/// one handle's records apart: an OS lock taken twice through one handle
+/// doesn't wait.
+struct Files {
+    log: File,
+    lock: File,
+}
+
+/// The OS lock on [`LOCK`], released when dropped, by a panic too, so
+/// another front end never waits on a lock no one will release.
+struct Held<'a>(&'a File);
+
+impl<'a> Held<'a> {
+    /// Wait for the OS lock on `lock` and take it.
+    fn take(lock: &'a File) -> std::io::Result<Self> {
+        File::lock(lock)?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        // A lock that won't release now goes when the handle closes.
+        let _ = File::unlock(self.0);
+    }
 }
 
 impl Audit {
@@ -88,11 +129,12 @@ impl Audit {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options
+        let log = options
             .open(&path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let lock = super::lock::open(&workspace.join(LOCK))?;
         Ok(Self {
-            file: Arc::new(Mutex::new(file)),
+            files: Arc::new(Mutex::new(Files { log, lock })),
             context,
             front_end: FrontEnd::Tui,
             principal: None,
@@ -108,14 +150,15 @@ impl Audit {
     }
 
     /// Append one record: the common fields, `event`, then `fields`. Done
-    /// on the blocking pool; the file's lock is held only there, never
-    /// across an await.
+    /// on the blocking pool; the handle's mutex and the OS lock on [`LOCK`]
+    /// are held only there, never across an await, and the OS lock only for
+    /// the look at the log's end and the append, not the sync.
     pub async fn record(&self, level: Level, event: &str, fields: Value) -> Result<(), String> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(error) = testing::injected(event) {
             return Err(error);
         }
-        let file = Arc::clone(&self.file);
+        let files = Arc::clone(&self.files);
         let context = self.context.clone();
         let mut fields = fields;
         if let Value::Object(map) = &mut fields {
@@ -128,17 +171,20 @@ impl Audit {
         tokio::task::spawn_blocking(move || {
             let mut line = line(&context, level, &event, fields);
             // lock-poison: fail-closed (a panic mid-write may have torn a record)
-            let mut file = file
+            let mut files = files
                 .lock()
                 .map_err(|_| "the audit log's lock is poisoned".to_string())?;
+            let Files { log, lock } = &mut *files;
+            let held = Held::take(lock).map_err(|e| format!("cannot lock the audit log: {e}"))?;
             // Looked at each time: another front end's record may be the
             // torn one.
-            if torn(&mut file).map_err(|e| format!("cannot read the audit log: {e}"))? {
+            if torn(log).map_err(|e| format!("cannot read the audit log: {e}"))? {
                 line.insert(0, '\n');
             }
-            file.write_all(line.as_bytes())
-                .and_then(|()| file.flush())
-                .and_then(|()| file.sync_data())
+            let written = log.write_all(line.as_bytes()).and_then(|()| log.flush());
+            drop(held);
+            written
+                .and_then(|()| log.sync_data())
                 .map_err(|e| format!("cannot write the audit log: {e}"))
         })
         .await
@@ -318,5 +364,50 @@ mod tests {
         assert_eq!(records[0]["params"]["api_key"], REDACTED);
         assert_eq!(records[1]["front_end"], "tui");
         assert!(records[1].get("principal").is_none());
+    }
+
+    /// Front ends that write at once, each through its own handle on the
+    /// log, leave one whole line a record and no blank line (RB-3115).
+    /// Each record is longer than a page, so every append spans a page
+    /// boundary, where a file's size can be seen partway through it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn front_ends_writing_at_once_leave_one_line_a_record() {
+        const WRITERS: usize = 4;
+        const RECORDS: usize = 50;
+        let dir = tempfile::tempdir().unwrap();
+        let context = Context {
+            profile: Some("lab".into()),
+            transport: "BIP",
+            local: "10.0.0.1:47808".into(),
+        };
+        let pad = "x".repeat(5_000);
+        let writers: Vec<_> = (0..WRITERS)
+            .map(|writer| {
+                let audit = Audit::open(dir.path(), context.clone()).unwrap();
+                let pad = pad.clone();
+                tokio::spawn(async move {
+                    for n in 0..RECORDS {
+                        let fields = json!({ "writer": writer, "n": n, "pad": pad });
+                        audit
+                            .record(Level::ReadOnly, "write", fields)
+                            .await
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.await.unwrap();
+        }
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for (at, line) in text.lines().enumerate() {
+            let record: Value = serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("line {} is not a record ({e}): {line:.60}", at + 1));
+            let key = (record["writer"].as_u64(), record["n"].as_u64());
+            assert!(seen.insert(key), "record {key:?} twice");
+        }
+        assert_eq!(seen.len(), WRITERS * RECORDS);
+        assert_eq!(text.lines().count(), WRITERS * RECORDS);
     }
 }
