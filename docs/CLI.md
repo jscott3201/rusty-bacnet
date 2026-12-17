@@ -2912,7 +2912,8 @@ the ports name (the device silent, an Abort, its Error, a port of a
 vendor's network type, or an SC port that names no Files), any File there
 goes from a person alone: with `--profile NAME` at a terminal, once the
 reason is shown and the device instance typed (`--yes` doesn't stand in
-for it). Off a terminal it is refused with the reason (`person-only`),
+for it). The ports are then read again, and a File they now name is
+refused as above. Off a terminal it is refused with the reason (`person-only`),
 and so is a run without `--profile` (`missing` is `["--profile"]`), which
 leaves no audit log to record it in. On a device whose ports name no
 Files it is sent as before, recorded when `--profile` is given; the

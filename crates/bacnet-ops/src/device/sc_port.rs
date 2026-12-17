@@ -28,7 +28,10 @@ impl<T: TransportPort + 'static> Device<T> {
     /// object type (nothing sent) or network type, and
     /// [`ScPortFault::NoCertificateFiles`] when the port names no File for
     /// a certificate; the device's refusal of Network_Type, or no answer,
-    /// as for a read.
+    /// as for a read. An Abort that ended the read of Network_Type or of a
+    /// certificate File's reference, when the properties are read one at a
+    /// time, comes back as [`OpsError::Refused`] with that Abort, never as
+    /// `NoCertificateFiles`: it isn't the port's answer (#3117).
     pub async fn sc_port(&self, port: impl IntoObject) -> Result<ScPortFiles, OpsError> {
         let port = network_port(port.into_object()?)?;
         let (rows, device) = sent!(self, |at| self

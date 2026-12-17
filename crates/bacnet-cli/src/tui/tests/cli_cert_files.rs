@@ -186,16 +186,18 @@ async fn file_write_sends_nothing_to_a_certificate_file() {
 /// it is refused, naming `--profile`; on a profile off a terminal, refused
 /// and recorded; at a terminal it goes only once the device instance is
 /// typed, after the reason is shown, recorded as `sending` first, and not
-/// sent when that can't be recorded. No AtomicWriteFile goes before.
+/// sent when that can't be recorded; read again after the prompt and
+/// unlearnable still, it goes. No AtomicWriteFile goes before.
 #[tokio::test(start_paused = true)]
 async fn file_write_where_the_ports_cant_be_read_goes_from_a_person() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("new.txt");
     std::fs::write(&input, b"new").unwrap();
     let input = input.to_str().unwrap();
-    // Four requests a read, its retries included, five reads.
+    // Four requests a read, its retries included: seven reads, as each
+    // confirmed write reads the ports again.
     let quirks = Quirks {
-        swallow_first: 20,
+        swallow_first: 28,
         ..Quirks::default()
     };
     let site = sc_site(false, quirks).await;
@@ -236,6 +238,7 @@ async fn file_write_where_the_ports_cant_be_read_goes_from_a_person() {
     let mut typed = Typed::new(true, &["100"]);
     let sent = boxed(|| send(&client, &workspace, &desk, &to, file(), &mut typed)).await;
     assert_eq!(sent.unwrap().outcome, Outcome::Ack);
+    assert_eq!(typed.prompts.len(), 1, "asked");
     assert_eq!(file_writes(&site), 1);
     let pairs = [
         ("file-write", "refused"),
@@ -247,6 +250,77 @@ async fn file_write_where_the_ports_cant_be_read_goes_from_a_person() {
         recorded(dir.path()),
         pairs.map(|(e, o)| (e.into(), o.into()))
     );
+    client.stop().await.unwrap();
+    site.stop().await;
+}
+
+/// Read again once the person confirms: the device, silent at the prompt,
+/// now answers that its port names File 5, so nothing is sent, and the
+/// refusal names `sc-cert stage` and is recorded.
+#[tokio::test(start_paused = true)]
+async fn file_write_confirmed_reads_the_ports_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("new.txt");
+    std::fs::write(&input, b"new").unwrap();
+    let input = input.to_str().unwrap();
+    // The first read alone: four requests, its retries included.
+    let quirks = Quirks {
+        swallow_first: 4,
+        ..Quirks::default()
+    };
+    let site = sc_site(false, quirks).await;
+    let client = one_shot(&site).await;
+    let workspace = workspace(dir.path(), false);
+    let desk = open(&workspace, "file-write", "ops".into()).unwrap();
+    let to = lab();
+
+    let mut typed = Typed::new(true, &["100"]);
+    let sent = boxed(|| send(&client, &workspace, &desk, &to, into(5, input), &mut typed)).await;
+    let refusal = refused(sent.unwrap_err());
+    assert_eq!(refusal.reason, Reason::PersonOnly);
+    assert!(
+        refusal.message.contains("sc-cert stage"),
+        "{}",
+        refusal.message
+    );
+    assert!(typed.prompts[0].contains(SILENT), "{:?}", typed.prompts);
+    assert_eq!(file_writes(&site), 0, "nothing sent");
+    let refused = vec![("file-write".to_string(), "refused".to_string())];
+    assert_eq!(recorded(dir.path()), refused);
+    client.stop().await.unwrap();
+    site.stop().await;
+}
+
+/// Given an address alone, at a terminal, the device's instance is read
+/// before the prompt; when that read fails too, nothing is sent and the
+/// audit log records it as not sent, as each refusal on a profile is.
+#[tokio::test(start_paused = true)]
+async fn file_write_whose_device_cant_be_named_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("new.txt");
+    std::fs::write(&input, b"new").unwrap();
+    let input = input.to_str().unwrap();
+    let quirks = Quirks {
+        silent: true,
+        ..Quirks::default()
+    };
+    let site = sc_site(false, quirks).await;
+    let client = one_shot(&site).await;
+    let workspace = workspace(dir.path(), false);
+    let desk = open(&workspace, "file-write", "ops".into()).unwrap();
+    let to = Destination {
+        instance: None,
+        ..lab()
+    };
+
+    let mut typed = Typed::new(true, &["100"]);
+    let sent = boxed(|| send(&client, &workspace, &desk, &to, into(8, input), &mut typed)).await;
+    let error = sent.unwrap_err().to_string();
+    assert!(error.contains("reading which device answers"), "{error}");
+    assert!(typed.prompts.is_empty(), "not asked");
+    assert_eq!(file_writes(&site), 0, "nothing sent");
+    let not_sent = vec![("file-write".to_string(), "not-sent".to_string())];
+    assert_eq!(recorded(dir.path()), not_sent);
     client.stop().await.unwrap();
     site.stop().await;
 }

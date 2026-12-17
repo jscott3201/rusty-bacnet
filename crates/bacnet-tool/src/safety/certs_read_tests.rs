@@ -43,10 +43,13 @@ enum Device {
     /// type `kind`, which names Files 5 to 7 for its certificates when
     /// `named`, and otherwise doesn't know those properties.
     Port { kind: u32, named: bool },
-    /// As `Port` of BACnet/SC naming Files 5 to 7, but it aborts every
-    /// ReadPropertyMultiple, and each ReadProperty of the port's properties
-    /// here.
-    PortAborts(&'static [PropertyIdentifier]),
+    /// As `Port` of BACnet/SC, naming Files 5 to 7 when `named`, but it
+    /// aborts every ReadPropertyMultiple, and each ReadProperty of the
+    /// port's properties in `aborted`.
+    PortAborts {
+        aborted: &'static [PropertyIdentifier],
+        named: bool,
+    },
     /// As `Port` of BACnet/SC naming its Files, with a Network_Type that is
     /// a Boolean.
     OddType,
@@ -179,11 +182,11 @@ fn answer(frame: &SentFrame, device: Device) -> Option<Apdu> {
             let code = (ErrorClass::DEVICE, ErrorCode::OTHER);
             return Some(error(invoke_id, service_choice, code));
         }
-        Device::PortAborts(_) if !rp => return Some(abort(invoke_id, AbortReason::OTHER)),
+        Device::PortAborts { .. } if !rp => return Some(abort(invoke_id, AbortReason::OTHER)),
         Device::Garbled => None,
         Device::NoPort | Device::PartList => None,
         Device::OddType => Some((None, true)),
-        Device::PortAborts(_) => Some((Some(sc), true)),
+        Device::PortAborts { named, .. } => Some((Some(sc), named)),
         Device::Port { kind, named } => Some((Some(kind), named)),
     };
     let mut ack = BytesMut::new();
@@ -193,7 +196,7 @@ fn answer(frame: &SentFrame, device: Device) -> Option<Apdu> {
         let read = ReadPropertyRequest::decode(&request.service_request).ok()?;
         let value = if read.object_identifier.object_type() == ObjectType::NETWORK_PORT {
             let property = read.property_identifier;
-            if let Device::PortAborts(aborted) = device
+            if let Device::PortAborts { aborted, .. } = device
                 && aborted.contains(&property)
             {
                 return Some(abort(invoke_id, AbortReason::OTHER));
@@ -356,7 +359,8 @@ async fn each_way_the_files_are_unknown_says_why() {
 /// File. The ReadPropertyMultiple aborts, and then each ReadProperty: of
 /// every property, of the operational certificate's File alone, or of the
 /// signing request's File alone. One of Changes_Pending alone leaves the
-/// Files known.
+/// Files known. Beside the device's Error for the certificate Files, an
+/// Abort of the signing request's File still wins.
 #[tokio::test(start_paused = true)]
 async fn an_abort_of_the_port_s_read_is_no_answer() {
     use PropertyIdentifier as P;
@@ -366,10 +370,25 @@ async fn an_abort_of_the_port_s_read_is_no_answer() {
         &[P::CERTIFICATE_SIGNING_REQUEST_FILE],
     ];
     for aborted in cases {
-        let read = read_of(Device::PortAborts(aborted)).await;
+        let named = true;
+        let read = read_of(Device::PortAborts { aborted, named }).await;
         assert_eq!(read, Err(ABORTED), "{aborted:?}");
     }
     let files = [5, 6, 7].map(|instance| object(ObjectType::FILE, instance));
-    let pending = read_of(Device::PortAborts(&[P::CHANGES_PENDING])).await;
+    let aborted = &[P::CHANGES_PENDING];
+    let pending = read_of(Device::PortAborts {
+        aborted,
+        named: true,
+    })
+    .await;
     assert_eq!(pending.unwrap(), files);
+    // The device's Error for each certificate File beside an Abort of the
+    // signing request's: the Abort wins, as the read isn't finished.
+    let aborted = &[P::CERTIFICATE_SIGNING_REQUEST_FILE];
+    let mixed = read_of(Device::PortAborts {
+        aborted,
+        named: false,
+    })
+    .await;
+    assert_eq!(mixed, Err(ABORTED));
 }

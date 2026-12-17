@@ -8,8 +8,9 @@
 //! names is refused, pointing at `sc-cert stage`, which writes a port's
 //! certificate Files. A File on a device whose ports can't be read is for a
 //! person only: it goes once the device instance is typed at a terminal,
-//! with the reason shown, and is refused off one. A File on a device that
-//! names none goes as before, recorded.
+//! with the reason shown, and is refused off one; after that wait the
+//! ports are read again, and a File they now name is refused as above. A
+//! File on a device that names none goes as before, recorded.
 
 use std::error::Error;
 
@@ -113,7 +114,10 @@ pub(crate) async fn send<T: TransportPort + 'static>(
         let style = AddressStyle::of(client.transport());
         let device = match to.instance {
             Some(device) => device,
-            None => instance(client, &rate, &to.address, style).await?,
+            None => match instance(client, &rate, &to.address, style).await {
+                Ok(device) => device,
+                Err(why) => return Err(unread(desk, &caller, fields, why).await),
+            },
         };
         fields["device"] = json!(device);
         let at = to.address.styled(style);
@@ -141,8 +145,21 @@ pub(crate) async fn send<T: TransportPort + 'static>(
             confirm,
             shown,
         );
-        if let Err(refusal) = checked {
-            return Err(refuse(desk, &caller, fields, refusal).await);
+        match checked {
+            Err(refusal) => return Err(refuse(desk, &caller, fields, refusal).await),
+            // Confirmed after a wait: the ports are read again, as a
+            // `write` confirmed here is, and a File they now name goes by
+            // `sc-cert stage`. Unlearnable again, it goes: the person has
+            // just confirmed that.
+            Ok(true) => {
+                let named = certs::read(client, &rate, &to.address, Some(device)).await;
+                let now = certs::judged(file, named.as_deref().map_err(|why| *why));
+                if now == Some(certs::CERTIFICATE_FILE) {
+                    let refusal = person_only(file, certs::CERTIFICATE_FILE, Profile::Piped);
+                    return Err(refuse(desk, &caller, fields, refusal).await);
+                }
+            }
+            Ok(false) => {}
         }
     }
     let sending = || asked.send(client, to, data);
@@ -162,6 +179,17 @@ pub(crate) async fn send<T: TransportPort + 'static>(
         outcome,
         audit,
     })
+}
+
+/// Record a `file-write` not sent because a read failed, saying `why`,
+/// with `fields`, on `desk`, and return `why` as the error, saying whether
+/// it was recorded.
+async fn unread(desk: &Desk, caller: &OneShot, mut fields: Value, why: String) -> Box<dyn Error> {
+    fields["outcome"] = Outcome::NotSent(why.clone()).json();
+    let unrecorded = (desk.try_record(caller, COMMAND, fields).await.err())
+        .map(|e| format!("; it was not recorded in the audit log: {e}"))
+        .unwrap_or_default();
+    format!("{COMMAND}: {why}{unrecorded}").into()
 }
 
 /// Record `refusal`, with `fields`, on `desk`: as declined when it wasn't

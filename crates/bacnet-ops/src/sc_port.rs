@@ -151,8 +151,10 @@ impl ScPortFiles {
     /// Error or Reject for one of those properties says; the device's
     /// refusal of Network_Type as [`OpsError::Refused`], and an Abort that
     /// ended the read of Network_Type or of a certificate File's property
-    /// the same way, since an Abort never says the port lacks it (#3117); a
-    /// Network_Type that is missing or doesn't decode as [`OpsError::Client`].
+    /// the same way, since an Abort never says the port lacks it (#3117).
+    /// That Abort comes back whatever the other rows say, an Error for
+    /// another of them included. A Network_Type that is missing or doesn't
+    /// decode comes back as [`OpsError::Client`].
     pub fn from_rows(
         device: DeviceAddress,
         port: ObjectIdentifier,
@@ -166,6 +168,27 @@ impl ScPortFiles {
             Some(Ok(octets)) => decode_all(octets),
             _ => None,
         };
+        // An Abort that ended a row this decides by is never the port's
+        // answer, so it comes first, whichever row it ended and whatever
+        // the others say (#3117).
+        let decides = [
+            PropertyIdentifier::NETWORK_TYPE,
+            PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE,
+            PropertyIdentifier::ISSUER_CERTIFICATE_FILES,
+        ];
+        let aborted = decides
+            .into_iter()
+            .find_map(|property| match value(property) {
+                Some(Err(PropertyError::Remote(error @ RemoteError::Abort { .. }))) => Some(*error),
+                _ => None,
+            });
+        if let Some(error) = aborted {
+            return Err(OpsError::Refused {
+                device,
+                error,
+                detail: None,
+            });
+        }
         let undecoded = || OpsError::Client(Error::decoding(0, "network-type"));
         let network_type = match value(PropertyIdentifier::NETWORK_TYPE) {
             Some(Ok(octets)) => match decode_all(octets).as_deref() {
@@ -188,16 +211,8 @@ impl ScPortFiles {
             }));
         }
         let none = |property| OpsError::ScPort(ScPortFault::NoCertificateFiles { port, property });
-        let files = |property| match (value(property), values(property).as_deref()) {
-            // Unread, not unknown to the port: an Abort is never its answer.
-            (Some(Err(PropertyError::Remote(error @ RemoteError::Abort { .. }))), _) => {
-                Err(OpsError::Refused {
-                    device: device.clone(),
-                    error: *error,
-                    detail: None,
-                })
-            }
-            (_, Some(files)) if !files.is_empty() => Ok(files.iter().map(file).collect::<Vec<_>>()),
+        let files = |property| match values(property).as_deref() {
+            Some(files) if !files.is_empty() => Ok(files.iter().map(file).collect::<Vec<_>>()),
             _ => Err(none(property)),
         };
         let operational = files(PropertyIdentifier::OPERATIONAL_CERTIFICATE_FILE)?;

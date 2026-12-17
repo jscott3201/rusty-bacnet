@@ -88,3 +88,54 @@ fn an_aborted_row_is_no_answer_from_the_port() {
     let whole = read(P::CHANGES_PENDING, PropertyError::Remote(abort)).unwrap();
     assert_eq!(whole.signing_request, None);
 }
+
+/// An Abort on one of the rows [`ScPortFiles::from_rows`] decides by wins
+/// over the device's Error on another, whichever property it ended and in
+/// whatever order the rows come: the read is unfinished, so the Error is
+/// not the port's whole answer (#3117).
+#[test]
+fn an_abort_wins_over_an_error_on_another_row() {
+    use bacnet_encoding::primitives::encode_property_value;
+    use bacnet_types::enums::{AbortReason, ErrorClass, ErrorCode};
+    use bytes::BytesMut;
+
+    use crate::format::PropertyError;
+    use PropertyIdentifier as P;
+
+    let device = DeviceAddress::local(&[10, 0, 0, 2, 0xBA, 0xC0]).unwrap();
+    let port = ObjectIdentifier::new(ObjectType::NETWORK_PORT, 2).unwrap();
+    let mut sc = BytesMut::new();
+    let kind = PropertyValue::Enumerated(NetworkType::SECURE_CONNECT.to_raw());
+    encode_property_value(&mut sc, &kind).unwrap();
+    let abort = RemoteError::Abort {
+        reason: AbortReason::OUT_OF_RESOURCES,
+    };
+    let error = RemoteError::Error {
+        class: ErrorClass::PROPERTY,
+        code: ErrorCode::UNKNOWN_PROPERTY,
+    };
+    let decides = [
+        P::NETWORK_TYPE,
+        P::OPERATIONAL_CERTIFICATE_FILE,
+        P::ISSUER_CERTIFICATE_FILES,
+    ];
+    for aborted in decides {
+        for errored in decides.into_iter().filter(|p| *p != aborted) {
+            let mut rows = vec![(P::NETWORK_TYPE, Ok(sc.clone().freeze()))];
+            rows.retain(|(p, _)| *p != aborted && *p != errored);
+            rows.push((errored, Err(PropertyError::Remote(error))));
+            rows.push((aborted, Err(PropertyError::Remote(abort))));
+            for order in [false, true] {
+                if order {
+                    rows.reverse();
+                }
+                match ScPortFiles::from_rows(device.clone(), port, &rows) {
+                    Err(OpsError::Refused { error, .. }) => {
+                        assert_eq!(error, abort, "{aborted} aborted, {errored} refused");
+                    }
+                    other => panic!("{aborted} aborted, {errored} refused: {other:?}"),
+                }
+            }
+        }
+    }
+}

@@ -176,9 +176,12 @@ pub async fn read<T: TransportPort + 'static>(
             .properties_or_each(port, wanted)
             .await
             .map_err(halted)?;
+        // An aborted signing request's row wins over what the device's
+        // Error for another row says, as an aborted row does in `from_rows`.
+        let unread = signing_request_unread(&rows);
         match ScPortFiles::from_rows(address.clone(), port, &rows) {
             Ok(named) => {
-                if let Some(why) = signing_request_unread(&rows) {
+                if let Some(why) = unread {
                     return Err(why);
                 }
                 files.extend(named.certificates);
@@ -192,13 +195,15 @@ pub async fn read<T: TransportPort + 'static>(
                 ..
             })) if kind.to_raw() < 64 => {}
             Err(OpsError::ScPort(ScPortFault::NotScPort { .. })) => return Err(VENDOR_TYPE),
-            Err(OpsError::ScPort(ScPortFault::NoCertificateFiles { .. })) => return Err(UNNAMED),
+            Err(OpsError::ScPort(ScPortFault::NoCertificateFiles { .. })) => {
+                return Err(unread.unwrap_or(UNNAMED));
+            }
             // An Abort that ended a row is never the device's answer.
             Err(OpsError::Refused {
                 error: error @ RemoteError::Abort { .. },
                 ..
             }) => return Err(unlearned(&Error::Remote(error))),
-            Err(OpsError::Refused { .. }) => return Err(REFUSED),
+            Err(OpsError::Refused { .. }) => return Err(unread.unwrap_or(REFUSED)),
             Err(_) => return Err(UNDECODED),
         }
     }

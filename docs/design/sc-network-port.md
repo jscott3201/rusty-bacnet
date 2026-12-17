@@ -2835,7 +2835,8 @@ cached per device, and raise only those to person-only.
   standard type), names none, and its File writes keep T3.
   `ScPortFiles::from_rows` keeps the same line for `sc-cert`: an aborted
   network type or certificate File row comes back as the Abort, where it
-  was taken before as the port having no such File.
+  was taken before as the port having no such File, and it wins over the
+  device's Error for another row, in any order of rows.
 - *One place decides.* The desk's `prepare` reads the Files once per
   preview for a write of a File's File_Size, sets `Planned::person_only`
   and plans it at T3 for the strongest group's reason. The desk's
@@ -2859,8 +2860,10 @@ cached per device, and raise only those to person-only.
   goes from a person alone: with `--profile NAME` at a terminal, the
   reason shown and the device instance typed, recorded in the profile's
   audit log as `sending` first (not sent if that record fails) and with
-  its outcome after; refused off a terminal, and refused without a
-  profile, which leaves no audit log to record it in. On a device that
+  its outcome after. After the prompt the ports are read again, and a
+  File they now name is refused as above. It is refused off a terminal,
+  and without a profile, which leaves no audit log to record it in; a
+  failed read of the device's instance is recorded too. On a device that
   names none it goes as before, recorded when a profile is given.
 - *Effect.* A File a port names, or any File on a device whose
   references can't be learned, has no MCP path for File_Size at all: no
